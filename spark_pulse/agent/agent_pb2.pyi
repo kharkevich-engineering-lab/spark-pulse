@@ -1121,7 +1121,7 @@ class NodeChecks(_message.Message):
     def __init__(self, findings: _Optional[_Iterable[_Union[CheckFinding, _Mapping]]] = ..., runtime: _Optional[str] = ..., storage_root: _Optional[str] = ..., gpus: _Optional[_Iterable[_Union[GpuReading, _Mapping]]] = ..., mem_total_bytes: _Optional[int] = ..., mem_available_bytes: _Optional[int] = ..., listening_read: _Optional[bool] = ..., listening: _Optional[_Iterable[int]] = ..., roce_links: _Optional[_Iterable[_Union[RoceLink, _Mapping]]] = ..., interfaces: _Optional[_Iterable[_Union[NetworkInterface, _Mapping]]] = ...) -> None: ...
 
 class Diagnose(_message.Message):
-    __slots__ = ("tier", "checks", "unit", "identity_dirs", "peers", "cache_dirs", "tunings", "counters", "model_dir")
+    __slots__ = ("tier", "checks", "unit", "identity_dirs", "peers", "cache_dirs", "tunings", "counters", "model_dir", "swap_baseline")
     TIER_FIELD_NUMBER: _ClassVar[int]
     CHECKS_FIELD_NUMBER: _ClassVar[int]
     UNIT_FIELD_NUMBER: _ClassVar[int]
@@ -1131,6 +1131,7 @@ class Diagnose(_message.Message):
     TUNINGS_FIELD_NUMBER: _ClassVar[int]
     COUNTERS_FIELD_NUMBER: _ClassVar[int]
     MODEL_DIR_FIELD_NUMBER: _ClassVar[int]
+    SWAP_BASELINE_FIELD_NUMBER: _ClassVar[int]
     tier: str
     checks: _containers.RepeatedScalarFieldContainer[str]
     unit: str
@@ -1140,7 +1141,8 @@ class Diagnose(_message.Message):
     tunings: _containers.RepeatedCompositeFieldContainer[TuningRead]
     counters: _containers.RepeatedScalarFieldContainer[str]
     model_dir: str
-    def __init__(self, tier: _Optional[str] = ..., checks: _Optional[_Iterable[str]] = ..., unit: _Optional[str] = ..., identity_dirs: _Optional[_Iterable[str]] = ..., peers: _Optional[_Iterable[str]] = ..., cache_dirs: _Optional[_Iterable[str]] = ..., tunings: _Optional[_Iterable[_Union[TuningRead, _Mapping]]] = ..., counters: _Optional[_Iterable[str]] = ..., model_dir: _Optional[str] = ...) -> None: ...
+    swap_baseline: bool
+    def __init__(self, tier: _Optional[str] = ..., checks: _Optional[_Iterable[str]] = ..., unit: _Optional[str] = ..., identity_dirs: _Optional[_Iterable[str]] = ..., peers: _Optional[_Iterable[str]] = ..., cache_dirs: _Optional[_Iterable[str]] = ..., tunings: _Optional[_Iterable[_Union[TuningRead, _Mapping]]] = ..., counters: _Optional[_Iterable[str]] = ..., model_dir: _Optional[str] = ..., swap_baseline: _Optional[bool] = ...) -> None: ...
 
 class TuningRead(_message.Message):
     __slots__ = ("id", "units", "also")

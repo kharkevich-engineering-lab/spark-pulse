@@ -130,8 +130,8 @@ test("enrol, select, preview, deploy, see the ranks, stop", async ({ page, reque
   // is find-or-fail against exactly these names.
   await registry.getByRole("link", { name: PEER_NAME, exact: true }).click();
   const peerPage = page.locator('[data-testid^="node-detail-"]');
-  await expect(peerPage).toContainText("eth0");
-  await expect(peerPage).toContainText("ib0");
+  await expect(peerPage).toContainText("enp1s0f0np0");
+  await expect(peerPage).toContainText("rocep1s0f0");
   await page.goBack();
 
   // Forget the one this test enrolled, so the deploy form below offers the

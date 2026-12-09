@@ -61,6 +61,12 @@ SWAP_ACTIVITY_PAGES = 1000
 #: had its first sync yet: that is waiting, not broken.
 FIRST_SYNC_GRACE_SECONDS = 600
 
+#: Controller states the kernel passes through on its way to ``live`` or away
+#: from it. Only ``dead`` is a controller that gave up.
+TRANSIENT_NVME_STATES = frozenset(
+    {"resetting", "connecting", "new", "deleting", "deleting (no IO)"}
+)
+
 #: Within this many degrees of the drive's own critical limit.
 NVME_MARGIN_C = 5.0
 
@@ -293,9 +299,24 @@ def evaluate_swap(reads: Reads, ctx: CheckContext) -> Finding:
         return Finding("swap", status, detail + note, readings=now, **extra)  # type: ignore[arg-type]
 
     before = ctx.previous
+    moved: tuple[float, float] | None = None
+    since = "since the last reading"
     if now is not None and before and "pswpin" in before and "pswpout" in before:
-        moved_in = now["pswpin"] - before["pswpin"]
-        moved_out = now["pswpout"] - before["pswpout"]
+        moved = (now["pswpin"] - before["pswpin"], now["pswpout"] - before["pswpout"])
+    else:
+        # No stored baseline: the agent sampled the counters twice itself,
+        # a few seconds apart, within this one read (an on-demand run).
+        gap = reads.get("sample_seconds")
+        delta_in, delta_out = reads.get("pswpin_delta"), reads.get("pswpout_delta")
+        if (
+            isinstance(gap, int)
+            and isinstance(delta_in, int)
+            and isinstance(delta_out, int)
+        ):
+            moved = (float(delta_in), float(delta_out))
+            since = f"in the {gap} s this read watched"
+    if moved is not None:
+        moved_in, moved_out = moved
         if moved_in < 0 or moved_out < 0:
             return finding(
                 "unknown",
@@ -306,7 +327,7 @@ def evaluate_swap(reads: Reads, ctx: CheckContext) -> Finding:
             return finding(
                 "warn",
                 f"the node is swapping: {int(moved_in)} pages in and "
-                f"{int(moved_out)} out since the last reading, with "
+                f"{int(moved_out)} out {since}, with "
                 f"{used // 1024} MiB of swap in use; on unified memory this is "
                 "what a frozen node looks like",
                 verdict=NEEDS_HUMAN,
@@ -315,7 +336,7 @@ def evaluate_swap(reads: Reads, ctx: CheckContext) -> Finding:
         return finding(
             "ok",
             (
-                f"no swapping since the last reading ({used // 1024} MiB of "
+                f"no swapping {since} ({used // 1024} MiB of "
                 f"{total // 1024} MiB in use)"
                 if total
                 else "no swap is configured, and nothing was swapped"
@@ -334,8 +355,9 @@ def evaluate_swap(reads: Reads, ctx: CheckContext) -> Finding:
 
 
 def _judge_drive(row: Row) -> tuple[str, str]:
-    """``(status, words)`` for one controller: ``broken`` for a state other than
-    ``live`` or the drive's own alarm, ``warn`` within a few degrees of its
+    """``(status, words)`` for one controller: ``broken`` for ``dead`` or the
+    drive's own alarm, ``warn`` for a transient state (``resetting``,
+    ``connecting``), ``warn`` within a few degrees of its
     critical limit, ``unknown`` for what its sysfs entry would not say."""
     values = row.values
     name = row.subject
@@ -346,8 +368,14 @@ def _judge_drive(row: Row) -> tuple[str, str]:
         return "unknown", f"{label}: its state could not be read"
     temp, crit = values.get("temp_c"), values.get("crit_c")
     alarm = values.get("alarm")
+    if state == "dead":
+        return "broken", f"{label} is dead, not live"
+    if state in TRANSIENT_NVME_STATES:
+        # The driver is resetting or reconnecting the controller: it may be
+        # back at the next reading, so this is not a verdict on the drive.
+        return "warn", f"{label} is {state}, not live yet"
     if state != "live":
-        return "broken", f"{label} is {state}, not live"
+        return "unknown", f"{label} reports the state {state}, which is not known"
     if alarm == 1:
         return "broken", f"{label} raises its temperature alarm"
     if not isinstance(temp, (int, float)):

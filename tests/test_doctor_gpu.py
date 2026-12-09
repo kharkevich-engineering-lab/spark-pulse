@@ -304,3 +304,29 @@ def test_a_journal_xid_from_a_previous_boot_is_ignored():
     assert _gpu("gpu-xid", old, CheckContext(stored_xids=())).status == "ok"
     new = _xid((79, NOW - 60), boot=boot)
     assert _gpu("gpu-xid", new, CheckContext(stored_xids=())).status == "broken"
+
+
+# ── Follow-ups (#410) ───────────────────────────────────────────────────────
+
+
+def test_one_xid_whose_two_stamps_straddle_a_minute_is_counted_once():
+    minute = ((NOW - 600) // 60) * 60
+    logged = _xid((79, minute + 59))
+    ctx = CheckContext(stored_xids=((79, minute + 61),))
+    assert "Xid 79 x1" in _gpu("gpu-xid", logged, ctx).detail
+    # Far enough apart is another occurrence.
+    far = CheckContext(stored_xids=((79, minute + 59 + 120),))
+    assert "Xid 79 x2" in _gpu("gpu-xid", logged, far).detail
+
+
+def test_a_quiet_log_with_unreadable_history_says_so_and_still_reads_ok():
+    found = _gpu("gpu-xid", _xid(), CheckContext(stored_xids=None))
+    assert found.status == "ok"
+    assert "stored events could not be read" in found.detail
+
+
+def test_nvidia_ctk_not_found_names_the_path_and_a_timeout_is_not_a_pass():
+    gone = _gpu("gpu-toolkit", Reads(values={**SPARK_READS, "ctk_present": False}))
+    assert "agent's PATH" in gone.detail
+    slow = _gpu("gpu-toolkit", Reads(values={**SPARK_READS, "ctk_timed_out": True}))
+    assert slow.status == "unknown" and "did not answer" in slow.detail

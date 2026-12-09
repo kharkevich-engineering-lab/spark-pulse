@@ -11,7 +11,13 @@ vi.mock("@/hooks/useSSEConnection", () => ({
 vi.mock("@/lib/api", () => ({ fetchNodeHealth: vi.fn() }));
 
 import { fetchNodeHealth } from "@/lib/api";
-import { useNodeHealth, useNodeHealthChanged } from "@/hooks/useNodeHealth";
+import {
+  nodeHealthFrame,
+  useNodeHealth,
+  useNodeHealthChanged,
+  useNodeHealthFeed,
+  useSharedNodeHealth,
+} from "@/hooks/useNodeHealth";
 
 const health = (node_id: string, stale = false) => ({
   node_id,
@@ -61,5 +67,45 @@ describe("useNodeHealth", () => {
     act(() => sse.onMessage?.("message", { type: "node_health", resource: "n1" }));
     act(() => sse.onMessage?.("message", { type: "node_health" }));
     expect(seen).toEqual(["n1"]);
+  });
+});
+
+describe("useSharedNodeHealth", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sse.onMessage = null;
+  });
+
+  it("opens no connection of its own and refetches on a frame the feed hands it", async () => {
+    vi.mocked(fetchNodeHealth).mockResolvedValue(health("a"));
+    const { feed, publish } = renderHook(() => useNodeHealthFeed()).result.current;
+    const { result } = renderHook(() => useSharedNodeHealth("a", feed));
+    await waitFor(() => expect(result.current.health?.node_id).toBe("a"));
+    // Nothing subscribed to the stream: the feed is the only way in.
+    expect(sse.onMessage).toBeNull();
+
+    publish("b");
+    expect(fetchNodeHealth).toHaveBeenCalledTimes(1);
+    vi.mocked(fetchNodeHealth).mockResolvedValue(health("a", true));
+    act(() => publish("a"));
+    await waitFor(() => expect(result.current.health?.stale).toBe(true));
+    expect(fetchNodeHealth).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops listening when the page goes", async () => {
+    vi.mocked(fetchNodeHealth).mockResolvedValue(health("a"));
+    const { feed, publish } = renderHook(() => useNodeHealthFeed()).result.current;
+    const { result, unmount } = renderHook(() => useSharedNodeHealth("a", feed));
+    await waitFor(() => expect(result.current.health).not.toBeNull());
+    unmount();
+    publish("a");
+    expect(fetchNodeHealth).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads a node_health frame and nothing else", () => {
+    expect(nodeHealthFrame({ type: "node_health", resource: "n1" })).toBe("n1");
+    expect(nodeHealthFrame({ type: "node_health" })).toBeNull();
+    expect(nodeHealthFrame({ type: "deployment_ready", resource: "n1" })).toBeNull();
+    expect(nodeHealthFrame(null)).toBeNull();
   });
 });

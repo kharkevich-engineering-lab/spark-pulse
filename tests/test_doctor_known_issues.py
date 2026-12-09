@@ -951,3 +951,64 @@ async def test_a_fix_nothing_offers_opens_no_session_and_asks_for_no_password(
     notes = [r for r in treated.repairs if "kho-off" in r.detail]
     assert len(notes) == 2 and all("not offered" in n.detail for n in notes)
     assert passwords.asked == 0
+
+
+# ── Follow-ups (#426) ───────────────────────────────────────────────────────
+
+
+def test_an_unreadable_cmdline_is_unknown_and_withholds_the_offer():
+    # A node already running kho=off must not be offered the fix again just
+    # because its command line could not be read.
+    unread = reads(cmdline_read=False, cmdline=[])
+    for check in ("cma-signature", "kernel-known-issues"):
+        found = judge(check, unread)
+        assert found.status == "unknown"
+        assert "/proc/cmdline could not be read" in found.detail
+        assert kernel_checks.fix_of(found) == ("", "")
+        assert found.verdict != NEEDS_DECISION
+        assert doctor_repairs.row_for(found) is None
+
+
+def test_the_word_with_no_drop_in_does_not_claim_it_was_set_by_hand():
+    # After a removal and before the reboot the word is still on the running
+    # command line: the wording leaves room for that.
+    found = judge("cma-signature", reads(cmdline=["ro", "kho=off"]))
+    assert found.status == "ok"
+    assert "removed" in found.detail and "restarted" in found.detail
+
+
+def test_a_human_line_is_appended_to_the_remedy_not_substituted():
+    bare = env_for(helper_up=False, agent_up=True, ssh=False, auth=True)
+    found = offered()
+    settled = doctor_repairs.settle(found, bare)
+    assert settled.verdict == NEEDS_HUMAN
+    assert found.remedy and found.remedy in settled.remedy
+    assert "update-grub" in settled.remedy
+    # Settled twice, the lines are not repeated.
+    assert doctor_repairs.settle(settled, bare).remedy.count("update-grub") == 1
+
+
+def test_the_uptime_hint_reports_rather_than_prescribes():
+    assert "Reported" in kernel_checks.UPTIME_HINT
+
+
+@pytest.mark.asyncio
+async def test_a_restore_only_request_keeps_the_offer_not_attempted_line(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    _, report = await node_of(
+        agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    )
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=None,
+        auth_enabled=False,
+        unfixes=["kho-off"],
+    )
+    checks = {r.check: r for r in treated.repairs}
+    # The restore is not offered, and the finding that offers the apply is
+    # still reported as not attempted.
+    assert any("not offered" in r.detail for r in treated.repairs)
+    assert any("not attempted" in r.detail for r in treated.repairs)
+    assert checks

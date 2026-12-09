@@ -734,6 +734,24 @@ def _stored_xids(node_id: str) -> tuple[tuple[int, float], ...] | None:
     return tuple(found)
 
 
+def _stored_readings(node_id: str) -> dict[str, dict[str, float]]:
+    """The health sweep's last numeric readings for ``node_id`` when they are
+    recent enough to be a baseline (three sweep intervals), else none. A node
+    never swept, or a table that cannot be read, has no baseline."""
+    if not node_id:
+        return {}
+    try:
+        before = tools.node_health._stored(node_id)
+        every = tools.node_health._interval()
+        if before.readings_at is None or every <= 0:
+            return {}
+        if time.time() - before.readings_at > 3 * every:
+            return {}
+        return dict(before.readings or {})
+    except Exception:  # noqa: BLE001 - no baseline is the safe answer
+        return {}
+
+
 async def _check_catalogue(
     entry: Any,
     report: DoctorReport,
@@ -792,11 +810,15 @@ async def _check_catalogue(
         "engine_caches",
         *(["tunings"] if request.tunings else []),
     ]
+    # What the sweep last stored for this node: a delta check compares with it,
+    # and the swap read then does not take a second sample of its own.
+    previous = await asyncio.to_thread(_stored_readings, getattr(entry, "id", ""))
+    request.swap_baseline = "pswpin" in (previous.get("swap") or {})
     reads = await ask(request)
     unanswered: dict[str, Finding] = {}
     now = _clock_midpoint(request, reads)
     for check in checks:
-        ctx = replace(base, now=now)
+        ctx = replace(base, now=now, previous=previous.get(check.id))
         found = reads.get(check.read, Reads(reachable=False, error="not asked"))
         finding = evaluate_reads(check, found, ctx, channel="agent")
         if finding is None:
@@ -2146,7 +2168,7 @@ async def treat(
     kernel_jobs = _kernel_jobs(report, fixes, unfixes)
     for finding, fix, enabled in kernel_jobs:
         if finding is None:
-            report.repairs.append(_fix_not_offered(fix, enabled))
+            report.repairs.append(_fix_not_offered(fix, enabled, report))
     # Only a fix some finding offers can need a login or a prompt.
     kernel_jobs = [job for job in kernel_jobs if job[0] is not None]
     offered = any(f.check in HELPER_IDS and f.install for f in report.findings)
@@ -2166,11 +2188,14 @@ async def treat(
             )
         report.repairs.append(Repair("helper", "none", False, reason, via="human"))
         install_helper = False
-    chosen = {job[1] for job in kernel_jobs if job[0] is not None}
+    chosen = {(job[1], job[2]) for job in kernel_jobs if job[0] is not None}
     for finding in report.problems:
         if finding.check in HELPER_IDS:
             continue  # the finding says it; the helper's own line says the rest
-        if kernel_checks.fix_of(finding)[1] in chosen:
+        state, named = kernel_checks.fix_of(finding)
+        # A finding is named only for the direction it offers: an apply
+        # offered here is still "not attempted" when only a restore was asked.
+        if (named, state == kernel_checks.OFFERED) in chosen:
             continue  # named: it is carried out below, not "not attempted"
         if finding.verdict in (NEEDS_DECISION, NEEDS_HUMAN):
             report.repairs.append(
@@ -2980,8 +3005,10 @@ async def _group_outcome(
     said.
     """
     user = facts.user or "the agent user"
-    read = (await ask(diagnosis.DiagnoseRequest(checks=["docker_socket"])))[
-        "docker_socket"
+    # The cheap read: who the agent is and what groups its account has, not the
+    # whole docker-socket probe (a `docker version`, the unit, maybe a journal).
+    read = (await ask(diagnosis.DiagnoseRequest(checks=["agent_identity"])))[
+        "agent_identity"
     ]
     # An answer that did not read the account's groups confirms nothing, and
     # refutes nothing either.
@@ -3268,12 +3295,17 @@ def _kernel_jobs(
     return jobs
 
 
-def _fix_not_offered(fix: str, enabled: bool) -> Repair:
+def _fix_not_offered(fix: str, enabled: bool, report: DoctorReport) -> Repair:
     """A named fix that no finding on this node offers: said without opening a
-    login or asking for a password."""
+    login or asking for a password. It names the check that carries the fix on
+    this node, so a CMA-signature line is not filed under the release table."""
     verb = "apply" if enabled else "restore"
-    return Repair(
+    check = next(
+        (f.check for f in report.findings if kernel_checks.fix_of(f)[1] == fix),
         "kernel-known-issues",
+    )
+    return Repair(
+        check,
         "none",
         False,
         f"not offered: no finding on this node offers to {verb} {fix} "
@@ -3422,19 +3454,35 @@ async def _ssh_set_kernel_snippet(
     )
 
 
+_NTP_READ_BACK = "timedatectl show -p NTP --value"
+
+
 async def _ssh_set_time_sync(step: _SshStep, finding: Finding) -> Repair:
+    """``timedatectl set-ntp true``, then the switch read back as the helper
+    does: ``NTP`` must say ``yes``, or the change did not take."""
     action = "timedatectl set-ntp true"
     result = await step.runner.run(action, why="switch the node's time service on")
-    return Repair(
-        finding.check,
-        action,
-        result.ok,
-        (
-            "the node's time service is switched on"
-            if result.ok
-            else result.stderr.strip()[:200]
-        ),
-    )
+    if not result.ok:
+        return Repair(finding.check, action, False, result.stderr.strip()[:200])
+    read = await step.session.run(_NTP_READ_BACK, timeout=30)
+    said = read.stdout.strip().lower()
+    if not read.ok:
+        return Repair(
+            finding.check,
+            action,
+            False,
+            f"partial: reading NTP back failed: "
+            f"{read.stderr.strip()[:160] or 'no answer'}; ran: [{action}]",
+        )
+    if said != "yes":
+        return Repair(
+            finding.check,
+            action,
+            False,
+            f"partial: timedatectl still reads NTP={said or 'nothing'}; "
+            f"ran: [{action}]",
+        )
+    return Repair(finding.check, action, True, "the node's time service is switched on")
 
 
 #: How long the SSH step waits for the persistence daemon to set the mode, as

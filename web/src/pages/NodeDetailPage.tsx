@@ -17,7 +17,7 @@ import { isSchedulable } from "@/lib/nodeRole";
 import { useQuery } from "@/hooks/useQuery";
 import { useNodeStats } from "@/hooks/useNodeStats";
 import { useGpuHistory } from "@/hooks/useGpuHistory";
-import { useNodeHealth } from "@/hooks/useNodeHealth";
+import { useSharedNodeHealth } from "@/hooks/useNodeHealth";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import { cn } from "@/lib/utils";
@@ -173,9 +173,11 @@ export default function NodeDetailPage() {
   const { data: nodes, loading, error, refetch } = useQuery<ClusterNode[]>(fetchNodes);
   const stats = useNodeStats();
   const history = useGpuHistory(stats.nodes);
-  const { deployments } = useDeployments();
+  const { deployments, nodeHealth } = useDeployments();
   const [findings, setFindings] = useState<NodeFinding[]>([]);
-  const { health, refetch: refetchHealth } = useNodeHealth(id);
+  // One connection: the deployments hook already holds the stream the sweep's
+  // frames arrive on.
+  const { health, refetch: refetchHealth } = useSharedNodeHealth(id, nodeHealth);
   const [fabric, setFabric] = useState<FabricResponse | null>(null);
   const [fabricError, setFabricError] = useState<string | null>(null);
   // The helper is one cheap read of what the node's agent finds.
