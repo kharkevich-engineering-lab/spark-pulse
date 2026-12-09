@@ -361,7 +361,11 @@ def create_benchmark(
 
 
 def execute_benchmark(benchmark_id: str) -> None:
-    """Load a 'running' benchmark record, run llama-benchy, and update its status."""
+    """Load a 'running' benchmark record, run its kind's driver, and update its status.
+
+    The node rank zero is on is sampled while the driver runs, whatever the
+    kind: see `_host_figures` for what is added to the results.
+    """
     logger.info("Executing benchmark %s", benchmark_id)
 
     # The mutex spans the run, exactly as it did when this was a whole-set
@@ -384,7 +388,13 @@ def execute_benchmark(benchmark_id: str) -> None:
             driver = DRIVERS.get(kind)
             if driver is None:
                 raise RuntimeError(no_driver_reason(kind))
-            bench_results = driver(record, params)
+            deployment = _deployment_of(record)
+            with _HostSampler(_head_node(deployment)) as host:
+                bench_results = driver(record, params)
+            # Chat results never named their kind; the page sorts by it now.
+            bench_results.setdefault("kind", kind)
+            bench_results.update(_host_figures(host, bench_results, kind))
+            bench_results["ready_seconds"] = _ready_seconds(deployment)
 
             record["status"] = "completed"
             record["completed_at"] = datetime.now(timezone.utc).isoformat()
@@ -404,6 +414,201 @@ def execute_benchmark(benchmark_id: str) -> None:
         # this call owns.
         _upsert_row(record)
         _cache_put(record)
+
+
+# ── What the node did meanwhile ──────────────────────────────────────────────
+
+#: How often the node is asked what it is doing while a benchmark runs. One
+#: reading is one `GetNodeStats` on the node's agent; a second is short enough
+#: that a batch of embeddings is seen at all and long enough to cost nothing.
+HOST_SAMPLE_SECONDS = 1.0
+
+#: What `gpu_energy_wh_per_item` is energy for, by kind. A chat benchmark is
+#: one item: llama-benchy's report carries rates, not a count of generated
+#: tokens, so energy per thousand tokens would be a guess.
+ENERGY_ITEM = {"image": "picture", "video": "clip", "embedding": "request"}
+
+
+def _deployment_of(record: dict) -> dict:
+    """The run a benchmark names, or nothing: a measurement never fails for it."""
+    from spark_pulse import tools  # noqa: PLC0415 — the switched package
+
+    try:
+        found = tools.deploy_dispatch.get_deployment(record.get("deployment_id", ""))
+    except Exception:  # noqa: BLE001
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _head_node(deployment: dict) -> str:
+    """The address of the node rank zero is on; empty when it is this machine.
+
+    The same reading of the record as `readiness.api_host_of`, which the
+    drivers dial: the node sampled is the node asked.
+    """
+    ranks = [r for r in (deployment.get("ranks") or []) if isinstance(r, dict)]
+    head = next((r for r in ranks if r.get("is_head")), ranks[0] if ranks else {})
+    nodes = deployment.get("nodes") or []
+    return str(head.get("node") or (nodes[0] if nodes else "") or "")
+
+
+def _read_host(address: str) -> dict[str, float | None] | None:
+    """One reading of the node at ``address``, through that node's agent.
+
+    Megabytes of memory the node has given out (total less available — on a
+    GB10 the pool is unified and this is the only memory figure there is),
+    how busy its GPUs are, what they draw, and GPU memory where a card
+    reports it. ``None`` when the node cannot be asked; a figure the node
+    does not report is ``None`` in the reading.
+    """
+    from spark_pulse import tools  # noqa: PLC0415 — the switched package
+
+    service = tools.node_service
+    node = service.node_for(address) if address else service.control_node()
+    block = tools.node_stats.for_node(node)
+    if not block.get("reachable"):
+        return None
+    cpu = block.get("cpu") or {}
+    gpus = block.get("gpu") or []
+    busy = [g["utilization"] for g in gpus if g.get("utilization") is not None]
+    power = [g["power_draw"] for g in gpus if g.get("power_draw") is not None]
+    held = [g["memory_used"] for g in gpus if g.get("memory_supported")]
+    total = cpu.get("total") or 0
+    return {
+        "memory_mib": float(total - (cpu.get("available") or 0)) if total else None,
+        "gpu_utilization": sum(busy) / len(busy) if busy else None,
+        "gpu_power_w": float(sum(power)) if power else None,
+        "gpu_memory_mib": float(sum(held)) if held else None,
+    }
+
+
+class _HostSampler:
+    """Readings of one node for as long as the ``with`` block runs.
+
+    ``before`` is read on entry, before the driver sends anything; ``samples``
+    are read by a thread every `HOST_SAMPLE_SECONDS` after that, each stamped
+    with ``time.monotonic()``. A node that does not answer leaves both empty,
+    and the benchmark is none the worse.
+    """
+
+    def __init__(self, address: str, interval: float = HOST_SAMPLE_SECONDS) -> None:
+        self.address = address
+        self.interval = interval
+        self.started = time.monotonic()
+        self.ended = self.started
+        self.before: dict[str, float | None] | None = None
+        self.samples: list[dict[str, Any]] = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, name="benchmark-host-sampler", daemon=True
+        )
+
+    def _read(self) -> dict[str, float | None] | None:
+        try:
+            return _read_host(self.address)
+        except Exception as exc:  # noqa: BLE001 — a reading is never a failure
+            logger.debug("host reading of %s skipped: %s", self.address or "local", exc)
+            return None
+
+    def _run(self) -> None:
+        while True:
+            reading = self._read()
+            if reading and not self._stop.is_set():
+                self.samples.append({"t": time.monotonic(), **reading})
+            if self._stop.wait(self.interval):
+                return
+
+    def __enter__(self) -> "_HostSampler":
+        self.before = self._read()
+        self.started = time.monotonic()
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.ended = time.monotonic()
+        self._stop.set()
+        self._thread.join(timeout=30)
+
+
+def _host_figures(host: _HostSampler, results: dict, kind: str) -> dict[str, Any]:
+    """What the node did while the driver ran, for the results.
+
+    Every figure is ``None`` when it was not read — an unanswering node, a
+    benchmark over before the first reading, a GPU that reports no memory —
+    and never zero. Energy is the GPU's alone (``power_draw``), not the
+    node's: mean power over each measured request times how long it took,
+    averaged over the requests; a request no reading fell inside takes the
+    mean of the whole run. A chat benchmark has no requests of ours to
+    bracket, so its item is the run.
+
+    Each test's ``at`` is rewritten from the driver's clock to seconds since
+    the benchmark began.
+    """
+    samples = host.samples
+
+    def series(key: str) -> list[float]:
+        return [s[key] for s in samples if s.get(key) is not None]
+
+    def mean(values: list[float]) -> float | None:
+        return sum(values) / len(values) if values else None
+
+    def gb(mib: float | None) -> float | None:
+        return round(mib / 1024, 2) if mib is not None else None
+
+    memory = series("memory_mib")
+    peak = max(memory) if memory else None
+    base = (host.before or {}).get("memory_mib")
+    busy = series("gpu_utilization")
+    power = mean(series("gpu_power_w"))
+    gpu_memory = series("gpu_memory_mib")
+
+    tests = [t for t in results.get("tests") or [] if isinstance(t.get("at"), float)]
+    energy: float | None = None
+    if power is not None:
+        if tests:
+            spent = []
+            for test in tests:
+                end = test["at"] + test["seconds"]
+                inside = [
+                    s["gpu_power_w"]
+                    for s in samples
+                    if test["at"] <= s["t"] <= end and s.get("gpu_power_w") is not None
+                ]
+                spent.append((mean(inside) or power) * test["seconds"] / 3600)
+            energy = mean(spent)
+        elif kind not in ENERGY_ITEM:
+            energy = power * (host.ended - host.started) / 3600
+    for test in tests:
+        test["at"] = round(test["at"] - host.started, 2)
+
+    return {
+        "node_memory_peak_gb": gb(peak),
+        "node_memory_rise_gb": (
+            gb(peak - base) if peak is not None and base is not None else None
+        ),
+        "gpu_memory_peak_gb": gb(max(gpu_memory)) if gpu_memory else None,
+        "gpu_utilization_mean": round(mean(busy), 1) if busy else None,
+        "gpu_utilization_peak": round(max(busy), 1) if busy else None,
+        "gpu_power_mean_w": round(power, 1) if power is not None else None,
+        "gpu_energy_wh_per_item": (
+            float(f"{energy:.3g}") if energy is not None else None
+        ),
+        "gpu_energy_item": ENERGY_ITEM.get(kind, "run"),
+        "host_samples": len(samples),
+    }
+
+
+def _ready_seconds(deployment: dict) -> float | None:
+    """How long the run took from its start to answering, off its own record."""
+    began = deployment.get("started_at") or deployment.get("created_at")
+    ready = deployment.get("ready_at")
+    try:
+        took = (
+            datetime.fromisoformat(str(ready)) - datetime.fromisoformat(str(began))
+        ).total_seconds()
+    except (TypeError, ValueError):
+        return None
+    return round(took, 1) if took >= 0 else None
 
 
 #: What a benchmark asks of the engine when the request names nothing. Modest
@@ -666,7 +871,7 @@ def _refusal(response: Any) -> str:
 
 def _one_picture(
     client: Any, base_url: str, model: str, s: dict, timeout: float
-) -> int:
+) -> dict:
     """Ask for one picture; the size of the answer in bytes. Raises on a refusal."""
     body: dict[str, Any] = {
         "model": model,
@@ -683,11 +888,16 @@ def _one_picture(
     response = client.post(f"{base_url}/images/generations", json=body, timeout=timeout)
     if response.status_code != 200:
         raise RuntimeError(f"the engine refused the picture: {_refusal(response)}")
-    return len(response.content)
+    return {"bytes": len(response.content)}
 
 
-def _one_clip(client: Any, base_url: str, model: str, s: dict, timeout: float) -> int:
+def _one_clip(client: Any, base_url: str, model: str, s: dict, timeout: float) -> dict:
     """Make one clip — create the job, wait for it, fetch it; its size in bytes.
+
+    With the size, under ``clip``, whatever of ``seconds``, ``fps`` and
+    ``num_frames`` the finished job said about itself: a request that names
+    only seconds leaves the frame rate to the server, and only the server
+    knows what it chose.
 
     A multipart form, which is what both engines read. The job is polled until
     it leaves ``queued``/``in_progress``; anything but ``completed`` is a
@@ -732,7 +942,57 @@ def _one_clip(client: Any, base_url: str, model: str, s: dict, timeout: float) -
     content = client.get(f"{base_url}/videos/{job}/content", timeout=300)
     if content.status_code != 200:
         raise RuntimeError(f"the clip could not be fetched: {_refusal(content)}")
-    return len(content.content)
+    made: dict[str, Any] = {"bytes": len(content.content)}
+    said = {k: _number(state.get(k)) for k in ("seconds", "fps", "num_frames")}
+    said = {k: v for k, v in said.items() if v}
+    if said:
+        made["clip"] = said
+    return made
+
+
+def _number(value: Any) -> float | None:
+    """``value`` as a number when it is one, or a string that spells one."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _media_speeds(kind: str, settings: dict, tests: list[dict], mean: float) -> dict:
+    """Speeds that follow from what was asked for and how long it took.
+
+    Nothing here is assumed: megapixels need a ``WxH`` size, seconds a step
+    need the step count to have been sent, and a clip's frames are the frames
+    asked for, or its seconds times a frame rate the request or the finished
+    job named. What cannot be worked out is ``None``.
+    """
+    speeds: dict[str, float | None] = {
+        "seconds_per_step": (
+            round(mean / settings["steps"], 3) if settings.get("steps") else None
+        )
+    }
+    if kind == "image":
+        width, _, height = str(settings.get("size") or "").lower().partition("x")
+        pixels = (_number(width) or 0) * (_number(height) or 0)
+        speeds["megapixels_per_second"] = (
+            round(pixels / 1e6 / mean, 3) if pixels and mean else None
+        )
+        return speeds
+    said = next((t["clip"] for t in tests if t.get("clip")), {})
+    fps = settings.get("fps") or said.get("fps")
+    frames = settings.get("num_frames") or said.get("num_frames")
+    length = settings.get("seconds") or said.get("seconds")
+    if not frames and length and fps:
+        frames = length * fps
+    if not length and frames and fps:
+        length = frames / fps
+    speeds["clip_seconds"] = round(length, 2) if length else None
+    speeds["clip_frames"] = int(frames) if frames else None
+    speeds["compute_seconds_per_clip_second"] = (
+        round(mean / length, 2) if length and mean else None
+    )
+    speeds["frames_per_second"] = round(frames / mean, 3) if frames and mean else None
+    return speeds
 
 
 def _summarize_media(
@@ -757,6 +1017,7 @@ def _summarize_media(
         "items_per_minute": round(60.0 / mean, 2) if mean else None,
         "items": len(seconds),
         "warmup_seconds": round(warmup, 2) if warmup is not None else None,
+        **_media_speeds(kind, settings, tests, mean),
         "settings": {k: v for k, v in settings.items() if k != "prompt"},
         "prompt": settings["prompt"],
         "tests": tests,
@@ -788,8 +1049,8 @@ def _run_media(record: dict, params: dict, *, kind: str) -> dict:
 
     def timed(client: Any, model: str) -> dict:
         started = time.monotonic()
-        size = one(client, base_url, model, settings, timeout)
-        return {"seconds": round(time.monotonic() - started, 2), "bytes": size}
+        made = one(client, base_url, model, settings, timeout)
+        return {"seconds": round(time.monotonic() - started, 2), "at": started, **made}
 
     try:
         with httpx.Client() as client:
@@ -934,7 +1195,11 @@ def _run_embedding(record: dict, params: dict) -> dict:
         texts = _embedding_texts(request, settings["batch_size"], settings["words"])
         started = time.monotonic()
         answer = _one_embedding(client, base_url, model, texts, timeout)
-        return {"seconds": round(time.monotonic() - started, 3), **answer}
+        return {
+            "seconds": round(time.monotonic() - started, 3),
+            "at": started,
+            **answer,
+        }
 
     try:
         with httpx.Client() as client:
@@ -1191,11 +1456,28 @@ def get_latest_by_recipe() -> dict[str, dict]:
         return latest
 
 
+def mixed_kinds_reason(runs: Any) -> str | None:
+    """Why ``runs`` cannot be compared, when they measured different kinds.
+
+    A picture's seconds beside a model's tokens is not a comparison, and the
+    figures every kind shares (memory, power, time to ready) would line up as
+    if it were. Results from before a benchmark named its kind are chat.
+    """
+    kinds = sorted({str((b.get("results") or {}).get("kind") or "chat") for b in runs})
+    if len(kinds) < 2:
+        return None
+    return (
+        f"these benchmarks measured different kinds ({', '.join(kinds)}); "
+        "compare runs of one kind"
+    )
+
+
 def compare_runs(ids: list[str]) -> dict | None:
     """Compare multiple benchmark runs against each other.
 
     Returns a dict with all runs and their pairwise differences.
-    Returns None if any run is not found or has no results.
+    Returns None if any run is not found or has no results. Raises
+    ``ValueError`` when the runs measured different kinds.
     """
     with _bench_cache_lock:
         _ensure_cache_loaded()
@@ -1208,6 +1490,9 @@ def compare_runs(ids: list[str]) -> dict | None:
 
     if len(runs) < 2:
         return None
+    reason = mixed_kinds_reason(runs.values())
+    if reason:
+        raise ValueError(reason)
 
     # Build comparison matrix
     comparison: dict[str, dict[str, Any]] = {}

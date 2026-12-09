@@ -1069,7 +1069,8 @@ TOOLS: list[Tool] = [
     Tool(
         "compare_benchmarks",
         "Compare benchmarks",
-        "Compare benchmark runs against each other",
+        "Compare benchmark runs of one kind against each other; runs that "
+        "measured different kinds (chat, image, video, embedding) are refused",
         "POST",
         "/benchmarks/compare",
         properties={"run_ids": _strings("Benchmark ids to compare")},

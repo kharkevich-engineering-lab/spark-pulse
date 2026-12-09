@@ -210,7 +210,10 @@ class TestExecuteBenchmark:
         shape = real._summarize_embedding(
             "m", {"batch_size": 4, "words": 1}, [{"seconds": 1.0, "tokens": 1}], None, 8
         )
-        assert results.keys() == shape.keys()
+        # The summary's own keys, and what the benchmark adds about the node
+        # whatever the kind (`_host_figures`, `_ready_seconds`).
+        host = real._host_figures(real._HostSampler(""), {}, "embedding")
+        assert results.keys() == shape.keys() | host.keys() | {"ready_seconds"}
 
     def test_execute_missing_benchmark_id(self, monkeypatch, _bench_path):
         """execute_benchmark silently does nothing for missing ID."""

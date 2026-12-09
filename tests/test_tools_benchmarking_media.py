@@ -31,6 +31,13 @@ def _keep_simulation_binding():
     tools_pkg.benchmarking = _SIM_BENCHMARKING
 
 
+@pytest.fixture(autouse=True)
+def _no_node_to_ask(monkeypatch, request):
+    """No agent here: a reading is nothing unless a test says what it is."""
+    if request.cls is None or request.cls.__name__ != "TestReadingTheNode":
+        monkeypatch.setattr(benchmarking, "_read_host", lambda address: None)
+
+
 @pytest.fixture()
 def store(tmp_path, monkeypatch):
     path = tmp_path / "benchmarks.json"
@@ -47,9 +54,16 @@ class _Engine:
     """A stand-in engine: records every request and answers as told."""
 
     def __init__(
-        self, *, polls_before_done=1, final="completed", picture_status=200, usage=True
+        self,
+        *,
+        polls_before_done=1,
+        final="completed",
+        picture_status=200,
+        usage=True,
+        said=None,
     ):
         self.usage = usage
+        self.said = said or {}
         self.requests: list[httpx.Request] = []
         self.polls_before_done = polls_before_done
         self.final = final
@@ -71,7 +85,7 @@ class _Engine:
             self._polls += 1
             if self._polls <= self.polls_before_done:
                 return httpx.Response(200, json={"status": "in_progress"})
-            body = {"status": self.final}
+            body = {"status": self.final, **self.said}
             if self.final != "completed":
                 body["error"] = {"message": "out of memory"}
             return httpx.Response(200, json=body)
@@ -156,7 +170,7 @@ class TestWhichDriver:
         _run_of(monkeypatch, serves="speech")
         record = benchmarking.create_benchmark("dep-1")
         benchmarking.execute_benchmark(record["benchmark_id"])
-        assert _finished(record["benchmark_id"])["results"] == {"kind": "speech"}
+        assert _finished(record["benchmark_id"])["results"]["kind"] == "speech"
 
 
 class TestEmbeddings:
@@ -191,7 +205,7 @@ class TestEmbeddings:
         assert results["seconds_per_request"] <= results["seconds_max"]
         for key in ("requests_per_second", "texts_per_second", "tokens_per_second"):
             assert key in results
-        assert results["tests"][0].keys() == {"seconds", "tokens"}
+        assert results["tests"][0].keys() == {"seconds", "at", "tokens"}
         # Generated tokens are not what was measured.
         assert "throughput" not in results and "seconds_per_item" not in results
 
@@ -495,7 +509,353 @@ class TestBesideChatResults:
         )
         benchmarking._reset_cache()
 
-        compared = benchmarking.compare_runs(["chat", "picture"])
+        # They used to share no figure; now every kind carries the node's
+        # memory and power, which would line up as if the runs were alike.
+        with pytest.raises(ValueError, match="different kinds .chat, image."):
+            benchmarking.compare_runs(["chat", "picture"])
 
-        assert compared is not None
-        assert compared["comparison"] == {}
+    def test_runs_of_one_kind_are_still_compared(self, store):
+        results = [
+            {"kind": "image", "seconds_per_item": 2.0, "node_memory_peak_gb": 60.0},
+            {"kind": "image", "seconds_per_item": 4.0, "node_memory_peak_gb": 90.0},
+        ]
+        benchmarking._save(
+            [
+                {
+                    "benchmark_id": bid,
+                    "deployment_id": "d",
+                    "recipe_id": "r",
+                    "recipe_name": bid,
+                    "status": "completed",
+                    "started_at": "2099-01-01T00:00:00+00:00",
+                    "completed_at": "2099-01-01T00:01:00+00:00",
+                    "params": {},
+                    "results": result,
+                }
+                for bid, result in zip(("a", "b"), results)
+            ]
+        )
+        benchmarking._reset_cache()
+
+        compared = benchmarking.compare_runs(["a", "b"])["comparison"]
+
+        assert compared["seconds_per_item"]["differences"]["a_vs_b"] == {
+            "difference_pct": -50.0
+        }
+        assert "node_memory_peak_gb" in compared
+
+
+# ── What the node did meanwhile ──────────────────────────────────────────────
+
+HOST_KEYS = {
+    "node_memory_peak_gb",
+    "node_memory_rise_gb",
+    "gpu_memory_peak_gb",
+    "gpu_utilization_mean",
+    "gpu_utilization_peak",
+    "gpu_power_mean_w",
+    "gpu_energy_wh_per_item",
+    "gpu_energy_item",
+    "host_samples",
+}
+
+
+def _reading(memory=50_000.0, busy=90.0, power=60.0, gpu_memory=None):
+    return {
+        "memory_mib": memory,
+        "gpu_utilization": busy,
+        "gpu_power_w": power,
+        "gpu_memory_mib": gpu_memory,
+    }
+
+
+class _Sampled:
+    """A sampler that has already run: what `_host_figures` is handed."""
+
+    def __init__(self, samples, before=None, started=100.0, ended=160.0):
+        self.samples = samples
+        self.before = before
+        self.started = started
+        self.ended = ended
+
+
+class TestHostFigures:
+    def test_peak_rise_means_and_energy_for_each_request(self):
+        host = _Sampled(
+            [
+                {"t": 101.0, **_reading(memory=51_200.0, busy=80.0, power=40.0)},
+                {"t": 111.0, **_reading(memory=61_440.0, busy=100.0, power=80.0)},
+            ],
+            before=_reading(memory=40_960.0),
+        )
+        # Two requests of 9 s: the first saw 40 W, the second 80 W.
+        results = {
+            "tests": [{"seconds": 9.0, "at": 100.5}, {"seconds": 9.0, "at": 110.5}]
+        }
+
+        figures = benchmarking._host_figures(host, results, "image")
+
+        assert figures == {
+            "node_memory_peak_gb": 60.0,
+            "node_memory_rise_gb": 20.0,
+            # A GB10 reports no GPU memory: absent, not zero.
+            "gpu_memory_peak_gb": None,
+            "gpu_utilization_mean": 90.0,
+            "gpu_utilization_peak": 100.0,
+            "gpu_power_mean_w": 60.0,
+            # (40 W + 80 W) / 2 for 9 s each = 0.15 Wh a picture.
+            "gpu_energy_wh_per_item": 0.15,
+            "gpu_energy_item": "picture",
+            "host_samples": 2,
+        }
+        # The driver's clock is not kept: seconds since the benchmark began.
+        assert [t["at"] for t in results["tests"]] == [0.5, 10.5]
+
+    def test_a_node_that_did_not_answer_leaves_nothing_and_no_zero(self):
+        results = {"tests": [{"seconds": 9.0, "at": 100.5}]}
+
+        figures = benchmarking._host_figures(_Sampled([]), results, "video")
+
+        assert set(figures) == HOST_KEYS
+        assert figures["host_samples"] == 0 and figures["gpu_energy_item"] == "clip"
+        assert all(
+            figures[k] is None for k in HOST_KEYS - {"host_samples", "gpu_energy_item"}
+        )
+
+    def test_a_request_between_two_readings_takes_the_runs_mean_power(self):
+        host = _Sampled([{"t": 101.0, **_reading(power=36.0)}])
+        results = {"tests": [{"seconds": 0.1, "at": 105.0, "tokens": 16}]}
+
+        figures = benchmarking._host_figures(host, results, "embedding")
+
+        assert figures["gpu_energy_wh_per_item"] == 0.001
+        assert figures["gpu_energy_item"] == "request"
+
+    def test_a_chat_benchmark_is_one_item_the_run(self):
+        host = _Sampled([{"t": 101.0, **_reading(power=60.0)}], ended=160.0)
+
+        figures = benchmarking._host_figures(host, {"tests": [{}]}, "chat")
+
+        # 60 W for the minute the tool ran.
+        assert figures["gpu_energy_wh_per_item"] == 1.0
+        assert figures["gpu_energy_item"] == "run"
+
+    def test_gpu_memory_is_a_figure_where_a_card_reports_it(self):
+        host = _Sampled([{"t": 101.0, **_reading(gpu_memory=20_480.0)}])
+
+        figures = benchmarking._host_figures(host, {}, "chat")
+
+        assert figures["gpu_memory_peak_gb"] == 20.0
+
+
+class TestReadingTheNode:
+    def _block(self, **fields):
+        return {
+            "reachable": True,
+            "cpu": {"total": 122_000, "available": 22_000, "used": 99_000},
+            "gpu": [
+                {
+                    "utilization": 96,
+                    "power_draw": 71.5,
+                    "memory_supported": False,
+                    "memory_used": 0,
+                }
+            ],
+            **fields,
+        }
+
+    def test_the_node_rank_zero_is_on_is_asked_through_its_agent(self, monkeypatch):
+        asked = []
+        monkeypatch.setattr(
+            tools_pkg.node_service, "node_for", lambda address: f"node:{address}"
+        )
+        monkeypatch.setattr(
+            tools_pkg.node_stats,
+            "for_node",
+            lambda node: asked.append(node) or self._block(),
+        )
+        run = {
+            "nodes": ["10.0.0.9", "10.0.0.7"],
+            "ranks": [{"node": "10.0.0.9"}, {"node": "10.0.0.7", "is_head": True}],
+        }
+
+        reading = benchmarking._read_host(benchmarking._head_node(run))
+
+        assert asked == ["node:10.0.0.7"]
+        assert reading == {
+            # What the node has given out: total less available.
+            "memory_mib": 100_000.0,
+            "gpu_utilization": 96.0,
+            "gpu_power_w": 71.5,
+            "gpu_memory_mib": None,
+        }
+
+    def test_a_run_that_names_no_node_is_on_this_machine(self, monkeypatch):
+        monkeypatch.setattr(tools_pkg.node_service, "control_node", lambda: "control")
+        asked = []
+        monkeypatch.setattr(
+            tools_pkg.node_stats,
+            "for_node",
+            lambda node: asked.append(node)
+            or self._block(
+                gpu=[
+                    {
+                        "utilization": None,
+                        "power_draw": None,
+                        "memory_supported": True,
+                        "memory_used": 4096,
+                    }
+                ]
+            ),
+        )
+
+        reading = benchmarking._read_host(benchmarking._head_node({}))
+
+        assert asked == ["control"]
+        assert reading["gpu_memory_mib"] == 4096.0
+        assert reading["gpu_utilization"] is None and reading["gpu_power_w"] is None
+
+    def test_an_unreachable_node_is_no_reading(self, monkeypatch):
+        monkeypatch.setattr(tools_pkg.node_service, "control_node", lambda: "control")
+        monkeypatch.setattr(
+            tools_pkg.node_stats,
+            "for_node",
+            lambda node: {"reachable": False, "error": "no stream"},
+        )
+
+        assert benchmarking._read_host("") is None
+
+    def test_a_reading_that_raises_never_fails_the_benchmark(self, monkeypatch):
+        def broken(_address):
+            raise OSError("agent gone")
+
+        monkeypatch.setattr(benchmarking, "_read_host", broken)
+
+        with benchmarking._HostSampler("10.0.0.7", interval=0.01) as host:
+            pass
+
+        assert host.before is None and host.samples == []
+
+
+class TestMeasuredWhileItRuns:
+    def test_a_picture_benchmark_carries_what_the_node_did(
+        self, store, engine, monkeypatch
+    ):
+        engine()
+        _run_of(
+            monkeypatch,
+            serves="image",
+            served_model="org/repo",
+            nodes=["10.0.0.7"],
+            started_at="2026-12-08T10:00:00+00:00",
+            ready_at="2026-12-08T10:01:35.5+00:00",
+        )
+        asked = []
+        monkeypatch.setattr(
+            benchmarking,
+            "_read_host",
+            lambda address: asked.append(address) or _reading(),
+        )
+        record = benchmarking.create_benchmark("dep-1", params={"steps": 4})
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        results = _finished(record["benchmark_id"])["results"]
+        assert set(asked) == {"10.0.0.7"}
+        assert HOST_KEYS <= set(results)
+        assert results["host_samples"] >= 1
+        assert results["node_memory_peak_gb"] == 48.83
+        assert results["node_memory_rise_gb"] == 0.0
+        assert results["gpu_power_mean_w"] == 60.0
+        assert results["ready_seconds"] == 95.5
+        assert all(0 <= t["at"] < 60 for t in results["tests"])
+        # Derived from what was asked for: 1024x1024 and four steps.
+        # (the stand-in engine answers in no time, so the speeds are only named)
+        assert {"megapixels_per_second", "seconds_per_step"} <= set(results)
+
+    def test_a_run_with_no_ready_time_has_no_time_to_ready(
+        self, store, engine, monkeypatch
+    ):
+        engine()
+        _run_of(monkeypatch, serves="embedding", served_model="org/embed")
+        monkeypatch.setattr(benchmarking, "_read_host", lambda address: None)
+        record = benchmarking.create_benchmark("dep-1", params={"requests": 2})
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        results = _finished(record["benchmark_id"])["results"]
+        assert results["ready_seconds"] is None
+        assert results["node_memory_peak_gb"] is None
+        assert results["gpu_energy_wh_per_item"] is None
+        assert results["gpu_energy_item"] == "request"
+
+
+class TestDerivedSpeeds:
+    def test_a_picture_megapixels_a_second_and_seconds_a_step(self):
+        speeds = benchmarking._media_speeds(
+            "image", {"size": "1024x1024", "steps": 4}, [], 2.0
+        )
+
+        assert speeds == {"seconds_per_step": 0.5, "megapixels_per_second": 0.524}
+
+    def test_steps_left_to_the_server_are_not_guessed(self):
+        speeds = benchmarking._media_speeds("image", {"size": "auto"}, [], 2.0)
+
+        assert speeds == {"seconds_per_step": None, "megapixels_per_second": None}
+
+    def test_a_clip_asked_for_in_frames_and_a_rate(self):
+        speeds = benchmarking._media_speeds(
+            "video", {"num_frames": 48, "fps": 24}, [], 96.0
+        )
+
+        assert speeds["clip_seconds"] == 2.0 and speeds["clip_frames"] == 48
+        assert speeds["compute_seconds_per_clip_second"] == 48.0
+        assert speeds["frames_per_second"] == 0.5
+
+    def test_a_clip_asked_for_in_seconds_has_frames_only_if_the_server_says(
+        self, store, engine, monkeypatch
+    ):
+        assert benchmarking._media_speeds("video", {"seconds": 3}, [{}], 60.0) == {
+            "seconds_per_step": None,
+            "clip_seconds": 3,
+            "clip_frames": None,
+            "compute_seconds_per_clip_second": 20.0,
+            "frames_per_second": None,
+        }
+
+        # A finished job that names its rate: the frames follow from it.
+        engine(said={"seconds": "3", "fps": 16})
+        _run_of(monkeypatch, serves="video", served_model="org/video")
+        monkeypatch.setattr(benchmarking, "_read_host", lambda address: None)
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        results = _finished(record["benchmark_id"])["results"]
+        assert results["tests"][0]["clip"] == {"seconds": 3.0, "fps": 16.0}
+        assert results["clip_frames"] == 48 and results["clip_seconds"] == 3
+
+
+class TestTheSimulationAnswersTheSameKeys:
+    @pytest.mark.parametrize("kind", ["image", "video"])
+    def test_media(self, kind, store, engine, monkeypatch):
+        engine()
+        _run_of(monkeypatch, serves=kind, served_model="org/repo")
+        monkeypatch.setattr(benchmarking, "_read_host", lambda address: None)
+        record = benchmarking.create_benchmark("dep-1")
+        benchmarking.execute_benchmark(record["benchmark_id"])
+        real = _finished(record["benchmark_id"])["results"]
+
+        canned = _SIM_BENCHMARKING._media_results(kind, {})
+
+        assert set(canned) == set(real)
+
+    def test_embedding(self, store, engine, monkeypatch):
+        engine()
+        _run_of(monkeypatch, serves="embedding", served_model="org/embed")
+        monkeypatch.setattr(benchmarking, "_read_host", lambda address: None)
+        record = benchmarking.create_benchmark("dep-1")
+        benchmarking.execute_benchmark(record["benchmark_id"])
+        real = _finished(record["benchmark_id"])["results"]
+
+        assert set(_SIM_BENCHMARKING._embedding_results({})) == set(real)

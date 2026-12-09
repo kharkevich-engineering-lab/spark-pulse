@@ -135,13 +135,22 @@ def delete_benchmark(benchmark_id: str) -> dict:
 
 @router.post("/compare")
 def compare_runs(req: CompareRunsRequest):
-    """Compare multiple benchmark runs against each other."""
+    """Compare multiple benchmark runs against each other.
+
+    409 when the runs measured different kinds (chat, pictures, clips,
+    embeddings): each kind has its own figures and they are not comparable.
+    """
     if len(req.run_ids) < 2:
         raise HTTPException(
             status_code=400,
             detail="At least 2 benchmark IDs required for comparison",
         )
-    result = tools.benchmarking.compare_runs(req.run_ids)
+    try:
+        result = tools.benchmarking.compare_runs(req.run_ids)
+    except ValueError as exc:
+        # Runs of different kinds: seconds for a picture are not set beside
+        # tokens a second, and the reason says which kinds were asked for.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if result is None:
         raise HTTPException(status_code=404, detail="One or more benchmarks not found")
     return result

@@ -13,9 +13,12 @@ from filelock import FileLock
 
 from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not re-implemented
     EMBEDDING_DEFAULTS,
+    ENERGY_ITEM,
     MEDIA_DEFAULTS,
     MEDIA_KINDS,
+    _media_speeds,
     benchmark_kind,
+    mixed_kinds_reason,
     no_driver_reason,
 )
 
@@ -35,35 +38,48 @@ _BENCHMARK_MODELS: dict[str, dict] = {
         "throughput": 45.2,
         "latency_ms": 12.3,
         "decode_latency_ms": 7.1,
-        "gpu_memory_gb": 67.4,
-        "gpu_utilization": 94.2,
         "prefill_speed": 320.5,
     },
     "gpt": {
         "throughput": 52.8,
         "latency_ms": 10.1,
         "decode_latency_ms": 5.9,
-        "gpu_memory_gb": 58.1,
-        "gpu_utilization": 91.7,
         "prefill_speed": 385.2,
     },
     "minimax": {
         "throughput": 38.5,
         "latency_ms": 14.7,
         "decode_latency_ms": 8.3,
-        "gpu_memory_gb": 72.3,
-        "gpu_utilization": 88.9,
         "prefill_speed": 290.1,
     },
     "glm": {
         "throughput": 41.3,
         "latency_ms": 13.2,
         "decode_latency_ms": 7.8,
-        "gpu_memory_gb": 62.8,
-        "gpu_utilization": 90.5,
         "prefill_speed": 310.4,
     },
 }
+
+
+def _host_results(kind: str, seconds: float) -> dict[str, Any]:
+    """What a GB10 would have read while ``seconds`` of one item ran.
+
+    The keys the real `_host_figures` and `_ready_seconds` add, with the
+    figures a unified-memory node gives: no GPU memory, node memory instead.
+    """
+    power = 62.0 * (0.95 + random.random() * 0.1)
+    return {
+        "node_memory_peak_gb": 67.4,
+        "node_memory_rise_gb": 1.2,
+        "gpu_memory_peak_gb": None,
+        "gpu_utilization_mean": 91.0,
+        "gpu_utilization_peak": 99.0,
+        "gpu_power_mean_w": round(power, 1),
+        "gpu_energy_wh_per_item": float(f"{power * seconds / 3600:.3g}"),
+        "gpu_energy_item": ENERGY_ITEM.get(kind, "run"),
+        "host_samples": max(1, int(seconds)),
+        "ready_seconds": 95.0,
+    }
 
 
 def tool_status() -> dict[str, Any]:
@@ -142,9 +158,9 @@ def run_benchmark(
             "decode_latency_ms": round(
                 model_results["decode_latency_ms"] * variation, 2
             ),
-            "gpu_memory_gb": round(model_results["gpu_memory_gb"] * variation, 1),
-            "gpu_utilization": round(model_results["gpu_utilization"] * variation, 1),
             "prefill_speed": round(model_results["prefill_speed"] * variation, 1),
+            "kind": "chat",
+            **_host_results("chat", 120.0),
         },
     }
 
@@ -217,6 +233,10 @@ def _media_results(kind: str, params: dict) -> dict:
     for key in ("size", "seconds"):
         if key in defaults and "num_frames" not in settings:
             settings.setdefault(key, defaults[key])
+    tests = [
+        {"seconds": s, "at": round(i * base, 2), "bytes": 150000}
+        for i, s in enumerate(seconds)
+    ]
     return {
         "tool": "spark-pulse",
         "kind": kind,
@@ -229,9 +249,11 @@ def _media_results(kind: str, params: dict) -> dict:
         "warmup_seconds": (
             round(base * 1.4, 2) if params.get("warmup", defaults["warmup"]) else None
         ),
+        **_media_speeds(kind, settings, tests, mean),
         "settings": settings,
         "prompt": str(params.get("prompt") or defaults["prompt"]),
-        "tests": [{"seconds": s, "bytes": 150000} for s in seconds],
+        "tests": tests,
+        **_host_results(kind, mean),
     }
 
 
@@ -265,7 +287,11 @@ def _embedding_results(params: dict) -> dict:
             round(0.006 * batch, 3) if params.get("warmup", d["warmup"]) else None
         ),
         "settings": {"batch_size": batch, "words": words},
-        "tests": [{"seconds": s, "tokens": per_text_tokens * batch} for s in seconds],
+        "tests": [
+            {"seconds": s, "at": round(i * 0.07, 2), "tokens": per_text_tokens * batch}
+            for i, s in enumerate(seconds)
+        ],
+        **_host_results("embedding", total / count),
     }
 
 
@@ -399,6 +425,9 @@ def compare_runs(ids: list[str]) -> dict | None:
 
     if len(runs) < 2:
         return None
+    reason = mixed_kinds_reason(runs.values())
+    if reason:
+        raise ValueError(reason)
 
     comparison: dict[str, dict[str, Any]] = {}
     all_metric_keys: set[str] = set()
