@@ -45,6 +45,8 @@ What is left is the total, less those claims, less 4 GiB for the host itself (th
 
 ### Does the model fit inside its fraction?
 
+An engine that maps no fraction has no claim to read before it has run: an image or video server (SGLang Diffusion, vLLM-Omni) loads what the model needs and says nothing in advance, and the size of the weights on disk does not predict it (a repository holds variants and encoders the engine never loads, and 32-bit files are loaded as 16-bit: measured footprints ran from a third of the bytes on disk to a little over all of them). So its **first** run is not judged; the footprint sampler records what it held, and every later plan of the same thing carries that as its claim (`claim_source: observed`) and is refused when the node cannot hold it. The refusal says what a run of it was seen holding, and does not suggest a fraction, a context length or a batch the engine does not have.
+
 Fitting beside the others is half the question; the model then has to fit in the fraction it was given. vLLM sizes its KV cache from what is left of the fraction after the weights and refuses — *no available memory for the cache blocks* — after the load. The pre-flight's **GPU memory** line estimates weights (measured from the snapshot on the node) plus the KV cache at the run's context, and when that is more than the fraction it says by how much and offers the two ways down: the smallest fraction that holds it (a one-click value in the preview, when that much is left beside the others) and the longest context that fits in the fraction as given.
 
 ### Checked again at the launch

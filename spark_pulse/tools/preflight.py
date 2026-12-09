@@ -1935,6 +1935,25 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
         claim = int(entry.get("claim_bytes") or 0)
         left = int(entry.get("left_bytes") or 0)
         outside = _held_text(entry) or "no run of ours is on it"
+        if entry.get("claim_fraction") is None:
+            # An engine that maps no fraction (an image or video server, among
+            # others) has nothing to lower: its claim is what a run of the
+            # same thing was seen holding, and the way down is another model.
+            return [
+                _check(
+                    CHECK_MEMORY,
+                    title,
+                    target,
+                    STATUS_FAIL,
+                    f"{outside}; {_gib(left)} is free and a run of this was "
+                    f"seen holding {_gib(claim)}",
+                    "Free the memory on the node — a download, a container "
+                    "started by hand, the desktop — or run a smaller or more "
+                    "tightly quantised build of the model. This engine takes "
+                    "no memory fraction to lower.",
+                    **detail,
+                )
+            ]
         return [
             _check(
                 CHECK_MEMORY,
@@ -1993,7 +2012,14 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
                 f"{held}; {_gib(left)} is left and this run needs about "
                 f"{_gib(claim)}"
             )
-            remedy = "Lower max_model_len or max_num_seqs, or stop a run on this node."
+            # A context length and a batch are a language model's knobs; a
+            # run that serves pictures or video has neither.
+            remedy = (
+                "Lower max_model_len or max_num_seqs, or stop a run on this node."
+                if str(ctx.plan.get("serves") or "chat") in ("chat", "embedding")
+                else "Stop a run on this node, or run a smaller or more tightly "
+                "quantised build of the model."
+            )
         return [
             _check(CHECK_MEMORY, title, target, STATUS_FAIL, observed, remedy, **detail)
         ]
@@ -2012,9 +2038,18 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
                 target,
                 STATUS_WARN,
                 f"{held}; {_gib(left)} is left on the known claims, but {missing}",
-                "The budget is incomplete, so the engine's own startup check "
-                "decides. Check the node's agent, or keep "
-                "gpu_memory_utilization well under the known room.",
+                (
+                    "The budget is incomplete, so the engine's own startup check "
+                    "decides. Check the node's agent, or keep "
+                    "gpu_memory_utilization well under the known room."
+                    if unknown or claim_fraction is not None
+                    # Every co-tenant is sized and only this run is not: its
+                    # engine maps no fraction and nothing could estimate it.
+                    else "No run of this has been measured yet and its engine "
+                    "takes no memory fraction, so there is nothing to judge it "
+                    "by: the first run is the measurement, and the next plan "
+                    "of it is held to what that run was seen holding."
+                ),
                 **detail,
             )
         ]
