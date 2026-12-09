@@ -2577,6 +2577,27 @@ mod tests {
         .await
     }
 
+    #[test]
+    fn scratch_directories_made_at_the_same_moment_never_share_a_name() {
+        // Two installs in one process asked for one name when the clock did
+        // not tick between them: the second failed with "File exists".
+        let handles: Vec<_> = (0..16)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    (0..40)
+                        .map(|_| Work::create(false).expect("a scratch directory"))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let made: Vec<Work> = handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect();
+        let names: std::collections::HashSet<_> = made.iter().map(|w| w.path.clone()).collect();
+        assert_eq!(names.len(), made.len());
+    }
+
     #[tokio::test]
     async fn a_dry_run_plans_every_step_and_writes_nothing() {
         let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
