@@ -1019,7 +1019,9 @@ TOOLS: list[Tool] = [
     Tool(
         "latest_benchmarks_by_recipe",
         "Latest benchmark per recipe",
-        "The newest benchmark result for each recipe",
+        "The newest benchmark result for each recipe, keyed by recipe id; a "
+        "recipe measured on a second engine has that result too, keyed "
+        "<recipe id>@<engine>",
         "GET",
         "/benchmarks/latest-by-recipe",
         read_only=True,
@@ -1061,7 +1063,7 @@ TOOLS: list[Tool] = [
                 "llama-benchy parameters for a chat run; for pictures or clips: "
                 "requests, size, steps, guidance_scale, warmup, prompt, timeout, "
                 "and for clips seconds or num_frames with fps; for embeddings: "
-                "requests, batch_size, words, warmup, timeout"
+                "requests, min_seconds, batch_size, words, warmup, timeout"
             ),
         },
         required=("deployment_id",),

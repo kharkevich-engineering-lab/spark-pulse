@@ -351,6 +351,7 @@ describe("BenchmarksPanel", () => {
   describe("summary", () => {
     const HOST = {
       node_memory_peak_gb: 60.2,
+      gpu_memory_peak_gb: 20.4,
       gpu_utilization_mean: 88.6,
       gpu_power_mean_w: 61.4,
       gpu_energy_wh_per_item: 2.04,
@@ -406,6 +407,7 @@ describe("BenchmarksPanel", () => {
           texts_per_second: 212.34,
           tokens_per_second: 35312.4,
           seconds_per_request: 0.0754,
+          dimensions: 2560,
           settings: { batch_size: 16, words: 128 },
           ...HOST,
           gpu_energy_wh_per_item: 0.00128,
@@ -425,6 +427,8 @@ describe("BenchmarksPanel", () => {
       expect(table.getByText("42.3")).toBeInTheDocument();
       // What the node did meanwhile, which every kind's table ends with.
       expect(table.getByText("60.2 GB")).toBeInTheDocument();
+      expect(table.getByRole("columnheader", { name: "Peak GPU memory" })).toBeInTheDocument();
+      expect(table.getByText("20.4 GB")).toBeInTheDocument();
       expect(table.getByText("89%")).toBeInTheDocument();
       expect(table.getByText("61 W")).toBeInTheDocument();
       expect(table.getByText("2.04 Wh")).toBeInTheDocument();
@@ -466,6 +470,8 @@ describe("BenchmarksPanel", () => {
       expect(embedding.getByText("0.075 s")).toBeInTheDocument();
       expect(embedding.getByText("0.0013 Wh")).toBeInTheDocument();
       expect(embedding.getByRole("columnheader", { name: "GPU energy / request" })).toBeInTheDocument();
+      expect(embedding.getByRole("columnheader", { name: "Vector size" })).toBeInTheDocument();
+      expect(embedding.getByText("2560")).toBeInTheDocument();
 
       const chat = within(screen.getByTestId("summary-chat"));
       expect(chat.getByText("Qwen3 8B")).toBeInTheDocument();
@@ -516,7 +522,98 @@ describe("BenchmarksPanel", () => {
 
       const table = within(screen.getByTestId("summary-chat"));
       expect(table.getByText("bundled/qwen3-8b")).toBeInTheDocument();
-      expect(table.getAllByText("—").length).toBe(9);
+      expect(table.getAllByText("—").length).toBe(10);
+    });
+
+    /** FLUX.2 klein 9B was measured on SGLang and then on vLLM-Omni, and the
+     *  summary showed only the later. The server answers a row for each
+     *  engine; the engine is named where a recipe has more than one row, and
+     *  nowhere else. */
+    it("gives a recipe measured on two engines a row for each, named by engine", async () => {
+      const klein = (engine: string, seconds: number) =>
+        run({
+          recipe_id: "oci-flux.2-klein-9b",
+          recipe_name: "FLUX.2 klein 9B",
+          results: { kind: "image", engine, seconds_per_item: seconds, ...HOST },
+        });
+      vi.mocked(fetchLatestByRecipe).mockResolvedValue({
+        "oci-flux.2-klein-9b": klein("vllm-omni", 4.86),
+        "oci-flux.2-klein-9b@sglang-diffusion": klein("sglang-diffusion", 4.3),
+        "oci-z-image": run({
+          recipe_id: "oci-z-image",
+          recipe_name: "Z-Image Turbo",
+          results: { kind: "image", engine: "sglang-diffusion", seconds_per_item: 6.9, ...HOST },
+        }),
+      });
+      render(<Harness />);
+
+      await userEvent.click(await screen.findByRole("tab", { name: /Summary/ }));
+
+      const pictures = within(screen.getByTestId("summary-image"));
+      expect(pictures.getAllByText("FLUX.2 klein 9B")).toHaveLength(2);
+      const omni = within(pictures.getByTestId("summary-row-oci-flux.2-klein-9b"));
+      expect(omni.getByText("vllm-omni")).toBeInTheDocument();
+      expect(omni.getByText("4.9 s")).toBeInTheDocument();
+      const sglang = within(
+        pictures.getByTestId("summary-row-oci-flux.2-klein-9b@sglang-diffusion"),
+      );
+      expect(sglang.getByText("sglang-diffusion")).toBeInTheDocument();
+      expect(sglang.getByText("4.3 s")).toBeInTheDocument();
+      // One row, one engine: the name alone says which run it is.
+      const single = within(pictures.getByTestId("summary-row-oci-z-image"));
+      expect(single.queryByText("sglang-diffusion")).toBeNull();
+    });
+
+    /** A clip asked for in seconds names no frame size; the size the clip
+     *  came back with is shown, and the size asked for wins where there is one. */
+    it("shows the frame size a clip came back with when none was asked for", async () => {
+      const clip = (results: Record<string, unknown>) =>
+        run({ recipe_name: "clip", results: { kind: "video", ...results } });
+      vi.mocked(fetchLatestByRecipe).mockResolvedValue({
+        made: clip({ clip_size: "832x480", settings: { seconds: 3 } }),
+        asked: clip({ clip_size: "832x480", settings: { seconds: 3, size: "1280x704" } }),
+      });
+      render(<Harness />);
+
+      await userEvent.click(await screen.findByRole("tab", { name: /Summary/ }));
+
+      expect(
+        within(screen.getByTestId("summary-row-made")).getByText("832x480"),
+      ).toBeInTheDocument();
+      const asked = within(screen.getByTestId("summary-row-asked"));
+      expect(asked.getByText("1280x704")).toBeInTheDocument();
+      expect(asked.queryByText("832x480")).toBeNull();
+    });
+
+    /** bge-m3 answered twenty requests in a second: the node was read once,
+     *  and the row said 0% busy and 12 W. One or two readings are no figure;
+     *  memory is a level and still stands. */
+    it("writes a dash for the GPU's work when the node was barely read", async () => {
+      vi.mocked(fetchLatestByRecipe).mockResolvedValue({
+        "custom-bge-m3": run({
+          recipe_name: "bge-m3",
+          results: {
+            kind: "embedding",
+            texts_per_second: 321.9,
+            node_memory_peak_gb: 13.8,
+            gpu_memory_peak_gb: 1.6,
+            gpu_utilization_mean: 0,
+            gpu_power_mean_w: 12.1,
+            gpu_energy_wh_per_item: 0.00017,
+            host_samples: 1,
+          },
+        }),
+      });
+      render(<Harness />);
+
+      await userEvent.click(await screen.findByRole("tab", { name: /Summary/ }));
+
+      const row = within(screen.getByTestId("summary-row-custom-bge-m3"));
+      expect(row.getByText("13.8 GB")).toBeInTheDocument();
+      expect(row.getByText("1.6 GB")).toBeInTheDocument();
+      expect(row.queryByText("0%")).toBeNull();
+      expect(row.queryByText("12 W")).toBeNull();
+      expect(row.queryByText("0.00017 Wh")).toBeNull();
     });
 
     it("says the summary is empty rather than showing an empty table", async () => {

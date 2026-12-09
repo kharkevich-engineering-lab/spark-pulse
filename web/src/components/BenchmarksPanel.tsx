@@ -96,6 +96,26 @@ const setting = (key: string) => (results: Results) => {
   return typeof value === "number" || typeof value === "string" ? String(value) : DASH;
 };
 
+/** A clip's frame size: the one asked for, else the one the clip itself has. */
+function clipSize(results: Results) {
+  const asked = setting("size")(results);
+  const made = results?.clip_size;
+  return asked !== DASH ? asked : typeof made === "string" && made ? made : DASH;
+}
+
+/** Fewer readings of the node than this say nothing of how busy its GPU was:
+ *  the server leaves those figures out (`MIN_HOST_SAMPLES`), and a result
+ *  stored before it did still carries them — 0% and 12 W off one reading. */
+const MIN_HOST_SAMPLES = 3;
+
+/** A figure about the GPU's work, or a dash when the node was barely read. */
+const whileRead =
+  (cell: (results: Results) => string) =>
+  (results: Results) => {
+    const samples = results?.host_samples;
+    return typeof samples === "number" && samples < MIN_HOST_SAMPLES ? DASH : cell(results);
+  };
+
 /** Fastest to slowest, when more than one was timed. */
 function range(results: Results) {
   const low = results?.seconds_min;
@@ -129,9 +149,10 @@ function energy(results: Results) {
  *  the energy is for. */
 const host = (energyLabel: string): Column[] => [
   { label: "benchmarking.colPeakMemory", cell: figure("node_memory_peak_gb", 1, " GB") },
-  { label: "benchmarking.colGpuBusy", cell: figure("gpu_utilization_mean", 0, "%") },
-  { label: "benchmarking.colGpuPower", cell: figure("gpu_power_mean_w", 0, " W") },
-  { label: energyLabel, cell: energy },
+  { label: "benchmarking.colGpuMemory", cell: figure("gpu_memory_peak_gb", 1, " GB") },
+  { label: "benchmarking.colGpuBusy", cell: whileRead(figure("gpu_utilization_mean", 0, "%")) },
+  { label: "benchmarking.colGpuPower", cell: whileRead(figure("gpu_power_mean_w", 0, " W")) },
+  { label: energyLabel, cell: whileRead(energy) },
   { label: "benchmarking.colReady", cell: figure("ready_seconds", 0, " s") },
 ];
 
@@ -158,7 +179,7 @@ const COLUMNS: Record<Kind, Column[]> = {
   video: [
     { label: "benchmarking.colPerClip", cell: figure("seconds_per_item", 1, " s") },
     { label: "benchmarking.colClipLength", cell: clipLength },
-    { label: "benchmarking.size", cell: setting("size") },
+    { label: "benchmarking.size", cell: clipSize },
     { label: "benchmarking.steps", cell: setting("steps") },
     { label: "benchmarking.colComputePerSecond", cell: figure("compute_seconds_per_clip_second", 1, " s") },
     { label: "benchmarking.colFramesPerSecond", cell: figure("frames_per_second", 2) },
@@ -171,6 +192,7 @@ const COLUMNS: Record<Kind, Column[]> = {
     { label: "benchmarking.colPerRequest", cell: figure("seconds_per_request", 3, " s") },
     { label: "benchmarking.batchSize", cell: setting("batch_size") },
     { label: "benchmarking.textWords", cell: setting("words") },
+    { label: "benchmarking.colDimensions", cell: figure("dimensions", 0) },
     ...host("benchmarking.colEnergyRequest"),
   ],
 };
@@ -435,6 +457,16 @@ export default function BenchmarksPanel({
 
   const renderSummary = () => {
     const latest = Object.entries(latestByRecipe ?? {});
+    // A recipe measured on more than one engine has a row for each, and the
+    // engine is then what tells its rows apart.
+    const rowsOf = new Map<string, number>();
+    for (const [, bench] of latest) {
+      rowsOf.set(bench.recipe_id, (rowsOf.get(bench.recipe_id) ?? 0) + 1);
+    }
+    const engineOf = (bench: BenchmarkResult) => {
+      const engine = (bench.results as Results)?.engine;
+      return (rowsOf.get(bench.recipe_id) ?? 0) > 1 && typeof engine === "string" ? engine : null;
+    };
     // One table for each kind that has a row; a kind nobody measured is not drawn.
     const groups = KINDS.map((group) => ({
       ...group,
@@ -462,9 +494,12 @@ export default function BenchmarksPanel({
               {groups.map(({ kind, title, rows }) => (
                 <section key={kind} className="space-y-2">
                   {heading(title)}
-                  {rows.map(([recipeId, bench]) => (
-                    <div key={recipeId} className="rounded-md border border-line bg-surface p-4">
-                      <p className="truncate font-medium">{bench.recipe_name || recipeId}</p>
+                  {rows.map(([rowKey, bench]) => (
+                    <div key={rowKey} className="rounded-md border border-line bg-surface p-4">
+                      <p className="truncate font-medium">{bench.recipe_name || bench.recipe_id}</p>
+                      {engineOf(bench) && (
+                        <p className="truncate text-[13px] text-muted">{engineOf(bench)}</p>
+                      )}
                       <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[13px]">
                         {COLUMNS[kind].map((column) => (
                           <div key={column.label} className="flex justify-between gap-2">
@@ -500,10 +535,15 @@ export default function BenchmarksPanel({
                       <Th>{t("benchmarking.colBenchmarked")}</Th>
                     </THead>
                     <tbody>
-                      {rows.map(([recipeId, bench]) => (
-                        <Tr key={recipeId}>
+                      {rows.map(([rowKey, bench]) => (
+                        <Tr key={rowKey} data-testid={`summary-row-${rowKey}`}>
                           <Td className="max-w-[220px] truncate font-medium">
-                            {bench.recipe_name || recipeId}
+                            {bench.recipe_name || bench.recipe_id}
+                            {engineOf(bench) && (
+                              <span className="block truncate text-[13px] font-normal text-muted">
+                                {engineOf(bench)}
+                              </span>
+                            )}
                           </Td>
                           {COLUMNS[kind].map((column) => (
                             <Td key={column.label} numeric>

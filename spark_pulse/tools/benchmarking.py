@@ -16,6 +16,7 @@ import functools
 import json
 import logging
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,7 @@ import uuid
 from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Iterator
 
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
@@ -393,6 +394,11 @@ def execute_benchmark(benchmark_id: str) -> None:
                 bench_results = driver(record, params)
             # Chat results never named their kind; the page sorts by it now.
             bench_results.setdefault("kind", kind)
+            # The engine the run is on, so the summary can tell one recipe's
+            # engines apart. Left out when the run's record does not say.
+            engine = str(deployment.get("engine") or "")
+            if engine:
+                bench_results.setdefault("engine", engine)
             bench_results.update(_host_figures(host, bench_results, kind))
             bench_results["ready_seconds"] = _ready_seconds(deployment)
 
@@ -427,6 +433,13 @@ HOST_SAMPLE_SECONDS = 1.0
 #: one item: llama-benchy's report carries rates, not a count of generated
 #: tokens, so energy per thousand tokens would be a guess.
 ENERGY_ITEM = {"image": "picture", "video": "clip", "embedding": "request"}
+
+#: Fewer readings than this say nothing about how busy the GPU was or what it
+#: drew: one reading of a benchmark that lasted a second is the moment before
+#: the work or after it (a GB10 read 0% and 12 W under an embedding model that
+#: was answering 320 texts a second). Memory is a level, not a rate, and one
+#: reading of it stands.
+MIN_HOST_SAMPLES = 3
 
 
 def _deployment_of(record: dict) -> dict:
@@ -543,7 +556,8 @@ def _host_figures(host: _HostSampler, results: dict, kind: str) -> dict[str, Any
 
     Every figure is ``None`` when it was not read — an unanswering node, a
     benchmark over before the first reading, a GPU that reports no memory —
-    and never zero. Energy is the GPU's alone (``power_draw``), not the
+    and never zero. How busy the GPU was, what it drew and the energy that
+    follows are ``None`` under `MIN_HOST_SAMPLES` readings. Energy is the GPU's alone (``power_draw``), not the
     node's: mean power over each measured request times how long it took,
     averaged over the requests; a request no reading fell inside takes the
     mean of the whole run. A chat benchmark has no requests of ours to
@@ -566,8 +580,9 @@ def _host_figures(host: _HostSampler, results: dict, kind: str) -> dict[str, Any
     memory = series("memory_mib")
     peak = max(memory) if memory else None
     base = (host.before or {}).get("memory_mib")
-    busy = series("gpu_utilization")
-    power = mean(series("gpu_power_w"))
+    enough = len(samples) >= MIN_HOST_SAMPLES
+    busy = series("gpu_utilization") if enough else []
+    power = mean(series("gpu_power_w")) if enough else None
     gpu_memory = series("gpu_memory_mib")
 
     tests = [t for t in results.get("tests") or [] if isinstance(t.get("at"), float)]
@@ -902,10 +917,10 @@ def _one_picture(
 def _one_clip(client: Any, base_url: str, model: str, s: dict, timeout: float) -> dict:
     """Make one clip — create the job, wait for it, fetch it; its size in bytes.
 
-    With the size, under ``clip``, whatever of ``seconds``, ``fps`` and
-    ``num_frames`` the finished job said about itself: a request that names
-    only seconds leaves the frame rate to the server, and only the server
-    knows what it chose.
+    With the size in bytes, under ``clip``, whatever of ``size``, ``seconds``,
+    ``fps`` and ``num_frames`` the clip file and the finished job say: a
+    request that names only seconds leaves the frame size and rate to the
+    server, and only what it made knows what it chose. See `_clip_facts`.
 
     A multipart form, which is what both engines read. The job is polled until
     it leaves ``queued``/``in_progress``; anything but ``completed`` is a
@@ -951,11 +966,87 @@ def _one_clip(client: Any, base_url: str, model: str, s: dict, timeout: float) -
     if content.status_code != 200:
         raise RuntimeError(f"the clip could not be fetched: {_refusal(content)}")
     made: dict[str, Any] = {"bytes": len(content.content)}
-    said = {k: _number(state.get(k)) for k in ("seconds", "fps", "num_frames")}
+    said: dict[str, Any] = {
+        k: _number(state.get(k)) for k in ("seconds", "fps", "num_frames")
+    }
+    if isinstance(state.get("size"), str):
+        said["size"] = state["size"]
+    # The file over the job: the job repeats what was asked, the file is what
+    # was made (three seconds asked of LTX-2.5 came back as 65 frames, 2.7 s).
+    said.update(_clip_facts(content.content))
     said = {k: v for k, v in said.items() if v}
     if said:
         made["clip"] = said
     return made
+
+
+_MP4_PARENTS = frozenset({b"moov", b"trak", b"mdia", b"minf", b"stbl"})
+
+
+def _mp4_boxes(data: bytes, start: int, end: int) -> Iterator[tuple[bytes, int, int]]:
+    """The boxes between ``start`` and ``end``: each one's type and body span."""
+    while start + 8 <= end:
+        size, kind = struct.unpack_from(">I4s", data, start)
+        head = 8
+        if size == 1:
+            (size,) = struct.unpack_from(">Q", data, start + 8)
+            head = 16
+        elif size == 0:
+            size = end - start
+        if size < head or start + size > end:
+            return
+        yield kind, start + head, start + size
+        start += size
+
+
+def _clip_facts(data: bytes) -> dict[str, Any]:
+    """What an MP4 says of its video track: ``size``, frames, seconds, fps.
+
+    Read off the file the engine returned, because a request that names only
+    seconds leaves the frame size and rate to the server and neither engine's
+    job says what it chose (LTX-2.5 on SGLang named no frames at all). The
+    track header gives the frame size, the media header its length, and the
+    sample table the count of frames. Whatever is not an MP4, or is one this
+    does not follow, is ``{}``: nothing is guessed.
+    """
+    found: dict[str, Any] = {}
+
+    def walk(start: int, end: int, track: dict[str, Any] | None) -> None:
+        for kind, a, b in _mp4_boxes(data, start, end):
+            if kind == b"trak":
+                inner: dict[str, Any] = {}
+                walk(a, b, inner)
+                if inner.get("handler") == b"vide":
+                    found.update(inner)
+            elif kind in _MP4_PARENTS:
+                walk(a, b, track)
+            elif track is None:
+                continue
+            elif kind == b"tkhd":
+                width, height = struct.unpack_from(">II", data, b - 8)
+                track["size"] = f"{width >> 16}x{height >> 16}"
+            elif kind == b"hdlr":
+                track["handler"] = data[a + 8 : a + 12]
+            elif kind == b"mdhd":
+                fmt, at = (">IQ", a + 20) if data[a] == 1 else (">II", a + 12)
+                scale, ticks = struct.unpack_from(fmt, data, at)
+                if scale:
+                    track["seconds"] = ticks / scale
+            elif kind == b"stts":
+                (entries,) = struct.unpack_from(">I", data, a + 4)
+                track["num_frames"] = sum(
+                    struct.unpack_from(">I", data, a + 8 + 8 * n)[0]
+                    for n in range(entries)
+                )
+
+    try:
+        walk(0, len(data), None)
+    except (struct.error, IndexError):
+        return {}
+    found.pop("handler", None)
+    if found.get("seconds") and found.get("num_frames"):
+        found["fps"] = round(found["num_frames"] / found["seconds"], 3)
+    return found
 
 
 def _number(value: Any) -> float | None:
@@ -971,8 +1062,10 @@ def _media_speeds(kind: str, settings: dict, tests: list[dict], mean: float) -> 
 
     Nothing here is assumed: megapixels need a ``WxH`` size, seconds a step
     need the step count to have been sent, and a clip's frames are the frames
-    asked for, or its seconds times a frame rate the request or the finished
-    job named. What cannot be worked out is ``None``.
+    made — read off the clip file or named by its finished job — or, where
+    neither says, the frames asked for, or seconds times a frame rate the
+    request named. ``clip_size`` is the frame size the same way. What cannot
+    be worked out is ``None``.
     """
     speeds: dict[str, float | None] = {
         "seconds_per_step": (
@@ -987,13 +1080,15 @@ def _media_speeds(kind: str, settings: dict, tests: list[dict], mean: float) -> 
         )
         return speeds
     said = next((t["clip"] for t in tests if t.get("clip")), {})
-    fps = settings.get("fps") or said.get("fps")
-    frames = settings.get("num_frames") or said.get("num_frames")
-    length = settings.get("seconds") or said.get("seconds")
+    # What was made over what was asked, where the clip or its job said.
+    fps = said.get("fps") or settings.get("fps")
+    frames = said.get("num_frames") or settings.get("num_frames")
+    length = said.get("seconds") or settings.get("seconds")
     if not frames and length and fps:
         frames = length * fps
     if not length and frames and fps:
         length = frames / fps
+    speeds["clip_size"] = said.get("size") or settings.get("size") or None
     speeds["clip_seconds"] = round(length, 2) if length else None
     speeds["clip_frames"] = int(frames) if frames else None
     speeds["compute_seconds_per_clip_second"] = (
@@ -1080,16 +1175,22 @@ def _run_media(record: dict, params: dict, *, kind: str) -> dict:
 
 # ── Embeddings ───────────────────────────────────────────────────────────────
 
-#: What an embedding benchmark asks for when the request names nothing: twenty
-#: requests of sixteen texts of about 128 words each, after one that is thrown
-#: away. Seconds, not minutes, on a GB10.
+#: What an embedding benchmark asks for when the request names nothing: at
+#: least twenty requests of sixteen texts of about 128 words each, after one
+#: that is thrown away, and for at least ``min_seconds``. Twenty requests alone
+#: were over in a second on a small model (bge-m3 on a GB10), before the node
+#: had been read twice; ten seconds is ten readings and still not a wait.
 EMBEDDING_DEFAULTS: dict[str, Any] = {
     "requests": 20,
+    "min_seconds": 10,
     "batch_size": 16,
     "words": 128,
     "warmup": True,
     "timeout": 120,
 }
+
+#: The most requests one embedding benchmark sends, asked for or not.
+EMBEDDING_MAX_REQUESTS = 1000
 
 _EMBEDDING_WORDS = (
     "the cluster serves a model from memory that the processor and the "
@@ -1179,7 +1280,8 @@ def _run_embedding(record: dict, params: dict) -> dict:
 
     One request after another, as the media driver does: what is measured is
     the server's time for a batch, and the batch is where an embedding server
-    is parallel. The first request is a warm-up and is not counted.
+    is parallel. The first request is a warm-up and is not counted. At least
+    ``requests`` are sent, and more until ``min_seconds`` have passed.
     """
     import httpx  # noqa: PLC0415 — as `readiness` imports it
 
@@ -1194,7 +1296,10 @@ def _run_embedding(record: dict, params: dict) -> dict:
     def whole(key: str, most: int) -> int:
         return max(1, min(int(params.get(key) or d[key]), most))
 
-    count = whole("requests", 1000)
+    count = whole("requests", EMBEDDING_MAX_REQUESTS)
+    at_least = max(
+        0.0, min(float(params.get("min_seconds", d["min_seconds"]) or 0), 600.0)
+    )
     settings = {"batch_size": whole("batch_size", 1024), "words": whole("words", 8192)}
     warm = bool(params.get("warmup", d["warmup"]))
     timeout = float(params.get("timeout") or d["timeout"])
@@ -1221,7 +1326,16 @@ def _run_embedding(record: dict, params: dict) -> dict:
             )
             # Request numbers start after the warm-up's, so no text repeats.
             warmup = timed(client, model, 0)["seconds"] if warm else None
-            tests = [timed(client, model, n + 1) for n in range(count)]
+            began = time.monotonic()
+            tests: list[dict] = []
+            # The requests asked for, then more until `min_seconds` have
+            # passed — never past the cap, so a server that answers in no
+            # time at all still ends.
+            while len(tests) < count or (
+                time.monotonic() - began < at_least
+                and len(tests) < EMBEDDING_MAX_REQUESTS
+            ):
+                tests.append(timed(client, model, len(tests) + 1))
     except httpx.HTTPError as exc:
         raise RuntimeError(f"the engine at {base_url} did not answer: {exc}") from exc
     dimensions = tests[0].pop("dimensions")
@@ -1442,26 +1556,51 @@ def get_recipe_latest(recipe_id: str) -> dict | None:
         return None
 
 
-def get_latest_by_recipe() -> dict[str, dict]:
-    """Return the latest completed benchmark for each recipe.
+def latest_rows(benchmarks: Iterable[dict]) -> dict[str, dict]:
+    """The newest completed benchmark of each recipe on each engine.
 
-    Returns a dict keyed by recipe_id.
+    Keyed by recipe id for the newest of a recipe, as it always was, so a
+    reader that looks a recipe up finds what it found before. A recipe that
+    was also measured on another engine has that engine's newest result too,
+    keyed ``<recipe id>@<engine>``: FLUX.2 klein on SGLang and on vLLM-Omni
+    are two rows, where the later run used to replace the earlier.
+
+    A result from before a benchmark named its engine (no ``engine`` in its
+    results) stands for its recipe only while no result names one: it cannot
+    be told from the engines that do, and a stale row beside them would read
+    as a third engine.
     """
+    newest: dict[tuple[str, str], dict] = {}
+    for b in benchmarks:
+        rid = b.get("recipe_id")
+        if not rid or not b.get("results") or b.get("status") != "completed":
+            continue
+        key = (rid, str(b["results"].get("engine") or ""))
+        if key not in newest or b.get("started_at", "") > newest[key].get(
+            "started_at", ""
+        ):
+            newest[key] = b
+    named = {rid for rid, engine in newest if engine}
+    rows = sorted(
+        (
+            (rid, engine, b)
+            for (rid, engine), b in newest.items()
+            if engine or rid not in named
+        ),
+        key=lambda row: row[2].get("started_at", ""),
+        reverse=True,
+    )
+    latest: dict[str, dict] = {}
+    for rid, engine, b in rows:
+        latest[rid if rid not in latest else f"{rid}@{engine}"] = b
+    return latest
+
+
+def get_latest_by_recipe() -> dict[str, dict]:
+    """The summary's rows: see `latest_rows`."""
     with _bench_cache_lock:
         _ensure_cache_loaded()
-        latest: dict[str, dict] = {}
-        for b in _bench_cache.values():
-            rid = b.get("recipe_id")
-            if not rid or not b.get("results"):
-                continue
-            if b.get("status") != "completed":
-                continue
-            # Update if this is newer than what we have
-            if rid not in latest or b.get("started_at", "") > latest[rid].get(
-                "started_at", ""
-            ):
-                latest[rid] = b
-        return latest
+        return latest_rows(list(_bench_cache.values()))
 
 
 def mixed_kinds_reason(runs: Any) -> str | None:
