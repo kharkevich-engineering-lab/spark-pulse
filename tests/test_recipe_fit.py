@@ -236,3 +236,81 @@ class TestTheMemoryIsGatheredInTheBackground:
         assert any(
             r["fit"]["reason"] == "needs ~900 GB, 13 GB on spark-small" for r in listed
         )
+
+
+class TestARecipeThatSaysWhatItTakes:
+    """`engines.<name>.memory_gib` wins over the sum of the repository's weights.
+
+    The lab: FLUX.2 dev, LTX-2.5 and both Wan 2.2 A14B recipes were listed
+    "won't run" on a GB10 by the size of their repositories' weight files —
+    text encoders, a VAE, and the transformer more than once — while two of
+    them were running on it.
+    """
+
+    def _no_hub(self, monkeypatch):
+        from spark_pulse import tools
+
+        asked: list[str] = []
+        monkeypatch.setattr(
+            tools.models,
+            "estimate_size",
+            lambda model, *_a, **_k: asked.append(model) or 0,
+        )
+        return asked
+
+    def _stated(self, **over) -> dict:
+        return {
+            "id": "oci-flux.2-dev",
+            "model": "black-forest-labs/FLUX.2-dev",
+            "engine": "vllm",
+            "engine_specs": {"vllm": {"memory_gib": 96}},
+            **over,
+        }
+
+    def test_the_stated_figure_is_the_need_and_the_hub_is_not_asked(self, monkeypatch):
+        recipe_fit._cache.clear()
+        asked = self._no_hub(monkeypatch)
+
+        need = recipe_fit.recipe_need(self._stated())
+
+        # Nothing added: the figure is the whole of what a node loses.
+        assert need == 96 * 2**30
+        assert asked == [] and not recipe_fit._cache
+
+    def test_it_runs_where_the_weights_estimate_said_it_would_not(self):
+        need = recipe_fit.recipe_need(self._stated())
+        spark = FleetNode("n-a", "spark-a", "linux/arm64", 113 * 2**30)
+
+        assert fit(recipe("vllm"), [spark], [ARM_ONLY], need).verdict == RUNS
+        # The repository's weight files summed past the node.
+        assert fit(recipe("vllm"), [spark], [ARM_ONLY], 180 * GB).verdict == WONT_RUN
+
+    def test_a_stated_figure_that_cannot_fit_still_will_not_run(self):
+        need = recipe_fit.recipe_need(
+            self._stated(engine_specs={"vllm": {"memory_gib": 150}})
+        )
+        spark = FleetNode("n-a", "spark-a", "linux/arm64", 113 * 2**30)
+
+        found = fit(recipe("vllm"), [spark], [ARM_ONLY], need)
+
+        assert found.verdict == WONT_RUN
+        assert found.reason == "needs ~161 GB, 121 GB on spark-a"
+
+    def test_the_figure_is_a_nodes_worth_on_a_recipe_that_spans_two(self):
+        two = self._stated(min_nodes=2, cluster_only=True)
+
+        assert recipe_fit.recipe_need(two) == 2 * 96 * 2**30
+
+    def test_another_engines_figure_is_not_this_engines(self, monkeypatch):
+        recipe_fit._cache.clear()
+        asked = self._no_hub(monkeypatch)
+        other = self._stated(engine_specs={"sglang": {"memory_gib": 96}})
+
+        # No figure for the engine it would run on: estimated, as before, and
+        # the first listing waits on nothing.
+        assert recipe_fit.recipe_need(other) is None
+        for thread in __import__("threading").enumerate():
+            if thread.name.startswith("recipe-fit-weights"):
+                thread.join(2)
+        assert asked and set(asked) == {"black-forest-labs/FLUX.2-dev"}
+        recipe_fit._cache.clear()
