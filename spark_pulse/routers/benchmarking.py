@@ -152,10 +152,11 @@ def run_benchmark(req: RunBenchmarkRequest, background_tasks: BackgroundTasks):
     """Start a new benchmark. Returns immediately with status='running'.
 
     What is measured follows what the run serves: a chat run is driven by
-    llama-benchy, a run that serves pictures or clips is timed over its own
-    API. 409 for a kind with no driver (embedding, speech): llama-benchy
-    against an embeddings endpoint would record a failure that says nothing
-    about the run. The kind is read off the deployment record, which kept it
+    llama-benchy; a run that serves pictures, clips or embeddings is timed
+    over its own API. 409 for a kind with no driver (speech), in words that
+    name the kind: llama-benchy against another endpoint would record a
+    failure that says nothing about the run. Which kinds have a driver is
+    ``benchmarking.DRIVERS``. The kind is read off the deployment record, which kept it
     from the recipe when the run started. An id with no record is left to the
     benchmark itself, as it always was.
     """
@@ -175,13 +176,12 @@ def run_benchmark(req: RunBenchmarkRequest, background_tasks: BackgroundTasks):
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    f"run {req.deployment_id} serves {serves}; a benchmark "
-                    "measures chat completions, pictures or clips, and nothing "
-                    "here measures that"
+                    f"run {req.deployment_id} serves {serves}: "
+                    f"{tools.benchmarking.no_driver_reason(serves)}"
                 ),
             )
     if kind == tools.recipe_schema.DEFAULT_SERVES:
-        # Only a chat run needs the tool: pictures and clips are timed by the
+        # Only a chat run needs the tool: every other kind is timed by the
         # control plane itself.
         tool = tools.benchmarking.tool_status()
         if not tool["available"]:

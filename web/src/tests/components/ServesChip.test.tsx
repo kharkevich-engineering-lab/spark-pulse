@@ -3,8 +3,8 @@
  * Chat is the default and shows nothing. Anything else gets a chip — on the
  * recipe card, in the drawer's header and on the run row. A benchmark is
  * offered where something measures the kind: llama-benchy for chat, the
- * control plane's own timing for pictures and clips. For the rest (embedding,
- * speech) it is not offered, and the backend would refuse it with a 409.
+ * control plane's own timing for pictures, clips and embeddings. For the rest
+ * (speech) it is not offered, and the backend would refuse it with a 409.
  */
 
 import { describe, expect, it, vi } from "vitest";
@@ -80,7 +80,7 @@ describe("benchmarkKind", () => {
     expect(benchmarkKind("chat")).toBe("chat");
     expect(benchmarkKind("image")).toBe("image");
     expect(benchmarkKind("video")).toBe("video");
-    expect(benchmarkKind("embedding")).toBeNull();
+    expect(benchmarkKind("embedding")).toBe("embedding");
     expect(benchmarkKind("speech")).toBeNull();
   });
 });
@@ -120,15 +120,15 @@ describe("RunRow", () => {
     expect(screen.getByRole("button", { name: /Benchmark/ })).toBeInTheDocument();
   });
 
-  it.each(["image", "video"])("offers a benchmark on a live %s run", (kind) => {
+  it.each(["image", "video", "embedding"])("offers a benchmark on a live %s run", (kind) => {
     row(run({ serves: kind }));
     expect(screen.getByRole("button", { name: /Benchmark/ })).toBeInTheDocument();
   });
 
-  it("hides the benchmark and shows the chip on an embeddings run", () => {
-    row(run({ serves: "embedding" }));
+  it("hides the benchmark and shows the chip on a run nothing measures", () => {
+    row(run({ serves: "speech" }));
     expect(screen.queryByRole("button", { name: /Benchmark/ })).toBeNull();
-    expect(screen.getByTestId("serves-chip")).toHaveTextContent("Embeddings");
+    expect(screen.getByTestId("serves-chip")).toHaveTextContent("Speech");
     // Stop is still there, the one action, full width.
     expect(screen.getByRole("button", { name: /Stop/ })).toBeInTheDocument();
   });
@@ -149,9 +149,27 @@ describe("RecipeCard", () => {
 
 describe("BenchmarkLauncher", () => {
   it("says why and will not start against a run nothing measures", () => {
-    render(<BenchmarkLauncher run={run({ serves: "embedding" })} onClose={vi.fn()} onStarted={vi.fn()} />);
-    expect(screen.getByText(/Nothing measures what this run serves/)).toBeInTheDocument();
+    render(<BenchmarkLauncher run={run({ serves: "speech" })} onClose={vi.fn()} onStarted={vi.fn()} />);
+    expect(screen.getByText(/No benchmark exists yet for what this run serves/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Run$/ })).toBeDisabled();
+  });
+
+  it("asks an embedding run for requests and texts, not for token metrics", async () => {
+    vi.mocked(runBenchmark).mockResolvedValue({} as never);
+    render(<BenchmarkLauncher run={run({ serves: "embedding" })} onClose={vi.fn()} onStarted={vi.fn()} />);
+
+    expect(screen.getByTestId("benchmark-embedding-fields")).toBeInTheDocument();
+    expect(screen.queryByText("Benchmark types")).toBeNull();
+    expect(screen.queryByTestId("benchmark-media-fields")).toBeNull();
+    await userEvent.type(screen.getByLabelText("Requests"), "5");
+    await userEvent.type(screen.getByLabelText("Texts per request"), "32");
+    await userEvent.click(screen.getByRole("button", { name: /^Run$/ }));
+
+    // An empty field is the server's default, so it is not sent.
+    expect(vi.mocked(runBenchmark).mock.calls.at(-1)?.[0].params).toEqual({
+      requests: 5,
+      batch_size: 32,
+    });
   });
 
   it("asks a picture run for pictures, not for token metrics", async () => {

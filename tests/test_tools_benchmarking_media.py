@@ -46,7 +46,10 @@ def store(tmp_path, monkeypatch):
 class _Engine:
     """A stand-in engine: records every request and answers as told."""
 
-    def __init__(self, *, polls_before_done=1, final="completed", picture_status=200):
+    def __init__(
+        self, *, polls_before_done=1, final="completed", picture_status=200, usage=True
+    ):
+        self.usage = usage
         self.requests: list[httpx.Request] = []
         self.polls_before_done = polls_before_done
         self.final = final
@@ -74,6 +77,14 @@ class _Engine:
             return httpx.Response(200, json=body)
         if path == "/v1/videos/job-1/content":
             return httpx.Response(200, content=b"m" * 1234)
+        if path == "/v1/embeddings":
+            if self.picture_status != 200:
+                return httpx.Response(self.picture_status, text="input too long")
+            texts = json.loads(request.content)["input"]
+            answer: dict = {"data": [{"embedding": [0.0] * 8} for _ in texts]}
+            if self.usage:
+                answer["usage"] = {"prompt_tokens": 10 * len(texts)}
+            return httpx.Response(200, json=answer)
         return httpx.Response(404, text="no such route")
 
     def sent(self, path: str) -> list[httpx.Request]:
@@ -115,12 +126,109 @@ class TestWhichDriver:
             ("chat", "chat"),
             ("image", "image"),
             ("video", "video"),
-            ("embedding", None),
+            ("embedding", "embedding"),
             ("speech", None),
         ],
     )
     def test_a_kind_is_measured_by_its_driver_or_by_none(self, serves, kind):
         assert benchmarking.benchmark_kind(serves) == kind
+
+    def test_a_kind_with_no_driver_is_told_so_by_name(self):
+        reason = benchmarking.no_driver_reason("speech")
+        assert "no benchmark driver exists for speech yet" in reason
+        # The kinds that can be measured are read off the table, not typed in.
+        assert reason.endswith("chat, embedding, image, video")
+
+    def test_a_run_of_such_a_kind_fails_with_the_same_words(self, store, monkeypatch):
+        """The router refuses first; a record made some other way says why."""
+        _run_of(monkeypatch, serves="speech")
+        record = benchmarking.create_benchmark("dep-1")
+        benchmarking.execute_benchmark(record["benchmark_id"])
+        done = _finished(record["benchmark_id"])
+        assert done["status"] == "error"
+        assert "no benchmark driver exists for speech" in done["results"]["error"]
+
+    def test_a_new_kind_is_one_function_and_one_row(self, store, monkeypatch):
+        monkeypatch.setitem(
+            benchmarking.DRIVERS, "speech", lambda record, params: {"kind": "speech"}
+        )
+        assert benchmarking.benchmark_kind("speech") == "speech"
+        _run_of(monkeypatch, serves="speech")
+        record = benchmarking.create_benchmark("dep-1")
+        benchmarking.execute_benchmark(record["benchmark_id"])
+        assert _finished(record["benchmark_id"])["results"] == {"kind": "speech"}
+
+
+class TestEmbeddings:
+    def test_batches_are_timed_after_one_that_is_thrown_away(
+        self, store, engine, monkeypatch
+    ):
+        fake = engine()
+        _run_of(monkeypatch, serves="embedding", served_model="org/embed")
+        record = benchmarking.create_benchmark(
+            "dep-1", params={"requests": 3, "batch_size": 4, "words": 12}
+        )
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        done = _finished(record["benchmark_id"])
+        assert done["status"] == "completed", done["results"]
+        results = done["results"]
+        sent = fake.sent("/v1/embeddings")
+        assert len(sent) == 4  # the warm-up and three measured
+        bodies = [json.loads(r.content) for r in sent]
+        assert all(b["model"] == "org/embed" and len(b["input"]) == 4 for b in bodies)
+        texts = [text for b in bodies for text in b["input"]]
+        assert all(len(text.split()) == 12 for text in texts)
+        # No text repeats, so nothing is answered from a cache.
+        assert len(set(texts)) == len(texts)
+        assert results["kind"] == "embedding" and results["tool"] == "spark-pulse"
+        assert results["requests"] == 3 and results["texts"] == 12
+        assert results["tokens"] == 120 and results["dimensions"] == 8
+        assert results["settings"] == {"batch_size": 4, "words": 12}
+        assert results["warmup_seconds"] is not None
+        assert results["seconds_min"] <= results["seconds_per_request"]
+        assert results["seconds_per_request"] <= results["seconds_max"]
+        for key in ("requests_per_second", "texts_per_second", "tokens_per_second"):
+            assert key in results
+        assert results["tests"][0].keys() == {"seconds", "tokens"}
+        # Generated tokens are not what was measured.
+        assert "throughput" not in results and "seconds_per_item" not in results
+
+    def test_the_defaults_are_twenty_requests_of_sixteen_texts(
+        self, store, engine, monkeypatch
+    ):
+        fake = engine()
+        _run_of(monkeypatch, serves="embedding", served_model="org/embed")
+        record = benchmarking.create_benchmark("dep-1")
+        benchmarking.execute_benchmark(record["benchmark_id"])
+        results = _finished(record["benchmark_id"])["results"]
+        assert len(fake.sent("/v1/embeddings")) == 21
+        assert results["settings"] == {"batch_size": 16, "words": 128}
+
+    def test_tokens_a_second_is_not_guessed_when_the_server_counts_none(
+        self, store, engine, monkeypatch
+    ):
+        engine(usage=False)
+        _run_of(monkeypatch, serves="embedding", served_model="org/embed")
+        record = benchmarking.create_benchmark(
+            "dep-1", params={"requests": 2, "warmup": False}
+        )
+        benchmarking.execute_benchmark(record["benchmark_id"])
+        results = _finished(record["benchmark_id"])["results"]
+        assert results["tokens"] is None and results["tokens_per_second"] is None
+        assert results["warmup_seconds"] is None and results["requests"] == 2
+
+    def test_refused_texts_are_an_error_with_the_engines_words(
+        self, store, engine, monkeypatch
+    ):
+        engine(picture_status=400)
+        _run_of(monkeypatch, serves="embedding", served_model="org/embed")
+        record = benchmarking.create_benchmark("dep-1")
+        benchmarking.execute_benchmark(record["benchmark_id"])
+        done = _finished(record["benchmark_id"])
+        assert done["status"] == "error"
+        assert "refused the texts: 400 input too long" in done["results"]["error"]
 
 
 class TestPictures:

@@ -1047,9 +1047,11 @@ TOOLS: list[Tool] = [
         "run_benchmark",
         "Benchmark a run",
         "Benchmark a running run: a chat run with llama-benchy, a run that "
-        "serves pictures or clips by timing them (seconds for one). Returns "
-        "at once with status running; poll get_benchmark. Needs benchmarking "
-        "turned on (get_config)",
+        "serves pictures or clips by timing them (seconds for one), a run "
+        "that serves embeddings by timing batches of texts (texts a second). "
+        "A kind with no driver (speech) is refused. Returns at once with "
+        "status running; poll get_benchmark. Needs benchmarking turned on "
+        "(get_config)",
         "POST",
         "/benchmarks",
         properties={
@@ -1058,7 +1060,8 @@ TOOLS: list[Tool] = [
             "params": _o(
                 "llama-benchy parameters for a chat run; for pictures or clips: "
                 "requests, size, steps, guidance_scale, warmup, prompt, timeout, "
-                "and for clips seconds or num_frames with fps"
+                "and for clips seconds or num_frames with fps; for embeddings: "
+                "requests, batch_size, words, warmup, timeout"
             ),
         },
         required=("deployment_id",),

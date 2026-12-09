@@ -288,6 +288,27 @@ describe("BenchmarksPanel", () => {
       expect(screen.getAllByRole("checkbox")[0]).not.toBeChecked();
     });
 
+    it("names a picture, clip or embedding figure in words", async () => {
+      vi.mocked(compareRuns).mockResolvedValue({
+        ...COMPARISON,
+        comparison: {
+          seconds_per_item: { values: { "bench-0001": { value: 2.1 } }, differences: {} },
+          texts_per_second: { values: { "bench-0001": { value: 212 } }, differences: {} },
+        },
+      } as never);
+      render(<Harness />);
+      await screen.findByText("Qwen3 8B");
+
+      await userEvent.click(screen.getAllByRole("checkbox")[0]);
+      await userEvent.click(screen.getAllByRole("checkbox")[1]);
+      await userEvent.click(screen.getByRole("button", { name: /Compare selected/ }));
+
+      const panel = within(await screen.findByTestId("comparison"));
+      expect(panel.getByText("Seconds for one")).toBeInTheDocument();
+      expect(panel.getByText("Texts a second")).toBeInTheDocument();
+      expect(panel.queryByText("seconds per item")).toBeNull();
+    });
+
     it("puts the comparison away again from its own close", async () => {
       render(<Harness />);
       await screen.findByText("Qwen3 8B");
@@ -361,7 +382,7 @@ describe("BenchmarksPanel", () => {
 
       const table = within(screen.getByTestId("summary-table"));
       expect(table.getByText("bundled/qwen3-8b")).toBeInTheDocument();
-      expect(table.getAllByText("—").length).toBe(7);
+      expect(table.getAllByText("—").length).toBe(8);
     });
 
     /** A picture benchmark measured seconds, not tokens: its row fills the
@@ -380,7 +401,24 @@ describe("BenchmarksPanel", () => {
       const table = within(screen.getByTestId("summary-table"));
       expect(table.getByText("Per picture or clip")).toBeInTheDocument();
       expect(table.getByText("2.1 s")).toBeInTheDocument();
-      expect(table.getAllByText("—").length).toBe(6);
+      expect(table.getAllByText("—").length).toBe(7);
+    });
+
+    it("puts an embedding benchmark's texts a second in their own column", async () => {
+      vi.mocked(fetchLatestByRecipe).mockResolvedValue({
+        "oci-embed": run({
+          recipe_name: "Qwen3 Embedding",
+          results: { kind: "embedding", texts_per_second: 212.34, requests: 20 },
+        }),
+      });
+      render(<Harness />);
+
+      await userEvent.click(await screen.findByRole("tab", { name: /Summary/ }));
+
+      const table = within(screen.getByTestId("summary-table"));
+      expect(table.getByText("Texts / s")).toBeInTheDocument();
+      expect(table.getByText("212.3")).toBeInTheDocument();
+      expect(table.getAllByText("—").length).toBe(7);
     });
 
     it("says the summary is empty rather than showing an empty table", async () => {

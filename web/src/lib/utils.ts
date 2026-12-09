@@ -31,12 +31,15 @@ export function servesChat(serves?: string | null): boolean {
  * nothing measures it.
  *
  * A chat run is driven by llama-benchy; a run that serves pictures or clips is
- * timed over its own API (seconds for one). Embedding and speech have no
- * driver, and the Benchmark action is not offered for them. The server holds
- * the same rule (`benchmarking.benchmark_kind`). */
-export function benchmarkKind(serves?: string | null): "chat" | "image" | "video" | null {
+ * timed over its own API (seconds for one), and one that serves embeddings by
+ * batches of texts (texts a second). Speech has no driver, and the Benchmark
+ * action is not offered for it. The server holds the same rule
+ * (`benchmarking.DRIVERS`); a kind added there is added here. */
+export function benchmarkKind(
+  serves?: string | null,
+): "chat" | "image" | "video" | "embedding" | null {
   if (servesChat(serves)) return "chat";
-  return serves === "image" || serves === "video" ? serves : null;
+  return serves === "image" || serves === "video" || serves === "embedding" ? serves : null;
 }
 
 export function timeAgo(dateStr: string): string {

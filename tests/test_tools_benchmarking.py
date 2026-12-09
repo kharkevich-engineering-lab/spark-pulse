@@ -181,6 +181,37 @@ class TestExecuteBenchmark:
         assert results["seconds_per_item"] <= results["seconds_max"]
         assert "throughput" not in results
 
+    def test_an_embedding_run_gets_texts_a_second_in_the_real_shape(
+        self, monkeypatch, _bench_path
+    ):
+        """Simulation answers the keys the real embedding driver does."""
+        import importlib
+
+        from spark_pulse import tools
+        from spark_pulse.tools import benchmarking
+
+        monkeypatch.setattr(
+            tools.deploy_dispatch,
+            "get_deployment",
+            lambda _id: {"id": "dep-1", "serves": "embedding"},
+        )
+        record = benchmarking.create_benchmark(
+            "dep-1", params={"requests": 2, "batch_size": 4}
+        )
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        results = benchmarking.get_benchmark(record["benchmark_id"])["results"]
+        assert results["kind"] == "embedding"
+        assert results["requests"] == 2 and results["texts"] == 8
+        assert results["texts_per_second"] > 0
+        real = importlib.import_module("spark_pulse.tools.benchmarking")
+        tools.benchmarking = benchmarking  # the import rebinds the attribute
+        shape = real._summarize_embedding(
+            "m", {"batch_size": 4, "words": 1}, [{"seconds": 1.0, "tokens": 1}], None, 8
+        )
+        assert results.keys() == shape.keys()
+
     def test_execute_missing_benchmark_id(self, monkeypatch, _bench_path):
         """execute_benchmark silently does nothing for missing ID."""
         from spark_pulse.tools import benchmarking

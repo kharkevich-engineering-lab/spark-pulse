@@ -61,27 +61,36 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
   const [baseline, setBaseline] = useState("");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The row does not offer this for a run nothing measures (embedding,
-  // speech), but the launcher is a component somebody else can open; saying
+  // The row does not offer this for a run nothing measures (speech), but the launcher is a component somebody else can open; saying
   // why here beats a 409 after the click.
   const kind = benchmarkKind(run.serves);
   const chat = kind === "chat";
   const media = kind === "image" || kind === "video";
+  const embedding = kind === "embedding";
   // Kept as text: an empty field is "the default", which a number cannot say.
   const [requests, setRequests] = useState("");
   const [size, setSize] = useState("");
   const [steps, setSteps] = useState("");
   const [seconds, setSeconds] = useState("");
-  // llama-benchy is what a chat benchmark needs; pictures and clips are timed
-  // by the control plane itself.
+  const [batchSize, setBatchSize] = useState("");
+  const [words, setWords] = useState("");
+  // llama-benchy is what a chat benchmark needs; every other kind is timed by
+  // the control plane itself.
   const missing = chat && tool && !tool.available ? tool : null;
 
+  const whole = (text: string) => {
+    const value = parseInt(text, 10);
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  };
+  const embeddingParams = () => {
+    const params: Record<string, unknown> = {};
+    if (whole(requests)) params.requests = whole(requests);
+    if (whole(batchSize)) params.batch_size = whole(batchSize);
+    if (whole(words)) params.words = whole(words);
+    return params;
+  };
   const mediaParams = () => {
     const params: Record<string, unknown> = {};
-    const whole = (text: string) => {
-      const value = parseInt(text, 10);
-      return Number.isFinite(value) && value > 0 ? value : undefined;
-    };
     if (whole(requests)) params.requests = whole(requests);
     if (size.trim()) params.size = size.trim();
     if (whole(steps)) params.steps = whole(steps);
@@ -98,7 +107,11 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
         baseline_id: baseline || undefined,
         recipe_id: run.recipe_id,
         recipe_name: run.name,
-        params: media ? mediaParams() : { benchmarks: types, context_length: contextLength },
+        params: media
+          ? mediaParams()
+          : embedding
+            ? embeddingParams()
+            : { benchmarks: types, context_length: contextLength },
       });
       onStarted();
     } catch (e) {
@@ -238,7 +251,37 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
           </div>
         )}
 
-        {!media && (
+        {embedding && (
+          <div className="space-y-3" data-testid="benchmark-embedding-fields">
+            <p className="text-[13px] text-muted">{t("benchmarking.embeddingHint")}</p>
+            <div className="flex flex-wrap gap-3">
+              {(
+                [
+                  ["benchmarking.embeddingRequests", requests, setRequests, "20"],
+                  ["benchmarking.batchSize", batchSize, setBatchSize, "16"],
+                  ["benchmarking.textWords", words, setWords, "128"],
+                ] as const
+              ).map(([label, value, set, placeholder]) => (
+                <Field key={label} label={t(label)}>
+                  {(control) => (
+                    <Input
+                      {...control}
+                      mono
+                      type="number"
+                      min={1}
+                      className="w-28"
+                      value={value}
+                      placeholder={placeholder}
+                      onChange={(e) => set(e.target.value)}
+                    />
+                  )}
+                </Field>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {!media && !embedding && (
         <div>
           <p className="mb-1.5 text-[13px] font-medium">{t("benchmarking.types")}</p>
           <div className="flex flex-wrap gap-x-4 gap-y-2">
@@ -262,7 +305,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
 
         )}
 
-        {!media && (
+        {!media && !embedding && (
         <Field label={t("benchmarking.contextLength")}>
           {(control) => (
             <Input

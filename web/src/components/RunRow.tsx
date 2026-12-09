@@ -58,6 +58,9 @@ export function mediaFigure(
   benchmark: BenchmarkResult | undefined,
   t: ReturnType<typeof useT>,
 ): string | null {
+  // An embedding benchmark: texts a second, which is not tokens either.
+  const texts = metric(benchmark, "texts_per_second");
+  if (texts != null) return t("runs.textsPerSecond", { texts: texts.toFixed(1) });
   const seconds = metric(benchmark, "seconds_per_item");
   if (seconds == null) return null;
   const kind = (benchmark?.results as Record<string, unknown> | null | undefined)?.kind;

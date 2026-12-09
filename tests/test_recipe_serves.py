@@ -287,7 +287,7 @@ class TestDispatch:
             assert deploy_dispatch.get_deployment("a") is None
 
 
-# ── Benchmarks are chat-only ─────────────────────────────────────────────────
+# ── Benchmarks follow the kind ─────────────────────────────────────────────────
 
 
 class TestBenchmarkRefusal:
@@ -313,28 +313,24 @@ class TestBenchmarkRefusal:
             resp = client.post("/api/benchmarks", json={"deployment_id": "dep-1"})
         return resp, create
 
-    def test_an_embedding_run_is_refused_with_a_reason(self, client):
-        resp, create = self._post(client, {"id": "dep-1", "serves": "embedding"})
-        assert resp.status_code == 409
-        assert "serves embedding" in resp.json()["detail"]
-        create.assert_not_called()
-
     def test_a_kind_nothing_measures_is_refused(self, client):
-        """Speech has no driver, as embedding has none: refused at the click
-        rather than failed in the background."""
+        """Speech has no driver: refused at the click, in words that name the
+        kind, rather than failed in the background."""
         resp, create = self._post(client, {"id": "dep-1", "serves": "speech"})
         assert resp.status_code == 409
-        assert "serves speech" in resp.json()["detail"]
+        detail = resp.json()["detail"]
+        assert "serves speech" in detail
+        assert "no benchmark driver exists for speech yet" in detail
         create.assert_not_called()
 
-    @pytest.mark.parametrize("kind", ["image", "video"])
-    def test_a_run_that_serves_pictures_or_clips_is_benchmarked(self, client, kind):
-        """Timed over its own API: seconds for one, not tokens a second."""
+    @pytest.mark.parametrize("kind", ["image", "video", "embedding"])
+    def test_a_run_that_serves_another_kind_is_benchmarked(self, client, kind):
+        """Timed over its own API: seconds for one, or texts a second."""
         resp, create = self._post(client, {"id": "dep-1", "serves": kind})
         assert resp.status_code == 200
         create.assert_called_once()
 
-    @pytest.mark.parametrize("kind", ["image", "video"])
+    @pytest.mark.parametrize("kind", ["image", "video", "embedding"])
     def test_pictures_and_clips_do_not_need_llama_benchy(self, client, kind):
         """The control plane times those itself, so a missing llama-benchy
         refuses a chat benchmark and nothing else."""

@@ -1,8 +1,9 @@
 """Benchmarking tools — measure a deployment and store the result.
 
-A chat run is driven by llama-benchy. A run that serves pictures or clips is
-driven here, over its own HTTP API: the question for those is how long one
-takes at stated settings, which no token-counting tool answers.
+A chat run is driven by llama-benchy. A run that serves pictures, clips or
+embeddings is driven here, over its own HTTP API: the question for those is
+how long one takes at stated settings, or how many texts a second, which no
+token-generation tool answers. `DRIVERS` says which kind has a driver.
 
 Benchmarks are tracked per recipe/model, enabling historical comparison
 across different configurations and runs.
@@ -11,6 +12,7 @@ across different configurations and runs.
 from __future__ import annotations
 
 
+import functools
 import json
 import logging
 import os
@@ -23,7 +25,7 @@ import uuid
 from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
@@ -376,11 +378,13 @@ def execute_benchmark(benchmark_id: str) -> None:
         params = record.get("params", {})
 
         try:
+            # A kind with no driver is refused by the router before a record
+            # exists; one that reaches here anyway fails with the same words.
             kind = _kind_of(record)
-            if kind in MEDIA_KINDS:
-                bench_results = _run_media(record, params, kind)
-            else:
-                bench_results = _run_llama_benchy(record, params)
+            driver = DRIVERS.get(kind)
+            if driver is None:
+                raise RuntimeError(no_driver_reason(kind))
+            bench_results = driver(record, params)
 
             record["status"] = "completed"
             record["completed_at"] = datetime.now(timezone.utc).isoformat()
@@ -540,8 +544,8 @@ def _summarize_benchy(raw: dict) -> dict:
 
 # ── Pictures and clips ───────────────────────────────────────────────────────
 
-#: The kinds measured here rather than by llama-benchy. A kind in neither set
-#: (embedding, speech) has no driver, and the router refuses it.
+#: The kinds timed as pictures or clips. Which kinds can be benchmarked at all
+#: is `DRIVERS`, below every driver.
 MEDIA_KINDS = frozenset({"image", "video"})
 
 #: What a media benchmark asks for when the request names nothing.
@@ -578,16 +582,26 @@ _VIDEO_PENDING = frozenset({"queued", "in_progress"})
 
 
 def benchmark_kind(serves: str | None) -> str | None:
-    """Which driver measures a run that serves ``serves``, or ``None``.
+    """The kind a run that serves ``serves`` is benchmarked as, or ``None``.
 
-    ``chat`` for llama-benchy, ``image`` or ``video`` for the driver here.
-    Asked by the router before a record is made, so a kind with no driver is
-    refused at the click rather than failing in the background.
+    A kind is measured when `DRIVERS` has a row for it. Asked by the router
+    before a record is made, so a kind with no driver is refused at the click
+    rather than failing in the background.
     """
     kind = serves or "chat"
-    if kind == "chat" or kind in MEDIA_KINDS:
-        return kind
-    return None
+    return kind if kind in DRIVERS else None
+
+
+def no_driver_reason(serves: str | None) -> str:
+    """Why a run that serves ``serves`` cannot be benchmarked, for whoever asked.
+
+    Names the kind and the kinds that can be measured, read off `DRIVERS`, so
+    the sentence is right the day a driver is added.
+    """
+    return (
+        f"no benchmark driver exists for {serves or 'chat'} yet; "
+        f"a benchmark can measure: {', '.join(sorted(DRIVERS))}"
+    )
 
 
 def _kind_of(record: dict) -> str:
@@ -749,7 +763,7 @@ def _summarize_media(
     }
 
 
-def _run_media(record: dict, params: dict, kind: str) -> dict:
+def _run_media(record: dict, params: dict, *, kind: str) -> dict:
     """Time pictures or clips on the deployment the record names.
 
     A client of the run's own HTTP endpoint, as the chat benchmark is: on the
@@ -793,6 +807,154 @@ def _run_media(record: dict, params: dict, kind: str) -> dict:
     except httpx.HTTPError as exc:
         raise RuntimeError(f"the engine at {base_url} did not answer: {exc}") from exc
     return _summarize_media(kind, model, settings, tests, warmup)
+
+
+# ── Embeddings ───────────────────────────────────────────────────────────────
+
+#: What an embedding benchmark asks for when the request names nothing: twenty
+#: requests of sixteen texts of about 128 words each, after one that is thrown
+#: away. Seconds, not minutes, on a GB10.
+EMBEDDING_DEFAULTS: dict[str, Any] = {
+    "requests": 20,
+    "batch_size": 16,
+    "words": 128,
+    "warmup": True,
+    "timeout": 120,
+}
+
+_EMBEDDING_WORDS = (
+    "the cluster serves a model from memory that the processor and the "
+    "accelerator share so a run is planned by what the whole node can hold"
+).split()
+
+
+def _embedding_texts(request: int, batch_size: int, words: int) -> list[str]:
+    """``batch_size`` texts of ``words`` words, no two alike across a benchmark.
+
+    Each starts with its own number, so a server that caches by input answers
+    none of them from the cache.
+    """
+    texts = []
+    for i in range(batch_size):
+        start = request * batch_size + i
+        body = [
+            _EMBEDDING_WORDS[(start + n) % len(_EMBEDDING_WORDS)]
+            for n in range(max(0, words - 1))
+        ]
+        texts.append(" ".join([f"text{start}", *body]))
+    return texts
+
+
+def _one_embedding(
+    client: Any, base_url: str, model: str, texts: list[str], timeout: float
+) -> dict:
+    """Embed one batch: the tokens the server counted (or None) and the width."""
+    response = client.post(
+        f"{base_url}/embeddings",
+        json={"model": model, "input": texts},
+        timeout=timeout,
+    )
+    if response.status_code != 200:
+        raise RuntimeError(f"the engine refused the texts: {_refusal(response)}")
+    answer = response.json()
+    data = answer.get("data") or []
+    if len(data) != len(texts):
+        raise RuntimeError(
+            f"the engine answered {len(data)} embeddings for {len(texts)} texts"
+        )
+    usage = answer.get("usage") or {}
+    tokens = usage.get("prompt_tokens") or usage.get("total_tokens")
+    return {
+        "tokens": int(tokens) if isinstance(tokens, (int, float)) and tokens else None,
+        "dimensions": len(data[0].get("embedding") or []),
+    }
+
+
+def _summarize_embedding(
+    model: str, settings: dict, tests: list[dict], warmup: float | None, dimensions: int
+) -> dict:
+    """The figures the page and compare read for an embedding benchmark.
+
+    Requests, texts and tokens a second over the time the requests took, one
+    after another. ``tokens_per_second`` is ``None`` when the server's answers
+    carried no usage: it is not guessed from the words. ``throughput`` is left
+    out, as for pictures: it means generated tokens everywhere else.
+    """
+    seconds = [t["seconds"] for t in tests]
+    total = sum(seconds)
+    texts = len(tests) * settings["batch_size"]
+    counted = [t["tokens"] for t in tests]
+    tokens = sum(counted) if all(c is not None for c in counted) else None
+    return {
+        "tool": "spark-pulse",
+        "kind": "embedding",
+        "model": model,
+        "requests_per_second": round(len(tests) / total, 2) if total else None,
+        "texts_per_second": round(texts / total, 2) if total else None,
+        "tokens_per_second": round(tokens / total, 1) if tokens and total else None,
+        "seconds_per_request": round(total / len(tests), 3),
+        "seconds_min": round(min(seconds), 3),
+        "seconds_max": round(max(seconds), 3),
+        "requests": len(tests),
+        "texts": texts,
+        "tokens": tokens,
+        "dimensions": dimensions,
+        "warmup_seconds": round(warmup, 3) if warmup is not None else None,
+        "settings": settings,
+        "tests": tests,
+    }
+
+
+def _run_embedding(record: dict, params: dict) -> dict:
+    """Time batches of texts through ``/v1/embeddings`` on the record's run.
+
+    One request after another, as the media driver does: what is measured is
+    the server's time for a batch, and the batch is where an embedding server
+    is parallel. The first request is a warm-up and is not counted.
+    """
+    import httpx  # noqa: PLC0415 — as `readiness` imports it
+
+    from spark_pulse import tools  # noqa: PLC0415 — the switched package
+
+    deployment = tools.deploy_dispatch.get_deployment(record.get("deployment_id", ""))
+    deployment = deployment or {}
+    port = int(params.get("port") or deployment.get("port") or 8000)
+    base_url = f"http://{tools.readiness.api_host_of(deployment)}:{port}/v1"
+    d = EMBEDDING_DEFAULTS
+
+    def whole(key: str, most: int) -> int:
+        return max(1, min(int(params.get(key) or d[key]), most))
+
+    count = whole("requests", 1000)
+    settings = {"batch_size": whole("batch_size", 1024), "words": whole("words", 8192)}
+    warm = bool(params.get("warmup", d["warmup"]))
+    timeout = float(params.get("timeout") or d["timeout"])
+
+    def timed(client: Any, model: str, request: int) -> dict:
+        texts = _embedding_texts(request, settings["batch_size"], settings["words"])
+        started = time.monotonic()
+        answer = _one_embedding(client, base_url, model, texts, timeout)
+        return {"seconds": round(time.monotonic() - started, 3), **answer}
+
+    try:
+        with httpx.Client() as client:
+            model = _served_name(client, base_url, deployment)
+            logger.info(
+                "Running embedding benchmark: %d request(s) to %s as %s, %s",
+                count,
+                base_url,
+                model,
+                settings,
+            )
+            # Request numbers start after the warm-up's, so no text repeats.
+            warmup = timed(client, model, 0)["seconds"] if warm else None
+            tests = [timed(client, model, n + 1) for n in range(count)]
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"the engine at {base_url} did not answer: {exc}") from exc
+    dimensions = tests[0].pop("dimensions")
+    for test in tests[1:]:
+        test.pop("dimensions")
+    return _summarize_embedding(model, settings, tests, warmup, dimensions)
 
 
 #: What an operator runs to get the tool, said everywhere it is missing.
@@ -886,6 +1048,27 @@ def _run_llama_benchy(record: dict, params: dict) -> dict:
     if not isinstance(raw, dict):
         raise RuntimeError("llama-benchy result is not a JSON object")
     return _summarize_benchy(raw)
+
+
+# ── Which driver measures which kind ─────────────────────────────────────────
+
+#: One row per kind a benchmark can measure: what a run serves, and the
+#: function that measures it. A driver takes the benchmark record and the
+#: request's ``params`` and returns the ``results`` dict, raising with a
+#: sentence an operator can act on when the engine refuses.
+#:
+#: This table is the whole routing. `benchmark_kind` (and through it the
+#: router's 409 and the MCP tool) offers exactly the kinds named here, and
+#: `execute_benchmark` calls the row's function. A kind with no row — speech,
+#: today — is refused with `no_driver_reason`. To measure a new kind: write
+#: ``_run_<kind>(record, params) -> dict`` above, add its row, give the mock
+#: twin canned results, and add the kind to ``benchmarkKind`` in the console.
+DRIVERS: dict[str, Callable[[dict, dict], dict]] = {
+    "chat": _run_llama_benchy,
+    "image": functools.partial(_run_media, kind="image"),
+    "video": functools.partial(_run_media, kind="video"),
+    "embedding": _run_embedding,
+}
 
 
 def list_benchmarks() -> list[dict]:

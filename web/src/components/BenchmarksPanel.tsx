@@ -57,12 +57,33 @@ const SUMMARY_COLUMNS: { key: string; label: string; decimals?: number; suffix?:
   { key: "throughput", label: "benchmarking.colThroughput" },
   // A picture or clip benchmark fills this one and none of the token columns.
   { key: "seconds_per_item", label: "benchmarking.colSecondsPerItem", suffix: " s" },
+  // An embedding benchmark fills this one.
+  { key: "texts_per_second", label: "benchmarking.colTextsPerSecond" },
   { key: "latency_ms", label: "benchmarking.colLatency" },
   { key: "decode_latency_ms", label: "benchmarking.colDecode" },
   { key: "gpu_memory_gb", label: "benchmarking.colGpuMemory" },
   { key: "gpu_utilization", label: "benchmarking.colGpuUtil", decimals: 0, suffix: "%" },
   { key: "prefill_speed", label: "benchmarking.colPrefill" },
 ];
+
+/** The figures of a picture, clip or embedding benchmark that a comparison
+ * names in words; any other key is shown as it is spelt. */
+const LABELLED_METRICS = new Set([
+  "seconds_per_item",
+  "seconds_min",
+  "seconds_max",
+  "items_per_minute",
+  "items",
+  "warmup_seconds",
+  "requests_per_second",
+  "texts_per_second",
+  "tokens_per_second",
+  "seconds_per_request",
+  "requests",
+  "texts",
+  "tokens",
+  "dimensions",
+]);
 
 function cell(results: Record<string, unknown> | null, column: (typeof SUMMARY_COLUMNS)[number]) {
   const value = results?.[column.key];
@@ -185,7 +206,11 @@ export default function BenchmarksPanel({
                 const differences = comp.differences || {};
                 return (
                   <tr key={metric} className="border-b border-line">
-                    <td className="px-4 py-3 font-medium">{metric.replace(/_/g, " ")}</td>
+                    <td className="px-4 py-3 font-medium">
+                      {LABELLED_METRICS.has(metric)
+                        ? t(`benchmarking.metric.${metric}`)
+                        : metric.replace(/_/g, " ")}
+                    </td>
                     {Object.entries(values).map(([rid, v]: [string, any]) => {
                       const diffs = Object.entries(differences).filter(([k]) => k.startsWith(rid));
                       return (

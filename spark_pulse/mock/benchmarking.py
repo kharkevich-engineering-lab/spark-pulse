@@ -12,9 +12,11 @@ from typing import Any
 from filelock import FileLock
 
 from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not re-implemented
+    EMBEDDING_DEFAULTS,
     MEDIA_DEFAULTS,
     MEDIA_KINDS,
     benchmark_kind,
+    no_driver_reason,
 )
 
 logger = logging.getLogger(__name__)
@@ -188,8 +190,8 @@ def create_benchmark(
 _MEDIA_SECONDS = {"image": 2.1, "video": 68.0}
 
 
-def _media_kind(deployment_id: str) -> str | None:
-    """``image`` or ``video`` when the run serves one of them, else ``None``."""
+def _canned_kind(deployment_id: str) -> str | None:
+    """The kind when the run serves one with canned results here, else ``None``."""
     from spark_pulse import tools  # noqa: PLC0415 — the switched package
 
     try:
@@ -197,7 +199,7 @@ def _media_kind(deployment_id: str) -> str | None:
     except Exception:  # noqa: BLE001 — unknown is chat
         return None
     kind = str(deployment.get("serves") or "")
-    return kind if kind in MEDIA_KINDS else None
+    return kind if kind in MEDIA_KINDS or kind == "embedding" else None
 
 
 def _media_results(kind: str, params: dict) -> dict:
@@ -233,17 +235,55 @@ def _media_results(kind: str, params: dict) -> dict:
     }
 
 
+def _embedding_results(params: dict) -> dict:
+    """Canned figures in the shape the real embedding driver answers."""
+    d = EMBEDDING_DEFAULTS
+    count = max(1, min(int(params.get("requests") or d["requests"]), 1000))
+    batch = max(1, int(params.get("batch_size") or d["batch_size"]))
+    words = max(1, int(params.get("words") or d["words"]))
+    per_text_tokens = round(words * 1.3)
+    seconds = [
+        round(0.004 * batch * (0.95 + random.random() * 0.1), 3) for _ in range(count)
+    ]
+    total = sum(seconds)
+    tokens = per_text_tokens * batch * count
+    return {
+        "tool": "spark-pulse",
+        "kind": "embedding",
+        "model": "simulated",
+        "requests_per_second": round(count / total, 2),
+        "texts_per_second": round(batch * count / total, 2),
+        "tokens_per_second": round(tokens / total, 1),
+        "seconds_per_request": round(total / count, 3),
+        "seconds_min": min(seconds),
+        "seconds_max": max(seconds),
+        "requests": count,
+        "texts": batch * count,
+        "tokens": tokens,
+        "dimensions": 2560,
+        "warmup_seconds": (
+            round(0.006 * batch, 3) if params.get("warmup", d["warmup"]) else None
+        ),
+        "settings": {"batch_size": batch, "words": words},
+        "tests": [{"seconds": s, "tokens": per_text_tokens * batch} for s in seconds],
+    }
+
+
 def execute_benchmark(benchmark_id: str) -> None:
     """Mock: completes a running benchmark, mimicking llama_benchy behavior."""
     with _atomic_benchmarks() as benchmarks:
         for b in benchmarks:
             if b["benchmark_id"] == benchmark_id and b.get("status") == "running":
                 params = b.get("params", {})
-                media = _media_kind(b.get("deployment_id", ""))
-                if media:
+                canned = _canned_kind(b.get("deployment_id", ""))
+                if canned:
                     b["status"] = "completed"
                     b["completed_at"] = datetime.now(timezone.utc).isoformat()
-                    b["results"] = _media_results(media, params)
+                    b["results"] = (
+                        _embedding_results(params)
+                        if canned == "embedding"
+                        else _media_results(canned, params)
+                    )
                     return
                 try:
                     try:

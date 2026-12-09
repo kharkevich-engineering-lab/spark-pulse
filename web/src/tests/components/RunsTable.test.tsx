@@ -57,6 +57,16 @@ describe("RunsTable", () => {
     expect(screen.queryByRole("columnheader", { name: "Throughput" })).toBeNull();
   });
 
+  it("says texts a second on a measured embedding run", () => {
+    const measured = {
+      benchmark_id: "b1",
+      status: "completed",
+      results: { kind: "embedding", texts_per_second: 212.34 },
+    } as unknown as BenchmarkResult;
+    table([run({ status: "running", serves: "embedding" })], new Map([["r1", measured]]));
+    expect(screen.getByText("212.3 texts/s")).toBeInTheDocument();
+  });
+
   /** A picture or clip run was timed, not counted in tokens: the figure says
    *  what one costs, and never borrows the tokens unit. */
   it.each([

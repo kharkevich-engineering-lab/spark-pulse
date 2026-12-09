@@ -1059,7 +1059,28 @@
     "size": "Taille",
     "steps": "Étapes",
     "clipSeconds": "Durée du clip, secondes",
-    "serverDefault": "du serveur"
+    "serverDefault": "du serveur",
+    "embeddingHint": "Des lots de textes sont vectorisés l'un après l'autre et chronométrés ; le premier sert d'échauffement et n'est pas compté. Les champs vides prennent les valeurs par défaut.",
+    "embeddingRequests": "Requêtes",
+    "batchSize": "Textes par requête",
+    "textWords": "Mots par texte",
+    "colTextsPerSecond": "Textes / s",
+    "metric": {
+      "seconds_per_item": "Secondes pour un",
+      "seconds_min": "Le plus rapide, secondes",
+      "seconds_max": "Le plus lent, secondes",
+      "items_per_minute": "Par minute",
+      "items": "Mesurés",
+      "warmup_seconds": "Échauffement, secondes",
+      "requests_per_second": "Requêtes par seconde",
+      "texts_per_second": "Textes par seconde",
+      "tokens_per_second": "Jetons par seconde",
+      "seconds_per_request": "Secondes par requête",
+      "requests": "Requêtes",
+      "texts": "Textes",
+      "tokens": "Jetons",
+      "dimensions": "Taille du vecteur"
+    }
   },
   "oci": {
     "noRegistries": "Aucun registre configuré",
@@ -1250,7 +1271,8 @@
       "other": "Événement de l'hôte"
     },
     "secondsPerPicture": "{seconds} s / image",
-    "secondsPerClip": "{seconds} s par clip"
+    "secondsPerClip": "{seconds} s par clip",
+    "textsPerSecond": "{texts} textes/s"
   },
   "library": {
     "cacheUnreachable": "Injoignable",
@@ -1414,8 +1436,8 @@
     "image": "Image",
     "video": "Vidéo",
     "speech": "Parole",
-    "hint": "Ce qu'elle sert. Seule une exécution de chat peut être analysée.",
-    "benchmarkChatOnly": "Rien ne mesure ce que sert cette exécution : elle ne peut pas être analysée."
+    "hint": "Ce qu'elle sert.",
+    "benchmarkChatOnly": "Aucun banc d'essai n'existe encore pour ce que sert cette exécution : elle ne peut pas être analysée."
   },
   "collection": {
     "updateAll": "Tout mettre à jour ({count})",

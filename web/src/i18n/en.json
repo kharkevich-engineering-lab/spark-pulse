@@ -1059,7 +1059,28 @@
     "size": "Size",
     "steps": "Steps",
     "clipSeconds": "Clip length, seconds",
-    "serverDefault": "server's"
+    "serverDefault": "server's",
+    "embeddingHint": "Batches of texts are embedded one after another and timed; the first is a warm-up and is not counted. Empty fields take the defaults.",
+    "embeddingRequests": "Requests",
+    "batchSize": "Texts per request",
+    "textWords": "Words per text",
+    "colTextsPerSecond": "Texts / s",
+    "metric": {
+      "seconds_per_item": "Seconds for one",
+      "seconds_min": "Fastest, seconds",
+      "seconds_max": "Slowest, seconds",
+      "items_per_minute": "Per minute",
+      "items": "Measured",
+      "warmup_seconds": "Warm-up, seconds",
+      "requests_per_second": "Requests a second",
+      "texts_per_second": "Texts a second",
+      "tokens_per_second": "Tokens a second",
+      "seconds_per_request": "Seconds for one request",
+      "requests": "Requests",
+      "texts": "Texts",
+      "tokens": "Tokens",
+      "dimensions": "Vector size"
+    }
   },
   "oci": {
     "noRegistries": "No registries configured",
@@ -1250,7 +1271,8 @@
       "other": "Host event"
     },
     "secondsPerPicture": "{seconds} s / picture",
-    "secondsPerClip": "{seconds} s / clip"
+    "secondsPerClip": "{seconds} s / clip",
+    "textsPerSecond": "{texts} texts/s"
   },
   "library": {
     "cacheUnreachable": "Could not ask",
@@ -1414,8 +1436,8 @@
     "image": "Image",
     "video": "Video",
     "speech": "Speech",
-    "hint": "What this serves. Only chat runs can be benchmarked.",
-    "benchmarkChatOnly": "Nothing measures what this run serves, so it cannot be benchmarked."
+    "hint": "What this serves.",
+    "benchmarkChatOnly": "No benchmark exists yet for what this run serves, so it cannot be benchmarked."
   },
   "collection": {
     "updateAll": "Update all ({count})",
