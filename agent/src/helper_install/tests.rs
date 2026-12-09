@@ -1784,6 +1784,31 @@ fn a_root_copy_that_cannot_be_removed_is_reported_with_the_command_that_removes_
 }
 
 #[test]
+fn a_failing_installer_and_a_failing_removal_are_both_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = agent_file(dir.path());
+    // The copy's digest never matches, and the directory cannot be removed.
+    let (_, mut run) = root_script("0".repeat(64), true);
+    let mut run = move |parts: &[&str]| -> Result<Outcome> {
+        if parts.first() == Some(&"rm") {
+            return Ok(Outcome {
+                code: 1,
+                stdout: String::new(),
+                stderr: "busy".into(),
+            });
+        }
+        run(parts)
+    };
+    let error = run_from_root_copy(&exe, &mut run, &|c| vec![c.to_string()]).unwrap_err();
+    let said = format!("{error:#}");
+    assert!(said.contains("changed between the check"), "{said}");
+    assert!(
+        said.contains("sudo rm -rf /var/lib/spark-pulse-installer.k3"),
+        "{said}"
+    );
+}
+
+#[test]
 fn a_rollback_keeps_the_binary_an_absolute_previous_link_points_at() {
     let node = Node::new();
     let plan = plan_of("1.0.0", b"same");

@@ -371,6 +371,10 @@ mod testutil {
     /// so by the time the test runs it, no writer is left.
     pub(crate) fn write_executable(path: &Path, script: impl AsRef<str>) {
         let script = script.as_ref();
+        assert!(
+            script.starts_with("#!"),
+            "a fixture script starts with its interpreter, so the probe never runs its body"
+        );
         let temp = path.with_extension("tmp-write");
         let body = match script.split_once('\n') {
             Some((shebang, rest)) if shebang.starts_with("#!") => {

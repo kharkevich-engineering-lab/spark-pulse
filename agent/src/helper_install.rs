@@ -1865,7 +1865,14 @@ pub(crate) fn run_from_root_copy(
             "a root-owned directory was left on the node: {dir} ({error:#}); remove it by hand: sudo rm -rf {dir}"
         )),
     };
-    result.map(|outcome| RootCopy { outcome, left })
+    match result {
+        Ok(outcome) => Ok(RootCopy { outcome, left }),
+        // The leftover is as much the operator's to know on a failure.
+        Err(error) => match left {
+            Some(left) => Err(anyhow!("{error:#}; {left}")),
+            None => Err(error),
+        },
+    }
 }
 
 /// The `install-helper` command's arguments after the executable. The account

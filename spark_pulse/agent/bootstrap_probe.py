@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import fnmatch
 import logging
+import posixpath
 import re
 import shlex
 from dataclasses import dataclass, field, replace
@@ -151,20 +152,34 @@ class SudoCapability:
         if self.passwordless_all:
             return True
         command = command.strip()
-        if command in self.passwordless_commands:
-            return True
         try:
-            argv0 = shlex.split(command)[0]
-        except (ValueError, IndexError):
+            argv = shlex.split(command)
+        except ValueError:
             return False
-        if argv0 in self.passwordless_commands:
-            return True
-        # A rule with a ``*`` is the sudoers wildcard: it matches the way
-        # ``fnmatch`` does, across spaces and slashes alike.
-        return any(
-            "*" in rule and fnmatch.fnmatchcase(command, rule)
-            for rule in self.passwordless_commands
-        )
+        if not argv:
+            return False
+        for rule in self.passwordless_commands:
+            # ``sudo -l`` spells a program by its absolute path, and the
+            # installer asks about the bare name it runs (``install -m ...``):
+            # the same program, so the command is read as the rule spells it.
+            rule_argv0 = rule.split(None, 1)[0] if rule.strip() else ""
+            asked = command
+            if (
+                rule_argv0.startswith("/")
+                and not argv[0].startswith("/")
+                and posixpath.basename(rule_argv0) == argv[0]
+            ):
+                asked = rule_argv0 + command[len(argv[0]) :]
+            if asked == rule:
+                return True
+            # A rule that is a bare path is "this program, any arguments".
+            if rule == shlex.split(asked)[0]:
+                return True
+            # A rule with a ``*`` is the sudoers wildcard: it matches the way
+            # ``fnmatch`` does, across spaces and slashes alike.
+            if "*" in rule and fnmatch.fnmatchcase(asked, rule):
+                return True
+        return False
 
     def to_dict(self) -> dict[str, Any]:
         return {

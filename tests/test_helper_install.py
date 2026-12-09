@@ -674,6 +674,30 @@ async def test_a_sudo_policy_that_allows_only_mktemp_makes_no_directory(
     assert not [n for n in left if n.startswith("spark-pulse-installer.")]
 
 
+async def test_a_step_refused_after_the_directory_exists_still_removes_it(
+    agent_server, agent_fleet, tmp_path, shipped, monkeypatch
+):
+    from spark_pulse.agent.bootstrap_probe import PrivilegedRunner
+
+    real = PrivilegedRunner.can
+    monkeypatch.setattr(
+        PrivilegedRunner,
+        "can",
+        lambda self, command: (
+            False
+            if command.startswith("sha256sum") and ".XXXXXX" not in command
+            else real(self, command)
+        ),
+    )
+    node = sudoer(tmp_path)
+    report = await install(agent_server, agent_fleet, node, shipped)
+    assert report.helper["status"] == "skipped", report.helper
+    assert any("mktemp" in e["command"] for e in node.commands)
+    var_lib = node.path("/var/lib", "root")
+    left = [p.name for p in var_lib.iterdir()] if var_lib.exists() else []
+    assert not [n for n in left if n.startswith("spark-pulse-installer.")]
+
+
 def test_a_sudoers_wildcard_rule_covers_a_command_it_matches():
     from spark_pulse.agent.bootstrap_probe import SudoCapability
 
@@ -682,6 +706,11 @@ def test_a_sudoers_wildcard_rule_covers_a_command_it_matches():
         permitted=True,
         passwordless_commands=("/usr/bin/install *", "/usr/bin/sha256sum"),
     )
+    # The installer asks in bare names; sudo -l reports absolute paths.
+    assert sudo.free_for("install -m 0755 -o root -g root /tmp/a /var/lib/x/b")
+    assert not sudo.free_for("rm -rf /var/lib/x")
+    assert sudo.free_for("sha256sum /var/lib/x/b")
+    assert not sudo.free_for("sha256sum2 /x")
     assert sudo.free_for("/usr/bin/install -m 0755 a b")
     assert not sudo.free_for("/usr/bin/rm -rf /")
     assert sudo.free_for("/usr/bin/sha256sum /x")  # a bare path is any arguments

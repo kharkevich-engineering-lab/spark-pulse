@@ -2580,7 +2580,13 @@ mod tests {
     #[test]
     fn scratch_directories_made_at_the_same_moment_never_share_a_name() {
         // Two installs in one process asked for one name when the clock did
-        // not tick between them: the second failed with "File exists".
+        // not tick between them: the second failed with "File exists". The
+        // directories are made under their own TMPDIR, so the lock keeps the
+        // other tests out of it while it is set.
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let before = std::env::var_os("TMPDIR");
+        std::env::set_var("TMPDIR", tmp.path());
         let handles: Vec<_> = (0..16)
             .map(|_| {
                 std::thread::spawn(|| {
@@ -2590,12 +2596,19 @@ mod tests {
                 })
             })
             .collect();
-        let made: Vec<Work> = handles
+        let made: Vec<_> = handles
             .into_iter()
             .flat_map(|h| h.join().unwrap())
             .collect();
+        match before {
+            Some(value) => std::env::set_var("TMPDIR", value),
+            None => std::env::remove_var("TMPDIR"),
+        }
         let names: std::collections::HashSet<_> = made.iter().map(|w| w.path.clone()).collect();
         assert_eq!(names.len(), made.len());
+        // Dropping them removes every directory they made.
+        drop(made);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 
     #[tokio::test]
