@@ -370,6 +370,32 @@ def rotate(
                 + ". They would stay unreadable. Nothing was changed; pass "
                 "--accept-unreadable to rotate anyway."
             )
+        if unreadable:
+            # --accept-unreadable is for a few damaged rows, never for a key
+            # that matches no data: the CA row is the witness, or with no CA
+            # row at least one row must have opened.
+            ca = "cluster_ca.key_sealed"
+            ca_seen = (
+                counts.get(ca, 0)
+                + already.get("cluster_ca", 0)
+                + by_table.get("cluster_ca", 0)
+            )
+            opened = sum(counts.values()) + sum(already.values())
+            if ca_seen:
+                matched = counts.get(ca, 0) + already.get("cluster_ca", 0) > 0
+            else:
+                matched = opened > 0
+            if not matched:
+                raise RotationError(
+                    "the current key file probably is not the one this data was "
+                    "sealed with: "
+                    + (
+                        "the cluster CA does not open with it"
+                        if ca_seen
+                        else "no row opens with it"
+                    )
+                    + ". Nothing was changed, even with --accept-unreadable."
+                )
         session.merge(db.Meta(key=cluster.ROTATION_KEY, value=marker))
     cluster.forget_rotation_marker()
     logger.info("rotated the cluster key: %s", counts)

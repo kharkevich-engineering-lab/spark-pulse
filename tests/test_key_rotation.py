@@ -444,3 +444,16 @@ def test_a_damaged_registered_row_is_unreadable_and_a_rotated_one_is_done(keys):
         old, new, new_key_file=str(new_path), accept_unreadable=True
     )
     assert again.total == 0 and again.already_rotated
+
+
+def test_a_wrong_old_key_is_refused_even_when_unreadable_rows_are_accepted(keys):
+    seed(cluster.cluster_key())
+    wrong = cluster._read_key(cluster.generate_key_file(keys[1]))
+    new_path = keys[1].with_name("third.key")
+    new = cluster._read_key(cluster.generate_key_file(new_path))
+    with pytest.raises(key_rotation.RotationError, match="probably is not the one"):
+        key_rotation.rotate(
+            wrong, new, new_key_file=str(new_path), accept_unreadable=True
+        )
+    with db.session_scope() as session:
+        assert session.get(db.Meta, cluster.ROTATION_KEY) is None

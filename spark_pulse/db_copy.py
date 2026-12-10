@@ -218,17 +218,20 @@ def _canonical(value: Any, is_json: bool) -> str:
     # float as Decimal, a timestamp with or without a zone): digest the
     # meaning, not the Python repr.
     if isinstance(value, bool):
-        return "V" + str(int(value))
+        return "N" + str(int(value))
     if isinstance(value, (dt.datetime, dt.date, dt.time)):
         if isinstance(value, dt.datetime) and value.tzinfo is not None:
             value = value.astimezone(dt.timezone.utc).replace(tzinfo=None)
+        elif isinstance(value, dt.time) and value.tzinfo is not None:
+            offset = value.utcoffset() or dt.timedelta(0)
+            base = dt.datetime.combine(dt.date(2000, 1, 1), value.replace(tzinfo=None))
+            value = (base - offset).time()
         return "T" + value.isoformat()
-    if isinstance(value, decimal.Decimal):
-        # By value, never through float: a NUMERIC keeps digits a float drops.
-        return "N" + format(value.normalize(), "f")
-    if isinstance(value, float):
-        # The shortest repr that round-trips, spelled like a Decimal's.
-        return "N" + format(decimal.Decimal(repr(float(value))).normalize(), "f")
+    if isinstance(value, (int, float, decimal.Decimal)):
+        # One numeric class, by value and never through a lossy float format:
+        # a float contributes its shortest round-tripping repr.
+        number = decimal.Decimal(repr(value)) if isinstance(value, float) else value
+        return "N" + format(decimal.Decimal(number).normalize(), "f")
     return "V" + repr(value)
 
 

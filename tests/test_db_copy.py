@@ -269,6 +269,7 @@ def test_the_digest_reads_values_by_meaning_not_by_repr():
 
     canon = db_copy._canonical
     assert canon(True, False) == canon(1, False)
+    assert canon(1, False) == canon(1.0, False) == canon(decimal.Decimal("1"), False)
     assert canon(1.5, False) == canon(decimal.Decimal("1.5"), False)
     assert canon(0.1234567890123456, False) != canon(0.123456789012, False)
     assert canon(decimal.Decimal("0.1234567890123456789"), False) != canon(

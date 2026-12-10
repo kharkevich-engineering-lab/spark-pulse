@@ -1492,12 +1492,6 @@ def cluster_key_rotate(new_path, offline, accept_unreadable):
         click.echo(f"Wrote the new cluster key to {new_path}.")
     for column, count in report.resealed.items():
         click.echo(f"  {column}: {count} re-sealed")
-    click.echo(
-        f"Re-sealed {report.total} values under key {report.new_key_id} and "
-        "verified each. The CA and the node certificates were not touched."
-    )
-    for table, count in report.already_rotated.items():
-        click.echo(f"  {table}: {count} already under the new key")
     if report.unreadable:
         click.echo(
             f"COULD NOT OPEN {len(report.unreadable)} rows under either key "
@@ -1511,9 +1505,15 @@ def cluster_key_rotate(new_path, offline, accept_unreadable):
         if len(report.unreadable) > 10:
             click.echo(f"    and {len(report.unreadable) - 10} more", err=True)
         click.echo(
-            "These rows stay unreadable until restored from a backup or " "re-entered.",
+            "These rows stay unreadable until restored from a backup or re-entered.",
             err=True,
         )
+    click.echo(
+        f"Re-sealed {report.total} values under key {report.new_key_id} and "
+        "verified each. The CA and the node certificates were not touched."
+    )
+    for table, count in report.already_rotated.items():
+        click.echo(f"  {table}: {count} already under the new key")
     try:
         if current is not None:
             changed, failed, unmatched = service.point_cluster_key(
@@ -1540,6 +1540,8 @@ def cluster_key_rotate(new_path, offline, accept_unreadable):
             f"{cluster_mod.CLUSTER_KEY_FILE_ENV}={new_path} by hand.",
             err=True,
         )
+    if report.unreadable:
+        sys.exit(3)
 
 
 @cluster.command("adopt-ca")
