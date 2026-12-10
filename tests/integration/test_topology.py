@@ -100,10 +100,15 @@ def test_two_contenders_racing_on_the_real_row_never_both_lead(ha_env):
             errors.append(exc)
 
     def watch() -> None:
-        # Only the moments when both believe they lead are recorded.
+        # Only overlaps seen on two consecutive samples are recorded: the two
+        # reads are not atomic, so a handover between them can show both as
+        # leading for one sample without either ever having overlapped.
+        previous = False
         while not done.is_set():
-            if a.is_leader() and b.is_leader():
+            now = a.is_leader() and b.is_leader()
+            if now and previous:
                 both.append(True)
+            previous = now
             time.sleep(0.001)
 
     watcher = threading.Thread(target=watch)
@@ -145,12 +150,15 @@ def test_a_deposed_leaders_late_run_write_is_refused_and_the_new_leaders_lands(
 def test_an_authorisation_code_is_redeemed_once_across_replicas(ha_env):
     # Both callers read the code before either deletes it: a read followed by a
     # delete would hand the grant to both. The atomic delete never selects, so
-    # it is not paused.
+    # it is not paused. Only the two redeem threads are held (a thread-local
+    # flag), so a stray query elsewhere cannot stall a round.
     meet = threading.Barrier(2, timeout=5)
+    redeeming = threading.local()
 
     def overlap(_conn, _cursor, statement, *_rest):
         if (
-            statement.lstrip().upper().startswith("SELECT")
+            getattr(redeeming, "on", False)
+            and statement.lstrip().upper().startswith("SELECT")
             and "oauth_codes" in statement
         ):
             try:
@@ -177,10 +185,13 @@ def test_an_authorisation_code_is_redeemed_once_across_replicas(ha_env):
 
             def redeem() -> None:
                 start.wait()
+                redeeming.on = True
                 try:
                     outcomes.append(oauth_store.redeem_code(code))
                 except BaseException as exc:
                     errors.append(exc)
+                finally:
+                    redeeming.on = False
 
             threads = [threading.Thread(target=redeem) for _ in range(2)]
             for thread in threads:

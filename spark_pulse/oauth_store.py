@@ -241,7 +241,12 @@ def redeem_code(code: str) -> dict[str, Any] | None:
         )
     if row is None:
         with session_scope() as db:
-            db.execute(delete(OAuthCode).where(OAuthCode.code_hash == digest(code)))
+            db.execute(
+                delete(OAuthCode).where(
+                    OAuthCode.code_hash == digest(code),
+                    OAuthCode.expires_at < time.time(),
+                )
+            )
         return None
     return {
         "client_id": row[0],

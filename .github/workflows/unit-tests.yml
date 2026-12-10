@@ -669,3 +669,67 @@ jobs:
         # projects — app, node and the Playwright specs.
         run: |
           cd web && npx tsc -b && cd ..
+
+  # The topology scenarios that need a real agent or a pooler between the
+  # control plane and PostgreSQL (#444): an agent restarting beside a zombie
+  # leader, a failover in the middle of a deploy, a NotLeader redirect, and the
+  # lease and a single-use code through PgBouncer in transaction mode.
+  topology-integration:
+    name: Run topology scenarios (real agent, PostgreSQL, PgBouncer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pulse
+          POSTGRES_PASSWORD: pulse
+          POSTGRES_DB: spark_pulse
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pulse -d spark_pulse"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      SPARK_PULSE_DATABASE_URL: postgresql+psycopg://pulse:pulse@127.0.0.1:5432/spark_pulse
+      SPARK_PULSE_REQUIRE_RUST: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            agent/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('agent/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,postgres]"
+      - name: Build the agent
+        run: cargo build --quiet
+        working-directory: agent
+      # A pooler that does not come up leaves the URL unset, and the two
+      # PgBouncer tests skip: a service failing to start is not a hang.
+      - name: Start PgBouncer
+        run: |
+          url=$(./scripts/start-pgbouncer-ci.sh)
+          if [ -n "$url" ]; then echo "SPARK_PULSE_PGBOUNCER_URL=$url" >> "$GITHUB_ENV"; fi
+      - name: Run the topology scenarios
+        run: pytest --tb=short -v tests/integration/test_topology_agent.py tests/integration/test_topology.py
+        timeout-minutes: 15
