@@ -161,36 +161,38 @@ class TestWhichDriver:
             ("image", "image"),
             ("video", "video"),
             ("embedding", "embedding"),
-            ("speech", None),
+            ("speech", "speech"),
+            ("transcription", "transcription"),
+            ("music", None),
         ],
     )
     def test_a_kind_is_measured_by_its_driver_or_by_none(self, serves, kind):
         assert benchmarking.benchmark_kind(serves) == kind
 
     def test_a_kind_with_no_driver_is_told_so_by_name(self):
-        reason = benchmarking.no_driver_reason("speech")
-        assert "no benchmark driver exists for speech yet" in reason
+        reason = benchmarking.no_driver_reason("music")
+        assert "no benchmark driver exists for music yet" in reason
         # The kinds that can be measured are read off the table, not typed in.
-        assert reason.endswith("chat, embedding, image, video")
+        assert reason.endswith("chat, embedding, image, speech, transcription, video")
 
     def test_a_run_of_such_a_kind_fails_with_the_same_words(self, store, monkeypatch):
         """The router refuses first; a record made some other way says why."""
-        _run_of(monkeypatch, serves="speech")
+        _run_of(monkeypatch, serves="music")
         record = benchmarking.create_benchmark("dep-1")
         benchmarking.execute_benchmark(record["benchmark_id"])
         done = _finished(record["benchmark_id"])
         assert done["status"] == "error"
-        assert "no benchmark driver exists for speech" in done["results"]["error"]
+        assert "no benchmark driver exists for music" in done["results"]["error"]
 
     def test_a_new_kind_is_one_function_and_one_row(self, store, monkeypatch):
         monkeypatch.setitem(
-            benchmarking.DRIVERS, "speech", lambda record, params: {"kind": "speech"}
+            benchmarking.DRIVERS, "music", lambda record, params: {"kind": "music"}
         )
-        assert benchmarking.benchmark_kind("speech") == "speech"
-        _run_of(monkeypatch, serves="speech")
+        assert benchmarking.benchmark_kind("music") == "music"
+        _run_of(monkeypatch, serves="music")
         record = benchmarking.create_benchmark("dep-1")
         benchmarking.execute_benchmark(record["benchmark_id"])
-        assert _finished(record["benchmark_id"])["results"]["kind"] == "speech"
+        assert _finished(record["benchmark_id"])["results"]["kind"] == "music"
 
 
 class TestEmbeddings:

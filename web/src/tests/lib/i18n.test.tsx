@@ -60,6 +60,10 @@ describe("the dictionaries", () => {
     // and Local are the same words in French.
     // A recipe's kind: "Transcription" is the same word in French.
     "serves.transcription",
+    "benchmarking.kind.transcription",
+    "benchmarking.transcriptions",
+    "benchmarking.phrases",
+    "benchmarking.api",
     "library.catalogue",
     "library.sources",
     "library.state.local",

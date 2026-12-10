@@ -1,0 +1,14 @@
+Spark Pulse
+Copyright © 2026 Kharkevich Engineering Lab. MIT licence, in LICENSE.
+
+This repository carries third-party material under its own licence:
+
+spark_pulse/data/bench-audio/en.wav, spark_pulse/data/bench-audio/ru.wav
+  Two recordings from the test split of FLEURS (Conneau et al., 2022,
+  "FLEURS: Few-shot Learning Evaluation of Universal Representations of
+  Speech"), https://huggingface.co/datasets/google/fleurs, licensed under
+  Creative Commons Attribution 4.0 International,
+  https://creativecommons.org/licenses/by/4.0/. Converted to 16 kHz mono
+  16-bit PCM WAV. The FLEURS ids and the texts spoken are in
+  spark_pulse/data/bench-audio/references.json. They are the recordings the
+  transcription benchmark sends.

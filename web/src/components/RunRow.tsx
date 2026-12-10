@@ -61,6 +61,9 @@ export function mediaFigure(
   // An embedding benchmark: texts a second, which is not tokens either.
   const texts = metric(benchmark, "texts_per_second");
   if (texts != null) return t("runs.textsPerSecond", { texts: texts.toFixed(1) });
+  // Speech and transcription: seconds of work for a second of audio.
+  const audio = metric(benchmark, "compute_seconds_per_audio_second");
+  if (audio != null) return t("runs.secondsPerAudioSecond", { seconds: audio.toFixed(2) });
   const seconds = metric(benchmark, "seconds_per_item");
   if (seconds == null) return null;
   const kind = (benchmark?.results as Record<string, unknown> | null | undefined)?.kind;

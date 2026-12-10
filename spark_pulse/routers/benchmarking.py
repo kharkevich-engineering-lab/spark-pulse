@@ -161,9 +161,9 @@ def run_benchmark(req: RunBenchmarkRequest, background_tasks: BackgroundTasks):
     """Start a new benchmark. Returns immediately with status='running'.
 
     What is measured follows what the run serves: a chat run is driven by
-    llama-benchy; a run that serves pictures, clips or embeddings is timed
-    over its own API. 409 for a kind with no driver (speech), in words that
-    name the kind: llama-benchy against another endpoint would record a
+    llama-benchy; a run that serves pictures, clips, embeddings, speech or
+    transcriptions is timed over its own API. 409 for a kind with no driver
+    (music, until it has one), in words that name the kind: llama-benchy against another endpoint would record a
     failure that says nothing about the run. Which kinds have a driver is
     ``benchmarking.DRIVERS``. The kind is read off the deployment record, which kept it
     from the recipe when the run started. An id with no record is left to the

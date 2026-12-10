@@ -61,17 +61,31 @@ type Results = Record<string, unknown> | null;
 
 /** What a benchmark measured. Results from before a benchmark named its kind
  *  are chat: nothing else could be measured then. */
-type Kind = "chat" | "image" | "video" | "embedding";
+type Kind = "chat" | "image" | "video" | "embedding" | "speech" | "transcription";
 const KINDS: { kind: Kind; title: string }[] = [
   { kind: "chat", title: "benchmarking.kind.chat" },
   { kind: "image", title: "benchmarking.kind.image" },
   { kind: "video", title: "benchmarking.kind.video" },
   { kind: "embedding", title: "benchmarking.kind.embedding" },
+  { kind: "speech", title: "benchmarking.kind.speech" },
+  { kind: "transcription", title: "benchmarking.kind.transcription" },
 ];
 
 function kindOf(results: Results | undefined): Kind {
   const kind = results?.kind;
-  return kind === "image" || kind === "video" || kind === "embedding" ? kind : "chat";
+  return KINDS.some((k) => k.kind === kind) ? (kind as Kind) : "chat";
+}
+
+/** A share as a percentage: a word error rate of 0.0625 reads 6.3%. */
+const percent = (key: string) => (results: Results) => {
+  const value = results?.[key];
+  return typeof value === "number" ? `${formatNumber(value * 100)}%` : DASH;
+};
+
+/** Seconds of first sound, in milliseconds: it is a few dozen of them. */
+function firstAudio(results: Results) {
+  const value = results?.first_audio_seconds;
+  return typeof value === "number" ? `${Math.round(value * 1000)} ms` : DASH;
 }
 
 /** One column of a summary table: its heading, and how a result fills it. */
@@ -195,6 +209,24 @@ const COLUMNS: Record<Kind, Column[]> = {
     { label: "benchmarking.colDimensions", cell: figure("dimensions", 0) },
     ...host("benchmarking.colEnergyRequest"),
   ],
+  speech: [
+    { label: "benchmarking.colPerRequest", cell: figure("seconds_per_item", 2, " s") },
+    { label: "benchmarking.colAudioPerRequest", cell: figure("audio_seconds", 1, " s") },
+    { label: "benchmarking.colWorkPerAudioSecond", cell: figure("compute_seconds_per_audio_second", 2, " s") },
+    { label: "benchmarking.colFirstAudio", cell: firstAudio },
+    { label: "benchmarking.colPerMinute", cell: figure("items_per_minute") },
+    { label: "benchmarking.voice", cell: setting("voice") },
+    ...host("benchmarking.colEnergyRequest"),
+  ],
+  transcription: [
+    { label: "benchmarking.colPerRequest", cell: figure("seconds_per_item", 2, " s") },
+    { label: "benchmarking.colAudioPerRequest", cell: figure("audio_seconds", 1, " s") },
+    { label: "benchmarking.colWorkPerAudioSecond", cell: figure("compute_seconds_per_audio_second", 3, " s") },
+    { label: "benchmarking.colWordErrorRate", cell: percent("word_error_rate") },
+    { label: "benchmarking.language", cell: setting("language") },
+    { label: "benchmarking.api", cell: setting("api") },
+    ...host("benchmarking.colEnergyRequest"),
+  ],
 };
 
 /** The figures of a picture, clip or embedding benchmark that a comparison
@@ -229,6 +261,11 @@ const LABELLED_METRICS = new Set([
   "gpu_energy_wh_per_item",
   "host_samples",
   "ready_seconds",
+  "audio_seconds",
+  "compute_seconds_per_audio_second",
+  "first_audio_seconds",
+  "sample_rate",
+  "word_error_rate",
 ]);
 
 export default function BenchmarksPanel({
