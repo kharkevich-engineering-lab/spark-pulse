@@ -17,6 +17,7 @@ from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not 
     MEDIA_DEFAULTS,
     MEDIA_KINDS,
     MIN_HOST_SAMPLES,
+    MUSIC_DEFAULTS,
     SPEECH_DEFAULTS,
     SPEECH_TEXTS,
     TRANSCRIPTION_DEFAULTS,
@@ -429,8 +430,51 @@ def _transcription_results(params: dict) -> dict:
     }
 
 
+def _music_results(params: dict) -> dict:
+    """Canned figures in the shape the real music driver answers.
+
+    The order of ACE-Step 1.5 on a GB10: a 30-second song in about 9 s.
+    """
+    d = MUSIC_DEFAULTS
+    count = max(1, min(int(params.get("requests") or d["requests"]), 10))
+    seconds = max(5, min(int(params.get("seconds") or d["seconds"]), 600))
+    lyrics = params.get("lyrics", d["lyrics"])
+    tests = [
+        {
+            "seconds": round(seconds * 0.3 * (0.95 + random.random() * 0.1), 2),
+            "at": round(i * 10.0, 2),
+            "bytes": seconds * 192000,
+            "audio_seconds": float(seconds),
+        }
+        for i in range(count)
+    ]
+    mean = sum(t["seconds"] for t in tests) / count
+    return {
+        "tool": "spark-pulse",
+        "kind": "music",
+        "model": "simulated",
+        "seconds_per_item": round(mean, 2),
+        "seconds_min": min(t["seconds"] for t in tests),
+        "seconds_max": max(t["seconds"] for t in tests),
+        "items_per_minute": round(60.0 / mean, 2),
+        "items": count,
+        "warmup_seconds": 80.0 if params.get("warmup") else None,
+        "audio_seconds": float(seconds),
+        "compute_seconds_per_audio_second": round(mean / seconds, 3),
+        "api": "speech",
+        "settings": {"seconds": seconds, "instrumental": not lyrics, "api": "speech"},
+        "prompt": str(params.get("prompt") or d["prompt"]),
+        "tests": tests,
+        **_host_results("music", mean),
+    }
+
+
 #: The audio kinds simulation answers with canned figures, and how.
-_AUDIO_RESULTS = {"speech": _speech_results, "transcription": _transcription_results}
+_AUDIO_RESULTS = {
+    "speech": _speech_results,
+    "transcription": _transcription_results,
+    "music": _music_results,
+}
 
 
 def execute_benchmark(benchmark_id: str) -> None:

@@ -74,7 +74,12 @@ class _Engine:
         "there were no damages reported in the nation.",
         transcriptions_status=200,
         stream_status=200,
+        song_polls=1,
+        song_status=1,
     ):
+        self.song_polls = song_polls
+        self.song_status = song_status
+        self._polls = 0
         self.voices = voices
         self.speech_status = speech_status
         self.heard = heard
@@ -99,11 +104,28 @@ class _Engine:
                 return httpx.Response(200, content=b"\1\2" * 100)
             if self.speech_status != 200:
                 return httpx.Response(self.speech_status, text="voice is required")
+            if "instructions" in body:  # a song through the speech API
+                return httpx.Response(
+                    200, content=wav(body["max_new_tokens"] / 25 + 0.5, 44100)
+                )
             return httpx.Response(200, content=wav(2.0 + 0.5 * len(body["input"]) / 80))
         if path == "/v1/audio/transcriptions":
             if self.transcriptions_status != 200:
                 return httpx.Response(self.transcriptions_status, text="Not Found")
             return httpx.Response(200, json={"text": self.heard})
+        if path == "/release_task":
+            return httpx.Response(200, json={"data": {"task_id": "t-1"}})
+        if path == "/query_result":
+            self._polls += 1
+            if self._polls <= self.song_polls:
+                return httpx.Response(200, json={"data": [{"status": 0}]})
+            item = {
+                "status": self.song_status,
+                "result": json.dumps([{"file": "/v1/audio?path=x.wav"}]),
+            }
+            return httpx.Response(200, json={"data": [item]})
+        if path == "/v1/audio" and request.url.params.get("path") == "x.wav":
+            return httpx.Response(200, content=wav(29.6, 48000))
         if path == "/v1/chat/completions":
             return httpx.Response(
                 200, json={"choices": [{"message": {"content": self.heard}}]}
@@ -308,8 +330,67 @@ class TestTranscription:
         assert not fake.sent("/v1/audio/transcriptions")
 
 
+class TestMusic:
+    def test_a_song_through_the_speech_api_is_timed_against_its_length(
+        self, store, engine, monkeypatch
+    ):
+        """MiniMax Music 3 on vLLM-Omni: lyrics in `input`, the style in
+        `instructions`, the length as audio frames at 25 a second."""
+        fake = engine()
+        done = _bench(monkeypatch, "music")
+        assert done["status"] == "completed", done["results"]
+        r = done["results"]
+        assert (r["kind"], r["api"], r["items"]) == ("music", "speech", 1)
+        body = json.loads(fake.sent("/v1/audio/speech")[0].content)
+        assert body["max_new_tokens"] == 30 * 25
+        assert body["input"].startswith("[Verse]")
+        assert body["instructions"] == benchmarking.MUSIC_DEFAULTS["prompt"]
+        # What came back, not what was asked: 30.5 s.
+        assert r["audio_seconds"] == 30.5
+        assert r["settings"] == {"seconds": 30, "instrumental": False, "api": "speech"}
+        assert r["warmup_seconds"] is None
+
+    def test_an_instrumental_is_asked_for_with_no_lyrics(
+        self, store, engine, monkeypatch
+    ):
+        fake = engine()
+        r = _bench(monkeypatch, "music", {"lyrics": "", "seconds": 10})["results"]
+        body = json.loads(fake.sent("/v1/audio/speech")[0].content)
+        assert "[Instrumental]" in body["input"]
+        assert r["settings"]["instrumental"] is True
+
+    def test_a_song_on_ace_step_is_a_job_at_its_root(self, store, engine, monkeypatch):
+        fake = engine(song_polls=2)
+        monkeypatch.setattr(benchmarking.time, "sleep", lambda _s: None)
+        _run_of(monkeypatch, serves="music", engine="ace-step", port=8001)
+        record = benchmarking.create_benchmark("dep-1")
+        benchmarking.execute_benchmark(record["benchmark_id"])
+        done = benchmarking.get_benchmark(record["benchmark_id"])
+        assert done["status"] == "completed", done["results"]
+        r = done["results"]
+        assert r["api"] == "task"
+        # Warmed up by default: the first song loads its models.
+        assert r["warmup_seconds"] is not None
+        assert len(fake.sent("/release_task")) == 2
+        body = json.loads(fake.sent("/release_task")[0].content)
+        assert body["audio_duration"] == 30
+        assert body["lyrics"].startswith("[Verse]")
+        assert r["audio_seconds"] == 29.6
+        assert not fake.sent("/v1/audio/speech")
+
+    def test_a_failed_song_job_says_so(self, store, engine, monkeypatch):
+        engine(song_status=2)
+        monkeypatch.setattr(benchmarking.time, "sleep", lambda _s: None)
+        _run_of(monkeypatch, serves="music", engine="ace-step", port=8001)
+        record = benchmarking.create_benchmark("dep-1", params={"warmup": False})
+        benchmarking.execute_benchmark(record["benchmark_id"])
+        done = benchmarking.get_benchmark(record["benchmark_id"])
+        assert done["status"] == "error"
+        assert "the song failed" in done["results"]["error"]
+
+
 class TestTheSimulationAnswersTheSameKeys:
-    @pytest.mark.parametrize("kind", ["speech", "transcription"])
+    @pytest.mark.parametrize("kind", ["speech", "transcription", "music"])
     def test_canned_results_carry_every_key_the_driver_does(self, kind):
         from spark_pulse.mock import benchmarking as mock
 
@@ -322,10 +403,10 @@ class TestTheSimulationAnswersTheSameKeys:
             "gpu_energy_item",
         ):
             assert key in canned
-        extra = (
-            ("first_audio_seconds", "sample_rate")
-            if kind == "speech"
-            else ("api", "word_error_rate")
-        )
+        extra = {
+            "speech": ("first_audio_seconds", "sample_rate"),
+            "transcription": ("api", "word_error_rate"),
+            "music": ("api",),
+        }[kind]
         for key in extra:
             assert canned[key] is not None

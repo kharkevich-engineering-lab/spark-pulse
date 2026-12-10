@@ -1054,8 +1054,9 @@ TOOLS: list[Tool] = [
         "that serves embeddings by timing batches of texts (texts a second), "
         "a speech run by timing spoken phrases (seconds of work a second of "
         "speech, and the first sound), a transcription run by transcribing a "
-        "packaged recording (seconds a second of audio, word error rate). "
-        "A kind with no driver (music, until it gets one) is refused. "
+        "packaged recording (seconds a second of audio, word error rate), a "
+        "music run by timing songs (seconds of work a second of track). "
+        "A kind with no driver is refused. "
         "Returns at once with "
         "status running; poll get_benchmark. Needs benchmarking turned on "
         "(get_config)",

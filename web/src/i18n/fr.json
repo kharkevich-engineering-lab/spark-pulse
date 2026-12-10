@@ -1068,7 +1068,8 @@
       "video": "Vidéo",
       "embedding": "Plongements",
       "speech": "Parole",
-      "transcription": "Transcription"
+      "transcription": "Transcription",
+      "music": "Musique"
     },
     "colPerPicture": "Par image",
     "colRange": "Du plus rapide au plus lent",
@@ -1145,7 +1146,17 @@
     "colAudioPerRequest": "Audio par requête",
     "colWorkPerAudioSecond": "Travail par seconde d'audio",
     "colFirstAudio": "Premier son",
-    "colWordErrorRate": "Taux d'erreur par mot"
+    "colWordErrorRate": "Taux d'erreur par mot",
+    "musicHint": "Des chansons sont produites l'une après l'autre et chronométrées par rapport à la durée obtenue. Une chanson prend d'une douzaine de secondes à quelques minutes ; sur ACE-Step, la première charge les modèles et n'est pas comptée. Les champs vides prennent les valeurs par défaut : une chanson de 30 secondes avec un couplet et un refrain.",
+    "songs": "Chansons",
+    "songSeconds": "Durée de la chanson, secondes",
+    "songStyle": "Style musical",
+    "songStylePlaceholder": "Une chanson pop indé entraînante avec une voix féminine lumineuse",
+    "instrumental": "Instrumental, sans paroles",
+    "colPerTrack": "Par morceau",
+    "colTrackLength": "Durée du morceau",
+    "colWorkPerTrackSecond": "Travail par seconde de morceau",
+    "colEnergyTrack": "Énergie GPU / morceau"
   },
   "oci": {
     "noRegistries": "Aucun registre configuré",

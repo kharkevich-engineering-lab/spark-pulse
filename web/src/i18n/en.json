@@ -1068,7 +1068,8 @@
       "video": "Video",
       "embedding": "Embedding",
       "speech": "Speech",
-      "transcription": "Transcription"
+      "transcription": "Transcription",
+      "music": "Music"
     },
     "colPerPicture": "Per picture",
     "colRange": "Fastest–slowest",
@@ -1145,7 +1146,17 @@
     "colAudioPerRequest": "Audio per request",
     "colWorkPerAudioSecond": "Work per audio second",
     "colFirstAudio": "First sound",
-    "colWordErrorRate": "Word error rate"
+    "colWordErrorRate": "Word error rate",
+    "musicHint": "Songs are made one after another and timed against the length of what came back. A song takes from a dozen seconds to a few minutes; on ACE-Step the first one loads the models and is not counted. Empty fields take the defaults: one 30-second song with a verse and a chorus.",
+    "songs": "Songs",
+    "songSeconds": "Song length, seconds",
+    "songStyle": "Style",
+    "songStylePlaceholder": "An upbeat indie pop song with bright female vocals",
+    "instrumental": "Instrumental, no lyrics",
+    "colPerTrack": "Per track",
+    "colTrackLength": "Track length",
+    "colWorkPerTrackSecond": "Work per track second",
+    "colEnergyTrack": "GPU energy / track"
   },
   "oci": {
     "noRegistries": "No registries configured",

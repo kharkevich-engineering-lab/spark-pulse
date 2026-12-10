@@ -22,6 +22,8 @@
  * a phrase, and empty is eight phrases in English and Russian in the server's
  * first voice. A transcription run is handed one of the two recordings the
  * control plane carries; the form takes which (by language) and which API.
+ * A music run is asked for songs: how many, how long, in what style, and
+ * with lyrics or without.
  */
 
 import { Link } from "react-router-dom";
@@ -74,7 +76,8 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
   const embedding = kind === "embedding";
   const speech = kind === "speech";
   const transcription = kind === "transcription";
-  const timed = media || embedding || speech || transcription;
+  const music = kind === "music";
+  const timed = media || embedding || speech || transcription || music;
   // Kept as text: an empty field is "the default", which a number cannot say.
   const [requests, setRequests] = useState("");
   const [size, setSize] = useState("");
@@ -86,6 +89,8 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
   const [language, setLanguage] = useState("");
   const [phrase, setPhrase] = useState("");
   const [api, setApi] = useState("auto");
+  const [style, setStyle] = useState("");
+  const [instrumental, setInstrumental] = useState(false);
   // llama-benchy is what a chat benchmark needs; every other kind is timed by
   // the control plane itself.
   const missing = chat && tool && !tool.available ? tool : null;
@@ -116,6 +121,14 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
     if (api !== "auto") params.api = api;
     return params;
   };
+  const musicParams = () => {
+    const params: Record<string, unknown> = {};
+    if (whole(requests)) params.requests = whole(requests);
+    if (whole(seconds)) params.seconds = whole(seconds);
+    if (style.trim()) params.prompt = style.trim();
+    if (instrumental) params.lyrics = "";
+    return params;
+  };
   const mediaParams = () => {
     const params: Record<string, unknown> = {};
     if (whole(requests)) params.requests = whole(requests);
@@ -142,7 +155,9 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
               ? speechParams()
               : transcription
                 ? transcriptionParams()
-                : { benchmarks: types, context_length: contextLength },
+                : music
+                  ? musicParams()
+                  : { benchmarks: types, context_length: contextLength },
       });
       onStarted();
     } catch (e) {
@@ -409,6 +424,64 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                 )}
               </Field>
             </div>
+          </div>
+        )}
+
+        {music && (
+          <div className="space-y-3" data-testid="benchmark-music-fields">
+            <p className="text-[13px] text-muted">{t("benchmarking.musicHint")}</p>
+            <div className="flex flex-wrap gap-3">
+              <Field label={t("benchmarking.songs")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="number"
+                    min={1}
+                    max={10}
+                    className="w-24"
+                    value={requests}
+                    placeholder="1"
+                    onChange={(e) => setRequests(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label={t("benchmarking.songSeconds")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="number"
+                    min={5}
+                    max={600}
+                    className="w-24"
+                    value={seconds}
+                    placeholder="30"
+                    onChange={(e) => setSeconds(e.target.value)}
+                  />
+                )}
+              </Field>
+            </div>
+            <Field label={t("benchmarking.songStyle")}>
+              {(control) => (
+                <Input
+                  {...control}
+                  type="text"
+                  value={style}
+                  placeholder={t("benchmarking.songStylePlaceholder")}
+                  onChange={(e) => setStyle(e.target.value)}
+                />
+              )}
+            </Field>
+            <label className="flex cursor-pointer items-center gap-1.5 text-[14px]">
+              <input
+                type="checkbox"
+                className="accent-[var(--blue)]"
+                checked={instrumental}
+                onChange={(e) => setInstrumental(e.target.checked)}
+              />
+              <span className="text-muted">{t("benchmarking.instrumental")}</span>
+            </label>
           </div>
         )}
 

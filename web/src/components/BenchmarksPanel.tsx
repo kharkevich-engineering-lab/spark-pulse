@@ -61,7 +61,7 @@ type Results = Record<string, unknown> | null;
 
 /** What a benchmark measured. Results from before a benchmark named its kind
  *  are chat: nothing else could be measured then. */
-type Kind = "chat" | "image" | "video" | "embedding" | "speech" | "transcription";
+type Kind = "chat" | "image" | "video" | "embedding" | "speech" | "transcription" | "music";
 const KINDS: { kind: Kind; title: string }[] = [
   { kind: "chat", title: "benchmarking.kind.chat" },
   { kind: "image", title: "benchmarking.kind.image" },
@@ -69,6 +69,7 @@ const KINDS: { kind: Kind; title: string }[] = [
   { kind: "embedding", title: "benchmarking.kind.embedding" },
   { kind: "speech", title: "benchmarking.kind.speech" },
   { kind: "transcription", title: "benchmarking.kind.transcription" },
+  { kind: "music", title: "benchmarking.kind.music" },
 ];
 
 function kindOf(results: Results | undefined): Kind {
@@ -226,6 +227,13 @@ const COLUMNS: Record<Kind, Column[]> = {
     { label: "benchmarking.language", cell: setting("language") },
     { label: "benchmarking.api", cell: setting("api") },
     ...host("benchmarking.colEnergyRequest"),
+  ],
+  music: [
+    { label: "benchmarking.colPerTrack", cell: figure("seconds_per_item", 1, " s") },
+    { label: "benchmarking.colTrackLength", cell: figure("audio_seconds", 1, " s") },
+    { label: "benchmarking.colWorkPerTrackSecond", cell: figure("compute_seconds_per_audio_second", 2, " s") },
+    { label: "benchmarking.api", cell: setting("api") },
+    ...host("benchmarking.colEnergyTrack"),
   ],
 };
 

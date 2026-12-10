@@ -525,8 +525,37 @@ describe("BenchmarksPanel", () => {
       expect(heard.getByText("0.030 s")).toBeInTheDocument();
       expect(heard.getByText("transcriptions")).toBeInTheDocument();
       // Two readings of the node say nothing of how busy its GPU was.
+      expect(heard.queryByText("Qwen3-TTS")).toBeNull();
       expect(heard.getByRole("columnheader", { name: "Word error rate" })).toBeInTheDocument();
       expect(heard.queryByText("89%")).toBeNull();
+    });
+
+    it("gives music its own table, the length being what came back", async () => {
+      vi.mocked(fetchLatestByRecipe).mockResolvedValue({
+        "oci-ace": run({
+          recipe_name: "ACE-Step 1.5",
+          results: {
+            kind: "music",
+            seconds_per_item: 9.4,
+            audio_seconds: 29.6,
+            compute_seconds_per_audio_second: 0.318,
+            api: "task",
+            settings: { seconds: 30, instrumental: false, api: "task" },
+            ...HOST,
+          },
+        }),
+      });
+      render(<Harness />);
+
+      await userEvent.click(await screen.findByRole("tab", { name: /Summary/ }));
+
+      const music = within(screen.getByTestId("summary-music"));
+      expect(music.getByText("ACE-Step 1.5")).toBeInTheDocument();
+      expect(music.getByText("9.4 s")).toBeInTheDocument();
+      expect(music.getByText("29.6 s")).toBeInTheDocument();
+      expect(music.getByText("0.32 s")).toBeInTheDocument();
+      expect(music.getByText("task")).toBeInTheDocument();
+      expect(music.getByRole("columnheader", { name: "GPU energy / track" })).toBeInTheDocument();
     });
 
     it("draws no table for a kind with no rows", async () => {

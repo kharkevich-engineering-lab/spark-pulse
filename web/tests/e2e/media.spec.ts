@@ -57,7 +57,9 @@ const SPEECH = recipe(
   "\n    stages:\n      - {gpu_memory_utilization: 0.08}\n      - {gpu_memory_utilization: 0.08}",
 );
 const TRANSCRIPTION = recipe("transcription", "E2E Transcription", "transcription", ["vllm"]);
-const RECIPES = [PICTURE, CLIP, EMBEDDING, CHAT, SPEECH, TRANSCRIPTION];
+// Music on two engines: vLLM-Omni's speech API, and ACE-Step's jobs.
+const MUSIC = recipe("music", "E2E Music", "music", ["ace-step", "vllm-omni"]);
+const RECIPES = [PICTURE, CLIP, EMBEDDING, CHAT, SPEECH, TRANSCRIPTION, MUSIC];
 
 /** Benchmarks this spec started, removed when it ends. */
 const measured: string[] = [];
@@ -445,6 +447,33 @@ test("benchmarks speech and transcription, each in its own table", async ({ page
       expect.arrayContaining(["WORK PER AUDIO SECOND", "WORD ERROR RATE", "API"]),
     );
   }
+  await expectNoCrash(page);
+});
+
+test("benchmarks music on either engine into one table, a row each", async ({ page, request }) => {
+  const config = await readConfig(request);
+  test.skip(!config.benchmarking_enabled, "benchmarking is off on this backend");
+  test.setTimeout(120_000);
+
+  const songRun = await deploy(request, MUSIC, "ace-step");
+  await gotoPage(page, "/jobs");
+  await (await openRun(page, songRun)).getByRole("button", { name: "Benchmark" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByTestId("benchmark-music-fields")).toBeVisible();
+  await expect(dialog.getByLabel("Song length, seconds")).toHaveAttribute("placeholder", "30");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  const onAce = await measure(request, MUSIC, songRun, { seconds: 20 });
+  const onOmni = await measure(request, MUSIC, await deploy(request, MUSIC, "vllm-omni"));
+  await purgeRuns(request);
+  expect(onAce.engine).toBe("ace-step");
+  expect(onOmni.engine).toBe("vllm-omni");
+  expect(onAce.audio_seconds).toBe(20);
+
+  await openSummary(page);
+  await expect(summaryRow(page, MUSIC.id)).toContainText("vllm-omni");
+  await expect(summaryRow(page, `${MUSIC.id}@ace-step`)).toContainText("ace-step");
+  await expect(summaryRow(page, `${MUSIC.id}@ace-step`)).toContainText("20.0 s");
   await expectNoCrash(page);
 });
 
