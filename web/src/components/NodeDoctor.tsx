@@ -378,6 +378,20 @@ function Findings({ report }: { report: DoctorReport }) {
 /** Two boot times this far apart are one boot, read twice. */
 const BOOT_TOLERANCE_SECONDS = 120;
 
+type RebootOwed = { nodeId: string; checks: string[]; bootedAt: number | null };
+
+/** A fresh answer settles what is still owed a reboot: nothing once the node
+ *  has booted since, and after a plain diagnosis only the checks that still
+ *  read as waiting. A treat's own answer keeps what it has just made owed. */
+function reconcileReboot(held: RebootOwed, next: DoctorReport, fromTreat: boolean): RebootOwed {
+  const booted = next.booted_at ?? null;
+  const rebooted = booted !== null && held.bootedAt !== null && booted > held.bootedAt + BOOT_TOLERANCE_SECONDS;
+  if (rebooted) return { nodeId: held.nodeId, checks: [], bootedAt: booted };
+  if (fromTreat) return held;
+  const waiting = new Set(next.findings.filter((f) => kernelFixOf(f)?.state === "pending").map((f) => f.check));
+  return { ...held, checks: held.checks.filter((c) => waiting.has(c)) };
+}
+
 interface Props {
   node: ClusterNode;
   /** A repair changes the machine, so whoever holds the node list reloads it. */
@@ -388,24 +402,56 @@ interface Props {
 
 export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const { t } = useI18n();
-  const [report, setReport] = useState<DoctorReport | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [held, setHeld] = useState<{ nodeId: string; report: DoctorReport } | null>(null);
+  // A report of another node is not this node's: it is never shown or acted on.
+  const report = held && held.nodeId === node.id ? held.report : null;
+  const setReport = useCallback((next: DoctorReport) => setHeld({ nodeId: node.id, report: next }), [node.id]);
+  // The latest diagnose request: a late answer of an earlier one (a node the
+  // dialog has left, or an older call for this one) is dropped whole.
+  const latestDiagnose = useRef(0);
+  const [diagnosing, setDiagnosing] = useState(true);
   const [repairing, setRepairing] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [changing, setChanging] = useState<string | null>(null);
+  const [forcing, setForcing] = useState<string | null>(null);
   const [sudoPassword, setSudoPassword] = useState("");
   // The checks a repair just fixed that only take effect after a reboot. The
   // plan that said so is gone once the finding is, so it is kept from the
   // report the repair started on.
-  const [owesReboot, setOwesReboot] = useState<{ checks: string[]; bootedAt: number | null }>({
+  const [owedState, setOwedState] = useState<RebootOwed>({
+    nodeId: node.id,
     checks: [],
     bootedAt: null,
   });
+  const owesReboot: RebootOwed = owedState.nodeId === node.id ? owedState : { nodeId: node.id, checks: [], bootedAt: null };
+  // A change is made against the list of the node it was made for, never another's.
+  const setOwesReboot = useCallback(
+    (forNode: string, change: (held: RebootOwed) => RebootOwed) =>
+      setOwedState((held) => change(held.nodeId === forNode ? held : { nodeId: forNode, checks: [], bootedAt: null })),
+    [],
+  );
   // Whether the password field has ever been wanted: it stays mounted across
   // the treat's answer, which may have an empty plan, so what was typed is
   // not lost and the field does not jump away under the cursor.
-  const passwordWanted = useRef(false);
-  const [error, setError] = useState<string | null>(null);
+  // It is kept as the id of the node it was wanted for, so it resets on its own
+  // when the dialog moves to another node.
+  const [passwordWantedFor, setPasswordWantedFor] = useState<string | null>(null);
+  const passwordWanted = passwordWantedFor === node.id;
+  // The report the handlers read: a click acts on the one now on screen, not on
+  // the render that created the handler.
+  const reportRef = useRef<DoctorReport | null>(null);
+  useEffect(() => {
+    reportRef.current = report;
+  }, [report]);
+  const [errorState, setErrorState] = useState<{ nodeId: string; message: string } | null>(null);
+  const error = errorState && errorState.nodeId === node.id ? errorState.message : null;
+  const setError = useCallback(
+    (message: string | null) => setErrorState(message === null ? null : { nodeId: node.id, message }),
+    [node.id],
+  );
+  // With nothing to show for this node yet, the spinner is the page: the render
+  // where the node changes included.
+  const loading = diagnosing || (!report && !error);
 
   // One action at a time: each of them diagnoses again when it is done.
   const busy = repairing || installing || changing !== null;
@@ -415,34 +461,24 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const diagnosed = useRef(onDiagnosed);
   diagnosed.current = onDiagnosed;
 
-  /** A fresh answer settles what is still owed a reboot: nothing once the node
-   *  has booted since, and after a plain diagnosis only the checks that still
-   *  read as waiting. A treat's own answer keeps what it has just made owed. */
-  const reconcile = (next: DoctorReport, fromTreat: boolean) => {
-    setOwesReboot((held) => {
-      const booted = next.booted_at ?? null;
-      const rebooted = booted !== null && held.bootedAt !== null && booted > held.bootedAt + BOOT_TOLERANCE_SECONDS;
-      if (rebooted) return { checks: [], bootedAt: booted };
-      if (fromTreat) return held;
-      const waiting = new Set(next.findings.filter((f) => kernelFixOf(f)?.state === "pending").map((f) => f.check));
-      return { ...held, checks: held.checks.filter((c) => waiting.has(c)) };
-    });
-  };
-
   const diagnose = useCallback(async () => {
-    setLoading(true);
+    const mine = ++latestDiagnose.current;
+    const stale = () => mine !== latestDiagnose.current;
+    setDiagnosing(true);
     setError(null);
     try {
       const next = await fetchNodeDoctor(node.id);
-      reconcile(next, false);
+      if (stale()) return;
+      setOwesReboot(node.id, (held) => reconcileReboot(held, next, false));
       setReport(next);
       diagnosed.current?.();
     } catch (e) {
+      if (stale()) return;
       setError(e instanceof Error ? e.message : t("nodes.doctor.diagnoseFailed"));
     } finally {
-      setLoading(false);
+      if (!stale()) setDiagnosing(false);
     }
-  }, [node.id]);
+  }, [node.id, setReport, setOwesReboot, setError]);
 
   useEffect(() => {
     void diagnose();
@@ -451,15 +487,17 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   /** A treat's answer is the new report; what it fixed that waits on a reboot
    *  is read against the plan the old one made. */
   const taken = (next: DoctorReport) => {
-    const needing = new Set((report?.repairs_plan ?? []).filter((p) => p.needs_reboot).map((p) => p.check));
+    const current = reportRef.current;
+    const needing = new Set((current?.repairs_plan ?? []).filter((p) => p.needs_reboot).map((p) => p.check));
     const done = next.repairs.filter((r) => r.applied && needing.has(r.check)).map((r) => r.check);
     if (done.length > 0) {
-      setOwesReboot((held) => ({
+      setOwesReboot(node.id, (held) => ({
+        nodeId: node.id,
         checks: [...new Set([...held.checks, ...done])],
-        bootedAt: held.bootedAt ?? report?.booted_at ?? next.booted_at ?? null,
+        bootedAt: held.bootedAt ?? current?.booted_at ?? next.booted_at ?? null,
       }));
     }
-    reconcile(next, true);
+    setOwesReboot(node.id, (held) => reconcileReboot(held, next, true));
     setReport(next);
   };
 
@@ -469,6 +507,23 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
     setError(null);
     try {
       taken(await treatNode(node.id, sudoPassword || undefined));
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("nodes.doctor.repairFailed"));
+    } finally {
+      setRepairing(false);
+    }
+  };
+
+  /** Carry out a gated repair anyway: the operator's decision, for that
+   *  check only, after they confirmed what it stops. */
+  const force = async (check: string) => {
+    if (busy) return;
+    setForcing(null);
+    setRepairing(true);
+    setError(null);
+    try {
+      taken(await treatNode(node.id, sudoPassword || undefined, { force: [check] }));
       onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : t("nodes.doctor.repairFailed"));
@@ -529,8 +584,8 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
     return fix !== null && (fix.state !== "offered" || f.verdict === "needs-a-decision");
   });
   const needsPassword =
-    (plan === undefined ? canRepair : plan.some((p) => p.needs_password)) || canInstall || canChange || kernelOffered;
-  if (report && needsPassword) passwordWanted.current = true;
+    (plan === undefined ? canRepair : plan.some((p) => p.needs_password || p.fallback_needs_password)) || canInstall || canChange || kernelOffered;
+  if (report && needsPassword && !passwordWanted) setPasswordWantedFor(node.id);
   // A reboot is owed for what was just fixed and for a setting written and waiting.
   const pendingReboot = [
     ...new Set([
@@ -596,25 +651,56 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
                       )}
                       {r.check}: {r.detail}
                     </span>
+                    {r.decision && !r.applied && (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={busy}
+                        onClick={() => setForcing(r.check)}
+                        className="ml-auto shrink-0"
+                        data-testid={`doctor-force-${r.check}`}
+                      >
+                        {t("nodes.doctor.force.button")}
+                      </Button>
+                    )}
                   </li>
                 ))}
               </ul>
             </div>
           )}
 
-          {passwordWanted.current && (
+          {forcing && (
+            <ConfirmModal
+              open
+              onClose={() => setForcing(null)}
+              onConfirm={() => void force(forcing)}
+              title={t("nodes.doctor.force.confirmTitle", { check: forcing, node: node.name })}
+              message={t("nodes.doctor.force.confirmBody")}
+              confirmLabel={t("nodes.doctor.force.button")}
+              confirmVariant="danger"
+            />
+          )}
+
+          {passwordWanted && (
             <div className="space-y-3">
-              <Field label={t("nodes.doctor.sudoPassword")} hint={t("nodes.doctor.sudoNote")}>
-                  {(control) => (
-                    <Input
-                      {...control}
-                      type="password"
-                      autoComplete="off"
-                      value={sudoPassword}
-                      onChange={(e) => setSudoPassword(e.target.value)}
-                      disabled={busy}
-                    />
-                  )}
+              <Field
+                label={t("nodes.doctor.sudoPassword")}
+                hint={
+                  (report.repairs_plan ?? []).some((p) => p.fallback_needs_password)
+                    ? `${t("nodes.doctor.sudoNote")} ${t("nodes.doctor.sudoFallbackNote")}`
+                    : t("nodes.doctor.sudoNote")
+                }
+              >
+                {(control) => (
+                  <Input
+                    {...control}
+                    type="password"
+                    autoComplete="off"
+                    value={sudoPassword}
+                    onChange={(e) => setSudoPassword(e.target.value)}
+                    disabled={busy}
+                  />
+                )}
               </Field>
             </div>
           )}

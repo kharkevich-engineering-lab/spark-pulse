@@ -647,6 +647,7 @@ describe("Library — deleting a model across nodes", () => {
         /only the link was removed.*\/mnt\/disk2\/m.*Removed from 2 node\(s\), freeing 1\.9 GB.*10\.0\.0\.14: disk is read-only/,
       ),
     ).toBeInTheDocument();
+    expect(screen.getByText("Delete partly done")).toBeInTheDocument();
   });
 
   it("keeps a node the operator ticked when presence answers late", async () => {
@@ -705,7 +706,7 @@ describe("Library — deleting a model across nodes", () => {
     await waitFor(() => expect(dialog.getByText("10.0.0.11")).toBeInTheDocument());
     await user.click(dialog.getByRole("button", { name: /Delete everywhere selected/ }));
 
-    expect(await screen.findByRole("heading", { name: "Delete failed" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Delete partly done" })).toBeInTheDocument();
     expect(screen.getByText(/10\.0\.0\.11: no enrolled agent/)).toBeInTheDocument();
   });
 

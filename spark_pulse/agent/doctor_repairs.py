@@ -39,6 +39,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping
 
 from spark_pulse.agent import helper_pb2, helper_registry, helper_rules, node_tuning
+from spark_pulse.agent.doctor_checks.gpu import PERSISTENCE_DISABLED
 from spark_pulse.agent.doctor_checks.model import (
     FIXABLE,
     NEEDS_DECISION,
@@ -331,7 +332,7 @@ REPAIRS: tuple[RepairAction, ...] = (
         verify="gpu-persistence",
         # Only a reading of "disabled": a driver that does not report
         # persistence mode (a GB10's N/A) is unknown, and offered nothing.
-        when=lambda finding: finding.reading == "persistence_disabled",
+        when=lambda finding: finding.reading == PERSISTENCE_DISABLED,
     ),
     RepairAction(
         id="write-agent-sudoers",

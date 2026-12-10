@@ -718,11 +718,13 @@ export async function treatNode(
   id: string,
   sudoPassword?: string,
   /** Node clean-ups to change. Naming one is the only way one is changed. */
-  change?: { apply?: string[]; restore?: string[] },
+  change?: { apply?: string[]; restore?: string[]; force?: string[] },
 ): Promise<DoctorReport> {
   const body: Record<string, unknown> = sudoPassword ? { sudo_password: sudoPassword } : {};
   if (change?.apply?.length) body.apply = change.apply;
   if (change?.restore?.length) body.restore = change.restore;
+  // The checks whose gated repair the operator decided to force.
+  if (change?.force?.length) body.force = change.force;
   return json<DoctorReport>(`/nodes/${encodeURIComponent(id)}/doctor`, {
     method: "POST",
     body: JSON.stringify(body),

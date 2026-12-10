@@ -64,7 +64,7 @@ Mints a single-use join token and prints the command to run on the new node. The
 
 ```bash
 spark-pulse cluster key generate [--file PATH] [--force]
-spark-pulse cluster key rotate --new FILE [--offline]
+spark-pulse cluster key rotate --new FILE [--offline] [--accept-unreadable]
 spark-pulse cluster adopt-ca [--directory DIR]
 spark-pulse cluster adopt-settings [--settings FILE] [--secrets FILE] [--force]
 ```

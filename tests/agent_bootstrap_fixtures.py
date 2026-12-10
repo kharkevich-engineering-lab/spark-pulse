@@ -21,6 +21,8 @@ from spark_pulse.mock.bootstrap_node import (
 HOST = "10.0.0.7"
 USER = "alex"
 PASSWORD = "correct-horse-battery-staple"
+#: The address the ``helper_fleet`` fixture (``tests/conftest.py``) serves.
+HELPER_ADDRESS = "10.0.0.7"
 SUDO_PASSWORD = "a-different-sudo-secret"
 
 

@@ -20,6 +20,12 @@ pub(crate) fn failed(detail: impl Into<String>) -> Failure {
     Failure::new(FailureKind::Failed, detail)
 }
 
+/// A refusal that sending the same request again with `force` would change:
+/// the only kind a caller may offer that for.
+pub(crate) fn needs_decision(detail: impl Into<String>) -> Failure {
+    Failure::new(FailureKind::NeedsDecision, detail)
+}
+
 pub(crate) fn refused(detail: impl Into<String>) -> Failure {
     Failure::new(FailureKind::Refused, detail)
 }
@@ -34,6 +40,10 @@ const DOCKER_UNIT: &str = "docker.service";
 const MANAGED_LABEL: &str = "spark-pulse.managed=true";
 /// How long Docker's answer is waited for.
 const SOCKET_WAIT: Duration = Duration::from_secs(5);
+/// The most of Docker's answer that is read.
+const ANSWER_LIMIT: u64 = 1 << 20;
+/// Room for the status line and headers beyond the body's own limit.
+const HEAD_ALLOWANCE: u64 = 16 << 10;
 /// How far out the user-manager restart is queued: long enough for this reply
 /// to reach the agent's caller before the agent goes down with the manager.
 const RESTART_AFTER: &str = "--on-active=2s";
@@ -100,13 +110,41 @@ pub fn managed_running(socket: &Path) -> Result<u32, String> {
         .map_err(|e| format!("cannot ask Docker: {e}"))?;
     let mut answer = Vec::new();
     stream
-        .take(1 << 20)
+        .take(ANSWER_LIMIT + HEAD_ALLOWANCE + 1)
         .read_to_end(&mut answer)
         .map_err(|e| format!("Docker did not answer: {e}"))?;
-    let text = String::from_utf8_lossy(&answer);
-    let (head, body) = text
-        .split_once("\r\n\r\n")
-        .ok_or_else(|| "Docker's answer was not HTTP".to_string())?;
+    // Measured on the raw bytes: the lossy string's length is not the wire's.
+    let too_long_head = || "Docker's answer headers are longer than allowed".to_string();
+    let Some(split) = answer.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Err(if answer.len() as u64 > HEAD_ALLOWANCE {
+            too_long_head()
+        } else {
+            "Docker's answer was not HTTP".to_string()
+        });
+    };
+    if split as u64 > HEAD_ALLOWANCE {
+        return Err(too_long_head());
+    }
+    // A body past the limit may have been cut short: unknown, never a count
+    // of the part that fit. Only the body counts against it, not the headers.
+    if (answer.len() - split - 4) as u64 > ANSWER_LIMIT {
+        return Err(format!(
+            "Docker's list of containers is longer than {ANSWER_LIMIT} bytes"
+        ));
+    }
+    let head = String::from_utf8_lossy(&answer[..split]).into_owned();
+    let body = String::from_utf8_lossy(&answer[split + 4..]).into_owned();
+    let (head, body) = (head.as_str(), body.as_str());
+    // The body is read as one piece; a chunked one carries size lines that are
+    // not JSON, so it is refused rather than miscounted.
+    if head.lines().skip(1).any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && value.to_ascii_lowercase().contains("chunked")
+        })
+    }) {
+        return Err("Docker answered with a chunked body, which is not read".to_string());
+    }
     let status = head.lines().next().unwrap_or("");
     if !status.contains(" 200 ") {
         return Err(format!("Docker answered {status:?}"));
@@ -118,7 +156,47 @@ pub fn managed_running(socket: &Path) -> Result<u32, String> {
     if !body.starts_with('[') {
         return Err("Docker's answer was not a list of containers".to_string());
     }
-    Ok((body.matches("\"Id\":\"").count() as u32).max(1))
+    count_objects(body)
+}
+
+/// How many objects a JSON array holds at its top level. Strings (and the
+/// escapes in them) are skipped, so a brace inside a name or a label is not a
+/// container; an array that is not closed is an error, never a count.
+fn count_objects(body: &str) -> Result<u32, String> {
+    let (mut depth, mut count) = (0u32, 0u32);
+    let (mut in_string, mut escaped, mut closed) = (false, false, false);
+    for c in body.chars() {
+        if in_string {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '[' | '{' => {
+                if depth == 1 && c == '{' {
+                    count += 1;
+                }
+                depth += 1;
+            }
+            ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    closed = true;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    if !closed {
+        return Err("Docker's list of containers was cut short".to_string());
+    }
+    Ok(count)
 }
 
 /// Run `systemctl` with a fixed argv and an empty environment.
@@ -169,7 +247,7 @@ fn restart_gate(env: &Env, force: bool) -> Result<Option<u32>, Failure> {
     match managed_running(&env.docker_socket) {
         Ok(0) => Ok(Some(0)),
         Ok(n) if force => Ok(Some(n)),
-        Ok(n) => Err(refused(format!(
+        Ok(n) => Err(needs_decision(format!(
             "not restarting Docker: {n} managed container(s) are running and a \
              restart stops them; decide, then send it forced"
         ))),
@@ -179,7 +257,7 @@ fn restart_gate(env: &Env, force: bool) -> Result<Option<u32>, Failure> {
         // crash-loops is exactly what is being repaired. Only a daemon that is
         // up and does not answer is unknown.
         Err(_) if not_listening(&env.docker_socket) && docker_unit_down(env) => Ok(Some(0)),
-        Err(why) => Err(refused(format!(
+        Err(why) => Err(needs_decision(format!(
             "not restarting Docker: it could not be asked whether a managed \
              container is running ({why}); decide, then send it forced"
         ))),
@@ -496,6 +574,53 @@ mod tests {
     }
 
     #[test]
+    fn containers_are_counted_from_the_parsed_list_not_from_matching_text() {
+        assert_eq!(count_objects("[]"), Ok(0));
+        // A brace, a bracket, a quote and an Id inside strings and nested
+        // values are not containers.
+        let body = r#"[{"Id":"a","Names":["/x{"],"Labels":{"k":"\"Id\":\"z\"}"}},{"Id":"b"}]"#;
+        assert_eq!(count_objects(body), Ok(2));
+        // Cut short anywhere: unknown, never the count of what arrived.
+        assert!(count_objects(&body[..body.len() - 1]).is_err());
+        assert!(count_objects(r#"[{"Id":"a"},{"Id":"b"#).is_err());
+    }
+
+    #[test]
+    fn an_answer_that_fills_the_read_limit_is_unknown_not_a_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_in(dir.path());
+        let padding = "x".repeat(ANSWER_LIMIT as usize);
+        docker_answering(
+            &env.docker_socket,
+            "200 OK",
+            &format!(r#"[{{"Id":"a","Pad":"{padding}"}}]"#),
+        );
+        let why = managed_running(&env.docker_socket).unwrap_err();
+        assert!(why.contains("longer than"), "{why}");
+        let err = RestartDocker::run(&proto::RestartDocker { force: false }, &env).unwrap_err();
+        assert_eq!(err.kind, FailureKind::NeedsDecision as i32, "{err:?}");
+    }
+
+    #[test]
+    fn a_chunked_answer_is_refused_not_miscounted() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_in(dir.path());
+        let listener = std::os::unix::net::UnixListener::bind(&env.docker_socket).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n[]\r\n0\r\n\r\n",
+                );
+            }
+        });
+        let why = managed_running(&env.docker_socket).unwrap_err();
+        assert!(why.contains("chunked"), "{why}");
+    }
+
+    #[test]
     fn a_running_managed_container_refuses_the_restart_unless_forced() {
         let dir = tempfile::tempdir().unwrap();
         let env = env_in(dir.path());
@@ -505,7 +630,7 @@ mod tests {
             r#"[{"Id":"abc","Names":["/x"]}]"#,
         );
         let err = RestartDocker::run(&proto::RestartDocker { force: false }, &env).unwrap_err();
-        assert_eq!(err.kind, FailureKind::Refused as i32, "{err:?}");
+        assert_eq!(err.kind, FailureKind::NeedsDecision as i32, "{err:?}");
         assert!(err.detail.contains("1 managed"), "{err:?}");
         assert_eq!(log(dir.path(), "systemctl"), "");
         let done = RestartDocker::run(&proto::RestartDocker { force: true }, &env).unwrap();
@@ -535,12 +660,12 @@ mod tests {
         let env = env_in(dir.path());
         // No socket at all.
         let err = RestartDocker::run(&proto::RestartDocker { force: false }, &env).unwrap_err();
-        assert_eq!(err.kind, FailureKind::Refused as i32, "{err:?}");
+        assert_eq!(err.kind, FailureKind::NeedsDecision as i32, "{err:?}");
         assert!(!log(dir.path(), "systemctl").contains("restart"));
         // An error answer is not "none running" either.
         docker_answering(&env.docker_socket, "500 Internal Server Error", "boom");
         let err = RestartDocker::run(&proto::RestartDocker { force: false }, &env).unwrap_err();
-        assert_eq!(err.kind, FailureKind::Refused as i32, "{err:?}");
+        assert_eq!(err.kind, FailureKind::NeedsDecision as i32, "{err:?}");
         let forced = RestartDocker::run(&proto::RestartDocker { force: true }, &env).unwrap();
         // Forced over a Docker that could not be asked: the count is unknown, not 0.
         assert!(!forced.managed_running_known && forced.managed_running == 0);
@@ -554,13 +679,13 @@ mod tests {
         let unforced = proto::MoveAsideBuildkitDb { force: false };
         // Docker cannot be asked (no socket): unknown is a refusal.
         let err = MoveAsideBuildkitDb::run(&unforced, &env).unwrap_err();
-        assert_eq!(err.kind, FailureKind::Refused as i32, "{err:?}");
+        assert_eq!(err.kind, FailureKind::NeedsDecision as i32, "{err:?}");
         assert!(env.docker_dir.join("buildkit").exists());
         assert!(!log(dir.path(), "systemctl").contains("restart"));
         // A running managed container refuses it too.
         docker_answering(&env.docker_socket, "200 OK", r#"[{"Id":"abc"}]"#);
         let err = MoveAsideBuildkitDb::run(&unforced, &env).unwrap_err();
-        assert_eq!(err.kind, FailureKind::Refused as i32, "{err:?}");
+        assert_eq!(err.kind, FailureKind::NeedsDecision as i32, "{err:?}");
         assert!(env.docker_dir.join("buildkit").exists());
         // Forced, it goes ahead and says how many it stopped.
         let done =
@@ -609,7 +734,7 @@ mod tests {
         let env = env_in(dir.path());
         docker_answering(&env.docker_socket, "500 Internal Server Error", "boom");
         let err = RestartDocker::run(&proto::RestartDocker { force: false }, &env).unwrap_err();
-        assert_eq!(err.kind, FailureKind::Refused as i32, "{err:?}");
+        assert_eq!(err.kind, FailureKind::NeedsDecision as i32, "{err:?}");
     }
 
     #[test]

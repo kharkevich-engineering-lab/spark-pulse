@@ -86,6 +86,13 @@ def test_a_malformed_ticket_is_a_value_error_and_nothing_else(ticket):
         st.open_ticket(KEY, ticket)
 
 
+def test_a_missing_or_empty_file_list_says_which():
+    with pytest.raises(ValueError, match="files is missing"):
+        st.open_ticket(KEY, _signed(b"{}"))
+    with pytest.raises(ValueError, match="files is empty"):
+        st.open_ticket(KEY, _signed(b'{"files":[],"files_sha256":"x"}'))
+
+
 def test_the_file_list_hash_ignores_order():
     assert st.files_hash(["b", "a"]) == st.files_hash(["a", "b"])
 

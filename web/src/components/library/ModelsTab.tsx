@@ -447,8 +447,11 @@ export default function ModelsTab({
           lines.push(t("models.removedFrom", { count: copies.length, size: formatSize(freed) }));
         }
         lines.push(...refused.map((n) => `${n.node || t("library.thisNode")}: ${n.error}`));
+        // "Failed" only when nothing was done: an unlinked or removed node
+        // beside a failed one is a partial result.
+        const failedTitle = removed + linked.length > 0 ? t("models.deletePartial") : t("models.deleteFailed");
         setAlert({
-          title: refused.length > 0 ? t("models.deleteFailed") : t("models.deleteTitle"),
+          title: refused.length > 0 ? failedTitle : t("models.deleteTitle"),
           message: lines.join("\n"),
           ...(refused.length > 0 ? {} : { tone: "info" as const }),
         });

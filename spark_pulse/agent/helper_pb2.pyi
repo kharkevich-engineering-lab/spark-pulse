@@ -23,6 +23,7 @@ class FailureKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     UNSUPPORTED: _ClassVar[FailureKind]
     FAILED: _ClassVar[FailureKind]
     PARTIAL: _ClassVar[FailureKind]
+    NEEDS_DECISION: _ClassVar[FailureKind]
 
 class KernelSnippetId(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -38,6 +39,7 @@ REFUSED: FailureKind
 UNSUPPORTED: FailureKind
 FAILED: FailureKind
 PARTIAL: FailureKind
+NEEDS_DECISION: FailureKind
 KERNEL_SNIPPET_ID_UNSPECIFIED: KernelSnippetId
 KERNEL_SNIPPET_ID_KHO_OFF: KernelSnippetId
 ACTION_FIELD_NUMBER: _ClassVar[int]
@@ -423,14 +425,16 @@ class SetGpuPersistence(_message.Message):
     def __init__(self) -> None: ...
 
 class GpuPersistenceSet(_message.Message):
-    __slots__ = ("method", "observed", "flag_run")
+    __slots__ = ("method", "observed", "flag_run", "manager_unanswered")
     METHOD_FIELD_NUMBER: _ClassVar[int]
     OBSERVED_FIELD_NUMBER: _ClassVar[int]
     FLAG_RUN_FIELD_NUMBER: _ClassVar[int]
+    MANAGER_UNANSWERED_FIELD_NUMBER: _ClassVar[int]
     method: str
     observed: str
     flag_run: bool
-    def __init__(self, method: _Optional[str] = ..., observed: _Optional[str] = ..., flag_run: _Optional[bool] = ...) -> None: ...
+    manager_unanswered: bool
+    def __init__(self, method: _Optional[str] = ..., observed: _Optional[str] = ..., flag_run: _Optional[bool] = ..., manager_unanswered: _Optional[bool] = ...) -> None: ...
 
 class SetTimeSync(_message.Message):
     __slots__ = ("enabled",)

@@ -37,7 +37,6 @@ from tests.test_doctor_repairs import (  # noqa: F401 - fixtures
     Passwords,
     _clean,
     env_for,
-    helper_fleet,
     sabotage_ssh,
     sim_node,
 )

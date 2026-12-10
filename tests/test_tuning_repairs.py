@@ -8,6 +8,8 @@ the SSH path kept as the fallback.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from spark_pulse.agent import doctor, doctor_repairs, helper_pb2, node_tuning
@@ -24,7 +26,6 @@ from tests.test_doctor_repairs import ADDRESS, declaration, sabotage_ssh
 
 # The fixtures of the doctor's repair tests, shared rather than written twice.
 _clean = base._clean
-helper_fleet = base.helper_fleet
 
 CHANGEABLE = [t for t in node_tuning.TUNINGS if not t.advisory]
 ALL = list(node_tuning.TUNING_IDS)
@@ -405,7 +406,47 @@ async def test_a_partial_helper_change_is_reported_and_never_run_again_over_ssh(
     repair = next(r for r in treated.repairs if r.check == "tuning-printing")
     assert not repair.applied and repair.via == "helper"
     assert "half-changed" in repair.detail and "cups.socket" in repair.detail
+    # Only the drop-in file is put back: unit state already changed is not.
+    assert "not rolled back" in repair.detail
     assert not any("cups" in c["command"] for c in node.commands[mark:])
+
+
+@pytest.mark.asyncio
+async def test_a_reply_where_no_step_ran_falls_back_to_ssh_and_is_not_applied(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    _, node_id = await enrolled(
+        agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    )
+
+    async def nothing_ran(self, unit, request, timeout=None):
+        from spark_pulse.agent import agent_pb2
+
+        asked = helper_pb2.HelperRequest.FromString(request).set_tuning
+        reply = helper_pb2.HelperReply(
+            tuning_set=helper_pb2.TuningSet(
+                id=asked.id, direction=asked.direction, steps_run=0, steps_skipped=2
+            )
+        )
+        return agent_pb2.HelperAnswer(reply=reply.SerializeToString())
+
+    monkeypatch.setattr(NodeOperations, "invoke_helper", nothing_ran)
+    treated = await treat(
+        agent_server,
+        node_id,
+        access=None,
+        tunings=ALL,
+        apply=["bluetooth"],
+        auth_enabled=True,
+    )
+    # Nothing was applied by the helper, so the SSH path had its turn; with no
+    # login it is a line for a person, never a success.
+    repair = next(r for r in treated.repairs if r.check == "tuning-bluetooth")
+    assert not repair.applied and repair.via == "human", repair
+    assert "needs an SSH login" in repair.detail
+    assert not any(
+        r.check == "tuning-bluetooth" and r.via == "helper" for r in treated.repairs
+    )
 
 
 @pytest.mark.asyncio
@@ -463,3 +504,109 @@ async def test_a_first_step_that_changed_nothing_still_falls_back_to_ssh(
     repair = next(r for r in treated.repairs if r.check == "tuning-watermark-boost")
     assert repair.applied and repair.via != "helper", repair.detail
     assert treated.get("tuning-watermark-boost").tuning["applied"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_reply_for_a_target_the_node_lacks_is_applied_after_a_reread(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    _, node_id = await enrolled(
+        agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    )
+
+    async def nothing_ran(self, unit, request, timeout=None):
+        from spark_pulse.agent import agent_pb2
+
+        asked = helper_pb2.HelperRequest.FromString(request).set_tuning
+        reply = helper_pb2.HelperReply(
+            tuning_set=helper_pb2.TuningSet(
+                id=asked.id, direction=asked.direction, steps_run=0, steps_skipped=2
+            )
+        )
+        return agent_pb2.HelperAnswer(reply=reply.SerializeToString())
+
+    monkeypatch.setattr(NodeOperations, "invoke_helper", nothing_ran)
+
+    real = doctor._diagnose
+    calls = []
+
+    async def second_read_passes(server, nid, **kwargs):
+        calls.append(kwargs.get("tunings"))
+        report, env = await real(server, nid, **kwargs)
+        if len(calls) > 1:
+            found = report.get("tuning-bluetooth")
+            if found is not None:
+                report.findings[report.findings.index(found)] = dataclasses.replace(
+                    found, status="ok"
+                )
+        return report, env
+
+    monkeypatch.setattr(doctor, "_diagnose", second_read_passes)
+    treated = await treat(
+        agent_server,
+        node_id,
+        access=None,
+        tunings=ALL,
+        apply=["bluetooth"],
+        auth_enabled=True,
+    )
+    repair = next(r for r in treated.repairs if r.check == "tuning-bluetooth")
+    assert repair.applied and repair.via == "helper", repair
+    assert "not on the node" in repair.detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("breakage", ["unknown", "no_tuning"])
+async def test_a_reread_that_is_not_a_real_reading_does_not_count_as_done(
+    agent_server,
+    agent_fleet,
+    agent_bundle,
+    tmp_path,
+    helper_fleet,
+    monkeypatch,
+    breakage,
+):
+    _, node_id = await enrolled(
+        agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    )
+
+    async def nothing_ran(self, unit, request, timeout=None):
+        from spark_pulse.agent import agent_pb2
+
+        asked = helper_pb2.HelperRequest.FromString(request).set_tuning
+        reply = helper_pb2.HelperReply(
+            tuning_set=helper_pb2.TuningSet(
+                id=asked.id, direction=asked.direction, steps_run=0, steps_skipped=2
+            )
+        )
+        return agent_pb2.HelperAnswer(reply=reply.SerializeToString())
+
+    monkeypatch.setattr(NodeOperations, "invoke_helper", nothing_ran)
+    real = doctor._diagnose
+    calls = []
+
+    async def broken_reread(server, nid, **kwargs):
+        calls.append(1)
+        report, env = await real(server, nid, **kwargs)
+        if len(calls) > 1:
+            found = report.get("tuning-bluetooth")
+            if found is not None:
+                change = (
+                    {"status": "unknown"} if breakage == "unknown" else {"tuning": None}
+                )
+                report.findings[report.findings.index(found)] = dataclasses.replace(
+                    found, **change
+                )
+        return report, env
+
+    monkeypatch.setattr(doctor, "_diagnose", broken_reread)
+    treated = await treat(
+        agent_server,
+        node_id,
+        access=None,
+        tunings=ALL,
+        apply=["bluetooth"],
+        auth_enabled=True,
+    )
+    repair = next(r for r in treated.repairs if r.check == "tuning-bluetooth")
+    assert not repair.applied, repair

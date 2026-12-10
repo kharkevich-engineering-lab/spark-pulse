@@ -27,3 +27,10 @@ def test_a_profile_with_capabilities_of_its_own_keeps_them_and_gains_tilde_paths
         profiles.WORKSTATION, extra_facts={"capabilities": ["something_else"]}
     )
     assert list(profile.facts().capabilities) == ["something_else", "tilde_paths"]
+
+
+def test_a_profile_can_opt_out_of_tilde_paths_to_simulate_an_old_agent():
+    from dataclasses import replace
+
+    profile = replace(profiles.WORKSTATION, tilde_paths=False)
+    assert "tilde_paths" not in list(profile.facts().capabilities)

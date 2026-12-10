@@ -2264,6 +2264,9 @@ fn engine_caches(env: &Env, dirs: &[String], request_deadline: Instant) -> Vec<C
             Err(_) => break,
         }
     }
+    // A copy answers with its original's row, whatever that is: a walk still
+    // pending when the wait ended is `None` here and reads `timeout` below for
+    // both, so a copy is never reported complete before its original is.
     for (index, earlier) in copies {
         answered[index] = answered[earlier].clone();
     }

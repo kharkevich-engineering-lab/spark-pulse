@@ -606,6 +606,7 @@
       "notApplied": "not done",
       "sudoPassword": "sudo password",
       "sudoNote": "Only if a repair needs root, such as adding the docker group. Kept nowhere.",
+      "sudoFallbackNote": "A clean-up goes through the helper first. If the helper cannot do it, the SSH fallback needs this password.",
       "diagnoseFailed": "Could not diagnose the node",
       "installHelper": "Install the helper",
       "installingHelper": "Installing the helper, then checking again…",
@@ -644,6 +645,11 @@
         "remove": "Remove {fix}",
         "confirmTitle": "Apply {fix} on {node}?",
         "confirmBody": "This writes a GRUB setting and runs update-grub. It does not reboot the node: the setting takes effect the next time someone restarts it."
+      },
+      "force": {
+        "button": "Restart anyway",
+        "confirmTitle": "Force {check} on {node}?",
+        "confirmBody": "The restart stops every run on this node's Docker. Only the repair named here is forced."
       }
     },
     "updating": "Updating…",
@@ -971,6 +977,7 @@
     "empty": "No models cached yet.",
     "deleteTitle": "Delete model",
     "deleteBody": "Delete the cached snapshot for \"{model}\"? This cannot be undone.",
+    "deletePartial": "Delete partly done",
     "downloadFailed": "Download failed",
     "deleteFailed": "Delete failed",
     "cancelFailed": "Cancel failed",

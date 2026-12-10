@@ -20,6 +20,11 @@ spark-pulse-ebpf-common = { path = "../ebpf-common" }
 name = "oom"
 path = "src/oom.rs"
 
+# The #246 spike hello program, run by helper/examples/bpf_hello.rs.
+[[bin]]
+name = "hello"
+path = "src/hello.rs"
+
 # Reclaim and compaction stalls (#256).
 [[bin]]
 name = "reclaim"

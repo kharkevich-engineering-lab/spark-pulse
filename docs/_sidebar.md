@@ -38,3 +38,5 @@
 - **Contributing**
   - [Development](/development.md)
   - [Design notes](/reference/design-notes.md)
+  - [NVML support matrix](/research/nvml-support-matrix.md)
+  - [eBPF on the Spark kernels](/research/ebpf-kernel-matrix.md)

@@ -606,6 +606,7 @@
       "notApplied": "non fait",
       "sudoPassword": "Mot de passe sudo",
       "sudoNote": "Seulement si une réparation demande root, comme ajouter le groupe docker. Conservé nulle part.",
+      "sudoFallbackNote": "Un nettoyage passe d'abord par l'assistant. Si l'assistant ne peut pas le faire, le repli SSH a besoin de ce mot de passe.",
       "diagnoseFailed": "Impossible de diagnostiquer le nœud",
       "installHelper": "Installer l'assistant",
       "installingHelper": "Installation de l'assistant, puis nouvelle vérification…",
@@ -644,6 +645,11 @@
         "remove": "Retirer {fix}",
         "confirmTitle": "Appliquer {fix} sur {node} ?",
         "confirmBody": "Cela écrit un réglage GRUB et lance update-grub. Le nœud n'est pas redémarré : le réglage prend effet au prochain redémarrage."
+      },
+      "force": {
+        "button": "Redémarrer quand même",
+        "confirmTitle": "Forcer {check} sur {node} ?",
+        "confirmBody": "Le redémarrage arrête toutes les exécutions sur le Docker de ce nœud. Seule la réparation nommée ici est forcée."
       }
     },
     "updating": "Mise à jour…",
@@ -971,6 +977,7 @@
     "empty": "Aucun modèle en cache pour l'instant.",
     "deleteTitle": "Supprimer le modèle",
     "deleteBody": "Supprimer l'instantané en cache de « {model} » ? Cette action est irréversible.",
+    "deletePartial": "Suppression partielle",
     "downloadFailed": "Échec du téléchargement",
     "deleteFailed": "Échec de la suppression",
     "cancelFailed": "Échec de l'annulation",

@@ -33,7 +33,6 @@ import secrets
 import time
 from typing import Any, Sequence
 
-
 #: The longest a serve (and so a ticket) lives.
 MAX_TTL_SECONDS = 900
 
@@ -132,8 +131,13 @@ def open_ticket(key: bytes, ticket: str) -> dict[str, Any]:
     if not isinstance(claims, dict):
         raise ValueError("malformed ticket: the claims are not an object")
     files = claims.get("files")
+    if files is None:
+        raise ValueError("malformed ticket: files is missing")
     if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
         raise ValueError("malformed ticket: files is not a list of paths")
+    if not files:
+        # `sign` never writes one, so an empty list is not ours.
+        raise ValueError("malformed ticket: files is empty")
     try:
         matches = claims["files_sha256"] == files_hash(files)
     except (KeyError, TypeError, ValueError) as exc:

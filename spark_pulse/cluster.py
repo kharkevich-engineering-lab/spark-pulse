@@ -396,6 +396,9 @@ def _refuse_stale_key(key: bytes | None) -> None:
     or a saved secret under the old key and the next reader would find it
     unreadable. Failing loudly here is the point.
     """
+    # Revisit if seal volume grows (#467): with the 5s cache cold this is one
+    # marker read per seal, which is fine for today's callers (certificate
+    # renewal, settings saves) but would want batching for bulk sealing.
     marker = _cached_marker()
     if not marker or marker.get("key_id") == key_id(key):
         return
@@ -441,7 +444,12 @@ def seal(
 
 
 def unseal(
-    purpose: str, sealed: str, aad: bytes = b"", *, key: bytes | None = None
+    purpose: str,
+    sealed: str,
+    aad: bytes = b"",
+    *,
+    key: bytes | None = None,
+    hint: bool = True,
 ) -> bytes:
     parts = sealed.split(".")
     if len(parts) != 3 or parts[0] != _SEAL_VERSION:
@@ -457,5 +465,6 @@ def unseal(
     except InvalidTag as exc:
         raise SealError(
             "a sealed value failed authentication: this is not the cluster key "
-            "it was sealed with, or the row was altered." + _rotation_hint(key)
+            "it was sealed with, or the row was altered."
+            + (_rotation_hint(key) if hint else "")
         ) from exc
