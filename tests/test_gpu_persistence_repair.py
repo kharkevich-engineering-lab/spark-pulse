@@ -8,6 +8,8 @@ does not report persistence mode (a GB10's ``[N/A]``) is never offered one.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from types import SimpleNamespace
@@ -15,6 +17,7 @@ from types import SimpleNamespace
 from spark_pulse.agent import doctor, doctor_repairs, helper_pb2
 from spark_pulse.agent.bootstrap_transport import RunResult
 from spark_pulse.agent.doctor import FIXABLE, treat
+from spark_pulse.agent.doctor_checks.gpu import PERSISTENCE_DISABLED
 from spark_pulse.agent.operations import NodeOperations
 from spark_pulse.mock import helper_sim, profiles
 from spark_pulse.mock.bootstrap_node import SystemUnit
@@ -26,7 +29,6 @@ from tests import test_doctor_repairs as base
 from tests.test_doctor_repairs import ADDRESS, declaration, sabotage_ssh
 
 _clean = base._clean
-helper_fleet = base.helper_fleet
 
 CHECK = "gpu-persistence"
 UNIT = "nvidia-persistenced.service"
@@ -69,9 +71,7 @@ def test_only_a_disabled_reading_is_answered_by_the_row():
     from spark_pulse.agent.doctor_checks.model import Finding
 
     row = doctor_repairs.row_named("enable-gpu-persistence")
-    assert row.answers(
-        Finding(CHECK, "warn", "disabled", reading="persistence_disabled")
-    )
+    assert row.answers(Finding(CHECK, "warn", "disabled", reading=PERSISTENCE_DISABLED))
     # Not any warning, and not a sentence: the typed marker alone.
     assert not row.answers(Finding(CHECK, "warn", "persistence mode is disabled"))
     assert not row.answers(Finding(CHECK, "unknown", "N/A"))
@@ -306,7 +306,7 @@ class FakeStep:
 def disabled_finding():
     from spark_pulse.agent.doctor_checks.model import Finding
 
-    return Finding(CHECK, "warn", "off", reading="persistence_disabled")
+    return Finding(CHECK, "warn", "off", reading=PERSISTENCE_DISABLED)
 
 
 @pytest.mark.asyncio
@@ -364,4 +364,65 @@ async def test_ssh_runs_the_flag_too_when_the_daemon_leaves_the_mode_off(monkeyp
         "systemctl enable --now nvidia-persistenced.service",
         "nvidia-smi -pm 1",
     ]
-    assert repair.applied and "left persistence mode off" in repair.detail
+    assert repair.applied and "was not on" in repair.detail
+
+
+@pytest.mark.asyncio
+async def test_ssh_falls_back_to_the_flag_when_the_manager_does_not_answer():
+    step = FakeStep(
+        {
+            "systemctl show": RunResult(1, "", "Failed to connect to bus"),
+            "nvidia-smi --query": RunResult(0, "Enabled\n", ""),
+        }
+    )
+    repair = await doctor._ssh_enable_gpu_persistence(step, disabled_finding())
+    assert repair.applied and step.ran == ["nvidia-smi -pm 1"]
+    assert "not known whether it survives a reboot" in repair.detail
+
+
+@pytest.mark.asyncio
+async def test_ssh_keeps_polling_through_a_failed_read_while_the_daemon_takes_over(
+    monkeypatch,
+):
+    monkeypatch.setattr(doctor, "PERSISTENCE_SETTLE_SECONDS", 5.0)
+    reads = [RunResult(0, "Enabled\n", ""), RunResult(1, "", "driver busy")]
+    step = FakeStep(
+        {
+            "systemctl show": RunResult(0, "LoadState=loaded\n", ""),
+            "nvidia-smi --query": lambda: reads.pop() if len(reads) > 1 else reads[0],
+        }
+    )
+    repair = await doctor._ssh_enable_gpu_persistence(step, disabled_finding())
+    # One failed read is not an answer: the flag is not run for it.
+    assert step.ran == ["systemctl enable --now nvidia-persistenced.service"]
+    assert repair.applied and "reads back as enabled" in repair.detail
+
+
+@pytest.mark.asyncio
+async def test_ssh_settle_is_bounded_by_the_clock_not_by_sleeps(monkeypatch):
+    monkeypatch.setattr(doctor, "PERSISTENCE_SETTLE_SECONDS", 0.3)
+    step = FakeStep(
+        {
+            "systemctl show": RunResult(0, "LoadState=loaded\n", ""),
+            "nvidia-smi --query": RunResult(1, "", "fails"),
+        }
+    )
+    started = time.monotonic()
+    repair = await doctor._ssh_enable_gpu_persistence(step, disabled_finding())
+    assert time.monotonic() - started < 3
+    # The window ended on unknown: the flag is tried once, and the read-back
+    # after it (still unknown here) is the answer.
+    assert not repair.applied and "reads back as unknown" in repair.detail
+    assert step.ran == [
+        "systemctl enable --now nvidia-persistenced.service",
+        "nvidia-smi -pm 1",
+    ]
+
+
+def test_a_helper_reply_that_could_not_read_the_mode_back_says_what_was_done():
+    reply = SimpleNamespace(
+        method="nvidia-persistenced", observed="unknown", flag_run=False
+    )
+    ok, detail = doctor._persistence_outcome(reply)
+    assert not ok
+    assert "enabled the unit" in detail and "could not be read back" in detail

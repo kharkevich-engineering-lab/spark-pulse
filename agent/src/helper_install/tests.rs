@@ -1784,6 +1784,26 @@ fn a_root_copy_that_cannot_be_removed_is_reported_with_the_command_that_removes_
 }
 
 #[test]
+fn a_leftover_root_copy_is_reported_when_the_helper_printed_no_json_too() {
+    let left = "a root-owned directory was left on the node: /var/lib/x.k3".to_string();
+    let garbled = Outcome {
+        code: 3,
+        stdout: "not json".into(),
+        stderr: "oops\n".into(),
+    };
+    let said = format!("{:#}", report_of(garbled, Some(left.clone())).unwrap_err());
+    assert!(said.contains("printed no report (exit 3): oops"), "{said}");
+    assert!(said.contains(&left), "{said}");
+    let fine = Outcome {
+        code: 0,
+        stdout: serde_json::to_string(&HelperReport::default()).unwrap(),
+        stderr: String::new(),
+    };
+    let read = report_of(fine, Some(left.clone())).unwrap();
+    assert_eq!(read.notices, vec![left]);
+}
+
+#[test]
 fn a_failing_installer_and_a_failing_removal_are_both_reported() {
     let dir = tempfile::tempdir().unwrap();
     let exe = agent_file(dir.path());

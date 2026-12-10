@@ -114,6 +114,92 @@ describe("NodeDoctor", () => {
     expect(screen.getByText("Nothing wrong that the doctor can see.")).toBeInTheDocument();
   });
 
+  it("offers the decision a gated repair waits on, confirmed, for that check only", async () => {
+    const user = userEvent.setup();
+    const gated = report({
+      repairs: [
+        {
+          check: "docker-socket",
+          action: "helper RestartDocker(force=False)",
+          applied: false,
+          detail: "needs-a-decision: 2 managed container(s) are running",
+          via: "helper",
+          decision: true,
+        },
+        { check: "disk", action: "none", applied: false, detail: "not attempted" },
+      ],
+    });
+    vi.mocked(treatNode).mockResolvedValueOnce(gated).mockResolvedValueOnce(
+      report({
+        repairs: [{ check: "docker-socket", action: "helper RestartDocker(force=True)", applied: true, detail: "restarted" }],
+      }),
+    );
+    render(<NodeDoctor node={node()} onChanged={() => {}} />);
+    await screen.findByTestId("doctor-findings");
+    expect(screen.queryByTestId("doctor-force-docker-socket")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Repair what is fixable" }));
+    const button = await screen.findByTestId("doctor-force-docker-socket");
+    expect(screen.queryByTestId("doctor-force-disk")).toBeNull();
+    await user.click(button);
+    // Nothing is forced until the operator confirms what it stops.
+    expect(treatNode).toHaveBeenCalledTimes(1);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("Force docker-socket on gx10-b90f?");
+    await user.click(within(dialog).getByRole("button", { name: "Restart anyway" }));
+    await waitFor(() =>
+      expect(treatNode).toHaveBeenLastCalledWith("peer", undefined, { force: ["docker-socket"] }),
+    );
+    expect(await screen.findByTestId("doctor-repairs")).toHaveTextContent("restarted");
+    expect(screen.queryByTestId("doctor-force-docker-socket")).toBeNull();
+  });
+
+  it("drops the decision when it is dismissed", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchNodeDoctor).mockResolvedValue(
+      report({
+        repairs: [
+          { check: "docker-socket", action: "a", applied: false, detail: "needs-a-decision", via: "helper", decision: true },
+        ],
+      }),
+    );
+    render(<NodeDoctor node={node()} onChanged={() => {}} />);
+    await user.click(await screen.findByTestId("doctor-force-docker-socket"));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(treatNode).not.toHaveBeenCalled();
+  });
+
+  it("announces up front that a helper clean-up's SSH fallback needs the password", async () => {
+    vi.mocked(fetchNodeDoctor).mockResolvedValue(
+      report({
+        repairs_plan: [
+          {
+            check: "tuning-bluetooth",
+            repair: "set-tuning",
+            transport: "helper",
+            needs_ssh: false,
+            needs_password: false,
+            disruptive: false,
+            reversible: true,
+            needs_reboot: false,
+            line: "",
+            fallback_needs_password: true,
+          },
+        ],
+      }),
+    );
+    render(<NodeDoctor node={node()} onChanged={() => {}} />);
+    await screen.findByTestId("doctor-findings");
+    expect(screen.getByText(/SSH fallback needs this password/)).toBeInTheDocument();
+  });
+
+  it("says nothing of a fallback password when the plan names none", async () => {
+    render(<NodeDoctor node={node()} onChanged={() => {}} />);
+    await screen.findByTestId("doctor-findings");
+    expect(screen.queryByText(/SSH fallback needs this password/)).toBeNull();
+  });
+
   it("shows no repair button when nothing is fixable here", async () => {
     vi.mocked(fetchNodeDoctor).mockResolvedValue(
       report({

@@ -62,6 +62,38 @@ HISTORY_WRITE_SECONDS = 2.0
 #: Nodes whose history write of a read has not finished yet.
 _HISTORY_PENDING: set[str] = set()
 
+#: The latest reading that arrived while a write for its node was pending;
+#: it is written when that one finishes, so a changed reading is never dropped.
+_HISTORY_QUEUED: dict[str, tuple[dict[str, Any], dict[str, str]]] = {}
+
+
+def _start_history_write(
+    node_id: str, payload: dict[str, Any], caller: dict[str, str]
+) -> "asyncio.Future[None]":
+    """Write one reading off the request; on finishing, write the queued one."""
+    _HISTORY_PENDING.add(node_id)
+    write = asyncio.ensure_future(
+        asyncio.to_thread(
+            tools.doctor_history.record_diagnose, node_id, payload, **caller
+        )
+    )
+
+    def _done(f: "asyncio.Future[None]") -> None:
+        _HISTORY_PENDING.discard(node_id)
+        queued = _HISTORY_QUEUED.pop(node_id, None)
+        if f.cancelled():
+            return
+        if f.exception() is not None:
+            logger.warning(
+                "the doctor's history write for %s failed: %s", node_id, f.exception()
+            )
+        if queued is not None:
+            _start_history_write(node_id, *queued)
+
+    write.add_done_callback(_done)
+    return write
+
+
 router = APIRouter(prefix="/api/nodes", tags=["nodes"])
 
 
@@ -994,20 +1026,12 @@ async def diagnose_node(node_id: str, request: Request):
     payload = {**report.to_dict(), "node_id": node.id}
     # The history is kept off the request: a locked database must not stall
     # the dialog, so the write is bounded and a late one finishes by itself.
-    # While one write for this node is still pending, none is queued behind it:
-    # the pending one is what a stuck database would otherwise pile up.
+    # While one write for this node is still pending, the latest reading waits
+    # behind it (one slot, so a stuck database cannot pile writes up).
     if node.id in _HISTORY_PENDING:
+        _HISTORY_QUEUED[node.id] = (payload, _caller(request))
         return payload
-    _HISTORY_PENDING.add(node.id)
-    write = asyncio.ensure_future(
-        asyncio.to_thread(
-            tools.doctor_history.record_diagnose,
-            node.id,
-            payload,
-            **_caller(request),
-        )
-    )
-    write.add_done_callback(lambda _f, key=node.id: _HISTORY_PENDING.discard(key))
+    write = _start_history_write(node.id, payload, _caller(request))
     try:
         await asyncio.wait_for(asyncio.shield(write), HISTORY_WRITE_SECONDS)
     except asyncio.TimeoutError:
@@ -1056,15 +1080,30 @@ async def treat_node(
     line, never a login to itself); ``repairs[].via`` says which was used. Only
     ``fixable-here`` findings are acted on; re-enrolment and a dead disk are
     reported, never attempted. A disruptive helper repair runs only while
-    sign-in is on. ``force`` restarts Docker over whatever it still runs, after
-    a repair came back ``needs-a-decision``. Node clean-ups named in ``apply``
-    or ``restore`` ride the helper too, the consequential ones (desktop,
-    snapd) only while sign-in is on. A fix of a known kernel problem
-    (``kho-off``) is named in ``apply`` (write it) or ``restore`` (take it
-    away) the same way; it needs a reboot, which the doctor never does, and
-    rides the helper only while sign-in is on. ``sudo_password`` is used for this call, only for an SSH
-    step, and kept nowhere.
+    sign-in is on. ``force`` is a list of check ids (``["docker-socket"]``)
+    whose Docker restart goes ahead over whatever it still runs, after that
+    repair came back ``needs-a-decision``; it never forces another repair.
+    Node clean-ups named in ``apply`` or ``restore`` ride the helper too, the
+    consequential ones (desktop, snapd) only while sign-in is on. A fix of a
+    known kernel problem (``kho-off``) is named in ``apply`` (write it) or
+    ``restore`` (take it away) the same way; it needs a reboot, which the
+    doctor never does, and rides the helper only while sign-in is on.
+    ``sudo_password`` is used for this call, only for an SSH step, and kept
+    nowhere.
     """
+    # The body is read first: a malformed request is a 400 that never
+    # reaches the node or its history.
+    sudo_password = str(body.get("sudo_password") or "") or None
+    apply = _tuning_ids(body, "apply", extra=(HELPER_INSTALL, *known_issues.FIXES))
+    install_helper = HELPER_INSTALL in apply
+    # A fix of a known kernel problem (kho-off) is named the same way a
+    # clean-up is, and carried out as the decision it is (#267).
+    fixes = [i for i in apply if i in known_issues.FIXES]
+    apply = [i for i in apply if i != HELPER_INSTALL and i not in known_issues.FIXES]
+    restore = _tuning_ids(body, "restore", extra=known_issues.FIXES)
+    unfixes = [i for i in restore if i in known_issues.FIXES]
+    restore = [i for i in restore if i not in known_issues.FIXES]
+    force = _force_ids(body)
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
@@ -1083,16 +1122,6 @@ async def treat_node(
         raise HTTPException(
             status_code=503, detail="the agent transport is not running"
         )
-    sudo_password = str(body.get("sudo_password") or "") or None
-    apply = _tuning_ids(body, "apply", extra=(HELPER_INSTALL, *known_issues.FIXES))
-    install_helper = HELPER_INSTALL in apply
-    # A fix of a known kernel problem (kho-off) is named the same way a
-    # clean-up is, and carried out as the decision it is (#267).
-    fixes = [i for i in apply if i in known_issues.FIXES]
-    apply = [i for i in apply if i != HELPER_INSTALL and i not in known_issues.FIXES]
-    restore = _tuning_ids(body, "restore", extra=known_issues.FIXES)
-    unfixes = [i for i in restore if i in known_issues.FIXES]
-    restore = [i for i in restore if i not in known_issues.FIXES]
 
     async def sudo(_question: str) -> str | None:
         return sudo_password
@@ -1111,7 +1140,7 @@ async def treat_node(
             restore=restore,
             install_helper=install_helper,
             auth_enabled=config.auth_enabled,
-            force=body.get("force") is True,
+            force=force,
             fixes=fixes,
             unfixes=unfixes,
             progress=progress,
@@ -1123,7 +1152,7 @@ async def treat_node(
             node.id,
             str(exc) or exc.__class__.__name__,
             scrub=[sudo_password or ""],
-            touched=bool(progress.get("steps_started")),
+            touched=progress.get("steps_started", True),
             **_caller(request),
         )
         tools.doctor_history.publish(node.id, "treat failed")
@@ -1168,6 +1197,17 @@ def _caller(request: Request) -> dict[str, str]:
 
 #: Named in a treat's ``apply``, it asks for the helper's install (#303).
 HELPER_INSTALL = "helper"
+
+
+def _force_ids(body: dict[str, Any]) -> list[str]:
+    """The checks whose gated repair the operator decided to force."""
+    ids = body.get("force") or []
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise HTTPException(
+            status_code=400,
+            detail="'force' must be a list of check ids, such as [\"docker-socket\"]",
+        )
+    return ids
 
 
 def _tuning_ids(

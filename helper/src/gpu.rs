@@ -53,26 +53,40 @@ fn classify(out: &str) -> &'static str {
     }
 }
 
-/// Read the mode until it is no longer `disabled`, for at most the env's
-/// settle time (and what is left of the deadline): a daemon takes a moment.
+/// Read the mode until it is settled, for at most the env's settle time (and
+/// what is left of the deadline): a daemon takes a moment. `disabled` and
+/// `unknown` are both "not yet": one failed query while the daemon takes over
+/// is not an answer. `enabled` and `not_reported` (a GB10's `N/A`) are final.
 fn settled_mode(env: &Env, deadline: Instant) -> Result<&'static str, String> {
     let until = (Instant::now() + env.persistence_settle).min(deadline);
     loop {
         let mode = read_mode(env, left(deadline)?);
-        if mode != "disabled" || Instant::now() >= until {
+        if !matches!(mode, "disabled" | "unknown") || Instant::now() >= until {
             return Ok(mode);
         }
         std::thread::sleep(POLL_EVERY);
     }
 }
 
-/// Whether the node has the persistence daemon's unit. A node without systemd
-/// has none; one whose manager does not answer is an error, never "no unit".
-fn has_unit(env: &Env, limit: Duration) -> Result<bool, String> {
+/// What the node says about the persistence daemon's unit.
+enum UnitState {
+    Present,
+    /// No systemd, or systemd has no such unit: the flag is the way.
+    Absent,
+    /// The manager failed to answer (timeout, bus error): the flag is the way
+    /// too, but the reply says the unit was not looked at.
+    Unanswered,
+}
+
+fn unit_state(env: &Env, limit: Duration) -> UnitState {
     if !env.systemctl.exists() {
-        return Ok(false);
+        return UnitState::Absent;
     }
-    Ok(!unit_missing(env, UNIT, limit)?)
+    match unit_missing(env, UNIT, limit) {
+        Ok(false) => UnitState::Present,
+        Ok(true) => UnitState::Absent,
+        Err(_) => UnitState::Unanswered,
+    }
 }
 
 fn left(deadline: Instant) -> Result<Duration, String> {
@@ -82,6 +96,65 @@ fn left(deadline: Instant) -> Result<Duration, String> {
     } else {
         Ok(left.min(STEP_TIMEOUT))
     }
+}
+
+/// The whole change, within `budget`.
+fn run_within(env: &Env, budget: Duration) -> Result<proto::GpuPersistenceSet, Failure> {
+    SetGpuPersistence::available(env).map_err(failed)?;
+    let deadline = Instant::now() + budget;
+    let flag = |deadline| -> Result<(), String> {
+        run_bounded(&env.nvidia_smi, &["-pm", "1"], left(deadline)?).map(|_| ())
+    };
+    let state = unit_state(env, left(deadline).map_err(failed)?);
+    if matches!(state, UnitState::Present) {
+        run_bounded(
+            &env.systemctl,
+            &["enable", "--now", UNIT],
+            left(deadline).map_err(failed)?,
+        )
+        .map_err(failed)?;
+        // From here the node has been changed: running out of time is an
+        // answer (`unknown`, with what was done), never a failure that would
+        // be run again another way over a unit already enabled.
+        let mut flag_run = false;
+        // The unit being enabled is not the mode being on: a daemon started
+        // with `--no-persistence-mode` leaves it off. Read it back, and if it
+        // stays off, set it with the flag as well. Running out of time is
+        // `unknown`; the flag itself failing is a failure, said to be partial
+        // because the unit is already enabled.
+        let observed = match settled_mode(env, deadline) {
+            Err(_) => "unknown",
+            Ok(observed) if !matches!(observed, "disabled" | "unknown") => observed,
+            // Still off, or the read itself never answered: the flag once, and
+            // its exit status and the read-back are the real answers.
+            Ok(_) => match left(deadline) {
+                Err(_) => "unknown",
+                Ok(limit) => {
+                    flag_run = true;
+                    if let Err(why) = run_bounded(&env.nvidia_smi, &["-pm", "1"], limit) {
+                        return Err(failed(format!(
+                            "partial: {UNIT} was enabled, then the flag failed: {why}"
+                        )));
+                    }
+                    left(deadline).map_or("unknown", |limit| read_mode(env, limit))
+                }
+            },
+        };
+        return Ok(proto::GpuPersistenceSet {
+            method: "nvidia-persistenced".to_string(),
+            observed: observed.to_string(),
+            flag_run,
+            manager_unanswered: false,
+        });
+    }
+    flag(deadline).map_err(failed)?;
+    let observed = read_mode(env, left(deadline).map_err(failed)?);
+    Ok(proto::GpuPersistenceSet {
+        method: "nvidia-smi".to_string(),
+        observed: observed.to_string(),
+        flag_run: true,
+        manager_unanswered: matches!(state, UnitState::Unanswered),
+    })
 }
 
 pub struct SetGpuPersistence;
@@ -110,52 +183,18 @@ impl Action for SetGpuPersistence {
     }
 
     fn run(_req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
-        Self::available(env).map_err(failed)?;
-        let deadline = Instant::now() + BUDGET;
-        let flag = |deadline| -> Result<(), String> {
-            run_bounded(&env.nvidia_smi, &["-pm", "1"], left(deadline)?).map(|_| ())
-        };
-        if has_unit(env, left(deadline).map_err(failed)?).map_err(failed)? {
-            run_bounded(
-                &env.systemctl,
-                &["enable", "--now", UNIT],
-                left(deadline).map_err(failed)?,
-            )
-            .map_err(failed)?;
-            // The unit being enabled is not the mode being on: a daemon started
-            // with `--no-persistence-mode` leaves it off. Read it back, and if
-            // it stays off, set it with the flag as well and say so.
-            let mut observed = settled_mode(env, deadline).map_err(failed)?;
-            let mut flag_run = false;
-            if observed == "disabled" {
-                flag(deadline).map_err(failed)?;
-                flag_run = true;
-                observed = read_mode(env, left(deadline).map_err(failed)?);
-            }
-            return Ok(proto::GpuPersistenceSet {
-                method: "nvidia-persistenced".to_string(),
-                observed: observed.to_string(),
-                flag_run,
-            });
-        }
-        flag(deadline).map_err(failed)?;
-        let observed = read_mode(env, left(deadline).map_err(failed)?);
-        Ok(proto::GpuPersistenceSet {
-            method: "nvidia-smi".to_string(),
-            observed: observed.to_string(),
-            flag_run: true,
-        })
+        run_within(env, BUDGET)
     }
 
     fn sample() -> Self::Req {
         proto::SetGpuPersistence {}
     }
 
-    /// What can be read without changing anything: the driver's tool is there
-    /// and, where systemd is, the manager answers about the unit.
+    /// What can be read without changing anything: the driver's tool is there.
+    /// A manager that does not answer about the unit is not a reason to
+    /// refuse, since the flag is the fallback.
     fn dry_run(_req: &Self::Req, env: &Env) -> Result<(), String> {
-        Self::available(env)?;
-        has_unit(env, STEP_TIMEOUT).map(|_| ())
+        Self::available(env)
     }
 
     fn pick(action: &helper_request::Action) -> Option<&Self::Req> {
@@ -269,6 +308,21 @@ mod tests {
     }
 
     #[test]
+    fn a_flag_that_fails_after_the_unit_is_enabled_is_a_partial_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut env, log) = env(dir.path(), "loaded", "never", 1);
+        env.persistence_settle = Duration::from_millis(200);
+        let err = SetGpuPersistence::run(&proto::SetGpuPersistence {}, &env).unwrap_err();
+        assert_eq!(err.kind, proto::FailureKind::Failed as i32, "{err:?}");
+        assert!(err.detail.starts_with("partial: "), "{}", err.detail);
+        assert!(
+            logged(&log).ends_with("nvidia-smi -pm 1\n"),
+            "{}",
+            logged(&log)
+        );
+    }
+
+    #[test]
     fn a_mode_that_stays_off_after_both_is_reported_as_off_not_as_success() {
         let dir = tempfile::tempdir().unwrap();
         let (mut env, _) = env(dir.path(), "loaded", "never", 0);
@@ -303,12 +357,89 @@ mod tests {
     }
 
     #[test]
+    fn one_failed_query_while_the_daemon_takes_over_is_not_the_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (env, _) = env(dir.path(), "loaded", "now", 0);
+        // The first read fails, the second says enabled.
+        let first = dir.path().join("first");
+        script(
+            dir.path(),
+            "nvidia-smi",
+            &format!(
+                "case \"$1\" in -pm) exit 0;; esac\n\
+                 if [ ! -e {f} ]; then : > {f}; exit 9; fi\necho Enabled",
+                f = first.display()
+            ),
+        );
+        let rep = SetGpuPersistence::run(&proto::SetGpuPersistence {}, &env).unwrap();
+        assert_eq!(rep.observed, "enabled");
+        assert!(!rep.flag_run);
+    }
+
+    #[test]
+    fn a_deadline_after_the_unit_is_enabled_is_an_unknown_reading_not_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut env, log) = env(dir.path(), "loaded", "never", 0);
+        env.persistence_settle = Duration::from_secs(300);
+        // Every read fails, so the settle loop runs until the budget does.
+        script(
+            dir.path(),
+            "nvidia-smi",
+            "case \"$1\" in -pm) exit 0;; *) exit 9;; esac",
+        );
+        let rep = run_within(&env, Duration::from_secs(1)).unwrap();
+        assert_eq!(rep.method, "nvidia-persistenced");
+        assert_eq!(rep.observed, "unknown");
+        assert!(logged(&log).contains("enable --now"));
+    }
+
+    #[test]
+    fn a_manager_that_does_not_answer_falls_back_to_the_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let (env, log) = env(dir.path(), "loaded", "never", 0);
+        script(dir.path(), "systemctl", "exit 1");
+        let rep = SetGpuPersistence::run(&proto::SetGpuPersistence {}, &env).unwrap();
+        assert_eq!(rep.method, "nvidia-smi");
+        assert!(rep.manager_unanswered);
+        assert_eq!(logged(&log), "nvidia-smi -pm 1\n");
+    }
+
+    #[test]
+    fn a_settle_window_that_ends_on_unknown_tries_the_flag_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut env, log) = env(dir.path(), "loaded", "never", 0);
+        env.persistence_settle = Duration::from_millis(300);
+        // Reads never answer; the flag works and the read-back after it does.
+        let flagged = dir.path().join("flagged");
+        script(
+            dir.path(),
+            "nvidia-smi",
+            &format!(
+                "case \"$1\" in -pm) echo \"nvidia-smi $@\" >> {log}; : > {f}; exit 0;; esac\n\
+                 if [ -e {f} ]; then echo Enabled; else exit 9; fi",
+                log = log.display(),
+                f = flagged.display()
+            ),
+        );
+        let rep = SetGpuPersistence::run(&proto::SetGpuPersistence {}, &env).unwrap();
+        assert!(rep.flag_run);
+        assert_eq!(rep.observed, "enabled");
+        assert!(!rep.manager_unanswered);
+        assert!(
+            logged(&log).ends_with("nvidia-smi -pm 1\n"),
+            "{}",
+            logged(&log)
+        );
+    }
+
+    #[test]
     fn a_node_without_systemd_runs_nvidia_smi() {
         let dir = tempfile::tempdir().unwrap();
         let (mut env, log) = env(dir.path(), "loaded", "now", 0);
         env.systemctl = dir.path().join("no-systemctl");
         let rep = SetGpuPersistence::run(&proto::SetGpuPersistence {}, &env).unwrap();
         assert_eq!(rep.method, "nvidia-smi");
+        assert!(!rep.manager_unanswered);
         assert_eq!(logged(&log), "nvidia-smi -pm 1\n");
     }
 

@@ -42,7 +42,6 @@ dropped by :meth:`PrivilegedRunner.drop` when the caller is finished.
 
 from __future__ import annotations
 
-import fnmatch
 import logging
 import posixpath
 import re
@@ -106,6 +105,65 @@ _PASSWORD_REQUIRED = ("a password is required", "a terminal is required")
 _BAD_PASSWORD = ("sorry, try again", "incorrect password")
 
 
+def _glob_to_regex(pattern: str, *, slash: bool) -> str:
+    """An fnmatch pattern as a regex; with ``slash`` false no wildcard matches ``/``."""
+    any_char = "." if slash else "[^/]"
+    out: list[str] = []
+    i = 0
+    while i < len(pattern):
+        char = pattern[i]
+        i += 1
+        if char == "*":
+            out.append(f"{any_char}*")
+        elif char == "?":
+            out.append(any_char)
+        elif char == "[":
+            end = pattern.find(
+                "]", i + 1 if pattern[i : i + 1] in ("!", "^") else i + 1
+            )
+            if end == -1:
+                out.append(re.escape(char))
+                continue
+            body = pattern[i:end]
+            i = end + 1
+            negate = body[:1] in ("!", "^")
+            if negate:
+                body = body[1:]
+            body = body.replace("\\", "\\\\")
+            out.append(
+                f"[{'^' if negate else ''}{body}{'' if slash or not negate else '/'}]"
+            )
+        else:
+            out.append(re.escape(char))
+    return "".join(out)
+
+
+def _sudoers_path_matches(pattern: str, path: str) -> bool:
+    """A command path against a sudoers one: wildcards never match ``/``."""
+    try:
+        return re.fullmatch(_glob_to_regex(pattern, slash=False), path) is not None
+    except re.error:  # a pattern sudo accepts and Python cannot read, e.g. [z-a]
+        return False
+
+
+def _sudoers_args_match(pattern: str, args: str) -> bool:
+    """The arguments, joined by spaces, against a sudoers argument pattern.
+
+    As sudoers(5) does, with fnmatch over the whole string: ``*`` matches
+    spaces and slashes, ``?`` and ``[...]`` are wildcards. No pattern allows any
+    arguments, and ``""`` allows none.
+    """
+    if pattern == '""':
+        return args == ""
+    try:
+        return (
+            re.fullmatch(_glob_to_regex(pattern, slash=True), args, re.DOTALL)
+            is not None
+        )
+    except re.error:  # see _sudoers_path_matches
+        return False
+
+
 @dataclass(frozen=True)
 class SudoCapability:
     """What ``sudo`` on this node will do for this user, without guessing."""
@@ -151,33 +209,32 @@ class SudoCapability:
             return False
         if self.passwordless_all:
             return True
-        command = command.strip()
         try:
-            argv = shlex.split(command)
+            argv = shlex.split(command.strip())
         except ValueError:
             return False
         if not argv:
             return False
+        arg_string = " ".join(argv[1:])
         for rule in self.passwordless_commands:
+            parts = rule.split(None, 1)
+            if not parts:
+                continue
+            rule_path = parts[0]
+            rule_args = parts[1].strip() if len(parts) > 1 else None
+            asked = argv[0]
             # ``sudo -l`` spells a program by its absolute path, and the
             # installer asks about the bare name it runs (``install -m ...``):
-            # the same program, so the command is read as the rule spells it.
-            rule_argv0 = rule.split(None, 1)[0] if rule.strip() else ""
-            asked = command
+            # the same program, so the name is read as the rule spells it.
             if (
-                rule_argv0.startswith("/")
-                and not argv[0].startswith("/")
-                and posixpath.basename(rule_argv0) == argv[0]
+                rule_path.startswith("/")
+                and not asked.startswith("/")
+                and _sudoers_path_matches(posixpath.basename(rule_path), asked)
             ):
-                asked = rule_argv0 + command[len(argv[0]) :]
-            if asked == rule:
-                return True
-            # A rule that is a bare path is "this program, any arguments".
-            if rule == shlex.split(asked)[0]:
-                return True
-            # A rule with a ``*`` is the sudoers wildcard: it matches the way
-            # ``fnmatch`` does, across spaces and slashes alike.
-            if "*" in rule and fnmatch.fnmatchcase(asked, rule):
+                asked = posixpath.dirname(rule_path) + "/" + asked
+            if not _sudoers_path_matches(rule_path, asked):
+                continue
+            if rule_args is None or _sudoers_args_match(rule_args, arg_string):
                 return True
         return False
 

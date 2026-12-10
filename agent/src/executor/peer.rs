@@ -80,6 +80,11 @@ impl PeerVerifier {
 
     /// Whether one of the trusted roots issued `leaf`.
     ///
+    /// Assumes `roots` holds only this cluster's own CAs (the trust bundle the
+    /// control plane hands the agent): the issuer is matched by name, so a
+    /// public root put in the bundle would be trusted to issue a peer's leaf.
+    /// What narrows it to one node is the SPIFFE id check, not the chain.
+    ///
     /// The rule is name *and* signature, always: a CA certificate in date,
     /// named as the leaf's issuer, whose key verifies the leaf. The key
     /// identifiers are only a tie-breaker when several roots share a name: the
