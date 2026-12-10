@@ -306,7 +306,8 @@ TOOLS: list[Tool] = [
         "List recipes",
         "Every recipe (bundled, custom and installed from OCI collections), "
         "each with `fit` (runs · unknown · wont_run on this fleet) and "
-        "`serves` (chat, embedding, image, video or speech)",
+        "`serves` (chat, embedding, image, video, speech, transcription or "
+        "music)",
         "GET",
         "/recipes",
         read_only=True,
@@ -1019,7 +1020,9 @@ TOOLS: list[Tool] = [
     Tool(
         "latest_benchmarks_by_recipe",
         "Latest benchmark per recipe",
-        "The newest benchmark result for each recipe",
+        "The newest benchmark result for each recipe, keyed by recipe id; a "
+        "recipe measured on a second engine has that result too, keyed "
+        "<recipe id>@<engine>",
         "GET",
         "/benchmarks/latest-by-recipe",
         read_only=True,
@@ -1046,7 +1049,15 @@ TOOLS: list[Tool] = [
     Tool(
         "run_benchmark",
         "Benchmark a run",
-        "Benchmark a running chat run with llama-benchy. Returns at once with "
+        "Benchmark a running run: a chat run with llama-benchy, a run that "
+        "serves pictures or clips by timing them (seconds for one), a run "
+        "that serves embeddings by timing batches of texts (texts a second), "
+        "a speech run by timing spoken phrases (seconds of work a second of "
+        "speech, and the first sound), a transcription run by transcribing a "
+        "packaged recording (seconds a second of audio, word error rate), a "
+        "music run by timing songs (seconds of work a second of track). "
+        "A kind with no driver is refused. "
+        "Returns at once with "
         "status running; poll get_benchmark. Needs benchmarking turned on "
         "(get_config)",
         "POST",
@@ -1054,14 +1065,21 @@ TOOLS: list[Tool] = [
         properties={
             "deployment_id": RUN_ID,
             "baseline_id": _s("A benchmark id to compare against"),
-            "params": _o("llama-benchy parameters"),
+            "params": _o(
+                "llama-benchy parameters for a chat run; for pictures or clips: "
+                "requests, size, steps, guidance_scale, warmup, prompt, timeout, "
+                "and for clips seconds or num_frames with fps; for embeddings: "
+                "requests, min_seconds, batch_size, words, warmup, timeout; for "
+                "transcription: requests, min_seconds, language, api, warmup, timeout"
+            ),
         },
         required=("deployment_id",),
     ),
     Tool(
         "compare_benchmarks",
         "Compare benchmarks",
-        "Compare benchmark runs against each other",
+        "Compare benchmark runs of one kind against each other; runs that "
+        "measured different kinds (chat, image, video, embedding) are refused",
         "POST",
         "/benchmarks/compare",
         properties={"run_ids": _strings("Benchmark ids to compare")},
@@ -1538,6 +1556,36 @@ TOOLS: list[Tool] = [
         "/nodes/{node_id}/health",
         properties={"node_id": NODE_ID},
         required=("node_id",),
+        read_only=True,
+    ),
+    Tool(
+        "get_node_doctor_history",
+        "Get what the doctor found and did on a node",
+        "The doctor's kept history for a node, newest first: reads that found "
+        "something or whose statuses changed (`diagnose`), each `treat`, one "
+        "`repair` row per step (`via` helper, ssh or human, and whether it "
+        "`applied`) and the sweep's `transition`s, with who ran it and how it "
+        "was triggered. Bounded per node and by age; the limits are in the "
+        "answer. Read-only",
+        "GET",
+        "/nodes/{node_id}/doctor/history",
+        properties={
+            "node_id": NODE_ID,
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 500,
+                "description": "Rows to return (default 100)",
+            },
+            "before_seq": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Only rows with a smaller `seq` (the previous "
+                "page's `next_before_seq`)",
+            },
+        },
+        required=("node_id",),
+        query=("limit", "before_seq"),
         read_only=True,
     ),
     Tool(

@@ -28,7 +28,8 @@ import os
 # durable timeline of what each node's host reported, a table and a poller
 # that reaches every node through the switch, for the same reason;
 # ``node_health``, the doctor's light checks swept over every node and kept in a
-# table, likewise;
+# table, likewise; ``doctor_history``, the doctor's runs and repairs kept per
+# node, a table and nothing reached, likewise;
 # ``helper``, typed Python over the privileged helper's protocol, reaching a node
 # only through its node service, so the same code in both modes;
 # ``outbound``, whether each node reaches the Hub and the registries, asked of
@@ -52,6 +53,7 @@ from spark_pulse.tools import custom_files as custom_files
 from spark_pulse.tools import custom_recipes as custom_recipes
 from spark_pulse.tools import deployment_records as deployment_records
 from spark_pulse.tools import event_log as event_log
+from spark_pulse.tools import doctor_history as doctor_history
 from spark_pulse.tools import download_target as download_target
 from spark_pulse.tools import footprints as footprints
 from spark_pulse.tools import helper as helper

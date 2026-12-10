@@ -1394,6 +1394,22 @@ class TestInstallRolesReinstall:
         assert install.call_args.kwargs["env_extra"] == {"SPARK_PULSE_ROLE": "control"}
         assert "Recorded the control role" in result.output
 
+    def test_the_role_is_claimed_only_after_the_env_file_was_written(
+        self, runner, monkeypatch, tmp_path
+    ):
+        from spark_pulse import service
+
+        env = tmp_path / "e.env"
+        env.write_text("WEBUI_PORT=8100\n")
+        monkeypatch.setattr(service, "_get_env_file", lambda scope="system": env)
+        with (
+            patch.object(cli, "install_systemd", side_effect=RuntimeError("no disk")),
+            patch.object(cli, "read_control_only", return_value=True),
+        ):
+            result = runner.invoke(main, ["install", "--no-start"])
+        assert result.exit_code != 0
+        assert "Recorded the control role" not in result.output
+
     def test_an_agent_install_that_times_out_says_the_node_may_be_enrolled_and_keeps_its_work_dir(
         self, runner, monkeypatch, tmp_path
     ):

@@ -79,8 +79,13 @@ def _claim(
     observed = tools.footprints.lookup(plan_obj.intent_hash, total)
     if observed and (best is None or observed > best):
         best, source = int(observed), "observed"
-    if best is None and entry.get("claim_bytes"):
-        best, source = int(entry["claim_bytes"]), str(entry.get("claim_source") or "")
+    planned = int(entry.get("claim_bytes") or 0)
+    planned_source = str(entry.get("claim_source") or "")
+    # The recipe's figure is a floor like the others: an engine that keeps its
+    # weights in host memory is observed holding a few GiB of GPU memory while
+    # the node loses ten times that, and the recipe is where that is written.
+    if planned and (best is None or (planned_source == "recipe" and planned > best)):
+        best, source = planned, planned_source
     return best, source
 
 
@@ -233,6 +238,7 @@ def wait_for_room(
                     if source == "fraction" and plan_obj.gpu_memory_utilization
                     else f"{_gib(need)}"
                     + (" (what it held last time)" if source == "observed" else "")
+                    + (" (what its recipe says it takes)" if source == "recipe" else "")
                 )
                 fits = max(0.0, int(room / total * 100) / 100) if total else None
                 remedy = (

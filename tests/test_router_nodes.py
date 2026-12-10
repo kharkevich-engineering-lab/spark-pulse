@@ -45,12 +45,22 @@ class TestList:
             "last_seen",
         ):
             assert key in node
-        assert node["infiniband_interfaces"] == ["ib0", "ib1"]
+        assert node["infiniband_interfaces"] == ["rocep1s0f0", "rocep1s0f1"]
         assert node["state"] in ("healthy", "unknown", "dead")
 
     def test_one_node_by_id(self, client):
         node = client.get("/api/nodes").json()[0]
-        assert client.get(f"/api/nodes/{node['id']}").json() == node
+        one = client.get(f"/api/nodes/{node['id']}").json()
+        # Every response that carried the sweep's verdict still does.
+        assert one == node and "health" in one
+
+    def test_an_update_response_carries_the_health_verdict(self, client):
+        node = client.get("/api/nodes").json()[0]
+        updated = client.patch(
+            f"/api/nodes/{node['id']}", json={"schedulable": node["schedulable"]}
+        )
+        assert updated.status_code == 200
+        assert "health" in updated.json()
 
     def test_an_unknown_id_is_a_404(self, client):
         assert client.get("/api/nodes/nope").status_code == 404

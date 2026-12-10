@@ -9,6 +9,14 @@
   - [Engines and images](/guide/engines.md)
   - [Monitoring](/guide/monitoring.md)
   - [Nodes and the cluster](/guide/nodes.md)
+  - [The doctor](/guide/doctor.md)
+
+- **Running it**
+  - [Topologies](/guide/topologies.md)
+  - [Joining a node](/guide/joining.md)
+  - [HA runbook](/guide/ha-runbook.md)
+  - [Backups and restore](/guide/backups.md)
+  - [Upgrades](/guide/upgrades.md)
 
 - **How it works**
   - [Architecture](/architecture/overview.md)

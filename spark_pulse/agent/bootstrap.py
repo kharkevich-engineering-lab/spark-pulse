@@ -1267,13 +1267,38 @@ async def _run_helper_installer(
         # the login user uploaded stays theirs to replace until the moment it
         # is executed, so root never execs it.
         make = f"mktemp -d {HELPER_ROOT_DIR}.XXXXXX"
-        # Only ``mktemp`` is known before it runs: the rest is checked against
-        # the commands that will actually run, once the directory has a name.
-        if not runner.can(make):
-            return skipped(
-                "skipped",
-                "no root through systemd for `install-helper`: " + runner.why_not(make),
+
+        def commands_in(directory: str) -> tuple[str, str, str, str]:
+            copy = f"{directory}/spark-pulse-agent"
+            return (
+                shlex.join(
+                    ["install", "-m", "0755", "-o", "root", "-g", "root"]
+                    + [installer, copy]
+                ),
+                f"sha256sum {shlex.quote(copy)}",
+                shlex.join(
+                    helper_agent.install_argv(
+                        copy,
+                        agent_user=caps.user,
+                        bundle=bundle_path,
+                        bundle_sha256=hashlib.sha256(bundle.data).hexdigest(),
+                        force=force,
+                    )
+                ),
+                f"rm -rf {shlex.quote(directory)}",
             )
+
+        # Every sudo step is checked before the first one runs: a partial
+        # policy that allowed ``mktemp`` and nothing after it would leave a
+        # root-owned directory behind. The directory's name is not known yet,
+        # so the ones that name it are checked in the shape ``mktemp`` makes.
+        for command in (make, *commands_in(f"{HELPER_ROOT_DIR}.XXXXXX")):
+            if not runner.can(command):
+                return skipped(
+                    "skipped",
+                    "no root through systemd for `install-helper`: "
+                    + runner.why_not(command),
+                )
         try:
             made = await runner.run(
                 make, why="make a root-owned directory for the installer", timeout=60
@@ -1281,21 +1306,9 @@ async def _run_helper_installer(
             root_dir = made.stdout.strip()
             if not made.ok or not root_dir.startswith("/"):
                 return skipped("failed", "could not make a root-owned directory")
-            copy = f"{root_dir}/spark-pulse-agent"
-            put_command = shlex.join(
-                ["install", "-m", "0755", "-o", "root", "-g", "root"]
-                + [installer, copy]
-            )
-            sum_command = f"sha256sum {shlex.quote(copy)}"
-            run_command = shlex.join(
-                helper_agent.install_argv(
-                    copy,
-                    agent_user=caps.user,
-                    bundle=bundle_path,
-                    bundle_sha256=hashlib.sha256(bundle.data).hexdigest(),
-                    force=force,
-                )
-            )
+            put_command, sum_command, run_command, _ = commands_in(root_dir)
+            # Again, now that the directory has its name; a refusal here
+            # still reaches the ``finally`` that removes it.
             for command in (put_command, sum_command, run_command):
                 if not runner.can(command):
                     return skipped(

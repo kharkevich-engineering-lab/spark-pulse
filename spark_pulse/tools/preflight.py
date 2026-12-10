@@ -1570,7 +1570,9 @@ def _canonical_registry(host: str) -> str:
 
 
 def _upstream_unreachable(target: NodeTarget, ref: str) -> str:
-    """The registry host this node reports it cannot reach, when none is kept.
+    """The registry host this node reports it cannot reach (as the node names
+    it), when none is kept. Display only: its one caller puts it in a message,
+    so the node's spelling is returned and the canonical form just compares.
 
     Only with no registry (``image_registry.host: off``, or a control-only
     plane): then every pull is the node's own, from upstream. "" when a
@@ -1598,7 +1600,9 @@ def _upstream_unreachable(target: NodeTarget, ref: str) -> str:
         if not bare:
             continue  # an entry with no host is not Docker Hub
         if entry.get("state") == "unreachable" and _canonical_registry(bare) == wanted:
-            return _canonical_registry(bare)
+            # The canonical form only decides the match; the node's own name
+            # for the host is what the operator reads.
+            return bare
     return ""
 
 
@@ -1931,6 +1935,29 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
         claim = int(entry.get("claim_bytes") or 0)
         left = int(entry.get("left_bytes") or 0)
         outside = _held_text(entry) or "no run of ours is on it"
+        if entry.get("claim_fraction") is None:
+            # An engine that maps no fraction (an image or video server, among
+            # others) has nothing to lower: its claim is what a run of the
+            # same thing was seen holding, and the way down is another model.
+            return [
+                _check(
+                    CHECK_MEMORY,
+                    title,
+                    target,
+                    STATUS_FAIL,
+                    f"{outside}; {_gib(left)} is free and "
+                    + (
+                        f"the recipe says a run of this takes {_gib(claim)}"
+                        if entry.get("claim_source") == "recipe"
+                        else f"a run of this was seen holding {_gib(claim)}"
+                    ),
+                    "Free the memory on the node — a download, a container "
+                    "started by hand, the desktop — or run a smaller or more "
+                    "tightly quantised build of the model. This engine takes "
+                    "no memory fraction to lower.",
+                    **detail,
+                )
+            ]
         return [
             _check(
                 CHECK_MEMORY,
@@ -1974,6 +2001,11 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
             claim = int(estimate.total_bytes)
             estimated = True
 
+    # Where a no-fraction run's figure came from, so a refusal can be checked.
+    said = {
+        "recipe": " (what its recipe says it takes)",
+        "observed": " (what a run of it was seen holding)",
+    }.get(str(entry.get("claim_source") or ""), "")
     if claim is not None and claim > left:
         if claim_fraction is not None:
             observed = (
@@ -1987,9 +2019,17 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
         else:
             observed = (
                 f"{held}; {_gib(left)} is left and this run needs about "
-                f"{_gib(claim)}"
+                f"{_gib(claim)}{said}"
             )
-            remedy = "Lower max_model_len or max_num_seqs, or stop a run on this node."
+            # A context length and a batch are a language model's knobs; a
+            # run that serves pictures or video has neither.
+            remedy = (
+                "Lower max_model_len or max_num_seqs, or stop a run on this node."
+                if str(ctx.plan.get("serves") or "chat")
+                in ("chat", "embedding", "transcription")
+                else "Stop a run on this node, or run a smaller or more tightly "
+                "quantised build of the model."
+            )
         return [
             _check(CHECK_MEMORY, title, target, STATUS_FAIL, observed, remedy, **detail)
         ]
@@ -2008,9 +2048,18 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
                 target,
                 STATUS_WARN,
                 f"{held}; {_gib(left)} is left on the known claims, but {missing}",
-                "The budget is incomplete, so the engine's own startup check "
-                "decides. Check the node's agent, or keep "
-                "gpu_memory_utilization well under the known room.",
+                (
+                    "The budget is incomplete, so the engine's own startup check "
+                    "decides. Check the node's agent, or keep "
+                    "gpu_memory_utilization well under the known room."
+                    if unknown or claim_fraction is not None
+                    # Every co-tenant is sized and only this run is not: its
+                    # engine maps no fraction and nothing could estimate it.
+                    else "No run of this has been measured yet and its engine "
+                    "takes no memory fraction, so there is nothing to judge it "
+                    "by: the first run is the measurement, and the next plan "
+                    "of it is held to what that run was seen holding."
+                ),
                 **detail,
             )
         ]
@@ -2018,7 +2067,7 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
     asks = (
         f"{float(claim_fraction):.2f} ({_gib(claim)})"
         if claim_fraction is not None
-        else f"about {_gib(claim)}{' (estimated)' if estimated else ''}"
+        else f"about {_gib(claim)}{' (estimated)' if estimated else said}"
     )
     # Whether the model fits *inside* the fraction is the GPU memory line's
     # question (``_check_inside_fraction``), asked whether or not anybody else

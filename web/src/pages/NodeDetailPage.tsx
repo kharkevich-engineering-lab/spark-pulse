@@ -17,7 +17,7 @@ import { isSchedulable } from "@/lib/nodeRole";
 import { useQuery } from "@/hooks/useQuery";
 import { useNodeStats } from "@/hooks/useNodeStats";
 import { useGpuHistory } from "@/hooks/useGpuHistory";
-import { useNodeHealth } from "@/hooks/useNodeHealth";
+import { useSharedNodeHealth } from "@/hooks/useNodeHealth";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import { cn } from "@/lib/utils";
@@ -27,6 +27,7 @@ import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeAct
 import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
 import NodeEvents from "@/components/nodes/NodeEvents";
+import NodeDoctorHistory from "@/components/nodes/NodeDoctorHistory";
 import NodePressure, { mergeSignals } from "@/components/nodes/NodePressure";
 import NodeDoctor from "@/components/NodeDoctor";
 import NodeSweep, { sweepProblems, sweepSpeaks } from "@/components/nodes/NodeSweep";
@@ -172,9 +173,11 @@ export default function NodeDetailPage() {
   const { data: nodes, loading, error, refetch } = useQuery<ClusterNode[]>(fetchNodes);
   const stats = useNodeStats();
   const history = useGpuHistory(stats.nodes);
-  const { deployments } = useDeployments();
+  const { deployments, nodeHealth } = useDeployments();
   const [findings, setFindings] = useState<NodeFinding[]>([]);
-  const { health, refetch: refetchHealth } = useNodeHealth(id);
+  // One connection: the deployments hook already holds the stream the sweep's
+  // frames arrive on.
+  const { health, refetch: refetchHealth } = useSharedNodeHealth(id, nodeHealth);
   const [fabric, setFabric] = useState<FabricResponse | null>(null);
   const [fabricError, setFabricError] = useState<string | null>(null);
   // The helper is one cheap read of what the node's agent finds.
@@ -185,6 +188,7 @@ export default function NodeDetailPage() {
   const helper = helperRead?.id === id ? helperRead.helper : null;
   // The doctor is asked when somebody asks: it logs into the machine.
   const [checksRun, setChecksRun] = useState(0);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   // The node's memory pressure, polled while the page is open. A missed poll
   // keeps the last window.
@@ -333,6 +337,17 @@ export default function NodeDetailPage() {
 
         <Section title={t("nodeEvents.heading")}>
           <NodeEvents nodeId={node.id} />
+        </Section>
+
+        <Section
+          title={t("doctorHistory.heading")}
+          actions={
+            <Button size="sm" aria-expanded={historyOpen} onClick={() => setHistoryOpen((v) => !v)}>
+              {historyOpen ? t("doctorHistory.hide") : t("doctorHistory.show")}
+            </Button>
+          }
+        >
+          {historyOpen && <NodeDoctorHistory nodeId={node.id} refreshKey={checksRun} />}
         </Section>
 
         {live && reachable && (

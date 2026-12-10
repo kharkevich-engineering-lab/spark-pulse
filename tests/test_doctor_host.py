@@ -386,7 +386,7 @@ def test_an_entry_sysfs_would_not_say_is_unknown_never_ok():
 def test_the_worst_drive_decides_and_an_unknown_never_hides_a_fault():
     found = _check(
         "nvme-health",
-        _nvme(_drive("nvme0"), _drive("nvme1", state="resetting")),
+        _nvme(_drive("nvme0"), _drive("nvme1", state="dead")),
     )
     assert found.status == "broken" and "/dev/nvme1" in found.remedy
     mixed = _check(
@@ -531,3 +531,75 @@ def test_the_injectors_change_only_what_they_name():
     signals.ntp_enabled = False
     assert signals.timedatectl()["NTP"] == "no"
     assert host_checks.EXPECTED_DRIVERS["docker"] == ("overlay2", "overlayfs")
+
+
+def test_a_transient_nvme_state_is_a_warning_and_only_dead_is_broken():
+    for state in ("resetting", "connecting"):
+        found = _check("nvme-health", _nvme(_drive(state=state)))
+        assert found.status == "warn", state
+        assert "not live yet" in found.detail
+    odd = _check("nvme-health", _nvme(_drive(state="something-new")))
+    assert odd.status == "unknown"
+    both = _check(
+        "nvme-health",
+        _nvme(_drive("nvme0", state="resetting"), _drive("nvme1", state="dead")),
+    )
+    assert both.status == "broken"
+
+
+def test_swap_activity_is_judged_from_the_agents_own_two_samples_without_a_baseline():
+    from spark_pulse.agent.doctor_checks.host import evaluate_swap
+
+    base = {
+        "swaps_read": True,
+        "counters_read": True,
+        "total_kb": 8 * 1024 * 1024,
+        "used_kb": 2 * 1024 * 1024,
+        "pswpin": 10,
+        "pswpout": 20,
+        "sample_seconds": 3,
+    }
+    busy = evaluate_swap(
+        Reads(values={**base, "pswpin_delta": 4000, "pswpout_delta": 10}),
+        CheckContext(),
+    )
+    assert busy.status == "warn" and "3 s this read watched" in busy.detail
+    quiet = evaluate_swap(
+        Reads(values={**base, "pswpin_delta": 0, "pswpout_delta": 0}), CheckContext()
+    )
+    assert quiet.status == "ok" and "no swapping" in quiet.detail
+    # Without a sample or a baseline there is nothing to compare, and it says so.
+    alone = evaluate_swap(Reads(values=base), CheckContext())
+    assert alone.status == "ok" and "no earlier reading" in alone.detail
+    # A stored baseline still wins when there is one.
+    earlier = CheckContext(previous={"pswpin": 10.0, "pswpout": 20.0})
+    assert "since the last reading" in evaluate_swap(Reads(values=base), earlier).detail
+
+
+def test_a_request_with_a_swap_baseline_round_trips():
+    from spark_pulse.agent import diagnosis as dg
+
+    request = dg.DiagnoseRequest(swap_baseline=True)
+    assert request.to_pb().swap_baseline is True
+    assert dg.DiagnoseRequest.from_pb(request.to_pb()).swap_baseline is True
+    assert dg.DiagnoseRequest().to_pb().swap_baseline is False
+
+
+def test_stored_readings_are_a_baseline_only_while_recent(monkeypatch):
+    import time
+
+    from spark_pulse.agent import doctor
+    from spark_pulse.tools import node_health
+
+    class Before:
+        readings = {"swap": {"pswpin": 1.0, "pswpout": 2.0}}
+        readings_at = time.time() - 30
+
+    monkeypatch.setattr(node_health, "_stored", lambda node_id: Before)
+    monkeypatch.setattr(node_health, "_interval", lambda: 300)
+    assert doctor._stored_readings("n")["swap"]["pswpin"] == 1.0
+    Before.readings_at = time.time() - 4000
+    assert doctor._stored_readings("n") == {}
+    Before.readings_at = None
+    assert doctor._stored_readings("n") == {}
+    assert doctor._stored_readings("") == {}

@@ -49,12 +49,21 @@ describe("the dictionaries", () => {
    *  French borrowed unchanged. */
   const IDENTICAL_ON_PURPOSE = new Set([
     "common.ok",
+    // Protocol names, written the same in French.
+    "doctorHistory.vias.ssh",
+    "doctorHistory.triggers.mcp",
     // The accelerator, written the same in French.
     "nodeRole.gpu",
     // A product's name.
     "mcp.claudeCode",
     // The Library's two sections and a held item's state: Catalogue, Sources
     // and Local are the same words in French.
+    // A recipe's kind: "Transcription" is the same word in French.
+    "serves.transcription",
+    "benchmarking.kind.transcription",
+    "benchmarking.transcriptions",
+    "benchmarking.phrases",
+    "benchmarking.api",
     "library.catalogue",
     "library.sources",
     "library.state.local",
@@ -89,6 +98,8 @@ describe("the dictionaries", () => {
     "fleet.labelMtu",
     "fleet.peerSparkPulse",
     "nodes.doctor.applied",
+    "nodes.doctor.category.agent",
+    "nodes.doctor.category.gpu",
     "fabric.showPlan",
     "nodes.agentVersion",
     "nodes.runtime",

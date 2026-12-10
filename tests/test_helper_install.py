@@ -588,7 +588,7 @@ def test_a_version_part_above_u64_is_not_a_version_as_in_the_agent():
     assert helper_version.parse_version("18446744073709551615.0.0") is not None
 
 
-async def test_sudo_is_checked_for_the_commands_that_will_run_not_a_placeholder(
+async def test_sudo_is_checked_for_every_step_before_the_first_runs_and_again_for_the_real_ones(
     agent_server, agent_fleet, tmp_path, shipped, monkeypatch
 ):
     from spark_pulse.agent.bootstrap_probe import PrivilegedRunner
@@ -603,10 +603,19 @@ async def test_sudo_is_checked_for_the_commands_that_will_run_not_a_placeholder(
     monkeypatch.setattr(PrivilegedRunner, "can", can)
     report = await install(agent_server, agent_fleet, sudoer(tmp_path), shipped)
     assert report.helper["status"] == "installed", report.helper
-    assert not any(".XXXXXX/" in c for c in asked), asked
-    for verb in ("mktemp -d", "install -m 0755", "sha256sum"):
-        assert any(c.startswith(verb) for c in asked), (verb, asked)
-    assert any(" install-helper " in c for c in asked)
+    # Up front, in the shape ``mktemp`` makes; then for the directory it made.
+    placeholder = [c for c in asked if ".XXXXXX" in c]
+    real = [
+        c for c in asked if ".XXXXXX" not in c and not c.startswith("spark-pulse-agent")
+    ]
+    first_real = asked.index(real[0])
+    assert all(asked.index(c) < first_real for c in placeholder), asked
+    assert placeholder[0].startswith("mktemp -d"), asked
+    for verb in ("install -m 0755", "sha256sum", "rm -rf"):
+        assert any(c.startswith(verb) for c in placeholder), (verb, asked)
+        assert any(c.startswith(verb) for c in real), (verb, asked)
+    assert any(" install-helper " in c for c in placeholder)
+    assert any(" install-helper " in c for c in real)
 
 
 async def test_a_command_root_cannot_run_skips_the_helper_and_removes_what_was_made(
@@ -631,8 +640,81 @@ async def test_a_command_root_cannot_run_skips_the_helper_and_removes_what_was_m
         " install-helper " in e["command"] and e["command"].startswith("sudo ")
         for e in node.commands
     )
-    left = [p.name for p in node.path("/var/lib", "root").iterdir()]
+    assert not any(e["command"].startswith("sudo mktemp") for e in node.commands)
+    var_lib = node.path("/var/lib", "root")
+    left = [p.name for p in var_lib.iterdir()] if var_lib.exists() else []
     assert not [n for n in left if n.startswith("spark-pulse-installer.")]
+
+
+async def test_a_sudo_policy_that_allows_only_mktemp_makes_no_directory(
+    agent_server, agent_fleet, tmp_path, shipped, monkeypatch
+):
+    # Only the first step is allowed: the steps after it would be refused with
+    # a root-owned directory already made, so none of them starts.
+    from spark_pulse.agent.bootstrap_probe import PrivilegedRunner
+
+    real = PrivilegedRunner.can
+    monkeypatch.setattr(
+        PrivilegedRunner,
+        "can",
+        lambda self, command: (
+            command.startswith("mktemp -d") or real(self, command)
+            if " install-helper " not in command
+            and not command.startswith(("install ", "sha256sum ", "rm -rf "))
+            else False
+        ),
+    )
+    node = sudoer(tmp_path)
+    report = await install(agent_server, agent_fleet, node, shipped)
+    assert report.helper["status"] == "skipped", report.helper
+    assert "no root through systemd" in report.helper["reason"]
+    assert not any("mktemp" in e["command"] for e in node.commands)
+    var_lib = node.path("/var/lib", "root")
+    left = [p.name for p in var_lib.iterdir()] if var_lib.exists() else []
+    assert not [n for n in left if n.startswith("spark-pulse-installer.")]
+
+
+async def test_a_step_refused_after_the_directory_exists_still_removes_it(
+    agent_server, agent_fleet, tmp_path, shipped, monkeypatch
+):
+    from spark_pulse.agent.bootstrap_probe import PrivilegedRunner
+
+    real = PrivilegedRunner.can
+    monkeypatch.setattr(
+        PrivilegedRunner,
+        "can",
+        lambda self, command: (
+            False
+            if command.startswith("sha256sum") and ".XXXXXX" not in command
+            else real(self, command)
+        ),
+    )
+    node = sudoer(tmp_path)
+    report = await install(agent_server, agent_fleet, node, shipped)
+    assert report.helper["status"] == "skipped", report.helper
+    assert any("mktemp" in e["command"] for e in node.commands)
+    var_lib = node.path("/var/lib", "root")
+    left = [p.name for p in var_lib.iterdir()] if var_lib.exists() else []
+    assert not [n for n in left if n.startswith("spark-pulse-installer.")]
+
+
+def test_a_sudoers_wildcard_rule_covers_a_command_it_matches():
+    from spark_pulse.agent.bootstrap_probe import SudoCapability
+
+    sudo = SudoCapability(
+        present=True,
+        permitted=True,
+        passwordless_commands=("/usr/bin/install *", "/usr/bin/sha256sum"),
+    )
+    # The installer asks in bare names; sudo -l reports absolute paths.
+    assert sudo.free_for("install -m 0755 -o root -g root /tmp/a /var/lib/x/b")
+    assert not sudo.free_for("rm -rf /var/lib/x")
+    assert sudo.free_for("sha256sum /var/lib/x/b")
+    assert not sudo.free_for("sha256sum2 /x")
+    assert sudo.free_for("/usr/bin/install -m 0755 a b")
+    assert not sudo.free_for("/usr/bin/rm -rf /")
+    assert sudo.free_for("/usr/bin/sha256sum /x")  # a bare path is any arguments
+    assert not sudo.free_for("/usr/bin/installer a")  # the rule's ``*`` follows a space
 
 
 def test_a_part_of_thousands_of_digits_is_not_a_version_and_does_not_raise():
@@ -771,7 +853,8 @@ async def test_root_runs_a_copy_it_owns_after_checking_its_digest(
     assert "-p '' /var/lib/spark-pulse-installer." in run, run
     assert any("sha256sum /var/lib/spark-pulse-installer." in c for c in sudo_ran)
     assert f"'' {node.home(USER)}" not in run, "root never execs the uploaded file"
-    left = [p.name for p in node.path("/var/lib", "root").iterdir()]
+    var_lib = node.path("/var/lib", "root")
+    left = [p.name for p in var_lib.iterdir()] if var_lib.exists() else []
     assert not [n for n in left if n.startswith("spark-pulse-installer.")]
 
 

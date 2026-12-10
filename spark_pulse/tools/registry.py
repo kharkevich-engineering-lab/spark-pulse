@@ -58,6 +58,7 @@ compare by the digest substring after ``@``, never by the registry host.
 from __future__ import annotations
 
 import functools
+import contextlib
 import json
 import logging
 import re
@@ -367,19 +368,26 @@ def _host_node(host: str) -> Any:
     kept = _host_nodes.get(host)
     if kept is not None and now - kept[0] < _HOST_NODE_TTL:
         return kept[1]
-    try:
-        record = tools.node_registry.get_node(host)
-    except Exception as exc:  # pragma: no cover - the registry is best effort
-        logger.debug("could not read node %s: %s", host, exc)
-        return None
-    if record is None:
-        return None
-    # A node awaiting approval, or an inert control row, hosts nothing.
-    if not tools.node_registry.admitted_of([record]):
-        _host_nodes.pop(host, None)
-        return None
-    _host_nodes[host] = (now, record)
-    return record
+    # Read and remember under the registry's mutation lock: a write holds it
+    # until its commit and drops this memory on leaving, so a read taken before
+    # a commit can never be remembered after that drop. In HA a deny on another
+    # replica is still seen up to _HOST_NODE_TTL late; that is accepted.
+    accessor = getattr(tools.node_registry, "_mutation_lock", None)
+    lock = accessor() if accessor else contextlib.nullcontext()
+    with lock:
+        try:
+            record = tools.node_registry.get_node(host)
+        except Exception as exc:  # pragma: no cover - the registry is best effort
+            logger.debug("could not read node %s: %s", host, exc)
+            return None
+        if record is None:
+            return None
+        # A node awaiting approval, or an inert control row, hosts nothing.
+        if not tools.node_registry.admitted_of([record]):
+            _host_nodes.pop(host, None)
+            return None
+        _host_nodes[host] = (time.monotonic(), record)
+        return record
 
 
 def resolve_host(raw: Any = None) -> str:
@@ -592,6 +600,10 @@ def seed_tag(digest: str, reference: str = "") -> str:
 # ── Running Docker on a node, through its agent ─────────────────────────────
 
 
+#: The runner's answer to ``docker start`` on a node (see :func:`start`).
+NO_START_ON_A_NODE = "docker start is not offered on a node"
+
+
 class AgentRunner:
     """A :class:`CommandRunner` that carries out the registry's Docker verbs
     on a node, through that node's agent (#288).
@@ -648,10 +660,10 @@ class AgentRunner:
         if verb == "ps":
             return self._ps(argv)
         if verb == "start":
-            # A node's agent has no start verb: failing here makes `start()`
-            # take its recreate path, which is how a stopped registry comes
-            # back on a node (the data is a volume, nothing is lost).
-            return CommandResult(1, "", "docker start is not offered on a node")
+            # A node's agent has no start verb. Answer so, distinctly: removing
+            # the container is not what a start means, so it is not done here;
+            # `start()` replaces the container itself on a node.
+            return CommandResult(1, "", NO_START_ON_A_NODE)
         if verb == "rm":
             self.service.stop_container(argv[-1])
             return CommandResult(0, argv[-1] + "\n", "")
@@ -1045,9 +1057,11 @@ def start(
             raise RegistryError(
                 f"could not start the registry container: {result.message}"
             )
-        # On a node the agent has no start verb, so the failure above is
-        # ignored: the status is read again and anything not serving is
-        # recreated below, never assumed started.
+        # The status is read again and anything not serving is recreated
+        # below, never assumed started. On a node any failed start (no start
+        # verb, an agent that did not answer) is "look again": the stopped
+        # container is removed there and created afresh, and only a registry
+        # that still does not serve after that is an error.
         record = _inspect_container(settings, runner)
         if _serving(record, settings):
             return status(settings, runner)
@@ -1060,9 +1074,12 @@ def start(
         )
         result = run(["docker", "rm", "-f", settings.container_name], 120)
         if not result.ok:
-            raise RegistryError(
-                f"could not replace the registry container: {result.message}"
-            )
+            # An agent that flapped, or a container already gone: look again.
+            # Only one still there is a failure.
+            if not settings.on_node or _inspect_container(settings, runner):
+                raise RegistryError(
+                    f"could not replace the registry container: {result.message}"
+                )
 
     if settings.on_node:
         # On a node the data is a named volume (or a path the operator chose)

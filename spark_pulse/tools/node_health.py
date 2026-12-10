@@ -40,6 +40,7 @@ import asyncio
 import dataclasses
 import logging
 import random
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -156,12 +157,26 @@ def all_health() -> dict[str, dict[str, Any]]:
         }
 
 
+def _one_row(node_id: str) -> dict[str, Any] | None:
+    """One node's row in the shape :func:`all_health` gives, or ``None``."""
+    with session_scope() as db:
+        r = db.get(NodeHealthRow, node_id)
+        if r is None:
+            return None
+        return {
+            "findings": [dict(f) for f in (r.findings or [])],
+            "stale": bool(r.stale) or _sweep_off(),
+            "checked_at": r.checked_at,
+        }
+
+
 def worst_status(node_id: str, rows: dict[str, dict[str, Any]] | None = None) -> str:
     """``broken``, ``warn``, ``unknown`` or ``ok`` for the Nodes list; ``""`` when
     the node has never been swept. The list draws a dot for ``warn`` and
     ``broken`` only. A ``broken`` light finding is a ``warn`` for the
     node, never offline, so the list asks this and maps it."""
-    row = (rows if rows is not None else all_health()).get(node_id)
+    # One node asks for its own row, not the whole table.
+    row = rows.get(node_id) if rows is not None else _one_row(node_id)
     if row is None:
         return ""
     statuses = {f.get("status") for f in row["findings"]}
@@ -190,11 +205,45 @@ def forget(node_id: str) -> None:
 # ── One sweep ────────────────────────────────────────────────────────────────
 
 
+#: Figures that move on their own: throughput, sizes and durations. A number
+#: that says *which* thing is wrong is kept: every code in an ``Xid ...`` list,
+#: a kernel release, a count of failed items, a drive's name.
+_MOVING = re.compile(
+    r"\d+(?:[.,:]\d+)*(?=\s*(?:pages?|[KMGT]i?B|[KMGT]B|bytes?|MiB|GiB|kB|s\b|ms\b|"
+    r"seconds?|out|tok/s|MB/s|GB/s|Gb/s|%|C\b|W\b))"
+)
+_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?: UTC)?")
+
+
+def _stable(detail: str) -> str:
+    """A sentence without the figures that move on their own, so a delta check's
+    throughput does not publish a frame every sweep while a new Xid code, a
+    different drive or one more failed item still does."""
+    return _MOVING.sub("#", _STAMP.sub("#", detail or ""))
+
+
 def _signature(findings: list[dict[str, Any]], stale: bool) -> tuple:
-    """What a viewer would see change: not the time, not the raw readings."""
+    """What a viewer would see change: which check says what, with its verdict,
+    remedy and the sentence's wording, not the time, the raw readings or the
+    figures in it. A changed Xid set or a different drive still changes the
+    signature (the sentence names them); swap noise does not."""
     return (
         stale,
-        tuple(sorted((f["check"], f["status"], f["detail"]) for f in findings)),
+        tuple(
+            sorted(
+                (
+                    f["check"],
+                    f["status"],
+                    f.get("verdict", ""),
+                    f.get("remedy", ""),
+                    # A finding's own typed marker is the structured part
+                    # (an offered fix, a persistence mode): no wording needed.
+                    f.get("reading", ""),
+                    _stable(f.get("detail", "")),
+                )
+                for f in findings
+            )
+        ),
     )
 
 
@@ -204,8 +253,9 @@ STARTING_FRESH_SECONDS = 1800.0
 
 
 def _recent(record: dict[str, Any], now: float) -> bool:
-    """Whether a starting run has a start or creation time inside the window;
-    one with no readable time is taken as recent (the cautious answer)."""
+    """Whether a starting run has a start or creation time inside the window.
+    A record whose times cannot be read is not recent: taking it as recent would
+    hold its nodes back for as long as the record lasts."""
     from datetime import datetime
 
     for key in ("started_at", "created_at"):
@@ -217,7 +267,7 @@ def _recent(record: dict[str, Any], now: float) -> bool:
         except ValueError:
             continue
         return now - moment <= STARTING_FRESH_SECONDS
-    return True
+    return False
 
 
 def _starting_keys(now: float | None = None) -> set[str]:
@@ -242,7 +292,12 @@ def _node_key_of(record: Any) -> str:
 
     if getattr(record, "is_control_plane", False):
         return ""
-    return placement._node_key(getattr(record, "address", ""))
+    address = str(getattr(record, "address", "") or "").strip()
+    if not address:
+        # A peer with no address is not the control node, whatever an empty
+        # key would say: it can match no run, so it is keyed by its own id.
+        return f"node:{getattr(record, 'id', '')}"
+    return placement._node_key(address)
 
 
 class _Before:
@@ -359,6 +414,10 @@ def _ask(record: Any, resolve: Callable[[Any], Any]) -> tuple[Any, Any, Any, dic
         if not (fabric_error and c.category == "fabric")
     ]
     request = doctor.light_request(checks)
+    if not request.checks:
+        # Nothing to ask for (every light check is off for this node): an empty
+        # answer to an empty question is not a node that failed to answer.
+        return checks, request, base, {}
     service = resolve(tools.node_stats._node_for(record))
     request.sent_at = time.time()
     try:
@@ -470,7 +529,11 @@ def sweep_once(
             and every > 0
             and now - before.readings_at <= 3 * every
         )
-        old_readings = before.readings if fresh else {}
+        old_readings = dict(before.readings) if fresh else {}
+        # A swap rate over a gap of several sweeps turns an old burst into
+        # "swapping now": its baseline may be at most a sweep and a half old.
+        if before.readings_at is None or now - before.readings_at > 1.5 * every:
+            old_readings.pop("swap", None)
         found = doctor.judge_light(checks, reads, base, request, previous=old_readings)
         for item in fleet:
             if node_id in item.node_ids:
@@ -494,6 +557,8 @@ def sweep_once(
             readings_at=now,
         )
         outcomes[node_id] = "ok"
+        if before.existed:
+            tools.doctor_history.record_changes(node_id, before.findings, rows)
         if before.signature() != _signature(rows, False):
             _publish(node_id, rows, stale=False)
     return outcomes

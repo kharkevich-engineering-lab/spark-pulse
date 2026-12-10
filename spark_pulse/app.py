@@ -1,6 +1,7 @@
 """FastAPI application factory for Spark Pulse."""
 
 import asyncio
+import logging
 import os
 import threading
 from contextlib import asynccontextmanager
@@ -44,6 +45,7 @@ from spark_pulse.routers import (
 from spark_pulse.auth import AuthMiddleware, CsrfMiddleware, router as auth_router
 from spark_pulse.sse import router as sse_router
 from spark_pulse import mcp_tasks, oauth, tools
+from spark_pulse import library_store
 from spark_pulse.tools import leadership
 from spark_pulse.tools import is_simulation
 from sqlalchemy.exc import OperationalError
@@ -425,10 +427,13 @@ async def lifespan(app: FastAPI):
         from spark_pulse import cluster as _cluster
         from spark_pulse.config import HaConfigError
 
+        # A key that cannot be read makes `ha_mode()` raise, and that is HA only
+        # when a key is configured with PostgreSQL: a stale key path on a
+        # SQLite install is not an HA refusal.
         try:
             ha = _cluster.ha_mode()
         except _cluster.ClusterKeyError:
-            ha = True
+            ha = _cluster.ha_configured()
         if ha:
             # A replica that cannot read its shared settings would refresh them
             # on the event loop at the first request and may serve the wrong
@@ -790,6 +795,26 @@ def create_app() -> FastAPI:
     @app.exception_handler(leadership.NotLeader)
     async def not_leader_handler(request: Request, exc: leadership.NotLeader):
         return _not_leader_response(exc)
+
+    @app.exception_handler(library_store.PartialPush)
+    async def partial_push_handler(request: Request, exc: library_store.PartialPush):
+        # Some kinds are shared and some are not: neither a success nor a
+        # plain failure, so the answer says "partial" and names both sides.
+        # The cause (a driver error) stays in the server's log, not the body.
+        logging.getLogger(__name__).error(
+            "partial library push: %s", exc, exc_info=exc.__cause__
+        )
+        return JSONResponse(
+            {
+                "detail": (
+                    f"the change is partial: {exc.pushed} saved, {exc.failed} not"
+                ),
+                "partial": True,
+                "pushed": exc.pushed,
+                "failed": exc.failed,
+            },
+            status_code=502,
+        )
 
     @app.exception_handler(leadership.WriteContended)
     async def write_contended_handler(request: Request, exc: leadership.WriteContended):

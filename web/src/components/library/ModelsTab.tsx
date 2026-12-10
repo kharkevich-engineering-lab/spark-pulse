@@ -428,25 +428,29 @@ export default function ModelsTab({
   const doDelete = async (id: string, onNodes: string[]) => {
     try {
       const result = await deleteModel(id, onNodes);
-      const removed = (result.nodes ?? []).filter((n) => n.removed).length;
-      const refused = (result.nodes ?? []).filter((n) => n.error);
-      if (refused.length > 0) {
-        // Partly done is its own outcome. A page that says "deleted" while a
-        // node still holds 26 GB is the reason this reports per node.
+      const rows = result.nodes ?? [];
+      const removed = rows.filter((n) => n.removed).length;
+      const refused = rows.filter((n) => n.error);
+      const linked = rows.filter((n) => n.left_behind);
+      if (refused.length > 0 || linked.length > 0) {
+        // Partly done is its own outcome, and every part is said: a link that
+        // was only unlinked (nothing freed, and where its data stays), the
+        // real copies removed and what they freed, and each node that failed
+        // with its error. A page that says "deleted" while a node still holds
+        // 26 GB is the reason this reports per node.
+        const lines = linked.map((n) =>
+          t("models.linkRemoved", { node: n.node || t("library.thisNode"), target: n.left_behind ?? "" }),
+        );
+        const copies = rows.filter((n) => n.removed && !n.left_behind && !n.error);
+        if (copies.length > 0) {
+          const freed = copies.reduce((sum, n) => sum + (n.freed_bytes ?? 0), 0);
+          lines.push(t("models.removedFrom", { count: copies.length, size: formatSize(freed) }));
+        }
+        lines.push(...refused.map((n) => `${n.node || t("library.thisNode")}: ${n.error}`));
         setAlert({
-          title: t("models.deleteFailed"),
-          message: refused.map((n) => `${n.node || t("library.thisNode")}: ${n.error}`).join("\n"),
-        });
-      } else if ((result.nodes ?? []).some((n) => n.left_behind)) {
-        // A model that was a link: nothing was freed, and where its data is
-        // says so rather than a size of zero.
-        setAlert({
-          title: t("models.deleteTitle"),
-          message: (result.nodes ?? [])
-            .filter((n) => n.left_behind)
-            .map((n) => t("models.linkRemoved", { node: n.node || t("library.thisNode"), target: n.left_behind ?? "" }))
-            .join("\n"),
-          tone: "info",
+          title: refused.length > 0 ? t("models.deleteFailed") : t("models.deleteTitle"),
+          message: lines.join("\n"),
+          ...(refused.length > 0 ? {} : { tone: "info" as const }),
         });
       } else if (onNodes.length > 0) {
         setAlert({

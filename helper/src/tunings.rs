@@ -625,20 +625,17 @@ mod tests {
     use super::*;
     use crate::proto::FailureKind;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     /// A script that appends its argv to `<dir>/<name>.log`, then runs `body`.
     fn recorder(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);
-        fs::write(
+        crate::testutil::write_executable(
             &path,
             format!(
                 "#!/bin/sh\necho \"$@\" >> {}/{name}.log\n{body}\n",
                 dir.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         path
     }
 

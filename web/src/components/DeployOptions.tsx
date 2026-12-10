@@ -241,6 +241,21 @@ export function describeOccupancy(
   };
 }
 
+/** Whether the recipe's engine reads the language-model knobs: tensor and
+ * pipeline parallelism and a GPU memory fraction.
+ *
+ * A run that serves pictures, video, speech or music is a diffusion or audio server:
+ * it has no rank layout to shape and maps no fraction, so the fields would be
+ * controls wired to nothing, and the params they send would be noise in the
+ * request. Absent is chat, as everywhere else `serves` is read.
+ */
+export function takesLlmParams(recipe: Pick<RecipeDetail, "serves">): boolean {
+  const serves = recipe.serves || "chat";
+  // A recogniser runs on vLLM, which takes a memory fraction and a context
+  // length like any language model; speech and music servers take neither.
+  return serves === "chat" || serves === "embedding" || serves === "transcription";
+}
+
 /** The `params` body a plan, a pre-flight and a create all get.
  *
  * Falls back to the recipe's own numbers so an unseeded form still sends what
@@ -252,6 +267,10 @@ export function deployParams(
   value: DeployOptionsValue,
 ): Record<string, unknown> {
   const declared = recipeParallelism(recipe);
+  if (!takesLlmParams(recipe)) {
+    // Nothing the form hides is sent: see `takesLlmParams`.
+    return value.port !== undefined ? { port: value.port } : {};
+  }
   return {
     tensor_parallel: value.tensor_parallel ?? declared.tensor_parallel,
     pipeline_parallel: value.pipeline_parallel ?? declared.pipeline_parallel,
@@ -521,6 +540,7 @@ export default function DeployOptions({
   const controlOnly = appConfig.control_agent === "off";
 
   const declared = useMemo(() => recipeParallelism(recipe), [recipe]);
+  const llm = takesLlmParams(recipe);
 
   // A registry of one (or zero, before the control node has registered
   // itself) has exactly one possible value for "which nodes take part" — the
@@ -819,28 +839,30 @@ export default function DeployOptions({
               )}
             </Field>
 
-            <Field
-              label={t("memoryBudget.label")}
-              hint={t("memoryBudget.hint")}
-              error={fractionInvalid ? t("memoryBudget.invalid") : undefined}
-            >
-              {(control) => (
-                <Input
-                  {...control}
-                  mono
-                  type="text"
-                  inputMode="decimal"
-                  data-testid="deploy-gpu-memory"
-                  value={fractionText}
-                  placeholder={
-                    preferredFraction !== undefined
-                      ? String(preferredFraction)
-                      : t("memoryBudget.auto")
-                  }
-                  onChange={(e) => editFraction(e.target.value)}
-                />
-              )}
-            </Field>
+            {llm && (
+              <Field
+                label={t("memoryBudget.label")}
+                hint={t("memoryBudget.hint")}
+                error={fractionInvalid ? t("memoryBudget.invalid") : undefined}
+              >
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="text"
+                    inputMode="decimal"
+                    data-testid="deploy-gpu-memory"
+                    value={fractionText}
+                    placeholder={
+                      preferredFraction !== undefined
+                        ? String(preferredFraction)
+                        : t("memoryBudget.auto")
+                    }
+                    onChange={(e) => editFraction(e.target.value)}
+                  />
+                )}
+              </Field>
+            )}
 
             {unavailable.length > 0 && (
               <ul className="md:col-span-2 space-y-1" data-testid="engines-unavailable">
@@ -879,7 +901,7 @@ export default function DeployOptions({
             </Field>
           </div>
 
-          <div data-testid="deploy-parallelism" className="space-y-2">
+          {llm && <div data-testid="deploy-parallelism" className="space-y-2">
             <span className="block text-[13px] font-medium">{t("deployOptions.parallelism")}</span>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field label={t("deployOptions.tensorParallel")}>
@@ -915,7 +937,7 @@ export default function DeployOptions({
             >
               {fit.text}
             </p>
-          </div>
+          </div>}
 
           {nodes.length > 0 && !controlNode && otherNodes.length === 0 && (
             <p className="text-[13px] text-warn" data-testid="deploy-no-schedulable">

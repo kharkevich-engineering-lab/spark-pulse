@@ -21,6 +21,7 @@ vi.mock("@/lib/api", () => ({
   fetchNodeHelper: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchNodeHealth: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchNodeEvents: vi.fn(() => Promise.reject(new Error("not asked"))),
+  fetchNodeDoctorHistory: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchFabric: vi.fn(),
   fetchMemory: vi.fn(),
   connectMetricsStream: vi.fn(),
@@ -45,6 +46,7 @@ import {
   fetchMemory,
   fetchNodeDiagnostics,
   fetchNodeDoctor,
+  fetchNodeDoctorHistory,
   fetchNodeHealth,
   fetchNodeHelper,
   fetchNodes,
@@ -185,6 +187,41 @@ describe("NodeDetailPage", () => {
     const stale = await screen.findByTestId("node-sweep-stale-peer");
     expect(stale).toHaveTextContent("The health sweep is off, so these findings may be out of date.");
     expect(stale).toHaveTextContent("These are its findings from");
+    // And how old they are, since the date alone makes the reader do the sum.
+    expect(stale).toHaveTextContent(/Last answer .+ ago\./);
+  });
+
+  it("reads the sweep's age exactly, from unix seconds or an ISO time", async () => {
+    const twoHoursAgo = Date.now() / 1000 - 7200;
+    vi.mocked(fetchNodeHealth).mockResolvedValue({
+      node_id: "peer", checked_at: twoHoursAgo, stale: true, reason: "no answer", swept: true, findings: [],
+    });
+    const first = renderAt("/cluster/peer");
+    expect(await screen.findByTestId("node-sweep-stale-peer")).toHaveTextContent("Last answer 2h 0m ago.");
+    first.unmount();
+
+    vi.mocked(fetchNodeHealth).mockResolvedValue({
+      node_id: "peer", checked_at: new Date(twoHoursAgo * 1000).toISOString(), stale: true, reason: "no answer", swept: true, findings: [],
+    });
+    renderAt("/cluster/peer");
+    const stale = await screen.findByTestId("node-sweep-stale-peer");
+    expect(stale).toHaveTextContent("Last answer 2h 0m ago.");
+    expect(stale).not.toHaveTextContent("NaN");
+  });
+
+  it("keeps the doctor's history behind a disclosure and reads it only when opened", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchNodeDoctorHistory).mockResolvedValue({
+      node_id: "peer", events: [], total: 0, limit: 25, next_before_seq: null, max_per_node: 1000, retention_days: 30,
+    });
+    renderAt("/cluster/peer");
+    await screen.findByRole("button", { name: "Show history" });
+    expect(screen.queryByTestId("doctor-history")).toBeNull();
+    expect(fetchNodeDoctorHistory).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Show history" }));
+    expect(await screen.findByTestId("doctor-history")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Hide history" }));
+    expect(screen.queryByTestId("doctor-history")).toBeNull();
   });
 
   it("lists what a check could not say, without counting it as a problem", async () => {

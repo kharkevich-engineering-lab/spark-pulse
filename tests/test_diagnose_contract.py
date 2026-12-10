@@ -288,7 +288,7 @@ async def test_the_group_repair_is_not_confirmed_nor_failed_when_unread():
 
     async def ask(request):
         return {
-            "docker_socket": Reads(
+            "agent_identity": Reads(
                 values={"account_groups": [], "account_groups_read": False}
             )
         }
@@ -324,3 +324,25 @@ async def test_an_unread_cache_does_not_stop_the_foreign_one_being_chowned(monke
     facts = await doctor._repair_facts(SimpleNamespace(), "n", row, None)
     assert facts.foreign_dirs == ("~/.cache/a",)
     assert not facts.error
+
+
+def test_a_foreign_directory_is_reported_beside_one_the_agent_could_not_count():
+    # The mixed case: one directory counted and foreign, another that timed out.
+    # What was found is said, and what was not counted is not taken for clean.
+    mixed = _caches(
+        [
+            Row("~/.cache/a", "dir", {"count": 4, "lower_bound": False}),
+            Row("~/.cache/b", "dir", status="unknown", reason="timeout"),
+        ]
+    )
+    assert mixed.status == "broken"
+    assert "~/.cache/a" in mixed.detail
+    # A counted-clean directory beside an unreadable one is never ok.
+    unsure = _caches(
+        [
+            Row("~/.cache/a", "dir", {"count": 0, "lower_bound": False}),
+            Row("~/.cache/b", "dir", status="unknown", reason="timeout"),
+        ]
+    )
+    assert unsure.status == "unknown"
+    assert "~/.cache/b" in unsure.detail

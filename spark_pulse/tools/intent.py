@@ -49,6 +49,9 @@ from spark_pulse.tools.runtime_errors import MissingModelError, NativeRuntimeErr
 #: in the recipe. They would change a run's hash without changing the run.
 RECIPE_ANNOTATIONS = frozenset({"engine_support", "fit"})
 
+#: Keys of a per-engine block that describe a run's cost rather than the run.
+BLOCK_ANNOTATIONS = frozenset({"memory_gib"})
+
 
 def _redacted(value: Any) -> Any:
     """``value`` with every credential-named key's value replaced.
@@ -112,6 +115,20 @@ class RunIntent:
         ``warnings``): two runs of the same thing have the same intent.
         """
         recipe = {k: v for k, v in self.recipe.items() if k not in RECIPE_ANNOTATIONS}
+        for key in ("engines", "engine_specs"):
+            blocks = recipe.get(key)
+            if isinstance(blocks, dict):
+                # A claim says how much a run takes, not what it is: writing
+                # one into a recipe must not make its runs a different intent,
+                # or every footprint measured for them is orphaned.
+                recipe[key] = {
+                    name: (
+                        {k: v for k, v in block.items() if k not in BLOCK_ANNOTATIONS}
+                        if isinstance(block, dict)
+                        else block
+                    )
+                    for name, block in blocks.items()
+                }
         return _redacted(
             {
                 "recipe_id": self.recipe_id,

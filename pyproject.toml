@@ -118,6 +118,9 @@ spark_pulse = [
     "mock/engines/*.yaml",
     "recipes/*.yaml",
     "schemas/*.json",
+    # The recordings a transcription benchmark sends, with their texts and
+    # attribution (FLEURS, CC BY 4.0).
+    "data/bench-audio/*",
     # The protocol definition travels with the package. The generated stubs
     # are ordinary modules and are picked up as code; this is so an operator
     # debugging a node can read the contract on the node.

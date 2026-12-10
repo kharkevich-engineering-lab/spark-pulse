@@ -44,7 +44,7 @@ GIB_KB = 1024 * 1024
 
 #: After this long without a reboot the hint is added to a finding that fires.
 LONG_UPTIME_SECONDS = 7 * 86400
-UPTIME_HINT = " After a long uptime a reboot cleared this before."
+UPTIME_HINT = " Reported elsewhere: a reboot cleared this after a long uptime."
 
 #: Finding markers (``Finding.reading``): a decision is offered, the fix is
 #: written and waits for a reboot, or it is in effect on the running kernel.
@@ -150,19 +150,36 @@ def _offer(
     )
 
 
+def _cmdline_unread(reads: Reads) -> bool:
+    """The agent said it could not read ``/proc/cmdline``. An absent flag is an
+    older reading, not a failed one."""
+    return reads.get("cmdline_read") is False
+
+
 def _judge(
     check: str, issue: known_issues.KnownIssue, detail: str, reads: Reads
 ) -> Finding:
     """Settle one firing row against what the node says about its fix."""
+    if issue.fix and _cmdline_unread(reads):
+        # An empty command line is not a clean one: the node may already run
+        # the setting, so nothing is offered until it can be read.
+        return Finding(
+            check,
+            "unknown",
+            f"{detail}; /proc/cmdline could not be read, so whether "
+            f"{known_issues.SNIPPET_WORDS[issue.fix]} is set is not known and "
+            "no fix is offered",
+        )
     state = _state_of(reads, issue.fix) if issue.fix else "none"
     if state == "outside":
         word = known_issues.SNIPPET_WORDS[issue.fix]
         return Finding(
             check,
             "ok",
-            f"{detail}; {word} is set outside Spark Pulse (on the kernel command "
-            "line, with no drop-in of ours), so there is nothing here to apply "
-            "or remove",
+            f"{detail}; {word} is on the kernel command line with no drop-in of "
+            "ours: it was set outside Spark Pulse, or its drop-in was removed "
+            "and the node has not restarted since, so there is nothing here to "
+            "apply or remove",
         )
     if state == "active":
         word = known_issues.SNIPPET_WORDS[issue.fix]
@@ -281,6 +298,12 @@ def evaluate_cma_signature(reads: Reads, ctx: CheckContext) -> Finding:
         f"CmaTotal is 0 kB with {free / GIB_KB:.1f} GiB of CmaFree on kernel "
         f"{release}: the reading of a known regression (source: {issue.source})"
     )
+    if _cmdline_unread(reads):
+        return Finding(
+            "cma-signature",
+            "unknown",
+            f"{detail}; /proc/cmdline could not be read, so no fix is offered",
+        )
     cma_set = next((w for w in words if w.startswith("cma=")), "")
     if cma_set:
         return Finding(

@@ -51,7 +51,7 @@ def validator():
 
 class TestSchema:
     def test_the_published_enum_is_the_parser_enum(self):
-        """The JSON Schema and the pydantic model name the same five kinds."""
+        """The JSON Schema and the pydantic model name the same seven kinds."""
         published = load_schema("2")["properties"]["serves"]
         assert tuple(published["enum"]) == SERVES
         assert published["default"] == DEFAULT_SERVES == "chat"
@@ -149,7 +149,7 @@ class TestPayload:
         assert support["vllm-omni"]["supported"] is True
         assert support["vllm"]["supported"] is False
         assert support["vllm"]["reason"] == (
-            "recipe serves image, and vllm here serves only chat, embedding"
+            "recipe serves image, and vllm here serves only chat, embedding, transcription"
         )
 
     def test_the_engine_table_offers_a_video_recipe_where_a_spec_claims_it(self):
@@ -170,9 +170,27 @@ class TestPayload:
             "recipe serves video, and sglang here serves only chat"
         )
 
-    def test_speech_is_still_claimed_by_no_engine(self):
+    @pytest.mark.parametrize(
+        ("kind", "engine"),
+        [
+            ("speech", "vllm-omni"),
+            ("music", "vllm-omni"),
+            ("music", "ace-step"),
+            ("transcription", "vllm"),
+        ],
+    )
+    def test_an_audio_kind_is_offered_where_an_engine_claims_it(self, kind, engine):
         payload = recipe_sources.to_payload(
-            parse_recipe({**V2_DOC, "serves": "speech", "engines": {"vllm-omni": {}}}),
+            parse_recipe({**V2_DOC, "serves": kind, "engines": {engine: {}}}),
+            f"custom-{kind}",
+            kind,
+        )
+        support = {e["engine"]: e for e in payload["engine_support"]}
+        assert support[engine]["supported"] is True
+
+    def test_a_voice_recipe_is_refused_by_an_engine_that_does_not_claim_it(self):
+        payload = recipe_sources.to_payload(
+            parse_recipe({**V2_DOC, "serves": "speech", "engines": {"sglang": {}}}),
             "custom-voice",
             "voice",
         )
@@ -185,7 +203,7 @@ class TestPayload:
         support = {e["engine"]: e for e in payload["engine_support"]}
         assert support["vllm-omni"]["supported"] is False
         assert support["vllm-omni"]["reason"] == (
-            "recipe serves chat, and vllm-omni here serves only image, video"
+            "recipe serves chat, and vllm-omni here serves only image, music, speech, video"
         )
 
 
@@ -238,8 +256,23 @@ class TestVllmRunner:
         recipe = {**EMBED, "engines": {"vllm": {"args": "--runner-x 1"}}}
         assert "--runner pooling" in vllm.render(recipe).command
 
-    def test_vllm_claims_chat_and_embedding_only(self, vllm):
+    def test_a_recogniser_renders_no_runner(self, vllm):
+        """Whisper and Qwen3-ASR answer /v1/audio/transcriptions on the
+        default runner; nothing is added for them."""
+        recipe = {
+            **EMBED,
+            "model": "openai/whisper-large-v3-turbo",
+            "serves": "transcription",
+        }
+        assert vllm.supports(recipe) == (True, "")
+        assert "--runner" not in vllm.render(recipe).command
+
+    def test_vllm_claims_chat_embedding_and_transcription_only(self, vllm):
         assert vllm.supports(EMBED) == (True, "")
+        for kind in ("speech", "music"):
+            ok, reason = vllm.supports({**EMBED, "serves": kind})
+            assert ok is False
+            assert f"serves {kind}" in reason
         ok, reason = vllm.supports({**EMBED, "serves": "image"})
         assert ok is False
         assert "serves image" in reason
@@ -287,7 +320,7 @@ class TestDispatch:
             assert deploy_dispatch.get_deployment("a") is None
 
 
-# ── Benchmarks are chat-only ─────────────────────────────────────────────────
+# ── Benchmarks follow the kind ─────────────────────────────────────────────────
 
 
 class TestBenchmarkRefusal:
@@ -313,20 +346,37 @@ class TestBenchmarkRefusal:
             resp = client.post("/api/benchmarks", json={"deployment_id": "dep-1"})
         return resp, create
 
-    def test_an_embedding_run_is_refused_with_a_reason(self, client):
-        resp, create = self._post(client, {"id": "dep-1", "serves": "embedding"})
+    def test_a_kind_nothing_measures_is_refused(self, client):
+        """A kind this build has no driver for (one a newer control plane
+        recorded): refused at the click, in words that name the kind, rather
+        than failed in the background."""
+        resp, create = self._post(client, {"id": "dep-1", "serves": "hologram"})
         assert resp.status_code == 409
-        assert "serves embedding" in resp.json()["detail"]
+        detail = resp.json()["detail"]
+        assert "serves hologram" in detail
+        assert "no benchmark driver exists for hologram yet" in detail
         create.assert_not_called()
 
-    @pytest.mark.parametrize("kind", ["image", "video", "speech"])
-    def test_every_run_that_does_not_serve_chat_is_refused(self, client, kind):
-        """The rule is "not chat", not a list of kinds: a clip is no more a
-        chat completion than an embedding is."""
+    @pytest.mark.parametrize(
+        "kind", ["image", "video", "embedding", "speech", "transcription", "music"]
+    )
+    def test_a_run_that_serves_another_kind_is_benchmarked(self, client, kind):
+        """Timed over its own API: seconds for one, or texts a second."""
         resp, create = self._post(client, {"id": "dep-1", "serves": kind})
-        assert resp.status_code == 409
-        assert f"serves {kind}" in resp.json()["detail"]
-        create.assert_not_called()
+        assert resp.status_code == 200
+        create.assert_called_once()
+
+    @pytest.mark.parametrize("kind", ["image", "video", "embedding"])
+    def test_pictures_and_clips_do_not_need_llama_benchy(self, client, kind):
+        """The control plane times those itself, so a missing llama-benchy
+        refuses a chat benchmark and nothing else."""
+        missing = {"available": False, "reason": "not installed", "install": "pip"}
+        with patch.object(tools.benchmarking, "tool_status", return_value=missing):
+            media, create = self._post(client, {"id": "dep-1", "serves": kind})
+            chat, _ = self._post(client, {"id": "dep-1", "serves": "chat"})
+        assert media.status_code == 200
+        create.assert_called_once()
+        assert chat.status_code == 503
 
     def test_a_chat_run_is_benchmarked(self, client):
         resp, create = self._post(client, {"id": "dep-1", "serves": "chat"})

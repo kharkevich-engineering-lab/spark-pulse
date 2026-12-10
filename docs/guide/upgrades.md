@@ -1,0 +1,44 @@
+# Upgrades
+
+The order is the control plane, then the agents, then each node's helper. Agents and the helper follow the control plane on their own.
+
+Back up first ([Backups and restore](backups.md)). A database moved to a newer schema cannot be run by an older release: it refuses with `the database is at schema version N, but this spark-pulse only knows version M`. Rolling back means restoring the backup.
+
+## The control plane
+
+```bash
+python3 -m pip install --upgrade spark-pulse
+spark-pulse stop-service
+spark-pulse start-service
+```
+
+Add `--user` to both service commands for a user unit. `spark-pulse install` again rewrites the unit and keeps the role. On a startup the database is checked first: a newer schema is refused, and an older one is migrated at start (with several replicas, by the process that holds the leader lease). The agent of a colocated control plane is the packaged binary, so it moves with the package; the control node's helper moves with `spark-pulse install-helper`, never over the stream.
+
+## Agents
+
+Peers update themselves. With `agent_auto_update` on (the default; Settings, or `SPARK_PULSE_AGENT_AUTO_UPDATE`) the control plane pushes the bundle it ships to every connected peer whose binary differs, over the agent's own stream. **Update agent** on a node's row, or `POST /api/nodes/{id}/update`, does it by hand; turn the setting off to pin versions. A node is judged by its binary's SHA-256, not its version string, and the node list says **update available** until it matches. SSH is not involved. See [the agent's version](nodes.md#the-agents-version).
+
+A node that is down when you upgrade updates when it reconnects.
+
+## The helper
+
+The helper updates itself from a bundle its agent stages, after the agent update. Until release signing lands the update is unsigned and allowed by `allow_unsigned_updates` in `/etc/spark-pulse/helper.toml`; [Releases](../reference/releases.md#updating-the-helper) has the trade-off and how to turn it off. A node reports `helper_update` as `current`, `pending` or `unavailable: <reason>`. When a release changes the helper protocol the node reads `unavailable: needs a reinstall`, and you run `spark-pulse install-helper --force` on it.
+
+## HA: a rolling upgrade
+
+Upgrade one replica at a time, **standbys first and the leader last**. Check who leads with `GET /health` on each (`"role"`), and take a replica out of the balancer while you work on it.
+
+1. Upgrade a standby: install, `stop-service`, `start-service`. It rejoins as a standby.
+2. Repeat for every other standby.
+3. Stop the leader. It releases the lease at once; an upgraded standby takes it. The first upgraded leader migrates the schema, because only the lease holder migrates.
+4. Upgrade the old leader and start it. It is a standby now.
+
+Why this order:
+
+- A replica on newer code than the database does not migrate. It waits, serving as a standby, until it leads.
+- A replica on older code than the database refuses to start. So never leave a replica un-upgraded after an upgraded one has led.
+- A standby serves its own copy of the UI and proxies API calls to the leader, which may still be a release behind. Across a minor release the API and the UI therefore only add: a new field or route, never a removal or a changed meaning.
+
+Schema steps are additive (new tables, new nullable columns) and idempotent, and each runs in its own transaction with its version stamp.
+
+Agents redial the new leader on their own and update after it does.
