@@ -601,3 +601,11 @@ def _fresh_cluster_key_cache():
     yield
     cluster._cache.clear()
     cluster._warned.clear()
+
+
+@pytest.fixture(scope="session")
+def rust_agent() -> Path:
+    """The agent binary, built from source (see ``tests/agent_fixtures.py``)."""
+    from tests.agent_fixtures import build_rust_agent
+
+    return build_rust_agent()

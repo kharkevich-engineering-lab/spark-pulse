@@ -20,7 +20,7 @@ ignore_startup_parameters = extra_float_digits,options
 INI
 if ! timeout 120 docker run -d --name pgbouncer --network host \
     -v "$dir/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro" \
-    edoburu/pgbouncer:latest >&2; then
+    edoburu/pgbouncer:v1.26.1-p0 >&2; then
   echo "pgbouncer did not start; its tests will skip" >&2
   exit 0
 fi

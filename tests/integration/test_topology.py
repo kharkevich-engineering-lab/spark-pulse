@@ -23,24 +23,7 @@ from spark_pulse import db, library_store, mcp_tasks, oauth_store
 from spark_pulse.agent import control_state
 from spark_pulse.tools import deployment_records, leadership
 from spark_pulse.tools.leadership import ControlLease, Leadership, NotLeader
-
-
-def lease(holder: str, host: str) -> Leadership:
-    lead = Leadership(
-        holder=holder, url=f"https://{host}.example", ha=True, background_gain=False
-    )
-    lead.set_agent_port(7443)
-    return lead
-
-
-def expire() -> None:
-    with db.session_scope() as session:
-        session.execute(update(ControlLease).values(expires_at=0.0))
-
-
-def stored() -> ControlLease:
-    with db.session_scope() as session:
-        return session.execute(select(ControlLease)).scalars().one()
+from tests.integration.helpers import expire, lease, stored
 
 
 def test_a_standby_names_the_leader_to_an_agent_and_follows_a_failover(ha_env):
@@ -100,15 +83,13 @@ def test_two_contenders_racing_on_the_real_row_never_both_lead(ha_env):
             errors.append(exc)
 
     def watch() -> None:
-        # Only overlaps seen on two consecutive samples are recorded: the two
-        # reads are not atomic, so a handover between them can show both as
-        # leading for one sample without either ever having overlapped.
-        previous = False
+        # Each read carries the term it was made under: a handover between
+        # the two reads shows the old term leading and then the new one, and
+        # only two leaders at once, one per term, is an overlap.
         while not done.is_set():
-            now = a.is_leader() and b.is_leader()
-            if now and previous:
+            ta, tb = a.term if a.is_leader() else 0, b.term if b.is_leader() else 0
+            if ta and tb and ta != tb:
                 both.append(True)
-            previous = now
             time.sleep(0.001)
 
     watcher = threading.Thread(target=watch)

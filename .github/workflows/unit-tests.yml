@@ -697,6 +697,7 @@ jobs:
     env:
       SPARK_PULSE_DATABASE_URL: postgresql+psycopg://pulse:pulse@127.0.0.1:5432/spark_pulse
       SPARK_PULSE_REQUIRE_RUST: "1"
+      SPARK_PULSE_REQUIRE_PGBOUNCER: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -722,11 +723,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,postgres]"
       - name: Build the agent
+        timeout-minutes: 15
         run: cargo build --quiet
         working-directory: agent
-      # A pooler that does not come up leaves the URL unset, and the two
-      # PgBouncer tests skip: a service failing to start is not a hang.
+      # The script is bounded (docker run 120s, 30s of probes) and prints
+      # nothing when the pooler never answers; REQUIRE_PGBOUNCER then fails
+      # the tests that need it instead of skipping them.
       - name: Start PgBouncer
+        timeout-minutes: 5
         run: |
           url=$(./scripts/start-pgbouncer-ci.sh)
           if [ -n "$url" ]; then echo "SPARK_PULSE_PGBOUNCER_URL=$url" >> "$GITHUB_ENV"; fi

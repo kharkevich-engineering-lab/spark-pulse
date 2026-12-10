@@ -15,11 +15,8 @@ directory's conftest.
 
 from __future__ import annotations
 
-import importlib.util
 import os
-import sys
 import threading
-from pathlib import Path
 
 import pytest
 
@@ -30,29 +27,15 @@ from spark_pulse.agent.server import ControlPlaneServer
 from spark_pulse.tools import deployment_records, leadership
 from spark_pulse.tools.leadership import Leadership, NotLeader
 
-HERE = Path(__file__).resolve().parent
+from sqlalchemy.orm import sessionmaker
 
-
-def _load(name: str, path: Path):
-    """A sibling test module by path: ``tests`` is not a package."""
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-_interop = _load("_topology_interop", HERE.parent / "test_agent_rust_interop.py")
-_topology = _load("_topology_cases", HERE / "test_topology.py")
-
-rust_agent = _interop.rust_agent
-_endpoints_on_disk = _interop._endpoints_on_disk
-_run_listed = _interop._run_listed
-_wait_for = _interop._wait_for
-enroll_with_rust = _interop.enroll_with_rust
-expire = _topology.expire
-lease = _topology.lease
-stored = _topology.stored
+from tests.agent_fixtures import (
+    _endpoints_on_disk,
+    _run_listed,
+    _wait_for,
+    enroll_with_rust,
+)
+from tests.integration.helpers import expire, lease, stored
 
 
 async def replica_server(server, tmp_path, name, epoch, leader_check=None):
@@ -98,7 +81,8 @@ async def test_an_agent_restarting_beside_a_zombie_leader_ends_on_the_live_one(
     b.set_agent_port(agent_server.session_port)
     b.tick()
     assert b.is_leader() and b.term == 2
-    # The deposed leader's process is still up and serving agents, but has seen
+    # The zombie has the live server's epoch, so only the redirect from its lease
+    # can move the agent. It is still up and serving agents, but has seen
     # the lease move: it answers every session with where the leader is.
     a.tick()
     assert not a.is_leader()
@@ -107,7 +91,7 @@ async def test_an_agent_restarting_beside_a_zombie_leader_ends_on_the_live_one(
         agent_server,
         tmp_path,
         "zombie",
-        1,
+        agent_server.hub.epoch,
         leader_check=a.leader_check(lambda: held[0].session_port),
     )
     held.append(zombie)
@@ -208,13 +192,32 @@ async def test_a_standby_answering_from_the_lease_row_redirects_a_real_agent(
 
 @pytest.fixture
 def through_pgbouncer(monkeypatch, ha_env):
+    """The lease, fence and OAuth paths through PgBouncer.
+
+    Schema startup holds a session-level advisory lock, which a transaction-mode
+    pooler may take and release on different server connections, so it runs on
+    the direct URL; only then is the process's engine swapped for one on the
+    pooler.
+    """
     url = os.environ.get("SPARK_PULSE_PGBOUNCER_URL")
     if not url:
+        if os.environ.get("SPARK_PULSE_REQUIRE_PGBOUNCER"):
+            pytest.fail("SPARK_PULSE_REQUIRE_PGBOUNCER is set but PgBouncer is not up")
         pytest.skip("needs SPARK_PULSE_PGBOUNCER_URL (PgBouncer, transaction mode)")
+    direct = db.database_url()
+    db.engine()  # startup and migrations, on the direct connection
+    pooled = db._create_engine(url)
     monkeypatch.setenv("SPARK_PULSE_DATABASE_URL", url)
-    db.configure(url)
-    yield url
-    db.dispose()
+    with db._lock:
+        db._engine.dispose()
+        db._engine = pooled
+        db._sessionmaker = sessionmaker(bind=pooled, expire_on_commit=False)
+        db._configured_url = url
+    try:
+        yield url
+    finally:
+        monkeypatch.setenv("SPARK_PULSE_DATABASE_URL", direct)
+        db.configure(direct)
 
 
 def test_the_lease_and_the_fence_hold_through_pgbouncer_in_transaction_mode(
