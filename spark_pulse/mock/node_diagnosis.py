@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 import time
+from datetime import timezone
 from typing import TYPE_CHECKING, Any
 
 from spark_pulse.agent import agent_pb2 as pb
@@ -409,7 +410,11 @@ class _Reads:
         ]
 
     def _boot_epoch(self) -> int:
-        return int(time.time()) - self.node.signals.uptime_seconds
+        # The simulated clock, the one its journal stamps and ``uptime -s`` read:
+        # the wall clock here put the boot after the node's own Xids once the
+        # date moved past ``NOW`` and dropped them as from a previous boot.
+        now = node_signals.NOW.replace(tzinfo=timezone.utc).timestamp()
+        return int(now) - self.node.signals.uptime_seconds
 
     def gpu_xid(self) -> list[Finding]:
         code, log = self._run(
