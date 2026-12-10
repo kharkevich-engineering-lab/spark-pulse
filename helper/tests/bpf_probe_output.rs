@@ -113,7 +113,7 @@ fn the_sample_parses_into_a_row() {
     assert_eq!(row.unprivileged_bpf_disabled, "2");
     assert_eq!(row.perf_event_paranoid, "4");
     assert_eq!(row.kptr_restrict, "1");
-    assert_eq!(row.memlock_ulimit, "8192");
+    assert_eq!(row.memlock_ulimit, "15941900");
     assert_eq!(row.cgroup, "unified");
     assert_eq!(row.tracepoints.len(), 7);
     assert_eq!(row.tracepoints["oom_mark_victim"], "present");
