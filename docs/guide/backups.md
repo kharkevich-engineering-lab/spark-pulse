@@ -7,7 +7,7 @@ Back up the control plane's state. The models, the engine caches and the contain
 | What | Where | Back it up by |
 |---|---|---|
 | The database | PostgreSQL, or `~/.config/spark-pulse/spark-pulse.db` (SQLite) | `pg_dump`, or `sqlite3 spark-pulse.db ".backup copy.db"`. For SQLite, a copy of the file alone misses its `-wal` while the service runs. |
-| The cluster key (HA) | The file `SPARK_PULSE_CLUSTER_KEY_FILE` names | Copy it. Keep it **apart from the database dump**: the two together are the CA. |
+| The cluster key (HA) | The file `SPARK_PULSE_CLUSTER_KEY_FILE` names | Copy it. Keep it **apart from the database dump**: the two together are the CA. After a [rotation](ha-runbook.md#rotating-the-key), back up the new one; a dump from before it needs the old. |
 | The CA | `~/.config/spark-pulse/agent/` (colocated); in the database, sealed (HA) | The directory, or the database and the key |
 | Settings and secrets | `settings.json` and `secrets.json` in `~/.config/spark-pulse/` (colocated); in the database, secrets sealed (HA) | The directory, or the database and the key |
 | Per replica | The service's environment file (`~/.config/spark-pulse/spark-pulse.env` for a user unit, `/etc/spark-pulse.env` for a system one) | Copy it: it holds `database_url` and the advertise address |

@@ -327,8 +327,9 @@ _MUTATION_LOCK = threading.RLock()
 def _mutation_lock() -> threading.RLock:
     """The lock every registry write holds from its look to its commit and
     leaves after forgetting the registry host's node memory (see
-    :func:`_transaction`), so a reader that remembers under it sees only
-    committed rows."""
+    :func:`_transaction`). Readers of that memory take no lock: a generation
+    counter bumped by the forget keeps a read from before a commit from being
+    remembered after it."""
     return _MUTATION_LOCK
 
 

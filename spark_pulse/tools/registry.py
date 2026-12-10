@@ -58,7 +58,6 @@ compare by the digest substring after ``@``, never by the registry host.
 from __future__ import annotations
 
 import functools
-import contextlib
 import json
 import logging
 import re
@@ -355,9 +354,22 @@ _host_nodes: dict[str, tuple[float, Any]] = {}
 _HOST_NODE_TTL = 2.0
 
 
+#: Bumped (under :data:`_host_nodes_lock`) whenever the memory is dropped. A read
+#: remembers its answer only if the generation it started under is still
+#: current, so a read taken before a commit cannot be remembered after the
+#: write's drop. This is a counter rather than the registry's mutation lock:
+#: holding that lock across a database read stalled every registry write behind
+#: a slow read (#442).
+_host_nodes_generation = 0
+_host_nodes_lock = threading.Lock()
+
+
 def _forget_host_nodes() -> None:
     """Drop the remembered node records (tests, and a change that must show now)."""
-    _host_nodes.clear()
+    global _host_nodes_generation
+    with _host_nodes_lock:
+        _host_nodes_generation += 1
+        _host_nodes.clear()
 
 
 def _host_node(host: str) -> Any:
@@ -368,26 +380,26 @@ def _host_node(host: str) -> Any:
     kept = _host_nodes.get(host)
     if kept is not None and now - kept[0] < _HOST_NODE_TTL:
         return kept[1]
-    # Read and remember under the registry's mutation lock: a write holds it
-    # until its commit and drops this memory on leaving, so a read taken before
-    # a commit can never be remembered after that drop. In HA a deny on another
+    # The read takes no lock. A registry write drops this memory on leaving its
+    # transaction (after its commit) and bumps the generation, so an answer read
+    # before that drop is never remembered after it. In HA a deny on another
     # replica is still seen up to _HOST_NODE_TTL late; that is accepted.
-    accessor = getattr(tools.node_registry, "_mutation_lock", None)
-    lock = accessor() if accessor else contextlib.nullcontext()
-    with lock:
-        try:
-            record = tools.node_registry.get_node(host)
-        except Exception as exc:  # pragma: no cover - the registry is best effort
-            logger.debug("could not read node %s: %s", host, exc)
-            return None
-        if record is None:
-            return None
-        # A node awaiting approval, or an inert control row, hosts nothing.
-        if not tools.node_registry.admitted_of([record]):
-            _host_nodes.pop(host, None)
-            return None
-        _host_nodes[host] = (time.monotonic(), record)
-        return record
+    with _host_nodes_lock:
+        generation = _host_nodes_generation
+    try:
+        record = tools.node_registry.get_node(host)
+    except Exception as exc:  # pragma: no cover - the registry is best effort
+        logger.debug("could not read node %s: %s", host, exc)
+        return None
+    if record is None:
+        return None
+    # A node awaiting approval, or an inert control row, hosts nothing.
+    if not tools.node_registry.admitted_of([record]):
+        return None
+    with _host_nodes_lock:
+        if generation == _host_nodes_generation:
+            _host_nodes[host] = (time.monotonic(), record)
+    return record
 
 
 def resolve_host(raw: Any = None) -> str:

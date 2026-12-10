@@ -21,6 +21,9 @@ from __future__ import annotations
 
 import base64
 import binascii
+import datetime as dt
+import hashlib
+import json
 import logging
 import os
 import secrets
@@ -52,8 +55,12 @@ __all__ = [
     "ha_key",
     "generate_key_file",
     "subkey",
+    "key_id",
+    "forget_rotation_marker",
+    "read_rotation_marker",
     "seal",
     "unseal",
+    "ROTATION_KEY",
 ]
 
 CLUSTER_KEY_FILE_ENV = "SPARK_PULSE_CLUSTER_KEY_FILE"
@@ -68,7 +75,13 @@ PURPOSES = (
     "confirmation",  # #316
     "config-secrets",  # #292
     "ssh-seal",  # #310
+    "key-id",  # #442: names a key in the rotation marker, never seals anything
 )
+
+#: ``meta`` key naming the key the sealed values are under now (#442): a JSON
+#: object ``{"key_id", "rotated_at", "key_file"}`` written in the rotation's
+#: own transaction, so a replica still reading with the old key can say so.
+ROTATION_KEY = "cluster.key_rotation"
 
 _INFO_PREFIX = b"spark-pulse/cluster-key/v1/"
 _SEAL_VERSION = "c1"
@@ -268,6 +281,132 @@ def subkey(purpose: str, *, key: bytes | None = None) -> bytes:
     ).derive(key if key is not None else cluster_key())
 
 
+def key_id(key: bytes | None = None) -> str:
+    """A short public name for a key, from its own ``key-id`` subkey.
+
+    Recorded in the rotation marker so a replica can tell whether the key it
+    holds is the one the cluster rotated to. It reveals nothing of the key or
+    of any sealing subkey.
+    """
+    return hashlib.sha256(subkey("key-id", key=key)).hexdigest()[:16]
+
+
+MARKER_READ_SECONDS = 1.0
+MARKER_CACHE_SECONDS = 5.0
+
+_UNREAD = object()
+# database URL -> (monotonic time read, marker or None). Only successful reads
+# are kept: "no marker row" is an answer, "could not ask" is not.
+_marker_cache: dict[str, tuple[float, dict | None]] = {}
+
+
+def _fetch_marker(timeout: float) -> object:
+    """The marker, None when there is no row, or ``_UNREAD`` when it could not be read.
+
+    Read on a worker thread and waited for at most ``timeout``: this is called
+    from inside ``seal``/``unseal``, which run within a caller's transaction, so
+    it must neither use that thread's session nor wait on a stuck database.
+    """
+    box: list[object] = [_UNREAD]
+
+    def work() -> None:
+        try:
+            with db.session_scope() as session:
+                raw = session.get(db.Meta, ROTATION_KEY)
+                box[0] = json.loads(raw.value) if raw is not None else None
+        except Exception:  # noqa: BLE001 - reported as unread
+            box[0] = _UNREAD
+
+    import threading
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    return box[0]
+
+
+def read_rotation_marker(timeout: float = MARKER_READ_SECONDS) -> dict | None:
+    """The rotation marker in ``meta``, or None (none, or it could not be read)."""
+    marker = _fetch_marker(timeout)
+    return None if marker is _UNREAD else marker  # type: ignore[return-value]
+
+
+def forget_rotation_marker() -> None:
+    """Drop the cached marker, so the next seal reads it again (after a rotation)."""
+    _marker_cache.clear()
+
+
+def _cached_marker() -> dict | None:
+    """The marker as the seal guard reads it: cached for a short while, failing closed.
+
+    A read that fails or times out falls back to the last marker this process
+    read from this database. With none, and a cluster where a rotation could
+    have happened on another replica (HA), the seal is refused rather than let
+    through: a stale-key seal is unreadable by every reader on the new key.
+    """
+    import time
+
+    url = db.database_url()
+    now = time.monotonic()
+    hit = _marker_cache.get(url)
+    if hit is not None and now - hit[0] < MARKER_CACHE_SECONDS:
+        return hit[1]
+    marker = _fetch_marker(MARKER_READ_SECONDS)
+    if marker is not _UNREAD:
+        _marker_cache[url] = (now, marker)  # type: ignore[assignment]
+        return marker  # type: ignore[return-value]
+    if hit is not None:
+        logger.warning("could not read the key-rotation marker; using the last one")
+        return hit[1]
+    if ha_configured():
+        raise ClusterKeyError(
+            "refusing to seal: the key-rotation marker could not be read from "
+            "the database, so this replica cannot tell whether the cluster key "
+            "was rotated away from the one it holds. Retry once the database "
+            "answers."
+        )
+    logger.warning("could not read the key-rotation marker; sealing anyway")
+    return None
+
+
+def _rotation_hint(key: bytes | None, marker: dict | None = None) -> str:
+    """What to say when a sealed value fails and the cluster was rotated."""
+    try:
+        if marker is None:
+            marker = read_rotation_marker()
+        if not marker or marker.get("key_id") == key_id(key):
+            return ""
+        when = dt.datetime.fromtimestamp(
+            float(marker.get("rotated_at", 0)), dt.timezone.utc
+        ).strftime("%Y-%m-%d %H:%M UTC")
+        target = marker.get("key_file") or "the new key file"
+        return (
+            f" The cluster key was rotated on {when}: this process still reads "
+            f"with the old key. Point {CLUSTER_KEY_FILE_ENV} at the new key "
+            f"({target}) and restart this control plane."
+        )
+    except Exception:  # noqa: BLE001 - a hint must never mask the real error
+        return ""
+
+
+def _refuse_stale_key(key: bytes | None) -> None:
+    """After a rotation, nothing may be sealed under any other key (#442).
+
+    A replica that has not restarted would otherwise seal a renewed certificate
+    or a saved secret under the old key and the next reader would find it
+    unreadable. Failing loudly here is the point.
+    """
+    marker = _cached_marker()
+    if not marker or marker.get("key_id") == key_id(key):
+        return
+    hint = _rotation_hint(key, marker)
+    if hint:
+        raise ClusterKeyError(
+            "refusing to seal under a key the cluster has been rotated away from."
+            + hint
+        )
+
+
 def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
 
@@ -281,7 +420,12 @@ def _ad(purpose: str, aad: bytes) -> bytes:
 
 
 def seal(
-    purpose: str, plaintext: bytes, aad: bytes = b"", *, key: bytes | None = None
+    purpose: str,
+    plaintext: bytes,
+    aad: bytes = b"",
+    *,
+    key: bytes | None = None,
+    guard: bool = True,
 ) -> str:
     """AES-256-GCM under ``subkey(purpose)``. ``aad`` binds the value to its row.
 
@@ -289,6 +433,8 @@ def seal(
     are authenticated, so a sealed value copied onto another row, or another
     purpose, fails instead of decrypting.
     """
+    if guard:
+        _refuse_stale_key(key)
     nonce = os.urandom(NONCE_BYTES)
     ct = AESGCM(subkey(purpose, key=key)).encrypt(nonce, plaintext, _ad(purpose, aad))
     return ".".join((_SEAL_VERSION, _b64(nonce), _b64(ct)))
@@ -311,5 +457,5 @@ def unseal(
     except InvalidTag as exc:
         raise SealError(
             "a sealed value failed authentication: this is not the cluster key "
-            "it was sealed with, or the row was altered"
+            "it was sealed with, or the row was altered." + _rotation_hint(key)
         ) from exc
