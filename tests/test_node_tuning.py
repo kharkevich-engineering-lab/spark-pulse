@@ -871,3 +871,68 @@ async def test_a_command_line_without_splash_reads_as_applied(
 
     assert found.get("tuning-splash").status == "ok"
     assert found.get("tuning-splash").tuning["applied"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("was_applied,restored", [(False, True), (True, True)])
+async def test_a_skipped_restore_of_a_setting_never_applied_is_settled_as_nothing_to_restore(
+    monkeypatch, was_applied, restored
+):
+    from spark_pulse.agent import doctor
+    from spark_pulse.agent.doctor import DoctorReport, Finding
+
+    def finding(applied):
+        return Finding("tuning-x", "ok", "d", tuning={"id": "x", "applied": applied})
+
+    async def fake_diagnose(*_a, **_k):
+        report = DoctorReport(node_id="n")
+        report.add(finding(False))
+        return report, None
+
+    monkeypatch.setattr(doctor, "_diagnose", fake_diagnose)
+    report = DoctorReport(node_id="n")
+    retry = await doctor._settle_skipped(
+        None,
+        "n",
+        [(finding(was_applied), "restore", "shown", 1)],
+        report,
+        access=None,
+        connector=None,
+        auth_enabled=False,
+    )
+    assert bool(report.repairs) is restored
+    assert retry == []
+    (done,) = report.repairs
+    assert done.applied
+    assert ("restored" in done.detail) is was_applied
+    assert ("nothing to restore" in done.detail) is (not was_applied)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tuning,status",
+    [({"id": "x"}, "ok"), ({"id": "x", "applied": False}, "unknown")],
+)
+async def test_a_skipped_restore_without_a_real_reading_goes_on_to_ssh(
+    monkeypatch, tuning, status
+):
+    from spark_pulse.agent import doctor
+    from spark_pulse.agent.doctor import DoctorReport, Finding
+
+    async def fake_diagnose(*_a, **_k):
+        return DoctorReport(node_id="n"), None
+
+    monkeypatch.setattr(doctor, "_diagnose", fake_diagnose)
+    report = DoctorReport(node_id="n")
+    finding = Finding("tuning-x", status, "d", tuning=tuning)
+    retry = await doctor._settle_skipped(
+        None,
+        "n",
+        [(finding, "restore", "shown", 1)],
+        report,
+        access=None,
+        connector=None,
+        auth_enabled=False,
+    )
+    assert report.repairs == []
+    assert retry == [(finding, "restore")]

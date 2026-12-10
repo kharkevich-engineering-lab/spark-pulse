@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import NodeDoctor from "@/components/NodeDoctor";
 import type { ClusterNode, DoctorFinding, DoctorReport, NodeTuningId } from "@/lib/types";
@@ -479,6 +479,59 @@ describe("NodeDoctor", () => {
       await user.click(screen.getByRole("button", { name: "Install the helper" }));
       expect(await screen.findByRole("alert")).toHaveTextContent("no root");
     });
+  });
+
+  it("shows the spinner for the node on screen when a late answer for the previous node arrives", async () => {
+    let answerA: (r: DoctorReport) => void = () => {};
+    let answerB: (r: DoctorReport) => void = () => {};
+    vi.mocked(fetchNodeDoctor)
+      .mockReturnValueOnce(new Promise((resolve) => (answerA = resolve)))
+      .mockReturnValueOnce(new Promise((resolve) => (answerB = resolve)));
+    const { rerender } = render(<NodeDoctor node={node({ id: "a" })} onChanged={() => {}} />);
+    rerender(<NodeDoctor node={node({ id: "b" })} onChanged={() => {}} />);
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    await act(async () => answerA(report({ node_id: "a" })));
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.queryByTestId("doctor-findings")).toBeNull();
+    await act(async () => answerB(report({ node_id: "b" })));
+    expect(await screen.findByTestId("doctor-findings")).toBeInTheDocument();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("drops a late answer for a node the dialog has left: B answers first, then A resolves", async () => {
+    const onDiagnosed = vi.fn();
+    let answerA: (r: DoctorReport) => void = () => {};
+    vi.mocked(fetchNodeDoctor)
+      .mockReturnValueOnce(new Promise((resolve) => (answerA = resolve)))
+      .mockResolvedValueOnce(
+        report({
+          node_id: "b",
+          findings: [{ check: "only-b", status: "warn", detail: "b says", channel: "ssh", verdict: "needs-a-human-on-that-machine", remedy: "" }],
+        }),
+      );
+    const { rerender } = render(<NodeDoctor node={node({ id: "a" })} onChanged={() => {}} onDiagnosed={onDiagnosed} />);
+    rerender(<NodeDoctor node={node({ id: "b" })} onChanged={() => {}} onDiagnosed={onDiagnosed} />);
+    expect(await screen.findByText("only-b")).toBeInTheDocument();
+    expect(onDiagnosed).toHaveBeenCalledTimes(1);
+    await act(async () => answerA(report({ node_id: "a" })));
+    expect(screen.getByText("only-b")).toBeInTheDocument();
+    expect(screen.queryByText("docker-socket")).toBeNull();
+    expect(onDiagnosed).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the spinner going A to B to A until the last request answers", async () => {
+    const answers: Array<(r: DoctorReport) => void> = [];
+    vi.mocked(fetchNodeDoctor).mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const { rerender } = render(<NodeDoctor node={node({ id: "a" })} onChanged={() => {}} />);
+    rerender(<NodeDoctor node={node({ id: "b" })} onChanged={() => {}} />);
+    rerender(<NodeDoctor node={node({ id: "a" })} onChanged={() => {}} />);
+    await act(async () => answers[1](report({ node_id: "b" })));
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    await act(async () => answers[0](report({ node_id: "a" })));
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    await act(async () => answers[2](report({ node_id: "a" })));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(await screen.findByTestId("doctor-findings")).toBeInTheDocument();
   });
 
   it("allows one action at a time: while one is in flight the others are shut", async () => {
