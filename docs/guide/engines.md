@@ -28,7 +28,7 @@ runtime:
 
 **Capabilities** say which topologies an engine claims: `solo` (one node), `cluster` (two — the size NVIDIA publishes guidance for), `mesh` (three or four, which needs either a QSFP switch or the switchless ring, and different NCCL settings from a pair). An engine that does not claim a size is not offered for it.
 
-They can also say what the engine **serves**. A recipe's `serves:` is one of `chat`, `embedding`, `image`, `video`, `speech`, and each renderer claims the kinds it knows how to launch — chat, and for vLLM embeddings too. A spec may claim for itself:
+They can also say what the engine **serves**. A recipe's `serves:` is one of `chat`, `embedding`, `image`, `video`, `speech`, `transcription`, `music`, and each renderer claims the kinds it knows how to launch — chat, and for vLLM embeddings and speech recognition too. A spec may claim for itself:
 
 ```yaml
 runtime:

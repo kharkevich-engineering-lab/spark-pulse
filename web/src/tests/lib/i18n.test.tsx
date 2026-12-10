@@ -58,6 +58,8 @@ describe("the dictionaries", () => {
     "mcp.claudeCode",
     // The Library's two sections and a held item's state: Catalogue, Sources
     // and Local are the same words in French.
+    // A recipe's kind: "Transcription" is the same word in French.
+    "serves.transcription",
     "library.catalogue",
     "library.sources",
     "library.state.local",

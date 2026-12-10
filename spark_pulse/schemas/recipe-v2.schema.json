@@ -35,8 +35,8 @@
       "minLength": 1
     },
     "serves": {
-      "description": "What the recipe serves: the kind of endpoint its engine exposes. Absent means chat. vLLM renders `--runner pooling` for embedding; an engine that cannot serve the kind refuses the recipe at plan time. Benchmarks drive chat completions, so only a chat run can be benchmarked. image and video run on an engine whose spec claims them (`capabilities.serves`); speech is reserved for an engine that serves it.",
-      "enum": ["chat", "embedding", "image", "video", "speech"],
+      "description": "What the recipe serves: the kind of endpoint its engine exposes. Absent means chat. vLLM renders `--runner pooling` for embedding; an engine that cannot serve the kind refuses the recipe at plan time. image, video, speech (text to speech) and music run on an engine whose spec claims them (`capabilities.serves`, as vllm-omni and ace-step do); transcription (speech to text) runs on vLLM, answering `/v1/audio/transcriptions`. A benchmark runs against the kinds it has a driver for, and refuses the rest.",
+      "enum": ["chat", "embedding", "image", "video", "speech", "transcription", "music"],
       "default": "chat"
     },
     "constraints": {
@@ -143,6 +143,18 @@
             "type": "number",
             "exclusiveMinimum": 0,
             "description": "What a run on this engine takes from a node while it serves, in GiB (2^30 bytes), at its peak. The memory budget claims this much for an engine that maps no memory fraction (an image or video server), so a first run that cannot fit is refused before it starts; once a run of the same thing has been seen holding more, that figure is used instead. Write what the NODE loses, not only what the GPU process reports: on a unified-memory machine weights an engine keeps in host memory come out of the same pool. Ignored for an engine that takes a memory fraction."
+          },
+          "stages": {
+            "type": "array",
+            "minItems": 1,
+            "description": "Per-stage settings for an engine built of stages, in stage order; only vllm-omni takes it. Rendered as `--stage-overrides` with each stage under its index (`{\"0\": {...}, \"1\": {...}}`); an empty stage keeps the server's own settings. Each stage's `gpu_memory_utilization` is a share of the whole device, and together (when every stage names one) they are the run's memory claim unless `memory_gib` is written, which wins. vLLM-Omni's speech and music servers default to 0.3 per stage, about 72 GB for a small voice model on a 128 GB node. Not alongside a `--stage-overrides` in `args`.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "gpu_memory_utilization": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}
+              },
+              "additionalProperties": true
+            }
           }
         },
         "additionalProperties": true

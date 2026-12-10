@@ -370,6 +370,51 @@ class TestServes:
         assert plan.intent_hash == bare.intent_hash
         assert plan.launch_command == bare.launch_command
 
+    def test_a_recipes_stages_are_the_claim_and_part_of_the_intent(
+        self, native, monkeypatch
+    ):
+        """`engines.vllm-omni.stages` renders `--stage-overrides`, so it is
+        what the run is and changes the intent; with no `memory_gib` the
+        stages' fractions together are the claim, and a written figure wins."""
+        from spark_pulse import tools
+
+        gib = 2**30
+        monkeypatch.setattr(
+            tools.node_stats,
+            "node_memory",
+            lambda _service: tools.node_stats.NodeMemory(
+                model="unified", total_bytes=100 * gib, free_bytes=90 * gib, held={}
+            ),
+        )
+        block = {"env": {}, "mods": []}
+        stages = [{"gpu_memory_utilization": 0.08}, {"gpu_memory_utilization": 0.08}]
+        bare = {**V2_IMAGE, "engine_specs": {"vllm-omni": block}}
+        staged = {
+            **V2_IMAGE,
+            "engine_specs": {"vllm-omni": {**block, "stages": stages}},
+        }
+        measured = {
+            **V2_IMAGE,
+            "engine_specs": {
+                "vllm-omni": {**block, "stages": stages, "memory_gib": 16}
+            },
+        }
+        with patch.dict(RECIPES, {"flux2-klein-image": bare}):
+            plain = native.plan("flux2-klein-image")
+        with patch.dict(RECIPES, {"flux2-klein-image": staged}):
+            plan = native.plan("flux2-klein-image")
+        with patch.dict(RECIPES, {"flux2-klein-image": measured}):
+            figure = native.plan("flux2-klein-image")
+
+        assert "--stage-overrides" in plan.launch_command
+        assert plan.intent_hash != plain.intent_hash
+        (entry,) = plan.memory_budget
+        assert entry["claim_bytes"] == int(0.16 * 100 * gib)
+        assert entry["claim_source"] == "fraction"
+        (entry,) = figure.memory_budget
+        assert entry["claim_bytes"] == 16 * gib
+        assert entry["claim_source"] == "recipe"
+
     def test_a_request_with_no_params_is_refused_by_the_recipes_figure(
         self, native, monkeypatch
     ):

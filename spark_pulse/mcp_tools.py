@@ -306,7 +306,8 @@ TOOLS: list[Tool] = [
         "List recipes",
         "Every recipe (bundled, custom and installed from OCI collections), "
         "each with `fit` (runs · unknown · wont_run on this fleet) and "
-        "`serves` (chat, embedding, image, video or speech)",
+        "`serves` (chat, embedding, image, video, speech, transcription or "
+        "music)",
         "GET",
         "/recipes",
         read_only=True,
@@ -1051,7 +1052,8 @@ TOOLS: list[Tool] = [
         "Benchmark a running run: a chat run with llama-benchy, a run that "
         "serves pictures or clips by timing them (seconds for one), a run "
         "that serves embeddings by timing batches of texts (texts a second). "
-        "A kind with no driver (speech) is refused. Returns at once with "
+        "A kind with no driver (speech, transcription and music, until they "
+        "get one) is refused. Returns at once with "
         "status running; poll get_benchmark. Needs benchmarking turned on "
         "(get_config)",
         "POST",

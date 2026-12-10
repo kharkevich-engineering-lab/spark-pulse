@@ -11,6 +11,7 @@ into :class:`EngineSpec`. The Python subclass only holds rendering logic.
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 import socket
@@ -32,6 +33,13 @@ from pydantic import BaseModel, ConfigDict, Field
 #: https://forums.developer.nvidia.com/t/6x-spark-setup/354399 — but nothing
 #: authoritative describes how to configure one, so we do not pretend to.
 MAX_CLUSTER_NODES = 4
+
+#: Engines that take ``engines.<name>.stages``: a server built of stages, each
+#: with its own memory fraction and settings, which it reads from
+#: ``--stage-overrides``. vLLM-Omni's speech and music deploys are two stages
+#: at 0.3 of the device each by default (about 72 GB for a 1.7B voice model on
+#: a GB10), so a recipe has to be able to say less.
+STAGE_ENGINES = frozenset({"vllm-omni"})
 
 # ── Spec model (mirrors engine.yaml) ─────────────────────────────────────────
 
@@ -805,6 +813,57 @@ class Engine:
         except (TypeError, ValueError):
             return None
         return int(gib * 2**30) if gib > 0 else None
+
+    def block_stages(self, recipe: dict[str, Any]) -> list[dict[str, Any]]:
+        """``engines.<name>.stages`` for this engine; empty when not written.
+
+        One mapping per stage of a multi-stage server, in stage order: the
+        overrides vLLM-Omni takes for that stage (``gpu_memory_utilization``
+        first of all). Only an engine in :data:`STAGE_ENGINES` is handed it;
+        the recipe parser refuses it on any other.
+        """
+        stages = self._engine_block(recipe).get("stages")
+        if not isinstance(stages, list):
+            return []
+        return [dict(s) if isinstance(s, dict) else {} for s in stages]
+
+    def block_stage_fraction(self, recipe: dict[str, Any]) -> float | None:
+        """The memory fraction the recipe's stages take together, if it says.
+
+        The sum of every stage's ``gpu_memory_utilization`` (each is a share of
+        the whole device). ``None`` unless every stage names one: a stage left
+        at the engine's default would make the sum a guess.
+        """
+        stages = self.block_stages(recipe)
+        if not stages:
+            return None
+        try:
+            total = sum(float(s["gpu_memory_utilization"]) for s in stages)
+        except (KeyError, TypeError, ValueError):
+            return None
+        return total if 0 < total <= 1 else None
+
+    def stage_overrides_arg(self, recipe: dict[str, Any]) -> str:
+        """``--stage-overrides '<json>'`` rendered from the recipe's stages.
+
+        vLLM-Omni keys its overrides by stage index as a string
+        (``{"0": {...}, "1": {...}}``); an empty stage is left out so it keeps
+        the server's own settings.
+        """
+        stages = self.block_stages(recipe)
+        if not stages:
+            return ""
+        if self.name not in STAGE_ENGINES:
+            raise EngineError(
+                f"recipe sets engines.{self.name}.stages, and only "
+                f"{', '.join(sorted(STAGE_ENGINES))} takes per-stage settings"
+            )
+        overrides = {str(i): s for i, s in enumerate(stages) if s}
+        if not overrides:
+            return ""
+        return "--stage-overrides " + shlex.quote(
+            json.dumps(overrides, separators=(",", ":"), sort_keys=True)
+        )
 
     def _block_args(self, recipe: dict[str, Any]) -> str:
         """The engine-specific argument tail, normalised to one string."""

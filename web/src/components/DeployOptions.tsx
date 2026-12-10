@@ -244,14 +244,16 @@ export function describeOccupancy(
 /** Whether the recipe's engine reads the language-model knobs: tensor and
  * pipeline parallelism and a GPU memory fraction.
  *
- * A run that serves pictures, video or speech is a diffusion or audio server:
+ * A run that serves pictures, video, speech or music is a diffusion or audio server:
  * it has no rank layout to shape and maps no fraction, so the fields would be
  * controls wired to nothing, and the params they send would be noise in the
  * request. Absent is chat, as everywhere else `serves` is read.
  */
 export function takesLlmParams(recipe: Pick<RecipeDetail, "serves">): boolean {
   const serves = recipe.serves || "chat";
-  return serves === "chat" || serves === "embedding";
+  // A recogniser runs on vLLM, which takes a memory fraction and a context
+  // length like any language model; speech and music servers take neither.
+  return serves === "chat" || serves === "embedding" || serves === "transcription";
 }
 
 /** The `params` body a plan, a pre-flight and a create all get.

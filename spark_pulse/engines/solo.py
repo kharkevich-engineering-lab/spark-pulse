@@ -186,8 +186,13 @@ class SoloEngine(Engine):
         return [model_arg, resolved_model]
 
     def _recipe_args(self, recipe: dict[str, Any], model_file: str) -> str:
-        """The recipe's own argument tail, normalised to one line."""
-        return " ".join(self._block_args(recipe).split())
+        """The recipe's own argument tail, normalised to one line.
+
+        The rendered ``--stage-overrides`` goes first, so an argument the
+        recipe writes after it still has the last word on anything else.
+        """
+        own = " ".join(self._block_args(recipe).split())
+        return " ".join(p for p in (self.stage_overrides_arg(recipe), own) if p)
 
 
 class TrtllmEngine(SoloEngine):

@@ -277,6 +277,8 @@ def _engine_specs(recipe: RecipeV2) -> dict[str, dict[str, Any]]:
             # Only when the recipe says it: a payload without the claim is the
             # payload it always was.
             **({"memory_gib": spec.memory_gib} if spec.memory_gib else {}),
+            # The same rule: a recipe without stages serves the payload it did.
+            **({"stages": [dict(s) for s in spec.stages]} if spec.stages else {}),
         }
         for name, spec in recipe.engines.items()
     }

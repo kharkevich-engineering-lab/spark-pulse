@@ -24,7 +24,7 @@ export interface RecipeSummary {
   source: string;
   /** Whether each known engine can run this recipe, and why not when it cannot. */
   engine_support: RecipeEngineSupport[];
-  /** What the recipe serves: chat, embedding, image, video or speech. Absent
+  /** What the recipe serves: chat, embedding, image, video, speech, transcription or music. Absent
    *  from an older backend, which means chat. */
   serves?: string;
   /** Whether it runs on this fleet (#172). Absent from an older backend,

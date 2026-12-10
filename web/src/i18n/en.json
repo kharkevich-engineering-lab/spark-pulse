@@ -1477,6 +1477,8 @@
     "image": "Image",
     "video": "Video",
     "speech": "Speech",
+    "transcription": "Transcription",
+    "music": "Music",
     "hint": "What this serves.",
     "benchmarkChatOnly": "No benchmark exists yet for what this run serves, so it cannot be benchmarked."
   },
