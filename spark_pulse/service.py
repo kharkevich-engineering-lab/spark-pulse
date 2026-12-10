@@ -343,6 +343,40 @@ def read_env_values(scope: ServiceScope = "system") -> dict[str, str]:
     return found
 
 
+def point_cluster_key(old: str, new: str) -> tuple[list[Path], list[Path]]:
+    """Point ``SPARK_PULSE_CLUSTER_KEY_FILE`` in the env files at ``new`` (#442).
+
+    Only a line that names ``old`` is rewritten. Returns ``(changed, failed)``;
+    a file this user may not write is reported, never forced.
+    """
+    changed: list[Path] = []
+    failed: list[Path] = []
+    for scope in ("system", "user"):
+        path = _get_env_file(scope)
+        try:
+            lines = path.read_text().splitlines(keepends=True)
+        except OSError:
+            continue
+        out, hit = [], False
+        for line in lines:
+            key, _, value = line.partition("=")
+            if key.strip() == "SPARK_PULSE_CLUSTER_KEY_FILE" and (
+                parse_env_value(value) == old
+            ):
+                out.append(render_env_line(key.strip(), new))
+                hit = True
+            else:
+                out.append(line)
+        if not hit:
+            continue
+        try:
+            _write_env_file(path, "".join(out), private=True, system=scope == "system")
+            changed.append(path)
+        except OSError:
+            failed.append(path)
+    return changed, failed
+
+
 def _write_env_file(path: Path, content: str, *, private: bool, system: bool) -> None:
     """Write the env file and set its mode explicitly, whatever it was before.
 

@@ -28,14 +28,14 @@ The helper updates itself from a bundle its agent stages, after the agent update
 
 Upgrade one replica at a time, **standbys first and the leader last**. Check who leads with `GET /health` on each (`"role"`), and take a replica out of the balancer while you work on it.
 
-1. Upgrade a standby: install, `stop-service`, `start-service`. It rejoins as a standby.
+1. Upgrade a standby: `python3 -m pip install --upgrade 'spark-pulse[postgres]'` (the extra keeps the PostgreSQL driver), `stop-service`, `start-service`. It rejoins as a standby.
 2. Repeat for every other standby.
 3. Stop the leader. It releases the lease at once; an upgraded standby takes it. The first upgraded leader migrates the schema, because only the lease holder migrates.
 4. Upgrade the old leader and start it. It is a standby now.
 
 Why this order:
 
-- A replica on newer code than the database does not migrate. It waits, serving as a standby, until it leads.
+- A replica on newer code than the database does not migrate. It waits until a replica that leads has: it logs `Database schema is version N, this build needs M: waiting for the leader to migrate it` and does not serve until then, so a standby that is quiet right after an upgrade is waiting, not hung. When an upgraded replica leads, it migrates and the waiting ones start.
 - A replica on older code than the database refuses to start. So never leave a replica un-upgraded after an upgraded one has led.
 - A standby serves its own copy of the UI and proxies API calls to the leader, which may still be a release behind. Across a minor release the API and the UI therefore only add: a new field or route, never a removal or a changed meaning.
 

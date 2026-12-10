@@ -108,8 +108,11 @@ def isolate_the_database(tmp_path, monkeypatch, _external_database_once):
     is what makes a CI run against PostgreSQL exercise the same tables,
     indexes and constraints the product will actually have.
     """
-    from spark_pulse import db
+    from spark_pulse import cluster, db
 
+    # The seal guard caches the rotation marker per database URL, and a server
+    # backend keeps one URL for every test.
+    cluster.forget_rotation_marker()
     if _EXTERNAL_DATABASE:
         monkeypatch.setenv("SPARK_PULSE_DATABASE_URL", _BASE_DATABASE_URL)
         _empty_every_table(db)

@@ -1377,6 +1377,135 @@ def cluster_key_generate(path, force):
     )
 
 
+def _rotation_committed(new_path: Path) -> bool | None:
+    """Whether the rotation marker names the key in ``new_path``; None if unknown."""
+    from spark_pulse import cluster as cluster_mod
+    from spark_pulse import db
+
+    try:
+        new_id = cluster_mod.key_id(cluster_mod._read_key(new_path))
+        with db.session_scope() as session:
+            raw = session.get(db.Meta, cluster_mod.ROTATION_KEY)
+            if raw is None:
+                return False
+            import json
+
+            return json.loads(raw.value).get("key_id") == new_id
+    except Exception:  # noqa: BLE001 - unknown is the answer
+        return None
+
+
+@cluster_key_group.command("rotate")
+@click.option(
+    "--new",
+    "new_path",
+    required=True,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="The new key file. Created (0600) when it does not exist.",
+)
+@click.option(
+    "--offline",
+    is_flag=True,
+    help="Rotate with every replica stopped (no leader to run on).",
+)
+def cluster_key_rotate(new_path, offline):
+    """Re-seal everything under a new cluster key; run on the leader's machine.
+
+    The CA and every node certificate stay exactly as they are, so no node
+    re-enrols. Replicas still reading with the old key answer with an error
+    naming the new key until each is pointed at it and restarted.
+    """
+    from spark_pulse import cluster as cluster_mod
+    from spark_pulse import key_rotation, service
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    new_path = new_path.expanduser().absolute()
+    created = False
+    try:
+        old_key = cluster_mod.cluster_key()
+        current = cluster_mod.key_file()
+        if current is not None and new_path == current.absolute():
+            raise key_rotation.RotationError(
+                "--new is the file in use; name a different path."
+            )
+        if cluster_mod.ha_configured():
+            key_rotation.require_leader_host(offline=offline)
+        created = not new_path.exists()
+        if created:
+            cluster_mod.generate_key_file(new_path)
+        new_key = cluster_mod._read_key(new_path)
+        report = key_rotation.rotate(old_key, new_key, new_key_file=str(new_path))
+    except (
+        cluster_mod.ClusterKeyError,
+        key_rotation.RotationError,
+        SQLAlchemyError,
+    ) as exc:
+        committed = None
+        if isinstance(exc, SQLAlchemyError):
+            # The error may have come from the commit itself (the connection
+            # dropped before the acknowledgement): ask the database whether the
+            # rotation landed before deleting the only key that opens it.
+            committed = _rotation_committed(new_path)
+        if committed is True:
+            click.echo(
+                f"The database reported an error ({exc}), but the rotation was "
+                f"committed: every sealed value is now under {new_path}. Keep "
+                f"that file, set {cluster_mod.CLUSTER_KEY_FILE_ENV} to it on every "
+                "replica and restart each one.",
+                err=True,
+            )
+            sys.exit(1)
+        if committed is None and isinstance(exc, SQLAlchemyError):
+            click.echo(
+                f"Refusing: {exc}. Could not tell whether the rotation was "
+                f"committed, so {new_path} was kept: run `spark-pulse cluster key "
+                "rotate` again once the database answers, or check the "
+                f"{cluster_mod.ROTATION_KEY} row in meta before deleting it.",
+                err=True,
+            )
+            sys.exit(1)
+        if created:
+            new_path.unlink(missing_ok=True)  # nothing was sealed under it
+        click.echo(f"Refusing: {exc}", err=True)
+        sys.exit(1)
+    # Committed. What the operator must do comes first, before anything that
+    # can fail: from here the old key no longer opens the database.
+    click.echo(
+        f"Rotated. Now give {new_path} to every replica, set "
+        f"{cluster_mod.CLUSTER_KEY_FILE_ENV} to it and restart each one, this "
+        "one too. Until a replica restarts it reads with the old key, and what "
+        "it seals is refused with an error naming the new one. Back the new key "
+        "up; keep the old one until every replica is on the new."
+    )
+    if created:
+        click.echo(f"Wrote the new cluster key to {new_path}.")
+    for column, count in report.resealed.items():
+        click.echo(f"  {column}: {count} re-sealed")
+    for label in report.skipped:
+        click.echo(f"  left as it was (not sealed under the current key): {label}")
+    click.echo(
+        f"Re-sealed {report.total} values under key {report.new_key_id} and "
+        "verified each. The CA and the node certificates were not touched."
+    )
+    try:
+        if current is not None:
+            changed, failed = service.point_cluster_key(str(current), str(new_path))
+            for path in changed:
+                click.echo(
+                    f"Pointed {cluster_mod.CLUSTER_KEY_FILE_ENV} in {path} at the "
+                    "new key."
+                )
+            for path in failed:
+                click.echo(f"Could not write {path}; edit it by hand.", err=True)
+    except Exception as exc:  # noqa: BLE001 - the rotation itself is done
+        click.echo(
+            f"Could not update the service environment file ({exc}); set "
+            f"{cluster_mod.CLUSTER_KEY_FILE_ENV}={new_path} by hand.",
+            err=True,
+        )
+
+
 @cluster.command("adopt-ca")
 @click.option(
     "--directory",
@@ -1494,6 +1623,60 @@ def cluster_adopt_settings(settings_file, secrets_file, force):
         click.echo("Imported the settings and secrets into the database.")
     else:
         click.echo("They were already imported; nothing changed (use --force).")
+
+
+@main.group("db")
+def db_group():
+    """The control plane's database."""
+
+
+@db_group.command("copy")
+@click.option(
+    "--to",
+    "target",
+    default=None,
+    help="The empty target database URL, e.g. postgresql+psycopg://user:pw@host/db. "
+    "Or set SPARK_PULSE_COPY_TO, or pass - to read it from stdin: the password "
+    "then stays off the command line.",
+)
+def db_copy(target):
+    """Copy every table of the current database into an empty one.
+
+    Moves a single control plane to PostgreSQL keeping its node ledger, run
+    history, benchmarks, customisations and OAuth grants, so nodes stay
+    enrolled. Stop the control plane first. Sealed values are copied as they
+    are: the cluster key stays the same.
+    """
+    from spark_pulse import db as db_mod
+    from spark_pulse import db_copy as copier
+
+    if target == "-":
+        target = sys.stdin.readline().strip()
+    target = target or os.environ.get("SPARK_PULSE_COPY_TO", "").strip()
+    if not target:
+        click.echo(
+            "Refusing: name the target with --to, SPARK_PULSE_COPY_TO or - (stdin).",
+            err=True,
+        )
+        sys.exit(1)
+    source = db_mod.database_url()
+    try:
+        report = copier.copy_database(source, target)
+    except copier.CopyError as exc:
+        click.echo(f"Refusing: {exc}", err=True)
+        sys.exit(1)
+    click.echo(
+        f"Copied {report.source} to {report.target} (schema {report.schema_version})."
+    )
+    for name, count in report.copied.items():
+        click.echo(
+            f"  {name}: {count} rows (target holds {report.verified[name]}, "
+            f"content {report.digests[name][:12]})"
+        )
+    click.echo(
+        f"{report.total} rows in all; counts and contents verified. Now set "
+        "SPARK_PULSE_DATABASE_URL to the target."
+    )
 
 
 if __name__ == "__main__":

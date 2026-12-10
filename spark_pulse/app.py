@@ -813,7 +813,10 @@ def create_app() -> FastAPI:
                 "pushed": exc.pushed,
                 "failed": exc.failed,
             },
-            status_code=502,
+            # 409, not a gateway error: the change is half applied, so a blind
+            # retry is wrong (it must read first). Nothing treats 409 as
+            # transient, where 502 invites an automatic retry (#442).
+            status_code=409,
         )
 
     @app.exception_handler(leadership.WriteContended)

@@ -123,7 +123,8 @@ image_registry:
 | `SPARK_PULSE_AUTH_ENABLED` | `auth_enabled` |
 | `SPARK_PULSE_MCP_ENABLED` | `mcp_enabled` |
 | `SPARK_PULSE_BENCHMARKING_ENABLED` | `benchmarking_enabled` |
-| `SPARK_PULSE_CONTROL_AGENT` | `control_plane.agent`, see [Control plane](#control-plane). |
+| `SPARK_PULSE_CONTROL_AGENT` | `control_plane.agent`, see [Control plane](#control-plane). A value that is neither `auto` nor `off` stops startup, naming it. |
+| `SPARK_PULSE_CLUSTER_KEY_FILE` | Absolute path of the [cluster key](../guide/ha-runbook.md#the-cluster-key). With a PostgreSQL `database_url` it turns on HA mode, and a path that cannot be read then stops startup. `spark-pulse cluster key rotate` [points it at a new key](../guide/ha-runbook.md#rotating-the-key). |
 | `SPARK_PULSE_ADVERTISE_URL` | `control_plane.advertise_url`, see [Control plane](#control-plane). `spark-pulse start --workers` above 1 is refused in every mode: replicas are separate processes, never workers. |
 | `SIMULATION_MODE` | Runs everything against the simulated cluster. |
 

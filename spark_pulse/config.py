@@ -1014,6 +1014,19 @@ def assert_ha_config() -> None:
             "control_plane.agent to off (SPARK_PULSE_CONTROL_AGENT=off, or "
             "`spark-pulse start --control-only`) on every replica."
         )
+    try:
+        # After a rotation or a restore, name any sealed row this key cannot
+        # open now rather than at its first use (#442).
+        from spark_pulse import key_rotation
+
+        unreadable = key_rotation.sweep(cluster.cluster_key())
+        if unreadable:
+            logging.getLogger(__name__).error(
+                "these sealed rows do not open with the cluster key in use: %s",
+                "; ".join(unreadable[:10]),
+            )
+    except Exception as exc:  # noqa: BLE001 - a report, never a reason not to start
+        logging.getLogger(__name__).warning("could not check the sealed rows: %s", exc)
     import time
 
     if not hasattr(time, "CLOCK_BOOTTIME"):

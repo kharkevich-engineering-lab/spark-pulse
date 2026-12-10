@@ -652,7 +652,7 @@ def test_a_partial_push_is_answered_as_partial_by_the_app():
     exc.__cause__ = RuntimeError("psycopg: password authentication failed")
     response = asyncio.run(handler(None, exc))
     body = json.loads(response.body)
-    assert response.status_code == 502
+    assert response.status_code == 409
     assert body["partial"] is True and "partial" in body["detail"]
     assert "psycopg" not in response.body.decode()
     assert body["pushed"] == ["a"] and body["failed"] == ["b"]
