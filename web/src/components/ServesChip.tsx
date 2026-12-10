@@ -11,6 +11,7 @@ import { useT } from "@/lib/i18n";
 import { cn, servesChat } from "@/lib/utils";
 
 const LABELS: Record<string, string> = {
+  chat: "serves.chat",
   embedding: "serves.embedding",
   image: "serves.image",
   video: "serves.video",
@@ -19,10 +20,19 @@ const LABELS: Record<string, string> = {
   music: "serves.music",
 };
 
-export default function ServesChip({ serves, className }: { serves?: string | null; className?: string }) {
+export default function ServesChip({
+  serves,
+  className,
+  showChat = false,
+}: {
+  serves?: string | null;
+  className?: string;
+  /** A column shows chat too, so its cells read alike; a card keeps hiding it. */
+  showChat?: boolean;
+}) {
   const t = useT();
-  if (servesChat(serves)) return null;
-  const kind = serves as string;
+  if (servesChat(serves) && !showChat) return null;
+  const kind = servesChat(serves) ? "chat" : (serves as string);
   const key = LABELS[kind];
   return (
     <span
