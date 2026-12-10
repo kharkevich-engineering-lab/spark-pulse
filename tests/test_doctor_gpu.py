@@ -306,6 +306,30 @@ def test_a_journal_xid_from_a_previous_boot_is_ignored():
     assert _gpu("gpu-xid", new, CheckContext(stored_xids=())).status == "broken"
 
 
+@pytest.mark.parametrize("tz", ["UTC", "America/Los_Angeles", "Asia/Kolkata"])
+def test_the_simulated_boot_and_journal_stamps_agree_under_any_timezone(
+    monkeypatch, tz
+):
+    """``NOW``, the boot read and the journal's ``+0000`` stamp are one clock,
+    whatever the machine's own ``TZ`` is."""
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("TZ", tz)
+    time.tzset()
+    try:
+        signals = node_signals.NodeSignals.for_profile(profiles.SPARK)
+        reads = object.__new__(node_diagnosis._Reads)
+        reads.node = SimpleNamespace(signals=signals)
+        boot = reads._boot_epoch()
+        expected = datetime(2026, 12, 7, 10, 0, 0, tzinfo=timezone.utc).timestamp()
+        assert boot == int(expected) - signals.uptime_seconds
+        stamp = gpu_checks._epoch_of("2026-12-07T10:00:00+0000")
+        assert stamp == expected and stamp > boot
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
 # ── Follow-ups (#410) ───────────────────────────────────────────────────────
 
 

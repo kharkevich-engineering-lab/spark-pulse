@@ -598,8 +598,10 @@ fn confined_repo(repo: &std::path::Path) -> Result<(PathBuf, PathBuf), OpError> 
     // What is served is read as a hub entry, so it must be shaped like one; a
     // link to a home directory or a half-downloaded target is not.
     if !real.join("snapshots").is_dir() {
+        // The same type as a snapshot that is absent: to a caller keyed on the
+        // type, a target with no `snapshots/` is a snapshot not here.
         return Err(OpError::new(
-            "ValueError",
+            "FileNotFoundError",
             format!(
                 "{} is not a hub entry: it holds no snapshots/",
                 repo.display()

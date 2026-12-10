@@ -1373,6 +1373,11 @@ def _run_download(
 #: GB10's link is wider than one stream; more than a few is rate-limit risk.
 NODE_PARALLEL_FILES = 2
 
+#: Files a node takes from a peer at once. The fabric is wider than a Hub
+#: uplink and the destination's disk is the limit; 4 and 8 measured the same
+#: (docs/architecture/model-transfer.md).
+PEER_PARALLEL_FILES = 4
+
 
 def _node_record(node_id: str) -> Any:
     from spark_pulse import tools
@@ -2556,7 +2561,7 @@ def _replicate_pull(
                     ref=ref,
                     trees_json=trees_json,
                     marker_json=json.dumps(marker, sort_keys=True),
-                    parallel_files=NODE_PARALLEL_FILES,
+                    parallel_files=PEER_PARALLEL_FILES,
                     progress=_progress,
                     force=force or deep,
                     peer={

@@ -15,8 +15,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-
 use crate::proto::{ListSnapshot, RemoveSnapshot, SnapshotFile, SnapshotListing, SnapshotRemoval};
 
 use super::OpError;
@@ -249,11 +247,16 @@ fn sha256(path: &Path) -> String {
     let Ok(mut file) = fs::File::open(path) else {
         return String::new();
     };
-    let mut hasher = Sha256::new();
-    if std::io::copy(&mut file, &mut hasher).is_err() {
-        return String::new();
+    let mut hasher = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        match std::io::Read::read(&mut file, &mut buffer) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buffer[..n]),
+            Err(_) => return String::new(),
+        }
     }
-    format!("{:x}", hasher.finalize())
+    super::download::hex_lower(hasher.finish().as_ref())
 }
 
 /// Delete one snapshot, or the whole repository when no revision is named.

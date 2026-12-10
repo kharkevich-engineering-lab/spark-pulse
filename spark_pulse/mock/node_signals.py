@@ -56,7 +56,7 @@ two peers that differ, for the fleet-skew check.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -67,8 +67,10 @@ if TYPE_CHECKING:  # pragma: no cover
 
 KIB = 1024
 
-#: The simulated node's clock, so uptime and boot time are one fact.
-NOW = datetime(2026, 12, 7, 10, 0, 0)
+#: The simulated node's clock, so uptime and boot time are one fact. UTC, like
+#: the ``+0000`` the journal lines are stamped with, so neither depends on the
+#: machine's own timezone.
+NOW = datetime(2026, 12, 7, 10, 0, 0, tzinfo=timezone.utc)
 
 #: The ConnectX ports of a Spark: RDMA device -> netdev.
 DEFAULT_PORTS: dict[str, str] = {

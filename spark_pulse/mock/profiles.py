@@ -120,6 +120,8 @@ class NodeProfile:
         ("pswpout", 0),
     )
     extra_facts: dict[str, Any] = field(default_factory=dict)
+    #: False simulates an agent older than the ``tilde_paths`` capability.
+    tilde_paths: bool = True
     #: The agent user's home, as ``NodeFacts.home``. Replication places a copy
     #: under it, and an agent that reports facts without one is refused, so
     #: every profile that reports facts must have one.
@@ -176,7 +178,7 @@ class NodeProfile:
         # Merged, not defaulted: a profile that names capabilities of its own
         # still reports the one every current agent does.
         capabilities = list(extra.get("capabilities") or [])
-        if "tilde_paths" not in capabilities:
+        if self.tilde_paths and "tilde_paths" not in capabilities:
             capabilities.append("tilde_paths")
         extra["capabilities"] = capabilities
         if self.helper_units:
