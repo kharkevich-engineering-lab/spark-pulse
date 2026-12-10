@@ -13,10 +13,10 @@ Commands still go from the control plane to the node. They ride the stream the a
 The one inbound path is SSH on port 22 from the control plane. It is used for:
 
 - SSH bootstrap of a node;
-- model replication (`rsync`), over the fabric when one is configured;
+- model replication by `rsync`, only when `models.replicate_via` is `rsync` or an agent predates the pull (the default path goes through the agents, below);
 - doctor treats on a peer.
 
-A node that joined without SSH needs port 22 open only for replication and for SSH-based doctor treats.
+A node that joined without SSH needs port 22 open only for the rsync fallback and for SSH-based doctor treats.
 
 ## Ports and services
 
@@ -133,7 +133,7 @@ On a single control plane the epoch is a persisted term. In HA it is the lease t
 | What | How |
 |---|---|
 | Bootstrap by SSH | The control plane logs in with its own key, uploads the agent and starts it. After that the agent channel never uses SSH. |
-| Model replication | `rsync` over SSH, with the control plane's key. `transfer_route` picks the address: a node's verified fabric address if it answers on port 22, else the registered address. |
+| Model replication | A pull: the destination's agent reads each file from the source's agent over mutual TLS with a one-use ticket, on the fabric address the two share when there is one ([measured](model-transfer.md)). `rsync` over SSH with the control plane's key remains the fallback; `transfer_route` picks its address: a node's verified fabric address if it answers on port 22, else the registered address. |
 | Images | An HTTP pull from the control node's registry. The agent opens `127.0.0.1:5000` as a relay for the length of the pull, because Docker trusts plain HTTP on loopback only. |
 | Privileged actions | The agent talks to a root helper over a local Unix socket, one per unit. The control plane never reaches the helper; it asks the agent with `InvokeHelper`. |
 | Joining without SSH | A public agent binary and bundle from the web port, then `GetTrustBundle` and `Enroll` on 8111. |

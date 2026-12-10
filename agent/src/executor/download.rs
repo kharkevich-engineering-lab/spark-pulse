@@ -1700,6 +1700,70 @@ mod tests {
         assert!(!error.message.contains("supersecret"), "{}", error.message);
     }
 
+    /// The Hub answers `resolve/` with a 302 to a CDN host. The bearer token is
+    /// for the Hub: a redirect to another origin (here, another port) must not
+    /// carry it, because the client's redirect policy strips `Authorization`
+    /// whenever host, port or scheme change.
+    #[tokio::test]
+    async fn the_token_does_not_follow_a_redirect_to_another_origin() {
+        let a = b"gated".to_vec();
+        let cdn = hub(files(&[("a.json", &a)]), false, true).await;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let front = format!("http://{}", listener.local_addr().unwrap());
+        let front_seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let (log, target) = (Arc::clone(&front_seen), cdn.base.clone());
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let (log, target) = (Arc::clone(&log), target.clone());
+                tokio::spawn(async move {
+                    let service = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                        let (log, target) = (Arc::clone(&log), target.clone());
+                        async move {
+                            log.lock().unwrap().push(
+                                req.headers()
+                                    .get("authorization")
+                                    .and_then(|v| v.to_str().ok())
+                                    .map(str::to_string),
+                            );
+                            Ok::<_, std::convert::Infallible>(
+                                hyper::Response::builder()
+                                    .status(302)
+                                    .header("location", format!("{target}{}", req.uri().path()))
+                                    .body(Full::new(Bytes::new()))
+                                    .unwrap(),
+                            )
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request(
+            &cdn,
+            &dir.path().join("hub/models--t--r"),
+            &[("a.json", &a, false)],
+        );
+        req.endpoint = front;
+        req.token = "hf_supersecrettoken123".into();
+        run(req, not_cancelled(), None, None).await.unwrap();
+
+        assert_eq!(
+            front_seen.lock().unwrap().as_slice(),
+            &[Some("Bearer hf_supersecrettoken123".to_string())]
+        );
+        let cdn_seen = cdn.seen.lock().unwrap();
+        assert!(!cdn_seen.is_empty());
+        assert!(cdn_seen.iter().all(|s| s.authorization.is_none()));
+    }
+
     #[test]
     fn a_pull_is_confined_to_a_models_entry_of_a_hub() {
         let dir = tempfile::tempdir().unwrap();
