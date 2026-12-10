@@ -438,6 +438,7 @@ ENERGY_ITEM = {
     "embedding": "request",
     "speech": "request",
     "transcription": "request",
+    "music": "track",
 }
 
 #: Fewer readings than this say nothing about how busy the GPU was or what it
@@ -1774,6 +1775,183 @@ def _run_transcription(record: dict, params: dict) -> dict:
     }
 
 
+# ── Music ────────────────────────────────────────────────────────────────────
+
+#: What a music benchmark asks for when the request names nothing: one song of
+#: thirty seconds with a verse and a chorus. A song takes from a dozen seconds
+#: (ACE-Step, turbo) to four minutes (MiniMax Music 3) on a GB10, so there is
+#: no warm-up but on ACE-Step, whose first song loads its models. ``lyrics:
+#: ""`` asks for an instrumental.
+MUSIC_DEFAULTS: dict[str, Any] = {
+    "requests": 1,
+    "warmup": False,
+    "seconds": 30,
+    "timeout": 1800,
+    "prompt": "An upbeat indie pop song with bright female vocals, jangly guitar "
+    "and a steady drum groove",
+    "lyrics": "[Verse]\nPaper boats along the gutter line\nCarry all the plans "
+    "I left behind\n[Chorus]\nLet the rain come down, I'm not in a hurry\n"
+    "Every drop a drum, every step a story",
+}
+
+#: MiniMax Music 3 counts what it makes in audio frames, 25 a second; asked
+#: for none it writes a song of the length it chooses.
+_MUSIC_FRAMES_PER_SECOND = 25
+
+#: How often a song job on ACE-Step is asked whether it is done.
+MUSIC_POLL_SECONDS = 2.0
+
+#: The engine whose songs are jobs of its own API rather than OpenAI's speech.
+_SONG_JOB_ENGINES = frozenset({"ace-step"})
+
+
+def _music_settings(params: dict) -> dict[str, Any]:
+    """What one song asks for: the caller's values over the defaults."""
+    d = MUSIC_DEFAULTS
+    lyrics = params.get("lyrics", d["lyrics"])
+    return {
+        "prompt": str(params.get("prompt") or d["prompt"]),
+        "lyrics": str(lyrics or ""),
+        "seconds": max(5, min(int(params.get("seconds") or d["seconds"]), 600)),
+    }
+
+
+def _one_song_speech(
+    client: Any, base_url: str, model: str, s: dict, timeout: float
+) -> dict:
+    """One song through ``/v1/audio/speech`` (vLLM-Omni): lyrics in, WAV out."""
+    body = {
+        "model": model,
+        "input": s["lyrics"] or "[Intro]\n[Instrumental]\n[Outro]",
+        "instructions": s["prompt"],
+        "response_format": "wav",
+        "max_new_tokens": s["seconds"] * _MUSIC_FRAMES_PER_SECOND,
+    }
+    response = client.post(f"{base_url}/audio/speech", json=body, timeout=timeout)
+    if response.status_code != 200:
+        raise RuntimeError(f"the engine refused the song: {_refusal(response)}")
+    facts = _wav_facts(response.content)
+    return {"bytes": len(response.content), "audio_seconds": facts.get("seconds")}
+
+
+def _one_song_job(client: Any, root: str, s: dict, timeout: float) -> dict:
+    """One song as an ACE-Step job: released, polled, fetched.
+
+    ``root`` is the server's own root; ACE-Step's routes are not under /v1.
+    """
+    body = {
+        "prompt": s["prompt"],
+        "lyrics": s["lyrics"] or "[Instrumental]",
+        "audio_duration": s["seconds"],
+        "inference_steps": 8,
+        "audio_format": "wav",
+        "thinking": True,
+        "batch_size": 1,
+    }
+    released = client.post(f"{root}/release_task", json=body, timeout=120)
+    if released.status_code != 200:
+        raise RuntimeError(f"the engine refused the song: {_refusal(released)}")
+    task = (released.json().get("data") or {}).get("task_id")
+    if not task:
+        raise RuntimeError(
+            f"the engine took the song but named no task: {str(released.text)[:300]}"
+        )
+    deadline = time.monotonic() + timeout
+    while True:
+        polled = client.post(
+            f"{root}/query_result", json={"task_id_list": [task]}, timeout=60
+        )
+        item = ((polled.json() or {}).get("data") or [{}])[0]
+        status = item.get("status")
+        if status == 1:
+            break
+        if status == 2:
+            raise RuntimeError(f"the song failed: {str(item)[:300]}")
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"the song was not done after {timeout:.0f} s")
+        time.sleep(MUSIC_POLL_SECONDS)
+    made = json.loads(item.get("result") or "[]")
+    path = str((made[0] if made else {}).get("file") or "")
+    if not path:
+        raise RuntimeError(f"the song ended and named no file: {str(item)[:300]}")
+    fetched = client.get(
+        path if path.startswith("http") else f"{root}{path}", timeout=120
+    )
+    if fetched.status_code != 200:
+        raise RuntimeError(f"the song could not be fetched: {_refusal(fetched)}")
+    facts = _wav_facts(fetched.content)
+    return {"bytes": len(fetched.content), "audio_seconds": facts.get("seconds")}
+
+
+def _run_music(record: dict, params: dict) -> dict:
+    """Time songs on the record's run, through whichever API its engine has.
+
+    vLLM-Omni (MiniMax Music 3) answers ``/v1/audio/speech`` with the lyrics as
+    the input and the style as instructions; ACE-Step takes a job at its root.
+    What a song came back as is read off its WAV, since neither makes exactly
+    the length asked for.
+    """
+    import httpx  # noqa: PLC0415 — as `readiness` imports it
+
+    deployment, base_url = _audio_service(record, params)
+    d = MUSIC_DEFAULTS
+    settings = _music_settings(params)
+    count = max(1, min(int(params.get("requests") or d["requests"]), 10))
+    timeout = float(params.get("timeout") or d["timeout"])
+    job = str(deployment.get("engine") or "") in _SONG_JOB_ENGINES
+    # ACE-Step loads its models on the first song (about 80 s on a GB10) and
+    # then makes one in a dozen seconds, so its first is thrown away by
+    # default; a MiniMax song takes minutes and its first is not.
+    warm = bool(params.get("warmup", job or d["warmup"]))
+    root = base_url[: -len("/v1")] if base_url.endswith("/v1") else base_url
+
+    try:
+        with httpx.Client() as client:
+            model = (
+                str(deployment.get("served_model") or deployment.get("model") or "")
+                if job
+                else _served_name(client, base_url, deployment)
+            )
+
+            def timed() -> dict:
+                started = time.monotonic()
+                made = (
+                    _one_song_job(client, root, settings, timeout)
+                    if job
+                    else _one_song_speech(client, base_url, model, settings, timeout)
+                )
+                if made.get("audio_seconds"):
+                    made["audio_seconds"] = round(made["audio_seconds"], 2)
+                return {
+                    "seconds": round(time.monotonic() - started, 2),
+                    "at": started,
+                    **made,
+                }
+
+            logger.info(
+                "Running music benchmark: %d song(s) to %s over %s, %s s",
+                count,
+                root if job else base_url,
+                "a job" if job else "speech",
+                settings["seconds"],
+            )
+            warmup = timed()["seconds"] if warm else None
+            tests = [timed() for _ in range(count)]
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"the engine at {base_url} did not answer: {exc}") from exc
+
+    return {
+        **_audio_summary("music", model, tests, warmup),
+        "api": "task" if job else "speech",
+        "settings": {
+            "seconds": settings["seconds"],
+            "instrumental": not settings["lyrics"],
+            "api": "task" if job else "speech",
+        },
+        "prompt": settings["prompt"],
+    }
+
+
 #: What an operator runs to get the tool, said everywhere it is missing.
 INSTALL_COMMAND = "pip install 'spark-pulse[benchmarking]'"
 
@@ -1876,7 +2054,7 @@ def _run_llama_benchy(record: dict, params: dict) -> dict:
 #:
 #: This table is the whole routing. `benchmark_kind` (and through it the
 #: router's 409 and the MCP tool) offers exactly the kinds named here, and
-#: `execute_benchmark` calls the row's function. A kind with no row — music,
+#: `execute_benchmark` calls the row's function. A kind with no row — none,
 #: today — is refused with `no_driver_reason`. To measure a new kind: write
 #: ``_run_<kind>(record, params) -> dict`` above, add its row, give the mock
 #: twin canned results, and add the kind to ``benchmarkKind`` in the console.
@@ -1887,6 +2065,7 @@ DRIVERS: dict[str, Callable[[dict, dict], dict]] = {
     "embedding": _run_embedding,
     "speech": _run_speech,
     "transcription": _run_transcription,
+    "music": _run_music,
 }
 
 

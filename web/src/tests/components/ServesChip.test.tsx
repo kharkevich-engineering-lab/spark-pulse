@@ -83,7 +83,8 @@ describe("benchmarkKind", () => {
     expect(benchmarkKind("embedding")).toBe("embedding");
     expect(benchmarkKind("speech")).toBe("speech");
     expect(benchmarkKind("transcription")).toBe("transcription");
-    expect(benchmarkKind("music")).toBeNull();
+    expect(benchmarkKind("music")).toBe("music");
+    expect(benchmarkKind("hologram")).toBeNull();
   });
 });
 
@@ -124,15 +125,15 @@ describe("RunRow", () => {
     expect(screen.getByRole("button", { name: /Benchmark/ })).toBeInTheDocument();
   });
 
-  it.each(["image", "video", "embedding", "speech", "transcription"])("offers a benchmark on a live %s run", (kind) => {
+  it.each(["image", "video", "embedding", "speech", "transcription", "music"])("offers a benchmark on a live %s run", (kind) => {
     row(run({ serves: kind }));
     expect(screen.getByRole("button", { name: /Benchmark/ })).toBeInTheDocument();
   });
 
   it("hides the benchmark and shows the chip on a run nothing measures", () => {
-    row(run({ serves: "music" }));
+    row(run({ serves: "hologram" }));
     expect(screen.queryByRole("button", { name: /Benchmark/ })).toBeNull();
-    expect(screen.getByTestId("serves-chip")).toHaveTextContent("Music");
+    expect(screen.getByTestId("serves-chip")).toHaveTextContent("hologram");
     // Stop is still there, the one action, full width.
     expect(screen.getByRole("button", { name: /Stop/ })).toBeInTheDocument();
   });
@@ -153,7 +154,7 @@ describe("RecipeCard", () => {
 
 describe("BenchmarkLauncher", () => {
   it("says why and will not start against a run nothing measures", () => {
-    render(<BenchmarkLauncher run={run({ serves: "music" })} onClose={vi.fn()} onStarted={vi.fn()} />);
+    render(<BenchmarkLauncher run={run({ serves: "hologram" })} onClose={vi.fn()} onStarted={vi.fn()} />);
     expect(screen.getByText(/No benchmark exists yet for what this run serves/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Run$/ })).toBeDisabled();
   });
@@ -167,6 +168,17 @@ describe("BenchmarkLauncher", () => {
     await user.type(screen.getByLabelText("Voice"), "ryan");
     await user.click(screen.getByRole("button", { name: /^Run$/ }));
     expect(vi.mocked(runBenchmark).mock.calls.at(-1)?.[0].params).toEqual({ voice: "ryan" });
+  });
+
+  it("asks a music run for songs, and sends an instrumental as no lyrics", async () => {
+    vi.mocked(runBenchmark).mockResolvedValue({} as never);
+    const user = userEvent.setup();
+    render(<BenchmarkLauncher run={run({ serves: "music" })} onClose={vi.fn()} onStarted={vi.fn()} />);
+    expect(screen.getByTestId("benchmark-music-fields")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Song length, seconds"), "20");
+    await user.click(screen.getByLabelText("Instrumental, no lyrics"));
+    await user.click(screen.getByRole("button", { name: /^Run$/ }));
+    expect(vi.mocked(runBenchmark).mock.calls.at(-1)?.[0].params).toEqual({ seconds: 20, lyrics: "" });
   });
 
   it("asks a transcription run which recording and API, and sends a choice only", async () => {

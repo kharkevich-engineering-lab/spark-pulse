@@ -51,8 +51,9 @@ const ALLOWED = new Set([
   "64",
   "4096",
   "1048576",
-  // The transcription benchmark's default count.
+  // The transcription benchmark's default count, a song's default length.
   "10",
+  "30",
   // Model-source kinds, as the API spells them.
   "hf_hub",
   "local_path",
