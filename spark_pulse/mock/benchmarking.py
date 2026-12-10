@@ -17,11 +17,16 @@ from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not 
     MEDIA_DEFAULTS,
     MEDIA_KINDS,
     MIN_HOST_SAMPLES,
+    SPEECH_DEFAULTS,
+    SPEECH_TEXTS,
+    TRANSCRIPTION_DEFAULTS,
     _media_speeds,
+    bench_audio,
     benchmark_kind,
     latest_rows,
     mixed_kinds_reason,
     no_driver_reason,
+    word_error_rate,
 )
 
 logger = logging.getLogger(__name__)
@@ -224,7 +229,11 @@ def _deployment(deployment_id: str) -> dict:
 def _canned_kind(deployment_id: str) -> str | None:
     """The kind when the run serves one with canned results here, else ``None``."""
     kind = str(_deployment(deployment_id).get("serves") or "")
-    return kind if kind in MEDIA_KINDS or kind == "embedding" else None
+    return (
+        kind
+        if kind in MEDIA_KINDS or kind in _AUDIO_RESULTS or kind == "embedding"
+        else None
+    )
 
 
 def _name_engine(results: dict, deployment_id: str) -> dict:
@@ -323,6 +332,107 @@ def _embedding_results(params: dict) -> dict:
     }
 
 
+def _speech_results(params: dict) -> dict:
+    """Canned figures in the shape the real speech driver answers.
+
+    The order of what a GB10 measured for Qwen3-TTS 1.7B: about 0.4 s of work
+    for a second of speech, the first sound in 60 ms.
+    """
+    d = SPEECH_DEFAULTS
+    count = max(1, min(int(params.get("requests") or d["requests"]), 50))
+    stream = bool(params.get("stream", d["stream"]))
+    tests = []
+    for i in range(count):
+        audio = round(4.2 * (0.9 + random.random() * 0.2), 2)
+        tests.append(
+            {
+                "seconds": round(audio * 0.41, 3),
+                "at": round(i * 2.0, 2),
+                "bytes": int(audio * 48000),
+                "audio_seconds": audio,
+                "sample_rate": 24000,
+            }
+        )
+    seconds = [t["seconds"] for t in tests]
+    mean = sum(seconds) / count
+    audio = sum(t["audio_seconds"] for t in tests) / count
+    texts = [str(params["text"])] if params.get("text") else list(SPEECH_TEXTS)
+    settings = {"response_format": str(params.get("response_format") or "wav")}
+    settings["voice"] = str(params.get("voice") or "vivian")
+    if params.get("language"):
+        settings["language"] = str(params["language"])
+    return {
+        "tool": "spark-pulse",
+        "kind": "speech",
+        "model": "simulated",
+        "seconds_per_item": round(mean, 3),
+        "seconds_min": min(seconds),
+        "seconds_max": max(seconds),
+        "items_per_minute": round(60.0 / mean, 2),
+        "items": count,
+        "warmup_seconds": 2.4 if params.get("warmup", d["warmup"]) else None,
+        "audio_seconds": round(audio, 2),
+        "compute_seconds_per_audio_second": round(mean / audio, 3),
+        "first_audio_seconds": 0.058 if stream else None,
+        "sample_rate": 24000,
+        "settings": {**settings, "stream": stream},
+        "prompt": " / ".join(texts),
+        "tests": tests,
+        **_host_results("speech", mean),
+    }
+
+
+def _transcription_results(params: dict) -> dict:
+    """Canned figures in the shape the real transcription driver answers.
+
+    The order of Whisper large-v3-turbo on a GB10: 0.03 s of work for a second
+    of audio, a few words in a hundred wrong.
+    """
+    d = TRANSCRIPTION_DEFAULTS
+    count = max(1, min(int(params.get("requests") or d["requests"]), 100))
+    language = str(params.get("language") or d["language"])
+    clip = bench_audio().get(language) or bench_audio()["en"]
+    api = str(params.get("api") or d["api"])
+    api = "transcriptions" if api == "auto" else api
+    length = 10.8 if language == "en" else 11.5
+    seconds = [
+        round(length * 0.03 * (0.9 + random.random() * 0.2), 3) for _ in range(count)
+    ]
+    mean = sum(seconds) / count
+    return {
+        "tool": "spark-pulse",
+        "kind": "transcription",
+        "model": "simulated",
+        "seconds_per_item": round(mean, 3),
+        "seconds_min": min(seconds),
+        "seconds_max": max(seconds),
+        "items_per_minute": round(60.0 / mean, 2),
+        "items": count,
+        "warmup_seconds": 0.9 if params.get("warmup", d["warmup"]) else None,
+        "audio_seconds": length,
+        "compute_seconds_per_audio_second": round(mean / length, 3),
+        "api": api,
+        "word_error_rate": 0.0625,
+        "settings": {"language": language, "api": api},
+        "prompt": clip["text"],
+        "tests": [
+            {
+                "seconds": s,
+                "at": round(i * 0.5, 2),
+                "audio_seconds": length,
+                "word_error_rate": 0.0625,
+                "text": clip["text"],
+            }
+            for i, s in enumerate(seconds)
+        ],
+        **_host_results("transcription", mean),
+    }
+
+
+#: The audio kinds simulation answers with canned figures, and how.
+_AUDIO_RESULTS = {"speech": _speech_results, "transcription": _transcription_results}
+
+
 def execute_benchmark(benchmark_id: str) -> None:
     """Mock: completes a running benchmark, mimicking llama_benchy behavior."""
     with _atomic_benchmarks() as benchmarks:
@@ -337,7 +447,11 @@ def execute_benchmark(benchmark_id: str) -> None:
                         (
                             _embedding_results(params)
                             if canned == "embedding"
-                            else _media_results(canned, params)
+                            else (
+                                _AUDIO_RESULTS[canned](params)
+                                if canned in _AUDIO_RESULTS
+                                else _media_results(canned, params)
+                            )
                         ),
                         b.get("deployment_id", ""),
                     )

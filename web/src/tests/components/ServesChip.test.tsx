@@ -4,7 +4,7 @@
  * recipe card, in the drawer's header and on the run row. A benchmark is
  * offered where something measures the kind: llama-benchy for chat, the
  * control plane's own timing for pictures, clips and embeddings. For the rest
- * (speech) it is not offered, and the backend would refuse it with a 409.
+ * (music) it is not offered, and the backend would refuse it with a 409.
  */
 
 import { describe, expect, it, vi } from "vitest";
@@ -81,7 +81,9 @@ describe("benchmarkKind", () => {
     expect(benchmarkKind("image")).toBe("image");
     expect(benchmarkKind("video")).toBe("video");
     expect(benchmarkKind("embedding")).toBe("embedding");
-    expect(benchmarkKind("speech")).toBeNull();
+    expect(benchmarkKind("speech")).toBe("speech");
+    expect(benchmarkKind("transcription")).toBe("transcription");
+    expect(benchmarkKind("music")).toBeNull();
   });
 });
 
@@ -122,15 +124,15 @@ describe("RunRow", () => {
     expect(screen.getByRole("button", { name: /Benchmark/ })).toBeInTheDocument();
   });
 
-  it.each(["image", "video", "embedding"])("offers a benchmark on a live %s run", (kind) => {
+  it.each(["image", "video", "embedding", "speech", "transcription"])("offers a benchmark on a live %s run", (kind) => {
     row(run({ serves: kind }));
     expect(screen.getByRole("button", { name: /Benchmark/ })).toBeInTheDocument();
   });
 
   it("hides the benchmark and shows the chip on a run nothing measures", () => {
-    row(run({ serves: "speech" }));
+    row(run({ serves: "music" }));
     expect(screen.queryByRole("button", { name: /Benchmark/ })).toBeNull();
-    expect(screen.getByTestId("serves-chip")).toHaveTextContent("Speech");
+    expect(screen.getByTestId("serves-chip")).toHaveTextContent("Music");
     // Stop is still there, the one action, full width.
     expect(screen.getByRole("button", { name: /Stop/ })).toBeInTheDocument();
   });
@@ -151,9 +153,32 @@ describe("RecipeCard", () => {
 
 describe("BenchmarkLauncher", () => {
   it("says why and will not start against a run nothing measures", () => {
-    render(<BenchmarkLauncher run={run({ serves: "speech" })} onClose={vi.fn()} onStarted={vi.fn()} />);
+    render(<BenchmarkLauncher run={run({ serves: "music" })} onClose={vi.fn()} onStarted={vi.fn()} />);
     expect(screen.getByText(/No benchmark exists yet for what this run serves/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Run$/ })).toBeDisabled();
+  });
+
+  it("asks a speech run for a voice and a phrase, and sends only what was typed", async () => {
+    vi.mocked(runBenchmark).mockResolvedValue({} as never);
+    const user = userEvent.setup();
+    render(<BenchmarkLauncher run={run({ serves: "speech" })} onClose={vi.fn()} onStarted={vi.fn()} />);
+    expect(screen.getByTestId("benchmark-speech-fields")).toBeInTheDocument();
+    expect(screen.queryByText(/context length/i)).toBeNull();
+    await user.type(screen.getByLabelText("Voice"), "ryan");
+    await user.click(screen.getByRole("button", { name: /^Run$/ }));
+    expect(vi.mocked(runBenchmark).mock.calls.at(-1)?.[0].params).toEqual({ voice: "ryan" });
+  });
+
+  it("asks a transcription run which recording and API, and sends a choice only", async () => {
+    vi.mocked(runBenchmark).mockResolvedValue({} as never);
+    const user = userEvent.setup();
+    render(<BenchmarkLauncher run={run({ serves: "transcription" })} onClose={vi.fn()} onStarted={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: /^Run$/ }));
+    expect(vi.mocked(runBenchmark).mock.calls.at(-1)?.[0].params).toEqual({});
+    await user.selectOptions(screen.getByLabelText("Recording"), "ru");
+    await user.selectOptions(screen.getByLabelText("API"), "chat");
+    await user.click(screen.getByRole("button", { name: /^Run$/ }));
+    expect(vi.mocked(runBenchmark).mock.calls.at(-1)?.[0].params).toEqual({ language: "ru", api: "chat" });
   });
 
   it("asks an embedding run for requests and texts, not for token metrics", async () => {

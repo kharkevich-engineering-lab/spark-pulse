@@ -346,7 +346,7 @@ class TestBenchmarkRefusal:
             resp = client.post("/api/benchmarks", json={"deployment_id": "dep-1"})
         return resp, create
 
-    @pytest.mark.parametrize("kind", ["transcription", "music"])
+    @pytest.mark.parametrize("kind", ["music"])
     def test_the_new_kinds_are_refused_until_they_have_a_driver(self, client, kind):
         resp, create = self._post(client, {"id": "dep-1", "serves": kind})
         assert resp.status_code == 409
@@ -354,16 +354,18 @@ class TestBenchmarkRefusal:
         create.assert_not_called()
 
     def test_a_kind_nothing_measures_is_refused(self, client):
-        """Speech has no driver: refused at the click, in words that name the
+        """Music has no driver: refused at the click, in words that name the
         kind, rather than failed in the background."""
-        resp, create = self._post(client, {"id": "dep-1", "serves": "speech"})
+        resp, create = self._post(client, {"id": "dep-1", "serves": "music"})
         assert resp.status_code == 409
         detail = resp.json()["detail"]
-        assert "serves speech" in detail
-        assert "no benchmark driver exists for speech yet" in detail
+        assert "serves music" in detail
+        assert "no benchmark driver exists for music yet" in detail
         create.assert_not_called()
 
-    @pytest.mark.parametrize("kind", ["image", "video", "embedding"])
+    @pytest.mark.parametrize(
+        "kind", ["image", "video", "embedding", "speech", "transcription"]
+    )
     def test_a_run_that_serves_another_kind_is_benchmarked(self, client, kind):
         """Timed over its own API: seconds for one, or texts a second."""
         resp, create = self._post(client, {"id": "dep-1", "serves": kind})

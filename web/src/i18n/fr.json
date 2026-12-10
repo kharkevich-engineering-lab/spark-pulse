@@ -1066,7 +1066,9 @@
       "chat": "Conversation",
       "image": "Images",
       "video": "Vidéo",
-      "embedding": "Plongements"
+      "embedding": "Plongements",
+      "speech": "Parole",
+      "transcription": "Transcription"
     },
     "colPerPicture": "Par image",
     "colRange": "Du plus rapide au plus lent",
@@ -1120,8 +1122,30 @@
       "gpu_power_mean_w": "Puissance GPU, moyenne W",
       "gpu_energy_wh_per_item": "Énergie GPU pour un, Wh",
       "host_samples": "Relevés du nœud",
-      "ready_seconds": "Délai avant prêt, secondes"
-    }
+      "ready_seconds": "Délai avant prêt, secondes",
+      "audio_seconds": "Audio, secondes",
+      "compute_seconds_per_audio_second": "Secondes de travail par seconde d'audio",
+      "first_audio_seconds": "Premier son, secondes",
+      "sample_rate": "Fréquence d'échantillonnage, Hz",
+      "word_error_rate": "Taux d'erreur par mot"
+    },
+    "speechHint": "Des phrases sont prononcées l'une après l'autre et chronométrées par rapport à la durée de la parole produite ; la première sert d'échauffement et n'est pas comptée, et une de plus est demandée en flux pour chronométrer le premier son. Les champs vides prennent les valeurs par défaut : huit phrases, en anglais et en russe, avec la première voix du serveur.",
+    "transcriptionHint": "Un enregistrement fourni avec le plan de contrôle (FLEURS, CC BY 4.0) est transcrit plusieurs fois de suite et chronométré ; ce qui a été entendu est comparé à ce qui a été dit. La première fois sert d'échauffement et n'est pas comptée.",
+    "phrases": "Phrases",
+    "voice": "Voix",
+    "language": "Langue",
+    "phrase": "Texte à dire",
+    "phrasePlaceholder": "Deux phrases intégrées, en anglais et en russe",
+    "transcriptions": "Transcriptions",
+    "recording": "Enregistrement",
+    "recordingEn": "Anglais, 10,8 s",
+    "recordingRu": "Russe, 11,5 s",
+    "api": "API",
+    "apiAuto": "L'une ou l'autre, selon le moteur",
+    "colAudioPerRequest": "Audio par requête",
+    "colWorkPerAudioSecond": "Travail par seconde d'audio",
+    "colFirstAudio": "Premier son",
+    "colWordErrorRate": "Taux d'erreur par mot"
   },
   "oci": {
     "noRegistries": "Aucun registre configuré",
@@ -1313,7 +1337,8 @@
     },
     "secondsPerPicture": "{seconds} s / image",
     "secondsPerClip": "{seconds} s par clip",
-    "textsPerSecond": "{texts} textes/s"
+    "textsPerSecond": "{texts} textes/s",
+    "secondsPerAudioSecond": "{seconds} s / seconde d'audio"
   },
   "library": {
     "cacheUnreachable": "Injoignable",

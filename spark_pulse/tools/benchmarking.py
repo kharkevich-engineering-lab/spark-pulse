@@ -432,7 +432,13 @@ HOST_SAMPLE_SECONDS = 1.0
 #: What `gpu_energy_wh_per_item` is energy for, by kind. A chat benchmark is
 #: one item: llama-benchy's report carries rates, not a count of generated
 #: tokens, so energy per thousand tokens would be a guess.
-ENERGY_ITEM = {"image": "picture", "video": "clip", "embedding": "request"}
+ENERGY_ITEM = {
+    "image": "picture",
+    "video": "clip",
+    "embedding": "request",
+    "speech": "request",
+    "transcription": "request",
+}
 
 #: Fewer readings than this say nothing about how busy the GPU was or what it
 #: drew: one reading of a benchmark that lasted a second is the moment before
@@ -1344,6 +1350,430 @@ def _run_embedding(record: dict, params: dict) -> dict:
     return _summarize_embedding(model, settings, tests, warmup, dimensions)
 
 
+# ── Speech and transcription ─────────────────────────────────────────────────
+
+#: What a speech benchmark asks for when the request names nothing: eight
+#: phrases, after one that is thrown away, as WAV, and one more request in the
+#: streaming form to time the first sound. No voice and no language are sent
+#: unless asked for: a server that needs a voice is given the first it lists.
+SPEECH_DEFAULTS: dict[str, Any] = {
+    "requests": 8,
+    "warmup": True,
+    "stream": True,
+    "response_format": "wav",
+    "timeout": 300,
+}
+
+#: The phrases a speech benchmark speaks when the request names no text, one
+#: after the other: English and Russian, the two languages every voice model
+#: tried on a GB10 claims, of about the length of a sentence an assistant says.
+SPEECH_TEXTS = (
+    "The cluster is ready, and the model you asked for will answer in a moment.",
+    "Кластер готов, и модель, которую вы выбрали, ответит через минуту.",
+)
+
+#: What a transcription benchmark asks for when the request names nothing: ten
+#: transcriptions of the packaged English recording, after one thrown away.
+#: ``api: auto`` tries ``/v1/audio/transcriptions`` and falls back to a chat
+#: completion carrying the audio, which is how a recogniser served as a chat
+#: model (Nemotron 3.5 Transcribe) answers.
+TRANSCRIPTION_DEFAULTS: dict[str, Any] = {
+    "requests": 10,
+    "warmup": True,
+    "language": "en",
+    "api": "auto",
+    "timeout": 300,
+}
+
+TRANSCRIPTION_APIS = ("auto", "transcriptions", "chat")
+
+#: The recordings a transcription benchmark sends, with what is said in them:
+#: two FLEURS test clips (CC BY 4.0), attributed in the file beside them.
+BENCH_AUDIO_DIR = Path(__file__).resolve().parent.parent / "data" / "bench-audio"
+
+#: Answers that say "not this way" rather than "not this audio": on these the
+#: ``auto`` API tries the chat completion.
+_NOT_THIS_API = frozenset({400, 404, 405})
+
+#: The English name of a language, which a chat-served recogniser is told.
+_LANGUAGE_NAMES = {"en": "English", "ru": "Russian"}
+
+
+def bench_audio() -> dict[str, dict[str, str]]:
+    """The packaged recordings by language: ``{"en": {"path", "text"}, ...}``."""
+    refs = json.loads((BENCH_AUDIO_DIR / "references.json").read_text("utf-8"))
+    return {
+        lang: {"path": str(BENCH_AUDIO_DIR / clip["file"]), "text": clip["text"]}
+        for lang, clip in refs["clips"].items()
+    }
+
+
+def _wav_facts(data: bytes) -> dict[str, Any]:
+    """Length and sample rate of a RIFF WAV answer; ``{}`` when it is not one.
+
+    Read off the chunks rather than with :mod:`wave`, which refuses the
+    32-bit float WAV some servers write. A streamed WAV may say 0 or 0xFFFFFFFF
+    for its data size; the bytes that came are counted instead.
+    """
+    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return {}
+    pos, rate, byte_rate = 12, None, None
+    while pos + 8 <= len(data):
+        cid, size = data[pos : pos + 4], int.from_bytes(
+            data[pos + 4 : pos + 8], "little"
+        )
+        body = pos + 8
+        if cid == b"fmt " and size >= 16:
+            rate = int.from_bytes(data[body + 4 : body + 8], "little")
+            byte_rate = int.from_bytes(data[body + 8 : body + 12], "little")
+        elif cid == b"data":
+            available = len(data) - body
+            if size in (0, 0xFFFFFFFF) or size > available:
+                size = available
+            if not byte_rate:
+                return {}
+            return {"seconds": size / byte_rate, "sample_rate": rate}
+        pos = body + size + (size & 1)
+    return {}
+
+
+def _normalized_words(text: str) -> list[str]:
+    """Lower case, punctuation and symbols as spaces: the words compared."""
+    import unicodedata  # noqa: PLC0415
+
+    text = unicodedata.normalize("NFKC", text).lower()
+    text = "".join(" " if unicodedata.category(c)[0] in "PSZ" else c for c in text)
+    return text.split()
+
+
+def word_error_rate(reference: str, heard: str) -> float:
+    """Word edits from ``reference`` to ``heard`` over the reference's words."""
+    ref, hyp = _normalized_words(reference), _normalized_words(heard)
+    prev = list(range(len(hyp) + 1))
+    for i, word in enumerate(ref, 1):
+        cur = [i]
+        for j, other in enumerate(hyp, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (word != other)))
+        prev = cur
+    return prev[-1] / max(len(ref), 1)
+
+
+def _audio_service(record: dict, params: dict) -> tuple[dict, str]:
+    """The run a benchmark names and the base URL of its API."""
+    from spark_pulse import tools  # noqa: PLC0415 — the switched package
+
+    deployment = tools.deploy_dispatch.get_deployment(record.get("deployment_id", ""))
+    deployment = deployment or {}
+    port = int(params.get("port") or deployment.get("port") or 8000)
+    return deployment, f"http://{tools.readiness.api_host_of(deployment)}:{port}/v1"
+
+
+def _first_voice(client: Any, base_url: str) -> str | None:
+    """The first voice the server lists, for a server that needs one named."""
+    try:
+        listed = client.get(f"{base_url}/audio/voices", timeout=20).json()
+    except Exception:  # noqa: BLE001 — a server with no listing takes none
+        return None
+    if isinstance(listed, dict):
+        listed = listed.get("voices") or listed.get("data") or []
+    for voice in listed if isinstance(listed, list) else []:
+        name = (
+            voice.get("id") or voice.get("name") if isinstance(voice, dict) else voice
+        )
+        if name:
+            return str(name)
+    return None
+
+
+def _one_speech(client: Any, base_url: str, body: dict, timeout: float) -> dict:
+    """Speak one text; the length and rate of what came back. Raises on a refusal."""
+    response = client.post(f"{base_url}/audio/speech", json=body, timeout=timeout)
+    if response.status_code != 200:
+        raise RuntimeError(f"the engine refused the speech: {_refusal(response)}")
+    facts = _wav_facts(response.content)
+    return {
+        "bytes": len(response.content),
+        "audio_seconds": round(facts["seconds"], 3) if facts else None,
+        "sample_rate": facts.get("sample_rate"),
+    }
+
+
+def _first_audio(client: Any, base_url: str, body: dict, timeout: float) -> float:
+    """Seconds to the first byte of sound, asked for in the streaming form."""
+    streamed = {
+        **body,
+        "stream": True,
+        "stream_format": "audio",
+        "response_format": "pcm",
+    }
+    started = time.monotonic()
+    with client.stream(
+        "POST", f"{base_url}/audio/speech", json=streamed, timeout=timeout
+    ) as response:
+        if response.status_code != 200:
+            response.read()
+            raise RuntimeError(_refusal(response))
+        for chunk in response.iter_bytes():
+            if chunk:
+                return time.monotonic() - started
+    raise RuntimeError("the stream ended before any sound")
+
+
+def _audio_summary(
+    kind: str, model: str, tests: list[dict], warmup: float | None
+) -> dict[str, Any]:
+    """The figures every audio kind shares: seconds a request and per second of sound."""
+    seconds = [t["seconds"] for t in tests]
+    mean = sum(seconds) / len(seconds)
+    heard = [t["audio_seconds"] for t in tests if t.get("audio_seconds")]
+    audio = sum(heard) / len(heard) if heard else None
+    return {
+        "tool": "spark-pulse",
+        "kind": kind,
+        "model": model,
+        "seconds_per_item": round(mean, 3),
+        "seconds_min": round(min(seconds), 3),
+        "seconds_max": round(max(seconds), 3),
+        "items_per_minute": round(60.0 / mean, 2) if mean else None,
+        "items": len(seconds),
+        "warmup_seconds": round(warmup, 3) if warmup is not None else None,
+        "audio_seconds": round(audio, 2) if audio else None,
+        "compute_seconds_per_audio_second": round(mean / audio, 3) if audio else None,
+        "tests": tests,
+    }
+
+
+def _run_speech(record: dict, params: dict) -> dict:
+    """Time speech through ``/v1/audio/speech`` on the record's run.
+
+    One request after another; the length of each answer is read off its WAV
+    header, so the figure an operator reads is seconds of work for a second of
+    speech. With ``stream`` one more request asks for the streaming form and
+    times its first byte of sound, which is what a voice assistant waits for.
+    """
+    import httpx  # noqa: PLC0415 — as `readiness` imports it
+
+    deployment, base_url = _audio_service(record, params)
+    d = SPEECH_DEFAULTS
+    count = max(1, min(int(params.get("requests") or d["requests"]), 50))
+    warm = bool(params.get("warmup", d["warmup"]))
+    stream = bool(params.get("stream", d["stream"]))
+    timeout = float(params.get("timeout") or d["timeout"])
+    texts = [str(params["text"])] if params.get("text") else list(SPEECH_TEXTS)
+    settings: dict[str, Any] = {
+        "response_format": str(params.get("response_format") or d["response_format"])
+    }
+    for key in ("voice", "language"):
+        if params.get(key):
+            settings[key] = str(params[key])
+
+    try:
+        with httpx.Client() as client:
+            model = _served_name(client, base_url, deployment)
+            if "voice" not in settings:
+                voice = _first_voice(client, base_url)
+                if voice:
+                    settings["voice"] = voice
+
+            def body(i: int) -> dict:
+                return {"model": model, "input": texts[i % len(texts)], **settings}
+
+            def timed(i: int) -> dict:
+                started = time.monotonic()
+                made = _one_speech(client, base_url, body(i), timeout)
+                return {
+                    "seconds": round(time.monotonic() - started, 3),
+                    "at": started,
+                    **made,
+                }
+
+            logger.info(
+                "Running speech benchmark: %d request(s) to %s as %s, %s",
+                count,
+                base_url,
+                model,
+                settings,
+            )
+            warmup = timed(0)["seconds"] if warm else None
+            tests = [timed(i) for i in range(count)]
+            first, stream_error = None, None
+            if stream:
+                try:
+                    first = _first_audio(client, base_url, body(0), timeout)
+                except (
+                    Exception
+                ) as exc:  # noqa: BLE001 — a figure missing, not a failed run
+                    stream_error = str(exc)[:300]
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"the engine at {base_url} did not answer: {exc}") from exc
+
+    rates = [t["sample_rate"] for t in tests if t.get("sample_rate")]
+    result = {
+        **_audio_summary("speech", model, tests, warmup),
+        "first_audio_seconds": round(first, 3) if first is not None else None,
+        "sample_rate": rates[0] if rates else None,
+        "settings": {**settings, "stream": stream},
+        "prompt": texts[0] if len(texts) == 1 else " / ".join(texts),
+    }
+    if stream_error:
+        result["stream_error"] = stream_error
+    return result
+
+
+def _one_transcription(
+    client: Any,
+    base_url: str,
+    model: str,
+    clip: dict,
+    language: str,
+    api: str,
+    timeout: float,
+) -> dict:
+    """Transcribe the clip one way; what was heard. Raises on a refusal.
+
+    ``api`` is ``transcriptions`` or ``chat``; the caller chose it.
+    """
+    audio = Path(clip["path"]).read_bytes()
+    if api == "transcriptions":
+        response = client.post(
+            f"{base_url}/audio/transcriptions",
+            data={"model": model, "language": language, "temperature": "0"},
+            files={"file": (Path(clip["path"]).name, audio, "audio/wav")},
+            timeout=timeout,
+        )
+        if response.status_code != 200:
+            raise _ApiRefusal(response)
+        return {"text": str(response.json().get("text") or "")}
+    import base64  # noqa: PLC0415
+
+    name = _LANGUAGE_NAMES.get(language, language)
+    prompt = (
+        f"Audio transcription. Language: {name}. Formatting: punctuation and "
+        "capitalization. Output: transcript only."
+    )
+    data_url = "data:audio/wav;base64," + base64.b64encode(audio).decode()
+    response = client.post(
+        f"{base_url}/chat/completions",
+        json={
+            "model": model,
+            "temperature": 0,
+            "max_tokens": 1024,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "audio_url", "audio_url": {"url": data_url}},
+                    ],
+                }
+            ],
+        },
+        timeout=timeout,
+    )
+    if response.status_code != 200:
+        raise _ApiRefusal(response)
+    message = response.json()["choices"][0]["message"]
+    return {"text": str(message.get("content") or "")}
+
+
+class _ApiRefusal(RuntimeError):
+    """The engine answered, and not with a transcription."""
+
+    def __init__(self, response: Any) -> None:
+        super().__init__(f"the engine refused the transcription: {_refusal(response)}")
+        self.status = int(response.status_code)
+
+
+def _run_transcription(record: dict, params: dict) -> dict:
+    """Time transcriptions of a packaged recording on the record's run.
+
+    The recording is one of the two FLEURS clips the package carries, chosen by
+    ``language``; what the engine heard is scored against what was said, so the
+    result says how fast and how well. ``api: auto`` asks
+    ``/v1/audio/transcriptions`` first and, when the engine says that is not
+    how to ask it, a chat completion carrying the audio.
+    """
+    import httpx  # noqa: PLC0415 — as `readiness` imports it
+
+    deployment, base_url = _audio_service(record, params)
+    d = TRANSCRIPTION_DEFAULTS
+    clips = bench_audio()
+    language = str(params.get("language") or d["language"])
+    if language not in clips:
+        raise RuntimeError(
+            f"no packaged recording in {language}; a transcription benchmark "
+            f"has: {', '.join(sorted(clips))}"
+        )
+    api = str(params.get("api") or d["api"])
+    if api not in TRANSCRIPTION_APIS:
+        raise RuntimeError(
+            f"api must be one of {', '.join(TRANSCRIPTION_APIS)}, not {api!r}"
+        )
+    clip = clips[language]
+    count = max(1, min(int(params.get("requests") or d["requests"]), 100))
+    warm = bool(params.get("warmup", d["warmup"]))
+    timeout = float(params.get("timeout") or d["timeout"])
+    length = _wav_facts(Path(clip["path"]).read_bytes()).get("seconds")
+
+    try:
+        with httpx.Client() as client:
+            model = _served_name(client, base_url, deployment)
+            if api == "auto":
+                try:
+                    _one_transcription(
+                        client,
+                        base_url,
+                        model,
+                        clip,
+                        language,
+                        "transcriptions",
+                        timeout,
+                    )
+                    api = "transcriptions"
+                except _ApiRefusal as exc:
+                    if exc.status not in _NOT_THIS_API:
+                        raise
+                    api = "chat"
+
+            def timed() -> dict:
+                started = time.monotonic()
+                heard = _one_transcription(
+                    client, base_url, model, clip, language, api, timeout
+                )
+                return {
+                    "seconds": round(time.monotonic() - started, 3),
+                    "at": started,
+                    "audio_seconds": round(length, 3) if length else None,
+                    "word_error_rate": round(
+                        word_error_rate(clip["text"], heard["text"]), 4
+                    ),
+                    "text": heard["text"][:500],
+                }
+
+            logger.info(
+                "Running transcription benchmark: %d request(s) to %s as %s, %s over %s",
+                count,
+                base_url,
+                model,
+                language,
+                api,
+            )
+            warmup = timed()["seconds"] if warm else None
+            tests = [timed() for _ in range(count)]
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"the engine at {base_url} did not answer: {exc}") from exc
+
+    rates = [t["word_error_rate"] for t in tests]
+    return {
+        **_audio_summary("transcription", model, tests, warmup),
+        "api": api,
+        "word_error_rate": round(sum(rates) / len(rates), 4),
+        "settings": {"language": language, "api": api},
+        "prompt": clip["text"],
+    }
+
+
 #: What an operator runs to get the tool, said everywhere it is missing.
 INSTALL_COMMAND = "pip install 'spark-pulse[benchmarking]'"
 
@@ -1446,7 +1876,7 @@ def _run_llama_benchy(record: dict, params: dict) -> dict:
 #:
 #: This table is the whole routing. `benchmark_kind` (and through it the
 #: router's 409 and the MCP tool) offers exactly the kinds named here, and
-#: `execute_benchmark` calls the row's function. A kind with no row — speech,
+#: `execute_benchmark` calls the row's function. A kind with no row — music,
 #: today — is refused with `no_driver_reason`. To measure a new kind: write
 #: ``_run_<kind>(record, params) -> dict`` above, add its row, give the mock
 #: twin canned results, and add the kind to ``benchmarkKind`` in the console.
@@ -1455,6 +1885,8 @@ DRIVERS: dict[str, Callable[[dict, dict], dict]] = {
     "image": functools.partial(_run_media, kind="image"),
     "video": functools.partial(_run_media, kind="video"),
     "embedding": _run_embedding,
+    "speech": _run_speech,
+    "transcription": _run_transcription,
 }
 
 

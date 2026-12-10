@@ -17,13 +17,18 @@
  * for those the form asks what one request should ask for: how many, at what
  * size and step count, and for a clip how long. Empty means the default: three
  * pictures at 1024x1024 after a warm-up, or one three-second clip.
+ *
+ * A speech run is asked to speak; the form takes the voice, the language and
+ * a phrase, and empty is eight phrases in English and Russian in the server's
+ * first voice. A transcription run is handed one of the two recordings the
+ * control plane carries; the form takes which (by language) and which API.
  */
 
 import { Link } from "react-router-dom";
 import { useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { runBenchmark } from "@/lib/api";
-import { Button, ErrorLine, Field, Input, Modal } from "@/ui";
+import { Button, ErrorLine, Field, Input, Modal, Select } from "@/ui";
 import { Flame } from "lucide-react";
 import { benchmarkKind } from "@/lib/utils";
 import type { Deployment } from "@/lib/types";
@@ -61,12 +66,15 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
   const [baseline, setBaseline] = useState("");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The row does not offer this for a run nothing measures (speech), but the launcher is a component somebody else can open; saying
+  // The row does not offer this for a run nothing measures (music), but the launcher is a component somebody else can open; saying
   // why here beats a 409 after the click.
   const kind = benchmarkKind(run.serves);
   const chat = kind === "chat";
   const media = kind === "image" || kind === "video";
   const embedding = kind === "embedding";
+  const speech = kind === "speech";
+  const transcription = kind === "transcription";
+  const timed = media || embedding || speech || transcription;
   // Kept as text: an empty field is "the default", which a number cannot say.
   const [requests, setRequests] = useState("");
   const [size, setSize] = useState("");
@@ -74,6 +82,10 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
   const [seconds, setSeconds] = useState("");
   const [batchSize, setBatchSize] = useState("");
   const [words, setWords] = useState("");
+  const [voice, setVoice] = useState("");
+  const [language, setLanguage] = useState("");
+  const [phrase, setPhrase] = useState("");
+  const [api, setApi] = useState("auto");
   // llama-benchy is what a chat benchmark needs; every other kind is timed by
   // the control plane itself.
   const missing = chat && tool && !tool.available ? tool : null;
@@ -87,6 +99,21 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
     if (whole(requests)) params.requests = whole(requests);
     if (whole(batchSize)) params.batch_size = whole(batchSize);
     if (whole(words)) params.words = whole(words);
+    return params;
+  };
+  const speechParams = () => {
+    const params: Record<string, unknown> = {};
+    if (whole(requests)) params.requests = whole(requests);
+    if (voice.trim()) params.voice = voice.trim();
+    if (language.trim()) params.language = language.trim();
+    if (phrase.trim()) params.text = phrase.trim();
+    return params;
+  };
+  const transcriptionParams = () => {
+    const params: Record<string, unknown> = {};
+    if (whole(requests)) params.requests = whole(requests);
+    if (language) params.language = language;
+    if (api !== "auto") params.api = api;
     return params;
   };
   const mediaParams = () => {
@@ -111,7 +138,11 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
           ? mediaParams()
           : embedding
             ? embeddingParams()
-            : { benchmarks: types, context_length: contextLength },
+            : speech
+              ? speechParams()
+              : transcription
+                ? transcriptionParams()
+                : { benchmarks: types, context_length: contextLength },
       });
       onStarted();
     } catch (e) {
@@ -281,7 +312,107 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
           </div>
         )}
 
-        {!media && !embedding && (
+        {speech && (
+          <div className="space-y-3" data-testid="benchmark-speech-fields">
+            <p className="text-[13px] text-muted">{t("benchmarking.speechHint")}</p>
+            <div className="flex flex-wrap gap-3">
+              <Field label={t("benchmarking.phrases")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="number"
+                    min={1}
+                    max={50}
+                    className="w-24"
+                    value={requests}
+                    placeholder="8"
+                    onChange={(e) => setRequests(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label={t("benchmarking.voice")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="text"
+                    className="w-32"
+                    value={voice}
+                    placeholder={t("benchmarking.serverDefault")}
+                    onChange={(e) => setVoice(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label={t("benchmarking.language")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="text"
+                    className="w-32"
+                    value={language}
+                    placeholder={t("benchmarking.serverDefault")}
+                    onChange={(e) => setLanguage(e.target.value)}
+                  />
+                )}
+              </Field>
+            </div>
+            <Field label={t("benchmarking.phrase")}>
+              {(control) => (
+                <Input
+                  {...control}
+                  type="text"
+                  value={phrase}
+                  placeholder={t("benchmarking.phrasePlaceholder")}
+                  onChange={(e) => setPhrase(e.target.value)}
+                />
+              )}
+            </Field>
+          </div>
+        )}
+
+        {transcription && (
+          <div className="space-y-3" data-testid="benchmark-transcription-fields">
+            <p className="text-[13px] text-muted">{t("benchmarking.transcriptionHint")}</p>
+            <div className="flex flex-wrap gap-3">
+              <Field label={t("benchmarking.transcriptions")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="number"
+                    min={1}
+                    max={100}
+                    className="w-24"
+                    value={requests}
+                    placeholder="10"
+                    onChange={(e) => setRequests(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label={t("benchmarking.recording")}>
+                {(control) => (
+                  <Select {...control} value={language} onChange={(e) => setLanguage(e.target.value)}>
+                    <option value="">{t("benchmarking.recordingEn")}</option>
+                    <option value="ru">{t("benchmarking.recordingRu")}</option>
+                  </Select>
+                )}
+              </Field>
+              <Field label={t("benchmarking.api")}>
+                {(control) => (
+                  <Select {...control} value={api} onChange={(e) => setApi(e.target.value)}>
+                    <option value="auto">{t("benchmarking.apiAuto")}</option>
+                    <option value="transcriptions">/v1/audio/transcriptions</option>
+                    <option value="chat">/v1/chat/completions</option>
+                  </Select>
+                )}
+              </Field>
+            </div>
+          </div>
+        )}
+
+        {!timed && (
         <div>
           <p className="mb-1.5 text-[13px] font-medium">{t("benchmarking.types")}</p>
           <div className="flex flex-wrap gap-x-4 gap-y-2">
@@ -305,7 +436,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
 
         )}
 
-        {!media && !embedding && (
+        {!timed && (
         <Field label={t("benchmarking.contextLength")}>
           {(control) => (
             <Input

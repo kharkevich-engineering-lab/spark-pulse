@@ -478,6 +478,57 @@ describe("BenchmarksPanel", () => {
       expect(chat.queryByText("FLUX.2 klein")).toBeNull();
     });
 
+    it("gives speech and transcription their own tables", async () => {
+      vi.mocked(fetchLatestByRecipe).mockResolvedValue({
+        "oci-tts": run({
+          recipe_name: "Qwen3-TTS",
+          results: {
+            kind: "speech",
+            seconds_per_item: 1.72,
+            audio_seconds: 4.2,
+            compute_seconds_per_audio_second: 0.41,
+            first_audio_seconds: 0.058,
+            items_per_minute: 34.9,
+            settings: { voice: "vivian", response_format: "wav", stream: true },
+            ...HOST,
+            gpu_energy_wh_per_item: 0.029,
+          },
+        }),
+        "oci-asr": run({
+          recipe_name: "Whisper turbo",
+          results: {
+            kind: "transcription",
+            seconds_per_item: 0.32,
+            audio_seconds: 10.8,
+            compute_seconds_per_audio_second: 0.0296,
+            word_error_rate: 0.0625,
+            settings: { language: "en", api: "transcriptions" },
+            ...HOST,
+            host_samples: 2,
+          },
+        }),
+      });
+      render(<Harness />);
+
+      await userEvent.click(await screen.findByRole("tab", { name: /Summary/ }));
+
+      const speech = within(screen.getByTestId("summary-speech"));
+      expect(speech.getByText("Qwen3-TTS")).toBeInTheDocument();
+      expect(speech.getByText("0.41 s")).toBeInTheDocument();
+      expect(speech.getByText("58 ms")).toBeInTheDocument();
+      expect(speech.getByText("vivian")).toBeInTheDocument();
+      expect(speech.getByRole("columnheader", { name: "First sound" })).toBeInTheDocument();
+
+      const heard = within(screen.getByTestId("summary-transcription"));
+      expect(heard.getByText("6.3%")).toBeInTheDocument();
+      expect(heard.getByText("10.8 s")).toBeInTheDocument();
+      expect(heard.getByText("0.030 s")).toBeInTheDocument();
+      expect(heard.getByText("transcriptions")).toBeInTheDocument();
+      // Two readings of the node say nothing of how busy its GPU was.
+      expect(heard.getByRole("columnheader", { name: "Word error rate" })).toBeInTheDocument();
+      expect(heard.queryByText("89%")).toBeNull();
+    });
+
     it("draws no table for a kind with no rows", async () => {
       vi.mocked(fetchLatestByRecipe).mockResolvedValue(LATEST);
       render(<Harness />);

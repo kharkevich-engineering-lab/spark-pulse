@@ -48,7 +48,16 @@ const PICTURE = recipe("picture", "E2E Picture", "image", ["vllm-omni"], "\n    
 const CLIP = recipe("clip", "E2E Clip", "video", ["vllm-omni"]);
 const EMBEDDING = recipe("embedding", "E2E Embedding", "embedding", ["vllm"]);
 const CHAT = recipe("chat", "E2E Chat", "chat", ["vllm", "sglang"]);
-const RECIPES = [PICTURE, CLIP, EMBEDDING, CHAT];
+// A voice model on a server of two stages, and a recogniser on vLLM.
+const SPEECH = recipe(
+  "speech",
+  "E2E Speech",
+  "speech",
+  ["vllm-omni"],
+  "\n    stages:\n      - {gpu_memory_utilization: 0.08}\n      - {gpu_memory_utilization: 0.08}",
+);
+const TRANSCRIPTION = recipe("transcription", "E2E Transcription", "transcription", ["vllm"]);
+const RECIPES = [PICTURE, CLIP, EMBEDDING, CHAT, SPEECH, TRANSCRIPTION];
 
 /** Benchmarks this spec started, removed when it ends. */
 const measured: string[] = [];
@@ -383,6 +392,59 @@ test("gives each kind its own summary table, and a recipe a row per engine", asy
   await expect(other).toContainText("vllm");
   // A recipe with one row is not labelled with its engine.
   await expect(picture).not.toContainText("vllm-omni");
+  await expectNoCrash(page);
+});
+
+test("benchmarks speech and transcription, each in its own table", async ({ page, request }) => {
+  const config = await readConfig(request);
+  test.skip(!config.benchmarking_enabled, "benchmarking is off on this backend");
+  test.setTimeout(120_000);
+
+  // A voice server built of stages is started with them on its command line.
+  const voiceRun = await deploy(request, SPEECH);
+  const record = (await (await request.get(`/api/deployments/${voiceRun}`)).json()) as {
+    launch_command?: string;
+    command?: string;
+  };
+  expect(JSON.stringify(record)).toContain("--stage-overrides");
+
+  // The launcher asks a speech run for a voice and a phrase, not for tokens.
+  await gotoPage(page, "/jobs");
+  await (await openRun(page, voiceRun)).getByRole("button", { name: "Benchmark" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByTestId("benchmark-speech-fields")).toBeVisible();
+  await expect(dialog.getByLabel("Phrases")).toHaveAttribute("placeholder", "8");
+  await expect(dialog.getByText("Context length")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  const spoken = await measure(request, SPEECH, voiceRun);
+  expect(spoken.kind).toBe("speech");
+  expect(spoken.first_audio_seconds).not.toBeNull();
+  const heard = await measure(request, TRANSCRIPTION, await deploy(request, TRANSCRIPTION), {
+    language: "ru",
+  });
+  expect(heard.kind).toBe("transcription");
+  expect((heard.settings as { language: string }).language).toBe("ru");
+  await purgeRuns(request);
+
+  await openSummary(page);
+  const speechRow = summaryRow(page, SPEECH.id);
+  await expect(speechRow).toContainText(SPEECH.name);
+  await expect(speechRow).toContainText(/\d+ ms/);
+  const heardRow = summaryRow(page, TRANSCRIPTION.id);
+  await expect(heardRow).toContainText(TRANSCRIPTION.name);
+  await expect(heardRow).toContainText(/\d+\.\d%/);
+  if (await page.getByTestId("summary-table").isVisible()) {
+    const headers = (kind: string) =>
+      page.getByTestId(`summary-${kind}`).getByRole("columnheader").allInnerTexts();
+    const upper = (labels: string[]) => labels.map((l) => l.toUpperCase());
+    expect(upper(await headers("speech"))).toEqual(
+      expect.arrayContaining(["WORK PER AUDIO SECOND", "FIRST SOUND", "PEAK NODE MEMORY"]),
+    );
+    expect(upper(await headers("transcription"))).toEqual(
+      expect.arrayContaining(["WORK PER AUDIO SECOND", "WORD ERROR RATE", "API"]),
+    );
+  }
   await expectNoCrash(page);
 });
 
