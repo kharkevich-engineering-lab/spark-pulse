@@ -67,9 +67,8 @@ describe("RecipesTable", () => {
     expect(qwen).toHaveTextContent("Qwen/Qwen3.8-27B");
     expect(qwen).toHaveTextContent("Running");
 
-    // Chat is written out in the column, so an empty cell never stands for it.
-    expect(within(qwen).queryByTestId("serves-chip")).toBeNull();
-    expect(qwen).toHaveTextContent("Chat");
+    // Chat gets the same chip as every other kind in the column.
+    expect(within(qwen).getByTestId("serves-chip")).toHaveTextContent("Chat");
 
     const solo = screen.getByTestId("recipe-row-a");
     expect(solo).toHaveTextContent("llama-cpp");
