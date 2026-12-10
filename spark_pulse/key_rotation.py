@@ -336,6 +336,7 @@ def rotate(old: bytes, new: bytes, *, new_key_file: str = "") -> RotationReport:
         _lock(session)
         counts = _reseal_all(session, old, new, skipped)
         session.merge(db.Meta(key=cluster.ROTATION_KEY, value=marker))
+    cluster.forget_rotation_marker()
     logger.info("rotated the cluster key: %s", counts)
     return RotationReport(counts, cluster.key_id(old), cluster.key_id(new), skipped)
 

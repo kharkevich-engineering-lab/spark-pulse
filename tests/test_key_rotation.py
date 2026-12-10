@@ -342,3 +342,76 @@ def test_the_command_refuses_the_key_in_use(keys):
     )
     assert result.exit_code == 1
     assert "in use" in result.output
+
+
+def test_a_database_error_after_the_commit_keeps_the_new_key(keys, monkeypatch):
+    """The commit landed and the acknowledgement was lost: the key is the only
+    one that opens the database now, so it is kept and the operator is told."""
+    from sqlalchemy.exc import OperationalError
+
+    old_path, new_path = keys
+    seed(cluster.cluster_key())
+    real_rotate = key_rotation.rotate
+
+    def rotate_then_lose_the_ack(*a, **k):
+        real_rotate(*a, **k)
+        raise OperationalError("COMMIT", {}, Exception("connection dropped"))
+
+    monkeypatch.setattr(key_rotation, "rotate", rotate_then_lose_the_ack)
+    monkeypatch.setattr(cluster, "ha_configured", lambda: False)
+    result = CliRunner().invoke(
+        main, ["cluster", "key", "rotate", "--new", str(new_path)]
+    )
+    assert result.exit_code == 1
+    assert "was committed" in result.output
+    assert new_path.exists()
+
+
+def test_a_database_error_with_no_answer_keeps_the_new_key(keys, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    from spark_pulse import cli
+
+    old_path, new_path = keys
+    monkeypatch.setattr(
+        key_rotation,
+        "rotate",
+        lambda *a, **k: (_ for _ in ()).throw(
+            OperationalError("x", {}, Exception("down"))
+        ),
+    )
+    monkeypatch.setattr(cluster, "ha_configured", lambda: False)
+    monkeypatch.setattr(cli, "_rotation_committed", lambda path: None)
+    result = CliRunner().invoke(
+        main, ["cluster", "key", "rotate", "--new", str(new_path)]
+    )
+    assert result.exit_code == 1
+    assert "Could not tell" in result.output
+    assert new_path.exists()
+
+
+def test_a_seal_with_no_marker_row_is_allowed(keys):
+    cluster.forget_rotation_marker()
+    assert cluster.seal("config-secrets", b"x", b"aad")
+
+
+def test_a_seal_is_refused_in_ha_when_the_marker_cannot_be_read(keys, monkeypatch):
+    cluster.forget_rotation_marker()
+    monkeypatch.setattr(cluster, "_fetch_marker", lambda timeout: cluster._UNREAD)
+    monkeypatch.setattr(cluster, "ha_configured", lambda: True)
+    with pytest.raises(cluster.ClusterKeyError, match="could not be read"):
+        cluster.seal("config-secrets", b"x", b"aad")
+
+
+def test_an_unreadable_marker_falls_back_to_the_last_one_read(keys, monkeypatch):
+    old_path, new_path = keys
+    old = cluster.cluster_key()
+    new = cluster._read_key(cluster.generate_key_file(new_path))
+    key_rotation.rotate(old, new, new_key_file=str(new_path))
+    with pytest.raises(cluster.ClusterKeyError, match="rotated"):
+        cluster.seal("config-secrets", b"x", b"aad", key=old)  # caches the marker
+    monkeypatch.setattr(cluster, "MARKER_CACHE_SECONDS", 0.0)
+    monkeypatch.setattr(cluster, "_fetch_marker", lambda timeout: cluster._UNREAD)
+    monkeypatch.setattr(cluster, "ha_configured", lambda: True)
+    with pytest.raises(cluster.ClusterKeyError, match="rotated"):
+        cluster.seal("config-secrets", b"x", b"aad", key=old)
+    assert cluster.seal("config-secrets", b"x", b"aad", key=new)

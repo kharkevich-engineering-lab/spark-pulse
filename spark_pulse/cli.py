@@ -1373,6 +1373,24 @@ def cluster_key_generate(path, force):
     )
 
 
+def _rotation_committed(new_path: Path) -> bool | None:
+    """Whether the rotation marker names the key in ``new_path``; None if unknown."""
+    from spark_pulse import cluster as cluster_mod
+    from spark_pulse import db
+
+    try:
+        new_id = cluster_mod.key_id(cluster_mod._read_key(new_path))
+        with db.session_scope() as session:
+            raw = session.get(db.Meta, cluster_mod.ROTATION_KEY)
+            if raw is None:
+                return False
+            import json
+
+            return json.loads(raw.value).get("key_id") == new_id
+    except Exception:  # noqa: BLE001 - unknown is the answer
+        return None
+
+
 @cluster_key_group.command("rotate")
 @click.option(
     "--new",
@@ -1419,6 +1437,30 @@ def cluster_key_rotate(new_path, offline):
         key_rotation.RotationError,
         SQLAlchemyError,
     ) as exc:
+        committed = None
+        if isinstance(exc, SQLAlchemyError):
+            # The error may have come from the commit itself (the connection
+            # dropped before the acknowledgement): ask the database whether the
+            # rotation landed before deleting the only key that opens it.
+            committed = _rotation_committed(new_path)
+        if committed is True:
+            click.echo(
+                f"The database reported an error ({exc}), but the rotation was "
+                f"committed: every sealed value is now under {new_path}. Keep "
+                f"that file, set {cluster_mod.CLUSTER_KEY_FILE_ENV} to it on every "
+                "replica and restart each one.",
+                err=True,
+            )
+            sys.exit(1)
+        if committed is None and isinstance(exc, SQLAlchemyError):
+            click.echo(
+                f"Refusing: {exc}. Could not tell whether the rotation was "
+                f"committed, so {new_path} was kept: run `spark-pulse cluster key "
+                "rotate` again once the database answers, or check the "
+                f"{cluster_mod.ROTATION_KEY} row in meta before deleting it.",
+                err=True,
+            )
+            sys.exit(1)
         if created:
             new_path.unlink(missing_ok=True)  # nothing was sealed under it
         click.echo(f"Refusing: {exc}", err=True)

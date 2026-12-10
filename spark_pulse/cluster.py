@@ -56,6 +56,7 @@ __all__ = [
     "generate_key_file",
     "subkey",
     "key_id",
+    "forget_rotation_marker",
     "read_rotation_marker",
     "seal",
     "unseal",
@@ -291,24 +292,30 @@ def key_id(key: bytes | None = None) -> str:
 
 
 MARKER_READ_SECONDS = 1.0
+MARKER_CACHE_SECONDS = 5.0
+
+_UNREAD = object()
+# database URL -> (monotonic time read, marker or None). Only successful reads
+# are kept: "no marker row" is an answer, "could not ask" is not.
+_marker_cache: dict[str, tuple[float, dict | None]] = {}
 
 
-def read_rotation_marker(timeout: float = MARKER_READ_SECONDS) -> dict | None:
-    """The rotation marker in ``meta``, or None (none, or it could not be read).
+def _fetch_marker(timeout: float) -> object:
+    """The marker, None when there is no row, or ``_UNREAD`` when it could not be read.
 
     Read on a worker thread and waited for at most ``timeout``: this is called
     from inside ``seal``/``unseal``, which run within a caller's transaction, so
     it must neither use that thread's session nor wait on a stuck database.
     """
-    box: list[dict | None] = [None]
+    box: list[object] = [_UNREAD]
 
     def work() -> None:
         try:
             with db.session_scope() as session:
                 raw = session.get(db.Meta, ROTATION_KEY)
                 box[0] = json.loads(raw.value) if raw is not None else None
-        except Exception:  # noqa: BLE001 - no marker is the answer
-            box[0] = None
+        except Exception:  # noqa: BLE001 - reported as unread
+            box[0] = _UNREAD
 
     import threading
 
@@ -318,10 +325,55 @@ def read_rotation_marker(timeout: float = MARKER_READ_SECONDS) -> dict | None:
     return box[0]
 
 
-def _rotation_hint(key: bytes | None) -> str:
+def read_rotation_marker(timeout: float = MARKER_READ_SECONDS) -> dict | None:
+    """The rotation marker in ``meta``, or None (none, or it could not be read)."""
+    marker = _fetch_marker(timeout)
+    return None if marker is _UNREAD else marker  # type: ignore[return-value]
+
+
+def forget_rotation_marker() -> None:
+    """Drop the cached marker, so the next seal reads it again (after a rotation)."""
+    _marker_cache.clear()
+
+
+def _cached_marker() -> dict | None:
+    """The marker as the seal guard reads it: cached for a short while, failing closed.
+
+    A read that fails or times out falls back to the last marker this process
+    read from this database. With none, and a cluster where a rotation could
+    have happened on another replica (HA), the seal is refused rather than let
+    through: a stale-key seal is unreadable by every reader on the new key.
+    """
+    import time
+
+    url = db.database_url()
+    now = time.monotonic()
+    hit = _marker_cache.get(url)
+    if hit is not None and now - hit[0] < MARKER_CACHE_SECONDS:
+        return hit[1]
+    marker = _fetch_marker(MARKER_READ_SECONDS)
+    if marker is not _UNREAD:
+        _marker_cache[url] = (now, marker)  # type: ignore[assignment]
+        return marker  # type: ignore[return-value]
+    if hit is not None:
+        logger.warning("could not read the key-rotation marker; using the last one")
+        return hit[1]
+    if ha_configured():
+        raise ClusterKeyError(
+            "refusing to seal: the key-rotation marker could not be read from "
+            "the database, so this replica cannot tell whether the cluster key "
+            "was rotated away from the one it holds. Retry once the database "
+            "answers."
+        )
+    logger.warning("could not read the key-rotation marker; sealing anyway")
+    return None
+
+
+def _rotation_hint(key: bytes | None, marker: dict | None = None) -> str:
     """What to say when a sealed value fails and the cluster was rotated."""
     try:
-        marker = read_rotation_marker()
+        if marker is None:
+            marker = read_rotation_marker()
         if not marker or marker.get("key_id") == key_id(key):
             return ""
         when = dt.datetime.fromtimestamp(
@@ -344,7 +396,10 @@ def _refuse_stale_key(key: bytes | None) -> None:
     or a saved secret under the old key and the next reader would find it
     unreadable. Failing loudly here is the point.
     """
-    hint = _rotation_hint(key)
+    marker = _cached_marker()
+    if not marker or marker.get("key_id") == key_id(key):
+        return
+    hint = _rotation_hint(key, marker)
     if hint:
         raise ClusterKeyError(
             "refusing to seal under a key the cluster has been rotated away from."
