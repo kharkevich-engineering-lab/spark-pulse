@@ -1486,6 +1486,38 @@ def _first_voice(client: Any, base_url: str) -> str | None:
     return None
 
 
+def _wants_a_voice_to_copy(exc: Exception) -> bool:
+    """Whether a refused phrase came from a model that only clones a voice.
+
+    Qwen3-TTS Base has no speakers of its own: given a voice it answers 400
+    "Base checkpoint does not support task_type='CustomVoice'", and it speaks
+    only when sent a recording to copy (``ref_audio``) and what is said in it.
+    """
+    text = str(exc)
+    return "400" in text and ("task_type" in text or "ref_audio" in text)
+
+
+def _clone_settings(language: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """What to send a cloning model, and how the result names it.
+
+    The voice to copy is the packaged FLEURS recording of the language asked
+    for (English unless Russian was), sent as a data URL with its transcript.
+    """
+    import base64  # noqa: PLC0415
+
+    clips = bench_audio()
+    lang = "ru" if (language or "").lower() in ("ru", "russian") else "en"
+    clip = clips[lang]
+    audio = Path(clip["path"]).read_bytes()
+    sent = {
+        "task_type": "Base",
+        "ref_audio": "data:audio/wav;base64," + base64.b64encode(audio).decode(),
+        "ref_text": clip["text"],
+    }
+    shown = {"task_type": "Base", "ref_audio": f"packaged {Path(clip['path']).name}"}
+    return sent, shown
+
+
 def _one_speech(client: Any, base_url: str, body: dict, timeout: float) -> dict:
     """Speak one text; the length and rate of what came back. Raises on a refusal."""
     response = client.post(f"{base_url}/audio/speech", json=body, timeout=timeout)
@@ -1576,8 +1608,15 @@ def _run_speech(record: dict, params: dict) -> dict:
                 if voice:
                     settings["voice"] = voice
 
+            clone: dict[str, Any] = {}
+
             def body(i: int) -> dict:
-                return {"model": model, "input": texts[i % len(texts)], **settings}
+                return {
+                    "model": model,
+                    "input": texts[i % len(texts)],
+                    **settings,
+                    **clone,
+                }
 
             def timed(i: int) -> dict:
                 started = time.monotonic()
@@ -1595,8 +1634,28 @@ def _run_speech(record: dict, params: dict) -> dict:
                 model,
                 settings,
             )
-            warmup = timed(0)["seconds"] if warm else None
-            tests = [timed(i) for i in range(count)]
+            try:
+                probe = timed(0)
+            except RuntimeError as exc:
+                # A model that only copies a voice is given one to copy,
+                # unless the request said which voice or mode it wanted.
+                if (
+                    params.get("voice")
+                    or params.get("task_type")
+                    or not _wants_a_voice_to_copy(exc)
+                ):
+                    raise
+                settings.pop("voice", None)
+                sent, shown = _clone_settings(settings.get("language"))
+                clone.update(sent)
+                settings.update(shown)
+                probe = timed(0)
+            if warm:
+                warmup = probe["seconds"]
+                tests = [timed(i) for i in range(count)]
+            else:
+                warmup = None
+                tests = [probe] + [timed(i) for i in range(1, count)]
             first, stream_error = None, None
             if stream:
                 try:

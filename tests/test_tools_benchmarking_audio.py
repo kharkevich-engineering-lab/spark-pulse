@@ -76,7 +76,9 @@ class _Engine:
         stream_status=200,
         song_polls=1,
         song_status=1,
+        clone_only=False,
     ):
+        self.clone_only = clone_only
         self.song_polls = song_polls
         self.song_status = song_status
         self._polls = 0
@@ -104,6 +106,12 @@ class _Engine:
                 return httpx.Response(200, content=b"\1\2" * 100)
             if self.speech_status != 200:
                 return httpx.Response(self.speech_status, text="voice is required")
+            if self.clone_only and body.get("task_type") != "Base":
+                return httpx.Response(
+                    400,
+                    text="Qwen3-TTS Base checkpoint does not support "
+                    "task_type='CustomVoice'. Use task_type='Base'",
+                )
             if "instructions" in body:  # a song through the speech API
                 return httpx.Response(
                     200, content=wav(body["max_new_tokens"] / 25 + 0.5, 44100)
@@ -261,6 +269,31 @@ class TestSpeech:
         done = _bench(monkeypatch, "speech")
         assert done["status"] == "error"
         assert "voice is required" in done["results"]["error"]
+
+    def test_a_model_that_only_clones_is_given_the_packaged_voice_to_copy(
+        self, store, engine, monkeypatch
+    ):
+        fake = engine(clone_only=True)
+        done = _bench(monkeypatch, "speech", {"requests": 2, "stream": False})
+        assert done["status"] == "completed", done["results"]
+        r = done["results"]
+        assert r["items"] == 2
+        assert r["settings"]["task_type"] == "Base"
+        assert r["settings"]["ref_audio"] == "packaged en.wav"
+        assert "voice" not in r["settings"]
+        sent = [json.loads(q.content) for q in fake.sent("/v1/audio/speech")]
+        assert "voice" in sent[0] and "task_type" not in sent[0]  # the refused try
+        for later in sent[1:]:
+            assert later["task_type"] == "Base"
+            assert later["ref_audio"].startswith("data:audio/wav;base64,")
+            assert later["ref_text"].startswith("The Northern Marianas")
+            assert "voice" not in later
+
+    def test_a_named_voice_is_not_swapped_for_a_copy(self, store, engine, monkeypatch):
+        engine(clone_only=True)
+        done = _bench(monkeypatch, "speech", {"voice": "vivian", "stream": False})
+        assert done["status"] == "error"
+        assert "task_type" in done["results"]["error"]
 
     def test_a_server_that_cannot_stream_still_has_its_figures(
         self, store, engine, monkeypatch
