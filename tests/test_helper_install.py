@@ -717,6 +717,93 @@ def test_a_sudoers_wildcard_rule_covers_a_command_it_matches():
     assert not sudo.free_for("/usr/bin/installer a")  # the rule's ``*`` follows a space
 
 
+def test_a_sudoers_rule_matches_the_way_sudoers_does():
+    from spark_pulse.agent.bootstrap_probe import SudoCapability
+
+    def sudo(*rules):
+        return SudoCapability(present=True, permitted=True, passwordless_commands=rules)
+
+    # Arguments: fnmatch over the joined string, so ``*`` spans spaces and slashes.
+    rule = sudo("/usr/bin/install -m 0755 /tmp/* /var/lib/x/b")
+    assert rule.free_for("install -m 0755 /tmp/a /var/lib/x/b")
+    assert rule.free_for("install -m 0755 /tmp/a/b /var/lib/x/b")
+    assert not rule.free_for("install -m 0644 /tmp/a /var/lib/x/b")
+    assert not rule.free_for("install -m 0755 /tmp/a")
+    # ``?`` and ``[...]`` are wildcards.
+    classes = sudo("/usr/bin/ls [ab]? *")
+    assert classes.free_for("ls a1 x")
+    assert not classes.free_for("ls c1 x")
+    # A rule with no arguments allows any; ``""`` allows none.
+    assert sudo("/usr/bin/ls").free_for("ls -la /")
+    none = sudo('/usr/bin/ls ""')
+    assert none.free_for("ls") and not none.free_for("ls -la")
+    # The command path: a wildcard never matches ``/``.
+    paths = sudo("/usr/bin/*")
+    assert paths.free_for("/usr/bin/who")
+    assert not paths.free_for("/usr/bin/X11/xterm")
+    # A bare path with a wildcard still matches (any arguments).
+    assert sudo("/usr/local/bin/spark-*").free_for("/usr/local/bin/spark-agent x y")
+
+
+def test_a_pattern_python_cannot_read_is_a_no_not_a_crash():
+    from spark_pulse.agent.bootstrap_probe import SudoCapability
+
+    sudo = SudoCapability(
+        present=True,
+        permitted=True,
+        passwordless_commands=("/usr/bin/[z-a]x", "/usr/bin/ls [z-a]"),
+    )
+    assert sudo.free_for("/usr/bin/ls q") is False
+    assert sudo.free_for("/usr/bin/zx") is False
+
+
+def test_a_bare_name_is_rewritten_only_when_the_rules_name_matches_it():
+    from spark_pulse.agent.bootstrap_probe import SudoCapability
+
+    sudo = SudoCapability(
+        present=True,
+        permitted=True,
+        passwordless_commands=("/usr/bin/install", "/usr/bin/spark-*"),
+    )
+    assert sudo.free_for("install a b")
+    assert sudo.free_for("spark-agent x")
+    assert not sudo.free_for("rm -rf /x")
+
+
+def test_the_argv0_rewrite_follows_the_parsed_argv_not_the_raw_text():
+    from spark_pulse.agent.bootstrap_probe import SudoCapability
+
+    sudo = SudoCapability(
+        present=True,
+        permitted=True,
+        passwordless_commands=("/usr/bin/tee /etc/x",),
+    )
+    assert sudo.free_for("'tee' /etc/x")  # quoted name: raw length differs
+    assert sudo.free_for('"tee"   /etc/x')
+    assert not sudo.free_for("'tee' /etc/y")
+
+
+async def test_a_removal_refused_for_the_real_directory_is_skipped_and_names_it(
+    agent_server, agent_fleet, tmp_path, shipped, monkeypatch
+):
+    from spark_pulse.agent.bootstrap_probe import PrivilegedRunner
+
+    real = PrivilegedRunner.can
+    monkeypatch.setattr(
+        PrivilegedRunner,
+        "can",
+        lambda self, command: (
+            False
+            if command.startswith("rm -rf") and ".XXXXXX" not in command
+            else real(self, command)
+        ),
+    )
+    node = sudoer(tmp_path)
+    report = await install(agent_server, agent_fleet, node, shipped)
+    assert report.helper["status"] == "skipped", report.helper
+    assert "/var/lib/spark-pulse-installer." in report.helper["reason"]
+
+
 def test_a_part_of_thousands_of_digits_is_not_a_version_and_does_not_raise():
     assert helper_version.parse_version("1." + "9" * 5000 + ".0") is None
     assert helper_version.parse_version("1.0.0rc" + "9" * 5000) is None
