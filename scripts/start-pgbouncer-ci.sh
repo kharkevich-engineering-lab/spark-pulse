@@ -7,7 +7,7 @@ set -u
 dir=$(mktemp -d)
 cat >"$dir/pgbouncer.ini" <<'INI'
 [databases]
-spark_pulse = host=127.0.0.1 port=5432 dbname=spark_pulse
+spark_pulse = host=127.0.0.1 port=5432 dbname=spark_pulse user=pulse password=pulse
 [pgbouncer]
 listen_addr = 127.0.0.1
 listen_port = 6432

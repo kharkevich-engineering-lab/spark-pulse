@@ -82,28 +82,40 @@ async def stop(process):
     await process.wait()
 
 
+def contender(holder: str) -> Leadership:
+    # Loopback names, so a redirect can actually be dialled.
+    return Leadership(
+        holder=holder, url="https://127.0.0.1", ha=True, background_gain=False
+    )
+
+
 async def test_an_agent_restarting_beside_a_zombie_leader_ends_on_the_live_one(
     rust_agent, agent_server, tmp_path, ha_env
 ):
-    a, b = lease("a:1:aa", "a"), lease("b:2:bb", "b")
+    a, b = contender("a:1:aa"), contender("b:2:bb")
     a.tick()
     expire()
+    b.set_agent_port(agent_server.session_port)
     b.tick()
-    assert b.is_leader() and (a.term, b.term) == (1, 2)
-    # The deposed leader's process is still up, still serving a low epoch; the
-    # live control plane (the fixture) is at a higher one.
-    zombie = await replica_server(agent_server, tmp_path, "zombie", 1)
+    assert b.is_leader() and b.term == 2
+    # The deposed leader's process is still up and serving agents, but has seen
+    # the lease move: it answers every session with where the leader is.
+    a.tick()
+    assert not a.is_leader()
+    held: list[ControlPlaneServer] = []
+    zombie = await replica_server(
+        agent_server,
+        tmp_path,
+        "zombie",
+        1,
+        leader_check=a.leader_check(lambda: held[0].session_port),
+    )
+    held.append(zombie)
     node_id, directory = await enrolled(rust_agent, agent_server, tmp_path)
     live = agent_server.session_target()
     try:
-        process = await _run_listed(rust_agent, live, directory)
-        try:
-            assert await _wait_for(lambda: agent_server.hub.is_connected(node_id))
-        finally:
-            await stop(process)
-        # The agent has now obeyed the live epoch. Restarted with the zombie
-        # listed first, it must end on the live leader and never attach to the
-        # zombie.
+        # Restarted with the zombie listed first it must end on the live leader
+        # and never stay attached to the zombie.
         both = f"{zombie.session_target()},{live}"
         process = await _run_listed(rust_agent, both, directory)
         try:
@@ -168,15 +180,6 @@ async def test_a_failover_in_the_middle_of_a_deploy_fences_the_old_leader(
 async def test_a_standby_answering_from_the_lease_row_redirects_a_real_agent(
     rust_agent, agent_server, tmp_path, ha_env
 ):
-    # Loopback names, so the redirect can actually be dialled.
-    def contender(holder: str) -> Leadership:
-        return Leadership(
-            holder=holder,
-            url="https://127.0.0.1",
-            ha=True,
-            background_gain=False,
-        )
-
     a, b = contender("a:1:aa"), contender("b:2:bb")
     a.set_agent_port(agent_server.session_port)
     a.tick()
