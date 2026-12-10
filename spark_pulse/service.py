@@ -344,10 +344,11 @@ def read_env_values(scope: ServiceScope = "system") -> dict[str, str]:
 
 
 def _same_path(a: str, b: str) -> bool:
-    try:
-        return Path(a).expanduser().resolve() == Path(b).expanduser().resolve()
-    except (OSError, RuntimeError, ValueError):
-        return a == b
+    """Equal absolute paths after ``normpath``. systemd's ``EnvironmentFile``
+    expands neither ``~`` nor a relative path, so one is never a match."""
+    if not (os.path.isabs(a) and os.path.isabs(b)):
+        return False
+    return os.path.normpath(a) == os.path.normpath(b)
 
 
 def point_cluster_key(old: str, new: str) -> tuple[list[Path], list[Path], list[Path]]:
@@ -356,7 +357,8 @@ def point_cluster_key(old: str, new: str) -> tuple[list[Path], list[Path], list[
     Only a line whose value resolves to the same path as ``old`` is rewritten.
     Returns ``(changed, failed, unmatched)``: a file this user may not write is
     reported, never forced, and a file that sets the variable to something
-    else is listed so the operator can say where it points.
+    else, a relative one and one starting with ``~`` included (systemd expands
+    neither), is listed so the operator can say where it points.
     """
     changed: list[Path] = []
     failed: list[Path] = []

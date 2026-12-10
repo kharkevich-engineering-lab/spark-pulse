@@ -1496,6 +1496,8 @@ def cluster_key_rotate(new_path, offline, accept_unreadable):
         f"Re-sealed {report.total} values under key {report.new_key_id} and "
         "verified each. The CA and the node certificates were not touched."
     )
+    for table, count in report.already_rotated.items():
+        click.echo(f"  {table}: {count} already under the new key")
     if report.unreadable:
         click.echo(
             f"COULD NOT OPEN {len(report.unreadable)} rows under either key "
@@ -1504,17 +1506,24 @@ def cluster_key_rotate(new_path, offline, accept_unreadable):
         )
         for table, count in report.unreadable_counts.items():
             click.echo(f"  {table}: {count}", err=True)
-        for label in report.unreadable:
+        for label in report.unreadable[:10]:
             click.echo(f"    {label}", err=True)
+        if len(report.unreadable) > 10:
+            click.echo(f"    and {len(report.unreadable) - 10} more", err=True)
+        click.echo(
+            "These rows stay unreadable until restored from a backup or " "re-entered.",
+            err=True,
+        )
     try:
         if current is not None:
             changed, failed, unmatched = service.point_cluster_key(
-                str(current), str(new_path)
+                str(current.absolute()), str(new_path)
             )
             for path in unmatched:
                 click.echo(
                     f"{cluster_mod.CLUSTER_KEY_FILE_ENV} is set in {path} but "
-                    "not to the old key file, so it was not changed; set it to "
+                    "not to the old key file as an absolute path (systemd expands neither "
+                    "~ nor a relative path), so it was not changed; set it to "
                     f"{new_path} by hand.",
                     err=True,
                 )

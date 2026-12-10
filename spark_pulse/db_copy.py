@@ -144,12 +144,21 @@ def _refuse_non_empty(engine: Engine, tables: list[Table]) -> bool:
                 keys = {r[0] for r in conn.execute(text("SELECT key FROM meta"))}
                 if keys == {_STAMP}:
                     stamp_only = True
+                    raw = conn.execute(
+                        text("SELECT value FROM meta WHERE key = :k"), {"k": _STAMP}
+                    ).scalar()
                     stored = _stored_version(conn)
                     if stored != db.SCHEMA_VERSION:
+                        if stored is None:
+                            how = "unparseable"
+                        elif stored < db.SCHEMA_VERSION:
+                            how = "older than this build"
+                        else:
+                            how = "newer than this build"
                         raise CopyError(
-                            f"the target is stamped at schema version {stored} "
-                            f"and this build is at {db.SCHEMA_VERSION}: copy "
-                            "into a new, empty database"
+                            f"the target's schema stamp is {raw!r} ({how}, "
+                            f"which is {db.SCHEMA_VERSION}): copy into a new, "
+                            "empty database"
                         )
                 elif keys:
                     filled.append("meta")
@@ -214,8 +223,12 @@ def _canonical(value: Any, is_json: bool) -> str:
         if isinstance(value, dt.datetime) and value.tzinfo is not None:
             value = value.astimezone(dt.timezone.utc).replace(tzinfo=None)
         return "T" + value.isoformat()
-    if isinstance(value, (float, decimal.Decimal)):
-        return "N" + format(float(value), ".12g")
+    if isinstance(value, decimal.Decimal):
+        # By value, never through float: a NUMERIC keeps digits a float drops.
+        return "N" + format(value.normalize(), "f")
+    if isinstance(value, float):
+        # The shortest repr that round-trips, spelled like a Decimal's.
+        return "N" + format(decimal.Decimal(repr(float(value))).normalize(), "f")
     return "V" + repr(value)
 
 

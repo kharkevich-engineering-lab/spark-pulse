@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from spark_pulse import cluster, config_store, db, key_rotation, library_store
 from spark_pulse.agent import ca_store
@@ -420,3 +420,27 @@ def test_an_unreadable_marker_falls_back_to_the_last_one_read(keys, monkeypatch)
     with pytest.raises(cluster.ClusterKeyError, match="rotated"):
         cluster.seal("config-secrets", b"x", b"aad", key=old)
     assert cluster.seal("config-secrets", b"x", b"aad", key=new)
+
+
+def test_a_damaged_registered_row_is_unreadable_and_a_rotated_one_is_done(keys):
+    old = cluster.cluster_key()
+    seed(old)
+    new_path = keys[1]
+    new = cluster._read_key(cluster.generate_key_file(new_path))
+    with db.session_scope() as session:
+        row = session.execute(text("SELECT name FROM cluster_secrets LIMIT 1")).first()
+        session.execute(
+            text("UPDATE cluster_secrets SET sealed = 'c1.AAAA.BBBB' WHERE name = :n"),
+            {"n": row[0]},
+        )
+    with pytest.raises(key_rotation.RotationError, match="cluster_secrets: 1"):
+        key_rotation.rotate(old, new, new_key_file=str(new_path))
+    report = key_rotation.rotate(
+        old, new, new_key_file=str(new_path), accept_unreadable=True
+    )
+    assert report.unreadable_counts == {"cluster_secrets": 1}
+    # Rotating again from the old key: everything that opened is already done.
+    again = key_rotation.rotate(
+        old, new, new_key_file=str(new_path), accept_unreadable=True
+    )
+    assert again.total == 0 and again.already_rotated

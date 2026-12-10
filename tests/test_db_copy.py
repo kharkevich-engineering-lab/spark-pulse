@@ -256,7 +256,7 @@ def test_a_target_stamped_at_another_version_is_refused_before_any_copy(
         conn.execute(
             text("INSERT INTO meta (key, value) VALUES ('schema_version', '0')")
         )
-    with pytest.raises(db_copy.CopyError, match="stamped at schema version 0"):
+    with pytest.raises(db_copy.CopyError, match="stamp is '0' \\(older"):
         db_copy.copy_database(url, target)
     with engine.connect() as conn:
         assert not conn.execute(text("SELECT count(*) FROM cluster_ca")).scalar()
@@ -270,6 +270,11 @@ def test_the_digest_reads_values_by_meaning_not_by_repr():
     canon = db_copy._canonical
     assert canon(True, False) == canon(1, False)
     assert canon(1.5, False) == canon(decimal.Decimal("1.5"), False)
+    assert canon(0.1234567890123456, False) != canon(0.123456789012, False)
+    assert canon(decimal.Decimal("0.1234567890123456789"), False) != canon(
+        decimal.Decimal("0.123456789012"), False
+    )
+    assert canon(decimal.Decimal("1.50"), False) == canon(decimal.Decimal("1.5"), False)
     aware = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.timezone.utc)
     assert canon(aware, False) == canon(aware.replace(tzinfo=None), False)
 

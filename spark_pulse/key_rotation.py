@@ -194,10 +194,12 @@ class RotationReport:
     resealed: dict[str, int]
     old_key_id: str
     new_key_id: str
-    #: Rows that open under neither key (an unregistered library kind that is
-    #: not sealed, or damaged), left exactly as they were. Only non-empty when
+    #: Rows of any sealed column that open under neither key (damaged, or an
+    #: unregistered library kind that is not sealed), left exactly as they were. Only non-empty when
     #: the rotation was told to accept them.
     unreadable: list[str] = field(default_factory=list)
+    #: Table name to how many rows already opened under the new key.
+    already_rotated: dict[str, int] = field(default_factory=dict)
     #: Table name to how many of its rows are in :attr:`unreadable`.
     unreadable_counts: dict[str, int] = field(default_factory=dict)
 
@@ -244,7 +246,11 @@ def _lock(session: Session) -> None:
 
 
 def _reseal_all(
-    session: Session, old: bytes, new: bytes, unreadable: list[tuple[str, str]]
+    session: Session,
+    old: bytes,
+    new: bytes,
+    unreadable: list[tuple[str, str]],
+    already: dict[str, int],
 ) -> dict[str, int]:
     global _kinds_once
     _kinds_once = None
@@ -262,29 +268,23 @@ def _reseal_all(
             if current is None or len(current) == 0:
                 continue  # an empty cell holds nothing sealed
             aad = entry.aad(ns)
-            if verdict is None:
-                # A kind nobody registered: re-seal it if it opens under the
-                # current key. One that opens under neither is reported. Probes
-                # pass ``hint=False``: the rotation hint reads the database,
-                # which does not belong inside this write transaction.
-                stored = _text(current, entry.binary)
-                try:
-                    cluster.unseal(entry.purpose, stored, aad, key=old, hint=False)
-                except cluster.SealError:
-                    try:
-                        cluster.unseal(entry.purpose, stored, aad, key=new, hint=False)
-                    except cluster.SealError:
-                        unreadable.append((entry.table, entry.label(ns)))
-                    continue
+            # Probe both keys, for every row: one that opens under the old key
+            # is re-sealed, one that already opens under the new key is done,
+            # one that opens under neither is reported. Probes pass
+            # ``hint=False``: the rotation hint reads the database, which does
+            # not belong inside this write transaction.
+            stored = _text(current, entry.binary)
             try:
                 plaintext = cluster.unseal(
-                    entry.purpose, _text(current, entry.binary), aad, key=old
+                    entry.purpose, stored, aad, key=old, hint=False
                 )
-            except cluster.SealError as exc:
-                raise RotationError(
-                    f"{entry.label(ns)} ({entry.table}.{entry.column}) does not "
-                    f"open with the current key: {exc} Nothing was changed."
-                ) from exc
+            except cluster.SealError:
+                try:
+                    cluster.unseal(entry.purpose, stored, aad, key=new, hint=False)
+                    already[entry.table] = already.get(entry.table, 0) + 1
+                except cluster.SealError:
+                    unreadable.append((entry.table, entry.label(ns)))
+                continue
             sealed = cluster.seal(entry.purpose, plaintext, aad, key=new, guard=False)
             if cluster.unseal(entry.purpose, sealed, aad, key=new) != plaintext:
                 raise RotationError(f"{entry.label(ns)} did not round-trip")
@@ -354,9 +354,10 @@ def rotate(
     )
     unreadable: list[tuple[str, str]] = []
     by_table: dict[str, int] = {}
+    already: dict[str, int] = {}
     with db.session_scope() as session:
         _lock(session)
-        counts = _reseal_all(session, old, new, unreadable)
+        counts = _reseal_all(session, old, new, unreadable, already)
         for table, _label in unreadable:
             by_table[table] = by_table.get(table, 0) + 1
         if unreadable and not accept_unreadable:
@@ -377,6 +378,7 @@ def rotate(
         cluster.key_id(old),
         cluster.key_id(new),
         [label for _t, label in unreadable],
+        already,
         by_table,
     )
 

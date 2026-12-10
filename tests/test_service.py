@@ -256,7 +256,7 @@ def test_point_cluster_key_compares_paths_and_reports_other_values(
     same = tmp_path / "system.env"
     same.write_text(f"SPARK_PULSE_CLUSTER_KEY_FILE={tmp_path}/./old.key\n")
     other = tmp_path / "user.env"
-    other.write_text("SPARK_PULSE_CLUSTER_KEY_FILE=/somewhere/else.key\n")
+    other.write_text("SPARK_PULSE_CLUSTER_KEY_FILE=~/old.key\n")
     monkeypatch.setattr(
         service,
         "_get_env_file",
@@ -265,4 +265,4 @@ def test_point_cluster_key_compares_paths_and_reports_other_values(
     changed, failed, unmatched = service.point_cluster_key(str(old), str(new))
     assert changed == [same] and failed == [] and unmatched == [other]
     assert str(new) in same.read_text()
-    assert other.read_text() == "SPARK_PULSE_CLUSTER_KEY_FILE=/somewhere/else.key\n"
+    assert other.read_text() == "SPARK_PULSE_CLUSTER_KEY_FILE=~/old.key\n"
