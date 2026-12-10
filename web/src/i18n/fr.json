@@ -1519,6 +1519,7 @@
     }
   },
   "serves": {
+    "chat": "Chat",
     "embedding": "Plongements",
     "image": "Image",
     "video": "Vidéo",

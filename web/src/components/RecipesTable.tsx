@@ -14,6 +14,7 @@ import { useI18n } from "@/lib/i18n";
 import { Button, IconButton, Table, THead, Th, Tr, Td, EmptyRow } from "@/ui";
 import { LibraryStateChip, type LibraryState } from "@/components/library/LibraryState";
 import ServesChip from "./ServesChip";
+import { servesChat } from "@/lib/utils";
 import type { RecipeSummary } from "@/lib/types";
 
 /** Where a row stands in the library, and the one thing it offers besides
@@ -144,7 +145,12 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, libr
                     : t("recipeCard.cluster")}
               </Td>
               <Td>
-                <ServesChip serves={r.serves} />
+                {/* The chip hides chat, which suits a card; in a column an empty cell reads as a missing value. */}
+                {servesChat(r.serves) ? (
+                  <span className="text-[12.5px] text-muted">{t("serves.chat")}</span>
+                ) : (
+                  <ServesChip serves={r.serves} />
+                )}
               </Td>
               <Td className="text-[12.5px]">
                 {library && <LibraryStateChip state={library.state} heldAs="installed" />}

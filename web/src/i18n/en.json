@@ -1519,6 +1519,7 @@
     }
   },
   "serves": {
+    "chat": "Chat",
     "embedding": "Embeddings",
     "image": "Image",
     "video": "Video",
