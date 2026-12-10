@@ -188,6 +188,7 @@ export default function NodeDetailPage() {
   const helper = helperRead?.id === id ? helperRead.helper : null;
   // The doctor is asked when somebody asks: it logs into the machine.
   const [checksRun, setChecksRun] = useState(0);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   // The node's memory pressure, polled while the page is open. A missed poll
   // keeps the last window.
@@ -338,8 +339,15 @@ export default function NodeDetailPage() {
           <NodeEvents nodeId={node.id} />
         </Section>
 
-        <Section title={t("doctorHistory.heading")}>
-          <NodeDoctorHistory nodeId={node.id} refreshKey={checksRun} />
+        <Section
+          title={t("doctorHistory.heading")}
+          actions={
+            <Button size="sm" aria-expanded={historyOpen} onClick={() => setHistoryOpen((v) => !v)}>
+              {historyOpen ? t("doctorHistory.hide") : t("doctorHistory.show")}
+            </Button>
+          }
+        >
+          {historyOpen && <NodeDoctorHistory nodeId={node.id} refreshKey={checksRun} />}
         </Section>
 
         {live && reachable && (

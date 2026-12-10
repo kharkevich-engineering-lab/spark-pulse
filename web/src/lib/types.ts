@@ -24,7 +24,7 @@ export interface RecipeSummary {
   source: string;
   /** Whether each known engine can run this recipe, and why not when it cannot. */
   engine_support: RecipeEngineSupport[];
-  /** What the recipe serves: chat, embedding, image, video or speech. Absent
+  /** What the recipe serves: chat, embedding, image, video, speech, transcription or music. Absent
    *  from an older backend, which means chat. */
   serves?: string;
   /** Whether it runs on this fleet (#172). Absent from an older backend,
@@ -176,7 +176,7 @@ export interface Deployment {
   image_ref?: string;
   model?: string;
   /** What the run was started to serve, kept from its recipe. Chat when
-   *  absent; only a chat run can be benchmarked. */
+   *  absent; a chat, image or video run can be benchmarked. */
   serves?: string;
   container_name?: string;
   node_count?: number;
@@ -1059,7 +1059,8 @@ export interface MemoryBudget {
   claim_fraction: number | null;
   claim_bytes: number | null;
   /** Where the claim came from; empty when there is none. */
-  claim_source?: "fraction" | "observed" | "estimate" | "";
+  /** `recipe`: what the recipe says a run on its engine takes (`memory_gib`). */
+  claim_source?: "fraction" | "observed" | "recipe" | "";
   /** Memory in use on a unified node that no run accounts for. */
   unattributed_bytes?: number | null;
   fits: boolean | null;
@@ -1516,6 +1517,10 @@ export interface DoctorFinding {
    *  `kernel_fix_pending:kho-off` (written, waiting for a reboot) or
    *  `kernel_fix_applied:kho-off` (in effect). */
   reading?: string;
+  /** The catalogue's group: `agent`, `runtime`, `gpu`, `fabric`, `host`,
+   *  `kernel` or `identity`. Empty on a check the catalogue does not hold. */
+  category?: string;
+  tier?: string;
 }
 
 /** What one node clean-up reads as on one node. */
@@ -1544,6 +1549,25 @@ export interface DoctorRepair {
   action: string;
   applied: boolean;
   detail: string;
+  /** How it was carried out: `helper`, `ssh` or `human`; empty for a re-check. */
+  via?: "helper" | "ssh" | "human" | "";
+}
+
+/** How a treat would carry out one actionable finding, known before the click. */
+export interface DoctorRepairPlan {
+  check: string;
+  repair: string;
+  transport: "helper" | "ssh" | "human";
+  needs_ssh: boolean;
+  /** An SSH step that needs the operator's sudo password. */
+  needs_password: boolean;
+  disruptive: boolean;
+  reversible: boolean;
+  needs_reboot: boolean;
+  /** The line to run on the node, when the transport is `human`. */
+  line: string;
+  /** Set on a helper clean-up whose SSH fallback would need a sudo password. */
+  fallback_needs_password?: boolean;
 }
 
 export interface DoctorReport {
@@ -1552,19 +1576,12 @@ export interface DoctorReport {
   channels: string[];
   findings: DoctorFinding[];
   repairs: DoctorRepair[];
-  /** How a treat would carry out each repair, before anything is clicked. */
+  /** Absent from a control plane older than the plan. */
   repairs_plan?: DoctorRepairPlan[];
+  /** When the node booted, unix seconds good to a few seconds; null when no
+   *  read carried an uptime. */
+  booted_at?: number | null;
   healthy: boolean;
-}
-
-/** One entry of `repairs_plan`. `fallback_needs_password` is set on a helper
- *  clean-up whose SSH fallback would need a sudo password. */
-export interface DoctorRepairPlan {
-  check: string;
-  repair: string;
-  transport: string;
-  needs_password?: boolean;
-  fallback_needs_password?: boolean;
 }
 
 // ── Installing an agent from the browser ────────────────────────────────────
@@ -1655,7 +1672,7 @@ export interface NodeHealth {
   node_id: string;
   findings: DoctorFinding[];
   /** Unix seconds of the last answer; null before the node has ever answered. */
-  checked_at: number | null;
+  checked_at: number | string | null;
   stale: boolean;
   /** Why the node could not be asked, when `stale`. */
   reason: string;

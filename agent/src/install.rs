@@ -24,6 +24,7 @@ use std::io::{BufRead, IsTerminal};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1498,13 +1499,20 @@ struct Work {
 
 impl Work {
     fn create(dry_run: bool) -> Result<Self> {
+        // The process id and a clock say who made it; the counter says which
+        // of this process's installs. The clock alone is not enough: some
+        // clocks tick in microseconds, and two installs in one process (the
+        // tests run many at once) then asked for the same name and the loser
+        // failed with "File exists".
+        static MADE: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "spark-pulse-install.{}.{}",
+            "spark-pulse-install.{}.{}.{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .unwrap_or(0),
+            MADE.fetch_add(1, Ordering::Relaxed)
         ));
         if !dry_run {
             std::fs::DirBuilder::new().mode(0o700).create(&path)?;
@@ -1836,26 +1844,30 @@ fn run_helper(
     let bundle = bundle_file.display().to_string();
     // Root runs a copy of the agent it owns, after checking the copy's digest:
     // the binary this user holds stays theirs to replace until it is executed.
-    let outcome = crate::helper_install::run_from_root_copy(
-        exe,
-        &mut |parts| {
-            let command = doer.privileged(parts);
-            doer.run(command)
-        },
-        &|copy| {
-            argv(&[
-                copy,
-                "install-helper",
-                "--json",
-                "--agent-user",
-                &account.user,
-                "--bundle",
-                &bundle,
-                "--bundle-sha256",
-                digest,
-            ])
-        },
-    )?;
+    let crate::helper_install::RootCopy { outcome, left } =
+        crate::helper_install::run_from_root_copy(
+            exe,
+            &mut |parts| {
+                let command = doer.privileged(parts);
+                doer.run(command)
+            },
+            &|copy| {
+                argv(&[
+                    copy,
+                    "install-helper",
+                    "--json",
+                    "--agent-user",
+                    &account.user,
+                    "--bundle",
+                    &bundle,
+                    "--bundle-sha256",
+                    digest,
+                ])
+            },
+        )?;
+    if let Some(left) = left {
+        doer.warn("helper", &left);
+    }
     let report: crate::helper_install::HelperReport = serde_json::from_str(&outcome.stdout)
         .map_err(|_| {
             anyhow!(
@@ -2565,8 +2577,43 @@ mod tests {
         .await
     }
 
+    #[test]
+    fn scratch_directories_made_at_the_same_moment_never_share_a_name() {
+        // Two installs in one process asked for one name when the clock did
+        // not tick between them: the second failed with "File exists". The
+        // directories are made under their own TMPDIR, so the lock keeps the
+        // other tests out of it while it is set.
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let before = std::env::var_os("TMPDIR");
+        std::env::set_var("TMPDIR", tmp.path());
+        let handles: Vec<_> = (0..16)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    (0..40)
+                        .map(|_| Work::create(false).expect("a scratch directory"))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let made: Vec<_> = handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect();
+        match before {
+            Some(value) => std::env::set_var("TMPDIR", value),
+            None => std::env::remove_var("TMPDIR"),
+        }
+        let names: std::collections::HashSet<_> = made.iter().map(|w| w.path.clone()).collect();
+        assert_eq!(names.len(), made.len());
+        // Dropping them removes every directory they made.
+        drop(made);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
     #[tokio::test]
     async fn a_dry_run_plans_every_step_and_writes_nothing() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let mut a = args(&[
             "--control",
@@ -2701,6 +2748,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_home_a_helper_unit_cannot_hold_is_refused_before_anything_is_written() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let outer = tempfile::tempdir().unwrap();
         let home = outer.path().join("alice smith");
         std::fs::create_dir_all(&home).unwrap();
@@ -2733,6 +2781,7 @@ mod tests {
 
     #[test]
     fn a_root_login_removes_a_system_unit_directly_and_touches_no_user_install() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         struct System(Fake);
         impl Runner for System {
             fn run(&self, argv: &[String]) -> Result<Outcome> {
@@ -2769,6 +2818,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_on_the_argument_line_is_refused_by_name() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let mut a = args(&["--control", "a:1", "--token", "sp-join-v1.x.y", "--dry-run"]);
         quiet(&mut a);
@@ -2908,6 +2958,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_bundle_that_does_not_match_the_commands_hash_is_never_unpacked() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let url = serve(vec![http("200 OK", "", b"not the bundle you pinned")]);
         let target = target_for_arch(std::env::consts::ARCH).expect("a supported test host");
@@ -3166,6 +3217,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_accepted_identity_is_kept_and_the_token_is_not_spent() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let identity_dir = dir.path().join("id");
         held_identity(&identity_dir, "old-node", "PIN");
@@ -3178,6 +3230,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_denied_identity_is_moved_aside_and_the_node_enrols_again() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let identity_dir = dir.path().join("id");
         held_identity(&identity_dir, "old-node", "PIN");
@@ -3195,6 +3248,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_enrolment_puts_the_old_identity_back() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let identity_dir = dir.path().join("id");
         held_identity(&identity_dir, "old-node", "PIN");
@@ -3209,6 +3263,7 @@ mod tests {
 
     #[tokio::test]
     async fn another_control_planes_identity_and_an_unaskable_one_are_refused() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let identity_dir = dir.path().join("id");
         held_identity(&identity_dir, "old-node", "OTHER");
@@ -3379,6 +3434,7 @@ mod tests {
 
     #[test]
     fn a_drop_in_is_checked_where_root_put_it_and_removed_when_it_fails() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let work = Work {
             path: dir.path().to_path_buf(),
@@ -3545,6 +3601,7 @@ mod tests {
 
     #[tokio::test]
     async fn sudoers_only_writes_the_drop_ins_and_nothing_else() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let mut a = args(&["--sudoers-only", "--sudoers", "nmcli,memory"]);
         quiet(&mut a);
@@ -3597,6 +3654,7 @@ mod tests {
 
     #[test]
     fn uninstall_removes_the_unit_the_tree_and_the_drop_ins_and_keeps_the_identity() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let layout = UserLayout::new(&home.path().display().to_string());
         std::fs::create_dir_all(layout.install_root()).unwrap();
@@ -3644,6 +3702,7 @@ mod tests {
 
     #[test]
     fn uninstall_on_a_node_with_no_agent_says_so_and_touches_nothing() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let u = UninstallArgs {
             remove_identity: true,
@@ -3661,6 +3720,7 @@ mod tests {
 
     #[test]
     fn uninstall_leaves_the_drop_ins_and_warns_when_sudo_cannot_be_used() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let layout = UserLayout::new(&home.path().display().to_string());
         std::fs::create_dir_all(layout.install_root()).unwrap();
@@ -3684,6 +3744,7 @@ mod tests {
 
     #[test]
     fn uninstall_with_only_a_state_record_still_removes_the_recorded_drop_ins() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         // The unit and the tree are gone; the NOPASSWD rules are not.
         let home = tempfile::tempdir().unwrap();
         let layout = UserLayout::new(&home.path().display().to_string());
@@ -3714,6 +3775,7 @@ mod tests {
 
     #[test]
     fn a_half_removed_node_still_has_its_identity_wiped_and_says_it_did() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let layout = UserLayout::new(&home.path().display().to_string());
         held_identity(Path::new(&layout.identity_dir()), "node-9", "cGlu");
@@ -3736,6 +3798,7 @@ mod tests {
 
     #[test]
     fn nothing_found_and_nothing_wiped_reports_no_identity_removed() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let report = uninstall(
             &quiet_uninstall(true, false),
@@ -3748,6 +3811,7 @@ mod tests {
 
     #[test]
     fn a_kept_identity_is_reported_as_not_removed() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let layout = UserLayout::new(&home.path().display().to_string());
         std::fs::create_dir_all(layout.install_root()).unwrap();
@@ -3764,6 +3828,7 @@ mod tests {
 
     #[test]
     fn a_sudo_that_wants_a_password_is_pending_and_a_second_pass_finishes_it() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let layout = UserLayout::new(&home.path().display().to_string());
         std::fs::create_dir_all(layout.install_root()).unwrap();
@@ -3796,6 +3861,7 @@ mod tests {
 
     #[test]
     fn a_system_unit_from_an_older_control_plane_is_removed_through_sudo() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         struct System(Fake);
         impl Runner for System {
             fn run(&self, argv: &[String]) -> Result<Outcome> {
@@ -3836,6 +3902,7 @@ mod tests {
 
     #[test]
     fn a_run_step_carries_its_exit_status() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let layout = UserLayout::new(&home.path().display().to_string());
         std::fs::create_dir_all(layout.install_root()).unwrap();
@@ -3859,6 +3926,7 @@ mod tests {
 
     #[test]
     fn drop_ins_nobody_recorded_are_never_worth_a_password() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let layout = UserLayout::new(&home.path().display().to_string());
         std::fs::create_dir_all(layout.install_root()).unwrap();
@@ -3876,6 +3944,7 @@ mod tests {
 
     #[test]
     fn unknown_drop_ins_are_not_removed_even_with_a_working_sudo() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let layout = UserLayout::new(&home.path().display().to_string());
         std::fs::create_dir_all(layout.install_root()).unwrap();
@@ -3897,6 +3966,7 @@ mod tests {
 
     #[test]
     fn removing_the_drop_ins_removes_the_record_of_them() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let layout = UserLayout::new(&home.path().display().to_string());
         std::fs::create_dir_all(layout.install_root()).unwrap();
@@ -3913,6 +3983,7 @@ mod tests {
 
     #[test]
     fn a_system_install_names_its_node_so_the_ledger_can_forget_it() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         struct System(Fake);
         impl Runner for System {
             fn run(&self, argv: &[String]) -> Result<Outcome> {

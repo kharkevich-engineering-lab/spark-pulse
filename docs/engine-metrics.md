@@ -48,9 +48,15 @@ what they count:
 | `waiting` | `sglang:diffusion_num_queue_reqs` | `vllm_omni:num_requests_waiting` |
 | `completed_total` | `sglang:diffusion_requests_total` | `vllm_omni:requests_success_total` |
 
-`completed_total` is requests finished since the engine started, summed over
-every label: for SGLang Diffusion that is every status and the start-up
-warm-up, for vLLM-Omni every finish reason, aborts among them. It is `null`
+`completed_total` is requests finished since the engine started: for SGLang
+Diffusion every status, without the warm-up request the server sends itself
+at start (the series labelled `is_warmup="true"`), so a run nobody has used
+reads 0; for vLLM-Omni every finish reason, aborts among them. `running` does
+not mean the same on both. SGLang Diffusion's is requests dispatched and not
+completed. vLLM-Omni's is every request it has accepted and not finished:
+four video jobs sent together read 4 while one is being made, and nothing it
+publishes at v0.34.0 counts the one executing, so the figure is passed on and
+the panel's hint says so. It is `null`
 for an engine that counts tokens. The names were read from the sources of
 SGLang v1.0.0 (`multimodal_gen/runtime/observability/metrics.py`) and
 vLLM-Omni v0.34.0 (`vllm_omni/metrics/`), not off a running instance. Nothing
@@ -59,6 +65,23 @@ counters are left alone because it is launched here for pictures, and there
 is no KV cache or preemption to report. For such a run the panel shows
 running, queued and finished, and leaves out the two cells it could never
 fill.
+
+The audio kinds are read the same way, by engine:
+
+- **Speech and music on vLLM-Omni** are the same server launched for another
+  model class, and are tried against the vLLM-Omni map above first: requests
+  running, waiting and finished. Nobody here has read `/metrics` off a running
+  speech or music instance yet, so whether those names are all it publishes
+  for them is not known; an unknown dialect is still tried against every map.
+- **Transcription on vLLM** is vLLM, and its panel is a language model's:
+  the prompt tokens a recording becomes, the generated tokens of its text,
+  the KV cache.
+- **ACE-Step** publishes no Prometheus endpoint (its spec says `metrics:
+  null`); its queue is JSON at `GET /v1/stats`. The panel says the engine
+  publishes no metrics, as for any engine that does not.
+
+The hint on "running" names pictures, clips, phrases and songs: an engine
+that makes one at a time may count the ones waiting their turn.
 
 `GET /api/deployments/{id}/metrics` returns the window. The Runs page
 shows the newest reading as a row of gauges and the window behind them as

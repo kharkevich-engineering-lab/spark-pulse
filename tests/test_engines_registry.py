@@ -89,8 +89,11 @@ SIMULATED = {
     "trtllm/default",
     "modular-max/default",
     "atlas/default",
-    # The one engine with no class of its own whose spec claims a kind.
+    # An engine with no class of its own whose spec claims its kinds.
     "vllm-omni/default",
+    # Music only, over an API of its own: the simulated stand-in for the
+    # engine the index publishes for ACE-Step.
+    "ace-step/default",
 }
 
 

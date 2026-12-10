@@ -495,22 +495,19 @@ mod tests {
     use super::*;
     use crate::catalogue::AgentUser;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
 
     /// A script that appends its argv to `<dir>/<name>.log`.
     fn recorder(dir: &Path, name: &str, stdout: &str) -> PathBuf {
         let path = dir.join(name);
-        fs::write(
+        crate::testutil::write_executable(
             &path,
             format!(
                 "#!/bin/sh\necho \"$@\" >> {}/{name}.log\necho {stdout}\n",
                 dir.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         path
     }
 
@@ -703,8 +700,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut env = env_in(dir.path());
         let broken = dir.path().join("systemctl-broken");
-        fs::write(&broken, "#!/bin/sh\necho nope >&2\nexit 1\n").unwrap();
-        fs::set_permissions(&broken, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::write_executable(&broken, "#!/bin/sh\necho nope >&2\nexit 1\n");
         env.systemctl = broken;
         fs::create_dir_all(env.docker_dir.join("buildkit")).unwrap();
         let done =

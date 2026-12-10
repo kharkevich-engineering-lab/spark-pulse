@@ -60,9 +60,11 @@ V1_ENGINES = ["vllm"]
 #: anyway. The set is wider than what is served today: ``embedding`` on vLLM,
 #: and ``image`` and ``video`` on an engine whose spec claims them
 #: (``capabilities.serves``, as vllm-omni and sglang-diffusion do).
-#: ``speech`` is reserved, so that an engine serving it reuses this field
-#: rather than adding a second one.
-Serves = Literal["chat", "embedding", "image", "video", "speech"]
+#: ``speech`` (text to speech) and ``music`` on an engine that claims them
+#: (vllm-omni, ace-step), ``transcription`` (speech to text) on vLLM.
+Serves = Literal[
+    "chat", "embedding", "image", "video", "speech", "transcription", "music"
+]
 SERVES: tuple[str, ...] = get_args(Serves)
 
 #: Absent means chat, which is what every recipe written before the field
@@ -222,6 +224,52 @@ class EngineSpec(BaseModel):
     env: dict[str, Any] = Field(default_factory=dict)
     args: str | list[str] | None = None
     command: str | None = None
+    #: What a run of this recipe on this engine takes from a node while it
+    #: serves, in GiB: the claim the memory budget uses for an engine that maps
+    #: no memory fraction, until (and unless) a run of it is seen holding more.
+    #: Per engine, because two engines hold very different amounts for the same
+    #: model. Not part of what the run *is*: it is left out of the intent.
+    memory_gib: float | None = Field(default=None, gt=0)
+    #: Per-stage settings for an engine built of stages (vLLM-Omni's speech
+    #: and music servers), in stage order: rendered as ``--stage-overrides``.
+    #: Each stage's ``gpu_memory_utilization`` is a share of the whole device,
+    #: and together they are the run's memory claim when ``memory_gib`` is
+    #: not written. Part of what the run is: it changes the command line.
+    stages: list[dict[str, Any]] | None = None
+
+    @model_validator(mode="after")
+    def _check_stages(self) -> EngineSpec:
+        if self.stages is None:
+            return self
+        if not self.stages:
+            raise ValueError("'stages' lists no stage; leave it out instead")
+        total = 0.0
+        for i, stage in enumerate(self.stages):
+            if "gpu_memory_utilization" not in stage:
+                continue
+            value = stage["gpu_memory_utilization"]
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not 0 < value <= 1
+            ):
+                raise ValueError(
+                    f"stages[{i}].gpu_memory_utilization must be a fraction "
+                    f"above 0 and at most 1, not {value!r}"
+                )
+            total += float(value)
+        if total > 1:
+            raise ValueError(
+                f"the stages' gpu_memory_utilization add up to {total:.2f}: "
+                "each is a share of the whole device, so together they cannot "
+                "pass 1"
+            )
+        if "--stage-overrides" in self.args_string():
+            raise ValueError(
+                "'stages' and a --stage-overrides in 'args' both set the stages; "
+                "write them in 'stages' only"
+            )
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -288,6 +336,14 @@ class RecipeV2(BaseModel):
                 "a top-level 'command' pins the recipe to one engine, "
                 "so 'engine' is required alongside it"
             )
+        from spark_pulse.engines.base import STAGE_ENGINES
+
+        for name, spec in self.engines.items():
+            if spec.stages is not None and name not in STAGE_ENGINES:
+                raise ValueError(
+                    f"engines.{name}.stages: {name} takes no per-stage settings "
+                    f"(only {', '.join(sorted(STAGE_ENGINES))} does)"
+                )
         if self.engine and self.engines and self.engine not in self.engines:
             raise ValueError(
                 f"engine '{self.engine}' is not described under 'engines' "

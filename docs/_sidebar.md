@@ -9,6 +9,7 @@
   - [Engines and images](/guide/engines.md)
   - [Monitoring](/guide/monitoring.md)
   - [Nodes and the cluster](/guide/nodes.md)
+  - [The doctor](/guide/doctor.md)
 
 - **Running it**
   - [Topologies](/guide/topologies.md)

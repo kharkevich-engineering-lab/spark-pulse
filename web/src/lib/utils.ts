@@ -22,10 +22,27 @@ export function formatDuration(seconds: number): string {
 /** Whether a recipe or a run serves chat — the default, and what absence means.
  *
  * A record written before `serves` existed carries nothing and was started as
- * chat, since nothing else could be. Benchmarks drive chat completions, so this
- * is also the test for whether the Benchmark action is offered. */
+ * chat, since nothing else could be. */
 export function servesChat(serves?: string | null): boolean {
   return !serves || serves === "chat";
+}
+
+/** What a benchmark of a run that serves `serves` measures, or null when
+ * nothing measures it.
+ *
+ * A chat run is driven by llama-benchy; a run that serves pictures or clips is
+ * timed over its own API (seconds for one), and one that serves embeddings by
+ * batches of texts (texts a second), one that serves speech by spoken phrases
+ * and one that transcribes by a packaged recording (seconds of work a second
+ * of audio), and one that makes music by songs (seconds of work a second of
+ * track). A kind this build does not know has no driver, and the Benchmark
+ * action is not offered for it. The server holds the same rule
+ * (`benchmarking.DRIVERS`); a kind added there is added here. */
+export type BenchmarkKind = "chat" | "image" | "video" | "embedding" | "speech" | "transcription" | "music";
+const MEASURED: readonly string[] = ["image", "video", "embedding", "speech", "transcription", "music"];
+export function benchmarkKind(serves?: string | null): BenchmarkKind | null {
+  if (servesChat(serves)) return "chat";
+  return MEASURED.includes(serves as string) ? (serves as BenchmarkKind) : null;
 }
 
 export function timeAgo(dateStr: string): string {

@@ -529,7 +529,11 @@ def sweep_once(
             and every > 0
             and now - before.readings_at <= 3 * every
         )
-        old_readings = before.readings if fresh else {}
+        old_readings = dict(before.readings) if fresh else {}
+        # A swap rate over a gap of several sweeps turns an old burst into
+        # "swapping now": its baseline may be at most a sweep and a half old.
+        if before.readings_at is None or now - before.readings_at > 1.5 * every:
+            old_readings.pop("swap", None)
         found = doctor.judge_light(checks, reads, base, request, previous=old_readings)
         for item in fleet:
             if node_id in item.node_ids:

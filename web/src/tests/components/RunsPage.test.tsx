@@ -560,6 +560,44 @@ describe("RunsPage row", () => {
     );
   });
 
+  /** Speech names a voice only when the server lists one; jq builds the body
+   *  on the machine that runs it, so the model and text reach it as words. */
+  it("asks a speech run to speak, in a voice the run lists", () => {
+    const { t } = translatorFor("en");
+    const speech = curlExample("http://h/v1", "Qwen/Qwen3-TTS", t, () => 0, "speech");
+    const [voices, speak] = speech.split("; ");
+    expect(voices).toContain("V=$(curl -s http://h/v1/audio/voices | jq -r");
+    expect(speak).toContain("curl -s http://h/v1/audio/speech ");
+    expect(speak).toContain("--arg m 'Qwen/Qwen3-TTS'");
+    expect(speak).toContain("--arg t 'Here is something surprising about octopuses.'");
+    expect(speak).toContain('if $v == "" then {} else {voice: $v} end');
+    expect(speak.endsWith("-o speech.wav")).toBe(true);
+  });
+
+  it("sends speech.wav back to a transcription run", () => {
+    const { t } = translatorFor("en");
+    expect(curlExample("http://h/v1", "openai/whisper", t, () => 0, "transcription")).toBe(
+      "curl -s http://h/v1/audio/transcriptions --form-string 'model=openai/whisper' -F file=@speech.wav | jq -r .text",
+    );
+  });
+
+  it("asks vLLM-Omni for a song through speech, and ACE-Step as a job at its root", () => {
+    const { t } = translatorFor("en");
+    const song = curlExample("http://h/v1", "MiniMax/Music", t, () => 0, "music");
+    expect(song).toContain("curl -s http://h/v1/audio/speech ");
+    expect(song).toContain('"instructions":"A bright acoustic pop song');
+    expect(song).toContain("octopuses");
+    expect(song.endsWith("-o song.wav")).toBe(true);
+
+    const job = curlExample("http://h:8001/v1", "ACE/Step", t, () => 0, "song-job").split("; ");
+    expect(job[0]).toBe("B=http://h:8001");
+    expect(job[1]).toContain(`curl -s "$B/release_task"`);
+    expect(job[1]).toContain('"audio_duration":30');
+    expect(job.join("; ")).toContain(`"$B/query_result"`);
+    expect(job.join("; ")).toContain(`curl -s "$B$F" -o song.wav`);
+    expect(job.at(-1)).toBe(`echo "$R" | jq .status`);
+  });
+
   it("has an example for chat, embedding, image and video, and none for a kind it cannot ask", () => {
     expect(curlKind(undefined)).toBe("chat");
     expect(curlKind(null)).toBe("chat");
@@ -567,7 +605,11 @@ describe("RunsPage row", () => {
     expect(curlKind("embedding")).toBe("embedding");
     expect(curlKind("image")).toBe("image");
     expect(curlKind("video")).toBe("video");
-    expect(curlKind("speech")).toBeNull();
+    expect(curlKind("speech")).toBe("speech");
+    expect(curlKind("transcription")).toBe("transcription");
+    expect(curlKind("music")).toBe("music");
+    expect(curlKind("music", "vllm-omni")).toBe("music");
+    expect(curlKind("music", "ace-step")).toBe("song-job");
     expect(curlKind("hologram")).toBeNull();
   });
 
@@ -575,6 +617,7 @@ describe("RunsPage row", () => {
     ["image", "Copy a curl that asks this run for a picture", "/v1/images/generations "],
     ["embedding", "Copy a curl that asks this run for an embedding", "/v1/embeddings "],
     ["video", "Copy a snippet that asks this run for a short clip", "/v1/videos; "],
+    ["music", "Copy a snippet that asks this run for a song", "/v1/audio/speech "],
   ])("copies a curl for what an %s run serves", async (serves, label, path) => {
     const run = deployment({ id: `kind-${serves}`, name: `${serves} job`, port: 8000, model: "org/model", serves });
     vi.mocked(fetchDeployments).mockResolvedValue([run]);
@@ -591,11 +634,11 @@ describe("RunsPage row", () => {
   });
 
   it("offers the endpoint and no curl for a kind it has no request for", async () => {
-    const run = deployment({ id: "kind-speech", name: "speech job", port: 8000, serves: "speech" });
+    const run = deployment({ id: "kind-hologram", name: "hologram job", port: 8000, serves: "hologram" });
     vi.mocked(fetchDeployments).mockResolvedValue([run]);
     show();
 
-    const row = await screen.findByTestId("deployment-kind-speech");
+    const row = await screen.findByTestId("deployment-kind-hologram");
     expect(within(row).getByTestId("run-endpoint")).toBeInTheDocument();
     expect(within(row).queryByTestId("run-curl")).toBeNull();
   });

@@ -4,13 +4,14 @@
  * panel beside the node list — a paragraph per check, the passing ones among
  * them, which made a two-problem node a long scroll. It is a table now, at the
  * foot of the node's page: problems first, everything that passed or was not
- * looked at folded into one row, and each remedy one hover away. It mounts
+ * looked at folded into one row, and each remedy one hover away. Findings sit
+ * under their category, the worst status in each header. It mounts
  * when the operator runs the checks and diagnoses then; "Repair what is
  * fixable" is the one button that changes anything, and it acts only on the
  * `fixable-here` findings.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Wrench } from "lucide-react";
 import { fetchNodeDoctor, treatNode } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -46,6 +47,48 @@ const STATUS_STATE: Record<DoctorFinding["status"], NodeCondition> = {
 
 /** Worst first: what is broken, then what warns, then the rest. */
 const RANK: Record<DoctorFinding["status"], number> = { broken: 0, warn: 1, unknown: 2, ok: 3 };
+
+/** The catalogue's categories, in the order a group is read when two tie. A
+ *  finding the catalogue does not hold answers to `other`, last. */
+const CATEGORIES = ["agent", "runtime", "gpu", "fabric", "host", "kernel", "identity"];
+
+export interface FindingGroup {
+  category: string;
+  worst: DoctorFinding["status"];
+  items: DoctorFinding[];
+}
+
+/** Findings under their category: the worst group first, and inside a group
+ *  the worst finding first. */
+export function groupFindings(findings: DoctorFinding[]): FindingGroup[] {
+  const groups = new Map<string, DoctorFinding[]>();
+  for (const f of findings) {
+    const key = f.category && CATEGORIES.includes(f.category) ? f.category : "other";
+    groups.set(key, [...(groups.get(key) ?? []), f]);
+  }
+  const order = (c: string) => (c === "other" ? CATEGORIES.length : CATEGORIES.indexOf(c));
+  return [...groups.entries()]
+    .map(([category, list]) => {
+      const items = [...list].sort((a, b) => RANK[a.status] - RANK[b.status]);
+      return { category, worst: items[0].status, items };
+    })
+    .sort((a, b) => RANK[a.worst] - RANK[b.worst] || order(a.category) - order(b.category));
+}
+
+function GroupHeader({ group }: { group: FindingGroup }) {
+  const { t } = useI18n();
+  return (
+    <tr className="border-b border-line bg-bg2" data-testid={`doctor-group-${group.category}`}>
+      <td colSpan={3} className="px-3 py-1.5 text-[12.5px] font-medium">
+        <span className="inline-flex items-center gap-2">
+          <NodeState state={STATUS_STATE[group.worst]} dotOnly />
+          {t(`nodes.doctor.category.${group.category}`)}
+          <span className="font-normal text-muted">({group.items.length})</span>
+        </span>
+      </td>
+    </tr>
+  );
+}
 
 function FindingRow({ f }: { f: DoctorFinding }) {
   const { t } = useI18n();
@@ -281,11 +324,10 @@ function TuningSection({
 function Findings({ report }: { report: DoctorReport }) {
   const { t, plural } = useI18n();
   const [showRest, setShowRest] = useState(false);
-  const sorted = report.findings
-    .filter((f) => !f.tuning)
-    .sort((a, b) => RANK[a.status] - RANK[b.status]);
-  const problems = sorted.filter((f) => f.status === "warn" || f.status === "broken");
-  const rest = sorted.filter((f) => !(f.status === "warn" || f.status === "broken"));
+  const listed = report.findings.filter((f) => !f.tuning);
+  const isProblem = (f: DoctorFinding) => f.status === "warn" || f.status === "broken";
+  const problems = groupFindings(listed.filter(isProblem));
+  const rest = listed.filter((f) => !isProblem(f));
   return (
     <div data-testid="doctor-findings" className="overflow-hidden rounded-md border border-line">
       <Table>
@@ -295,8 +337,13 @@ function Findings({ report }: { report: DoctorReport }) {
           <Th>{t("nodes.doctor.colFound")}</Th>
         </THead>
         <tbody>
-          {problems.map((f) => (
-            <FindingRow key={f.check} f={f} />
+          {problems.map((g) => (
+            <Fragment key={g.category}>
+              <GroupHeader group={g} />
+              {g.items.map((f) => (
+                <FindingRow key={f.check} f={f} />
+              ))}
+            </Fragment>
           ))}
           {rest.length > 0 && (
             <tr className="border-b border-line last:border-b-0">
@@ -313,12 +360,23 @@ function Findings({ report }: { report: DoctorReport }) {
               </td>
             </tr>
           )}
-          {showRest && rest.map((f) => <FindingRow key={f.check} f={f} />)}
+          {showRest &&
+            groupFindings(rest).map((g) => (
+              <Fragment key={g.category}>
+                <GroupHeader group={g} />
+                {g.items.map((f) => (
+                  <FindingRow key={f.check} f={f} />
+                ))}
+              </Fragment>
+            ))}
         </tbody>
       </Table>
     </div>
   );
 }
+
+/** Two boot times this far apart are one boot, read twice. */
+const BOOT_TOLERANCE_SECONDS = 120;
 
 interface Props {
   node: ClusterNode;
@@ -336,6 +394,17 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const [installing, setInstalling] = useState(false);
   const [changing, setChanging] = useState<string | null>(null);
   const [sudoPassword, setSudoPassword] = useState("");
+  // The checks a repair just fixed that only take effect after a reboot. The
+  // plan that said so is gone once the finding is, so it is kept from the
+  // report the repair started on.
+  const [owesReboot, setOwesReboot] = useState<{ checks: string[]; bootedAt: number | null }>({
+    checks: [],
+    bootedAt: null,
+  });
+  // Whether the password field has ever been wanted: it stays mounted across
+  // the treat's answer, which may have an empty plan, so what was typed is
+  // not lost and the field does not jump away under the cursor.
+  const passwordWanted = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   // One action at a time: each of them diagnoses again when it is done.
@@ -346,11 +415,27 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const diagnosed = useRef(onDiagnosed);
   diagnosed.current = onDiagnosed;
 
+  /** A fresh answer settles what is still owed a reboot: nothing once the node
+   *  has booted since, and after a plain diagnosis only the checks that still
+   *  read as waiting. A treat's own answer keeps what it has just made owed. */
+  const reconcile = (next: DoctorReport, fromTreat: boolean) => {
+    setOwesReboot((held) => {
+      const booted = next.booted_at ?? null;
+      const rebooted = booted !== null && held.bootedAt !== null && booted > held.bootedAt + BOOT_TOLERANCE_SECONDS;
+      if (rebooted) return { checks: [], bootedAt: booted };
+      if (fromTreat) return held;
+      const waiting = new Set(next.findings.filter((f) => kernelFixOf(f)?.state === "pending").map((f) => f.check));
+      return { ...held, checks: held.checks.filter((c) => waiting.has(c)) };
+    });
+  };
+
   const diagnose = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      setReport(await fetchNodeDoctor(node.id));
+      const next = await fetchNodeDoctor(node.id);
+      reconcile(next, false);
+      setReport(next);
       diagnosed.current?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : t("nodes.doctor.diagnoseFailed"));
@@ -363,12 +448,27 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
     void diagnose();
   }, [diagnose]);
 
+  /** A treat's answer is the new report; what it fixed that waits on a reboot
+   *  is read against the plan the old one made. */
+  const taken = (next: DoctorReport) => {
+    const needing = new Set((report?.repairs_plan ?? []).filter((p) => p.needs_reboot).map((p) => p.check));
+    const done = next.repairs.filter((r) => r.applied && needing.has(r.check)).map((r) => r.check);
+    if (done.length > 0) {
+      setOwesReboot((held) => ({
+        checks: [...new Set([...held.checks, ...done])],
+        bootedAt: held.bootedAt ?? report?.booted_at ?? next.booted_at ?? null,
+      }));
+    }
+    reconcile(next, true);
+    setReport(next);
+  };
+
   const repair = async () => {
     if (busy) return;
     setRepairing(true);
     setError(null);
     try {
-      setReport(await treatNode(node.id, sudoPassword || undefined));
+      taken(await treatNode(node.id, sudoPassword || undefined));
       onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : t("nodes.doctor.repairFailed"));
@@ -384,7 +484,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
     setInstalling(true);
     setError(null);
     try {
-      setReport(await treatNode(node.id, sudoPassword || undefined, { apply: ["helper"] }));
+      taken(await treatNode(node.id, sudoPassword || undefined, { apply: ["helper"] }));
       onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : t("nodes.doctor.repairFailed"));
@@ -399,7 +499,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
     setChanging(id);
     setError(null);
     try {
-      setReport(await treatNode(node.id, sudoPassword || undefined, { [direction]: [id] }));
+      taken(await treatNode(node.id, sudoPassword || undefined, { [direction]: [id] }));
       onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : t("nodes.doctor.repairFailed"));
@@ -418,6 +518,26 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const canRepair = fixable.length > 0 && !node.is_control_plane;
   const canInstall = faults.some((f) => f.install) && !node.is_control_plane;
   const canChange = tunings.some((f) => f.tuning?.can_treat && f.tuning.present);
+  // The password is asked for only when the plan has an SSH step that needs
+  // one (installing the helper is SSH by nature: nothing else can reach root
+  // before it is there). A control plane too old to send a plan asks as it did.
+  const plan = report?.repairs_plan;
+  // A clean-up or a kernel setting named by a click rides the same call, so
+  // either being on offer asks too: its plan entry is not in `repairs_plan`.
+  const kernelOffered = faults.some((f) => {
+    const fix = kernelFixOf(f);
+    return fix !== null && (fix.state !== "offered" || f.verdict === "needs-a-decision");
+  });
+  const needsPassword =
+    (plan === undefined ? canRepair : plan.some((p) => p.needs_password)) || canInstall || canChange || kernelOffered;
+  if (report && needsPassword) passwordWanted.current = true;
+  // A reboot is owed for what was just fixed and for a setting written and waiting.
+  const pendingReboot = [
+    ...new Set([
+      ...owesReboot.checks,
+      ...faults.filter((f) => kernelFixOf(f)?.state === "pending").map((f) => f.check),
+    ]),
+  ];
 
   return (
     <div data-testid={`doctor-${node.id}`}>
@@ -443,6 +563,16 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
             )}
           </div>
 
+          {pendingReboot.length > 0 && (
+            <p
+              role="status"
+              data-testid="doctor-reboot-banner"
+              className="rounded-md border border-line bg-bg2 px-3 py-2 text-[13px] text-warn"
+            >
+              {t("nodes.doctor.rebootBanner", { checks: pendingReboot.join(", ") })}
+            </p>
+          )}
+
           <Findings report={report} />
 
           <KernelFixSection findings={faults} node={node} busy={changing} onChange={change} />
@@ -459,6 +589,11 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
                       {r.applied ? t("nodes.doctor.applied") : t("nodes.doctor.notApplied")}
                     </span>
                     <span className="text-muted">
+                      {r.via && (
+                        <span className="mr-1.5 whitespace-nowrap text-text" data-testid={`doctor-via-${r.check}`}>
+                          {t(`nodes.doctor.via.${r.via}`)}
+                        </span>
+                      )}
                       {r.check}: {r.detail}
                     </span>
                   </li>
@@ -467,7 +602,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
             </div>
           )}
 
-          {(canRepair || canChange || canInstall) && (
+          {passwordWanted.current && (
             <div className="space-y-3">
               <Field
                 label={t("nodes.doctor.sudoPassword")}
@@ -488,6 +623,11 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
                   />
                 )}
               </Field>
+            </div>
+          )}
+
+          {(canRepair || canChange || canInstall) && (
+            <div className="space-y-3">
               {canRepair && (
               <Button
                 size="sm"

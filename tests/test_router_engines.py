@@ -89,19 +89,20 @@ class TestListEngines:
         empty list read as "serves nothing"."""
         engines = client.get("/api/engines").json()["engines"]
         serves = {e["key"]: e["capabilities"]["serves"] for e in engines}
-        assert serves["vllm/default"] == ["chat", "embedding"]
+        assert serves["vllm/default"] == ["chat", "embedding", "transcription"]
         assert serves["sglang/default"] == ["chat"]
         assert serves["atlas/default"] == ["chat"]
-        assert serves["vllm-omni/default"] == ["image", "video"]
+        assert serves["vllm-omni/default"] == ["image", "music", "speech", "video"]
+        assert serves["ace-step/default"] == ["music"]
         assert all(serves.values())
 
 
 class TestGetEngine:
     def test_one_engine_says_what_it_serves_too(self, client):
         vllm = client.get("/api/engines/vllm/default").json()
-        assert vllm["capabilities"]["serves"] == ["chat", "embedding"]
+        assert vllm["capabilities"]["serves"] == ["chat", "embedding", "transcription"]
         omni = client.get("/api/engines/vllm-omni/default").json()
-        assert omni["capabilities"]["serves"] == ["image", "video"]
+        assert omni["capabilities"]["serves"] == ["image", "music", "speech", "video"]
 
     def test_get_by_engine_and_variant(self, client):
         response = client.get("/api/engines/sglang/default")

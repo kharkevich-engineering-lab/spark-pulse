@@ -92,13 +92,6 @@ pub fn system_path(path: &str) -> bool {
     first == "var" && path != "/var/lib/spark-pulse" && !path.starts_with("/var/lib/spark-pulse/")
 }
 
-/// Whether the agent will count an engine cache, or the reason it will not.
-///
-/// Under its home (`confined`) always. An absolute directory — an `HF_HOME` on
-/// another disk, which a peer's agent has no way to know from its own
-/// environment — when it is no system path and is itself a directory the agent
-/// owns (not a link to one). Counting only reads, under the deadline, so that
-/// is enough.
 /// Whether this process may create entries in `dir` (write and search).
 fn can_create_under(dir: &std::path::Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
@@ -109,6 +102,13 @@ fn can_create_under(dir: &std::path::Path) -> bool {
     unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
 }
 
+/// Whether the agent will count an engine cache, or the reason it will not.
+///
+/// Under its home (`confined`) always. An absolute directory — an `HF_HOME` on
+/// another disk, which a peer's agent has no way to know from its own
+/// environment — when it is no system path and is itself a directory the agent
+/// owns (not a link to one). Counting only reads, under the deadline, so that
+/// is enough.
 pub fn engine_bound(dir: &str, host: &Host, uid: u32) -> Result<(), &'static str> {
     if confined(dir) {
         return Ok(());
@@ -1899,7 +1899,9 @@ fn swap(env: &Env, on_demand: bool, deadline: Instant) -> CheckFinding {
         readings.push(int("pswpout", swapped_out));
         let room = deadline.saturating_duration_since(Instant::now());
         if on_demand && room > SWAP_SAMPLE_GAP + Duration::from_secs(1) {
+            let sampled_from = Instant::now();
             std::thread::sleep(SWAP_SAMPLE_GAP);
+            let elapsed = sampled_from.elapsed();
             if let Some((again_in, again_out)) = env
                 .host
                 .read("/proc/vmstat")
@@ -1907,7 +1909,10 @@ fn swap(env: &Env, on_demand: bool, deadline: Instant) -> CheckFinding {
             {
                 // A counter that went backwards is reported as such (a
                 // negative), never clamped to quiet.
-                readings.push(int("sample_seconds", SWAP_SAMPLE_GAP.as_secs().max(1)));
+                readings.push(int(
+                    "sample_seconds",
+                    elapsed.as_secs_f64().round().max(1.0) as u64,
+                ));
                 readings.push(int("pswpin_delta", again_in as i64 - swapped_in as i64));
                 readings.push(int("pswpout_delta", again_out as i64 - swapped_out as i64));
             }
@@ -2193,12 +2198,21 @@ fn engine_caches(env: &Env, dirs: &[String], request_deadline: Instant) -> Vec<C
     // directory that did not answer in time is `unknown`, never a count.
     let (tx, rx) = std::sync::mpsc::channel();
     let mut answered: Vec<Option<CheckFinding>> = vec![None; dirs.len()];
+    // A directory listed twice is walked once and answers for both: the
+    // second claim would otherwise find the first's and read as `timeout`.
+    let mut first_of: std::collections::HashMap<String, usize> = Default::default();
+    let mut copies: Vec<(usize, usize)> = Vec::new();
     for (index, dir) in dirs.iter().enumerate() {
         let key = env
             .host
             .at(expand_home(dir, &env.host.home))
             .to_string_lossy()
             .into_owned();
+        if let Some(&earlier) = first_of.get(&key) {
+            copies.push((index, earlier));
+            continue;
+        }
+        first_of.insert(key.clone(), index);
         let Some(claim) = Walking::claim(key) else {
             // An earlier walk of this directory is still stuck: say so now.
             answered[index] = Some(finding(
@@ -2222,20 +2236,36 @@ fn engine_caches(env: &Env, dirs: &[String], request_deadline: Instant) -> Vec<C
                     }
                 }
             }
-            let row = walk_cache_dir(&host, &dir, uid, deadline);
+            // A panicking walk is a directory that could not be read, not one
+            // that hung: it answers `unreadable` rather than waiting out the
+            // deadline as a `timeout`.
+            let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                walk_cache_dir(&host, &dir, uid, deadline)
+            }))
+            .unwrap_or_else(|_| {
+                finding("engine_caches", "dir", UNKNOWN, "unreadable", &dir, vec![])
+            });
             drop(claim);
             let _ = tx.send((index, row));
         });
     }
     drop(tx);
+    let copy_indexes: std::collections::HashSet<usize> = copies.iter().map(|c| c.0).collect();
     // A walk that ran out of its own budget answers just after the deadline;
     // a little grace lets that answer arrive as the timeout it is.
     let wait_until = deadline + Duration::from_millis(250);
-    while answered.iter().any(Option::is_none) {
+    while answered
+        .iter()
+        .enumerate()
+        .any(|(i, row)| row.is_none() && !copy_indexes.contains(&i))
+    {
         match rx.recv_timeout(wait_until.saturating_duration_since(Instant::now())) {
             Ok((index, row)) => answered[index] = Some(row),
             Err(_) => break,
         }
+    }
+    for (index, earlier) in copies {
+        answered[index] = answered[earlier].clone();
     }
     let rows: Vec<CheckFinding> = answered
         .into_iter()
@@ -3328,6 +3358,32 @@ mod tests {
         let third = engine_caches(&env, &dirs, Instant::now() + Duration::from_secs(5));
         assert_eq!(third[1].status, OK, "{:?}", third[1]);
         assert_eq!(TEST_WALKS_STARTED.load(Ordering::SeqCst) - before, 2);
+    }
+
+    #[test]
+    fn a_directory_listed_twice_is_counted_once_and_is_not_a_timeout() {
+        let root = scratch("walk-twice");
+        fs::create_dir_all(root.join("home/spark/.cache/twice")).unwrap();
+        let host = Host::for_tests(&root);
+        let identity = Identity {
+            user: "spark".to_string(),
+            uid: 1000,
+            ..Identity::default()
+        };
+        let addresses = Cidrs(BTreeMap::new());
+        let exec = Table::new(&[]);
+        let env = Env {
+            host: &host,
+            exec: &exec,
+            identity: &identity,
+            addresses: &addresses,
+        };
+        let dirs = vec!["~/.cache/twice".to_string(), "~/.cache/twice".to_string()];
+        let rows = engine_caches(&env, &dirs, Instant::now() + Duration::from_secs(5));
+        assert_eq!(rows.len(), 3);
+        for row in &rows[1..] {
+            assert_eq!(row.status, OK, "{row:?}");
+        }
     }
 
     #[test]

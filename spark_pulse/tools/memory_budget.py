@@ -84,6 +84,9 @@ SOURCE_MEASURED = "measured"
 #: The largest a run of the same intent has been seen holding
 #: (:mod:`footprints`).
 SOURCE_OBSERVED = "observed"
+#: What the recipe says a run on its engine takes (``engines.<name>.memory_gib``):
+#: the claim of an engine that maps no fraction, before anything was observed.
+SOURCE_RECIPE = "recipe"
 SOURCE_UNKNOWN = "unknown"
 
 
@@ -191,8 +194,9 @@ class NodeBudget:
     #: unified pool, where the node's free figure makes it visible.
     unattributed_bytes: int | None = None
     #: Where this run's own claim came from: ``fraction``, ``observed`` (a
-    #: run of the same intent held more than its fraction, or the engine takes
-    #: none) or ``estimate``; empty when there is no claim.
+    #: run of the same intent held more than its fraction or than its recipe
+    #: says, or the engine takes none and the recipe says nothing) or
+    #: ``recipe`` (``engines.<name>.memory_gib``); empty when there is no claim.
     claim_source: str = ""
 
     @property
@@ -230,7 +234,7 @@ def budget_for_node(
     (``None`` for a node that could not be asked, a ``None`` value for a
     deployment whose processes report no memory). ``claim_fraction`` is the
     new run's own fraction, and ``claim_bytes`` stands in for an engine that
-    takes none and has an estimate instead; ``observed_claim_bytes`` is what
+    takes none: what its recipe says a run holds; ``observed_claim_bytes`` is what
     a run of the new run's own intent was seen holding, which raises the claim
     when it is larger. ``free_bytes`` (what the node says is free now, less
     ``free_margin_bytes``) bounds what is left: every holder the records do
@@ -295,7 +299,7 @@ def budget_for_node(
     if claim_fraction is not None and total:
         own, budget.claim_source = int(claim_fraction * total), SOURCE_FRACTION
     elif claim_bytes is not None:
-        own, budget.claim_source = int(claim_bytes), "estimate"
+        own, budget.claim_source = int(claim_bytes), SOURCE_RECIPE
     if observed_claim_bytes and (own is None or observed_claim_bytes > own):
         own, budget.claim_source = int(observed_claim_bytes), SOURCE_OBSERVED
 

@@ -144,7 +144,7 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, libr
                     : t("recipeCard.cluster")}
               </Td>
               <Td>
-                <ServesChip serves={r.serves} />
+                <ServesChip serves={r.serves} showChat />
               </Td>
               <Td className="text-[12.5px]">
                 {library && <LibraryStateChip state={library.state} heldAs="installed" />}
