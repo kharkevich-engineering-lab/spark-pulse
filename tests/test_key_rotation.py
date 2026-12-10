@@ -457,3 +457,36 @@ def test_a_wrong_old_key_is_refused_even_when_unreadable_rows_are_accepted(keys)
         )
     with db.session_scope() as session:
         assert session.get(db.Meta, cluster.ROTATION_KEY) is None
+
+
+def test_a_rotation_after_a_read_in_the_same_session_is_not_refused(keys):
+    """SQLite refuses ``BEGIN IMMEDIATE`` inside a transaction the session began;
+    the lock is taken on a connection of its own."""
+    old_path, new_path = keys
+    old = cluster.cluster_key()
+    seed(old)
+    new = cluster._read_key(cluster.generate_key_file(new_path))
+    with db.session_scope() as session:
+        session.execute(text("SELECT 1 FROM meta")).all()  # a transaction is open
+        report = key_rotation.rotate(old, new, new_key_file=str(new_path))
+    assert report.total == 5
+
+
+def test_the_command_exits_3_when_rows_stay_unreadable(keys, monkeypatch):
+    old_path, new_path = keys
+    old = cluster.cluster_key()
+    seed(old)
+    monkeypatch.setattr(cluster, "ha_configured", lambda: False)
+    secrets = db.Base.metadata.tables["cluster_secrets"]
+    with db.session_scope() as session:
+        session.execute(secrets.update().values(sealed="damaged, opens under no key"))
+    runner = CliRunner()
+    refused = runner.invoke(main, ["cluster", "key", "rotate", "--new", str(new_path)])
+    assert refused.exit_code == 1, refused.output
+    result = runner.invoke(
+        main,
+        ["cluster", "key", "rotate", "--new", str(new_path), "--accept-unreadable"],
+    )
+    assert result.exit_code == 3, result.output
+    assert "COULD NOT OPEN 1 rows" in result.output
+    assert "Rotated." in result.output

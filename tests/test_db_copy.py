@@ -256,7 +256,7 @@ def test_a_target_stamped_at_another_version_is_refused_before_any_copy(
         conn.execute(
             text("INSERT INTO meta (key, value) VALUES ('schema_version', '0')")
         )
-    with pytest.raises(db_copy.CopyError, match="stamp is '0' \\(older"):
+    with pytest.raises(db_copy.CopyError, match="stamp is 0, older than"):
         db_copy.copy_database(url, target)
     with engine.connect() as conn:
         assert not conn.execute(text("SELECT count(*) FROM cluster_ca")).scalar()
@@ -304,3 +304,12 @@ def test_the_target_url_may_come_from_the_environment_or_stdin(
     assert piped.exit_code == 0, piped.output
     none = CliRunner().invoke(main, ["db", "copy"])
     assert none.exit_code == 1 and "SPARK_PULSE_COPY_TO" in none.output
+
+
+def test_the_stamp_verdict_is_worded_per_case():
+    problem = db_copy._stamp_problem
+    assert problem(str(db.SCHEMA_VERSION)) == ""
+    assert "older than" in problem("0") and "migrations" in problem("0")
+    assert "newer than" in problem(str(db.SCHEMA_VERSION + 1))
+    assert "not a version number" in problem("abc")
+    assert "not a version number" in problem(None)

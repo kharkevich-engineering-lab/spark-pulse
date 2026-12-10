@@ -124,6 +124,32 @@ def _stored_version(conn: Connection) -> int | None:
         return None
 
 
+def _stamp_problem(raw: object) -> str:
+    """Why a target's stamp, read once, is not this build's version; empty when
+    it is."""
+    try:
+        stored = int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return (
+            f"the target's schema stamp {raw!r} is not a version number: copy "
+            "into a new, empty database"
+        )
+    if stored == db.SCHEMA_VERSION:
+        return ""
+    if stored < db.SCHEMA_VERSION:
+        return (
+            f"the target's schema stamp is {stored}, older than this build's "
+            f"{db.SCHEMA_VERSION}: start the build that wrote it (or run its "
+            "migrations on the target) before copying, or copy into a new, "
+            "empty database"
+        )
+    return (
+        f"the target's schema stamp is {stored}, newer than this build's "
+        f"{db.SCHEMA_VERSION}: use that build to copy, or copy into a new, "
+        "empty database"
+    )
+
+
 def _existing_tables(engine: Engine) -> set[str]:
     from sqlalchemy import inspect
 
@@ -147,19 +173,9 @@ def _refuse_non_empty(engine: Engine, tables: list[Table]) -> bool:
                     raw = conn.execute(
                         text("SELECT value FROM meta WHERE key = :k"), {"k": _STAMP}
                     ).scalar()
-                    stored = _stored_version(conn)
-                    if stored != db.SCHEMA_VERSION:
-                        if stored is None:
-                            how = "unparseable"
-                        elif stored < db.SCHEMA_VERSION:
-                            how = "older than this build"
-                        else:
-                            how = "newer than this build"
-                        raise CopyError(
-                            f"the target's schema stamp is {raw!r} ({how}, "
-                            f"which is {db.SCHEMA_VERSION}): copy into a new, "
-                            "empty database"
-                        )
+                    problem = _stamp_problem(raw)
+                    if problem:
+                        raise CopyError(problem)
                 elif keys:
                     filled.append("meta")
             elif _count(conn, table):

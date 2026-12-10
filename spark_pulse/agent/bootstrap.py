@@ -1315,7 +1315,11 @@ async def _run_helper_installer(
                 if not runner.can(command):
                     return skipped(
                         "skipped",
-                        "no root through systemd for `install-helper`: "
+                        (
+                            "the removal of the directory was refused: "
+                            if command == rm_command
+                            else "no root through systemd for `install-helper`: "
+                        )
                         + runner.why_not(command)
                         + f"; the directory {root_dir} was made and may be "
                         f"left: sudo rm -rf {shlex.quote(root_dir)}",

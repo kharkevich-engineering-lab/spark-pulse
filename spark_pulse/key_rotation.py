@@ -230,16 +230,11 @@ def _stored(value: str, binary: bool) -> Any:
 
 
 def _lock(session: Session) -> None:
-    """Keep writers out for the transaction. PostgreSQL locks the tables; SQLite
-    takes the write lock up front with ``BEGIN IMMEDIATE`` (as ``db.py``'s
-    migrations do), because a deferred read-then-write can be refused at once
-    with SQLITE_BUSY_SNAPSHOT. The compare-and-set on each update covers the
-    rest."""
-    dialect = session.get_bind().dialect.name
-    if dialect == "sqlite":
-        session.execute(text("BEGIN IMMEDIATE"))
-        return
-    if dialect != "postgresql":
+    """Keep writers out for the transaction on PostgreSQL, by locking the sealed
+    tables. SQLite needs nothing here: ``rotate`` runs on a connection that took
+    the write lock itself with ``BEGIN IMMEDIATE`` (``db._step_transaction``), so
+    it works whatever the session has already read."""
+    if session.get_bind().dialect.name != "postgresql":
         return
     for entry in SEALED_COLUMNS:
         session.execute(text(f'LOCK TABLE "{entry.table}" IN SHARE ROW EXCLUSIVE MODE'))
@@ -355,7 +350,7 @@ def rotate(
     unreadable: list[tuple[str, str]] = []
     by_table: dict[str, int] = {}
     already: dict[str, int] = {}
-    with db.session_scope() as session:
+    with db._step_transaction(db.engine()) as conn, Session(bind=conn) as session:
         _lock(session)
         counts = _reseal_all(session, old, new, unreadable, already)
         for table, _label in unreadable:
@@ -397,6 +392,7 @@ def rotate(
                     + ". Nothing was changed, even with --accept-unreadable."
                 )
         session.merge(db.Meta(key=cluster.ROTATION_KEY, value=marker))
+        session.flush()  # the connection's transaction commits, not the session
     cluster.forget_rotation_marker()
     logger.info("rotated the cluster key: %s", counts)
     return RotationReport(
