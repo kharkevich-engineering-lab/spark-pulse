@@ -343,38 +343,52 @@ def read_env_values(scope: ServiceScope = "system") -> dict[str, str]:
     return found
 
 
-def point_cluster_key(old: str, new: str) -> tuple[list[Path], list[Path]]:
+def _same_path(a: str, b: str) -> bool:
+    """Equal absolute paths after ``normpath``. systemd's ``EnvironmentFile``
+    expands neither ``~`` nor a relative path, so one is never a match."""
+    if not (os.path.isabs(a) and os.path.isabs(b)):
+        return False
+    return os.path.normpath(a) == os.path.normpath(b)
+
+
+def point_cluster_key(old: str, new: str) -> tuple[list[Path], list[Path], list[Path]]:
     """Point ``SPARK_PULSE_CLUSTER_KEY_FILE`` in the env files at ``new`` (#442).
 
-    Only a line that names ``old`` is rewritten. Returns ``(changed, failed)``;
-    a file this user may not write is reported, never forced.
+    Only a line whose value resolves to the same path as ``old`` is rewritten.
+    Returns ``(changed, failed, unmatched)``: a file this user may not write is
+    reported, never forced, and a file that sets the variable to something
+    else, a relative one and one starting with ``~`` included (systemd expands
+    neither), is listed so the operator can say where it points.
     """
     changed: list[Path] = []
     failed: list[Path] = []
+    unmatched: list[Path] = []
     for scope in ("system", "user"):
         path = _get_env_file(scope)
         try:
             lines = path.read_text().splitlines(keepends=True)
         except OSError:
             continue
-        out, hit = [], False
+        out, hit, other = [], False, False
         for line in lines:
             key, _, value = line.partition("=")
-            if key.strip() == "SPARK_PULSE_CLUSTER_KEY_FILE" and (
-                parse_env_value(value) == old
-            ):
+            named = key.strip() == "SPARK_PULSE_CLUSTER_KEY_FILE"
+            if named and _same_path(parse_env_value(value), old):
                 out.append(render_env_line(key.strip(), new))
                 hit = True
             else:
+                other = other or named
                 out.append(line)
         if not hit:
+            if other:
+                unmatched.append(path)
             continue
         try:
             _write_env_file(path, "".join(out), private=True, system=scope == "system")
             changed.append(path)
         except OSError:
             failed.append(path)
-    return changed, failed
+    return changed, failed, unmatched
 
 
 def _write_env_file(path: Path, content: str, *, private: bool, system: bool) -> None:
