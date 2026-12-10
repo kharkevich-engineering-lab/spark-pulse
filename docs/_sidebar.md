@@ -38,3 +38,4 @@
 - **Contributing**
   - [Development](/development.md)
   - [Design notes](/reference/design-notes.md)
+  - [eBPF on the Spark kernels](/research/ebpf-kernel-matrix.md)
