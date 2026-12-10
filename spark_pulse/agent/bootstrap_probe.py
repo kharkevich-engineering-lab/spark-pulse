@@ -105,18 +105,56 @@ _PASSWORD_REQUIRED = ("a password is required", "a terminal is required")
 _BAD_PASSWORD = ("sorry, try again", "incorrect password")
 
 
-def _sudoers_arg_matches(pattern: str, arg: str) -> bool:
-    """One argument against one sudoers pattern.
+def _glob_to_regex(pattern: str, *, slash: bool) -> str:
+    """An fnmatch pattern as a regex; with ``slash`` false no wildcard matches ``/``."""
+    any_char = "." if slash else "[^/]"
+    out: list[str] = []
+    i = 0
+    while i < len(pattern):
+        char = pattern[i]
+        i += 1
+        if char == "*":
+            out.append(f"{any_char}*")
+        elif char == "?":
+            out.append(any_char)
+        elif char == "[":
+            end = pattern.find(
+                "]", i + 1 if pattern[i : i + 1] in ("!", "^") else i + 1
+            )
+            if end == -1:
+                out.append(re.escape(char))
+                continue
+            body = pattern[i:end]
+            i = end + 1
+            negate = body[:1] in ("!", "^")
+            if negate:
+                body = body[1:]
+            body = body.replace("\\", "\\\\")
+            out.append(
+                f"[{'^' if negate else ''}{body}{'' if slash or not negate else '/'}]"
+            )
+        else:
+            out.append(re.escape(char))
+    return "".join(out)
 
-    Matched per argument, as the pre-check must not say yes where sudo says no:
-    ``*`` stands for any run of characters other than a space or a ``/`` (so it
-    never spans arguments or directories), and ``?`` and ``[`` are ordinary
-    characters here, not classes. Everything else is literal.
+
+def _sudoers_path_matches(pattern: str, path: str) -> bool:
+    """A command path against a sudoers one: wildcards never match ``/``."""
+    return re.fullmatch(_glob_to_regex(pattern, slash=False), path) is not None
+
+
+def _sudoers_args_match(pattern: str, args: str) -> bool:
+    """The arguments, joined by spaces, against a sudoers argument pattern.
+
+    As sudoers(5) does, with fnmatch over the whole string: ``*`` matches
+    spaces and slashes, ``?`` and ``[...]`` are wildcards. No pattern allows any
+    arguments, and ``""`` allows none.
     """
-    expression = "".join(
-        "[^ /]*" if char == "*" else re.escape(char) for char in pattern
+    if pattern == '""':
+        return args == ""
+    return (
+        re.fullmatch(_glob_to_regex(pattern, slash=True), args, re.DOTALL) is not None
     )
-    return re.fullmatch(expression, arg) is not None
 
 
 @dataclass(frozen=True)
@@ -170,39 +208,22 @@ class SudoCapability:
             return False
         if not argv:
             return False
+        arg_string = " ".join(argv[1:])
         for rule in self.passwordless_commands:
-            try:
-                rule_argv = shlex.split(rule)
-            except ValueError:
-                rule_argv = rule.split()
-            if not rule_argv:
+            parts = rule.split(None, 1)
+            if not parts:
                 continue
-            asked = list(argv)
+            rule_path = parts[0]
+            rule_args = parts[1].strip() if len(parts) > 1 else None
+            asked = argv[0]
             # ``sudo -l`` spells a program by its absolute path, and the
             # installer asks about the bare name it runs (``install -m ...``):
-            # the same program, so the argv is read as the rule spells it.
-            # Rebuilt from the parsed argv, never sliced from the raw text.
-            if (
-                rule_argv[0].startswith("/")
-                and not asked[0].startswith("/")
-                and posixpath.basename(rule_argv[0]) == asked[0]
-            ):
-                asked[0] = rule_argv[0]
-            # A rule that is a bare path is "this program, any arguments".
-            if len(rule_argv) == 1:
-                if asked[0] == rule_argv[0]:
-                    return True
+            # the same program, so the name is read as the rule spells it.
+            if rule_path.startswith("/") and not asked.startswith("/"):
+                asked = posixpath.dirname(rule_path) + "/" + asked
+            if not _sudoers_path_matches(rule_path, asked):
                 continue
-            # A final bare ``*`` is the rule's "and anything after", the one
-            # place a wildcard spans arguments; every other pattern is held to
-            # its own argument.
-            head = rule_argv[:-1] if rule_argv[-1] == "*" else rule_argv
-            rest_free = rule_argv[-1] == "*"
-            if len(asked) < len(head) or (not rest_free and len(asked) != len(head)):
-                continue
-            if all(
-                _sudoers_arg_matches(pattern, arg) for pattern, arg in zip(head, asked)
-            ):
+            if rule_args is None or _sudoers_args_match(rule_args, arg_string):
                 return True
         return False
 

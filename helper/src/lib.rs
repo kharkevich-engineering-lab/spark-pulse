@@ -408,7 +408,7 @@ mod testutil {
                         "{} is still busy after 10s",
                         path.display()
                     );
-                    std::thread::yield_now()
+                    std::thread::sleep(std::time::Duration::from_millis(5))
                 }
                 _ => break,
             }

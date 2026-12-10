@@ -1291,7 +1291,8 @@ async def _run_helper_installer(
         # Every sudo step is checked before the first one runs: a partial
         # policy that allowed ``mktemp`` and nothing after it would leave a
         # root-owned directory behind. The directory's name is not known yet,
-        # so the ones that name it are checked in the shape ``mktemp`` makes.
+        # so the ones that name it, the removal included, are checked in the
+        # shape ``mktemp`` makes, before anything is created.
         for command in (make, *commands_in(f"{HELPER_ROOT_DIR}.XXXXXX")):
             if not runner.can(command):
                 return skipped(
@@ -1315,7 +1316,9 @@ async def _run_helper_installer(
                     return skipped(
                         "skipped",
                         "no root through systemd for `install-helper`: "
-                        + runner.why_not(command),
+                        + runner.why_not(command)
+                        + f"; the directory {root_dir} was made and may be "
+                        f"left: sudo rm -rf {shlex.quote(root_dir)}",
                     )
             put = await runner.run(
                 put_command,

@@ -2618,6 +2618,8 @@ mod tests {
         for name in &names {
             assert!(!name.exists(), "{} was left", name.display());
         }
+        let left: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().collect();
+        assert!(left.is_empty(), "unexpected entries remain: {left:?}");
     }
 
     #[tokio::test]

@@ -1796,7 +1796,7 @@ fn a_leftover_root_copy_is_reported_when_the_helper_printed_no_json_too() {
     assert!(said.contains(&left), "{said}");
     let fine = Outcome {
         code: 0,
-        stdout: "{}".into(),
+        stdout: serde_json::to_string(&HelperReport::default()).unwrap(),
         stderr: String::new(),
     };
     let read = report_of(fine, Some(left.clone())).unwrap();
