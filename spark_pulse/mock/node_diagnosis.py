@@ -443,7 +443,16 @@ class _Reads:
         ]
 
     def _boot_epoch(self) -> int:
-        return int(time.time()) - self.node.signals.uptime_seconds
+        # The simulated node's journal is stamped from its own fixed clock
+        # (``node_signals.NOW``), so its boot is read on that clock too:
+        # against the wall clock, every stamped Xid would fall "before boot"
+        # once the real date passed it.
+        from datetime import timezone
+
+        from spark_pulse.mock.node_signals import NOW
+
+        booted = NOW.replace(tzinfo=timezone.utc).timestamp()
+        return int(booted) - self.node.signals.uptime_seconds
 
     def gpu_xid(self) -> list[Finding]:
         code, log = self._run(
