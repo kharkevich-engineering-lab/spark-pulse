@@ -1,0 +1,451 @@
+{
+  "build": {
+    "arch": "aarch64",
+    "target_env": "gnu"
+  },
+  "calls": [
+    {
+      "call": "driver_version",
+      "micros": 67,
+      "status": "ok",
+      "value": "580.173.02"
+    },
+    {
+      "call": "cuda_driver_version",
+      "micros": 47,
+      "status": "ok",
+      "value": 13000
+    },
+    {
+      "call": "device_count",
+      "micros": 39,
+      "status": "ok",
+      "value": 1
+    },
+    {
+      "call": "name",
+      "micros": 62,
+      "status": "ok",
+      "value": "NVIDIA GB10"
+    },
+    {
+      "call": "uuid",
+      "micros": 60,
+      "status": "ok",
+      "value": "GPU-redacted"
+    },
+    {
+      "call": "architecture",
+      "micros": 39,
+      "status": "ok",
+      "value": "Blackwell"
+    },
+    {
+      "call": "cuda_compute_capability",
+      "micros": 41,
+      "status": "ok",
+      "value": {
+        "major": 12,
+        "minor": 1
+      }
+    },
+    {
+      "call": "memory_info_v1",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 46,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "memory_info_v2",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 37,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "bar1_memory_info",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 1008,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "utilization_rates",
+      "micros": 39,
+      "status": "ok",
+      "value": {
+        "gpu": 0,
+        "memory": 0
+      }
+    },
+    {
+      "call": "temperature_gpu_c",
+      "micros": 35,
+      "status": "ok",
+      "value": 51
+    },
+    {
+      "call": "fan_speed_percent",
+      "detail": "a supplied argument was invalid",
+      "error_code": "InvalidArg",
+      "micros": 1187,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "power_usage_mw",
+      "micros": 36,
+      "status": "ok",
+      "value": 5311
+    },
+    {
+      "call": "power_limit_mw",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 2314,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "enforced_power_limit_mw",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 37,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "total_energy_consumption_mj",
+      "micros": 2996,
+      "status": "ok",
+      "value": 33248353135
+    },
+    {
+      "call": "clock_graphics_mhz",
+      "micros": 37,
+      "status": "ok",
+      "value": 208
+    },
+    {
+      "call": "clock_sm_mhz",
+      "micros": 34,
+      "status": "ok",
+      "value": 208
+    },
+    {
+      "call": "clock_video_mhz",
+      "micros": 32,
+      "status": "ok",
+      "value": 591
+    },
+    {
+      "call": "clock_memory_mhz",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 51,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "max_clock_graphics_mhz",
+      "micros": 8898,
+      "status": "ok",
+      "value": 3003
+    },
+    {
+      "call": "max_clock_sm_mhz",
+      "micros": 6265,
+      "status": "ok",
+      "value": 3003
+    },
+    {
+      "call": "max_clock_video_mhz",
+      "micros": 6563,
+      "status": "ok",
+      "value": 3003
+    },
+    {
+      "call": "max_clock_memory_mhz",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 71,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "performance_state",
+      "micros": 139,
+      "status": "ok",
+      "value": "Eight"
+    },
+    {
+      "call": "supported_clocks_event_reasons",
+      "micros": 71,
+      "status": "ok",
+      "value": {
+        "hex": "0x1ff",
+        "mask": 511
+      }
+    },
+    {
+      "call": "current_clocks_event_reasons",
+      "micros": 139,
+      "status": "ok",
+      "value": {
+        "hex": "0x0",
+        "mask": 0
+      }
+    },
+    {
+      "call": "ecc_mode",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 4684,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "ecc_errors_corrected_aggregate",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 1157,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "ecc_errors_uncorrected_aggregate",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 86,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "pcie_link_gen",
+      "micros": 1640,
+      "status": "ok",
+      "value": 1
+    },
+    {
+      "call": "pcie_link_width",
+      "micros": 151,
+      "status": "ok",
+      "value": 1
+    },
+    {
+      "call": "pcie_throughput_tx_kbs",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 1439,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "pcie_throughput_rx_kbs",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 1485,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "nvlink_link0_active",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 154,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "c2c_mode_info",
+      "micros": 1219,
+      "status": "ok",
+      "value": {
+        "is_c2c_enabled": true
+      }
+    },
+    {
+      "call": "persistence_mode",
+      "micros": 832,
+      "status": "ok",
+      "value": true
+    },
+    {
+      "call": "compute_mode",
+      "micros": 418,
+      "status": "ok",
+      "value": "Default"
+    },
+    {
+      "call": "accounting_mode",
+      "micros": 696,
+      "status": "ok",
+      "value": false
+    },
+    {
+      "call": "set_persistence_mode_unchanged",
+      "micros": 1490,
+      "status": "ok",
+      "value": {
+        "wrote": true
+      }
+    },
+    {
+      "call": "set_compute_mode_unchanged",
+      "micros": 1622,
+      "status": "ok",
+      "value": {
+        "wrote": "Default"
+      }
+    },
+    {
+      "call": "set_accounting_mode_unchanged",
+      "micros": 1173,
+      "status": "ok",
+      "value": {
+        "wrote": false
+      }
+    },
+    {
+      "call": "running_compute_processes",
+      "micros": 190,
+      "status": "ok",
+      "value": []
+    },
+    {
+      "call": "running_graphics_processes",
+      "micros": 76,
+      "status": "ok",
+      "value": []
+    },
+    {
+      "call": "process_utilization",
+      "detail": "a query to find an object was unsuccessful",
+      "error_code": "NotFound",
+      "micros": 5990,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "supported_event_types",
+      "micros": 77,
+      "status": "ok",
+      "value": {
+        "bits": 412,
+        "names": [
+          "CRITICAL_XID_ERROR",
+          "PSTATE_CHANGE",
+          "CLOCK_CHANGE"
+        ]
+      }
+    },
+    {
+      "call": "event_register_critical_xid_error",
+      "micros": 3616,
+      "status": "ok",
+      "value": {
+        "registered": true
+      }
+    },
+    {
+      "call": "event_register_single_bit_ecc_error",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 71,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "event_register_double_bit_ecc_error",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 41,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "event_register_pstate_change",
+      "micros": 3106,
+      "status": "ok",
+      "value": {
+        "registered": true
+      }
+    },
+    {
+      "call": "event_register_clock_change",
+      "micros": 3285,
+      "status": "ok",
+      "value": {
+        "registered": true
+      }
+    },
+    {
+      "call": "event_wait",
+      "micros": 830144,
+      "status": "ok",
+      "value": {
+        "event": "EventTypes(CLOCK_CHANGE)",
+        "registered": [
+          "CRITICAL_XID_ERROR",
+          "PSTATE_CHANGE",
+          "CLOCK_CHANGE"
+        ],
+        "skipped": [
+          {
+            "error_code": "NotSupported",
+            "type": "SINGLE_BIT_ECC_ERROR"
+          },
+          {
+            "error_code": "NotSupported",
+            "type": "DOUBLE_BIT_ECC_ERROR"
+          }
+        ],
+        "timed_out": false
+      }
+    }
+  ],
+  "cost": {
+    "first_poll_micros": 26917,
+    "init_micros": 5068,
+    "steady_poll_max_micros": 4828,
+    "steady_poll_median_micros": 2986,
+    "steady_poll_micros": 2696
+  },
+  "device_index": 0,
+  "driver": {
+    "cuda": 13000,
+    "version": "580.173.02"
+  },
+  "euid": 0,
+  "host": "spark-b",
+  "init": {
+    "micros": 5068,
+    "ok": true
+  },
+  "init_missing_library": {
+    "detail": "a libloading error occurred: libnvidia-ml-absent.so.9: cannot open shared object file: No such file or directory",
+    "error_code": "LibloadingError",
+    "micros": 43,
+    "ok": false
+  },
+  "kernel": "7.0.0-1019-nvidia",
+  "lib": "libnvidia-ml.so.1",
+  "nvidia_smi_compute_apps": {
+    "exit_code": 0,
+    "micros": 22805,
+    "ok": true,
+    "raw": "",
+    "rows": [],
+    "stderr": ""
+  },
+  "role": "root",
+  "schema_version": 1,
+  "tool": "nvml_dump",
+  "transcribed": false,
+  "try_set": true,
+  "uid": 0
+}
