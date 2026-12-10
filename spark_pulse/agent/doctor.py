@@ -2078,7 +2078,12 @@ async def _settle_skipped(
         real = (
             again is not None and again.tuning is not None and again.status != "unknown"
         )
-        if direction == "restore" and not info.get("applied"):
+        if (
+            direction == "restore"
+            and finding.tuning is not None
+            and finding.status != "unknown"
+            and info.get("applied") is False
+        ):
             # ``info`` is the pre-treat reading: a setting that was never
             # applied has nothing to restore, whatever the re-read says.
             report.repairs.append(

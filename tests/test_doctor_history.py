@@ -392,3 +392,18 @@ async def test_a_newer_history_write_waits_for_an_older_one_still_running(monkey
     release.set()
     await asyncio.gather(first, second)
     assert order == [("start", 1), ("end", 1), ("start", 2), ("end", 2)]
+
+
+def test_an_older_history_reading_never_commits_after_a_newer_one(monkeypatch):
+    from spark_pulse.routers import nodes as nodes_router
+
+    written = []
+    monkeypatch.setattr(
+        nodes_router.tools.doctor_history,
+        "record_diagnose",
+        lambda node_id, payload, **_c: written.append(payload["n"]),
+    )
+    # The newer reading (seq 2) wins the lock first; the older one runs after.
+    nodes_router._write_history("n7", {"n": 2}, {}, 2)
+    nodes_router._write_history("n7", {"n": 1}, {}, 1)
+    assert written == [2]

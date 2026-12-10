@@ -906,3 +906,33 @@ async def test_a_skipped_restore_of_a_setting_never_applied_is_settled_as_nothin
     assert done.applied
     assert ("restored" in done.detail) is was_applied
     assert ("nothing to restore" in done.detail) is (not was_applied)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tuning,status",
+    [({"id": "x"}, "ok"), ({"id": "x", "applied": False}, "unknown")],
+)
+async def test_a_skipped_restore_without_a_real_reading_goes_on_to_ssh(
+    monkeypatch, tuning, status
+):
+    from spark_pulse.agent import doctor
+    from spark_pulse.agent.doctor import DoctorReport, Finding
+
+    async def fake_diagnose(*_a, **_k):
+        return DoctorReport(node_id="n"), None
+
+    monkeypatch.setattr(doctor, "_diagnose", fake_diagnose)
+    report = DoctorReport(node_id="n")
+    finding = Finding("tuning-x", status, "d", tuning=tuning)
+    retry = await doctor._settle_skipped(
+        None,
+        "n",
+        [(finding, "restore", "shown", 1)],
+        report,
+        access=None,
+        connector=None,
+        auth_enabled=False,
+    )
+    assert report.repairs == []
+    assert retry == [(finding, "restore")]

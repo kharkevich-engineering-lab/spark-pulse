@@ -73,12 +73,22 @@ _HISTORY_QUEUED: dict[str, tuple[dict[str, Any], dict[str, str]]] = {}
 
 _HISTORY_LOCKS: dict[str, threading.Lock] = {}
 
+#: Per node: the sequence number handed to the latest reading queued, and the
+#: highest one already written. A lock is not FIFO, so a reading that gets it
+#: after a newer one has been written is skipped rather than committed last.
+_HISTORY_SEQ: dict[str, int] = {}
+_HISTORY_WRITTEN: dict[str, int] = {}
 
-def _write_history(node_id: str, payload: dict[str, Any], caller: dict[str, str]):
-    """The write itself, one at a time per node: a thread cannot be stopped, so
-    a newer reading waits for an older one still running and commits after it."""
+
+def _write_history(
+    node_id: str, payload: dict[str, Any], caller: dict[str, str], seq: int
+):
+    """The write itself, one at a time per node and never older over newer."""
     with _HISTORY_LOCKS.setdefault(node_id, threading.Lock()):
+        if seq < _HISTORY_WRITTEN.get(node_id, 0):
+            return
         tools.doctor_history.record_diagnose(node_id, payload, **caller)
+        _HISTORY_WRITTEN[node_id] = seq
 
 
 def _start_history_write(
@@ -86,14 +96,15 @@ def _start_history_write(
 ) -> "asyncio.Future[None]":
     """Write one reading off the request; on finishing, write the queued one."""
     _HISTORY_PENDING.add(node_id)
+    seq = _HISTORY_SEQ[node_id] = _HISTORY_SEQ.get(node_id, 0) + 1
     write = asyncio.ensure_future(
-        asyncio.to_thread(_write_history, node_id, payload, caller)
+        asyncio.to_thread(_write_history, node_id, payload, caller, seq)
     )
     # The limit only reports: the slot is released when the thread has finished.
     watchdog = asyncio.get_running_loop().call_later(
         HISTORY_WRITE_LIMIT_SECONDS,
         lambda: logger.warning(
-            "the doctor's history write for %s gave up waiting after %ds",
+            "the doctor's history write for %s is still running after %ds",
             node_id,
             HISTORY_WRITE_LIMIT_SECONDS,
         ),
