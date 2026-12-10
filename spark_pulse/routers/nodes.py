@@ -62,6 +62,38 @@ HISTORY_WRITE_SECONDS = 2.0
 #: Nodes whose history write of a read has not finished yet.
 _HISTORY_PENDING: set[str] = set()
 
+#: The latest reading that arrived while a write for its node was pending;
+#: it is written when that one finishes, so a changed reading is never dropped.
+_HISTORY_QUEUED: dict[str, tuple[dict[str, Any], dict[str, str]]] = {}
+
+
+def _start_history_write(
+    node_id: str, payload: dict[str, Any], caller: dict[str, str]
+) -> "asyncio.Future[None]":
+    """Write one reading off the request; on finishing, write the queued one."""
+    _HISTORY_PENDING.add(node_id)
+    write = asyncio.ensure_future(
+        asyncio.to_thread(
+            tools.doctor_history.record_diagnose, node_id, payload, **caller
+        )
+    )
+
+    def _done(f: "asyncio.Future[None]") -> None:
+        _HISTORY_PENDING.discard(node_id)
+        queued = _HISTORY_QUEUED.pop(node_id, None)
+        if f.cancelled():
+            return
+        if f.exception() is not None:
+            logger.warning(
+                "the doctor's history write for %s failed: %s", node_id, f.exception()
+            )
+        if queued is not None:
+            _start_history_write(node_id, *queued)
+
+    write.add_done_callback(_done)
+    return write
+
+
 router = APIRouter(prefix="/api/nodes", tags=["nodes"])
 
 
@@ -994,20 +1026,12 @@ async def diagnose_node(node_id: str, request: Request):
     payload = {**report.to_dict(), "node_id": node.id}
     # The history is kept off the request: a locked database must not stall
     # the dialog, so the write is bounded and a late one finishes by itself.
-    # While one write for this node is still pending, none is queued behind it:
-    # the pending one is what a stuck database would otherwise pile up.
+    # While one write for this node is still pending, the latest reading waits
+    # behind it (one slot, so a stuck database cannot pile writes up).
     if node.id in _HISTORY_PENDING:
+        _HISTORY_QUEUED[node.id] = (payload, _caller(request))
         return payload
-    _HISTORY_PENDING.add(node.id)
-    write = asyncio.ensure_future(
-        asyncio.to_thread(
-            tools.doctor_history.record_diagnose,
-            node.id,
-            payload,
-            **_caller(request),
-        )
-    )
-    write.add_done_callback(lambda _f, key=node.id: _HISTORY_PENDING.discard(key))
+    write = _start_history_write(node.id, payload, _caller(request))
     try:
         await asyncio.wait_for(asyncio.shield(write), HISTORY_WRITE_SECONDS)
     except asyncio.TimeoutError:
@@ -1128,7 +1152,7 @@ async def treat_node(
             node.id,
             str(exc) or exc.__class__.__name__,
             scrub=[sudo_password or ""],
-            touched=bool(progress.get("steps_started")),
+            touched=progress.get("steps_started", True),
             **_caller(request),
         )
         tools.doctor_history.publish(node.id, "treat failed")

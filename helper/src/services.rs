@@ -42,6 +42,8 @@ const MANAGED_LABEL: &str = "spark-pulse.managed=true";
 const SOCKET_WAIT: Duration = Duration::from_secs(5);
 /// The most of Docker's answer that is read.
 const ANSWER_LIMIT: u64 = 1 << 20;
+/// Room for the status line and headers beyond the body's own limit.
+const HEAD_ALLOWANCE: u64 = 16 << 10;
 /// How far out the user-manager restart is queued: long enough for this reply
 /// to reach the agent's caller before the agent goes down with the manager.
 const RESTART_AFTER: &str = "--on-active=2s";
@@ -108,20 +110,41 @@ pub fn managed_running(socket: &Path) -> Result<u32, String> {
         .map_err(|e| format!("cannot ask Docker: {e}"))?;
     let mut answer = Vec::new();
     stream
-        .take(ANSWER_LIMIT)
+        .take(ANSWER_LIMIT + HEAD_ALLOWANCE + 1)
         .read_to_end(&mut answer)
         .map_err(|e| format!("Docker did not answer: {e}"))?;
-    // A body that filled the limit may have been cut short: unknown, never a
-    // count of the part that fit.
-    if answer.len() as u64 >= ANSWER_LIMIT {
+    // Measured on the raw bytes: the lossy string's length is not the wire's.
+    let too_long_head = || "Docker's answer headers are longer than allowed".to_string();
+    let Some(split) = answer.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Err(if answer.len() as u64 > HEAD_ALLOWANCE {
+            too_long_head()
+        } else {
+            "Docker's answer was not HTTP".to_string()
+        });
+    };
+    if split as u64 > HEAD_ALLOWANCE {
+        return Err(too_long_head());
+    }
+    // A body past the limit may have been cut short: unknown, never a count
+    // of the part that fit. Only the body counts against it, not the headers.
+    if (answer.len() - split - 4) as u64 > ANSWER_LIMIT {
         return Err(format!(
             "Docker's list of containers is longer than {ANSWER_LIMIT} bytes"
         ));
     }
-    let text = String::from_utf8_lossy(&answer);
-    let (head, body) = text
-        .split_once("\r\n\r\n")
-        .ok_or_else(|| "Docker's answer was not HTTP".to_string())?;
+    let head = String::from_utf8_lossy(&answer[..split]).into_owned();
+    let body = String::from_utf8_lossy(&answer[split + 4..]).into_owned();
+    let (head, body) = (head.as_str(), body.as_str());
+    // The body is read as one piece; a chunked one carries size lines that are
+    // not JSON, so it is refused rather than miscounted.
+    if head.lines().skip(1).any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && value.to_ascii_lowercase().contains("chunked")
+        })
+    }) {
+        return Err("Docker answered with a chunked body, which is not read".to_string());
+    }
     let status = head.lines().next().unwrap_or("");
     if !status.contains(" 200 ") {
         return Err(format!("Docker answered {status:?}"));
@@ -576,6 +599,25 @@ mod tests {
         assert!(why.contains("longer than"), "{why}");
         let err = RestartDocker::run(&proto::RestartDocker { force: false }, &env).unwrap_err();
         assert_eq!(err.kind, FailureKind::NeedsDecision as i32, "{err:?}");
+    }
+
+    #[test]
+    fn a_chunked_answer_is_refused_not_miscounted() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_in(dir.path());
+        let listener = std::os::unix::net::UnixListener::bind(&env.docker_socket).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n[]\r\n0\r\n\r\n",
+                );
+            }
+        });
+        let why = managed_running(&env.docker_socket).unwrap_err();
+        assert!(why.contains("chunked"), "{why}");
     }
 
     #[test]

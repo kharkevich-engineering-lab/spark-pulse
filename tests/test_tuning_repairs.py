@@ -8,6 +8,8 @@ the SSH path kept as the fallback.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from spark_pulse.agent import doctor, doctor_repairs, helper_pb2, node_tuning
@@ -502,3 +504,109 @@ async def test_a_first_step_that_changed_nothing_still_falls_back_to_ssh(
     repair = next(r for r in treated.repairs if r.check == "tuning-watermark-boost")
     assert repair.applied and repair.via != "helper", repair.detail
     assert treated.get("tuning-watermark-boost").tuning["applied"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_reply_for_a_target_the_node_lacks_is_applied_after_a_reread(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    _, node_id = await enrolled(
+        agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    )
+
+    async def nothing_ran(self, unit, request, timeout=None):
+        from spark_pulse.agent import agent_pb2
+
+        asked = helper_pb2.HelperRequest.FromString(request).set_tuning
+        reply = helper_pb2.HelperReply(
+            tuning_set=helper_pb2.TuningSet(
+                id=asked.id, direction=asked.direction, steps_run=0, steps_skipped=2
+            )
+        )
+        return agent_pb2.HelperAnswer(reply=reply.SerializeToString())
+
+    monkeypatch.setattr(NodeOperations, "invoke_helper", nothing_ran)
+
+    real = doctor._diagnose
+    calls = []
+
+    async def second_read_passes(server, nid, **kwargs):
+        calls.append(kwargs.get("tunings"))
+        report, env = await real(server, nid, **kwargs)
+        if len(calls) > 1:
+            found = report.get("tuning-bluetooth")
+            if found is not None:
+                report.findings[report.findings.index(found)] = dataclasses.replace(
+                    found, status="ok"
+                )
+        return report, env
+
+    monkeypatch.setattr(doctor, "_diagnose", second_read_passes)
+    treated = await treat(
+        agent_server,
+        node_id,
+        access=None,
+        tunings=ALL,
+        apply=["bluetooth"],
+        auth_enabled=True,
+    )
+    repair = next(r for r in treated.repairs if r.check == "tuning-bluetooth")
+    assert repair.applied and repair.via == "helper", repair
+    assert "not on the node" in repair.detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("breakage", ["unknown", "no_tuning"])
+async def test_a_reread_that_is_not_a_real_reading_does_not_count_as_done(
+    agent_server,
+    agent_fleet,
+    agent_bundle,
+    tmp_path,
+    helper_fleet,
+    monkeypatch,
+    breakage,
+):
+    _, node_id = await enrolled(
+        agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    )
+
+    async def nothing_ran(self, unit, request, timeout=None):
+        from spark_pulse.agent import agent_pb2
+
+        asked = helper_pb2.HelperRequest.FromString(request).set_tuning
+        reply = helper_pb2.HelperReply(
+            tuning_set=helper_pb2.TuningSet(
+                id=asked.id, direction=asked.direction, steps_run=0, steps_skipped=2
+            )
+        )
+        return agent_pb2.HelperAnswer(reply=reply.SerializeToString())
+
+    monkeypatch.setattr(NodeOperations, "invoke_helper", nothing_ran)
+    real = doctor._diagnose
+    calls = []
+
+    async def broken_reread(server, nid, **kwargs):
+        calls.append(1)
+        report, env = await real(server, nid, **kwargs)
+        if len(calls) > 1:
+            found = report.get("tuning-bluetooth")
+            if found is not None:
+                change = (
+                    {"status": "unknown"} if breakage == "unknown" else {"tuning": None}
+                )
+                report.findings[report.findings.index(found)] = dataclasses.replace(
+                    found, **change
+                )
+        return report, env
+
+    monkeypatch.setattr(doctor, "_diagnose", broken_reread)
+    treated = await treat(
+        agent_server,
+        node_id,
+        access=None,
+        tunings=ALL,
+        apply=["bluetooth"],
+        auth_enabled=True,
+    )
+    repair = next(r for r in treated.repairs if r.check == "tuning-bluetooth")
+    assert not repair.applied, repair

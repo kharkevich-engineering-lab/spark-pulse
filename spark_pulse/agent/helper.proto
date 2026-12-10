@@ -526,6 +526,10 @@ message GpuPersistenceSet {
   string observed = 2;
   // The unit was enabled but the mode stayed off, so the flag was run too.
   bool flag_run = 3;
+  // systemd did not answer about the unit (timeout, bus error), so the flag
+  // was used without knowing whether the unit exists: the mode is not
+  // known to survive a reboot.
+  bool manager_unanswered = 4;
 }
 
 // `timedatectl set-ntp true|false`, then a read of the answer back. Reversible;
