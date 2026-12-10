@@ -330,3 +330,36 @@ def test_a_treat_that_never_reached_the_node_says_nothing_was_changed():
 def test_a_treat_that_failed_after_repairs_began_says_it_may_have_changed_the_node():
     assert dh.record_treat_failure("n1", "dropped", touched=True)
     assert "may have been changed" in dh.history("n1")["events"][0]["detail"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_history_write_still_starts_the_queued_reading(monkeypatch):
+    import asyncio
+
+    from spark_pulse.routers import nodes as nodes_router
+
+    started = asyncio.Event()
+    written = []
+
+    def record(node_id, payload, **_caller):
+        written.append(payload["n"])
+
+    monkeypatch.setattr(nodes_router.tools.doctor_history, "record_diagnose", record)
+    real_to_thread = asyncio.to_thread
+    calls = {"n": 0}
+
+    async def fake_to_thread(fn, *a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            started.set()
+            await asyncio.Event().wait()
+        return await real_to_thread(fn, *a, **k)
+
+    monkeypatch.setattr(nodes_router.asyncio, "to_thread", fake_to_thread)
+    write = nodes_router._start_history_write("n1", {"n": 1}, {})
+    await started.wait()
+    nodes_router._HISTORY_QUEUED["n1"] = ({"n": 2}, {})
+    write.cancel()
+    await asyncio.sleep(0.2)
+    assert written == [2]
+    assert "n1" not in nodes_router._HISTORY_PENDING

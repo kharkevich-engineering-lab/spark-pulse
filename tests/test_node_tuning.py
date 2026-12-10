@@ -871,3 +871,34 @@ async def test_a_command_line_without_splash_reads_as_applied(
 
     assert found.get("tuning-splash").status == "ok"
     assert found.get("tuning-splash").tuning["applied"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("was_applied,restored", [(False, False), (True, True)])
+async def test_a_skipped_restore_is_reported_only_for_a_setting_that_was_applied(
+    monkeypatch, was_applied, restored
+):
+    from spark_pulse.agent import doctor
+    from spark_pulse.agent.doctor import DoctorReport, Finding
+
+    def finding(applied):
+        return Finding("tuning-x", "ok", "d", tuning={"id": "x", "applied": applied})
+
+    async def fake_diagnose(*_a, **_k):
+        report = DoctorReport(node_id="n")
+        report.add(finding(False))
+        return report, None
+
+    monkeypatch.setattr(doctor, "_diagnose", fake_diagnose)
+    report = DoctorReport(node_id="n")
+    retry = await doctor._settle_skipped(
+        None,
+        "n",
+        [(finding(was_applied), "restore", "shown", 1)],
+        report,
+        access=None,
+        connector=None,
+        auth_enabled=False,
+    )
+    assert bool(report.repairs) is restored
+    assert bool(retry) is not restored

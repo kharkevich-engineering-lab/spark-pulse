@@ -59,6 +59,9 @@ logger = logging.getLogger(__name__)
 #: Seconds the dialog waits on the history write of a read before answering.
 HISTORY_WRITE_SECONDS = 2.0
 
+#: Seconds an off-request history write may run before it is given up on.
+HISTORY_WRITE_LIMIT_SECONDS = 30.0
+
 #: Nodes whose history write of a read has not finished yet.
 _HISTORY_PENDING: set[str] = set()
 
@@ -73,17 +76,19 @@ def _start_history_write(
     """Write one reading off the request; on finishing, write the queued one."""
     _HISTORY_PENDING.add(node_id)
     write = asyncio.ensure_future(
-        asyncio.to_thread(
-            tools.doctor_history.record_diagnose, node_id, payload, **caller
+        asyncio.wait_for(
+            asyncio.to_thread(
+                tools.doctor_history.record_diagnose, node_id, payload, **caller
+            ),
+            HISTORY_WRITE_LIMIT_SECONDS,
         )
     )
 
     def _done(f: "asyncio.Future[None]") -> None:
         _HISTORY_PENDING.discard(node_id)
         queued = _HISTORY_QUEUED.pop(node_id, None)
-        if f.cancelled():
-            return
-        if f.exception() is not None:
+        # A cancelled write still hands over to the queued, newer reading.
+        if not f.cancelled() and f.exception() is not None:
             logger.warning(
                 "the doctor's history write for %s failed: %s", node_id, f.exception()
             )

@@ -378,7 +378,7 @@ function Findings({ report }: { report: DoctorReport }) {
 /** Two boot times this far apart are one boot, read twice. */
 const BOOT_TOLERANCE_SECONDS = 120;
 
-type RebootOwed = { checks: string[]; bootedAt: number | null };
+type RebootOwed = { nodeId: string; checks: string[]; bootedAt: number | null };
 
 /** A fresh answer settles what is still owed a reboot: nothing once the node
  *  has booted since, and after a plain diagnosis only the checks that still
@@ -386,7 +386,7 @@ type RebootOwed = { checks: string[]; bootedAt: number | null };
 function reconcileReboot(held: RebootOwed, next: DoctorReport, fromTreat: boolean): RebootOwed {
   const booted = next.booted_at ?? null;
   const rebooted = booted !== null && held.bootedAt !== null && booted > held.bootedAt + BOOT_TOLERANCE_SECONDS;
-  if (rebooted) return { checks: [], bootedAt: booted };
+  if (rebooted) return { nodeId: held.nodeId, checks: [], bootedAt: booted };
   if (fromTreat) return held;
   const waiting = new Set(next.findings.filter((f) => kernelFixOf(f)?.state === "pending").map((f) => f.check));
   return { ...held, checks: held.checks.filter((c) => waiting.has(c)) };
@@ -406,7 +406,9 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   // A report of another node is not this node's: it is never shown or acted on.
   const report = held && held.nodeId === node.id ? held.report : null;
   const setReport = useCallback((next: DoctorReport) => setHeld({ nodeId: node.id, report: next }), [node.id]);
-  const [loading, setLoading] = useState(true);
+  // The node whose diagnose is in flight: a late answer for another node never clears it.
+  const [loadingFor, setLoadingFor] = useState<string | null>(node.id);
+  const loading = loadingFor === node.id;
   const [repairing, setRepairing] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [changing, setChanging] = useState<string | null>(null);
@@ -415,10 +417,18 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   // The checks a repair just fixed that only take effect after a reboot. The
   // plan that said so is gone once the finding is, so it is kept from the
   // report the repair started on.
-  const [owesReboot, setOwesReboot] = useState<RebootOwed>({
+  const [owedState, setOwedState] = useState<RebootOwed>({
+    nodeId: node.id,
     checks: [],
     bootedAt: null,
   });
+  const owesReboot: RebootOwed = owedState.nodeId === node.id ? owedState : { nodeId: node.id, checks: [], bootedAt: null };
+  // A change is made against the list of the node it was made for, never another's.
+  const setOwesReboot = useCallback(
+    (forNode: string, change: (held: RebootOwed) => RebootOwed) =>
+      setOwedState((held) => change(held.nodeId === forNode ? held : { nodeId: forNode, checks: [], bootedAt: null })),
+    [],
+  );
   // Whether the password field has ever been wanted: it stays mounted across
   // the treat's answer, which may have an empty plan, so what was typed is
   // not lost and the field does not jump away under the cursor.
@@ -443,19 +453,19 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   diagnosed.current = onDiagnosed;
 
   const diagnose = useCallback(async () => {
-    setLoading(true);
+    setLoadingFor(node.id);
     setError(null);
     try {
       const next = await fetchNodeDoctor(node.id);
-      setOwesReboot((held) => reconcileReboot(held, next, false));
+      setOwesReboot(node.id, (held) => reconcileReboot(held, next, false));
       setReport(next);
       diagnosed.current?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : t("nodes.doctor.diagnoseFailed"));
     } finally {
-      setLoading(false);
+      setLoadingFor((current) => (current === node.id ? null : current));
     }
-  }, [node.id, setReport]);
+  }, [node.id, setReport, setOwesReboot]);
 
   useEffect(() => {
     void diagnose();
@@ -468,12 +478,13 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
     const needing = new Set((current?.repairs_plan ?? []).filter((p) => p.needs_reboot).map((p) => p.check));
     const done = next.repairs.filter((r) => r.applied && needing.has(r.check)).map((r) => r.check);
     if (done.length > 0) {
-      setOwesReboot((held) => ({
+      setOwesReboot(node.id, (held) => ({
+        nodeId: node.id,
         checks: [...new Set([...held.checks, ...done])],
         bootedAt: held.bootedAt ?? current?.booted_at ?? next.booted_at ?? null,
       }));
     }
-    setOwesReboot((held) => reconcileReboot(held, next, true));
+    setOwesReboot(node.id, (held) => reconcileReboot(held, next, true));
     setReport(next);
   };
 

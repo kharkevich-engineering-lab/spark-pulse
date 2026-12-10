@@ -2081,7 +2081,11 @@ async def _settle_skipped(
         if real and direction == "apply":
             passes = again.status == "ok"
         elif real:
-            passes = not (again.tuning or {}).get("applied")
+            # "Not applied" is also true of a setting that never was: only one
+            # the pre-treat reading found applied can have been restored.
+            passes = bool(info.get("applied")) and not (again.tuning or {}).get(
+                "applied"
+            )
         else:
             passes = False
         if passes:

@@ -481,6 +481,22 @@ describe("NodeDoctor", () => {
     });
   });
 
+  it("keeps the spinner of the node on screen when a late answer for the previous node arrives", async () => {
+    let answerA: (r: DoctorReport) => void = () => {};
+    let answerB: (r: DoctorReport) => void = () => {};
+    vi.mocked(fetchNodeDoctor)
+      .mockReturnValueOnce(new Promise((resolve) => (answerA = resolve)))
+      .mockReturnValueOnce(new Promise((resolve) => (answerB = resolve)));
+    const { rerender } = render(<NodeDoctor node={node({ id: "a" })} onChanged={() => {}} />);
+    rerender(<NodeDoctor node={node({ id: "b" })} onChanged={() => {}} />);
+    answerA(report({ node_id: "a" }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(screen.queryByTestId("doctor-findings")).toBeNull();
+    answerB(report({ node_id: "b" }));
+    expect(await screen.findByTestId("doctor-findings")).toBeInTheDocument();
+  });
+
   it("allows one action at a time: while one is in flight the others are shut", async () => {
     const user = userEvent.setup();
     const helperFinding: DoctorFinding = {
