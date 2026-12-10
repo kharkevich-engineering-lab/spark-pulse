@@ -232,7 +232,7 @@ def _stored(value: str, binary: bool) -> Any:
 def _lock(session: Session) -> None:
     """Keep writers out for the transaction on PostgreSQL, by locking the sealed
     tables. SQLite needs nothing here: ``rotate`` runs on a connection that took
-    the write lock itself with ``BEGIN IMMEDIATE`` (``db._step_transaction``), so
+    the write lock itself with ``BEGIN IMMEDIATE`` (``db.write_transaction``), so
     it works whatever the session has already read."""
     if session.get_bind().dialect.name != "postgresql":
         return
@@ -350,7 +350,10 @@ def rotate(
     unreadable: list[tuple[str, str]] = []
     by_table: dict[str, int] = {}
     already: dict[str, int] = {}
-    with db._step_transaction(db.engine()) as conn, Session(bind=conn) as session:
+    with (
+        db.write_transaction() as conn,
+        Session(bind=conn, join_transaction_mode="rollback_only") as session,
+    ):
         _lock(session)
         counts = _reseal_all(session, old, new, unreadable, already)
         for table, _label in unreadable:

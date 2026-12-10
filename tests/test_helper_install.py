@@ -802,7 +802,7 @@ async def test_a_removal_refused_for_the_real_directory_is_skipped_and_names_it(
     report = await install(agent_server, agent_fleet, node, shipped)
     assert report.helper["status"] == "skipped", report.helper
     assert "/var/lib/spark-pulse-installer." in report.helper["reason"]
-    assert "removal of the directory was refused" in report.helper["reason"]
+    assert "refused to remove the directory" in report.helper["reason"]
     assert "no root through systemd" not in report.helper["reason"]
 
 
@@ -987,6 +987,12 @@ def test_a_negated_class_with_a_leading_bracket_is_not_cut_short():
     assert not sudo.free_for("ls ]")
     assert sudo.free_for("cat ]") and sudo.free_for("cat a")
     assert not sudo.free_for("cat b")
+    # An escaped first member is a member, not the closing bracket.
+    escaped = SudoCapability(
+        present=True, permitted=True, passwordless_commands=("/usr/bin/ls [\\]a]",)
+    )
+    assert escaped.free_for("ls ]") and escaped.free_for("ls a")
+    assert not escaped.free_for("ls b")
 
 
 def test_a_backslash_in_a_rule_is_an_escape():

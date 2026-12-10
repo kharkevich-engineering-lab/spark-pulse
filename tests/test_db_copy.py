@@ -309,7 +309,7 @@ def test_the_target_url_may_come_from_the_environment_or_stdin(
 def test_the_stamp_verdict_is_worded_per_case():
     problem = db_copy._stamp_problem
     assert problem(str(db.SCHEMA_VERSION)) == ""
-    assert "older than" in problem("0") and "migrations" in problem("0")
+    assert "older than" in problem("0") and "start this build" in problem("0")
+    assert "no schema stamp" in problem(None)
     assert "newer than" in problem(str(db.SCHEMA_VERSION + 1))
     assert "not a version number" in problem("abc")
-    assert "not a version number" in problem(None)

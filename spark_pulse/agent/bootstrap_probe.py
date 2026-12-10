@@ -109,7 +109,7 @@ def _class_end(pattern: str, start: int) -> int:
     """The index of the ``]`` closing a class whose body starts at ``start``
     (after any ``!``/``^``), or -1. A ``]`` first in the body is a member, and a
     backslash escapes the character after it."""
-    i = start + 1
+    i = start + 2 if pattern[start : start + 1] == "\\" else start + 1
     while i < len(pattern):
         if pattern[i] == "\\":
             i += 2

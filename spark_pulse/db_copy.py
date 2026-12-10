@@ -124,11 +124,13 @@ def _stored_version(conn: Connection) -> int | None:
         return None
 
 
-def _stamp_problem(raw: object) -> str:
+def _stamp_problem(raw: str | None) -> str:
     """Why a target's stamp, read once, is not this build's version; empty when
     it is."""
+    if raw is None:
+        return "the target has no schema stamp: copy into a new, empty database"
     try:
-        stored = int(raw)  # type: ignore[arg-type]
+        stored = int(raw)
     except (TypeError, ValueError):
         return (
             f"the target's schema stamp {raw!r} is not a version number: copy "
@@ -139,9 +141,8 @@ def _stamp_problem(raw: object) -> str:
     if stored < db.SCHEMA_VERSION:
         return (
             f"the target's schema stamp is {stored}, older than this build's "
-            f"{db.SCHEMA_VERSION}: start the build that wrote it (or run its "
-            "migrations on the target) before copying, or copy into a new, "
-            "empty database"
+            f"{db.SCHEMA_VERSION}: start this build against the target once, "
+            "so its startup migrates it, or copy into a new, empty database"
         )
     return (
         f"the target's schema stamp is {stored}, newer than this build's "
