@@ -225,6 +225,48 @@ describe("RecipesPage as a library", () => {
       expect(screen.getAllByText("Installed").length).toBeGreaterThan(0);
     });
 
+    it("filters by what a recipe serves, counting chat for a recipe that says nothing", async () => {
+      vi.mocked(fetchRecipes).mockResolvedValue([
+        ...INSTALLED,
+        summary({ id: "custom-pic", name: "Picture", source: "custom", serves: "image" }),
+        summary({ id: "custom-voice", name: "Voice", source: "custom", serves: "speech" }),
+      ]);
+      const user = userEvent.setup();
+      renderPage();
+      await screen.findByText("Fresh");
+
+      const kind = screen.getByRole("combobox", { name: "Kind" });
+      // Only the kinds the catalogue holds, counted; the six installed with no
+      // `serves` and the offered one are chat.
+      expect(within(kind).getAllByRole("option").map((o) => o.textContent)).toEqual([
+        "All kinds (9)",
+        "Chat (7)",
+        "Image (1)",
+        "Speech (1)",
+      ]);
+
+      await user.selectOptions(kind, "image");
+      expect(screen.getByText("Picture")).toBeInTheDocument();
+      expect(screen.queryByText("Voice")).toBeNull();
+      expect(screen.queryByText("Qwen3 8B")).toBeNull();
+      // The state tabs count what the kind leaves.
+      expect(screen.getByRole("tab", { name: /^All \(1\)/ })).toBeInTheDocument();
+
+      await user.selectOptions(kind, "chat");
+      expect(screen.getByText("Qwen3 8B")).toBeInTheDocument();
+      expect(screen.getByText("Fresh")).toBeInTheDocument();
+      expect(screen.queryByText("Picture")).toBeNull();
+
+      await user.selectOptions(kind, "all");
+      expect(screen.getByText("Voice")).toBeInTheDocument();
+    });
+
+    it("offers no kind filter while every recipe is chat", async () => {
+      renderPage();
+      await screen.findByText("Fresh");
+      expect(screen.queryByRole("combobox", { name: "Kind" })).toBeNull();
+    });
+
     it("filters to Installed, Available and Updates, counted", async () => {
       const user = userEvent.setup();
       renderPage();

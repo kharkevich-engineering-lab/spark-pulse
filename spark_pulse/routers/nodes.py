@@ -56,6 +56,12 @@ from spark_pulse.agent.bootstrap_transport import (
 
 logger = logging.getLogger(__name__)
 
+#: Seconds the dialog waits on the history write of a read before answering.
+HISTORY_WRITE_SECONDS = 2.0
+
+#: Nodes whose history write of a read has not finished yet.
+_HISTORY_PENDING: set[str] = set()
+
 router = APIRouter(prefix="/api/nodes", tags=["nodes"])
 
 
@@ -986,9 +992,28 @@ async def diagnose_node(node_id: str, request: Request):
         auth_enabled=config.auth_enabled,
     )
     payload = {**report.to_dict(), "node_id": node.id}
-    await asyncio.to_thread(
-        tools.doctor_history.record_diagnose, node.id, payload, **_caller(request)
+    # The history is kept off the request: a locked database must not stall
+    # the dialog, so the write is bounded and a late one finishes by itself.
+    # While one write for this node is still pending, none is queued behind it:
+    # the pending one is what a stuck database would otherwise pile up.
+    if node.id in _HISTORY_PENDING:
+        return payload
+    _HISTORY_PENDING.add(node.id)
+    write = asyncio.ensure_future(
+        asyncio.to_thread(
+            tools.doctor_history.record_diagnose,
+            node.id,
+            payload,
+            **_caller(request),
+        )
     )
+    write.add_done_callback(lambda _f, key=node.id: _HISTORY_PENDING.discard(key))
+    try:
+        await asyncio.wait_for(asyncio.shield(write), HISTORY_WRITE_SECONDS)
+    except asyncio.TimeoutError:
+        logger.warning("the doctor's history write for %s is still pending", node.id)
+    except Exception:  # noqa: BLE001 - the history never fails a read
+        logger.debug("the doctor's history write failed", exc_info=True)
     return payload
 
 
@@ -1073,6 +1098,7 @@ async def treat_node(
         return sudo_password
 
     target = runtime.control_node_id if node.is_control_plane else node.id
+    progress: dict[str, bool] = {}
     try:
         report = await node_doctor.treat(
             runtime.server,
@@ -1088,6 +1114,7 @@ async def treat_node(
             force=body.get("force") is True,
             fixes=fixes,
             unfixes=unfixes,
+            progress=progress,
         )
     except Exception as exc:
         # It may have changed the node before it raised; say so in the history.
@@ -1096,6 +1123,7 @@ async def treat_node(
             node.id,
             str(exc) or exc.__class__.__name__,
             scrub=[sudo_password or ""],
+            touched=bool(progress.get("steps_started")),
             **_caller(request),
         )
         tools.doctor_history.publish(node.id, "treat failed")

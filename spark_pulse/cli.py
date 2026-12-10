@@ -422,12 +422,14 @@ def install(
             env_extra = kept
             control_only = True
             click.echo("Keeping the control role and its replica settings.")
+    role_to_record = False
     if control_only:
         # One source for the role: whichever way the setup came to be
         # control-only (the flag, the kept env file or an older install's
         # settings.json), the env file says so, or `status` reads it as both.
-        if not explicit and ROLE_ENV not in env_extra:
-            click.echo("Recorded the control role in the environment file.")
+        # Said only once the file is written (below): a failed install wrote
+        # nothing to claim.
+        role_to_record = not explicit and ROLE_ENV not in env_extra
         env_extra[ROLE_ENV] = "control"
     if explicit:
         # Before anything starts: the unit reads this on its first boot, and a
@@ -463,6 +465,8 @@ def install(
                     click.echo(f"Warning: {exc}", err=True)
             raise
         click.echo(f"Installed systemd service '{SERVICE_NAME}'.")
+        if role_to_record:
+            click.echo("Recorded the control role in the environment file.")
         for note in notes or ():
             click.echo(note, err=True)
         if no_start:

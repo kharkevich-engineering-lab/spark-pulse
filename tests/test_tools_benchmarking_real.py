@@ -203,10 +203,11 @@ class _FakeBenchyRun:
     the real tool does, and answers with the exit code it was given.
     """
 
-    def __init__(self, report=None, returncode=0, stderr="", exc=None):
+    def __init__(self, report=None, returncode=0, stderr="", exc=None, stdout=""):
         self.report = report if report is not None else _benchy_report()
         self.returncode = returncode
         self.stderr = stderr
+        self.stdout = stdout
         self.exc = exc
         self.calls: list[list[str]] = []
 
@@ -222,7 +223,7 @@ class _FakeBenchyRun:
             with open(out, "w", encoding="utf-8") as fh:
                 _json.dump(self.report, fh)
         return _subprocess.CompletedProcess(
-            cmd, self.returncode, stdout="", stderr=self.stderr
+            cmd, self.returncode, stdout=self.stdout, stderr=self.stderr
         )
 
 
@@ -528,6 +529,56 @@ class TestExecuteBenchmark:
         assert stored["status"] == "error"
         assert "exited 2" in stored["results"]["error"]
         assert "connection refused" in stored["results"]["error"]
+
+    def test_the_reason_the_tool_printed_on_stdout_is_in_the_error(
+        self, store, benchy_run
+    ):
+        """vLLM answered 404 for a model name it does not serve; the tool said
+        so on stdout and its libraries warned on stderr. With the end of
+        stderr alone, every failed benchmark on the cluster read as a
+        deprecation warning."""
+        benchy_run(
+            returncode=1,
+            stdout="Testing model\nError: 404 The model `org/repo` does not exist.\n",
+            stderr="DeprecationWarning: pkg_resources is deprecated\n",
+        )
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        error = _on_disk(store)[0]["results"]["error"]
+        assert "exited 1" in error
+        assert "404 The model `org/repo` does not exist." in error
+        # Both streams, the tool's own words first.
+        assert error.index("404") < error.index("DeprecationWarning")
+
+    def test_a_tool_that_printed_nothing_still_says_how_it_ended(
+        self, store, benchy_run
+    ):
+        benchy_run(returncode=137)
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        stored = _on_disk(store)[0]
+        assert stored["status"] == "error"
+        assert "exited 137" in stored["results"]["error"]
+
+    def test_a_tool_that_outlives_its_timeout_is_an_error_that_says_how_long(
+        self, store, benchy_run
+    ):
+        import subprocess
+
+        fake = benchy_run(exc=subprocess.TimeoutExpired(cmd="llama_benchy", timeout=90))
+        record = benchmarking.create_benchmark("dep-1", params={"timeout": 90})
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        stored = _on_disk(store)[0]
+        assert len(fake.calls) == 1
+        assert stored["status"] == "error"
+        assert stored["results"]["error"] == "llama-benchy did not finish within 90s"
+        assert stored["completed_at"] is not None
 
     def test_propagates_keyboard_interrupt_and_leaves_the_record_running(
         self, store, benchy_run

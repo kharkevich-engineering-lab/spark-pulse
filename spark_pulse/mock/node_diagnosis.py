@@ -15,6 +15,7 @@ shapes the simulated node's model is keyed by, not anything sent to a node.
 from __future__ import annotations
 
 import re
+import threading
 import time
 from datetime import timezone
 from typing import TYPE_CHECKING, Any
@@ -68,6 +69,9 @@ def answer(request: pb.Diagnose, node: "SimulatedNode", user: str) -> pb.Diagnos
 
 
 _SIMULATED: dict[str, "SimulatedNode"] = {}
+#: The health sweep reads many nodes from a pool: two threads asking for the same
+#: new address must get the one node, not each build their own.
+_SIMULATED_LOCK = threading.Lock()
 _SIMULATED_USER = "spark"
 
 
@@ -79,6 +83,11 @@ def simulated_node(address: str) -> "SimulatedNode":
     The root directory is temporary and removed at exit; nothing here touches
     the real filesystem outside it.
     """
+    with _SIMULATED_LOCK:
+        return _simulated_node_locked(address)
+
+
+def _simulated_node_locked(address: str) -> "SimulatedNode":
     import atexit
     import shutil
     import tempfile
@@ -112,6 +121,15 @@ def simulated_node(address: str) -> "SimulatedNode":
             profile=profiles.profile_for(address),
         )
         node.units[UNIT] = UnitState(UNIT, enabled=True, active=True)
+        # The addresses the simulated registry records for this node's fabric,
+        # one per port in order, held by the ports the registry names.
+        from spark_pulse.mock import node_registry
+
+        held = node_registry._FABRIC.get(address, ())
+        for (_dev, netdev), fabric_address in zip(
+            sorted(node.signals.ports.items()), held
+        ):
+            node.addresses[netdev] = f"{fabric_address}/24"
         _SIMULATED[address] = node
     return node
 
@@ -201,7 +219,20 @@ class _Reads:
     # -- the host --------------------------------------------------------------
 
     def agent_identity(self) -> list[Finding]:
-        return [_ok("agent_identity", {"user": self.user, "uid": 1000})]
+        _, groups = self._run("id -nG")
+        _, account = self._run(f"id -nG {self.user}")
+        return [
+            _ok(
+                "agent_identity",
+                {
+                    "user": self.user,
+                    "uid": 1000,
+                    "groups": groups.split(),
+                    "account_groups": account.split(),
+                    "account_groups_read": True,
+                },
+            )
+        ]
 
     def agent_disk(self) -> list[Finding]:
         free = (self.node.free_bytes // 1024) * 1024
@@ -345,15 +376,18 @@ class _Reads:
         )
         cmdline = node.path("/proc/cmdline", "root")
         snippet = node.path(node_signals.KHO_SNIPPET_PATH, "root")
+        readable = not signals.cmdline_unreadable
         readings: dict[str, Any] = {
             "release": signals.kernel_release,
             "version": f"Linux version {signals.kernel_release} (buildd) #1 SMP",
             "arch": arch,
             "meminfo_read": True,
-            "cmdline_read": cmdline.exists(),
+            "cmdline_read": readable,
             "kho_snippet_present": snippet.exists(),
             "kho_snippet": snippet.read_text() if snippet.exists() else "",
-            "cmdline": cmdline.read_text().split() if cmdline.exists() else [],
+            "cmdline": (
+                cmdline.read_text().split() if readable and cmdline.exists() else []
+            ),
             "uptime_seconds": signals.uptime_seconds,
         }
         if signals.cma_reported:
@@ -410,11 +444,11 @@ class _Reads:
         ]
 
     def _boot_epoch(self) -> int:
-        # The simulated clock, the one its journal stamps and ``uptime -s`` read:
-        # the wall clock here put the boot after the node's own Xids once the
-        # date moved past ``NOW`` and dropped them as from a previous boot.
-        now = node_signals.NOW.replace(tzinfo=timezone.utc).timestamp()
-        return int(now) - self.node.signals.uptime_seconds
+        # The simulated clock, not this machine's: the journal's stamps are
+        # NOW's, so a boot read from time.time() moves past them as the days go
+        # by and every Xid reads as one from before the boot.
+        boot = node_signals.NOW.replace(tzinfo=timezone.utc).timestamp()
+        return int(boot) - self.node.signals.uptime_seconds
 
     def gpu_xid(self) -> list[Finding]:
         code, log = self._run(

@@ -210,6 +210,42 @@ class TestSimulatedEngine:
         assert totals == sorted(totals)
         assert not any(s["counter_reset"] for s in samples)
 
+    def test_a_simulated_picture_engine_counts_requests_and_no_tokens(
+        self, sampler, store
+    ):
+        """A simulated picture run was read a vLLM body: its panel drew a KV
+        cache and tokens a second, which no image engine has. It publishes
+        what vLLM-Omni does, so the panel is the one a cluster shows."""
+        write(store, record(engine="vllm-omni", serves="image"))
+        for _ in range(5):
+            sampler.sample_once()
+
+        samples = sampler.snapshot("dep-1")["samples"]
+
+        assert len(samples) == 5
+        finished = [s["completed_total"] for s in samples]
+        assert finished == sorted(finished) and finished[-1] > 0
+        for sample in samples:
+            assert sample["running"] in (0, 1)
+            assert sample["kv_fraction"] is None
+            assert sample["prompt_tokens_total"] is None
+            assert sample["generation_tokens_total"] is None
+            assert sample["preemptions_total"] is None
+        body = tools.engine_metrics.render_vllm_omni_body(4)
+        families = tools.engine_metrics.parse_prometheus_text(body)
+        assert families["vllm_omni:requests_success_total"][0].value == 2.0
+        assert not any(name.startswith("vllm:") for name in families)
+
+    def test_a_simulated_language_engine_still_counts_tokens(self, sampler, store):
+        write(store, record())
+        sampler.sample_once()
+
+        (sample,) = sampler.snapshot("dep-1")["samples"]
+
+        assert sample["completed_total"] is None
+        assert sample["kv_fraction"] is not None
+        assert sample["generation_tokens_total"] is not None
+
     def test_simulation_never_pretends_sglang_serves_metrics(self, sampler, store):
         """Hiding this in the simulator would hide the feature's one caveat."""
         write(

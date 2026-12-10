@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 const NO_UPDATE_GRUB: &str = "update-grub is missing: ";
 const NO_GRUB_DIR: &str = "this host has no GRUB drop-in directory: ";
+const NO_BOOT_GRUB: &str = "this host has no GRUB boot directory: ";
 
 /// `update-grub` scans disks and writes `/boot/grub/grub.cfg`; give it time,
 /// but never longer than what is left of the action's budget.
@@ -67,6 +68,11 @@ fn need_update_grub(env: &Env) -> Result<(), String> {
     }
     if !env.grub_dir.is_dir() {
         return Err(format!("{NO_GRUB_DIR}{}", env.grub_dir.display()));
+    }
+    // `update-grub` writes `grub.cfg` here: a host without it has no GRUB to
+    // regenerate, which is "not for this machine", not a failed dry run.
+    if !env.boot_grub.is_dir() {
+        return Err(format!("{NO_BOOT_GRUB}{}", env.boot_grub.display()));
     }
     Ok(())
 }
@@ -133,7 +139,9 @@ impl Action for SetKernelCmdlineSnippet {
     }
 
     fn lacks_hardware(reason: &str) -> bool {
-        reason.starts_with(NO_UPDATE_GRUB) || reason.starts_with(NO_GRUB_DIR)
+        reason.starts_with(NO_UPDATE_GRUB)
+            || reason.starts_with(NO_GRUB_DIR)
+            || reason.starts_with(NO_BOOT_GRUB)
     }
 
     fn validate(req: &Self::Req) -> Result<(), String> {
@@ -235,15 +243,13 @@ mod tests {
     /// A script that appends its argv to `<dir>/<name>.log`, then runs `body`.
     fn recorder(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);
-        fs::write(
+        crate::testutil::write_executable(
             &path,
             format!(
                 "#!/bin/sh\necho \"$@\" >> {}/{name}.log\n{body}\n",
                 dir.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         path
     }
 
@@ -389,6 +395,12 @@ mod tests {
         env.grub_dir = dir.path().join("no-such-dir");
         let why = SetKernelCmdlineSnippet::available(&env).unwrap_err();
         assert!(SetKernelCmdlineSnippet::lacks_hardware(&why), "{why}");
+        // No /boot/grub: the same "not for this machine", not a dry-run failure.
+        let mut env = env_in(&dir, "exit 0");
+        env.boot_grub = dir.path().join("no-boot-grub");
+        let why = SetKernelCmdlineSnippet::available(&env).unwrap_err();
+        assert!(SetKernelCmdlineSnippet::lacks_hardware(&why), "{why}");
+        assert!(why.contains("no-boot-grub"), "{why}");
         assert!(
             (registered::<SetKernelCmdlineSnippet>().dry_run_sample)(&env)
                 .unwrap_err()

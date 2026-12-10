@@ -106,7 +106,9 @@ function LiveGauges({ latest }: { latest: EngineMetricSample }) {
     {
       label: t("engineMetrics.running"),
       value: latest.running === null ? "—" : String(latest.running),
-      title: t("engineMetrics.runningHint"),
+      // A request counter is not decoding anything, and vLLM-Omni's gauge is
+      // every job it has accepted: the hint says what the figure can mean.
+      title: t(countsTokens ? "engineMetrics.runningHint" : "engineMetrics.runningRequestsHint"),
     },
     {
       label: t("engineMetrics.queued"),

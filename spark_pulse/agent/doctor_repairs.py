@@ -626,12 +626,15 @@ def settle(finding: Finding, env: RepairEnv) -> Finding:
         # A decision stays one while some transport can carry it out; when none
         # can, it is the exact lines for a person.
         if select(row, env) == HUMAN:
-            return replace(
-                finding,
-                verdict=NEEDS_HUMAN,
-                remedy=row.human_line(finding, control_node=env.control_node)
-                or finding.remedy,
+            line = row.human_line(finding, control_node=env.control_node)
+            # Appended, not substituted: the finding's own remedy carries the
+            # alternative (a kernel rollback) and its source.
+            remedy = (
+                f"{finding.remedy}\n{line}"
+                if line and finding.remedy and line not in finding.remedy
+                else line or finding.remedy
             )
+            return replace(finding, verdict=NEEDS_HUMAN, remedy=remedy)
         return finding
     if (
         row is None

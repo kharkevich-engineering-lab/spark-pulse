@@ -116,8 +116,10 @@ class VllmEngine(Engine):
     min_framework_version = (0, 11, 1)
 
     # ``--runner pooling`` is how ``vllm serve`` becomes an embeddings server
-    # (it replaced ``--task embed`` before the 0.11.1 floor above).
-    serves = frozenset({"chat", "embedding"})
+    # (it replaced ``--task embed`` before the 0.11.1 floor above). A speech
+    # recogniser (Whisper, Qwen3-ASR) needs nothing rendered: the default runner
+    # answers ``/v1/audio/transcriptions`` for it.
+    serves = frozenset({"chat", "embedding", "transcription"})
 
     def base_env(
         self,

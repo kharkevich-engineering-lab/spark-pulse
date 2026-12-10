@@ -32,7 +32,7 @@ import {
 } from "@/lib/api";
 import { EventType, eventFromFrame, latestPullProgress, mergeEvents } from "@/lib/operations";
 import type { DeploymentEvent } from "@/lib/operations";
-import { cn, formatSize, servesChat } from "@/lib/utils";
+import { benchmarkKind, cn, formatSize } from "@/lib/utils";
 import { useQuery } from "@/hooks/useQuery";
 import { useDeployments, isLiveRun } from "@/hooks/useDeployments";
 import {
@@ -378,14 +378,19 @@ export default function RunDetailPage() {
             {url && live && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <Endpoint url={url} />
-                <CurlExample url={url} model={run.served_model || run.model || ""} serves={run.serves} />
+                <CurlExample
+                  url={url}
+                  model={run.served_model || run.model || ""}
+                  serves={run.serves}
+                  engine={run.engine}
+                />
               </div>
             )}
           </div>
         }
         actions={
           <>
-            {live && servesChat(run.serves) && (
+            {live && benchmarkKind(run.serves) !== null && (
               <Button
                 icon={Flame}
                 onClick={() => setBenchmarkOpen(true)}

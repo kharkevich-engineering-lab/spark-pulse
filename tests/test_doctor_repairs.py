@@ -1940,7 +1940,11 @@ async def test_a_system_unit_agent_is_never_sent_the_manager_restart(
         from spark_pulse.agent.diagnosis import Reads
 
         seen.append(request)
-        return {"docker_socket": Reads(values={"account_groups": ["docker"]})}
+        return {
+            "agent_identity": Reads(
+                values={"account_groups": ["docker"], "account_groups_read": True}
+            )
+        }
 
     facts = doctor_repairs.RepairFacts(user=USER)
     ok, detail = await _group_outcome(
@@ -2132,7 +2136,7 @@ async def test_on_the_control_node_the_manager_restart_is_a_line(monkeypatch):
     monkeypatch.setattr(helper, "ainvoke", never)
 
     async def reads(request):
-        return {"docker_socket": Reads(values={"account_groups": ["docker"]})}
+        return {"agent_identity": Reads(values={"account_groups": ["docker"]})}
 
     env = RepairEnv(
         helper_running=True,
@@ -2507,3 +2511,91 @@ def test_the_simulated_helper_sets_time_sync_either_way(tmp_path):
         object(), helper_pb2.SetTimeSync(enabled=True), services=services
     )
     assert on.enabled is True and node.signals.sync_in_reads == 3
+
+
+# ── The SSH time-sync step reads the switch back (#420) ─────────────────────
+
+
+class _Ran:
+    def __init__(self, ok=True, stdout="", stderr=""):
+        self.ok, self.stdout, self.stderr = ok, stdout, stderr
+        self.returncode = 0 if ok else 1
+
+
+def _time_step(set_ok, read):
+    from types import SimpleNamespace
+
+    asked = []
+
+    async def run(command, **_):
+        asked.append(command)
+        return _Ran(set_ok)
+
+    async def read_back(command, **_):
+        asked.append(command)
+        return read
+
+    step = SimpleNamespace(
+        runner=SimpleNamespace(run=run), session=SimpleNamespace(run=read_back)
+    )
+    return step, asked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "read, applied, word",
+    [
+        (_Ran(stdout="yes\n"), True, "switched on"),
+        (_Ran(stdout="no\n"), False, "still reads NTP=no"),
+        (_Ran(ok=False, stderr="bus gone"), False, "reading NTP back failed"),
+    ],
+)
+async def test_the_ssh_time_sync_step_reads_ntp_back_like_the_helper(
+    read, applied, word
+):
+    from spark_pulse.agent.doctor import Finding, _ssh_set_time_sync
+
+    step, asked = _time_step(True, read)
+    repair = await _ssh_set_time_sync(step, Finding("time-sync", "broken", "d"))
+    assert repair.applied is applied and word in repair.detail
+    assert asked == [
+        "timedatectl set-ntp true",
+        "timedatectl show -p NTP --value",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_set_ntp_is_not_read_back():
+    from spark_pulse.agent.doctor import Finding, _ssh_set_time_sync
+
+    step, asked = _time_step(False, _Ran(stdout="yes\n"))
+    repair = await _ssh_set_time_sync(step, Finding("time-sync", "broken", "d"))
+    assert not repair.applied and asked == ["timedatectl set-ntp true"]
+
+
+@pytest.mark.asyncio
+async def test_an_older_agent_is_confirmed_from_the_docker_socket_read():
+    from spark_pulse.agent.diagnosis import Reads
+    from spark_pulse.agent.doctor import _group_outcome
+
+    asked = []
+
+    async def reads(request):
+        asked.append(list(request.checks))
+        return {
+            "agent_identity": Reads(values={}),
+            "docker_socket": Reads(
+                values={"account_groups": ["adm"], "account_groups_read": True}
+            ),
+        }
+
+    env = RepairEnv(manager_restart=False)
+    ok, detail = await _group_outcome(
+        SimpleNamespace(changed=True),
+        doctor_repairs.RepairFacts(user=USER),
+        SimpleNamespace(step=None, agent_restarting=False),
+        reads,
+        env,
+    )
+    assert not ok and "does not list them" in detail
+    assert asked == [["agent_identity"], ["docker_socket"]]

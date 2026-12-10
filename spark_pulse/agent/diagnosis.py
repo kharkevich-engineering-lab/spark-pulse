@@ -178,6 +178,9 @@ class DiagnoseRequest:
     tunings: list[tuple[str, list[str], list[str]]] = field(default_factory=list)
     counters: list[str] = field(default_factory=list)
     model_dir: str = ""
+    #: A stored swap reading exists to compare with: skip the agent's own
+    #: second sample.
+    swap_baseline: bool = False
     #: When the control plane sent it and when the answer arrived, on its own
     #: clock: the clock read is placed between the two. Never sent.
     sent_at: float = 0.0
@@ -206,6 +209,7 @@ class DiagnoseRequest:
             ],
             counters=self.counters,
             model_dir=self.model_dir,
+            swap_baseline=self.swap_baseline,
         )
 
     @classmethod
@@ -220,6 +224,7 @@ class DiagnoseRequest:
             tunings=[(t.id, list(t.units), list(t.also)) for t in message.tunings],
             counters=list(message.counters),
             model_dir=message.model_dir,
+            swap_baseline=message.swap_baseline,
         )
 
 
