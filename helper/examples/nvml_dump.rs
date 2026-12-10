@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! nvml_dump [--out PATH] [--device N] [--lib PATH] [--timeout-ms N]
-//!           [--event-wait-ms N] [--try-set]
+//!           [--event-wait-ms N] [--try-set] [--redact]
 //! ```
 //!
 //! Every call runs on its own thread with a deadline, so a wedged driver costs
@@ -192,9 +192,10 @@ mod linux {
             match d.register_events(ty, scratch) {
                 Ok(s) => {
                     let _ = s.release_events();
-                    set = d
-                        .register_events(ty, set)
-                        .map_err(|e| Fail::from(e.error))?;
+                    set = match d.register_events(ty, set) {
+                        Ok(set) => set,
+                        Err(e) => return Err(Fail::from(e.error)),
+                    };
                     registered.push(name);
                 }
                 Err(e) => {
@@ -203,7 +204,7 @@ mod linux {
                 }
             }
         }
-        match set.wait(ctx.event_wait_ms) {
+        let answer = match set.wait(ctx.event_wait_ms) {
             Ok(ev) => Ok(json!({
                 "registered": registered, "skipped": skipped, "event": format!("{:?}", ev.event_type),
                 "timed_out": false,
@@ -212,7 +213,9 @@ mod linux {
                 "registered": registered, "skipped": skipped, "timed_out": true, "waited_ms": ctx.event_wait_ms,
             })),
             Err(e) => Err(e.into()),
-        }
+        };
+        let _ = set.release_events();
+        answer
     }
 
     fn guard_try_set(ctx: &Ctx) -> Result<(), Fail> {
@@ -463,6 +466,7 @@ mod linux {
         timeout_ms: u64,
         event_wait_ms: u32,
         try_set: bool,
+        redact: bool,
     }
 
     fn die(msg: &str) -> ! {
@@ -478,6 +482,7 @@ mod linux {
             timeout_ms: 10_000,
             event_wait_ms: 5_000,
             try_set: false,
+            redact: false,
         };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
@@ -504,10 +509,11 @@ mod linux {
                         .unwrap_or_else(|_| die("--event-wait-ms"))
                 }
                 "--try-set" => a.try_set = true,
+                "--redact" => a.redact = true,
                 "-h" | "--help" => {
                     println!(
                         "nvml_dump [--out PATH] [--device N] [--lib PATH] [--timeout-ms N] \
-                         [--event-wait-ms N] [--try-set]"
+                         [--event-wait-ms N] [--try-set] [--redact]"
                     );
                     std::process::exit(0);
                 }
@@ -640,7 +646,26 @@ mod linux {
         finish(&args, role, &host, doc);
     }
 
-    fn finish(args: &Args, role: &str, host: &str, doc: Value) {
+    /// `--redact`: the host name and every GPU UUID become labels, so a dump
+    /// can go into a fixture without hand editing.
+    fn redact(doc: &mut Value) {
+        doc["host"] = json!("redacted");
+        if let Some(calls) = doc["calls"].as_array_mut() {
+            for c in calls {
+                if c["call"] == "uuid" && c["status"] == "ok" {
+                    c["value"] = json!("GPU-redacted");
+                }
+            }
+        }
+    }
+
+    fn finish(args: &Args, role: &str, host: &str, mut doc: Value) {
+        // The default file name keeps the real host so two nodes never collide;
+        // it matches the ignored `nvml-*.json`, and only the contents are
+        // redacted.
+        if args.redact {
+            redact(&mut doc);
+        }
         let path = args
             .out
             .clone()

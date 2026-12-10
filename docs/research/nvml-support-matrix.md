@@ -114,14 +114,14 @@ podman run --rm --platform linux/arm64 -v "$PWD":/src:z -v "$PWD/.helper-build-c
 
 On a node with a Rust toolchain, `cd helper && cargo build --profile dump --example nvml_dump` gives `helper/target/dump/examples/nvml_dump`. The `dump` profile is release with unwinding, so a panicking call is recorded as `Panicked` rather than ending the run. Copy the binary to the node.
 
-Run it twice, as the operator and as root, with the output named for the fixture it becomes:
+Run it twice, as the operator and as root. A raw dump contains the host name and the GPU UUID, so it must be redacted before it is copied into the fixtures: `--redact` replaces the host name and every UUID inside the file (the default file name still carries the host, to keep two nodes apart, and is ignored by the repository). Rename the file to the fixture name when you copy it.
 
 ```bash
-./nvml_dump --out gb10-$(hostname)-user.json
-sudo ./nvml_dump --try-set --out gb10-$(hostname)-root.json
+./nvml_dump --redact
+sudo ./nvml_dump --try-set --redact
 ```
 
-Run it once with a model serving, so the process list is not empty, and once idle. Output is `--out` (default `./nvml-<host>-<user|root>.json`, git-ignored at the repo root). Other flags: `--device N`, `--lib PATH`, `--timeout-ms N` (default 10000), `--event-wait-ms N` (default 5000). Event types that fail to register are listed, with their error code, under `skipped` in the `event_wait` entry.
+Run it once with a model serving, so the process list is not empty, and once idle. Output is `--out` (default `./nvml-<host>-<user|root>.json`, matching the ignored `nvml-*.json`). Other flags: `--device N`, `--lib PATH`, `--timeout-ms N` (default 10000), `--event-wait-ms N` (default 5000), `--redact`. Event types that fail to register are listed, with their error code, under `skipped` in the `event_wait` entry.
 
 Commit the files under `agent/tests/fixtures/nvml/` as `gb10-<host>-<user|root>.json` and `rtx3060-<user|root>.json`. `helper/tests/nvml_fixtures.rs` parses every one and pins the schema; #251 and #304 read the same directory.
 

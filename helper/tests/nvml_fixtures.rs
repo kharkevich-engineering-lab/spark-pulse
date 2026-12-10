@@ -204,7 +204,7 @@ fn every_call_the_matrix_names_is_in_every_gb10_fixture() {
         .and_then(|t| t.split("### What follows").next())
         .unwrap();
     let mut named = Vec::new();
-    for row in table.lines().filter(|l| l.starts_with("| ")).skip(2) {
+    for row in table.lines().filter(|l| l.starts_with("| ")).skip(1) {
         let cell = row.split('|').nth(2).unwrap_or("");
         for part in cell.split('`').skip(1).step_by(2) {
             named.push(part.to_string());
