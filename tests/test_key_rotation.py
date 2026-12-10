@@ -490,3 +490,31 @@ def test_the_command_exits_3_when_rows_stay_unreadable(keys, monkeypatch):
     assert result.exit_code == 3, result.output
     assert "COULD NOT OPEN 1 rows" in result.output
     assert "Rotated." in result.output
+
+
+def test_a_rotation_refused_after_resealing_writes_nothing(keys):
+    """The refusal for an unreadable row comes after rows were re-sealed and
+    flushed: the whole transaction must roll back, every value still under the
+    old key and no marker written."""
+    old_path, new_path = keys
+    old = cluster.cluster_key()
+    seeded = seed(old)
+    with db.session_scope() as session:
+        session.execute(
+            text("UPDATE cluster_secrets SET sealed = :v"), {"v": "not-a-sealed-value"}
+        )
+    new_path = cluster.generate_key_file(new_path)
+    new = cluster._read_key(new_path)
+
+    with pytest.raises(key_rotation.RotationError, match="could not be opened"):
+        key_rotation.rotate(old, new, new_key_file=str(new_path))
+
+    # Every column that did open is still sealed under the old key.
+    assert ca_store.DbStore(key=old).load_or_create().private_key_pem() == (
+        seeded["ca_key"]
+    )
+    assert ca_store.DbStore(key=old).issued(seeded["serial"])["node_id"] == "n1"
+    with pytest.raises(cluster.SealError):
+        ca_store.DbStore(key=new).load_or_create()
+    with db.session_scope() as session:
+        assert session.get(db.Meta, cluster.ROTATION_KEY) is None
