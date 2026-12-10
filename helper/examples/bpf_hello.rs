@@ -2,7 +2,9 @@
 //! program to `oom:mark_victim` and prints every record it receives, plus how
 //! long loading took. Run it as the user and with the capabilities under test
 //! (see `docs/research/ebpf-kernel-matrix.md`); it prints `key=value` lines and
-//! exits 0 only if the program loaded and attached.
+//! exits 0 only if the program loaded and attached. `loaded=true` means the
+//! verifier accepted it; a failure after that (`attach`, the map) says so with
+//! `stage=` and `error=`.
 //!
 //!     cargo run --release --example bpf_hello -- helper/ebpf/prebuilt/hello.bpf.o [seconds [category name]]
 //!
@@ -52,25 +54,32 @@ mod linux {
             }
         };
         println!("uid={}", unsafe { libc::geteuid() });
+        // Nothing is loaded yet: `loaded=true` is printed once it is, and a
+        // later failure names its stage without taking that back.
+        let fail = |stage: &str, error: &str| -> i32 {
+            println!("stage={stage}\nerror={error}");
+            1
+        };
         let started = Instant::now();
         let mut ebpf = match Ebpf::load(&object) {
             Ok(e) => e,
-            Err(e) => return fail("load-object", &e.to_string()),
+            Err(e) => return fail_load("load-object", &e.to_string()),
         };
         let program: &mut TracePoint = match ebpf.program_mut("hello") {
             Some(p) => match p.try_into() {
                 Ok(p) => p,
-                Err(e) => return fail("program-type", &format!("{e}")),
+                Err(e) => return fail_load("program-type", &format!("{e}")),
             },
-            None => return fail("find-program", "the object has no `hello` program"),
+            None => return fail_load("find-program", "the object has no `hello` program"),
         };
         if let Err(e) = program.load() {
-            return fail("load-program", &e.to_string());
-        }
-        if let Err(e) = program.attach(&category, &name) {
-            return fail("attach", &e.to_string());
+            return fail_load("load-program", &e.to_string());
         }
         println!("loaded=true");
+        if let Err(e) = program.attach(&category, &name) {
+            println!("attached=false");
+            return fail("attach", &e.to_string());
+        }
         println!("attached={category}:{name}");
         println!("load_ms={}", started.elapsed().as_millis());
         let Some(map) = ebpf.take_map("EVENTS") else {
@@ -99,7 +108,8 @@ mod linux {
         0
     }
 
-    fn fail(stage: &str, error: &str) -> i32 {
+    /// A failure before the program is in the kernel.
+    fn fail_load(stage: &str, error: &str) -> i32 {
         println!("loaded=false\nstage={stage}\nerror={error}");
         1
     }

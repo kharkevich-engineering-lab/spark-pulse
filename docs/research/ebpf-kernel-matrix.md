@@ -4,7 +4,7 @@ The question behind the helper's probes ([#244](https://github.com/kharkevich-en
 
 ## The matrix
 
-The Spark columns were measured read-only on both Sparks. The workstation column is not measured yet.
+The Spark cells filled in below are from read-only measurements on both Sparks, taken before this page; the `ulimit -l` cells and the whole workstation column are not measured. Anything marked **to be measured on hardware** is an open item, not a result.
 
 | | Spark, 6.17.0-1021-nvidia | Spark, 7.0.0-1019-nvidia | Workstation |
 |---|---|---|---|
@@ -47,16 +47,22 @@ A `kretprobe:ib_umem_get` filtered on an `ERR_PTR` return loaded on both kernels
 
 ## Capabilities
 
-Measured on both Sparks as uid 0 with the bounding set cut down:
+Measured earlier on both Sparks as uid 0 with the bounding set cut down (with bpftrace, not the compiled loader):
 
 | Set | Tracepoint program | kprobe / kretprobe program |
 |---|---|---|
 | `CAP_BPF`, `CAP_PERFMON`, `CAP_DAC_READ_SEARCH` | loaded and ran | loaded and ran |
-| `CAP_BPF`, `CAP_PERFMON` | to be measured with the compiled loader (the bpftool-based attempt failed only because bpftrace could not read a header) | loaded |
+| `CAP_BPF`, `CAP_PERFMON` | not measured (the attempt failed only because bpftrace could not read a header) | loaded |
 
-`CAP_SYS_RESOURCE` is not needed: the kernels account BPF memory to the memcg, so `RLIMIT_MEMLOCK` is not the gate it was before 5.11.
+`CAP_SYS_RESOURCE` was not needed: the kernels account BPF memory to the memcg.
 
-**The minimal set that loaded a program is `CAP_BPF` + `CAP_PERFMON`** for the kprobe program; `CAP_DAC_READ_SEARCH` was in the set that also covered the tracepoint program and is what reading another process's `/proc/<pid>/root` and cgroup files needs. The same set, held by a *non-root uid* and loaded by the compiled aya loader, is the open item: **to be measured on hardware** (commands below). What a kprobe needs beyond that, and whether reading `/proc/<pid>/root` of a container process works under that set, are measured in the same run.
+**Provisional conclusion.** `CAP_BPF` + `CAP_PERFMON` is the smallest set seen to load a program, and only for the kprobe program, and only as uid 0. Not measured, and so not concluded:
+
+- the tracepoint program under `CAP_BPF` + `CAP_PERFMON` alone;
+- any of it as a **non-root uid** holding only those two capabilities, loaded by the compiled aya loader;
+- what a kprobe needs beyond that set, and whether reading `/proc/<pid>/root` of a container process works under it (`CAP_DAC_READ_SEARCH` is the expected extra).
+
+The commands below measure all three. Until they are pasted back the minimal set is a hypothesis.
 
 ## The toolchain decision
 
@@ -68,14 +74,19 @@ Why:
 - The BPF objects are built once in CI and embedded (`scripts/build-helper-ebpf.sh`, `helper/ebpf/`); nothing is compiled on a node, whichever candidate is chosen.
 - The cost is real and is accepted: the eBPF crate needs a pinned nightly with `rust-src` and `bpf-linker` (a pinned prebuilt binary in CI, verified by digest).
 
-**Which probes need a struct field offset rather than a tracepoint argument or a return value.** The issue's rule is that more than one is a reason for libbpf-rs. Two do:
+**Which probes need a struct field offset rather than a tracepoint argument or a return value.** Two do:
 
 | Probe | What it reads | Why |
 |---|---|---|
-| OOM victim's cgroup | `task->cgroups->dfl_cgrp->kn->id` (six member offsets: `task_struct.pid`, `.tgid`, `.cgroups`, `css_set.dfl_cgrp`, `cgroup.kn`, `kernfs_node.id`) | the raw tracepoint hands over the victim's `task_struct`, which the formatted record does not carry |
+| OOM victim's cgroup | `task->cgroups->dfl_cgrp->kn->id` (six members: `task_struct.pid`, `.tgid`, `.cgroups`, `css_set.dfl_cgrp`, `cgroup.kn`, `kernfs_node.id`) | the raw tracepoint hands over the victim's `task_struct`, which the formatted record does not carry |
 | Reclaim and compaction stalls | `task_struct.flags` (to skip kernel threads, `PF_KTHREAD`) | the tracepoints do not say who stalled |
 
-The other candidates (the formatted OOM record, tracepoint `order` fields, the `reg_mr` return value) need none. aya cannot emit CO-RE field relocations from Rust, so the helper reads those offsets from the running kernel's own BTF in userspace (`helper/src/ebpf/btf.rs`) and passes them to the program as globals before load; with no offset the program does nothing and the helper falls back to `/proc/<pid>/cgroup`. That is seven offsets in total, one small reader, and a tested fallback. The decision is therefore **aya, and the rule is revisited if a probe needs a field reached through more than a short, fixed chain or one that is a bitfield**, because that is where userspace offset passing stops being honest and libbpf's CO-RE earns its toolchain.
+The issue's rule was "if more than one probe needs an offset, recommend libbpf-rs". **That rule is amended here, on purpose, and the decision stays aya.** The rule exists because aya cannot emit CO-RE field relocations, so without help every offset would be a hard-coded guess per kernel. That is not the situation: the helper reads the offsets from the running kernel's own BTF in userspace (`helper/src/ebpf/btf.rs`, one small reader, tested) and hands them to the program as globals before load, and a program given none does nothing and the helper falls back to `/proc/<pid>/cgroup`. With that in place, the count that matters is not "more than one probe" but what the offsets are:
+
+- **aya is fine** while every offset is a plain member of a named struct, reached by a short fixed chain (the victim walk is six reads), with no bitfields and no member inside an anonymous union. Seven offsets in two probes meet that.
+- **Switch that probe set to libbpf-rs** (clang C with CO-RE, a second toolchain) when one needs a bitfield, an anonymous-union member, a type whose layout the userspace reader cannot name, or a chain long enough that passing the offsets stops being readable.
+
+The other candidates (the formatted OOM record, tracepoint `order` fields, the `reg_mr` return value) need none.
 
 ### Build cost
 
@@ -89,66 +100,80 @@ Measured building the helper's four BPF objects in `ubuntu:22.04` under podman o
 | `reclaim.bpf.o` | 7,032 bytes |
 | `rdma.bpf.o` | 3,272 bytes |
 
-The objects carry BTF (`debug = 2`) and are embedded in the helper, so the size cost of the BPF programs in the helper binary is their sum, about 20 KB. The same numbers on a `ubuntu-24.04-arm` runner, and the loader's size increase over a helper built without aya (the `helper-release-build` job's binary sizes), are to be read from CI: the `helper-ebpf` job's duration is the first, and the second is the difference between `spark-pulse-helper` builds with and without the `aya` dependency (**to be measured on hardware** only in the sense of a CI run; no Spark is involved).
+The objects carry BTF (`debug = 2`) and the three production objects (`oom`, `reclaim`, `rdma`) are embedded in the helper: about 17 KB (6,984 + 7,032 + 3,272 bytes). `hello` is the spike's own and is not embedded. The same numbers on a `ubuntu-24.04-arm` runner, and the loader's size increase over a helper built without aya (the `helper-release-build` job's binary sizes), are to be read from CI: the `helper-ebpf` job's duration is the first, and the second is the difference between `spark-pulse-helper` builds with and without the `aya` dependency (**to be measured on hardware** only in the sense of a CI run; no Spark is involved).
 
 ## Run it
 
-Two programs live in `helper/examples/`; neither needs a build for the first.
+Two Rust examples live in `helper/examples/` (no shell is needed on a node); the second also needs the BPF object.
 
-### 1. The facts: `bpf_probe.sh`
+### 1. The facts: `bpf_facts`
 
-Plain POSIX shell, read-only, one `key=value` per line. Run it as an ordinary user on each host, the workstation included:
+Read-only, one `key=value` per line, never an empty value (`unknown` when a file is not readable to that user). Run it as an ordinary user on each host, the workstation included:
 
 ```sh
-sh helper/examples/bpf_probe.sh | tee ebpf-$(hostname).txt
+cd helper && cargo run --release --example bpf_facts | tee ../ebpf-$(hostname).txt
 ```
 
-The keys are the matrix columns; `helper/tests/bpf_probe_output.rs` parses a committed sample (`helper/tests/fixtures/bpf_probe_sample.txt`) into a struct with a field per column, so the script and this table cannot drift. A value of `unknown` means the file was not readable to that user (tracefs and `/proc/kallsyms` on a locked-down kernel): rerun that line as root.
+The keys are the matrix columns; `helper/tests/bpf_probe_output.rs` parses a committed sample (`helper/tests/fixtures/bpf_probe_sample.txt`) into a struct with a field per column and checks the sample against the example's own key lists, so the output and this table cannot drift. A kernel function the compiler renamed (`ib_umem_get.isra.0`) reads `renamed:<name>`, not `absent`: a probe attaches by the name the kernel has. `unknown` on a tracepoint or symbol means tracefs or `/proc/kallsyms` was root-only: rerun it with `sudo`.
 
 ### 2. The loader: `bpf_hello`
 
-`helper/ebpf/src/hello.rs` is a tracepoint program on `oom:mark_victim` that pushes `{pid, tid, cgroup_id, comm}` of the current task into a `RingBuf`. `helper/examples/bpf_hello.rs` loads it, attaches it, prints the load time and every event. It reads the object from a path, so building the example needs no BPF toolchain.
+`helper/ebpf/src/hello.rs` is a tracepoint program on `oom:mark_victim` that pushes `{pid, tid, cgroup_id, comm}` of the current task into a `RingBuf`. `helper/examples/bpf_hello.rs` loads it from a path, attaches it, and prints `uid=`, then `loaded=true` once the verifier has accepted the program, `attached=<category>:<name>`, `load_ms=` and each event, ending with `events=`. A failure names `stage=` and `error=`; `loaded=false` is printed only when the load itself failed.
 
-Build the object (any arm64 or x86-64 machine with podman; the object is architecture independent) and the loader (on the node, `cargo` 1.85 or later):
-
-```sh
-./scripts/build-helper-ebpf.sh        # needs nightly + bpf-linker; or run it inside the ubuntu:22.04 container as CI does
-cd helper && cargo build --release --example bpf_hello
-```
-
-Run it as root with the capability set the helper would hold, then as a non-root uid with only `CAP_BPF` and `CAP_PERFMON`:
+Build the object (the object does not depend on the architecture; `./scripts/build-helper-ebpf.sh` needs the pinned nightly and `bpf-linker`, or run it in an `ubuntu:22.04` container with podman as CI does) and the loader:
 
 ```sh
-# as root, bounding set cut to the set under test
-sudo capsh --caps="cap_bpf,cap_perfmon,cap_dac_read_search+eip" -- -c \
-  'helper/target/release/examples/bpf_hello helper/ebpf/prebuilt/hello.bpf.o 5'
-
-# non-root uid holding only CAP_BPF and CAP_PERFMON
-sudo capsh --caps="cap_bpf,cap_perfmon,cap_setpcap,cap_setuid,cap_setgid+eip" \
-  --keep=1 --user=nobody --addamb=cap_bpf,cap_perfmon -- -c \
-  'helper/target/release/examples/bpf_hello helper/ebpf/prebuilt/hello.bpf.o 5'
+./scripts/build-helper-ebpf.sh
+cd helper && cargo build --release --example bpf_hello && cd ..
 ```
 
-(`--user=nobody` with `--keep=1` keeps the capabilities across the uid change; if `capsh --addamb` is not available on the node, `setpriv --reuid=65534 --regid=65534 --clear-groups --inh-caps=+bpf,+perfmon --ambient-caps=+bpf,+perfmon --bounding-set=-all,+bpf,+perfmon` is the equivalent.) Add `cap_sys_resource` only if the load fails with a memlock error, and say so.
+Copy both into a world-readable directory first: the non-root uid cannot traverse a 0750 home directory, and the run would fail with `EACCES` before it tested anything.
 
-Provoke an event only on a node that can take it: the program prints `events=0` on a quiet node, which still proves load and attach.
+```sh
+T=$(mktemp -d /tmp/bpf-spike.XXXXXX) && chmod 755 "$T"
+cp helper/target/release/examples/bpf_hello helper/ebpf/prebuilt/hello.bpf.o "$T"/
+chmod 755 "$T"/bpf_hello && chmod 644 "$T"/hello.bpf.o
+```
+
+Run it **as root with the bounding set actually cut** (a plain `capsh --caps=...+eip` does not remove the others from the bounding set, so the shell it execs would regain all of them):
+
+```sh
+sudo setpriv --bounding-set=-all,+bpf,+perfmon,+dac_read_search \
+  --inh-caps=-all,+bpf,+perfmon,+dac_read_search \
+  "$T"/bpf_hello "$T"/hello.bpf.o 5
+```
+
+Then as a **non-root uid holding only `CAP_BPF` and `CAP_PERFMON`**:
+
+```sh
+sudo setpriv --reuid=65534 --regid=65534 --clear-groups \
+  --bounding-set=-all,+bpf,+perfmon \
+  --inh-caps=-all,+bpf,+perfmon --ambient-caps=-all,+bpf,+perfmon \
+  "$T"/bpf_hello "$T"/hello.bpf.o 5
+```
+
+Confirm the set that really applied, from inside: `setpriv ... grep Cap /proc/self/status` in place of the loader prints the `CapEff` and `CapBnd` lines; paste those too. Add `cap_sys_resource` only if the load fails with a memlock error, and say so.
+
+A quiet node prints `events=0`, which still proves load and attach.
 
 ### 3. What a kprobe and `/proc/<pid>/root` need, and the CPU cost
 
-With the loader as the non-root uid above, attach the same object to a busy tracepoint during a vLLM run (the program reads no tracepoint field, so it attaches to any):
+During a vLLM run, attach the same object to a busy tracepoint as the non-root uid above (the program reads no tracepoint field, so it attaches to any):
 
 ```sh
 sudo sysctl kernel.bpf_stats_enabled=1
-sudo capsh ... -- -c 'helper/target/release/examples/bpf_hello helper/ebpf/prebuilt/hello.bpf.o 60 vmscan mm_vmscan_direct_reclaim_begin' &
-sudo bpftool prog show --json | jq '.[] | select(.name=="hello") | {run_cnt, run_time_ns}'
-sudo sysctl kernel.bpf_stats_enabled=0
+sudo setpriv --reuid=65534 --regid=65534 --clear-groups --bounding-set=-all,+bpf,+perfmon \
+  --inh-caps=-all,+bpf,+perfmon --ambient-caps=-all,+bpf,+perfmon \
+  "$T"/bpf_hello "$T"/hello.bpf.o 60 vmscan mm_vmscan_direct_reclaim_begin &
+sleep 30; sudo bpftool prog show --json | jq '.[] | select(.name=="hello") | {run_cnt, run_time_ns}'
+wait; sudo sysctl kernel.bpf_stats_enabled=0
 ```
 
-`run_time_ns / run_cnt` is the per-event cost and `run_cnt` over the window the event rate. For a container process's `/proc/<pid>/root`, as the same uid: `ls /proc/$(pgrep -f 'vllm serve' | head -1)/root/` and note the error, if any (`CAP_DAC_READ_SEARCH` and `CAP_SYS_PTRACE` are the usual answers).
+`run_time_ns / run_cnt` is the per-event cost and `run_cnt` over the elapsed seconds the event rate. For a container process's `/proc/<pid>/root`, as the same uid and set: `setpriv ... ls /proc/$(pgrep -f 'vllm serve' | head -1)/root/` and note the error, if any.
 
 ### What to paste back
 
-For each host (both Sparks and the workstation): the whole output of `bpf_probe.sh`; the output of both `bpf_hello` runs above, including the `loaded=`, `stage=`, `error=`, `load_ms=` and `events=` lines; the `uname -r`; and, for the vLLM run, the `bpftool prog show` figures with the event rate and the `top` CPU of the loader. Paste them into the workstation column and the capability table above.
+For each host (both Sparks and the workstation): the whole `bpf_facts` output; both `bpf_hello` runs, including `uid=`, `loaded=`, `attached=`, `stage=`, `error=`, `load_ms=` and `events=`, and the `CapEff`/`CapBnd` lines; the `bpftool` figures with the window and the loader's `top` CPU for the vLLM run; and whether the `/proc/<pid>/root` listing errored.
 
 ## Not here
 
