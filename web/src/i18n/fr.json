@@ -396,7 +396,7 @@
     "promptTokens": "Jetons d'invite/s",
     "running": "En cours",
     "runningHint": "Requêtes que le moteur décode en ce moment.",
-    "runningRequestsHint": "Requêtes que le moteur a prises et n'a pas terminées. Un moteur qui produit une image ou un clip à la fois peut aussi y compter celles qui attendent leur tour.",
+    "runningRequestsHint": "Requêtes que le moteur a prises et n'a pas terminées. Un moteur qui produit une image, un clip, une phrase ou une chanson à la fois peut aussi y compter celles qui attendent leur tour.",
     "queued": "En file",
     "queuedHint": "Requêtes acceptées mais pas encore lancées. Une file profonde est le signe le plus clair que le modèle est saturé.",
     "kvCache": "Cache KV",

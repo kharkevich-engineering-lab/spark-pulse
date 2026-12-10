@@ -66,6 +66,23 @@ is no KV cache or preemption to report. For such a run the panel shows
 running, queued and finished, and leaves out the two cells it could never
 fill.
 
+The audio kinds are read the same way, by engine:
+
+- **Speech and music on vLLM-Omni** are the same server launched for another
+  model class, and are tried against the vLLM-Omni map above first: requests
+  running, waiting and finished. Nobody here has read `/metrics` off a running
+  speech or music instance yet, so whether those names are all it publishes
+  for them is not known; an unknown dialect is still tried against every map.
+- **Transcription on vLLM** is vLLM, and its panel is a language model's:
+  the prompt tokens a recording becomes, the generated tokens of its text,
+  the KV cache.
+- **ACE-Step** publishes no Prometheus endpoint (its spec says `metrics:
+  null`); its queue is JSON at `GET /v1/stats`. The panel says the engine
+  publishes no metrics, as for any engine that does not.
+
+The hint on "running" names pictures, clips, phrases and songs: an engine
+that makes one at a time may count the ones waiting their turn.
+
 `GET /api/deployments/{id}/metrics` returns the window. The Runs page
 shows the newest reading as a row of gauges and the window behind them as
 sparklines.
