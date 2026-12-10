@@ -603,7 +603,7 @@ fn confined_repo(repo: &std::path::Path) -> Result<(PathBuf, PathBuf), OpError> 
         return Err(OpError::new(
             "FileNotFoundError",
             format!(
-                "{} is not a hub entry: it holds no snapshots/",
+                "{} has no snapshots here, so it is not a hub entry",
                 repo.display()
             ),
         ));
@@ -1421,7 +1421,7 @@ mod tests {
         symlink(&elsewhere, hub.join("models--o--home")).unwrap();
         let error = confined_repo(&hub.join("models--o--home")).unwrap_err();
         assert!(
-            error.message.contains("not a hub entry"),
+            error.message.contains("no snapshots here"),
             "{}",
             error.message
         );

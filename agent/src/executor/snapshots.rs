@@ -253,6 +253,7 @@ fn sha256(path: &Path) -> String {
         match std::io::Read::read(&mut file, &mut buffer) {
             Ok(0) => break,
             Ok(n) => hasher.update(&buffer[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => return String::new(),
         }
     }

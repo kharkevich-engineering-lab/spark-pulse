@@ -931,10 +931,11 @@ async fn resume_point(incomplete: &Path, size: u64, hasher: &mut Hasher) -> Resu
     let mut buffer = vec![0_u8; 1 << 20];
     let mut read = 0_u64;
     loop {
-        let n = file
-            .read(&mut buffer)
-            .await
-            .map_err(|e| io_error(incomplete, incomplete, &e))?;
+        let n = match file.read(&mut buffer).await {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(io_error(incomplete, incomplete, &e)),
+        };
         if n == 0 {
             break;
         }
@@ -1766,9 +1767,10 @@ mod tests {
         req.token = "hf_supersecrettoken123".into();
         run(req, not_cancelled(), None, None).await.unwrap();
 
-        // At least one request went to the front, and every one carried the token.
+        // One small file is one `GET` at the front: no HEAD, no range retry.
+        // Every request to the front carries the token.
         let front_seen = front_seen.lock().unwrap();
-        assert!(!front_seen.is_empty());
+        assert_eq!(front_seen.len(), 1);
         assert!(front_seen
             .iter()
             .all(|auth| auth.as_deref() == Some("Bearer hf_supersecrettoken123")));
