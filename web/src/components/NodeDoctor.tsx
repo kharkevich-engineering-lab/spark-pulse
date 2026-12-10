@@ -406,9 +406,10 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   // A report of another node is not this node's: it is never shown or acted on.
   const report = held && held.nodeId === node.id ? held.report : null;
   const setReport = useCallback((next: DoctorReport) => setHeld({ nodeId: node.id, report: next }), [node.id]);
-  // The node whose diagnose is in flight: a late answer for another node never clears it.
-  const [loadingFor, setLoadingFor] = useState<string | null>(node.id);
-  const loading = loadingFor === node.id;
+  // The latest diagnose request: a late answer of an earlier one (a node the
+  // dialog has left, or an older call for this one) is dropped whole.
+  const latestDiagnose = useRef(0);
+  const [diagnosing, setDiagnosing] = useState(true);
   const [repairing, setRepairing] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [changing, setChanging] = useState<string | null>(null);
@@ -442,7 +443,15 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   useEffect(() => {
     reportRef.current = report;
   }, [report]);
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{ nodeId: string; message: string } | null>(null);
+  const error = errorState && errorState.nodeId === node.id ? errorState.message : null;
+  const setError = useCallback(
+    (message: string | null) => setErrorState(message === null ? null : { nodeId: node.id, message }),
+    [node.id],
+  );
+  // With nothing to show for this node yet, the spinner is the page: the render
+  // where the node changes included.
+  const loading = diagnosing || (!report && !error);
 
   // One action at a time: each of them diagnoses again when it is done.
   const busy = repairing || installing || changing !== null;
@@ -453,19 +462,23 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   diagnosed.current = onDiagnosed;
 
   const diagnose = useCallback(async () => {
-    setLoadingFor(node.id);
+    const mine = ++latestDiagnose.current;
+    const stale = () => mine !== latestDiagnose.current;
+    setDiagnosing(true);
     setError(null);
     try {
       const next = await fetchNodeDoctor(node.id);
+      if (stale()) return;
       setOwesReboot(node.id, (held) => reconcileReboot(held, next, false));
       setReport(next);
       diagnosed.current?.();
     } catch (e) {
+      if (stale()) return;
       setError(e instanceof Error ? e.message : t("nodes.doctor.diagnoseFailed"));
     } finally {
-      setLoadingFor((current) => (current === node.id ? null : current));
+      if (!stale()) setDiagnosing(false);
     }
-  }, [node.id, setReport, setOwesReboot]);
+  }, [node.id, setReport, setOwesReboot, setError]);
 
   useEffect(() => {
     void diagnose();

@@ -874,8 +874,8 @@ async def test_a_command_line_without_splash_reads_as_applied(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("was_applied,restored", [(False, False), (True, True)])
-async def test_a_skipped_restore_is_reported_only_for_a_setting_that_was_applied(
+@pytest.mark.parametrize("was_applied,restored", [(False, True), (True, True)])
+async def test_a_skipped_restore_of_a_setting_never_applied_is_settled_as_nothing_to_restore(
     monkeypatch, was_applied, restored
 ):
     from spark_pulse.agent import doctor
@@ -901,4 +901,8 @@ async def test_a_skipped_restore_is_reported_only_for_a_setting_that_was_applied
         auth_enabled=False,
     )
     assert bool(report.repairs) is restored
-    assert bool(retry) is not restored
+    assert retry == []
+    (done,) = report.repairs
+    assert done.applied
+    assert ("restored" in done.detail) is was_applied
+    assert ("nothing to restore" in done.detail) is (not was_applied)

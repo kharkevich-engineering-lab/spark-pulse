@@ -363,3 +363,32 @@ async def test_a_cancelled_history_write_still_starts_the_queued_reading(monkeyp
     await asyncio.sleep(0.2)
     assert written == [2]
     assert "n1" not in nodes_router._HISTORY_PENDING
+
+
+@pytest.mark.asyncio
+async def test_a_newer_history_write_waits_for_an_older_one_still_running(monkeypatch):
+    import asyncio
+    import threading
+
+    from spark_pulse.routers import nodes as nodes_router
+
+    release = threading.Event()
+    entered = threading.Event()
+    order = []
+
+    def record(node_id, payload, **_caller):
+        order.append(("start", payload["n"]))
+        if payload["n"] == 1:
+            entered.set()
+            release.wait(5)
+        order.append(("end", payload["n"]))
+
+    monkeypatch.setattr(nodes_router.tools.doctor_history, "record_diagnose", record)
+    first = nodes_router._start_history_write("n9", {"n": 1}, {})
+    await asyncio.to_thread(entered.wait, 5)
+    second = nodes_router._start_history_write("n9", {"n": 2}, {})
+    await asyncio.sleep(0.1)
+    assert order == [("start", 1)]
+    release.set()
+    await asyncio.gather(first, second)
+    assert order == [("start", 1), ("end", 1), ("start", 2), ("end", 2)]

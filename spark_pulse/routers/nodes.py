@@ -25,6 +25,7 @@ things about the shape are deliberate:
 from __future__ import annotations
 
 import asyncio
+import threading
 import ipaddress
 import logging
 import socket
@@ -60,7 +61,7 @@ logger = logging.getLogger(__name__)
 HISTORY_WRITE_SECONDS = 2.0
 
 #: Seconds an off-request history write may run before it is given up on.
-HISTORY_WRITE_LIMIT_SECONDS = 30.0
+HISTORY_WRITE_LIMIT_SECONDS = 30
 
 #: Nodes whose history write of a read has not finished yet.
 _HISTORY_PENDING: set[str] = set()
@@ -70,27 +71,42 @@ _HISTORY_PENDING: set[str] = set()
 _HISTORY_QUEUED: dict[str, tuple[dict[str, Any], dict[str, str]]] = {}
 
 
+_HISTORY_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _write_history(node_id: str, payload: dict[str, Any], caller: dict[str, str]):
+    """The write itself, one at a time per node: a thread cannot be stopped, so
+    a newer reading waits for an older one still running and commits after it."""
+    with _HISTORY_LOCKS.setdefault(node_id, threading.Lock()):
+        tools.doctor_history.record_diagnose(node_id, payload, **caller)
+
+
 def _start_history_write(
     node_id: str, payload: dict[str, Any], caller: dict[str, str]
 ) -> "asyncio.Future[None]":
     """Write one reading off the request; on finishing, write the queued one."""
     _HISTORY_PENDING.add(node_id)
     write = asyncio.ensure_future(
-        asyncio.wait_for(
-            asyncio.to_thread(
-                tools.doctor_history.record_diagnose, node_id, payload, **caller
-            ),
+        asyncio.to_thread(_write_history, node_id, payload, caller)
+    )
+    # The limit only reports: the slot is released when the thread has finished.
+    watchdog = asyncio.get_running_loop().call_later(
+        HISTORY_WRITE_LIMIT_SECONDS,
+        lambda: logger.warning(
+            "the doctor's history write for %s gave up waiting after %ds",
+            node_id,
             HISTORY_WRITE_LIMIT_SECONDS,
-        )
+        ),
     )
 
     def _done(f: "asyncio.Future[None]") -> None:
+        watchdog.cancel()
         _HISTORY_PENDING.discard(node_id)
         queued = _HISTORY_QUEUED.pop(node_id, None)
         # A cancelled write still hands over to the queued, newer reading.
         if not f.cancelled() and f.exception() is not None:
             logger.warning(
-                "the doctor's history write for %s failed: %s", node_id, f.exception()
+                "the doctor's history write for %s failed: %r", node_id, f.exception()
             )
         if queued is not None:
             _start_history_write(node_id, *queued)
