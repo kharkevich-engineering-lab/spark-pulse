@@ -55,7 +55,7 @@ import logging
 import shlex
 import time
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any, Sequence
+from typing import Any, Awaitable, Callable, Sequence
 
 from spark_pulse import tools
 from spark_pulse.agent import (
@@ -1949,8 +1949,12 @@ async def _tuning_via_helper(
     finding: Finding,
     direction: str,
     report: DoctorReport,
+    reread: Callable[[str], Awaitable[Finding | None]] | None = None,
 ) -> bool:
     """Apply or restore one clean-up through the node's helper (#308).
+
+    ``reread`` reads the clean-up's finding again (by tuning id), to tell a
+    target the node lacks from one the helper could not see.
 
     ``True`` when the change was answered (done, refused or declined: a repair
     is on the report); ``False`` when nothing was done and the SSH path may
@@ -2016,10 +2020,35 @@ async def _tuning_via_helper(
         return False
     verb = "applied" if direction == "apply" else "restored"
     if reply.steps_run == 0 and reply.steps_skipped:
-        # Every step was skipped for want of its unit: nothing changed, so it
-        # is not applied, whatever the helper's reply says of success. A
-        # sandboxed helper may not see a unit a login does, so the SSH path
-        # gets its turn (and says so as a line when there is no login).
+        # Every step was skipped for want of its unit. Either the node lacks
+        # it (already in the desired state) or the sandboxed helper could not
+        # see it: read the finding again, and only a finding that still fails
+        # gets the SSH path (which says so as a line when there is no login).
+        fresh = None
+        if reread is not None:
+            try:
+                fresh = await reread(tuning.id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.info("doctor: re-reading %s failed: %s", tuning.id, exc)
+        if fresh is not None:
+            if direction == "apply":
+                passes = fresh.status == "ok"
+            else:
+                passes = not (fresh.tuning or {}).get("applied")
+            if passes:
+                report.repairs.append(
+                    Repair(
+                        check,
+                        shown,
+                        True,
+                        f"{tuning.id} {verb}: the target is not on the node "
+                        f"({reply.steps_skipped} step(s) skipped)",
+                        via="helper",
+                    )
+                )
+                return True
         logger.info(
             "doctor: the helper ran no step of %s %s (%d skipped); trying SSH",
             direction,
@@ -2187,6 +2216,9 @@ async def treat(
     attempt, because a failed repair reads as a second fault.
     """
     named = list(dict.fromkeys([*tunings, *apply, *restore]))
+    if progress is not None:
+        # Reads only so far; a caller that never sees this set reads "touched".
+        progress["steps_started"] = False
     report, env = await _diagnose(
         server,
         node_id,
@@ -2280,6 +2312,18 @@ async def treat(
 
     if progress is not None:
         progress["steps_started"] = True
+
+    async def _reread(tuning_id: str) -> Finding | None:
+        again, _ = await _diagnose(
+            server,
+            node_id,
+            access=access,
+            connector=connector,
+            tunings=[tuning_id],
+            auth_enabled=auth_enabled,
+        )
+        return again.get(node_tuning.check_name(tuning_id))
+
     skipped = ""
     helper_status = ""
     gate = _SshGate(server, access, connector, sudo_password_prompt)
@@ -2289,7 +2333,7 @@ async def treat(
             mark = len(report.repairs)
             try:
                 answered = await _tuning_via_helper(
-                    server, node_id, finding, direction, report
+                    server, node_id, finding, direction, report, _reread
                 )
             except asyncio.CancelledError:
                 raise
@@ -3045,10 +3089,16 @@ def _persistence_outcome(reply: Any) -> tuple[bool, str]:
                 "enabled nvidia-persistenced.service and read persistence mode "
                 "back as enabled: it survives a reboot"
             )
+        if getattr(reply, "manager_unanswered", False):
+            return True, (
+                "ran nvidia-smi -pm 1 and read persistence mode back as enabled, "
+                "but systemd did not answer about nvidia-persistenced.service, so "
+                "it is not known whether it survives a reboot: check the node "
+                "again"
+            )
         return True, (
             "ran nvidia-smi -pm 1 and read persistence mode back as enabled: it "
-            "lasts until the next boot, as no nvidia-persistenced unit was "
-            "found (or systemd did not answer about it)"
+            "lasts until the next boot, as no nvidia-persistenced unit was found"
         )
     if reply.observed == "unknown":
         # The change was made and could not be read back (the helper ran out of
@@ -3609,7 +3659,7 @@ async def _ssh_enable_gpu_persistence(step: _SshStep, finding: Finding) -> Repai
     elif not state.ok:
         # A manager that does not answer about the unit leaves the flag, as it
         # does for the helper: the read-back says whether it held.
-        load = "not-found"
+        load = "unanswered"
     else:
         load = state.stdout.strip().partition("=")[2] or state.stdout.strip()
     if load == "masked":
@@ -3624,13 +3674,18 @@ async def _ssh_enable_gpu_persistence(step: _SshStep, finding: Finding) -> Repai
     if load != "loaded":
         result = await step.runner.run(flag, why="turn on GPU persistence mode")
         mode = await _persistence_mode(step) if result.ok else "unknown"
+        lasts = (
+            "systemd did not answer about the unit, so it is not known whether "
+            "it survives a reboot"
+            if load == "unanswered"
+            else "it lasts until the next boot"
+        )
         return Repair(
             check,
             flag,
             result.ok and mode == "enabled",
             (
-                f"ran {flag} and read persistence mode back as {mode}: it lasts "
-                "until the next boot"
+                f"ran {flag} and read persistence mode back as {mode}: {lasts}"
                 if result.ok
                 else result.stderr.strip()[:200]
             ),
@@ -3649,15 +3704,24 @@ async def _ssh_enable_gpu_persistence(step: _SshStep, finding: Finding) -> Repai
         mode = await _persistence_mode(
             step, timeout=max(1.0, min(30.0, deadline - time.monotonic()))
         )
-    if mode == "disabled":
+    if mode in ("disabled", "unknown"):
+        # Still off, or the read never answered: the flag once; its exit status
+        # and the read-back are the real answers.
         ran = await step.runner.run(flag, why="the daemon left persistence mode off")
         action = f"{action} && {flag}"
-        mode = await _persistence_mode(step) if ran.ok else "disabled"
+        if not ran.ok:
+            return Repair(
+                check,
+                action,
+                False,
+                f"enabled the unit, then {flag} failed: {ran.stderr.strip()[:200]}",
+            )
+        mode = await _persistence_mode(step)
         return Repair(
             check,
             action,
-            ran.ok and mode == "enabled",
-            "enabled the unit, but the daemon left persistence mode off, so "
+            mode == "enabled",
+            "enabled the unit, but persistence mode was not on, so "
             f"{flag} set it as well (it reads back as {mode})",
         )
     return Repair(

@@ -364,7 +364,7 @@ async def test_ssh_runs_the_flag_too_when_the_daemon_leaves_the_mode_off(monkeyp
         "systemctl enable --now nvidia-persistenced.service",
         "nvidia-smi -pm 1",
     ]
-    assert repair.applied and "left persistence mode off" in repair.detail
+    assert repair.applied and "was not on" in repair.detail
 
 
 @pytest.mark.asyncio
@@ -377,6 +377,7 @@ async def test_ssh_falls_back_to_the_flag_when_the_manager_does_not_answer():
     )
     repair = await doctor._ssh_enable_gpu_persistence(step, disabled_finding())
     assert repair.applied and step.ran == ["nvidia-smi -pm 1"]
+    assert "not known whether it survives a reboot" in repair.detail
 
 
 @pytest.mark.asyncio
@@ -409,8 +410,13 @@ async def test_ssh_settle_is_bounded_by_the_clock_not_by_sleeps(monkeypatch):
     started = time.monotonic()
     repair = await doctor._ssh_enable_gpu_persistence(step, disabled_finding())
     assert time.monotonic() - started < 3
+    # The window ended on unknown: the flag is tried once, and the read-back
+    # after it (still unknown here) is the answer.
     assert not repair.applied and "reads back as unknown" in repair.detail
-    assert step.ran == ["systemctl enable --now nvidia-persistenced.service"]
+    assert step.ran == [
+        "systemctl enable --now nvidia-persistenced.service",
+        "nvidia-smi -pm 1",
+    ]
 
 
 def test_a_helper_reply_that_could_not_read_the_mode_back_says_what_was_done():

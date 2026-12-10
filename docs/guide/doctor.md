@@ -64,6 +64,6 @@ The **Doctor history** keeps, per node, a read that found something or whose res
 
 ## API
 
-The API is `GET /api/nodes/{id}/doctor` (diagnose) and `POST /api/nodes/{id}/doctor` (treat). A treat names the clean-ups to change in `apply` and `restore`; without them it never touches one. `apply` may also name `helper`, which installs the privileged helper and is the only way it is installed.
+The API is `GET /api/nodes/{id}/doctor` (diagnose) and `POST /api/nodes/{id}/doctor` (treat). A treat names the clean-ups to change in `apply` and `restore`; without them it never touches one. `apply` may also name `helper`, which installs the privileged helper and is the only way it is installed. `force` is a list of check ids (`["docker-socket"]`) whose Docker restart goes ahead over what it still runs; `force: true` answers 400.
 
 `GET /api/nodes/{id}/doctor/history` returns the kept history, newest first (`limit`, `before_seq`); the MCP tools are `diagnose_node`, `treat_node` and `get_node_doctor_history`. The text of a finding's `detail` and `remedy` is written by the control plane in English and is not translated; the dialog's own words are.
