@@ -253,6 +253,28 @@ class TestNames:
         assert reading.completed_total == 4.0
         assert reading.generation_tokens_total is None
 
+    def test_a_speaking_vllm_omni_is_read_by_its_own_names_not_per_stage(self):
+        """A speech or music server publishes the `vllm:` counters once per
+        pipeline stage as well (Qwen3-TTS on a GB10, 2026-12-10): adding them
+        up counts one phrase twice. Its `vllm_omni:` names count it once."""
+        text = (
+            'vllm:num_requests_running{replica="0",stage="0"} 1\n'
+            'vllm:num_requests_running{replica="0",stage="1"} 0\n'
+            'vllm:request_success_total{finished_reason="stop",stage="0"} 1\n'
+            'vllm:request_success_total{finished_reason="stop",stage="1"} 1\n'
+            'vllm:generation_tokens_total{stage="0"} 120\n'
+            'vllm_omni:num_requests_running{model_name="m"} 1\n'
+            'vllm_omni:num_requests_waiting{model_name="m"} 0\n'
+            'vllm_omni:requests_success_total{finished_reason="stop",model_name="m"} 1\n'
+            'vllm_omni:audio_duration_s_sum{model_name="m",stage="1"} 4.2\n'
+        )
+
+        reading = em.read_families(em.parse_prometheus_text(text), "vllm-omni")
+
+        assert (reading.running, reading.waiting) == (1.0, 0.0)
+        assert reading.completed_total == 1.0
+        assert reading.generation_tokens_total is None
+
     def test_a_language_engine_reports_no_finished_requests(self):
         text = "vllm:num_requests_running 1\nvllm:prompt_tokens_total 10\n"
         reading = em.read_families(em.parse_prometheus_text(text), "vllm")

@@ -1069,7 +1069,8 @@ TOOLS: list[Tool] = [
                 "llama-benchy parameters for a chat run; for pictures or clips: "
                 "requests, size, steps, guidance_scale, warmup, prompt, timeout, "
                 "and for clips seconds or num_frames with fps; for embeddings: "
-                "requests, min_seconds, batch_size, words, warmup, timeout"
+                "requests, min_seconds, batch_size, words, warmup, timeout; for "
+                "transcription: requests, min_seconds, language, api, warmup, timeout"
             ),
         },
         required=("deployment_id",),
