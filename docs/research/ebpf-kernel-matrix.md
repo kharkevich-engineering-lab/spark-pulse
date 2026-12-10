@@ -20,6 +20,7 @@ The Spark columns are measured: `bpf_facts` as the operator and as root, and the
 | `kernel.perf_event_paranoid` | 4 | 4 | not run |
 | `kernel.kptr_restrict` | 1 | 1 | not run |
 | `ulimit -l` (operator, over SSH) | unlimited | 15941652 KB | not run |
+| `ulimit -l` (root run, the fixture's `memlock_ulimit`) | 15941900 KB | not run | not run |
 | `/sys/kernel/tracing` | 0755 root | **0700 root** | not run |
 | A tracepoint's `id` file | 0440 root | 0440 root | not run |
 
@@ -103,7 +104,7 @@ Measured building the helper's four BPF objects in `ubuntu:22.04` under podman o
 | `reclaim.bpf.o` | 7,032 bytes |
 | `rdma.bpf.o` | 3,272 bytes |
 
-The objects carry BTF (`debug = 2`) and the three production objects (`oom`, `reclaim`, `rdma`) are embedded in the helper: about 17 KB (6,984 + 7,032 + 3,272 bytes). `hello` is the spike's own and is not embedded. The same numbers on a `ubuntu-24.04-arm` runner, and the loader's size increase over a helper built without aya (the `helper-release-build` job's binary sizes), are to be read from CI: the `helper-ebpf` job's duration is the first, and the second is the difference between `spark-pulse-helper` builds with and without the `aya` dependency (**to be measured on hardware** only in the sense of a CI run; no Spark is involved).
+The objects carry BTF (`debug = 2`) and the three production objects (`oom`, `reclaim`, `rdma`) are embedded in the helper: about 17 KB (6,984 + 7,032 + 3,272 bytes). `hello` is the spike's own and is not embedded. The same numbers on a `ubuntu-24.04-arm` runner, and the loader's size increase over a helper built without aya (the `helper-release-build` job's binary sizes), are **to be read from CI** (no Spark is involved): the `helper-ebpf` job's duration is the first, and the second is the difference between `spark-pulse-helper` builds with and without the `aya` dependency.
 
 ## Run it
 
@@ -121,7 +122,7 @@ The keys are the matrix columns; `helper/tests/bpf_probe_output.rs` parses a com
 
 ### 2. The loader: `bpf_hello`
 
-`helper/ebpf/src/hello.rs` is a tracepoint program on `oom:mark_victim` that pushes `{pid, tid, cgroup_id, comm}` of the current task into a `RingBuf`. `helper/examples/bpf_hello.rs` loads it from a path, attaches it, and prints `uid=`, then `loaded=true` once the verifier has accepted the program, `attached=<category>:<name>`, `load_ms=` and each event, ending with `events=`. A failure names `stage=` and `error=`; `loaded=false` is printed only when the load itself failed.
+`helper/ebpf/src/hello.rs` is a tracepoint program on `oom:mark_victim` that pushes `{pid, tid, cgroup_id, comm}` of the current task into a `RingBuf`. `helper/examples/bpf_hello.rs` loads it from a path, attaches it, and prints `uid=`, then `loaded=true` once the verifier has accepted the program, `attached=<category>:<name>`, `load_attach_ms=` (load and attach together) and each event, ending with `events=`. A failure names `stage=` and `error=`; `loaded=false` is printed only when the load itself failed.
 
 Build the object (the object does not depend on the architecture; `./scripts/build-helper-ebpf.sh` needs the pinned nightly and `bpf-linker`, or run it in an `ubuntu:22.04` container with podman as CI does) and the loader:
 
@@ -176,7 +177,7 @@ wait; sudo sysctl kernel.bpf_stats_enabled=0
 
 ### What to paste back
 
-For each host (both Sparks and the workstation): the whole `bpf_facts` output; both `bpf_hello` runs, including `uid=`, `loaded=`, `attached=`, `stage=`, `error=`, `load_ms=` and `events=`, and the `CapEff`/`CapBnd` lines; the `bpftool` figures with the window and the loader's `top` CPU for the vLLM run; and whether the `/proc/<pid>/root` listing errored.
+For each host (both Sparks and the workstation): the whole `bpf_facts` output; both `bpf_hello` runs, including `uid=`, `loaded=`, `attached=`, `stage=`, `error=`, `load_attach_ms=` and `events=`, and the `CapEff`/`CapBnd` lines; the `bpftool` figures with the window and the loader's `top` CPU for the vLLM run; and whether the `/proc/<pid>/root` listing errored.
 
 ## Not here
 

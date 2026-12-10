@@ -81,7 +81,7 @@ mod linux {
             return fail("attach", &e.to_string());
         }
         println!("attached={category}:{name}");
-        println!("load_ms={}", started.elapsed().as_millis());
+        println!("load_attach_ms={}", started.elapsed().as_millis());
         let Some(map) = ebpf.take_map("EVENTS") else {
             return fail("find-map", "the object has no EVENTS map");
         };

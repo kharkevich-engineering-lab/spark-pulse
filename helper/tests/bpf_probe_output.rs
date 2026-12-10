@@ -1,8 +1,8 @@
 //! The output of `helper/examples/bpf_facts.rs` (#246) parsed into a struct
 //! whose fields are the columns of `docs/research/ebpf-kernel-matrix.md`, so
-//! the script and the table cannot drift apart. The sample is a committed
-//! shape (values from the 6.17 Spark measurements in the issue, `os`,
-//! `btf_vmlinux_bytes` and `memlock_ulimit` illustrative), not a measurement.
+//! the output and the table cannot drift apart. The sample is the real
+//! `bpf_facts` run as root on the 6.17.0-1021-nvidia Spark (`memlock_ulimit` is
+//! root's, not the operator's `unlimited` over SSH: the matrix lists both).
 //! The sample is also checked against the example's own key lists.
 
 use std::collections::BTreeMap;
