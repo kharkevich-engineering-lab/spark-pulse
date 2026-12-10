@@ -165,7 +165,7 @@ def test_a_spec_claim_replaces_its_renderers_and_leaves_the_class_alone():
         "recipe serves embedding, and vllm-fork here serves only chat",
     )
     unsaid = _spec(engine="vllm-fork", runtime={"renderer": "vllm"})
-    assert VllmEngine.serves == frozenset({"chat", "embedding"})
+    assert VllmEngine.serves == frozenset({"chat", "embedding", "transcription"})
     assert engine_class(unsaid)(unsaid).supports(recipe) == (True, "")
 
 

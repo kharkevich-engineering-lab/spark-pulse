@@ -15,6 +15,8 @@ const LABELS: Record<string, string> = {
   image: "serves.image",
   video: "serves.video",
   speech: "serves.speech",
+  transcription: "serves.transcription",
+  music: "serves.music",
 };
 
 export default function ServesChip({ serves, className }: { serves?: string | null; className?: string }) {

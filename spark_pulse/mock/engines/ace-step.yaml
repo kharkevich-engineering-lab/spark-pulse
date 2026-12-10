@@ -1,0 +1,37 @@
+schema_version: "1"
+engine: ace-step
+variant: default
+description: ACE-Step 1.5, a music model with its own REST API, from an image built for DGX Spark. Serves songs and instrumentals as jobs, released and then polled.
+# Simulation's stand-in for the engine the index publishes. The one engine that
+# serves only music, and the one whose API is not OpenAI's: a job is released
+# with `POST /release_task` and polled with `POST /query_result`.
+image: ghcr.io/kharkevich-engineering-lab/spark-pulse-engine/ace-step
+version: 0.1.0
+arch: [linux/arm64]
+gpu_arch: ["12.1a"]
+
+sources:
+  ace-step: {image: "ghcr.io/kharkevich-engineering-lab/spark-pulse-engine/ace-step:0.1.0"}
+
+runtime:
+  workdir: /app
+  serve: python -m acestep.api_server
+  model_arg: --checkpoint-dir
+  readiness: /health
+  ports: {api: 8001}
+  cache_mounts: [~/.cache/huggingface]
+  env:
+    HF_HUB_OFFLINE: "1"
+  container:
+    privileged: true
+    ipc_host: true
+    network_host: true
+    keepalive: sleep infinity
+  multi_node:
+    style: none
+  # A music model has no context window, no KV cache and no memory fraction.
+  param_flags:
+    port: --port
+    host: --host
+
+capabilities: {mods: false, pr_mods: false, solo: true, cluster: false, mesh: false, serves: [music]}

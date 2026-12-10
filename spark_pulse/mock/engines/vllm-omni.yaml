@@ -1,7 +1,7 @@
 schema_version: "1"
 engine: vllm-omni
 variant: default
-description: vLLM-Omni, the vLLM project's server for diffusion models, from its own image. Serves one image or video model through the OpenAI images API or the asynchronous videos API.
+description: vLLM-Omni, the vLLM project's server for diffusion and audio models, from its own image. Serves one image, video, speech or music model through the OpenAI images API, the asynchronous videos API or the audio speech API.
 # Built by the vLLM project; `build.external` below. Simulation carries it as
 # the one engine that claims a kind in its spec rather than in a class, and
 # the one whose launch needs arguments after the model.
@@ -47,7 +47,7 @@ runtime:
     port: --port
     host: --host
 
-capabilities: {mods: true, pr_mods: false, solo: true, cluster: false, mesh: false, serves: [image, video]}
+capabilities: {mods: true, pr_mods: false, solo: true, cluster: false, mesh: false, serves: [image, video, speech, music]}
 # The project's own run on a GB10 is recorded in spark-pulse-engine's copy of
 # this spec; simulation's index carries no hardware evidence of its own.
 verified: []

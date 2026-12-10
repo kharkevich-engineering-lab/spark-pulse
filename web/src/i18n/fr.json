@@ -1477,6 +1477,8 @@
     "image": "Image",
     "video": "Vidéo",
     "speech": "Parole",
+    "transcription": "Transcription",
+    "music": "Musique",
     "hint": "Ce qu'elle sert.",
     "benchmarkChatOnly": "Aucun banc d'essai n'existe encore pour ce que sert cette exécution : elle ne peut pas être analysée."
   },

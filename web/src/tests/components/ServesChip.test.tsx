@@ -97,6 +97,8 @@ describe("ServesChip", () => {
     ["image", "Image"],
     ["video", "Video"],
     ["speech", "Speech"],
+    ["transcription", "Transcription"],
+    ["music", "Music"],
   ])("names %s", (kind, label) => {
     render(<ServesChip serves={kind} />);
     expect(screen.getByTestId("serves-chip")).toHaveTextContent(label);

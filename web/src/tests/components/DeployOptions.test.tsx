@@ -1978,6 +1978,9 @@ describe("a recipe that serves pictures or video", () => {
     expect(takesLlmParams({ serves: "image" })).toBe(false);
     expect(takesLlmParams({ serves: "video" })).toBe(false);
     expect(takesLlmParams({ serves: "speech" })).toBe(false);
+    expect(takesLlmParams({ serves: "music" })).toBe(false);
+    // A recogniser runs on vLLM, which takes a fraction and a context length.
+    expect(takesLlmParams({ serves: "transcription" })).toBe(true);
   });
 
   it("sends no parallelism and no fraction, only a typed port", () => {
