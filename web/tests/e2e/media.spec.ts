@@ -179,6 +179,32 @@ test("lists what each recipe serves, and says nothing for chat", async ({ page, 
   await expectNoCrash(page);
 });
 
+test("narrows the recipes to one kind and back", async ({ page }) => {
+  await gotoPage(page, "/recipes");
+  const entry = (r: Recipe) =>
+    page
+      .getByTestId(`recipe-row-${r.id}`)
+      .or(page.getByRole("button", { name: new RegExp(`^${r.name}\\b`) }))
+      .filter({ visible: true });
+  // A row holds its name as a button too, so "shown" is the first match.
+  const kind = page.getByRole("combobox", { name: "Kind" });
+  await expect(kind.locator("option", { hasText: /^Image \(\d+\)$/ })).toHaveCount(1);
+
+  await kind.selectOption("image");
+  await expect(entry(PICTURE).first()).toBeVisible();
+  await expect(entry(CHAT)).toHaveCount(0);
+  await expect(entry(CLIP)).toHaveCount(0);
+
+  await kind.selectOption("chat");
+  await expect(entry(CHAT).first()).toBeVisible();
+  await expect(entry(PICTURE)).toHaveCount(0);
+
+  await kind.selectOption("all");
+  await expect(entry(PICTURE).first()).toBeVisible();
+  await expect(entry(CHAT).first()).toBeVisible();
+  await expectNoCrash(page);
+});
+
 test("shows a picture recipe's deploy form without the language-model knobs", async ({ page }) => {
   const openOptions = async (name: string) => {
     await gotoPage(page, "/recipes");

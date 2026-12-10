@@ -5,6 +5,7 @@ import { fetchRecipes, fetchRecipe, createDeployment, scheduleDeploy, fetchSetti
 import { tightHere, wontRunHere } from "@/lib/types";
 import type { Deployment, OciCollectionApplyResult, OciCollectionState, OciRecipeState, RecipeDetail, RecipeCustomization, RecipeSummary, CustomRecipeInfo, PreflightReport } from "@/lib/types";
 import { useQuery } from "@/hooks/useQuery";
+import { servesChat } from "@/lib/utils";
 import { useDeployments } from "@/hooks/useDeployments";
 import { AlertModal, Button, ConfirmModal, EmptyRow, ErrorLine, IconButton, Modal, SearchInput, Section, Select, Spinner, Table, Tabs, Td, Th, THead, Toolbar, Tr, matchesQuery, Skeleton } from "@/ui";
 import type { AlertTone } from "@/ui";
@@ -98,6 +99,24 @@ function inSource(r: RecipeSummary, source: RecipeSource): boolean {
   return r.source === "bundled" || r.id.startsWith("bundled/");
 }
 
+/** What a recipe serves, as the kind filter names it: absent is chat. */
+function kindOf(r: RecipeSummary): string {
+  return servesChat(r.serves) ? "chat" : (r.serves as string);
+}
+
+/** The order the kind filter lists kinds in; one this build does not know
+ *  comes after them, by name. */
+const SERVES_LABEL: Record<string, string> = {
+  chat: "serves.chat",
+  embedding: "serves.embedding",
+  image: "serves.image",
+  video: "serves.video",
+  speech: "serves.speech",
+  transcription: "serves.transcription",
+  music: "serves.music",
+};
+const KIND_ORDER = ["chat", "embedding", "image", "video", "speech", "transcription", "music"];
+
 /** One line of the catalogue: a recipe held here, or one a collection offers.
  *  `oci` is what the collection says of it — absent for a bundled or custom
  *  recipe, and for one installed from a collection that could not be read. */
@@ -159,6 +178,7 @@ export default function RecipesPage() {
   const [overwriteTarget, setOverwriteTarget] = useState<CatalogueRow | null>(null);
   const [addingSource, setAddingSource] = useState(false);
   const [source, setSource] = useState<RecipeSource>("all");
+  const [kind, setKind] = useState("all");
   const [query, setQuery] = useState("");
   const [customRecipes, setCustomRecipes] = useState<CustomRecipeInfo[]>([]);
   const [customLoaded, setCustomLoaded] = useState(false);
@@ -217,9 +237,10 @@ export default function RecipesPage() {
       rows.filter(
         ({ summary: r }) =>
           inSource(r, source) &&
+          (kind === "all" || kindOf(r) === kind) &&
           matchesQuery(query, r.name, r.model, r.description, (r.engines ?? []).join(" "), r.engine),
       ),
-    [rows, source, query],
+    [rows, source, kind, query],
   );
   const visible = useMemo(
     () => narrowed.filter((row) => matchesFilter(row.library, stateFilter)).map((row) => row.summary),
@@ -241,6 +262,15 @@ export default function RecipesPage() {
     }),
     [rows],
   );
+  // Only the kinds the catalogue holds, counted over all of it like the
+  // source filter; the chosen one stays listed even when a refresh empties it.
+  const kindCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of rows) counts.set(kindOf(row.summary), (counts.get(kindOf(row.summary)) ?? 0) + 1);
+    if (kind !== "all" && !counts.has(kind)) counts.set(kind, 0);
+    const rank = (k: string) => (KIND_ORDER.includes(k) ? KIND_ORDER.indexOf(k) : KIND_ORDER.length);
+    return [...counts].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
+  }, [rows, kind]);
   const filterTabs = useMemo(
     () => libraryFilterTabs(t, narrowed.map((row) => row.library), undefined, "installed"),
     [narrowed, t],
@@ -603,6 +633,19 @@ export default function RecipesPage() {
           <option value="oci">{`${t("recipes.sourceCollections")} (${sourceCounts.oci})`}</option>
           <option value="custom">{`${t("recipes.sourceCustom")} (${sourceCounts.custom})`}</option>
         </Select>
+        {kindCounts.length > 1 && (
+          <Select
+            className="py-0! min-[600px]:w-[170px]!"
+            aria-label={t("recipes.kindLabel")}
+            value={kind}
+            onChange={(e) => setKind(e.target.value)}
+          >
+            <option value="all">{`${t("recipes.kindAll")} (${rows.length})`}</option>
+            {kindCounts.map(([k, n]) => (
+              <option key={k} value={k}>{`${SERVES_LABEL[k] ? t(SERVES_LABEL[k]) : k} (${n})`}</option>
+            ))}
+          </Select>
+        )}
         {updatable.length > 0 && (
           <Button className="ml-auto" icon={RefreshCw} loading={bulk} disabled={bulk} onClick={() => void updateAll()}>
             {t("collection.updateAll", { count: updatable.length })}

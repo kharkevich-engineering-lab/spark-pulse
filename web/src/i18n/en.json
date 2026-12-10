@@ -340,6 +340,8 @@
     "uninstall": "Uninstall",
     "metaSplit": "{installed} installed · {available} available",
     "search": "Filter recipes",
+    "kindLabel": "Kind",
+    "kindAll": "All kinds",
     "sourceLabel": "Source",
     "sourceAll": "All",
     "sourceBundled": "Bundled",
@@ -1519,6 +1521,7 @@
     }
   },
   "serves": {
+    "chat": "Chat",
     "embedding": "Embeddings",
     "image": "Image",
     "video": "Video",

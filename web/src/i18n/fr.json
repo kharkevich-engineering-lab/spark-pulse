@@ -340,6 +340,8 @@
     "uninstall": "Désinstaller",
     "metaSplit": "{installed} installées · {available} disponibles",
     "search": "Filtrer les recettes",
+    "kindLabel": "Type",
+    "kindAll": "Tous les types",
     "sourceLabel": "Origine",
     "sourceAll": "Toutes",
     "sourceBundled": "Fournies",
@@ -1519,6 +1521,7 @@
     }
   },
   "serves": {
+    "chat": "Conversation",
     "embedding": "Plongements",
     "image": "Image",
     "video": "Vidéo",
