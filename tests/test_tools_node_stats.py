@@ -104,6 +104,20 @@ class TestOneNode:
         assert gpu["temperature"] is None, "no reading is not a zero reading"
         assert gpu["utilization"] == 12.0
 
+    def test_the_reader_that_answered_passes_through(self):
+        stats = spark_stats()
+        stats.gpu_source = "nvml"
+        block = node_stats.for_node(
+            tools.node_service.control_node(), services_for(FakeService(stats))
+        )
+        assert block["gpu_source"] == "nvml"
+
+    def test_no_source_is_none_not_a_guess(self):
+        block = node_stats.for_node(
+            tools.node_service.control_node(), services_for(FakeService(spark_stats()))
+        )
+        assert block["gpu_source"] is None
+
     def test_a_gpu_that_does_report_memory_reports_it_in_megabytes(self):
         stats = spark_stats()
         stats.gpus[0].memory_total_bytes = 81920 * node_stats.MIB

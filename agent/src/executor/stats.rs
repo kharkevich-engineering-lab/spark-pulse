@@ -31,7 +31,7 @@ use crate::proto::{
     BuddyInfo, DiskStat, GetNodeStats, GpuProcess, GpuStat, HubSpace, MemoryStat, NodeStats,
     PressureStat, PsiLine, StallSummary,
 };
-use spark_pulse_helper::proto::StallSummaries;
+use spark_pulse_helper::proto::{GpuSample, StallSummaries};
 
 /// How long `nvidia-smi` may run before it is killed and reported unavailable.
 ///
@@ -136,24 +136,10 @@ pub fn apply_stalls(stats: &mut NodeStats, answer: Result<StallSummaries, String
 pub fn collect(include: &[String]) -> NodeStats {
     let mut unavailable = Vec::new();
 
-    let (gpus, processes) = if wants(include, "gpus") {
-        let gpus = match nvidia_smi(&["--query-gpu", GPU_QUERY]) {
-            Ok(rows) => rows.iter().filter_map(|row| gpu_from(row)).collect(),
-            Err(reason) => {
-                unavailable.push(format!("GPUs: {reason}"));
-                Vec::new()
-            }
-        };
-        let processes = match nvidia_smi(&["--query-compute-apps", PROCESS_QUERY]) {
-            Ok(rows) => rows.iter().filter_map(|row| process_from(row)).collect(),
-            Err(reason) => {
-                unavailable.push(format!("GPU processes: {reason}"));
-                Vec::new()
-            }
-        };
-        (gpus, processes)
+    let (gpus, processes, gpu_source) = if wants(include, "gpus") {
+        read_gpus(&mut unavailable, || super::gpu_sensor::global().sample())
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), String::new())
     };
 
     let memory = if wants(include, "memory") {
@@ -230,6 +216,7 @@ pub fn collect(include: &[String]) -> NodeStats {
     );
 
     NodeStats {
+        gpu_source,
         gpus,
         memory,
         buddy,
@@ -248,6 +235,90 @@ pub fn collect(include: &[String]) -> NodeStats {
             None
         },
     }
+}
+
+/// The GPUs and their processes, and which reader answered (`gpu_source`).
+///
+/// NVML through the supervised sensor first: typed calls, no process spawn per
+/// poll. When the sensor cannot answer (no sibling binary, the library does not
+/// load, `Nvml::init` fails, it hung or crashed) the reason goes on
+/// `unavailable` and `nvidia-smi` is asked instead, so a node with a driver but
+/// no sensor reads exactly as it did before the sensor existed. With neither:
+/// no GPUs, one more line, source `none`, never a panic.
+fn read_gpus(
+    unavailable: &mut Vec<String>,
+    sensor: impl FnOnce() -> Result<GpuSample, String>,
+) -> (Vec<GpuStat>, Vec<GpuProcess>, String) {
+    match sensor() {
+        Ok(sample) => {
+            // A call that failed (not one the device does not support) leaves
+            // its field absent and is said here.
+            unavailable.extend(sample.problems.iter().map(|p| format!("GPUs: {p}")));
+            let (gpus, processes) = from_sample(sample);
+            (gpus, processes, "nvml".to_string())
+        }
+        Err(reason) => {
+            unavailable.push(format!("GPUs: NVML sensor: {reason}"));
+            let (gpus, processes, answered) = read_gpus_smi(unavailable);
+            (
+                gpus,
+                processes,
+                if answered { "nvidia-smi" } else { "none" }.to_string(),
+            )
+        }
+    }
+}
+
+/// The `nvidia-smi` path. `true` when it answered the GPU query.
+fn read_gpus_smi(unavailable: &mut Vec<String>) -> (Vec<GpuStat>, Vec<GpuProcess>, bool) {
+    let mut answered = true;
+    let gpus = match nvidia_smi(&["--query-gpu", GPU_QUERY]) {
+        Ok(rows) => rows.iter().filter_map(|row| gpu_from(row)).collect(),
+        Err(reason) => {
+            unavailable.push(format!("GPUs: {reason}"));
+            answered = false;
+            Vec::new()
+        }
+    };
+    let processes = match nvidia_smi(&["--query-compute-apps", PROCESS_QUERY]) {
+        Ok(rows) => rows.iter().filter_map(|row| process_from(row)).collect(),
+        Err(reason) => {
+            unavailable.push(format!("GPU processes: {reason}"));
+            Vec::new()
+        }
+    };
+    (gpus, processes, answered)
+}
+
+/// A sensor sample as the protocol's own stats. Every optional stays optional.
+pub(crate) fn from_sample(sample: GpuSample) -> (Vec<GpuStat>, Vec<GpuProcess>) {
+    let gpus = sample
+        .gpus
+        .into_iter()
+        .map(|g| GpuStat {
+            index: g.index,
+            name: g.name,
+            uuid: g.uuid,
+            memory_total_bytes: g.memory_total_bytes,
+            memory_used_bytes: g.memory_used_bytes,
+            memory_free_bytes: g.memory_free_bytes,
+            utilization_percent: g.utilization_percent,
+            temperature_celsius: g.temperature_celsius,
+            power_watts: g.power_watts,
+            power_limit_watts: g.power_limit_watts,
+        })
+        .collect();
+    let processes = sample
+        .processes
+        .into_iter()
+        .map(|p| GpuProcess {
+            pid: p.pid,
+            name: p.name,
+            used_memory_bytes: p.used_memory_bytes,
+            container_id: container_of(p.pid).unwrap_or_default(),
+        })
+        .collect();
+    (gpus, processes)
 }
 
 /// `/proc/pressure/memory`: `some avg10=0.00 avg60=0.00 avg300=0.00 total=0`
@@ -762,5 +833,60 @@ mod tests {
             asked.unavailable
         );
         assert!(asked.gpus.is_empty() && asked.memory.is_none());
+    }
+
+    fn sample_of(gpu_name: &str) -> GpuSample {
+        use spark_pulse_helper::proto::{SensorGpu, SensorProcess};
+        GpuSample {
+            gpus: vec![SensorGpu {
+                name: gpu_name.into(),
+                temperature_celsius: Some(57.0),
+                ..Default::default()
+            }],
+            processes: vec![SensorProcess {
+                pid: 1,
+                name: "engine".into(),
+                used_memory_bytes: None,
+                gpu_index: 0,
+            }],
+            problems: vec!["GPU 0 power: GPU is lost".into()],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_sensor_answer_is_nvml_and_keeps_absent_fields_absent() {
+        let mut unavailable = Vec::new();
+        let (gpus, processes, source) =
+            read_gpus(&mut unavailable, || Ok(sample_of("NVIDIA GB10")));
+        assert_eq!(source, "nvml");
+        assert_eq!(gpus[0].name, "NVIDIA GB10");
+        assert_eq!(gpus[0].memory_total_bytes, None);
+        assert_eq!(gpus[0].power_limit_watts, None);
+        assert_eq!(gpus[0].temperature_celsius, Some(57.0));
+        assert_eq!(processes[0].used_memory_bytes, None);
+        // A failed call is said; nothing else is.
+        assert_eq!(unavailable, vec!["GPUs: GPU 0 power: GPU is lost"]);
+    }
+
+    #[test]
+    fn a_sensor_that_cannot_answer_falls_back_and_says_why() {
+        let mut unavailable = Vec::new();
+        let (_gpus, _processes, source) =
+            read_gpus(&mut unavailable, || Err("the GPU sensor hung".into()));
+        assert!(source == "nvidia-smi" || source == "none", "{source}");
+        assert_eq!(unavailable[0], "GPUs: NVML sensor: the GPU sensor hung");
+        if source == "none" {
+            // No nvidia-smi here either: an empty list and one more line.
+            assert!(unavailable.len() > 1, "{unavailable:?}");
+        }
+    }
+
+    #[test]
+    fn gpus_not_asked_for_start_no_reader_and_name_no_source() {
+        let stats = collect(&["load".to_string()]);
+        assert!(stats.gpus.is_empty());
+        assert_eq!(stats.gpu_source, "");
+        assert!(!stats.unavailable.iter().any(|u| u.starts_with("GPUs")));
     }
 }

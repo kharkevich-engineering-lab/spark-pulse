@@ -18,7 +18,7 @@ path = "src/lib.rs"
 name = "spark-pulse-helper"
 path = "src/main.rs"
 
-# NVML is `dlopen`ed by later issues, never linked, and
+# NVML is `dlopen`ed (the `gpu-sensor` subcommand, #251), never linked, and
 # `scripts/check-helper-binary.sh` fails the build on a NEEDED entry for it.
 [features]
 # Lets the environment point the helper at a scratch config file and runtime
@@ -40,6 +40,10 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 # Post-quantum half of every key and signature (#349). Pure Rust, so the
 # helper still needs no C toolchain.
 ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
+# The GPU sensor (#251). nvml-wrapper loads `libnvidia-ml.so.1` at run time with
+# `libloading` (`Nvml::builder().lib_path(..)`), so the binary has no NVML
+# NEEDED entry.
+nvml-wrapper = "0.13"
 
 # The eBPF loader (#255). Linux only: the programs are Rust in `ebpf/`, built
 # by CI into `ebpf/prebuilt/` and embedded by `build.rs`, never compiled on a
@@ -60,10 +64,7 @@ serde_json = "1"
 # binary-level tests point it at a scratch config through the environment.
 spark-pulse-helper = { path = ".", features = ["dev-overrides"] }
 tempfile = "3"
-# The NVML spike (`examples/nvml_dump.rs`) and its fixture test. Dev-only: the
-# release binary carries neither, and `check-helper-binary.sh` still fails on a
-# libnvidia-ml NEEDED entry (nvml-wrapper dlopens, it does not link).
-nvml-wrapper = "0.13"
+# The NVML spike (`examples/nvml_dump.rs`) and its fixture test.
 nvml-wrapper-sys = "0.10"
 # bpf_facts reads /proc/config.gz (an example, never the helper).
 flate2 = "1"
