@@ -140,7 +140,10 @@ def _glob_to_regex(pattern: str, *, slash: bool) -> str:
 
 def _sudoers_path_matches(pattern: str, path: str) -> bool:
     """A command path against a sudoers one: wildcards never match ``/``."""
-    return re.fullmatch(_glob_to_regex(pattern, slash=False), path) is not None
+    try:
+        return re.fullmatch(_glob_to_regex(pattern, slash=False), path) is not None
+    except re.error:  # a pattern sudo accepts and Python cannot read, e.g. [z-a]
+        return False
 
 
 def _sudoers_args_match(pattern: str, args: str) -> bool:
@@ -152,9 +155,13 @@ def _sudoers_args_match(pattern: str, args: str) -> bool:
     """
     if pattern == '""':
         return args == ""
-    return (
-        re.fullmatch(_glob_to_regex(pattern, slash=True), args, re.DOTALL) is not None
-    )
+    try:
+        return (
+            re.fullmatch(_glob_to_regex(pattern, slash=True), args, re.DOTALL)
+            is not None
+        )
+    except re.error:  # see _sudoers_path_matches
+        return False
 
 
 @dataclass(frozen=True)
@@ -219,7 +226,11 @@ class SudoCapability:
             # ``sudo -l`` spells a program by its absolute path, and the
             # installer asks about the bare name it runs (``install -m ...``):
             # the same program, so the name is read as the rule spells it.
-            if rule_path.startswith("/") and not asked.startswith("/"):
+            if (
+                rule_path.startswith("/")
+                and not asked.startswith("/")
+                and _sudoers_path_matches(posixpath.basename(rule_path), asked)
+            ):
                 asked = posixpath.dirname(rule_path) + "/" + asked
             if not _sudoers_path_matches(rule_path, asked):
                 continue

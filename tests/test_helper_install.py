@@ -745,6 +745,31 @@ def test_a_sudoers_rule_matches_the_way_sudoers_does():
     assert sudo("/usr/local/bin/spark-*").free_for("/usr/local/bin/spark-agent x y")
 
 
+def test_a_pattern_python_cannot_read_is_a_no_not_a_crash():
+    from spark_pulse.agent.bootstrap_probe import SudoCapability
+
+    sudo = SudoCapability(
+        present=True,
+        permitted=True,
+        passwordless_commands=("/usr/bin/[z-a]x", "/usr/bin/ls [z-a]"),
+    )
+    assert sudo.free_for("/usr/bin/ls q") is False
+    assert sudo.free_for("/usr/bin/zx") is False
+
+
+def test_a_bare_name_is_rewritten_only_when_the_rules_name_matches_it():
+    from spark_pulse.agent.bootstrap_probe import SudoCapability
+
+    sudo = SudoCapability(
+        present=True,
+        permitted=True,
+        passwordless_commands=("/usr/bin/install", "/usr/bin/spark-*"),
+    )
+    assert sudo.free_for("install a b")
+    assert sudo.free_for("spark-agent x")
+    assert not sudo.free_for("rm -rf /x")
+
+
 def test_the_argv0_rewrite_follows_the_parsed_argv_not_the_raw_text():
     from spark_pulse.agent.bootstrap_probe import SudoCapability
 
