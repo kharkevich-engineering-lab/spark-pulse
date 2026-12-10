@@ -1380,6 +1380,7 @@ SPEECH_TEXTS = (
 #: model (Nemotron 3.5 Transcribe) answers.
 TRANSCRIPTION_DEFAULTS: dict[str, Any] = {
     "requests": 10,
+    "min_seconds": 10,
     "warmup": True,
     "language": "en",
     "api": "auto",
@@ -1387,6 +1388,12 @@ TRANSCRIPTION_DEFAULTS: dict[str, Any] = {
 }
 
 TRANSCRIPTION_APIS = ("auto", "transcriptions", "chat")
+
+#: The most requests one transcription benchmark sends, asked for or not. Ten
+#: clips of eleven seconds were over in 1.4 s on Whisper turbo (a GB10), before
+#: the node had been read three times; ``min_seconds`` keeps it going, this
+#: ends it.
+TRANSCRIPTION_MAX_REQUESTS = 1000
 
 #: The recordings a transcription benchmark sends, with what is said in them:
 #: two FLEURS test clips (CC BY 4.0), attributed in the file beside them.
@@ -1772,6 +1779,9 @@ def _run_transcription(record: dict, params: dict) -> dict:
         )
     clip = clips[language]
     count = max(1, min(int(params.get("requests") or d["requests"]), 100))
+    at_least = max(
+        0.0, min(float(params.get("min_seconds", d["min_seconds"]) or 0), 600.0)
+    )
     warm = bool(params.get("warmup", d["warmup"]))
     timeout = float(params.get("timeout") or d["timeout"])
     length = _wav_facts(Path(clip["path"]).read_bytes()).get("seconds")
@@ -1820,7 +1830,15 @@ def _run_transcription(record: dict, params: dict) -> dict:
                 api,
             )
             warmup = timed()["seconds"] if warm else None
-            tests = [timed() for _ in range(count)]
+            began = time.monotonic()
+            tests: list[dict] = []
+            # As an embedding benchmark: the requests asked for, then more
+            # until `min_seconds` have passed, never past the cap.
+            while len(tests) < count or (
+                time.monotonic() - began < at_least
+                and len(tests) < TRANSCRIPTION_MAX_REQUESTS
+            ):
+                tests.append(timed())
     except httpx.HTTPError as exc:
         raise RuntimeError(f"the engine at {base_url} did not answer: {exc}") from exc
 
@@ -1829,7 +1847,7 @@ def _run_transcription(record: dict, params: dict) -> dict:
         **_audio_summary("transcription", model, tests, warmup),
         "api": api,
         "word_error_rate": round(sum(rates) / len(rates), 4),
-        "settings": {"language": language, "api": api},
+        "settings": {"language": language, "api": api, "min_seconds": at_least},
         "prompt": clip["text"],
     }
 

@@ -306,6 +306,53 @@ class TestSpeech:
 
 
 class TestTranscription:
+    @pytest.fixture(autouse=True)
+    def _no_minimum(self, monkeypatch):
+        """The fake engine answers at once; ten seconds of it would be ten
+        thousand requests. The tests that are about the minimum set it."""
+        monkeypatch.setitem(benchmarking.TRANSCRIPTION_DEFAULTS, "min_seconds", 0)
+
+    def test_a_fast_recogniser_is_asked_until_the_node_has_been_read(
+        self, store, engine, monkeypatch
+    ):
+        """Whisper turbo transcribed ten clips in 1.4 s on a GB10: two readings
+        of the node and no GPU figures. Requests go on until ``min_seconds``."""
+        fake = engine()
+        # A clock that moves 10 ms each time it is read.
+        clock = iter(n * 0.01 for n in range(100_000))
+        monkeypatch.setattr(benchmarking.time, "monotonic", lambda: next(clock))
+        r = _bench(
+            monkeypatch,
+            "transcription",
+            {"requests": 2, "min_seconds": 1, "warmup": False, "api": "transcriptions"},
+        )["results"]
+        sent = len(fake.sent("/v1/audio/transcriptions"))
+        assert 10 < sent < 60
+        assert r["items"] == sent
+        assert r["settings"]["min_seconds"] == 1
+
+    def test_a_recogniser_that_answers_in_no_time_still_ends(
+        self, store, engine, monkeypatch
+    ):
+        fake = engine()
+        monkeypatch.setattr(benchmarking, "TRANSCRIPTION_MAX_REQUESTS", 30)
+        monkeypatch.setattr(benchmarking.time, "monotonic", lambda: 5.0)
+        _bench(
+            monkeypatch,
+            "transcription",
+            {
+                "requests": 2,
+                "min_seconds": 10,
+                "warmup": False,
+                "api": "transcriptions",
+            },
+        )
+        assert len(fake.sent("/v1/audio/transcriptions")) == 30
+
+    def test_the_default_minimum_is_ten_seconds(self, monkeypatch):
+        monkeypatch.undo()
+        assert benchmarking.TRANSCRIPTION_DEFAULTS["min_seconds"] == 10
+
     def test_a_recording_is_transcribed_and_scored(self, store, engine, monkeypatch):
         fake = engine()
         done = _bench(monkeypatch, "transcription")

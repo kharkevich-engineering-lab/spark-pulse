@@ -494,6 +494,17 @@ describe("BenchmarksPanel", () => {
             gpu_energy_wh_per_item: 0.029,
           },
         }),
+        "oci-tts-base": run({
+          recipe_name: "Qwen3-TTS Base",
+          results: {
+            kind: "speech",
+            seconds_per_item: 4.4,
+            audio_seconds: 10.8,
+            compute_seconds_per_audio_second: 0.38,
+            settings: { task_type: "Base", ref_audio: "packaged en.wav", stream: true },
+            ...HOST,
+          },
+        }),
         "oci-asr": run({
           recipe_name: "Whisper turbo",
           results: {
@@ -517,6 +528,8 @@ describe("BenchmarksPanel", () => {
       expect(speech.getByText("0.41 s")).toBeInTheDocument();
       expect(speech.getByText("58 ms")).toBeInTheDocument();
       expect(speech.getByText("vivian")).toBeInTheDocument();
+      // A model that only copies a voice was sent a recording, not a name.
+      expect(speech.getByText("cloned")).toBeInTheDocument();
       expect(speech.getByRole("columnheader", { name: "First sound" })).toBeInTheDocument();
 
       const heard = within(screen.getByTestId("summary-transcription"));

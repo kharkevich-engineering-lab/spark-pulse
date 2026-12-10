@@ -89,10 +89,19 @@ function firstAudio(results: Results) {
   return typeof value === "number" ? `${Math.round(value * 1000)} ms` : DASH;
 }
 
+/** The voice a phrase was spoken in. A model that only copies a voice
+ *  (Qwen3-TTS Base) is sent a recording instead of a name, and its result's
+ *  settings say `task_type: Base` with the `ref_audio` it copied. */
+function voice(results: Results, t: (key: string) => string) {
+  const settings = (results?.settings ?? {}) as Record<string, unknown>;
+  if (settings.task_type === "Base" || settings.ref_audio) return t("benchmarking.voiceCloned");
+  return setting("voice")(results);
+}
+
 /** One column of a summary table: its heading, and how a result fills it. */
 interface Column {
   label: string;
-  cell: (results: Results) => string;
+  cell: (results: Results, t: (key: string) => string) => string;
 }
 
 const DASH = "—";
@@ -216,7 +225,7 @@ const COLUMNS: Record<Kind, Column[]> = {
     { label: "benchmarking.colWorkPerAudioSecond", cell: figure("compute_seconds_per_audio_second", 2, " s") },
     { label: "benchmarking.colFirstAudio", cell: firstAudio },
     { label: "benchmarking.colPerMinute", cell: figure("items_per_minute") },
-    { label: "benchmarking.voice", cell: setting("voice") },
+    { label: "benchmarking.voice", cell: voice },
     ...host("benchmarking.colEnergyRequest"),
   ],
   transcription: [
@@ -554,7 +563,7 @@ export default function BenchmarksPanel({
                           <div key={column.label} className="flex justify-between gap-2">
                             <dt className="text-muted">{t(column.label)}</dt>
                             <dd className="font-mono tabular-nums">
-                              {column.cell(bench.results as Results)}
+                              {column.cell(bench.results as Results, t)}
                             </dd>
                           </div>
                         ))}
@@ -596,7 +605,7 @@ export default function BenchmarksPanel({
                           </Td>
                           {COLUMNS[kind].map((column) => (
                             <Td key={column.label} numeric>
-                              {column.cell(bench.results as Results)}
+                              {column.cell(bench.results as Results, t)}
                             </Td>
                           ))}
                           <Td className="text-muted">

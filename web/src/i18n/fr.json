@@ -1136,6 +1136,7 @@
     "transcriptionHint": "Un enregistrement fourni avec le plan de contrôle (FLEURS, CC BY 4.0) est transcrit plusieurs fois de suite et chronométré ; ce qui a été entendu est comparé à ce qui a été dit. La première fois sert d'échauffement et n'est pas comptée.",
     "phrases": "Phrases",
     "voice": "Voix",
+    "voiceCloned": "clonée",
     "language": "Langue",
     "phrase": "Texte à dire",
     "phrasePlaceholder": "Deux phrases intégrées, en anglais et en russe",
