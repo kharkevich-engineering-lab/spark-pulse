@@ -1910,6 +1910,30 @@ fn as_root<'a>(
     }
 }
 
+/// The report the root run printed, with a leftover root copy attached to it:
+/// as a notice when there is a report, and to the error when there is not.
+fn report_of(outcome: Outcome, left: Option<String>) -> Result<HelperReport> {
+    match serde_json::from_str::<HelperReport>(&outcome.stdout) {
+        Ok(mut read) => {
+            if let Some(left) = left {
+                read.notices.push(left);
+            }
+            Ok(read)
+        }
+        Err(_) => {
+            let mut why = format!(
+                "the helper installer printed no report (exit {}): {}",
+                outcome.code,
+                outcome.stderr.trim()
+            );
+            if let Some(left) = left {
+                why = format!("{why}; {left}");
+            }
+            bail!(why)
+        }
+    }
+}
+
 /// The same command re-run under `sudo` from a login user, its report read back.
 fn via_sudo(args: &InstallHelperArgs, password: Option<String>) -> HelperReport {
     let mut report = HelperReport::default();
@@ -1926,17 +1950,7 @@ fn via_sudo(args: &InstallHelperArgs, password: Option<String>) -> HelperReport 
             run_from_root_copy(&exe, &mut as_root(&runner, password.as_deref()), &|copy| {
                 install_parts(args, copy, &account.user)
             })?;
-        let mut read: HelperReport = serde_json::from_str(&outcome.stdout).map_err(|_| {
-            anyhow!(
-                "the helper installer printed no report (exit {}): {}",
-                outcome.code,
-                outcome.stderr.trim()
-            )
-        })?;
-        if let Some(left) = left {
-            read.notices.push(left);
-        }
-        Ok(read)
+        report_of(outcome, left)
     })();
     match result {
         Ok(read) => read,

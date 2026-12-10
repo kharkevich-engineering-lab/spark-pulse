@@ -717,6 +717,51 @@ def test_a_sudoers_wildcard_rule_covers_a_command_it_matches():
     assert not sudo.free_for("/usr/bin/installer a")  # the rule's ``*`` follows a space
 
 
+def test_a_sudoers_wildcard_matches_per_argument_not_across_spaces_or_slashes():
+    from spark_pulse.agent.bootstrap_probe import SudoCapability
+
+    sudo = SudoCapability(
+        present=True,
+        permitted=True,
+        passwordless_commands=("/usr/bin/install -m 0755 /tmp/* /var/lib/x/*",),
+    )
+    assert sudo.free_for("install -m 0755 /tmp/a /var/lib/x/b")
+    assert not sudo.free_for("install -m 0755 /tmp/a/b /var/lib/x/b")  # no slash
+    assert not sudo.free_for("install -m 0755 /tmp/a /var/lib/x/b c")  # no space
+    assert not sudo.free_for("install -m 0755 '/tmp/a b' /var/lib/x/b")
+    assert not sudo.free_for("install -m 0755 /tmp/a")  # fewer arguments
+    literal = SudoCapability(
+        present=True, permitted=True, passwordless_commands=("/usr/bin/ls [ab]? *",)
+    )
+    assert not literal.free_for("ls a1 x")  # ``[``/``?`` are not classes
+    assert literal.free_for("ls [ab]? x")
+
+
+def test_the_argv0_rewrite_follows_the_parsed_argv_not_the_raw_text():
+    from spark_pulse.agent.bootstrap_probe import SudoCapability
+
+    sudo = SudoCapability(
+        present=True,
+        permitted=True,
+        passwordless_commands=("/usr/bin/tee /etc/x",),
+    )
+    assert sudo.free_for("'tee' /etc/x")  # quoted name: raw length differs
+    assert sudo.free_for('"tee"   /etc/x')
+    assert not sudo.free_for("'tee' /etc/y")
+
+
+def test_the_root_copy_removal_is_checked_against_the_real_directory():
+    import inspect
+
+    from spark_pulse.agent import bootstrap
+
+    source = inspect.getsource(bootstrap)
+    assert "put_command, sum_command, run_command, rm_command" in source
+    assert (
+        "for command in (put_command, sum_command, run_command, rm_command)" in source
+    )
+
+
 def test_a_part_of_thousands_of_digits_is_not_a_version_and_does_not_raise():
     assert helper_version.parse_version("1." + "9" * 5000 + ".0") is None
     assert helper_version.parse_version("1.0.0rc" + "9" * 5000) is None

@@ -2585,7 +2585,17 @@ mod tests {
         // other tests out of it while it is set.
         let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
-        let before = std::env::var_os("TMPDIR");
+        struct RestoreTmpdir(Option<std::ffi::OsString>);
+        impl Drop for RestoreTmpdir {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => std::env::set_var("TMPDIR", value),
+                    None => std::env::remove_var("TMPDIR"),
+                }
+            }
+        }
+        // Restored even when an assertion below panics.
+        let _restore = RestoreTmpdir(std::env::var_os("TMPDIR"));
         std::env::set_var("TMPDIR", tmp.path());
         let handles: Vec<_> = (0..16)
             .map(|_| {
@@ -2600,15 +2610,14 @@ mod tests {
             .into_iter()
             .flat_map(|h| h.join().unwrap())
             .collect();
-        match before {
-            Some(value) => std::env::set_var("TMPDIR", value),
-            None => std::env::remove_var("TMPDIR"),
-        }
         let names: std::collections::HashSet<_> = made.iter().map(|w| w.path.clone()).collect();
         assert_eq!(names.len(), made.len());
-        // Dropping them removes every directory they made.
+        assert!(names.iter().all(|p| p.parent() == Some(tmp.path())));
+        // Dropping them removes every directory they made, and only those.
         drop(made);
-        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+        for name in &names {
+            assert!(!name.exists(), "{} was left", name.display());
+        }
     }
 
     #[tokio::test]

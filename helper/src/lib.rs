@@ -375,7 +375,10 @@ mod testutil {
             script.starts_with("#!"),
             "a fixture script starts with its interpreter, so the probe never runs its body"
         );
-        let temp = path.with_extension("tmp-write");
+        // Appended to the whole file name: `a.sh` and `a.py` must not share one.
+        let mut temp_name = path.file_name().expect("a file name").to_os_string();
+        temp_name.push(".tmp-write");
+        let temp = path.with_file_name(temp_name);
         let body = match script.split_once('\n') {
             Some((shebang, rest)) if shebang.starts_with("#!") => {
                 format!("{shebang}\n[ -z \"$SPARK_FIXTURE_PROBE\" ] || exit 0\n{rest}")
@@ -392,16 +395,39 @@ mod testutil {
         file.sync_all().unwrap();
         drop(file);
         std::fs::rename(&temp, path).unwrap();
+        // Bounded: a descriptor that never closes is a failure, not a hang.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             match std::process::Command::new(path)
                 .env("SPARK_FIXTURE_PROBE", "1")
                 .output()
             {
                 Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "{} is still busy after 10s",
+                        path.display()
+                    );
                     std::thread::yield_now()
                 }
                 _ => break,
             }
         }
+    }
+
+    #[test]
+    fn scripts_sharing_a_stem_do_not_share_a_temp_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sh, py) = (dir.path().join("a.sh"), dir.path().join("a.py"));
+        std::thread::scope(|s| {
+            s.spawn(|| write_executable(&sh, "#!/bin/sh\necho sh\n"));
+            s.spawn(|| write_executable(&py, "#!/bin/sh\necho py\n"));
+        });
+        assert!(sh.exists() && py.exists());
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left.len(), 2, "no temp file is left: {left:?}");
     }
 }

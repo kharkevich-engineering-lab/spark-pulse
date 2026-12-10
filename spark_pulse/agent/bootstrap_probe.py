@@ -42,7 +42,6 @@ dropped by :meth:`PrivilegedRunner.drop` when the caller is finished.
 
 from __future__ import annotations
 
-import fnmatch
 import logging
 import posixpath
 import re
@@ -106,6 +105,20 @@ _PASSWORD_REQUIRED = ("a password is required", "a terminal is required")
 _BAD_PASSWORD = ("sorry, try again", "incorrect password")
 
 
+def _sudoers_arg_matches(pattern: str, arg: str) -> bool:
+    """One argument against one sudoers pattern.
+
+    Matched per argument, as the pre-check must not say yes where sudo says no:
+    ``*`` stands for any run of characters other than a space or a ``/`` (so it
+    never spans arguments or directories), and ``?`` and ``[`` are ordinary
+    characters here, not classes. Everything else is literal.
+    """
+    expression = "".join(
+        "[^ /]*" if char == "*" else re.escape(char) for char in pattern
+    )
+    return re.fullmatch(expression, arg) is not None
+
+
 @dataclass(frozen=True)
 class SudoCapability:
     """What ``sudo`` on this node will do for this user, without guessing."""
@@ -151,33 +164,45 @@ class SudoCapability:
             return False
         if self.passwordless_all:
             return True
-        command = command.strip()
         try:
-            argv = shlex.split(command)
+            argv = shlex.split(command.strip())
         except ValueError:
             return False
         if not argv:
             return False
         for rule in self.passwordless_commands:
+            try:
+                rule_argv = shlex.split(rule)
+            except ValueError:
+                rule_argv = rule.split()
+            if not rule_argv:
+                continue
+            asked = list(argv)
             # ``sudo -l`` spells a program by its absolute path, and the
             # installer asks about the bare name it runs (``install -m ...``):
-            # the same program, so the command is read as the rule spells it.
-            rule_argv0 = rule.split(None, 1)[0] if rule.strip() else ""
-            asked = command
+            # the same program, so the argv is read as the rule spells it.
+            # Rebuilt from the parsed argv, never sliced from the raw text.
             if (
-                rule_argv0.startswith("/")
-                and not argv[0].startswith("/")
-                and posixpath.basename(rule_argv0) == argv[0]
+                rule_argv[0].startswith("/")
+                and not asked[0].startswith("/")
+                and posixpath.basename(rule_argv[0]) == asked[0]
             ):
-                asked = rule_argv0 + command[len(argv[0]) :]
-            if asked == rule:
-                return True
+                asked[0] = rule_argv[0]
             # A rule that is a bare path is "this program, any arguments".
-            if rule == shlex.split(asked)[0]:
-                return True
-            # A rule with a ``*`` is the sudoers wildcard: it matches the way
-            # ``fnmatch`` does, across spaces and slashes alike.
-            if "*" in rule and fnmatch.fnmatchcase(asked, rule):
+            if len(rule_argv) == 1:
+                if asked[0] == rule_argv[0]:
+                    return True
+                continue
+            # A final bare ``*`` is the rule's "and anything after", the one
+            # place a wildcard spans arguments; every other pattern is held to
+            # its own argument.
+            head = rule_argv[:-1] if rule_argv[-1] == "*" else rule_argv
+            rest_free = rule_argv[-1] == "*"
+            if len(asked) < len(head) or (not rest_free and len(asked) != len(head)):
+                continue
+            if all(
+                _sudoers_arg_matches(pattern, arg) for pattern, arg in zip(head, asked)
+            ):
                 return True
         return False
 

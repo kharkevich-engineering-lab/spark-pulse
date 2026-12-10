@@ -1306,10 +1306,11 @@ async def _run_helper_installer(
             root_dir = made.stdout.strip()
             if not made.ok or not root_dir.startswith("/"):
                 return skipped("failed", "could not make a root-owned directory")
-            put_command, sum_command, run_command, _ = commands_in(root_dir)
-            # Again, now that the directory has its name; a refusal here
+            put_command, sum_command, run_command, rm_command = commands_in(root_dir)
+            # Again, now that the directory has its name (the removal included,
+            # which was only checked against the placeholder); a refusal here
             # still reaches the ``finally`` that removes it.
-            for command in (put_command, sum_command, run_command):
+            for command in (put_command, sum_command, run_command, rm_command):
                 if not runner.can(command):
                     return skipped(
                         "skipped",
