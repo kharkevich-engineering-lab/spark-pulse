@@ -1305,3 +1305,21 @@ async def test_the_control_nodes_outdated_agent_is_told_to_upgrade_the_package()
     assert top.check == "agent-version"
     assert "upgrade the spark-pulse package" in top.remedy
     assert "/update" not in top.remedy
+
+
+def test_the_boot_time_comes_from_an_uptime_a_read_carried():
+    import time
+
+    from spark_pulse.agent.diagnosis import Reads
+    from spark_pulse.agent.doctor import _booted_at
+
+    now = time.time()
+    found = _booted_at(
+        {
+            "disk": Reads(values={}),
+            "time_sync": Reads(values={"uptime_seconds": 600}),
+        }
+    )
+    assert found is not None and abs(found - (now - 600)) < 5
+    assert _booted_at({"kernel": Reads(reachable=False)}) is None
+    assert _booted_at({"kernel": Reads(values={"uptime_seconds": True})}) is None

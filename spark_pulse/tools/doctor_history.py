@@ -204,6 +204,20 @@ def compact(report: dict[str, Any], scrub: Iterable[str] = ()) -> dict[str, Any]
 # ── Writing ──────────────────────────────────────────────────────────────────
 
 
+#: One lock per node, held across "is this read new?" and the write that
+#: records it, so two readers that saw the same last statuses cannot both
+#: write, and a slow node never holds another's. It is per process: with
+#: several replicas two can still both write one row, which only costs a
+#: repeated row, never a lost one.
+_DIAGNOSE_LOCKS: dict[str, threading.Lock] = {}
+_DIAGNOSE_LOCKS_GUARD = threading.Lock()
+
+
+def _diagnose_lock(node_id: str) -> threading.Lock:
+    with _DIAGNOSE_LOCKS_GUARD:
+        return _DIAGNOSE_LOCKS.setdefault(node_id, threading.Lock())
+
+
 def _write(node_id: str, rows: list[dict[str, Any]], now: float | None = None) -> bool:
     """Add ``rows`` for a node and apply retention. ``False`` if it failed."""
     if not node_id or not rows:
@@ -270,22 +284,19 @@ def record_diagnose(
         # The same answer as the last read kept says nothing new, whether it is
         # all ok or the same fault again: a page left open must not push the
         # treats and repairs out of the cap.
-        if last_statuses(node_id) == current:
-            return False
         detail = f"{len(bad)} not ok: {', '.join(bad)}" if bad else "every check is ok"
-        return _write(
-            node_id,
-            [
-                {
-                    "kind": "diagnose",
-                    "trigger": trigger,
-                    "principal": principal[:255],
-                    "status_to": worst(current.values()),
-                    "detail": detail,
-                    "report": compact(report, scrub),
-                }
-            ],
-        )
+        row = {
+            "kind": "diagnose",
+            "trigger": trigger,
+            "principal": principal[:255],
+            "status_to": worst(current.values()),
+            "detail": detail,
+            "report": compact(report, scrub),
+        }
+        with _diagnose_lock(node_id):
+            if last_statuses(node_id) == current:
+                return False
+            return _write(node_id, [row])
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not record a doctor read of %s: %s", node_id, exc)
         return False
@@ -339,9 +350,17 @@ def record_treat_failure(
     trigger: str = "manual",
     principal: str = "",
     scrub: Iterable[str] = (),
+    touched: bool = True,
 ) -> bool:
-    """Keep a treat that raised: it may have changed the node before it did."""
+    """Keep a treat that raised. It may have changed the node before it did,
+    unless ``touched`` is false: it failed before any repair step started (only
+    reads had run), and the row says nothing was changed."""
     try:
+        text = (
+            f"the treat failed, and the node may have been changed: {error}"
+            if touched
+            else f"the treat failed before any repair began, nothing was changed: {error}"
+        )
         return _write(
             node_id,
             [
@@ -351,7 +370,7 @@ def record_treat_failure(
                     "principal": principal[:255],
                     "status_to": "unknown",
                     "applied": False,
-                    "detail": _text(f"the treat failed: {error}", scrub),
+                    "detail": _text(text, scrub),
                 }
             ],
         )

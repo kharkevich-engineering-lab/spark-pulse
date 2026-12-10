@@ -226,6 +226,10 @@ class DoctorReport:
     #: For each actionable finding, how a treat would carry it out, before
     #: anything is clicked (:func:`spark_pulse.agent.doctor_repairs.plan_entry`).
     repairs_plan: list[dict[str, Any]] = field(default_factory=list)
+    #: When the node booted (unix seconds, good to a few seconds), from an
+    #: uptime a read carried; ``None`` when none did. A page uses it to tell a
+    #: reboot it was waiting for from one that has not happened.
+    booted_at: int | None = None
 
     def add(self, finding: Finding) -> Finding:
         self.findings.append(finding)
@@ -454,6 +458,7 @@ async def _diagnose_core(
     if fabric_error:
         unanswered.update(_fabric_unreadable(fabric_error))
     _explain_outdated(report, reads, node_id, entry)
+    report.booted_at = _booted_at(reads)
     _check_certificate(entry, report)
 
     if access is None:
@@ -882,6 +887,15 @@ def judge_light(
         if finding is not None:
             found.append(finding)
     return found
+
+
+def _booted_at(reads: dict[str, Reads]) -> int | None:
+    """The boot time the agent's readings imply, or ``None``."""
+    for answer in reads.values():
+        uptime = answer.get("uptime_seconds") if answer.reachable else None
+        if isinstance(uptime, int) and not isinstance(uptime, bool) and uptime >= 0:
+            return round(time.time()) - uptime
+    return None
 
 
 def _explain_outdated(
@@ -2108,8 +2122,13 @@ async def treat(
     force: bool = False,
     fixes: Sequence[str] = (),
     unfixes: Sequence[str] = (),
+    progress: dict[str, bool] | None = None,
 ) -> DoctorReport:
     """Diagnose, repair what is safely repairable, and check again.
+
+    ``progress`` is filled in for a caller that wants to know how far a treat
+    that raised got: ``steps_started`` is set just before the first repair step
+    runs, so a failure without it happened while only reading.
 
     ``fixes`` and ``unfixes`` name the fix of a ``needs-a-decision`` finding to
     write or to take away (``kho-off``, :mod:`spark_pulse.agent.known_issues`):
@@ -2239,6 +2258,8 @@ async def treat(
         )
     )
 
+    if progress is not None:
+        progress["steps_started"] = True
     skipped = ""
     helper_status = ""
     gate = _SshGate(server, access, connector, sudo_password_prompt)
@@ -3015,6 +3036,20 @@ async def _group_outcome(
     answered = (
         read.reachable and read.status == "ok" and read.flag("account_groups_read")
     )
+    if not answered and "account_groups_read" not in read.values:
+        # Only an older agent's identity read leaves the key out altogether
+        # (a current one says false when it could not read): its docker_socket
+        # read may carry the groups, so ask that before saying "not confirmed".
+        # The first read stays the one the failure is worded from.
+        fallback = (await ask(diagnosis.DiagnoseRequest(checks=["docker_socket"]))).get(
+            "docker_socket"
+        )
+        if (
+            fallback is not None
+            and fallback.reachable
+            and fallback.flag("account_groups_read")
+        ):
+            read, answered = fallback, True
     listed = read.listing("account_groups")
     if answered and facts.user and "docker" not in listed:
         return False, (

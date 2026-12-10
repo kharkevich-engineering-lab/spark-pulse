@@ -610,6 +610,22 @@
       "installHelper": "Install the helper",
       "installingHelper": "Installing the helper, then checking again…",
       "repairFailed": "The repair failed",
+      "rebootBanner": "Waiting on a reboot: {checks}. The doctor never reboots a node.",
+      "via": {
+        "helper": "by the helper",
+        "ssh": "over SSH",
+        "human": "run this yourself"
+      },
+      "category": {
+        "agent": "Agent",
+        "runtime": "Container runtime",
+        "gpu": "GPU",
+        "fabric": "Fabric",
+        "host": "Host",
+        "kernel": "Kernel",
+        "identity": "Identity",
+        "other": "Other"
+      },
       "colCheck": "Check",
       "colWho": "Who fixes it",
       "colFound": "What it found",
@@ -1664,6 +1680,7 @@
     "sweepNoReason": "no answer",
     "sweepOff": "The health sweep is off, so these findings may be out of date.",
     "sweepKept": "These are its findings from {when}.",
+    "sweepAge": "Last answer {age} ago.",
     "sweepOpenDoctor": "Open the doctor",
     "healthDot": "The health sweep found something on this node.",
     "runChecks": "Run checks",
@@ -1802,6 +1819,8 @@
   },
   "doctorHistory": {
     "heading": "Doctor history",
+    "show": "Show history",
+    "hide": "Hide history",
     "reading": "Reading the doctor's history…",
     "none": "The doctor has found nothing to keep yet.",
     "time": "Time",
