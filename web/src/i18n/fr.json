@@ -1338,7 +1338,17 @@
     "secondsPerPicture": "{seconds} s / image",
     "secondsPerClip": "{seconds} s par clip",
     "textsPerSecond": "{texts} textes/s",
-    "secondsPerAudioSecond": "{seconds} s / seconde d'audio"
+    "secondsPerAudioSecond": "{seconds} s / seconde d'audio",
+    "speechText": "Voici une chose surprenante à propos de {topic}.",
+    "songLyrics": "[verse]\nOn m'a conté une histoire sur {topic}\nEt je l'ai chantée jusqu'à la maison",
+    "songStyle": "Une chanson pop acoustique et lumineuse, voix féminine chaleureuse, 100 BPM",
+    "copyCurlSpeech": "Copier un curl qui fait parler cette exécution",
+    "copyCurlSpeechTitle": "Copier un extrait prêt à lancer : une phrase prononcée avec la première voix listée par l'exécution, enregistrée dans speech.wav (nécessite jq)",
+    "copyCurlTranscription": "Copier un curl qui transcrit speech.wav",
+    "copyCurlTranscriptionTitle": "Copier un extrait prêt à lancer : speech.wav envoyé à /v1/audio/transcriptions et le texte affiché (nécessite jq ; un modèle de reconnaissance servi comme modèle de chat répond plutôt à son API de chat)",
+    "copyCurlMusic": "Copier un extrait qui demande une chanson à cette exécution",
+    "copyCurlMusicTitle": "Copier un extrait prêt à lancer : une courte chanson à partir de deux vers et d'un style, enregistrée dans song.wav (une chanson prend plusieurs minutes)",
+    "copyCurlSongJobTitle": "Copier un extrait prêt à lancer : une tâche de chanson de 30 s lancée, suivie jusqu'à la fin et enregistrée dans song.wav (nécessite jq ; la première chanson charge les modèles et prend plus de temps)"
   },
   "library": {
     "cacheUnreachable": "Injoignable",

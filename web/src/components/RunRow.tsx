@@ -125,14 +125,27 @@ export const FUN_FACT_TOPICS = [
 ] as const;
 
 /** The kinds of run the copy button has a request for. A kind outside this
- *  list (speech, one this build has never heard of) gets no button
- *  rather than a chat completion its endpoint would answer 404 to. */
-export type CurlKind = "chat" | "embedding" | "image" | "video";
+ *  list (one this build has never heard of) gets no button rather than a chat
+ *  completion its endpoint would answer 404 to. `song-job` is music on
+ *  ACE-Step, whose API is a job of its own rather than OpenAI's speech. */
+export type CurlKind =
+  | "chat"
+  | "embedding"
+  | "image"
+  | "video"
+  | "speech"
+  | "transcription"
+  | "music"
+  | "song-job";
 
-/** Which example a run's `serves` gets; absent is chat, as everywhere. */
-export function curlKind(serves?: string | null): CurlKind | null {
+const SERVED: readonly string[] = ["embedding", "image", "video", "speech", "transcription", "music"];
+
+/** Which example a run's `serves` gets; absent is chat, as everywhere. Music
+ *  on ACE-Step is asked as a job; on vLLM-Omni through the speech API. */
+export function curlKind(serves?: string | null, engine?: string | null): CurlKind | null {
   if (servesChat(serves)) return "chat";
-  return serves === "embedding" || serves === "image" || serves === "video" ? serves : null;
+  if (serves === "music" && engine === "ace-step") return "song-job";
+  return SERVED.includes(serves as string) ? (serves as CurlKind) : null;
 }
 
 /** A copy-and-run request against the endpoint, asked in the page's language:
@@ -145,7 +158,14 @@ export function curlKind(serves?: string | null): CurlKind | null {
  *  it is `completed`, and its content is the mp4. So the video example is
  *  those three steps on one line, and it takes minutes to finish. The form
  *  carries only fields both engines read the same way; 832x480 is the smaller
- *  of the two sizes the models here were run at. */
+ *  of the two sizes the models here were run at.
+ *
+ *  Speech is written to `speech.wav`, in the first voice the server lists
+ *  when it lists any (a voice model of named speakers refuses a request that
+ *  names none). Transcription sends `speech.wav` back, so the two examples
+ *  make a round trip. Music on vLLM-Omni is the speech API with lyrics as the
+ *  input and the style as instructions; on ACE-Step it is a job, released,
+ *  polled and fetched, like a clip. */
 export function curlExample(
   url: string,
   model: string,
@@ -159,6 +179,49 @@ export function curlExample(
   const post = (path: string, body: unknown) =>
     `curl -s ${url}/${path} -H 'Content-Type: application/json' -d ${shellQuote(JSON.stringify(body))}`;
   if (kind === "embedding") return post("embeddings", { model, input: question });
+  if (kind === "speech") {
+    const text = t("runs.speechText", { topic });
+    // The voice is chosen on the machine that runs it: jq builds the body so
+    // a server with no voice list is sent none.
+    const voices = `jq -r '(.voices // .data // .)[0] | if type == "object" then (.id // .name) else . end // empty'`;
+    const body = `jq -n --arg m ${shellQuote(model)} --arg t ${shellQuote(text)} --arg v "$V" '{model: $m, input: $t, response_format: "wav"} + (if $v == "" then {} else {voice: $v} end)'`;
+    return [
+      `V=$(curl -s ${url}/audio/voices | ${voices})`,
+      `curl -s ${url}/audio/speech -H 'Content-Type: application/json' -d "$(${body})" -o speech.wav`,
+    ].join("; ");
+  }
+  if (kind === "transcription") {
+    return `curl -s ${url}/audio/transcriptions --form-string ${shellQuote(`model=${model}`)} -F file=@speech.wav | jq -r .text`;
+  }
+  if (kind === "music") {
+    const body = {
+      model,
+      input: t("runs.songLyrics", { topic }),
+      instructions: t("runs.songStyle"),
+      response_format: "wav",
+    };
+    return `${post("audio/speech", body)} -o song.wav`;
+  }
+  if (kind === "song-job") {
+    // ACE-Step's routes are at the server's root, not under /v1.
+    const body = {
+      prompt: t("runs.songStyle"),
+      lyrics: t("runs.songLyrics", { topic }),
+      audio_duration: 30,
+      inference_steps: 8,
+      audio_format: "wav",
+      thinking: true,
+    };
+    const poll = `jq -c '.data[0]'`;
+    return [
+      `B=${url.replace(/\/v1$/, "")}`,
+      `ID=$(curl -s "$B/release_task" -H 'Content-Type: application/json' -d ${shellQuote(JSON.stringify(body))} | jq -r .data.task_id)`,
+      `while R=$(curl -s "$B/query_result" -H 'Content-Type: application/json' -d "{\"task_id_list\": [\"$ID\"]}" | ${poll}); [ "$(echo "$R" | jq .status)" = 0 ]; do sleep 5; done`,
+      `F=$(echo "$R" | jq -r '.result | fromjson | .[0].file')`,
+      `[ -n "$F" ] && [ "$F" != null ] && curl -s "$B$F" -o song.wav`,
+      `echo "$R" | jq .status`,
+    ].join("; ");
+  }
   if (kind === "image") {
     const body = {
       model,
@@ -218,13 +281,27 @@ const CURL_LABELS: Record<CurlKind, [label: string, title: string]> = {
   embedding: ["runs.copyCurlEmbedding", "runs.copyCurlEmbeddingTitle"],
   image: ["runs.copyCurlImage", "runs.copyCurlImageTitle"],
   video: ["runs.copyCurlVideo", "runs.copyCurlVideoTitle"],
+  speech: ["runs.copyCurlSpeech", "runs.copyCurlSpeechTitle"],
+  transcription: ["runs.copyCurlTranscription", "runs.copyCurlTranscriptionTitle"],
+  music: ["runs.copyCurlMusic", "runs.copyCurlMusicTitle"],
+  "song-job": ["runs.copyCurlMusic", "runs.copyCurlSongJobTitle"],
 };
 
 /** A curl that asks the run for what it serves, copied in one click. */
-export function CurlExample({ url, model, serves }: { url: string; model: string; serves?: string | null }) {
+export function CurlExample({
+  url,
+  model,
+  serves,
+  engine,
+}: {
+  url: string;
+  model: string;
+  serves?: string | null;
+  engine?: string | null;
+}) {
   const t = useT();
   const { state, copy } = useCopy();
-  const kind = curlKind(serves);
+  const kind = curlKind(serves, engine);
   if (!kind) return null;
   const [label, title] = CURL_LABELS[kind];
   return (
@@ -418,7 +495,12 @@ export default function RunRow({
             return url && live ? (
               <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                 <Endpoint url={url} />
-                <CurlExample url={url} model={run.served_model || run.model || ""} serves={run.serves} />
+                <CurlExample
+                  url={url}
+                  model={run.served_model || run.model || ""}
+                  serves={run.serves}
+                  engine={run.engine}
+                />
               </div>
             ) : null;
           })()}
