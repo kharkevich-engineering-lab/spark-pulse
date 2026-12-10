@@ -102,19 +102,27 @@ fn run_within(env: &Env, budget: Duration) -> Result<proto::GpuPersistenceSet, F
         // answer (`unknown`, with what was done), never a failure that would
         // be run again another way over a unit already enabled.
         let mut flag_run = false;
-        let observed = (|| -> Result<&'static str, String> {
-            // The unit being enabled is not the mode being on: a daemon
-            // started with `--no-persistence-mode` leaves it off. Read it
-            // back, and if it stays off, set it with the flag as well.
-            let observed = settled_mode(env, deadline)?;
-            if observed != "disabled" {
-                return Ok(observed);
-            }
-            flag_run = true;
-            flag(deadline)?;
-            Ok(read_mode(env, left(deadline)?))
-        })()
-        .unwrap_or("unknown");
+        // The unit being enabled is not the mode being on: a daemon started
+        // with `--no-persistence-mode` leaves it off. Read it back, and if it
+        // stays off, set it with the flag as well. Running out of time is
+        // `unknown`; the flag itself failing is a failure, said to be partial
+        // because the unit is already enabled.
+        let observed = match settled_mode(env, deadline) {
+            Err(_) => "unknown",
+            Ok(observed) if observed != "disabled" => observed,
+            Ok(_) => match left(deadline) {
+                Err(_) => "unknown",
+                Ok(limit) => {
+                    flag_run = true;
+                    if let Err(why) = run_bounded(&env.nvidia_smi, &["-pm", "1"], limit) {
+                        return Err(failed(format!(
+                            "partial: {UNIT} was enabled, then the flag failed: {why}"
+                        )));
+                    }
+                    left(deadline).map_or("unknown", |limit| read_mode(env, limit))
+                }
+            },
+        };
         return Ok(proto::GpuPersistenceSet {
             method: "nvidia-persistenced".to_string(),
             observed: observed.to_string(),
@@ -277,6 +285,21 @@ mod tests {
         assert_eq!(
             logged(&log),
             "systemctl enable --now nvidia-persistenced.service\nnvidia-smi -pm 1\n"
+        );
+    }
+
+    #[test]
+    fn a_flag_that_fails_after_the_unit_is_enabled_is_a_partial_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut env, log) = env(dir.path(), "loaded", "never", 1);
+        env.persistence_settle = Duration::from_millis(200);
+        let err = SetGpuPersistence::run(&proto::SetGpuPersistence {}, &env).unwrap_err();
+        assert_eq!(err.kind, proto::FailureKind::Failed as i32, "{err:?}");
+        assert!(err.detail.starts_with("partial: "), "{}", err.detail);
+        assert!(
+            logged(&log).ends_with("nvidia-smi -pm 1\n"),
+            "{}",
+            logged(&log)
         );
     }
 

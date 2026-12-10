@@ -1856,6 +1856,7 @@ async def test_force_is_offered_for_the_gate_and_applies_to_the_named_check_only
     )
     assert not plain.applied and doctor.NEEDS_DECISION in plain.detail
     assert 'force: ["docker-socket"]' in plain.detail and plain.via == "helper"
+    assert plain.decision
     # Forcing another check is not forcing this one.
     other = repair_of(
         await treat(
@@ -1896,8 +1897,33 @@ async def test_a_refusal_force_cannot_change_gets_no_offer_of_force(
     treated = await treat(agent_server, report.node_id, access=None, auth_enabled=True)
     repair = next(r for r in treated.repairs if r.check == "docker-socket")
     assert not repair.applied and "force" not in repair.detail
-    assert doctor.NEEDS_DECISION not in repair.detail
+    assert doctor.NEEDS_DECISION not in repair.detail and not repair.decision
     assert "the helper refused (REFUSED)" in repair.detail
+
+
+@pytest.mark.asyncio
+async def test_an_older_helpers_refused_gate_is_still_offered_force(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    # A helper built before NEEDS_DECISION answers the gate REFUSED, in its
+    # own words; the operator must still be offered the decision.
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    daemon_down(node)
+
+    async def old_gate(ops, request, **kwargs):
+        raise helper.HelperRefused(
+            "REFUSED",
+            "not restarting Docker: 2 managed container(s) are running and a "
+            "restart stops them; decide, then send it forced",
+        )
+
+    monkeypatch.setattr(helper, "ainvoke", old_gate)
+    treated = await treat(agent_server, report.node_id, access=None, auth_enabled=True)
+    repair = next(r for r in treated.repairs if r.check == "docker-socket")
+    assert not repair.applied and doctor.NEEDS_DECISION in repair.detail
+    assert 'force: ["docker-socket"]' in repair.detail and repair.decision
 
 
 def test_force_must_be_a_list_of_check_ids():

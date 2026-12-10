@@ -1551,6 +1551,9 @@ export interface DoctorRepair {
   detail: string;
   /** How it was carried out: `helper`, `ssh` or `human`; empty for a re-check. */
   via?: "helper" | "ssh" | "human" | "";
+  /** It waits on the operator's decision: naming `check` in a treat's
+   *  `force` is that decision. Absent from an older control plane. */
+  decision?: boolean;
 }
 
 /** How a treat would carry out one actionable finding, known before the click. */

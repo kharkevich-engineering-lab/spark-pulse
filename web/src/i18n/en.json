@@ -645,6 +645,11 @@
         "remove": "Remove {fix}",
         "confirmTitle": "Apply {fix} on {node}?",
         "confirmBody": "This writes a GRUB setting and runs update-grub. It does not reboot the node: the setting takes effect the next time someone restarts it."
+      },
+      "force": {
+        "button": "Restart anyway",
+        "confirmTitle": "Force {check} on {node}?",
+        "confirmBody": "The restart stops every run on this node's Docker. Only the repair named here is forced."
       }
     },
     "updating": "Updating…",

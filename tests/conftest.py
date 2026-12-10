@@ -636,6 +636,15 @@ def helper_fleet(monkeypatch):
     monkeypatch.setattr(NodeOperations, "get_helper_status", get_helper_status)
     monkeypatch.setattr(NodeOperations, "invoke_helper", invoke_helper)
     state.service_of = service
+    # A repair driven through it never really waits: the simulated agent does
+    # not drop when its user manager restarts, and no poll needs wall time.
+    from spark_pulse.agent import doctor
+
+    async def instantly(_seconds):
+        return None
+
+    monkeypatch.setattr(doctor, "AGENT_DROP_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(doctor, "_sleep", instantly)
     yield state
     profiles.reset()
     helper_sim.reset()

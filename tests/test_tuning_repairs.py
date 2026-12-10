@@ -410,7 +410,7 @@ async def test_a_partial_helper_change_is_reported_and_never_run_again_over_ssh(
 
 
 @pytest.mark.asyncio
-async def test_a_reply_where_no_step_ran_is_not_reported_as_applied(
+async def test_a_reply_where_no_step_ran_falls_back_to_ssh_and_is_not_applied(
     agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
 ):
     _, node_id = await enrolled(
@@ -437,9 +437,14 @@ async def test_a_reply_where_no_step_ran_is_not_reported_as_applied(
         apply=["bluetooth"],
         auth_enabled=True,
     )
+    # Nothing was applied by the helper, so the SSH path had its turn; with no
+    # login it is a line for a person, never a success.
     repair = next(r for r in treated.repairs if r.check == "tuning-bluetooth")
-    assert not repair.applied and repair.via == "helper", repair
-    assert "ran no step" in repair.detail and "not visible" in repair.detail
+    assert not repair.applied and repair.via == "human", repair
+    assert "needs an SSH login" in repair.detail
+    assert not any(
+        r.check == "tuning-bluetooth" and r.via == "helper" for r in treated.repairs
+    )
 
 
 @pytest.mark.asyncio

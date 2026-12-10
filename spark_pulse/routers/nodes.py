@@ -1067,6 +1067,19 @@ async def treat_node(
     ``sudo_password`` is used for this call, only for an SSH step, and kept
     nowhere.
     """
+    # The body is read first: a malformed request is a 400 that never
+    # reaches the node or its history.
+    sudo_password = str(body.get("sudo_password") or "") or None
+    apply = _tuning_ids(body, "apply", extra=(HELPER_INSTALL, *known_issues.FIXES))
+    install_helper = HELPER_INSTALL in apply
+    # A fix of a known kernel problem (kho-off) is named the same way a
+    # clean-up is, and carried out as the decision it is (#267).
+    fixes = [i for i in apply if i in known_issues.FIXES]
+    apply = [i for i in apply if i != HELPER_INSTALL and i not in known_issues.FIXES]
+    restore = _tuning_ids(body, "restore", extra=known_issues.FIXES)
+    unfixes = [i for i in restore if i in known_issues.FIXES]
+    restore = [i for i in restore if i not in known_issues.FIXES]
+    force = _force_ids(body)
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
@@ -1085,16 +1098,6 @@ async def treat_node(
         raise HTTPException(
             status_code=503, detail="the agent transport is not running"
         )
-    sudo_password = str(body.get("sudo_password") or "") or None
-    apply = _tuning_ids(body, "apply", extra=(HELPER_INSTALL, *known_issues.FIXES))
-    install_helper = HELPER_INSTALL in apply
-    # A fix of a known kernel problem (kho-off) is named the same way a
-    # clean-up is, and carried out as the decision it is (#267).
-    fixes = [i for i in apply if i in known_issues.FIXES]
-    apply = [i for i in apply if i != HELPER_INSTALL and i not in known_issues.FIXES]
-    restore = _tuning_ids(body, "restore", extra=known_issues.FIXES)
-    unfixes = [i for i in restore if i in known_issues.FIXES]
-    restore = [i for i in restore if i not in known_issues.FIXES]
 
     async def sudo(_question: str) -> str | None:
         return sudo_password
@@ -1113,7 +1116,7 @@ async def treat_node(
             restore=restore,
             install_helper=install_helper,
             auth_enabled=config.auth_enabled,
-            force=_force_ids(body),
+            force=force,
             fixes=fixes,
             unfixes=unfixes,
             progress=progress,

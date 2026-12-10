@@ -197,6 +197,9 @@ class Repair:
     #: How it was carried out (or would have been): ``helper``, ``ssh`` or
     #: ``human``. Empty for a step that is none of those (a re-check).
     via: str = ""
+    #: The repair waits on the operator's decision, and naming ``check`` in a
+    #: treat's ``force`` is that decision (the dialog's button keys on it).
+    decision: bool = False
 
 
 def _stamp(report: "DoctorReport", start: int, via: str) -> None:
@@ -2014,18 +2017,16 @@ async def _tuning_via_helper(
     verb = "applied" if direction == "apply" else "restored"
     if reply.steps_run == 0 and reply.steps_skipped:
         # Every step was skipped for want of its unit: nothing changed, so it
-        # is not applied, whatever the helper's reply says of success.
-        report.repairs.append(
-            Repair(
-                check,
-                shown,
-                False,
-                f"nothing was {verb}: the helper ran no step "
-                f"({reply.steps_skipped} skipped, the unit is not visible to it)",
-                via=doctor_repairs.HELPER,
-            )
+        # is not applied, whatever the helper's reply says of success. A
+        # sandboxed helper may not see a unit a login does, so the SSH path
+        # gets its turn (and says so as a line when there is no login).
+        logger.info(
+            "doctor: the helper ran no step of %s %s (%d skipped); trying SSH",
+            direction,
+            tuning.id,
+            reply.steps_skipped,
         )
-        return True
+        return False
     skipped = (
         f" ({reply.steps_skipped} step(s) skipped: that unit is not on the node)"
         if reply.steps_skipped
@@ -2792,7 +2793,7 @@ async def _via_ssh(
 
 #: Row actions whose partial failure is reported here and never retried over
 #: SSH. A clean-up has its own handling (`_tuning_via_helper`).
-_REPORTS_PARTIAL = ("SetTimeSync", "SetKernelCmdlineSnippet")
+_REPORTS_PARTIAL = ("SetTimeSync", "SetKernelCmdlineSnippet", "SetGpuPersistence")
 
 
 def _forced(
@@ -2801,6 +2802,23 @@ def _forced(
     """Whether the operator's ``force`` names this finding's check or this
     repair: a decision about one repair, never about the whole treat."""
     return finding.check in force or row.id in force
+
+
+#: The helper actions that restart Docker, and the words a helper built before
+#: ``NEEDS_DECISION`` existed used for that gate's refusal. The helper is
+#: installed apart from the control plane, so an older one answers the gate
+#: ``REFUSED``; read that as the decision it is, so ``force`` is still offered.
+_GATED_RESTARTS = ("RestartDocker", "MoveAsideBuildkitDb")
+_LEGACY_GATE_MARK = "decide, then send it forced"
+
+
+def _legacy_gate(row: doctor_repairs.RepairAction, exc: Exception) -> bool:
+    """Whether an older helper's ``REFUSED`` is the restart gate's decision."""
+    return (
+        row.helper_action in _GATED_RESTARTS
+        and getattr(exc, "kind", "") == "REFUSED"
+        and _LEGACY_GATE_MARK in str(getattr(exc, "detail", ""))
+    )
 
 
 async def _via_helper(
@@ -2882,7 +2900,7 @@ async def _via_helper(
             # UNSUPPORTED (this helper lacks it) and FAILED (it tried and could
             # not) are not policy answers: the next transport may still do it.
             return None
-        if exc.kind == "NEEDS_DECISION":
+        if exc.kind == "NEEDS_DECISION" or _legacy_gate(row, exc):
             # The one refusal that force changes (the helper says so by its
             # kind), offered for this check only.
             return Repair(
@@ -2893,6 +2911,7 @@ async def _via_helper(
                 f'force: ["{check}"] to restart it over whatever it is still '
                 "running",
                 via=doctor_repairs.HELPER,
+                decision=True,
             )
         return Repair(
             check,
@@ -3028,8 +3047,8 @@ def _persistence_outcome(reply: Any) -> tuple[bool, str]:
             )
         return True, (
             "ran nvidia-smi -pm 1 and read persistence mode back as enabled: it "
-            "lasts until the next boot, as this node has no "
-            "nvidia-persistenced unit"
+            "lasts until the next boot, as no nvidia-persistenced unit was "
+            "found (or systemd did not answer about it)"
         )
     if reply.observed == "unknown":
         # The change was made and could not be read back (the helper ran out of

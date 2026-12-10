@@ -393,6 +393,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const [repairing, setRepairing] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [changing, setChanging] = useState<string | null>(null);
+  const [forcing, setForcing] = useState<string | null>(null);
   const [sudoPassword, setSudoPassword] = useState("");
   // The checks a repair just fixed that only take effect after a reboot. The
   // plan that said so is gone once the finding is, so it is kept from the
@@ -477,6 +478,23 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
     }
   };
 
+  /** Carry out a gated repair anyway: the operator's decision, for that
+   *  check only, after they confirmed what it stops. */
+  const force = async (check: string) => {
+    if (busy) return;
+    setForcing(null);
+    setRepairing(true);
+    setError(null);
+    try {
+      taken(await treatNode(node.id, sudoPassword || undefined, { force: [check] }));
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("nodes.doctor.repairFailed"));
+    } finally {
+      setRepairing(false);
+    }
+  };
+
   /** Install the privileged helper. The repair above never does: it runs only
    *  when this is asked for by name, as a clean-up does. */
   const installHelper = async () => {
@@ -529,7 +547,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
     return fix !== null && (fix.state !== "offered" || f.verdict === "needs-a-decision");
   });
   const needsPassword =
-    (plan === undefined ? canRepair : plan.some((p) => p.needs_password)) || canInstall || canChange || kernelOffered;
+    (plan === undefined ? canRepair : plan.some((p) => p.needs_password || p.fallback_needs_password)) || canInstall || canChange || kernelOffered;
   if (report && needsPassword) passwordWanted.current = true;
   // A reboot is owed for what was just fixed and for a setting written and waiting.
   const pendingReboot = [
@@ -596,10 +614,34 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
                       )}
                       {r.check}: {r.detail}
                     </span>
+                    {r.decision && !r.applied && (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={busy}
+                        onClick={() => setForcing(r.check)}
+                        className="ml-auto shrink-0"
+                        data-testid={`doctor-force-${r.check}`}
+                      >
+                        {t("nodes.doctor.force.button")}
+                      </Button>
+                    )}
                   </li>
                 ))}
               </ul>
             </div>
+          )}
+
+          {forcing && (
+            <ConfirmModal
+              open
+              onClose={() => setForcing(null)}
+              onConfirm={() => void force(forcing)}
+              title={t("nodes.doctor.force.confirmTitle", { check: forcing, node: node.name })}
+              message={t("nodes.doctor.force.confirmBody")}
+              confirmLabel={t("nodes.doctor.force.button")}
+              confirmVariant="danger"
+            />
           )}
 
           {passwordWanted.current && (

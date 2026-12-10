@@ -645,6 +645,11 @@
         "remove": "Retirer {fix}",
         "confirmTitle": "Appliquer {fix} sur {node} ?",
         "confirmBody": "Cela écrit un réglage GRUB et lance update-grub. Le nœud n'est pas redémarré : le réglage prend effet au prochain redémarrage."
+      },
+      "force": {
+        "button": "Redémarrer quand même",
+        "confirmTitle": "Forcer {check} sur {node} ?",
+        "confirmBody": "Le redémarrage arrête toutes les exécutions sur le Docker de ce nœud. Seule la réparation nommée ici est forcée."
       }
     },
     "updating": "Mise à jour…",
