@@ -60,7 +60,13 @@ serde_json = "1"
 # binary-level tests point it at a scratch config through the environment.
 spark-pulse-helper = { path = ".", features = ["dev-overrides"] }
 tempfile = "3"
+# The NVML spike (`examples/nvml_dump.rs`) and its fixture test. Dev-only: the
+# release binary carries neither, and `check-helper-binary.sh` still fails on a
+# libnvidia-ml NEEDED entry (nvml-wrapper dlopens, it does not link).
+nvml-wrapper = "0.13"
+nvml-wrapper-sys = "0.10"
 serde_json = "1"
+serde = "1"
 
 [profile.release]
 opt-level = "z"

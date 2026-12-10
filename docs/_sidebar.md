@@ -38,3 +38,4 @@
 - **Contributing**
   - [Development](/development.md)
   - [Design notes](/reference/design-notes.md)
+  - [NVML support matrix](/research/nvml-support-matrix.md)
