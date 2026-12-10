@@ -2,7 +2,7 @@
 
 An **engine** is a plugin plus a published container image. The plugin knows how to render a launch command, which ports the engine listens on, how to tell when it is ready and where its metrics are. The image is what actually runs.
 
-Which engines exist is the engine index's answer, not the control plane's: the default index publishes `vllm`, `sglang`, `llama-cpp`, `trtllm`, `modular-max`, `atlas` and `tensorfold`, and adding one is a change to the index rather than a release. A recipe names an engine (or an exact variant, `engine: sglang/inkling-2-mini`), or takes the configured default. An engine can have several **variants** — `llama-cpp/default` and `llama-cpp/prism` are one engine with two images — and a deploy picks one.
+Which engines exist is the engine index's answer, not the control plane's: the default index publishes `vllm`, `sglang`, `llama-cpp`, `trtllm`, `modular-max`, `atlas` and `tensorfold` for language models, `sglang-diffusion` and `vllm-omni` for pictures and video, `vllm-omni` again for speech and music, and `ace-step` for music, and adding one is a change to the index rather than a release. A recipe names an engine (or an exact variant, `engine: sglang/inkling-2-mini`), or takes the configured default. An engine can have several **variants** — `llama-cpp/default` and `llama-cpp/prism` are one engine with two images — and a deploy picks one.
 
 ## What a spec says
 
@@ -42,6 +42,8 @@ capabilities: {solo: true, serves: [image]}
 The rule is the simplest one: a spec that lists `serves` claims **exactly** those kinds, in place of its renderer's, and a spec that lists nothing claims what its renderer does — which is every spec written before the field. So the engine above serves pictures and refuses a chat recipe, with the reason. A claim is a statement that the kind has been launched from this image, and the spec's `verified` is where that run is recorded; nothing is rendered because of it, so `serve` and `runtime.extra_args` have to be the whole launch. `extra_args` exists for a server that wants its model first: the fixed flags cannot ride in `serve`, which comes before the model, so the spec-driven renderer puts them after the model and the mapped params.
 
 That renderer also starts the engine in the spec's `runtime.workdir` when it names one, as a `cd` line of the launch script. An image somebody else built keeps its files where its publisher put them, the engine runs as the operator rather than as root, and a server that writes beside itself is refused there; SGLang Diffusion's `outputs/` is why its spec says `workdir: /tmp`. The engines with a renderer of their own are launched where they always were. `GET /api/engines` reports `capabilities.serves` as what each engine serves, whoever made the claim: the spec's kinds when it lists any, the renderer's otherwise.
+
+A server built of stages takes one more thing from the recipe. vLLM-Omni's speech and music deploys are two stages with a memory fraction each, and `engines.vllm-omni.stages` sets them one by one; it is rendered as `--stage-overrides`, and only an engine in `STAGE_ENGINES` (`spark_pulse/engines/base.py`, today vllm-omni alone) is handed it. ACE-Step is the one engine here whose API is not OpenAI's: a song is a job at the server's root, and its readiness answers as soon as the server listens, before the models are loaded by the first song. The deploying guide says how each kind is asked for and measured.
 
 ## Spanning nodes
 

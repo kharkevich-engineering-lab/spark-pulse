@@ -396,7 +396,7 @@
     "promptTokens": "Prompt tokens/s",
     "running": "Running",
     "runningHint": "Requests the engine is decoding right now.",
-    "runningRequestsHint": "Requests the engine has taken and not finished. An engine that makes one picture or clip at a time may count the ones waiting their turn here as well.",
+    "runningRequestsHint": "Requests the engine has taken and not finished. An engine that makes one picture, clip, phrase or song at a time may count the ones waiting their turn here as well.",
     "queued": "Queued",
     "queuedHint": "Requests accepted but not yet running. A deep queue is the clearest sign the model is saturated.",
     "kvCache": "KV cache",
