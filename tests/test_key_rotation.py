@@ -317,9 +317,14 @@ def test_an_unregistered_library_kind_is_resealed_if_it_opens_and_kept_if_not(ke
             )
     new_path = keys[1]
     new = cluster._read_key(cluster.generate_key_file(new_path))
-    report = key_rotation.rotate(old, new, new_key_file=str(new_path))
+    with pytest.raises(key_rotation.RotationError, match="cluster_library_files: 1"):
+        key_rotation.rotate(old, new, new_key_file=str(new_path))
+    report = key_rotation.rotate(
+        old, new, new_key_file=str(new_path), accept_unreadable=True
+    )
     assert report.resealed["cluster_library_files.content"] == 2  # registries + a.yaml
-    assert report.skipped == ["library file mystery/b.yaml"]
+    assert report.unreadable == ["library file mystery/b.yaml"]
+    assert report.unreadable_counts == {"cluster_library_files": 1}
     with db.session_scope() as session:
         a = session.get(library_store.LibraryFileRow, ("mystery", "a.yaml"))
         b = session.get(library_store.LibraryFileRow, ("mystery", "b.yaml"))

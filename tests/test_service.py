@@ -245,3 +245,24 @@ def test_a_database_url_makes_a_reinstalled_env_file_0600_and_none_leaves_0644(
     assert path.stat().st_mode & 0o777 == 0o644
     service._write_env_file(path, "A=1\n", private=False, system=False)
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_point_cluster_key_compares_paths_and_reports_other_values(
+    monkeypatch, tmp_path
+):
+    old = tmp_path / "old.key"
+    old.write_text("x")
+    new = tmp_path / "new.key"
+    same = tmp_path / "system.env"
+    same.write_text(f"SPARK_PULSE_CLUSTER_KEY_FILE={tmp_path}/./old.key\n")
+    other = tmp_path / "user.env"
+    other.write_text("SPARK_PULSE_CLUSTER_KEY_FILE=/somewhere/else.key\n")
+    monkeypatch.setattr(
+        service,
+        "_get_env_file",
+        lambda scope="system": same if scope == "system" else other,
+    )
+    changed, failed, unmatched = service.point_cluster_key(str(old), str(new))
+    assert changed == [same] and failed == [] and unmatched == [other]
+    assert str(new) in same.read_text()
+    assert other.read_text() == "SPARK_PULSE_CLUSTER_KEY_FILE=/somewhere/else.key\n"

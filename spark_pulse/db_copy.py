@@ -21,6 +21,8 @@ transaction on the target, which keeps its (empty) schema and can be reused.
 
 from __future__ import annotations
 
+import datetime as dt
+import decimal
 import hashlib
 import json
 import logging
@@ -142,6 +144,13 @@ def _refuse_non_empty(engine: Engine, tables: list[Table]) -> bool:
                 keys = {r[0] for r in conn.execute(text("SELECT key FROM meta"))}
                 if keys == {_STAMP}:
                     stamp_only = True
+                    stored = _stored_version(conn)
+                    if stored != db.SCHEMA_VERSION:
+                        raise CopyError(
+                            f"the target is stamped at schema version {stored} "
+                            f"and this build is at {db.SCHEMA_VERSION}: copy "
+                            "into a new, empty database"
+                        )
                 elif keys:
                     filled.append("meta")
             elif _count(conn, table):
@@ -196,6 +205,17 @@ def _canonical(value: Any, is_json: bool) -> str:
         )
     if isinstance(value, (bytes, bytearray, memoryview)):
         return "B" + bytes(value).hex()
+    # Dialects hand the same value back as different types (a bool as 0/1, a
+    # float as Decimal, a timestamp with or without a zone): digest the
+    # meaning, not the Python repr.
+    if isinstance(value, bool):
+        return "V" + str(int(value))
+    if isinstance(value, (dt.datetime, dt.date, dt.time)):
+        if isinstance(value, dt.datetime) and value.tzinfo is not None:
+            value = value.astimezone(dt.timezone.utc).replace(tzinfo=None)
+        return "T" + value.isoformat()
+    if isinstance(value, (float, decimal.Decimal)):
+        return "N" + format(float(value), ".12g")
     return "V" + repr(value)
 
 

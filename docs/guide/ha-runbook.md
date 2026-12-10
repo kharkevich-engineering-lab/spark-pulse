@@ -134,7 +134,7 @@ Rotate when the key may have leaked, or on a schedule. The CA and every node cer
 spark-pulse cluster key rotate --new /etc/spark-pulse/cluster-2.key
 ```
 
-Run it on the replica that leads (`GET /health` says which), with that replica's environment: the command matches the lease's address with this replica's `SPARK_PULSE_ADVERTISE_URL`, so two replicas on one host are told apart. Anywhere else it refuses and names the leader. `--new` is a file: it is created, mode 0600, when it does not exist. With every replica stopped, `--offline` rotates without a leader.
+Run it on the replica that leads (`GET /health` says which), with that replica's environment: the command matches the lease's address with this replica's `SPARK_PULSE_ADVERTISE_URL`, so two replicas on one host are told apart. Anywhere else it refuses and names the leader. `--new` is a file: it is created, mode 0600, when it does not exist. With every replica stopped, `--offline` rotates without a leader. A row that opens under neither key (an unregistered library kind that is not sealed, or a damaged one) stops the rotation before anything changes and exits non-zero, with a count per table; `--accept-unreadable` rotates anyway and lists those rows as "could not open".
 
 What it does, in one database transaction:
 

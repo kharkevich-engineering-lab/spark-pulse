@@ -194,9 +194,12 @@ class RotationReport:
     resealed: dict[str, int]
     old_key_id: str
     new_key_id: str
-    #: Rows left exactly as they were because they are not sealed or do not
-    #: open with the current key (an unregistered library kind).
-    skipped: list[str] = field(default_factory=list)
+    #: Rows that open under neither key (an unregistered library kind that is
+    #: not sealed, or damaged), left exactly as they were. Only non-empty when
+    #: the rotation was told to accept them.
+    unreadable: list[str] = field(default_factory=list)
+    #: Table name to how many of its rows are in :attr:`unreadable`.
+    unreadable_counts: dict[str, int] = field(default_factory=dict)
 
     @property
     def total(self) -> int:
@@ -225,16 +228,23 @@ def _stored(value: str, binary: bool) -> Any:
 
 
 def _lock(session: Session) -> None:
-    """Keep writers out for the transaction (PostgreSQL); SQLite's writer lock
-    and the compare-and-set on each update cover the rest."""
-    if session.get_bind().dialect.name != "postgresql":
+    """Keep writers out for the transaction. PostgreSQL locks the tables; SQLite
+    takes the write lock up front with ``BEGIN IMMEDIATE`` (as ``db.py``'s
+    migrations do), because a deferred read-then-write can be refused at once
+    with SQLITE_BUSY_SNAPSHOT. The compare-and-set on each update covers the
+    rest."""
+    dialect = session.get_bind().dialect.name
+    if dialect == "sqlite":
+        session.execute(text("BEGIN IMMEDIATE"))
+        return
+    if dialect != "postgresql":
         return
     for entry in SEALED_COLUMNS:
         session.execute(text(f'LOCK TABLE "{entry.table}" IN SHARE ROW EXCLUSIVE MODE'))
 
 
 def _reseal_all(
-    session: Session, old: bytes, new: bytes, skipped: list[str]
+    session: Session, old: bytes, new: bytes, unreadable: list[tuple[str, str]]
 ) -> dict[str, int]:
     global _kinds_once
     _kinds_once = None
@@ -254,13 +264,17 @@ def _reseal_all(
             aad = entry.aad(ns)
             if verdict is None:
                 # A kind nobody registered: re-seal it if it opens under the
-                # current key, otherwise leave it exactly as it is and say so.
+                # current key. One that opens under neither is reported. Probes
+                # pass ``hint=False``: the rotation hint reads the database,
+                # which does not belong inside this write transaction.
+                stored = _text(current, entry.binary)
                 try:
-                    cluster.unseal(
-                        entry.purpose, _text(current, entry.binary), aad, key=old
-                    )
+                    cluster.unseal(entry.purpose, stored, aad, key=old, hint=False)
                 except cluster.SealError:
-                    skipped.append(entry.label(ns))
+                    try:
+                        cluster.unseal(entry.purpose, stored, aad, key=new, hint=False)
+                    except cluster.SealError:
+                        unreadable.append((entry.table, entry.label(ns)))
                     continue
             try:
                 plaintext = cluster.unseal(
@@ -316,11 +330,18 @@ def _reseal_all(
     return counts
 
 
-def rotate(old: bytes, new: bytes, *, new_key_file: str = "") -> RotationReport:
+def rotate(
+    old: bytes,
+    new: bytes,
+    *,
+    new_key_file: str = "",
+    accept_unreadable: bool = False,
+) -> RotationReport:
     """Re-seal everything under ``new`` in one transaction, verify, then record.
 
     Raises :class:`RotationError` (and changes nothing) when a value does not
-    open with ``old`` or does not verify under ``new``.
+    open with ``old`` or does not verify under ``new``, or when a row opens
+    under neither key and ``accept_unreadable`` is not set.
     """
     if old == new:
         raise RotationError("the new key is the same as the current one")
@@ -331,14 +352,33 @@ def rotate(old: bytes, new: bytes, *, new_key_file: str = "") -> RotationReport:
             "key_file": new_key_file,
         }
     )
-    skipped: list[str] = []
+    unreadable: list[tuple[str, str]] = []
+    by_table: dict[str, int] = {}
     with db.session_scope() as session:
         _lock(session)
-        counts = _reseal_all(session, old, new, skipped)
+        counts = _reseal_all(session, old, new, unreadable)
+        for table, _label in unreadable:
+            by_table[table] = by_table.get(table, 0) + 1
+        if unreadable and not accept_unreadable:
+            raise RotationError(
+                f"{len(unreadable)} rows could not be opened with either key ("
+                + ", ".join(f"{t}: {n}" for t, n in by_table.items())
+                + "): "
+                + "; ".join(label for _t, label in unreadable[:10])
+                + (", ..." if len(unreadable) > 10 else "")
+                + ". They would stay unreadable. Nothing was changed; pass "
+                "--accept-unreadable to rotate anyway."
+            )
         session.merge(db.Meta(key=cluster.ROTATION_KEY, value=marker))
     cluster.forget_rotation_marker()
     logger.info("rotated the cluster key: %s", counts)
-    return RotationReport(counts, cluster.key_id(old), cluster.key_id(new), skipped)
+    return RotationReport(
+        counts,
+        cluster.key_id(old),
+        cluster.key_id(new),
+        [label for _t, label in unreadable],
+        by_table,
+    )
 
 
 def sweep(key: bytes) -> list[str]:

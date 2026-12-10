@@ -238,10 +238,40 @@ def test_a_target_with_only_the_version_stamp_is_accepted(source, tmp_path):
     engine = create_engine(target)
     with engine.begin() as conn:
         conn.execute(
-            text("INSERT INTO meta (key, value) VALUES ('schema_version', '1')")
+            text("INSERT INTO meta (key, value) VALUES ('schema_version', :v)"),
+            {"v": str(db.SCHEMA_VERSION)},
         )
     engine.dispose()
     assert db_copy.copy_database(url, target).total > 0
+
+
+def test_a_target_stamped_at_another_version_is_refused_before_any_copy(
+    source, tmp_path
+):
+    url, _key, _ = source
+    target = f"sqlite:///{tmp_path / 'target.db'}"
+    db._create_schema(db._create_engine(target))
+    engine = create_engine(target)
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO meta (key, value) VALUES ('schema_version', '0')")
+        )
+    with pytest.raises(db_copy.CopyError, match="stamped at schema version 0"):
+        db_copy.copy_database(url, target)
+    with engine.connect() as conn:
+        assert not conn.execute(text("SELECT count(*) FROM cluster_ca")).scalar()
+    engine.dispose()
+
+
+def test_the_digest_reads_values_by_meaning_not_by_repr():
+    import datetime as dt
+    import decimal
+
+    canon = db_copy._canonical
+    assert canon(True, False) == canon(1, False)
+    assert canon(1.5, False) == canon(decimal.Decimal("1.5"), False)
+    aware = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.timezone.utc)
+    assert canon(aware, False) == canon(aware.replace(tzinfo=None), False)
 
 
 def test_a_bad_driver_or_unreachable_server_is_a_copy_error(source, tmp_path):
