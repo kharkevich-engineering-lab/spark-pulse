@@ -105,7 +105,7 @@ Source `node-b`, destination `node-a`, the same 29,552,613,776 bytes, over the f
 | TLS, 8 streams | cold | 36.2 s | 816 | 39.2 s | 392 |
 | TLS, 8 streams | warm | 32.5 s | 910 | 45.5 s | 379 |
 
-Over the other paths, one 3.84 GB shard through rsync over SSH, cold: the wired 1 GbE port 33.1 s, 115 MB/s; the Wi-Fi address 38.1 s, 100 MB/s; the second ConnectX cable (`192.168.178.x`) warm, whole repository, 36.0 s, 810 MB/s (first run, no pre-`sync`).
+Over the other paths, one 3.84 GB shard through rsync over SSH, cold: the wired 1 GbE port 33.1 s, 115 MB/s; the Wi-Fi address 38.1 s, 100 MB/s; the second ConnectX cable warm, whole repository, 36.0 s, 810 MB/s (first run, no pre-`sync`).
 
 CPU, from `vmstat` on each node during the runs: the destination averaged 12 to 27% of its 20 cores and the source 14 to 24% (that includes whatever the nodes were doing already); the client process alone used 70 to 117% of one core.
 
@@ -158,7 +158,7 @@ The control plane's own path is already set: importing `spark_pulse` puts `HF_HU
 
 ## Commands
 
-Everything ran as the ordinary user in `~/sp-spike-276`, removed afterwards. Time, CPU and memory with `/usr/bin/time -v`.
+Everything ran as the ordinary user in a scratch directory, removed afterwards. Time, CPU and memory with `/usr/bin/time -v`.
 
 ```bash
 # Download
