@@ -378,7 +378,12 @@ export default function RunDetailPage() {
             {url && live && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <Endpoint url={url} />
-                <CurlExample url={url} model={run.served_model || run.model || ""} serves={run.serves} />
+                <CurlExample
+                  url={url}
+                  model={run.served_model || run.model || ""}
+                  serves={run.serves}
+                  engine={run.engine}
+                />
               </div>
             )}
           </div>

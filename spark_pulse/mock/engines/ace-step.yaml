@@ -15,13 +15,20 @@ sources:
 
 runtime:
   workdir: /app
-  serve: python -m acestep.api_server
-  model_arg: --checkpoint-dir
+  # The image's launcher, as the published spec has it: links the model's
+  # snapshot to /app/checkpoints and starts the API server.
+  serve: ace-step-serve
+  model_arg: positional
   readiness: /health
+  models_endpoint: /v1/models
+  # No Prometheus endpoint: the server reports its queue as JSON only.
+  metrics: null
   ports: {api: 8001}
   cache_mounts: [~/.cache/huggingface]
   env:
     HF_HUB_OFFLINE: "1"
+    ACESTEP_CONFIG_PATH: acestep-v15-turbo
+    ACESTEP_LM_MODEL_PATH: acestep-5Hz-lm-1.7B
   container:
     privileged: true
     ipc_host: true
