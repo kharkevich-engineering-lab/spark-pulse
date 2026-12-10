@@ -16,7 +16,20 @@
   "device_index": 0,
   "try_set": false,
   "init_missing_library": null,
-  "nvidia_smi_compute_apps": null,
+  "nvidia_smi_compute_apps": {
+    "ok": true,
+    "exit_code": 0,
+    "raw": "86021, 86021\n",
+    "rows": [
+      {
+        "pid": 86021,
+        "used_gpu_memory_mib": 86021
+      }
+    ],
+    "micros": null,
+    "stderr": "",
+    "illustrative": true
+  },
   "init": {
     "ok": true,
     "micros": null
@@ -32,6 +45,25 @@
   },
   "calls": [
     {
+      "call": "driver_version",
+      "status": "ok",
+      "value": null,
+      "micros": null,
+      "detail": "value not recorded in the issue"
+    },
+    {
+      "call": "cuda_driver_version",
+      "status": "ok",
+      "value": 13000,
+      "micros": null
+    },
+    {
+      "call": "device_count",
+      "status": "ok",
+      "value": 1,
+      "micros": null
+    },
+    {
       "call": "name",
       "status": "ok",
       "value": null,
@@ -42,6 +74,13 @@
       "status": "ok",
       "value": null,
       "micros": null
+    },
+    {
+      "call": "architecture",
+      "status": "ok",
+      "value": null,
+      "micros": null,
+      "detail": "value not recorded in the issue"
     },
     {
       "call": "cuda_compute_capability",
@@ -287,22 +326,34 @@
     {
       "call": "running_compute_processes",
       "status": "ok",
-      "value": null,
+      "value": [
+        {
+          "pid": 86021,
+          "used_gpu_memory_bytes": 90199556096
+        }
+      ],
       "micros": null,
-      "detail": "answers used_gpu_memory per pid"
+      "detail": "illustrative: one SGLang scheduler at 86021 MiB; the pid is invented"
     },
     {
       "call": "running_graphics_processes",
       "status": "ok",
-      "value": null,
+      "value": [],
       "micros": null
     },
     {
       "call": "process_utilization",
       "status": "ok",
-      "value": null,
+      "value": [],
       "micros": null,
       "detail": "a bare call answers NotFound while idle; the size query first, then it works"
+    },
+    {
+      "call": "supported_event_types",
+      "status": "ok",
+      "value": null,
+      "micros": null,
+      "detail": "value not recorded in the issue"
     },
     {
       "call": "event_register_critical_xid_error",

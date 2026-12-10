@@ -113,7 +113,14 @@ mod linux {
         });
         let answer = match rx.recv_timeout(limit) {
             Ok(a) => a,
-            Err(_) => Err(Fail {
+            // The worker dropped its sender without answering: it panicked.
+            // (Needs the `dump` profile, which unwinds; the release profile
+            // aborts, and one panic would end the run.)
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(Fail {
+                code: "Panicked".into(),
+                detail: "the call panicked before it answered".into(),
+            }),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(Fail {
                 code: "Timeout".into(),
                 detail: format!("no answer within {} ms", limit.as_millis()),
             }),
@@ -177,6 +184,7 @@ mod linux {
         let d = dev(ctx, nvml)?;
         let mut set = nvml.create_event_set()?;
         let mut registered: Vec<&str> = Vec::new();
+        let mut skipped: Vec<Value> = Vec::new();
         for (ty, name) in EVENT_TYPES {
             // A failed registration may leave the set undefined, so probe each
             // type on a scratch set first and only then add it to the real one.
@@ -189,16 +197,19 @@ mod linux {
                         .map_err(|e| Fail::from(e.error))?;
                     registered.push(name);
                 }
-                Err(_) => continue,
+                Err(e) => {
+                    let f = Fail::from(e.error);
+                    skipped.push(json!({"type": name, "error_code": f.code}));
+                }
             }
         }
         match set.wait(ctx.event_wait_ms) {
             Ok(ev) => Ok(json!({
-                "registered": registered, "event": format!("{:?}", ev.event_type),
+                "registered": registered, "skipped": skipped, "event": format!("{:?}", ev.event_type),
                 "timed_out": false,
             })),
             Err(NvmlError::Timeout) => Ok(json!({
-                "registered": registered, "timed_out": true, "waited_ms": ctx.event_wait_ms,
+                "registered": registered, "skipped": skipped, "timed_out": true, "waited_ms": ctx.event_wait_ms,
             })),
             Err(e) => Err(e.into()),
         }
@@ -377,6 +388,10 @@ mod linux {
     /// is up.
     fn poll_once(ctx: &Ctx, nvml: &Nvml) {
         let Ok(d) = dev(ctx, nvml) else { return };
+        poll_device(&d);
+    }
+
+    fn poll_device(d: &Device) {
         let _ = d.utilization_rates();
         let _ = d.temperature(TemperatureSensor::Gpu);
         let _ = d.power_usage();
@@ -570,6 +585,15 @@ mod linux {
             "cuda": nvml.sys_cuda_driver_version().ok(),
         });
 
+        // The first poll after init, before anything has warmed the driver.
+        let first = {
+            let t = Instant::now();
+            if let Ok(d) = nvml.device_by_index(args.device) {
+                poll_device(&d);
+            }
+            micros_since(t)
+        };
+
         let ctx = Arc::new(Ctx {
             nvml: nvml.clone(),
             index: args.device,
@@ -595,22 +619,21 @@ mod linux {
             out.push(e);
         }
 
-        // Cost: the first poll after init, then the steady state (best of 20).
-        let first = {
-            let t = Instant::now();
-            poll_once(&ctx, &nvml);
-            micros_since(t)
-        };
-        let steady = (0..20)
+        // Cost: the steady state is 50 polls after the first; min, median and
+        // max are all recorded because the minimum alone is a best case.
+        let mut times: Vec<u64> = (0..50)
             .map(|_| {
                 let t = Instant::now();
                 poll_once(&ctx, &nvml);
                 micros_since(t)
             })
-            .min()
-            .unwrap_or(0);
+            .collect();
+        times.sort_unstable();
         doc["cost"] = json!({
-            "init_micros": init_micros, "first_poll_micros": first, "steady_poll_micros": steady,
+            "init_micros": init_micros, "first_poll_micros": first,
+            "steady_poll_micros": times[0],
+            "steady_poll_median_micros": times[times.len() / 2],
+            "steady_poll_max_micros": times[times.len() - 1],
         });
         println!("{}", json!({"cost": doc["cost"]}));
         doc["calls"] = Value::Array(out);

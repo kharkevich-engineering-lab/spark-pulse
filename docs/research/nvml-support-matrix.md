@@ -20,42 +20,43 @@ The RTX 3060 column is `not run` because the workstation was not measured; the o
 
 `ok` answers a value. `NotSupported` is the driver saying so, and the sensor reports absence, never zero. User and root gave the same answer for every call on the GB10, so one cell serves both.
 
-| Call | GB10, user | GB10, root | RTX 3060 |
-|---|---|---|---|
-| Device name, UUID | ok | ok | not run |
-| Compute capability (12.1) | ok | ok | not run |
-| Architecture | ok | ok | not run |
-| Memory info v1 | NotSupported | NotSupported | not run |
-| Memory info v2 | NotSupported | NotSupported | not run |
-| BAR1 memory | NotSupported | NotSupported | not run |
-| Utilization | ok | ok | not run |
-| Temperature | ok | ok | not run |
-| Fan speed | NotSupported | NotSupported | not run |
-| Power usage | ok | ok | not run |
-| Power limit, enforced limit | NotSupported | NotSupported | not run |
-| Total energy counter | ok | ok | not run |
-| Graphics, SM and video clocks, and their maxima | ok | ok | not run |
-| Memory clock and its maximum | NotSupported | NotSupported | not run |
-| Performance state (P0) | ok | ok | not run |
-| Clocks-event (throttle) reasons, supported (`0x1ff`) and current | ok | ok | not run |
-| ECC mode and counters | NotSupported | NotSupported | not run |
-| PCIe link generation and width | ok, but 1 and x1 and meaningless | ok, same | not run |
-| PCIe throughput | NotSupported | NotSupported | not run |
-| NVLink state | NotSupported | NotSupported | not run |
-| C2C mode | ok | ok | not run |
-| Persistence mode (already on) | ok | ok | not run |
-| Compute mode | ok | ok | not run |
-| Accounting mode | ok | ok | not run |
-| Set persistence, compute, accounting mode | not run | not run | not run |
-| Compute running processes, with `usedGpuMemory` per pid | ok | ok | not run |
-| Graphics running processes | ok | ok | not run |
-| Process utilization | ok after a size query; NotFound while idle on a bare call | same | not run |
-| Event: critical Xid | ok | ok | not run |
-| Event: PState change, clock change | ok | ok | not run |
-| Event: single-bit and double-bit ECC | NotSupported | NotSupported | not run |
-| Event: the full mask in one registration | fails (ECC is NotSupported) | fails | not run |
-| Event wait (5 s) | ok | ok | not run |
-| Driver and CUDA driver version | ok | ok | not run |
+| Call | Dump call | GB10, user | GB10, root | RTX 3060 |
+|---|---|---|---|---|
+| Device name, UUID | `name` `uuid` | ok | ok | not run |
+| Compute capability (12.1) | `cuda_compute_capability` | ok | ok | not run |
+| Architecture | `architecture` | ok (value not recorded) | ok (value not recorded) | not run |
+| Memory info v1 | `memory_info_v1` | NotSupported | NotSupported | not run |
+| Memory info v2 | `memory_info_v2` | NotSupported | NotSupported | not run |
+| BAR1 memory | `bar1_memory_info` | NotSupported | NotSupported | not run |
+| Utilization | `utilization_rates` | ok | ok | not run |
+| Temperature | `temperature_gpu_c` | ok | ok | not run |
+| Fan speed | `fan_speed_percent` | NotSupported | NotSupported | not run |
+| Power usage | `power_usage_mw` | ok | ok | not run |
+| Power limit, enforced limit | `power_limit_mw` `enforced_power_limit_mw` | NotSupported | NotSupported | not run |
+| Total energy counter | `total_energy_consumption_mj` | ok | ok | not run |
+| Graphics, SM and video clocks, and their maxima | `clock_graphics_mhz` `clock_sm_mhz` `clock_video_mhz` `max_clock_graphics_mhz` `max_clock_sm_mhz` `max_clock_video_mhz` | ok | ok | not run |
+| Memory clock and its maximum | `clock_memory_mhz` `max_clock_memory_mhz` | NotSupported | NotSupported | not run |
+| Performance state (P0) | `performance_state` | ok | ok | not run |
+| Clocks-event (throttle) reasons, supported (`0x1ff`) and current | `supported_clocks_event_reasons` `current_clocks_event_reasons` | ok | ok | not run |
+| ECC mode and counters | `ecc_mode` `ecc_errors_corrected_aggregate` `ecc_errors_uncorrected_aggregate` | NotSupported | NotSupported | not run |
+| PCIe link generation and width | `pcie_link_gen` `pcie_link_width` | ok, but 1 and x1 and meaningless | same | not run |
+| PCIe throughput | `pcie_throughput_tx_kbs` `pcie_throughput_rx_kbs` | NotSupported | NotSupported | not run |
+| NVLink state | `nvlink_link0_active` | NotSupported | NotSupported | not run |
+| C2C mode | `c2c_mode_info` | ok | ok | not run |
+| Persistence mode (already on) | `persistence_mode` | ok | ok | not run |
+| Compute mode | `compute_mode` | ok | ok | not run |
+| Accounting mode | `accounting_mode` | ok | ok | not run |
+| Set persistence, compute, accounting mode | not recorded | not run | not run | not run |
+| Compute running processes, with `usedGpuMemory` per pid | `running_compute_processes` | ok | ok | not run |
+| Graphics running processes | `running_graphics_processes` | ok | ok | not run |
+| Process utilization | `process_utilization` | ok after a size query; NotFound on a bare call while idle | same | not run |
+| Supported event types | `supported_event_types` | ok (value not recorded) | ok (value not recorded) | not run |
+| Event: critical Xid | `event_register_critical_xid_error` | ok | ok | not run |
+| Event: PState change, clock change | `event_register_pstate_change` `event_register_clock_change` | ok | ok | not run |
+| Event: single-bit and double-bit ECC | `event_register_single_bit_ecc_error` `event_register_double_bit_ecc_error` | NotSupported | NotSupported | not run |
+| Event: the full mask in one registration | not recorded | fails (ECC is NotSupported) | fails | not run |
+| Event wait (5 s) | `event_wait` | ok | ok | not run |
+| Driver and CUDA driver version, device count | `driver_version` `cuda_driver_version` `device_count` | ok | ok | not run |
 
 "Set" is `not run` in every column: the dump writes a mode back to the value it already has only with `--try-set`, and nobody has run that as root yet. Persistence mode is already on.
 
@@ -74,7 +75,7 @@ Measured on the GB10 through the library:
 | Operation | Cost |
 |---|---|
 | `nvmlInit`, once | 4.5 to 5.6 ms |
-| A steady poll | under 1 ms |
+| A steady poll | sub-millisecond in the best case measured. The dump now records the first poll (right after init) and the minimum, median and maximum of 50 steady polls; a typical figure comes from the raw runs, not from this row |
 | A maximum clock | 3 to 5 ms each, and it never changes (read once) |
 | One `nvidia-smi --query-gpu` fork, for comparison | 25 to 28 ms |
 
@@ -93,11 +94,12 @@ The musl run was made on a machine with no driver, so it records that `dlopen` i
 
 ## Running the dump
 
-`helper/examples/nvml_dump.rs` is a throwaway: it calls every query above one at a time, each with a per-call timeout, prints one JSON line per call (`{call, status, value | error_code, micros}`) and writes the whole run as one document. It also runs `nvidia-smi --query-compute-apps=pid,used_gpu_memory --format=csv,noheader,nounits` once and stores it beside the NVML process list, so per-pid parity can be asserted from the fixture alone. It changes nothing unless `--try-set` is passed.
+`helper/examples/nvml_dump.rs` is a throwaway: it calls every query above one at a time, each with a per-call timeout, prints one JSON line per call (`{call, status, value | error_code, micros}`) and writes the whole run as one document. It also runs `nvidia-smi --query-compute-apps=pid,used_gpu_memory --format=csv,noheader,nounits` once and stores it beside the NVML process list, so per-pid parity between the two can be checked from a raw dump. The transcribed fixtures carry an illustrative process list only, so they prove nothing about parity; that claim waits for real dumps. It changes nothing unless `--try-set` is passed.
 
-Build a glibc binary for the node's architecture, on a machine of that architecture (this is `scripts/build-helper.sh`'s toolchain and floor, building the example instead of the release binary):
+The binary lands in `.helper-build-cache/nvml_dump` (git-ignored). Build a glibc binary for the node's architecture, on a machine of that architecture (this is `scripts/build-helper.sh`'s toolchain and floor, building the example instead of the release binary):
 
 ```bash
+mkdir -p .helper-build-cache
 podman run --rm --platform linux/arm64 -v "$PWD":/src:z -v "$PWD/.helper-build-cache":/target:z -w /src/helper \
   -e CARGO_TARGET_DIR=/target docker.io/library/ubuntu:22.04 bash -euc '
     export DEBIAN_FRONTEND=noninteractive
@@ -105,11 +107,11 @@ podman run --rm --platform linux/arm64 -v "$PWD":/src:z -v "$PWD/.helper-build-c
     apt-get install -y -qq --no-install-recommends curl ca-certificates gcc libc6-dev binutils protobuf-compiler libprotobuf-dev >/dev/null
     export RUSTUP_HOME=/root/.rustup CARGO_HOME=/root/.cargo PATH=/root/.cargo/bin:$PATH
     curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1 >/dev/null
-    cargo build --locked --release --example nvml_dump
-    install -m 755 /target/release/examples/nvml_dump /src/nvml_dump'
+    cargo build --locked --profile dump --example nvml_dump
+    install -m 755 /target/dump/examples/nvml_dump /target/nvml_dump'
 ```
 
-On a node with a Rust toolchain, `cd helper && cargo build --release --example nvml_dump` gives `helper/target/release/examples/nvml_dump`. Copy the binary to the node.
+On a node with a Rust toolchain, `cd helper && cargo build --profile dump --example nvml_dump` gives `helper/target/dump/examples/nvml_dump`. The `dump` profile is release with unwinding, so a panicking call is recorded as `Panicked` rather than ending the run. Copy the binary to the node.
 
 Run it twice, as the operator and as root, with the output named for the fixture it becomes:
 
@@ -118,10 +120,10 @@ Run it twice, as the operator and as root, with the output named for the fixture
 sudo ./nvml_dump --try-set --out gb10-$(hostname)-root.json
 ```
 
-Run it once with a model serving, so the process list is not empty, and once idle. Output is `--out` (default `./nvml-<host>-<user|root>.json`). Other flags: `--device N`, `--lib PATH`, `--timeout-ms N` (default 10000), `--event-wait-ms N` (default 5000).
+Run it once with a model serving, so the process list is not empty, and once idle. Output is `--out` (default `./nvml-<host>-<user|root>.json`, git-ignored at the repo root). Other flags: `--device N`, `--lib PATH`, `--timeout-ms N` (default 10000), `--event-wait-ms N` (default 5000). Event types that fail to register are listed, with their error code, under `skipped` in the `event_wait` entry.
 
 Commit the files under `agent/tests/fixtures/nvml/` as `gb10-<host>-<user|root>.json` and `rtx3060-<user|root>.json`. `helper/tests/nvml_fixtures.rs` parses every one and pins the schema; #251 and #304 read the same directory.
 
 ### Fixtures that are transcribed
 
-The four `gb10-*.json` files committed with this spike have `"transcribed": true`. They were written from the measurements above, not captured, so every `micros` is `null`, `nvidia_smi_compute_apps` and `init_missing_library` are `null`, and values the issue did not record (name, UUID, temperatures) are `null`. They replace with raw dumps when the dump is run on the Sparks.
+The four `gb10-*.json` files committed with this spike have `"transcribed": true`. They were written from the measurements above, not captured, so every `micros` is `null`, `init_missing_library` is `null`, and values the issue did not record (name, UUID, temperatures, architecture, driver string) are `null`, and the process list (one SGLang scheduler at 86021 MiB) is illustrative, with an invented pid. They replace with raw dumps when the dump is run on the Sparks.

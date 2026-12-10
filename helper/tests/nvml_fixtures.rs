@@ -183,3 +183,73 @@ fn the_gb10_fixtures_say_memory_is_not_supported_and_processes_and_xid_are_ok() 
         );
     }
 }
+
+fn call<'a>(d: &'a Value, name: &str) -> Option<&'a Value> {
+    d["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["call"] == name)
+}
+
+#[test]
+fn every_call_the_matrix_names_is_in_every_gb10_fixture() {
+    let doc = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../docs/research/nvml-support-matrix.md"),
+    )
+    .unwrap();
+    let table = doc
+        .split("## Matrix")
+        .nth(1)
+        .and_then(|t| t.split("### What follows").next())
+        .unwrap();
+    let mut named = Vec::new();
+    for row in table.lines().filter(|l| l.starts_with("| ")).skip(2) {
+        let cell = row.split('|').nth(2).unwrap_or("");
+        for part in cell.split('`').skip(1).step_by(2) {
+            named.push(part.to_string());
+        }
+    }
+    assert!(named.len() > 20, "the matrix names its calls: {named:?}");
+    for (name, d) in fixtures().iter().filter(|(n, _)| n.starts_with("gb10-")) {
+        for n in &named {
+            assert!(
+                call(d, n).is_some(),
+                "{name}: the matrix names {n}, the fixture has no such call"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_ok_process_call_carries_an_array_that_matches_nvidia_smi_when_both_are_there() {
+    for (name, d) in fixtures() {
+        for n in ["running_compute_processes", "running_graphics_processes"] {
+            if let Some(c) = call(&d, n) {
+                if c["status"] == "ok" {
+                    assert!(c["value"].is_array(), "{name}: {n} is ok without a list");
+                }
+            }
+        }
+        let smi = &d["nvidia_smi_compute_apps"];
+        if let Some(c) = call(&d, "running_compute_processes") {
+            if c["status"] == "ok" && !smi.is_null() {
+                let pids = |v: &Value| {
+                    let mut p: Vec<u64> = v
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|p| p["pid"].as_u64().unwrap())
+                        .collect();
+                    p.sort();
+                    p
+                };
+                assert_eq!(
+                    pids(&c["value"]),
+                    pids(&smi["rows"]),
+                    "{name}: NVML and nvidia-smi disagree on the pids"
+                );
+            }
+        }
+    }
+}
