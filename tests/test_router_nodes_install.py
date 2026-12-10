@@ -1302,3 +1302,43 @@ async def test_a_treat_dropped_after_its_first_step_may_have_changed_the_node(
     row = doctor_history.history(PEER_ID)["events"][0]
     assert "may have been changed" in row["detail"]
     assert "nothing was changed" not in row["detail"]
+
+
+async def test_a_reading_arriving_during_a_pending_write_is_written_after_it(
+    client, running, monkeypatch
+):
+    import threading
+
+    from spark_pulse.agent import doctor as node_doctor
+    from spark_pulse.routers import nodes as nodes_router
+    from spark_pulse.tools import doctor_history
+
+    readings = iter(["first", "second"])
+
+    async def fake_diagnose(server, node_id, **kwargs):
+        report = node_doctor.DoctorReport(node_id=node_id)
+        report.host = next(readings)
+        return report
+
+    written: list[str] = []
+    release = threading.Event()
+
+    def record(node_id, payload, **kwargs):
+        if not written:
+            release.wait(5)
+        written.append(payload["host"])
+        return True
+
+    monkeypatch.setattr(node_doctor, "diagnose", fake_diagnose)
+    monkeypatch.setattr(doctor_history, "record_diagnose", record)
+    monkeypatch.setattr(nodes_router, "HISTORY_WRITE_SECONDS", 0.05)
+    try:
+        assert (await client.get(f"/api/nodes/{PEER_ID}/doctor")).status_code == 200
+        assert (await client.get(f"/api/nodes/{PEER_ID}/doctor")).status_code == 200
+    finally:
+        release.set()
+    for _ in range(100):
+        if len(written) == 2:
+            break
+        await asyncio.sleep(0.05)
+    assert written == ["first", "second"]

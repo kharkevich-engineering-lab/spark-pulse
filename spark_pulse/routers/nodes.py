@@ -78,9 +78,15 @@ def _start_history_write(
         )
     )
 
-    def _done(_f: Any) -> None:
+    def _done(f: "asyncio.Future[None]") -> None:
         _HISTORY_PENDING.discard(node_id)
         queued = _HISTORY_QUEUED.pop(node_id, None)
+        if f.cancelled():
+            return
+        if f.exception() is not None:
+            logger.warning(
+                "the doctor's history write for %s failed: %s", node_id, f.exception()
+            )
         if queued is not None:
             _start_history_write(node_id, *queued)
 

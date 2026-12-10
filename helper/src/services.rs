@@ -113,17 +113,28 @@ pub fn managed_running(socket: &Path) -> Result<u32, String> {
         .take(ANSWER_LIMIT + HEAD_ALLOWANCE + 1)
         .read_to_end(&mut answer)
         .map_err(|e| format!("Docker did not answer: {e}"))?;
-    let text = String::from_utf8_lossy(&answer);
-    let (head, body) = text
-        .split_once("\r\n\r\n")
-        .ok_or_else(|| "Docker's answer was not HTTP".to_string())?;
+    // Measured on the raw bytes: the lossy string's length is not the wire's.
+    let too_long_head = || "Docker's answer headers are longer than allowed".to_string();
+    let Some(split) = answer.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Err(if answer.len() as u64 > HEAD_ALLOWANCE {
+            too_long_head()
+        } else {
+            "Docker's answer was not HTTP".to_string()
+        });
+    };
+    if split as u64 > HEAD_ALLOWANCE {
+        return Err(too_long_head());
+    }
     // A body past the limit may have been cut short: unknown, never a count
     // of the part that fit. Only the body counts against it, not the headers.
-    if body.len() as u64 > ANSWER_LIMIT {
+    if (answer.len() - split - 4) as u64 > ANSWER_LIMIT {
         return Err(format!(
             "Docker's list of containers is longer than {ANSWER_LIMIT} bytes"
         ));
     }
+    let head = String::from_utf8_lossy(&answer[..split]).into_owned();
+    let body = String::from_utf8_lossy(&answer[split + 4..]).into_owned();
+    let (head, body) = (head.as_str(), body.as_str());
     // The body is read as one piece; a chunked one carries size lines that are
     // not JSON, so it is refused rather than miscounted.
     if head.lines().skip(1).any(|line| {

@@ -402,7 +402,10 @@ interface Props {
 
 export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const { t } = useI18n();
-  const [report, setReport] = useState<DoctorReport | null>(null);
+  const [held, setHeld] = useState<{ nodeId: string; report: DoctorReport } | null>(null);
+  // A report of another node is not this node's: it is never shown or acted on.
+  const report = held && held.nodeId === node.id ? held.report : null;
+  const setReport = useCallback((next: DoctorReport) => setHeld({ nodeId: node.id, report: next }), [node.id]);
   const [loading, setLoading] = useState(true);
   const [repairing, setRepairing] = useState(false);
   const [installing, setInstalling] = useState(false);
@@ -452,7 +455,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [node.id]);
+  }, [node.id, setReport]);
 
   useEffect(() => {
     void diagnose();
