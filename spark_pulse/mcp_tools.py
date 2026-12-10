@@ -1685,11 +1685,11 @@ TOOLS: list[Tool] = [
             "restore": _strings(
                 'Node tuning ids to restore, or "kho-off" to remove it'
             ),
-            "force": {
-                "type": "boolean",
-                "description": "Restart Docker over whatever it is still running, "
-                "after a repair answered needs-a-decision",
-            },
+            "force": _strings(
+                "Check ids (for example docker-socket) whose Docker restart is "
+                "made over whatever it is still running, after that repair "
+                "answered needs-a-decision"
+            ),
         },
         required=("node_id",),
         destructive=True,

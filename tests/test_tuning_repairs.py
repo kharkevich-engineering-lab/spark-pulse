@@ -24,7 +24,6 @@ from tests.test_doctor_repairs import ADDRESS, declaration, sabotage_ssh
 
 # The fixtures of the doctor's repair tests, shared rather than written twice.
 _clean = base._clean
-helper_fleet = base.helper_fleet
 
 CHANGEABLE = [t for t in node_tuning.TUNINGS if not t.advisory]
 ALL = list(node_tuning.TUNING_IDS)
@@ -405,7 +404,47 @@ async def test_a_partial_helper_change_is_reported_and_never_run_again_over_ssh(
     repair = next(r for r in treated.repairs if r.check == "tuning-printing")
     assert not repair.applied and repair.via == "helper"
     assert "half-changed" in repair.detail and "cups.socket" in repair.detail
+    # Only the drop-in file is put back: unit state already changed is not.
+    assert "not rolled back" in repair.detail
     assert not any("cups" in c["command"] for c in node.commands[mark:])
+
+
+@pytest.mark.asyncio
+async def test_a_reply_where_no_step_ran_falls_back_to_ssh_and_is_not_applied(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    _, node_id = await enrolled(
+        agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    )
+
+    async def nothing_ran(self, unit, request, timeout=None):
+        from spark_pulse.agent import agent_pb2
+
+        asked = helper_pb2.HelperRequest.FromString(request).set_tuning
+        reply = helper_pb2.HelperReply(
+            tuning_set=helper_pb2.TuningSet(
+                id=asked.id, direction=asked.direction, steps_run=0, steps_skipped=2
+            )
+        )
+        return agent_pb2.HelperAnswer(reply=reply.SerializeToString())
+
+    monkeypatch.setattr(NodeOperations, "invoke_helper", nothing_ran)
+    treated = await treat(
+        agent_server,
+        node_id,
+        access=None,
+        tunings=ALL,
+        apply=["bluetooth"],
+        auth_enabled=True,
+    )
+    # Nothing was applied by the helper, so the SSH path had its turn; with no
+    # login it is a line for a person, never a success.
+    repair = next(r for r in treated.repairs if r.check == "tuning-bluetooth")
+    assert not repair.applied and repair.via == "human", repair
+    assert "needs an SSH login" in repair.detail
+    assert not any(
+        r.check == "tuning-bluetooth" and r.via == "helper" for r in treated.repairs
+    )
 
 
 @pytest.mark.asyncio

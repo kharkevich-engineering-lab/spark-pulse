@@ -449,7 +449,7 @@ def _restart_gate(node: Any, force: bool) -> tuple[Any, int | None]:
         return None, running
     return (
         _failure(
-            helper_pb2.REFUSED,
+            helper_pb2.NEEDS_DECISION,
             f"not restarting Docker: {running} managed container(s) are "
             "running and a restart stops them; decide, then send it forced",
         ),

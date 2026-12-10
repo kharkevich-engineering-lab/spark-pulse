@@ -197,6 +197,9 @@ class Repair:
     #: How it was carried out (or would have been): ``helper``, ``ssh`` or
     #: ``human``. Empty for a step that is none of those (a re-check).
     via: str = ""
+    #: The repair waits on the operator's decision, and naming ``check`` in a
+    #: treat's ``force`` is that decision (the dialog's button keys on it).
+    decision: bool = False
 
 
 def _stamp(report: "DoctorReport", start: int, via: str) -> None:
@@ -1980,14 +1983,18 @@ async def _tuning_via_helper(
         if exc.kind == "FAILED" and exc.detail.startswith("partial: "):
             # A step ran and a later one did not: the node is half-changed.
             # Running everything again over SSH would stack a second attempt
-            # on an unknown state, so say what ran and stop.
+            # on an unknown state, so say what ran and stop. Only a file the
+            # helper wrote is put back; a unit it already stopped or a target
+            # it already set stays as it is.
             report.repairs.append(
                 Repair(
                     check,
                     shown,
                     False,
                     "the helper stopped part-way and the node may be half-changed "
-                    f"(not retried over SSH): {exc.detail.removeprefix('partial: ')}",
+                    f"(not retried over SSH): {exc.detail.removeprefix('partial: ')}"
+                    "; unit and target changes already made are not rolled back, "
+                    "only files it wrote are put back",
                     via=doctor_repairs.HELPER,
                 )
             )
@@ -2008,6 +2015,18 @@ async def _tuning_via_helper(
         logger.info("doctor: the helper clean-up for %s was not sent: %s", check, exc)
         return False
     verb = "applied" if direction == "apply" else "restored"
+    if reply.steps_run == 0 and reply.steps_skipped:
+        # Every step was skipped for want of its unit: nothing changed, so it
+        # is not applied, whatever the helper's reply says of success. A
+        # sandboxed helper may not see a unit a login does, so the SSH path
+        # gets its turn (and says so as a line when there is no login).
+        logger.info(
+            "doctor: the helper ran no step of %s %s (%d skipped); trying SSH",
+            direction,
+            tuning.id,
+            reply.steps_skipped,
+        )
+        return False
     skipped = (
         f" ({reply.steps_skipped} step(s) skipped: that unit is not on the node)"
         if reply.steps_skipped
@@ -2119,7 +2138,7 @@ async def treat(
     restore: Sequence[str] = (),
     install_helper: bool = False,
     auth_enabled: bool = False,
-    force: bool = False,
+    force: Sequence[str] = (),
     fixes: Sequence[str] = (),
     unfixes: Sequence[str] = (),
     progress: dict[str, bool] | None = None,
@@ -2136,10 +2155,11 @@ async def treat(
     row's (helper only with sign-in on, then SSH, then the lines), and nothing
     here ever reboots the node.
 
-    ``force`` is the operator's decision to restart Docker over whatever it is
-    still running: a restart the helper refused (a managed container is running,
-    or Docker could not be asked) is reported ``needs-a-decision`` and goes
-    ahead only when the treat is sent again with it. The doctor never sets it.
+    ``force`` names the checks (or repair ids) whose Docker restart the operator
+    decides to make over whatever it is still running: a restart the helper
+    answered ``NEEDS_DECISION`` (a managed container is running, or Docker could
+    not be asked) is reported ``needs-a-decision`` and goes ahead only when the
+    treat is sent again naming that check. The doctor never sets it.
 
     **How each repair is carried out is decided per repair**
     (:mod:`spark_pulse.agent.doctor_repairs`): the node's helper when it offers
@@ -2701,7 +2721,7 @@ async def _carry_out(
     gate: _SshGate,
     report: DoctorReport,
     *,
-    force: bool = False,
+    force: Sequence[str] = (),
     choice: tuple[str, bool] | None = None,
 ) -> None:
     """One named repair, by the transport chosen for it, falling to the next
@@ -2773,11 +2793,32 @@ async def _via_ssh(
 
 #: Row actions whose partial failure is reported here and never retried over
 #: SSH. A clean-up has its own handling (`_tuning_via_helper`).
-_REPORTS_PARTIAL = ("SetTimeSync", "SetKernelCmdlineSnippet")
+_REPORTS_PARTIAL = ("SetTimeSync", "SetKernelCmdlineSnippet", "SetGpuPersistence")
 
-#: The helper actions that restart Docker and so refuse, unforced, while they
-#: cannot tell nothing is running (#307).
+
+def _forced(
+    force: Sequence[str], finding: Finding, row: doctor_repairs.RepairAction
+) -> bool:
+    """Whether the operator's ``force`` names this finding's check or this
+    repair: a decision about one repair, never about the whole treat."""
+    return finding.check in force or row.id in force
+
+
+#: The helper actions that restart Docker, and the words a helper built before
+#: ``NEEDS_DECISION`` existed used for that gate's refusal. The helper is
+#: installed apart from the control plane, so an older one answers the gate
+#: ``REFUSED``; read that as the decision it is, so ``force`` is still offered.
 _GATED_RESTARTS = ("RestartDocker", "MoveAsideBuildkitDb")
+_LEGACY_GATE_MARK = "decide, then send it forced"
+
+
+def _legacy_gate(row: doctor_repairs.RepairAction, exc: Exception) -> bool:
+    """Whether an older helper's ``REFUSED`` is the restart gate's decision."""
+    return (
+        row.helper_action in _GATED_RESTARTS
+        and getattr(exc, "kind", "") == "REFUSED"
+        and _LEGACY_GATE_MARK in str(getattr(exc, "detail", ""))
+    )
 
 
 async def _via_helper(
@@ -2788,7 +2829,7 @@ async def _via_helper(
     gate: _SshGate,
     env: doctor_repairs.RepairEnv,
     *,
-    force: bool = False,
+    force: Sequence[str] = (),
     choice: tuple[str, bool] | None = None,
 ) -> Repair | None:
     """The row's request to the node's helper. ``None`` says nothing was done
@@ -2797,7 +2838,10 @@ async def _via_helper(
     check = finding.check
     ops = NodeOperations(server.hub, node_id)
     step = gate.step
-    facts = replace(await _repair_facts(server, node_id, row, step), force=force)
+    facts = replace(
+        await _repair_facts(server, node_id, row, step),
+        force=_forced(force, finding, row),
+    )
     if choice is not None:
         facts = replace(facts, choice=choice[0], enabled=choice[1])
     arguments = dict(row.build(facts)) if row.build else {}
@@ -2852,18 +2896,22 @@ async def _via_helper(
                 f"(not retried over SSH): {exc.detail.removeprefix('partial: ')}",
                 via=doctor_repairs.HELPER,
             )
-        if exc.kind not in ("REFUSED", "INVALID_ARGUMENT"):
+        if exc.kind not in ("REFUSED", "INVALID_ARGUMENT", "NEEDS_DECISION"):
             # UNSUPPORTED (this helper lacks it) and FAILED (it tried and could
             # not) are not policy answers: the next transport may still do it.
             return None
-        if exc.kind == "REFUSED" and row.helper_action in _GATED_RESTARTS:
+        if exc.kind == "NEEDS_DECISION" or _legacy_gate(row, exc):
+            # The one refusal that force changes (the helper says so by its
+            # kind), offered for this check only.
             return Repair(
                 check,
                 shown,
                 False,
-                f"{NEEDS_DECISION}: {exc.detail}; treat again with force to restart "
-                "it over whatever it is still running",
+                f"{NEEDS_DECISION}: {exc.detail}; treat again with "
+                f'force: ["{check}"] to restart it over whatever it is still '
+                "running",
                 via=doctor_repairs.HELPER,
+                decision=True,
             )
         return Repair(
             check,
@@ -2999,8 +3047,18 @@ def _persistence_outcome(reply: Any) -> tuple[bool, str]:
             )
         return True, (
             "ran nvidia-smi -pm 1 and read persistence mode back as enabled: it "
-            "lasts until the next boot, as this node has no "
-            "nvidia-persistenced unit"
+            "lasts until the next boot, as no nvidia-persistenced unit was "
+            "found (or systemd did not answer about it)"
+        )
+    if reply.observed == "unknown":
+        # The change was made and could not be read back (the helper ran out of
+        # time, or the driver would not answer): said as it is, and not run
+        # again another way over a unit already enabled.
+        return False, (
+            f"{'enabled the unit' if unit else 'ran nvidia-smi -pm 1'}"
+            f"{' and nvidia-smi -pm 1' if unit and reply.flag_run else ''}, but "
+            "persistence mode could not be read back, so whether it took "
+            "effect is not known; check the node again"
         )
     return False, (
         f"{'enabled the unit' if unit else 'ran nvidia-smi -pm 1'}"
@@ -3526,15 +3584,16 @@ PERSISTENCE_SETTLE_SECONDS = 8.0
 _PERSISTENCE_QUERY = "nvidia-smi --query-gpu=persistence_mode --format=csv,noheader"
 
 
-async def _persistence_mode(step: _SshStep) -> str:
-    """``enabled``, ``disabled`` or ``other`` (N/A, or a read that failed)."""
-    read = await step.session.run(_PERSISTENCE_QUERY, timeout=30)
+async def _persistence_mode(step: _SshStep, timeout: float = 30) -> str:
+    """``enabled``, ``disabled``, ``not_reported`` (the driver says N/A) or
+    ``unknown`` (the read itself failed or said nothing)."""
+    read = await step.session.run(_PERSISTENCE_QUERY, timeout=timeout)
     words = [w.strip().lower() for w in read.stdout.splitlines() if w.strip()]
     if not read.ok or not words:
-        return "other"
+        return "unknown"
     if "disabled" in words:
         return "disabled"
-    return "enabled" if all(w == "enabled" for w in words) else "other"
+    return "enabled" if all(w == "enabled" for w in words) else "not_reported"
 
 
 async def _ssh_enable_gpu_persistence(step: _SshStep, finding: Finding) -> Repair:
@@ -3548,14 +3607,9 @@ async def _ssh_enable_gpu_persistence(step: _SshStep, finding: Finding) -> Repai
     if state.returncode == 127:
         load = "not-found"  # no systemd here: no unit either
     elif not state.ok:
-        # Unknown is not absent: a manager that did not answer is not a reason
-        # to run the weaker one-shot.
-        return Repair(
-            check,
-            f"systemctl show -p LoadState {unit}",
-            False,
-            state.stderr.strip()[:200] or "the unit's state could not be read",
-        )
+        # A manager that does not answer about the unit leaves the flag, as it
+        # does for the helper: the read-back says whether it held.
+        load = "not-found"
     else:
         load = state.stdout.strip().partition("=")[2] or state.stdout.strip()
     if load == "masked":
@@ -3569,7 +3623,7 @@ async def _ssh_enable_gpu_persistence(step: _SshStep, finding: Finding) -> Repai
     flag = "nvidia-smi -pm 1"
     if load != "loaded":
         result = await step.runner.run(flag, why="turn on GPU persistence mode")
-        mode = await _persistence_mode(step) if result.ok else "other"
+        mode = await _persistence_mode(step) if result.ok else "unknown"
         return Repair(
             check,
             flag,
@@ -3585,12 +3639,16 @@ async def _ssh_enable_gpu_persistence(step: _SshStep, finding: Finding) -> Repai
     result = await step.runner.run(action, why=f"enable {unit}")
     if not result.ok:
         return Repair(check, action, False, result.stderr.strip()[:200])
+    # Bounded by the clock, not by a count of sleeps: a query that hangs must
+    # not stretch the settle time. `disabled` and `unknown` are both "not yet";
+    # `not_reported` is final.
+    deadline = time.monotonic() + PERSISTENCE_SETTLE_SECONDS
     mode = await _persistence_mode(step)
-    waited = 0.0
-    while mode == "disabled" and waited < PERSISTENCE_SETTLE_SECONDS:
-        await asyncio.sleep(1.0)
-        waited += 1.0
-        mode = await _persistence_mode(step)
+    while mode in ("disabled", "unknown") and (left := deadline - time.monotonic()) > 0:
+        await asyncio.sleep(min(1.0, left))
+        mode = await _persistence_mode(
+            step, timeout=max(1.0, min(30.0, deadline - time.monotonic()))
+        )
     if mode == "disabled":
         ran = await step.runner.run(flag, why="the daemon left persistence mode off")
         action = f"{action} && {flag}"

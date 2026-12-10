@@ -1056,15 +1056,30 @@ async def treat_node(
     line, never a login to itself); ``repairs[].via`` says which was used. Only
     ``fixable-here`` findings are acted on; re-enrolment and a dead disk are
     reported, never attempted. A disruptive helper repair runs only while
-    sign-in is on. ``force`` restarts Docker over whatever it still runs, after
-    a repair came back ``needs-a-decision``. Node clean-ups named in ``apply``
-    or ``restore`` ride the helper too, the consequential ones (desktop,
-    snapd) only while sign-in is on. A fix of a known kernel problem
-    (``kho-off``) is named in ``apply`` (write it) or ``restore`` (take it
-    away) the same way; it needs a reboot, which the doctor never does, and
-    rides the helper only while sign-in is on. ``sudo_password`` is used for this call, only for an SSH
-    step, and kept nowhere.
+    sign-in is on. ``force`` is a list of check ids (``["docker-socket"]``)
+    whose Docker restart goes ahead over whatever it still runs, after that
+    repair came back ``needs-a-decision``; it never forces another repair.
+    Node clean-ups named in ``apply`` or ``restore`` ride the helper too, the
+    consequential ones (desktop, snapd) only while sign-in is on. A fix of a
+    known kernel problem (``kho-off``) is named in ``apply`` (write it) or
+    ``restore`` (take it away) the same way; it needs a reboot, which the
+    doctor never does, and rides the helper only while sign-in is on.
+    ``sudo_password`` is used for this call, only for an SSH step, and kept
+    nowhere.
     """
+    # The body is read first: a malformed request is a 400 that never
+    # reaches the node or its history.
+    sudo_password = str(body.get("sudo_password") or "") or None
+    apply = _tuning_ids(body, "apply", extra=(HELPER_INSTALL, *known_issues.FIXES))
+    install_helper = HELPER_INSTALL in apply
+    # A fix of a known kernel problem (kho-off) is named the same way a
+    # clean-up is, and carried out as the decision it is (#267).
+    fixes = [i for i in apply if i in known_issues.FIXES]
+    apply = [i for i in apply if i != HELPER_INSTALL and i not in known_issues.FIXES]
+    restore = _tuning_ids(body, "restore", extra=known_issues.FIXES)
+    unfixes = [i for i in restore if i in known_issues.FIXES]
+    restore = [i for i in restore if i not in known_issues.FIXES]
+    force = _force_ids(body)
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
@@ -1083,16 +1098,6 @@ async def treat_node(
         raise HTTPException(
             status_code=503, detail="the agent transport is not running"
         )
-    sudo_password = str(body.get("sudo_password") or "") or None
-    apply = _tuning_ids(body, "apply", extra=(HELPER_INSTALL, *known_issues.FIXES))
-    install_helper = HELPER_INSTALL in apply
-    # A fix of a known kernel problem (kho-off) is named the same way a
-    # clean-up is, and carried out as the decision it is (#267).
-    fixes = [i for i in apply if i in known_issues.FIXES]
-    apply = [i for i in apply if i != HELPER_INSTALL and i not in known_issues.FIXES]
-    restore = _tuning_ids(body, "restore", extra=known_issues.FIXES)
-    unfixes = [i for i in restore if i in known_issues.FIXES]
-    restore = [i for i in restore if i not in known_issues.FIXES]
 
     async def sudo(_question: str) -> str | None:
         return sudo_password
@@ -1111,7 +1116,7 @@ async def treat_node(
             restore=restore,
             install_helper=install_helper,
             auth_enabled=config.auth_enabled,
-            force=body.get("force") is True,
+            force=force,
             fixes=fixes,
             unfixes=unfixes,
             progress=progress,
@@ -1168,6 +1173,17 @@ def _caller(request: Request) -> dict[str, str]:
 
 #: Named in a treat's ``apply``, it asks for the helper's install (#303).
 HELPER_INSTALL = "helper"
+
+
+def _force_ids(body: dict[str, Any]) -> list[str]:
+    """The checks whose gated repair the operator decided to force."""
+    ids = body.get("force") or []
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise HTTPException(
+            status_code=400,
+            detail="'force' must be a list of check ids, such as [\"docker-socket\"]",
+        )
+    return ids
 
 
 def _tuning_ids(

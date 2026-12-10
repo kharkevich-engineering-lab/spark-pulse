@@ -27,6 +27,7 @@ from spark_pulse.mock import helper_sim, profiles
 from spark_pulse.mock.docker import MockDockerService
 from spark_pulse.tools import helper
 from tests.agent_bootstrap_fixtures import (
+    HELPER_ADDRESS,
     PASSWORD,
     USER,
     make_node,
@@ -46,7 +47,7 @@ EXPECTED_UNIT = {
     "SetGpuPersistence": "ACTIONS",
 }
 
-ADDRESS = "10.0.0.7"
+ADDRESS = HELPER_ADDRESS
 
 
 @pytest.fixture(autouse=True)
@@ -496,36 +497,6 @@ def test_each_action_is_declared_on_its_unit_with_its_capabilities():
 # ── Treat, over a real agent and the simulated helper ───────────────────────
 
 pytestmark_async = pytest.mark.asyncio
-
-
-@pytest.fixture
-def helper_fleet(monkeypatch):
-    """The node's helper, as its agent would relay it: the simulated table.
-
-    Both ops are patched on ``NodeOperations`` (what the doctor reaches a node
-    through), so a repair travels exactly the path a real one does.
-    """
-    state = SimpleNamespace(profile=profiles.SPARK_WITH_HELPER, node=None, service=None)
-
-    def service():
-        profiles.use(ADDRESS, state.profile)
-        if state.node is not None:
-            helper_sim.bind_node(ADDRESS, state.node)
-        if state.service is None:
-            state.service = MockDockerService()
-            state.service.address = ADDRESS
-        return state.service
-
-    async def get_helper_status(self):
-        return service().get_helper_status()
-
-    async def invoke_helper(self, unit, request, timeout=None):
-        return service().invoke_helper(unit, request, timeout)
-
-    monkeypatch.setattr(NodeOperations, "get_helper_status", get_helper_status)
-    monkeypatch.setattr(NodeOperations, "invoke_helper", invoke_helper)
-    state.service_of = service
-    return state
 
 
 class Passwords:
@@ -1812,7 +1783,7 @@ def test_a_restart_over_a_running_managed_container_is_refused_unless_forced(tmp
     node.managed_running = 2
     with pytest.raises(helper.HelperRefused) as raised:
         helper.invoke(object(), helper_pb2.RestartDocker(), services=services)
-    assert raised.value.kind == "REFUSED"
+    assert raised.value.kind == "NEEDS_DECISION"
     assert node.docker_restarts == 0 and node.managed_running == 2
     done = helper.invoke(
         object(), helper_pb2.RestartDocker(force=True), services=services
@@ -1852,8 +1823,121 @@ async def treat_daemon(agent_server, agent_fleet, report, *, force, auth=True):
         report.node_id,
         access=None,
         auth_enabled=auth,
-        force=force,
+        force=["docker-socket"] if force else [],
     )
+
+
+@pytest.mark.asyncio
+async def test_force_is_offered_for_the_gate_and_applies_to_the_named_check_only(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    daemon_down(node)
+    asked = []
+
+    async def gated(ops, request, **kwargs):
+        asked.append(request.force)
+        if not request.force:
+            raise helper.HelperRefused(
+                "NEEDS_DECISION", "2 managed container(s) are running"
+            )
+        return helper_pb2.DockerRestarted(managed_running=2, managed_running_known=True)
+
+    monkeypatch.setattr(helper, "ainvoke", gated)
+
+    def repair_of(treated):
+        return next(r for r in treated.repairs if r.check == "docker-socket")
+
+    # The gate refusal says how to force it, for this check only.
+    plain = repair_of(
+        await treat(agent_server, report.node_id, access=None, auth_enabled=True)
+    )
+    assert not plain.applied and doctor.NEEDS_DECISION in plain.detail
+    assert 'force: ["docker-socket"]' in plain.detail and plain.via == "helper"
+    assert plain.decision
+    # Forcing another check is not forcing this one.
+    other = repair_of(
+        await treat(
+            agent_server,
+            report.node_id,
+            access=None,
+            auth_enabled=True,
+            force=["gpu-persistence"],
+        )
+    )
+    assert not other.applied and doctor.NEEDS_DECISION in other.detail
+    named = repair_of(
+        await treat(
+            agent_server,
+            report.node_id,
+            access=None,
+            auth_enabled=True,
+            force=["docker-socket"],
+        )
+    )
+    assert named.applied and named.via == "helper", named.detail
+    assert asked == [False, False, True]
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_force_cannot_change_gets_no_offer_of_force(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    daemon_down(node)
+
+    async def refusing(ops, request, **kwargs):
+        raise helper.HelperRefused("REFUSED", "buildkit is not a plain directory")
+
+    monkeypatch.setattr(helper, "ainvoke", refusing)
+    treated = await treat(agent_server, report.node_id, access=None, auth_enabled=True)
+    repair = next(r for r in treated.repairs if r.check == "docker-socket")
+    assert not repair.applied and "force" not in repair.detail
+    assert doctor.NEEDS_DECISION not in repair.detail and not repair.decision
+    assert "the helper refused (REFUSED)" in repair.detail
+
+
+@pytest.mark.asyncio
+async def test_an_older_helpers_refused_gate_is_still_offered_force(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    # A helper built before NEEDS_DECISION answers the gate REFUSED, in its
+    # own words; the operator must still be offered the decision.
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    daemon_down(node)
+
+    async def old_gate(ops, request, **kwargs):
+        raise helper.HelperRefused(
+            "REFUSED",
+            "not restarting Docker: 2 managed container(s) are running and a "
+            "restart stops them; decide, then send it forced",
+        )
+
+    monkeypatch.setattr(helper, "ainvoke", old_gate)
+    treated = await treat(agent_server, report.node_id, access=None, auth_enabled=True)
+    repair = next(r for r in treated.repairs if r.check == "docker-socket")
+    assert not repair.applied and doctor.NEEDS_DECISION in repair.detail
+    assert 'force: ["docker-socket"]' in repair.detail and repair.decision
+
+
+def test_force_must_be_a_list_of_check_ids():
+    from fastapi import HTTPException
+
+    from spark_pulse.routers.nodes import _force_ids
+
+    assert _force_ids({}) == [] and _force_ids({"force": ["docker-socket"]}) == [
+        "docker-socket"
+    ]
+    for bad in (True, "docker-socket", [1]):
+        with pytest.raises(HTTPException) as raised:
+            _force_ids({"force": bad})
+        assert raised.value.status_code == 400
 
 
 def daemon_down(node, tail="dockerd[1]: panic: runtime error"):
