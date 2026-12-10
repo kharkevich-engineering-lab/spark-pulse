@@ -34,8 +34,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use sha1::Digest;
 use sha1::Sha1;
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::proto::{DownloadSnapshot, SnapshotEntry, SnapshotProgress, SnapshotTransfer};
@@ -931,10 +931,11 @@ async fn resume_point(incomplete: &Path, size: u64, hasher: &mut Hasher) -> Resu
     let mut buffer = vec![0_u8; 1 << 20];
     let mut read = 0_u64;
     loop {
-        let n = file
-            .read(&mut buffer)
-            .await
-            .map_err(|e| io_error(incomplete, incomplete, &e))?;
+        let n = match file.read(&mut buffer).await {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(io_error(incomplete, incomplete, &e)),
+        };
         if n == 0 {
             break;
         }
@@ -1280,8 +1281,18 @@ fn write_atomic(path: &Path, content: &str, repo: &Path) -> Result<(), OpError> 
 
 // ── Hashing ──────────────────────────────────────────────────────────────────
 
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        })
+}
+
 enum Hasher {
-    Sha256(Sha256),
+    Sha256(ring::digest::Context),
     Git(Sha1),
 }
 
@@ -1289,7 +1300,7 @@ impl Hasher {
     /// `size` matters for the VCS blob hash, which is over `blob <size>\0` + bytes.
     fn new(check: &Check, size: u64) -> Self {
         match check {
-            Check::Sha256(_) => Self::Sha256(Sha256::new()),
+            Check::Sha256(_) => Self::Sha256(ring::digest::Context::new(&ring::digest::SHA256)),
             Check::GitSha1(_) => {
                 let mut sha1 = Sha1::new();
                 sha1.update(format!("blob {size}\0").as_bytes());
@@ -1307,7 +1318,7 @@ impl Hasher {
 
     fn finish(self) -> String {
         match self {
-            Self::Sha256(h) => format!("{:x}", h.finalize()),
+            Self::Sha256(h) => hex_lower(h.finish().as_ref()),
             Self::Git(h) => format!("{:x}", h.finalize()),
         }
     }
@@ -1415,7 +1426,7 @@ mod tests {
     }
 
     fn sha256_hex(bytes: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(bytes))
+        hex_lower(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
     }
 
     fn git_hex(bytes: &[u8]) -> String {
@@ -1707,7 +1718,8 @@ mod tests {
     #[tokio::test]
     async fn the_token_does_not_follow_a_redirect_to_another_origin() {
         let a = b"gated".to_vec();
-        let cdn = hub(files(&[("a.json", &a)]), false, true).await;
+        let (corrupt, honour_range) = (false, true);
+        let cdn = hub(files(&[("a.json", &a)]), corrupt, honour_range).await;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let front = format!("http://{}", listener.local_addr().unwrap());
@@ -1755,10 +1767,13 @@ mod tests {
         req.token = "hf_supersecrettoken123".into();
         run(req, not_cancelled(), None, None).await.unwrap();
 
-        assert_eq!(
-            front_seen.lock().unwrap().as_slice(),
-            &[Some("Bearer hf_supersecrettoken123".to_string())]
-        );
+        // One small file is one `GET` at the front: no HEAD, no range retry.
+        // Every request to the front carries the token.
+        let front_seen = front_seen.lock().unwrap();
+        assert_eq!(front_seen.len(), 1);
+        assert!(front_seen
+            .iter()
+            .all(|auth| auth.as_deref() == Some("Bearer hf_supersecrettoken123")));
         let cdn_seen = cdn.seen.lock().unwrap();
         assert!(!cdn_seen.is_empty());
         assert!(cdn_seen.iter().all(|s| s.authorization.is_none()));

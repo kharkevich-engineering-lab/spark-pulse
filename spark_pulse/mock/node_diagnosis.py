@@ -17,7 +17,6 @@ from __future__ import annotations
 import re
 import threading
 import time
-from datetime import timezone
 from typing import TYPE_CHECKING, Any
 
 from spark_pulse.agent import agent_pb2 as pb
@@ -447,7 +446,7 @@ class _Reads:
         # The simulated clock, not this machine's: the journal's stamps are
         # NOW's, so a boot read from time.time() moves past them as the days go
         # by and every Xid reads as one from before the boot.
-        boot = node_signals.NOW.replace(tzinfo=timezone.utc).timestamp()
+        boot = node_signals.NOW.timestamp()
         return int(boot) - self.node.signals.uptime_seconds
 
     def gpu_xid(self) -> list[Finding]:

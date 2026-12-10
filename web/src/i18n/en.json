@@ -977,6 +977,7 @@
     "empty": "No models cached yet.",
     "deleteTitle": "Delete model",
     "deleteBody": "Delete the cached snapshot for \"{model}\"? This cannot be undone.",
+    "deletePartial": "Delete partly done",
     "downloadFailed": "Download failed",
     "deleteFailed": "Delete failed",
     "cancelFailed": "Cancel failed",

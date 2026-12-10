@@ -977,6 +977,7 @@
     "empty": "Aucun modèle en cache pour l'instant.",
     "deleteTitle": "Supprimer le modèle",
     "deleteBody": "Supprimer l'instantané en cache de « {model} » ? Cette action est irréversible.",
+    "deletePartial": "Suppression partielle",
     "downloadFailed": "Échec du téléchargement",
     "deleteFailed": "Échec de la suppression",
     "cancelFailed": "Échec de l'annulation",

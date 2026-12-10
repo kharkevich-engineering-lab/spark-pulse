@@ -48,6 +48,9 @@ tower-service = "0.3"
 http = "1"
 x509-parser = { version = "0.17", features = ["verify"] }
 sha2 = "0.10"
+# Blob hashing on the download and peer-copy paths: already in the binary through
+# rustls, and ~8x the speed of sha2 without its asm feature (#466).
+ring = "0.17"
 # The VCS blob hash of a small file (its manifest check and its blob name), and
 # the ticket MAC of the peer listener.
 sha1 = "0.10"
