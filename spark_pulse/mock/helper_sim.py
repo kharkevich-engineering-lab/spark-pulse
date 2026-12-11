@@ -272,7 +272,8 @@ def _ping(request: Any, node: Any) -> Any:
 def _poll_events(request: Any, node: Any) -> Any:
     """The profile's canned events (#255: an OOM kill), numbered from 1."""
     events = helper_pb2.HelperEvents(next_cursor=request.after_cursor, epoch=1)
-    fields = current().profile.host_events
+    # A sensor event (#317) is the GPU sensor's, not this unit's.
+    fields = [e for e in current().profile.host_events if e.get("source") != "sensor"]
     for seq, canned in enumerate(fields, start=1):
         if seq <= request.after_cursor or (
             request.max and len(events.events) >= request.max

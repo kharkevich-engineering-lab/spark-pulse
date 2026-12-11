@@ -28,7 +28,8 @@ use std::time::{Duration, Instant};
 
 use prost::Message;
 use spark_pulse_helper::proto::{
-    sensor_reply, sensor_request, GpuSample, SampleGpus, SensorReply, SensorRequest,
+    sensor_reply, sensor_request, GpuEvents, GpuSample, ReadGpuEvents, SampleGpus, SensorReply,
+    SensorRequest,
 };
 use spark_pulse_helper::sensor::{read_frame, write_frame};
 
@@ -100,8 +101,13 @@ const REMEMBER_HANG: Duration = Duration::from_secs(30);
 struct State {
     running: Option<Running>,
     starts: VecDeque<Instant>,
-    /// The last failure and when it stops being believed.
+    /// The last *sample* failure and when it stops being believed. Only the
+    /// sample path reads it: a stats call that failed says nothing about
+    /// whether the event watcher is watching.
     failed: Option<(Fault, Instant)>,
+    /// The last events read that hung, and when it stops being believed: the
+    /// events path's own memory, so a wedged pipe is not asked every poll.
+    events_hung: Option<(Fault, Instant)>,
 }
 
 /// The supervisor. One per agent; see [`global`].
@@ -216,18 +222,85 @@ impl Sensor {
     }
 
     fn sample_locked(&self) -> Result<GpuSample, Fault> {
+        let request = SensorRequest {
+            request: Some(sensor_request::Request::Sample(SampleGpus {})),
+        };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.exchange(
+            &mut state,
+            request,
+            Purpose::Sample,
+            |outcome| match outcome {
+                sensor_reply::Outcome::Sample(s) => Ok(s),
+                _ => Err(Answer::Broken(Fault::new(
+                    "the GPU sensor answered a sample with something else",
+                ))),
+            },
+        )
+    }
+
+    /// The GPU events the sensor's watcher kept past `since` (#317).
+    ///
+    /// Shares the child with [`sample`](Self::sample). A sample being waited
+    /// on is not queued behind: the answer is `Busy`, and the caller keeps
+    /// what it last knew. The sample's own in-flight flag is left alone, so an
+    /// events read never makes a stats call answer from its last result. The
+    /// sensor answers from its ring without touching the driver, so a sample
+    /// that arrives during one waits milliseconds. A clean refusal (an older
+    /// sensor that does not watch) is not remembered, so it never holds back
+    /// the next sample.
+    pub fn events(&self, since: u64, max: u32) -> Result<GpuEvents, EventsFault> {
+        let mut state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Err(EventsFault::Busy),
+        };
+        let request = SensorRequest {
+            request: Some(sensor_request::Request::Events(ReadGpuEvents {
+                since,
+                max,
+            })),
+        };
+        self.exchange(
+            &mut state,
+            request,
+            Purpose::Events,
+            |outcome| match outcome {
+                sensor_reply::Outcome::Events(e) => Ok(e),
+                _ => Err(Answer::Broken(Fault::new(
+                    "the GPU sensor answered an events request with something else",
+                ))),
+            },
+        )
+        .map_err(EventsFault::Down)
+    }
+
+    /// One request to the child, started if need be. Each [`Purpose`] reads
+    /// and writes only its own remembered failure: a sample's clean `Failure`
+    /// is kept for [`REMEMBER_FAILURE`] and a hang for [`REMEMBER_HANG`]; an
+    /// events read keeps only its own hangs.
+    fn exchange<T>(
+        &self,
+        state: &mut State,
+        request: SensorRequest,
+        purpose: Purpose,
+        accept: impl FnOnce(sensor_reply::Outcome) -> Result<T, Answer>,
+    ) -> Result<T, Fault> {
         let Some(binary) = self.binary.as_deref() else {
             return Err(Fault::new(
                 "the GPU sensor (spark-pulse-helper) is not beside the agent",
             ));
         };
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        if let Some((fault, until)) = &state.failed {
+        let remembered = match purpose {
+            Purpose::Sample => &mut state.failed,
+            Purpose::Events => &mut state.events_hung,
+        };
+        if let Some((fault, until)) = remembered {
             if now < *until {
                 return Err(fault.clone());
             }
-            state.failed = None;
+            *remembered = None;
         }
         if state.running.is_none() {
             while state
@@ -246,7 +319,9 @@ impl Sensor {
             state.starts.push_back(now);
             state.running = Some(self.spawn(binary).map_err(Fault::new)?);
         }
-        let outcome = self.ask(state.running.as_mut().expect("started above"));
+        let outcome = self
+            .ask(state.running.as_mut().expect("started above"), &request)
+            .and_then(accept);
         match &outcome {
             Ok(_) => {}
             Err(Answer::Broken(fault)) => {
@@ -254,11 +329,17 @@ impl Sensor {
                     running.kill();
                 }
                 if fault.hung {
-                    state.failed = Some((fault.clone(), Instant::now() + REMEMBER_HANG));
+                    let until = Some((fault.clone(), Instant::now() + REMEMBER_HANG));
+                    match purpose {
+                        Purpose::Sample => state.failed = until,
+                        Purpose::Events => state.events_hung = until,
+                    }
                 }
             }
             Err(Answer::Failed(fault)) => {
-                state.failed = Some((fault.clone(), Instant::now() + REMEMBER_FAILURE));
+                if purpose == Purpose::Sample {
+                    state.failed = Some((fault.clone(), Instant::now() + REMEMBER_FAILURE));
+                }
             }
         }
         outcome.map_err(|a| match a {
@@ -266,22 +347,23 @@ impl Sensor {
         })
     }
 
-    fn ask(&self, running: &mut Running) -> Result<GpuSample, Answer> {
+    fn ask(
+        &self,
+        running: &mut Running,
+        request: &SensorRequest,
+    ) -> Result<sensor_reply::Outcome, Answer> {
         let broken = |reason: String| Answer::Broken(Fault::new(reason));
-        let request = SensorRequest {
-            request: Some(sensor_request::Request::Sample(SampleGpus {})),
-        };
         write_frame(&mut running.stdin, &request.encode_to_vec())
             .map_err(|e| broken(format!("the GPU sensor is not taking requests ({e})")))?;
         let _ = running.stdin.flush();
         match running.frames.recv_timeout(self.silence) {
             Ok(Ok(Some(body))) => match SensorReply::decode(body.as_slice()) {
                 Ok(SensorReply {
-                    outcome: Some(sensor_reply::Outcome::Sample(s)),
-                }) => Ok(s),
-                Ok(SensorReply {
                     outcome: Some(sensor_reply::Outcome::Failure(f)),
                 }) => Err(Answer::Failed(Fault::new(f.detail))),
+                Ok(SensorReply {
+                    outcome: Some(outcome),
+                }) => Ok(outcome),
                 Ok(_) => Err(broken("the GPU sensor sent an empty reply".to_string())),
                 Err(e) => Err(broken(format!(
                     "the GPU sensor sent an undecodable reply ({e})"
@@ -301,6 +383,22 @@ impl Sensor {
             Err(RecvTimeoutError::Disconnected) => Err(broken("the GPU sensor exited".to_string())),
         }
     }
+}
+
+/// Which kind of request an exchange is, for the failure it may remember.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Sample,
+    Events,
+}
+
+/// Why an events read gave nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventsFault {
+    /// A sample is being waited on; ask again next poll.
+    Busy,
+    /// The sensor cannot be asked, or refused: the reason.
+    Down(Fault),
 }
 
 /// What one request came to: the child is unusable (`Broken`) or answered that
@@ -503,6 +601,65 @@ mod tests {
         assert!(began.elapsed() < Duration::from_millis(200), "it waited");
         assert!(err.reason.contains("already in progress"), "{}", err.reason);
         assert!(first.join().unwrap().unwrap_err().hung);
+    }
+
+    #[test]
+    fn a_remembered_sample_failure_does_not_answer_an_events_read() {
+        use spark_pulse_helper::proto::{Failure, FailureKind};
+        let dir = tempfile::tempdir().unwrap();
+        let frame = |reply: SensorReply| {
+            let body = reply.encode_to_vec();
+            let mut framed = (body.len() as u32).to_be_bytes().to_vec();
+            framed.extend(body);
+            framed
+        };
+        let failure = dir.path().join("failure.bin");
+        std::fs::write(
+            &failure,
+            frame(SensorReply {
+                outcome: Some(sensor_reply::Outcome::Failure(Failure::new(
+                    FailureKind::Failed,
+                    "NVML did not start: no driver",
+                ))),
+            }),
+        )
+        .unwrap();
+        let events = dir.path().join("events.bin");
+        std::fs::write(
+            &events,
+            frame(SensorReply {
+                outcome: Some(sensor_reply::Outcome::Events(GpuEvents {
+                    epoch: 9,
+                    ..Default::default()
+                })),
+            }),
+        )
+        .unwrap();
+        // The first request (a sample) fails cleanly; every later one (an
+        // events read: its body is not 2 bytes) gets a page.
+        let script = script(
+            dir.path(),
+            "split",
+            &format!(
+                "dd bs=1 count=6 of=/dev/null 2>/dev/null; cat {f}\n\
+                 while len=$(dd bs=4 count=1 2>/dev/null | od -An -tu1); [ -n \"$len\" ]; do\n\
+                 set -- $len; n=$(( ($1<<24)|($2<<16)|($3<<8)|$4 ))\n\
+                 [ \"$n\" -gt 0 ] && dd bs=$n count=1 of=/dev/null 2>/dev/null\n\
+                 cat {e}\ndone",
+                f = failure.display(),
+                e = events.display()
+            ),
+        );
+        let sensor = Sensor::with(Some(script), vec![], Duration::from_secs(5));
+        assert!(sensor.sample().is_err());
+        // The sample's failure is remembered for the sample ...
+        assert_eq!(
+            sensor.sample().unwrap_err().reason,
+            "NVML did not start: no driver"
+        );
+        // ... and does not stand in for the watcher's own answer.
+        let page = sensor.events(0, 0).expect("the events read is asked");
+        assert_eq!(page.epoch, 9);
     }
 
     #[test]

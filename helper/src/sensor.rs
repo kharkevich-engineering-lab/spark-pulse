@@ -22,8 +22,8 @@
 //! line to `problems`.
 
 use crate::proto::{
-    sensor_reply, sensor_request, Failure, FailureKind, GpuSample, SensorGpu, SensorProcess,
-    SensorReply, SensorRequest, ThrottleReasons,
+    sensor_reply, sensor_request, Failure, FailureKind, GpuEvents, GpuSample, SensorGpu,
+    SensorProcess, SensorReply, SensorRequest, ThrottleReasons,
 };
 use prost::Message;
 use std::io::{Read, Write};
@@ -513,11 +513,26 @@ fn failure(kind: FailureKind, detail: impl Into<String>) -> SensorReply {
 }
 
 /// Answer requests from `input` on `output` until the input closes. `read` is
-/// the one thing a sample asks of the driver.
+/// the one thing a sample asks of the driver. A `ReadGpuEvents` is answered
+/// as unsupported: [`serve_with_events`] is the sensor that watches.
 pub fn serve<R: Read, W: Write>(
     input: &mut R,
     output: &mut W,
+    read: impl FnMut() -> Result<GpuSample, String>,
+) -> std::io::Result<()> {
+    serve_with_events(input, output, read, |_, _| {
+        Err("this sensor does not watch GPU events".to_string())
+    })
+}
+
+/// As [`serve`], with `events(since, max)` answering `ReadGpuEvents` from the
+/// watcher's ring (#317). It never touches the driver itself, so it is not
+/// under the watchdog.
+pub fn serve_with_events<R: Read, W: Write>(
+    input: &mut R,
+    output: &mut W,
     mut read: impl FnMut() -> Result<GpuSample, String>,
+    mut events: impl FnMut(u64, u32) -> Result<GpuEvents, String>,
 ) -> std::io::Result<()> {
     while let Some(body) = read_frame(input)? {
         let reply = match SensorRequest::decode(body.as_slice()) {
@@ -528,6 +543,14 @@ pub fn serve<R: Read, W: Write>(
                     outcome: Some(sensor_reply::Outcome::Sample(s)),
                 },
                 Err(detail) => failure(FailureKind::Failed, detail),
+            },
+            Ok(SensorRequest {
+                request: Some(sensor_request::Request::Events(r)),
+            }) => match events(r.since, r.max) {
+                Ok(page) => SensorReply {
+                    outcome: Some(sensor_reply::Outcome::Events(page)),
+                },
+                Err(detail) => failure(FailureKind::Unsupported, detail),
             },
             Ok(_) => failure(FailureKind::InvalidArgument, "no request named"),
             Err(e) => failure(FailureKind::InvalidArgument, format!("undecodable: {e}")),
@@ -581,14 +604,26 @@ pub fn run_sensor() -> i32 {
         }
     });
     let mut gpus: Option<NvmlGpus> = None;
+    // The event watcher (#317) starts with the first request for its events:
+    // a sensor that is only ever asked for samples registers nothing.
+    let mut watcher: Option<crate::gpu_events::Shared> = None;
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    let result = serve(&mut stdin.lock(), &mut stdout.lock(), || {
-        set_started(Some(Instant::now()));
-        let out = read_once(&mut gpus, NvmlGpus::init, |g| sample(g));
-        set_started(None);
-        out
-    });
+    let result = serve_with_events(
+        &mut stdin.lock(),
+        &mut stdout.lock(),
+        || {
+            set_started(Some(Instant::now()));
+            let out = read_once(&mut gpus, NvmlGpus::init, |g| sample(g));
+            set_started(None);
+            out
+        },
+        |since, max| {
+            let shared = watcher.get_or_insert_with(crate::gpu_events::start);
+            let state = shared.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(state.read(since, max))
+        },
+    );
     match result {
         Ok(()) => 0,
         Err(e) => {

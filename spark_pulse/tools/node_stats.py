@@ -473,6 +473,11 @@ def collect(services: Any | None = None) -> dict[str, Any]:
             )
         else:
             block = for_node(_node_for(record), services)
+        # Whether the GPU sensor is watching for Xid errors (#317), from the
+        # node events sampler's last answer; ``None`` is not known.
+        block["gpu_events"] = tools.node_events.get_sampler().source(
+            str(getattr(record, "id", "") or ""), "sensor"
+        )
         block.update(
             {
                 "id": getattr(record, "id", ""),

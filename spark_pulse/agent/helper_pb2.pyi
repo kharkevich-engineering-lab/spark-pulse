@@ -505,22 +505,64 @@ class HelperUpdated(_message.Message):
     def __init__(self, version: _Optional[str] = ..., serial: _Optional[int] = ..., min_serial: _Optional[int] = ..., restarting: _Optional[bool] = ...) -> None: ...
 
 class SensorRequest(_message.Message):
-    __slots__ = ("sample",)
+    __slots__ = ("sample", "events")
     SAMPLE_FIELD_NUMBER: _ClassVar[int]
+    EVENTS_FIELD_NUMBER: _ClassVar[int]
     sample: SampleGpus
-    def __init__(self, sample: _Optional[_Union[SampleGpus, _Mapping]] = ...) -> None: ...
+    events: ReadGpuEvents
+    def __init__(self, sample: _Optional[_Union[SampleGpus, _Mapping]] = ..., events: _Optional[_Union[ReadGpuEvents, _Mapping]] = ...) -> None: ...
 
 class SampleGpus(_message.Message):
     __slots__ = ()
     def __init__(self) -> None: ...
 
 class SensorReply(_message.Message):
-    __slots__ = ("failure", "sample")
+    __slots__ = ("failure", "sample", "events")
     FAILURE_FIELD_NUMBER: _ClassVar[int]
     SAMPLE_FIELD_NUMBER: _ClassVar[int]
+    EVENTS_FIELD_NUMBER: _ClassVar[int]
     failure: Failure
     sample: GpuSample
-    def __init__(self, failure: _Optional[_Union[Failure, _Mapping]] = ..., sample: _Optional[_Union[GpuSample, _Mapping]] = ...) -> None: ...
+    events: GpuEvents
+    def __init__(self, failure: _Optional[_Union[Failure, _Mapping]] = ..., sample: _Optional[_Union[GpuSample, _Mapping]] = ..., events: _Optional[_Union[GpuEvents, _Mapping]] = ...) -> None: ...
+
+class ReadGpuEvents(_message.Message):
+    __slots__ = ("since", "max")
+    SINCE_FIELD_NUMBER: _ClassVar[int]
+    MAX_FIELD_NUMBER: _ClassVar[int]
+    since: int
+    max: int
+    def __init__(self, since: _Optional[int] = ..., max: _Optional[int] = ...) -> None: ...
+
+class GpuEvents(_message.Message):
+    __slots__ = ("events", "next_cursor", "epoch", "gap", "registrations", "unavailable", "starting")
+    EVENTS_FIELD_NUMBER: _ClassVar[int]
+    NEXT_CURSOR_FIELD_NUMBER: _ClassVar[int]
+    EPOCH_FIELD_NUMBER: _ClassVar[int]
+    GAP_FIELD_NUMBER: _ClassVar[int]
+    REGISTRATIONS_FIELD_NUMBER: _ClassVar[int]
+    UNAVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    STARTING_FIELD_NUMBER: _ClassVar[int]
+    events: _containers.RepeatedCompositeFieldContainer[HostEvent]
+    next_cursor: int
+    epoch: int
+    gap: bool
+    registrations: _containers.RepeatedCompositeFieldContainer[GpuEventRegistration]
+    unavailable: str
+    starting: bool
+    def __init__(self, events: _Optional[_Iterable[_Union[HostEvent, _Mapping]]] = ..., next_cursor: _Optional[int] = ..., epoch: _Optional[int] = ..., gap: _Optional[bool] = ..., registrations: _Optional[_Iterable[_Union[GpuEventRegistration, _Mapping]]] = ..., unavailable: _Optional[str] = ..., starting: _Optional[bool] = ...) -> None: ...
+
+class GpuEventRegistration(_message.Message):
+    __slots__ = ("gpu_index", "type", "registered", "detail")
+    GPU_INDEX_FIELD_NUMBER: _ClassVar[int]
+    TYPE_FIELD_NUMBER: _ClassVar[int]
+    REGISTERED_FIELD_NUMBER: _ClassVar[int]
+    DETAIL_FIELD_NUMBER: _ClassVar[int]
+    gpu_index: int
+    type: str
+    registered: bool
+    detail: str
+    def __init__(self, gpu_index: _Optional[int] = ..., type: _Optional[str] = ..., registered: _Optional[bool] = ..., detail: _Optional[str] = ...) -> None: ...
 
 class GpuSample(_message.Message):
     __slots__ = ("driver_version", "gpus", "processes", "problems", "cuda_driver_version")

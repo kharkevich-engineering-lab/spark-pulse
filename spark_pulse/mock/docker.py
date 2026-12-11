@@ -612,6 +612,17 @@ class MockDockerService(DockerService):
         self.host_ring_seeded = False
         self.helper_cursor = 0
         self.helper_epoch_seen: int | None = None
+        #: The simulated GPU sensor's event ring (#317): ``source: sensor``
+        #: events (an Xid with :meth:`emit_xid`), numbered by the sensor and
+        #: read by the agent from its own cursor, as the helper's ring is.
+        self.sensor_ring: list[tuple[int, Any]] = []
+        self.sensor_epoch = int(time.time() * 1000) % 10**9 + 2
+        self.sensor_last_seq = 0
+        self.sensor_cursor = 0
+        self.sensor_epoch_seen: int | None = None
+        #: Why the sensor is not watching, set with :meth:`set_sensor_down`;
+        #: ``None`` leaves it to the profile.
+        self.sensor_down: str | None = None
         #: This node's own caches: ``~``-relative path -> (bytes, files).
         #: One table per simulated machine, because that is the property the
         #: real thing has and the one the page is about — two nodes hold two
@@ -844,9 +855,10 @@ class MockDockerService(DockerService):
         )
 
     def emit_host_event(self, kind: str, **fields: Any) -> int:
-        """Put an event into the simulated helper's ring, as the helper would.
+        """Put an event into the simulated helper's ring, as the helper would,
+        or into the GPU sensor's when ``source`` is ``sensor`` (#317).
 
-        Returns the helper's own position for it (its source ``seq``).
+        Returns the source's own position for it (its source ``seq``).
         ``fields`` are the ``HostEvent`` fields (``source``, ``severity``,
         ``pid``, ``comm``, ``container_id``, ``detail``, ``time_unix_ms``).
         """
@@ -862,9 +874,47 @@ class MockDockerService(DockerService):
         )
         for key, value in detail.items():
             event.detail[str(key)] = str(value)
+        if event.source == "sensor":
+            self.sensor_last_seq += 1
+            self.sensor_ring.append((self.sensor_last_seq, event))
+            return self.sensor_last_seq
         self.helper_last_seq += 1
         self.helper_ring.append((self.helper_last_seq, event))
         return self.helper_last_seq
+
+    def emit_xid(self, code: int, gpu: int = 0) -> int:
+        """An Xid error from the simulated GPU sensor, as its watcher records
+        one (#317): ``gpu.xid``, ``source: sensor``, the code in ``detail``."""
+        return self.emit_host_event(
+            "gpu.xid",
+            source="sensor",
+            severity=3,
+            detail={"xid": str(code), "gpu": str(gpu)},
+        )
+
+    def restart_sensor(self) -> None:
+        """A sensor restart: its ring is gone and its epoch is a new one."""
+        self.sensor_ring = []
+        self.sensor_last_seq = 0
+        self.sensor_epoch += 1
+
+    def set_sensor_down(self, reason: str | None) -> None:
+        """Make the simulated sensor not watching, with ``reason`` (``None``
+        gives it back to the profile)."""
+        self.sensor_down = reason
+
+    def _sensor_unavailable(self) -> str:
+        """Why the sensor is not watching; empty while it is."""
+        from spark_pulse.mock import profiles
+
+        if self.sensor_down is not None:
+            return self.sensor_down
+        profile = profiles.profile_for(self.address)
+        if profile.gpu_events_unavailable:
+            return profile.gpu_events_unavailable
+        if profile.gpu_source != "nvml":
+            return "the GPU sensor (spark-pulse-helper) is not beside the agent"
+        return ""
 
     def restart_host_ring(self) -> None:
         """An agent restart: a new epoch and seqs from 1, the agent's ring
@@ -876,6 +926,8 @@ class MockDockerService(DockerService):
         self.host_ring_seeded = True
         self.helper_cursor = 0
         self.helper_epoch_seen = None
+        self.sensor_cursor = 0
+        self.sensor_epoch_seen = None
 
     def restart_helper(self) -> None:
         """A helper restart: its ring is gone and its epoch is a new one."""
@@ -915,6 +967,28 @@ class MockDockerService(DockerService):
             self._push_host_event(event, "helper", self.helper_epoch, seq)
             self.helper_cursor = seq
 
+    def _pump_sensor(self) -> None:
+        """The same for the GPU sensor's ring (#317). A sensor that is not
+        watching is not read: its ring is not what the agent would see."""
+        if self._sensor_unavailable():
+            return
+        if self.sensor_epoch_seen is not None and (
+            self.sensor_epoch_seen != self.sensor_epoch
+        ):
+            self._push_host_event(
+                self._gap_event("source_restart"),
+                "sensor:gap",
+                self.sensor_epoch,
+                1,
+            )
+            self.sensor_cursor = 0
+        self.sensor_epoch_seen = self.sensor_epoch
+        for seq, event in self.sensor_ring:
+            if seq <= self.sensor_cursor:
+                continue
+            self._push_host_event(event, "sensor", self.sensor_epoch, seq)
+            self.sensor_cursor = seq
+
     def _push_host_event(
         self, event: Any, source: str, source_epoch: int, source_seq: int
     ) -> None:
@@ -943,6 +1017,7 @@ class MockDockerService(DockerService):
 
         self._seed_host_ring()
         self._pump_helper()
+        self._pump_sensor()
         if boot_epoch and boot_epoch != self.host_ring_epoch:
             after_seq = 0
         page = min(max_events or 200, 1000)
@@ -954,6 +1029,14 @@ class MockDockerService(DockerService):
             next_seq=next_seq,
             boot_epoch=self.host_ring_epoch,
             gap=dropped,
+        )
+        down = self._sensor_unavailable()
+        answer.sources.add(
+            source="sensor",
+            state=(
+                pb.HostEventSource.NOT_WATCHING if down else pb.HostEventSource.WATCHING
+            ),
+            reason=down,
         )
         for seq, event, source, source_epoch, source_seq in picked:
             answer.events.add(

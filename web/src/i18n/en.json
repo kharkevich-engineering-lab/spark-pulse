@@ -1924,5 +1924,9 @@
       "powerBrake": "Power brake",
       "hwSlowdown": "Hardware slowdown"
     }
+  },
+  "nodeEventSources": {
+    "notWatching": "GPU errors are not being watched on this node.",
+    "unknown": "Whether GPU errors are being watched is not known yet."
   }
 }

@@ -748,7 +748,10 @@ def get_node_events(
     container_id, run_id, detail, time_unix_ms, timestamp, gap}``; a ``gap`` row
     says events were missed there. Stored durably (at most 1000 per node, 30
     days). ``reachable: false`` means the node's agent could not be asked, which
-    is not the same as having nothing to report.
+    is not the same as having nothing to report. ``sources`` says, per source
+    that can, whether it is watching (``[{source, available, reason}]``; the GPU
+    sensor's Xid watcher is ``sensor``): ``available: false`` is no events
+    *and* a reason, never a quiet node.
     """
     node = tools.node_registry.get_node(node_id)
     if node is None:

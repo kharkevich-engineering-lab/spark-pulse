@@ -1551,16 +1551,36 @@ class GetHostEvents(_message.Message):
     def __init__(self, after_seq: _Optional[int] = ..., max: _Optional[int] = ..., boot_epoch: _Optional[int] = ...) -> None: ...
 
 class HostEvents(_message.Message):
-    __slots__ = ("events", "next_seq", "boot_epoch", "gap")
+    __slots__ = ("events", "next_seq", "boot_epoch", "gap", "sources")
     EVENTS_FIELD_NUMBER: _ClassVar[int]
     NEXT_SEQ_FIELD_NUMBER: _ClassVar[int]
     BOOT_EPOCH_FIELD_NUMBER: _ClassVar[int]
     GAP_FIELD_NUMBER: _ClassVar[int]
+    SOURCES_FIELD_NUMBER: _ClassVar[int]
     events: _containers.RepeatedCompositeFieldContainer[StampedHostEvent]
     next_seq: int
     boot_epoch: int
     gap: bool
-    def __init__(self, events: _Optional[_Iterable[_Union[StampedHostEvent, _Mapping]]] = ..., next_seq: _Optional[int] = ..., boot_epoch: _Optional[int] = ..., gap: _Optional[bool] = ...) -> None: ...
+    sources: _containers.RepeatedCompositeFieldContainer[HostEventSource]
+    def __init__(self, events: _Optional[_Iterable[_Union[StampedHostEvent, _Mapping]]] = ..., next_seq: _Optional[int] = ..., boot_epoch: _Optional[int] = ..., gap: _Optional[bool] = ..., sources: _Optional[_Iterable[_Union[HostEventSource, _Mapping]]] = ...) -> None: ...
+
+class HostEventSource(_message.Message):
+    __slots__ = ("source", "state", "reason")
+    class State(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        STATE_UNKNOWN: _ClassVar[HostEventSource.State]
+        WATCHING: _ClassVar[HostEventSource.State]
+        NOT_WATCHING: _ClassVar[HostEventSource.State]
+    STATE_UNKNOWN: HostEventSource.State
+    WATCHING: HostEventSource.State
+    NOT_WATCHING: HostEventSource.State
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    source: str
+    state: HostEventSource.State
+    reason: str
+    def __init__(self, source: _Optional[str] = ..., state: _Optional[_Union[HostEventSource.State, str]] = ..., reason: _Optional[str] = ...) -> None: ...
 
 class ProbeServeProcess(_message.Message):
     __slots__ = ("container", "patterns")

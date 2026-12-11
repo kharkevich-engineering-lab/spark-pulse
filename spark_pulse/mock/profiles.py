@@ -184,7 +184,13 @@ class NodeProfile:
     #: Host events this node's agent ring starts with (#254): dicts with
     #: ``kind`` and optionally ``source``, ``severity``, ``pid``, ``comm``,
     #: ``container_id``, ``detail`` and ``time_unix_ms``. Fed to ``GetHostEvents``.
+    #: One with ``source: sensor`` is the GPU sensor's (an Xid, #317) and goes
+    #: into its ring, not the helper's.
     host_events: tuple[Mapping[str, Any], ...] = ()
+    #: Why the GPU sensor's event watcher is not watching (#317), as the agent
+    #: reports it; empty is watching, for a profile whose ``gpu_source`` is
+    #: ``nvml``.
+    gpu_events_unavailable: str = ""
     #: What the helper's reclaim probe aggregated over the last minute (#256):
     #: dicts with ``container_id``, ``kind`` (``reclaim`` / ``compaction``),
     #: ``count``, ``total_ns`` and ``buckets``. Only a profile whose

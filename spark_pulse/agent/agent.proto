@@ -1446,7 +1446,7 @@ message HelperStatus {
 // Unsolicited traffic on the stream is only `Progress` and `Heartbeat`, so
 // host events are polled with a cursor. The agent's ring assigns ONE `seq`
 // and ONE `boot_epoch` to every event whatever its source (the helper's
-// `PollEvents` today, the GPU sensor's Xid ring later), so the control plane
+// `PollEvents` and the GPU sensor's event ring, #317), so the control plane
 // holds a single cursor per node and a helper or sensor restart cannot move it.
 message StampedHostEvent {
   uint64 seq = 1;
@@ -1481,6 +1481,24 @@ message HostEvents {
   // The ring dropped events the caller never saw (it was polled too rarely
   // for its capacity), or a source reported that it did.
   bool gap = 4;
+  // Whether each source that can say is watching (#317): today the GPU
+  // sensor, `sensor`. A source that is not is no events *and* a reason, never
+  // a quiet node. Empty from an agent older than the field.
+  repeated HostEventSource sources = 5;
+}
+
+message HostEventSource {
+  string source = 1;
+  // Unknown is its own answer: not asked yet, or still starting. It is never
+  // read as watching, and never as not watching either.
+  enum State {
+    STATE_UNKNOWN = 0;
+    WATCHING = 1;
+    NOT_WATCHING = 2;
+  }
+  State state = 2;
+  // Why not, or what it is waiting on; empty while watching.
+  string reason = 3;
 }
 
 // Whether the process a run's launch script exec'd is still in a container.
