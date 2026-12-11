@@ -1854,5 +1854,36 @@
       "mcp": "MCP",
       "sweep": "sweep"
     }
+  },
+  "nodeGpu": {
+    "heading": "GPU",
+    "graphicsClock": "Graphics clock",
+    "smClock": "SM clock",
+    "videoClock": "Video clock",
+    "memClock": "Memory clock",
+    "clock": "{current} MHz",
+    "clockOf": "{current} / {max} MHz",
+    "performanceState": "Performance state",
+    "ecc": "ECC errors",
+    "eccCorrected": "{count} corrected",
+    "eccUncorrected": "{count} uncorrected",
+    "energy": "Energy since driver load",
+    "kwh": "{value} kWh",
+    "pcie": "PCIe link",
+    "pcieLink": "Gen {gen} x{width}",
+    "pcieGen": "Gen {gen}",
+    "driver": "Driver",
+    "driverCuda": "{driver} (CUDA {cuda})",
+    "nothing": "No clocks or counters reported.",
+    "byNvml": "Measured by NVML.",
+    "byNvidiaSmi": "Measured by nvidia-smi.",
+    "whyNotNvml": "Why not NVML",
+    "finding": "{gpu} is throttled: {reasons}.",
+    "fault": {
+      "powerCap": "Power cap",
+      "thermal": "Thermal",
+      "powerBrake": "Power brake",
+      "hwSlowdown": "Hardware slowdown"
+    }
   }
 }

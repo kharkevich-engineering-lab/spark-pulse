@@ -8,7 +8,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import NodeDetailPage from "@/pages/NodeDetailPage";
@@ -157,6 +157,29 @@ describe("NodeDetailPage", () => {
     expect(screen.getByTestId("node-runtime-peer")).toHaveTextContent("podman 4.9.3 · rootless");
     // The stale agent's action is an update, as a labelled button here.
     expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();
+  });
+
+  it("lists a throttled GPU as a finding, and drops it on the poll that clears it", async () => {
+    let push: (event: string, data: unknown) => void = () => {};
+    vi.mocked(connectMetricsStream).mockImplementation((cb) => {
+      push = cb;
+      return () => {};
+    });
+    const throttled = stats();
+    throttled.gpu = [{ ...throttled.gpu[0], throttle_reasons: ["sw_power_cap"], throttle_faults: ["power_cap"] }];
+    vi.mocked(fetchMemory).mockResolvedValue({ nodes: [throttled] } as never);
+    renderAt("/cluster/peer");
+
+    const finding = await screen.findByTestId("node-finding-peer");
+    expect(finding).toHaveTextContent("GB10 is throttled: Power cap.");
+    expect(screen.getByTestId("gpu-throttle-chip")).toHaveTextContent("Power cap");
+
+    const idle = stats();
+    idle.gpu = [{ ...idle.gpu[0], throttle_reasons: ["idle"], throttle_faults: [] }];
+    act(() => push("metrics", { nodes: [idle] }));
+    await waitFor(() => expect(screen.queryByTestId("node-finding-peer")).toBeNull());
+    expect(screen.queryByTestId("gpu-throttle-chip")).toBeNull();
+    expect(screen.getByText("No findings.")).toBeInTheDocument();
   });
 
   it("shows what the health sweep found, beside the findings, and offers the doctor", async () => {

@@ -151,6 +151,13 @@ describe("the dictionaries", () => {
     "nodes.join.expiry15",
     // "Action" is the same word in French.
     "nodeCleanup.doctor.colAction",
+    // The node page's GPU section: an initialism, units, and a driver line
+    // that is only its two versions.
+    "nodeGpu.heading",
+    "nodeGpu.clock",
+    "nodeGpu.clockOf",
+    "nodeGpu.kwh",
+    "nodeGpu.driverCuda",
   ]);
 
   /** A French dictionary that is a copy of the English one is not a

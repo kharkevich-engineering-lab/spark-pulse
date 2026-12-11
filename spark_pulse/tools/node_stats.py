@@ -99,7 +99,7 @@ def _gpu(stat: Any) -> dict[str, Any]:
 
 #: What only the NVML sensor reads (#304), passed through under the protocol's
 #: own names: ``None`` where the device does not support it or nvidia-smi
-#: answered instead, never a zero. #252 owns how the page shows them.
+#: answered instead, never a zero. The node page's GPU section shows them.
 NVML_FIELDS = (
     "graphics_clock_mhz",
     "graphics_clock_max_mhz",
@@ -127,12 +127,34 @@ def _nvml_fields(stat: Any) -> dict[str, Any]:
     }
     # ``None`` is not measured; ``[]`` is measured with none active. ``idle``
     # is in the list when NVML says so and is not a fault.
-    out["throttle_reasons"] = (
-        list(stat.throttle_reasons.active)
-        if stat.HasField("throttle_reasons")
-        else None
+    measured = stat.HasField("throttle_reasons")
+    out["throttle_reasons"] = list(stat.throttle_reasons.active) if measured else None
+    out["throttle_faults"] = (
+        throttle_faults(stat.throttle_reasons.active) if measured else None
     )
     return out
+
+
+#: The throttle reasons that mean something is holding the clocks down, by the
+#: kind the page names. ``idle`` (nothing running), ``sync_boost``, the two
+#: clock settings and any name this build does not know are not faults: they
+#: stay in ``throttle_reasons`` and never become a chip or a finding.
+FAULT_THROTTLE_REASONS = {
+    "sw_power_cap": "power_cap",
+    "hw_power_brake_slowdown": "power_brake",
+    "hw_slowdown": "hw_slowdown",
+    "hw_thermal_slowdown": "thermal",
+    "sw_thermal_slowdown": "thermal",
+}
+
+#: The order the kinds are listed in, once each.
+FAULT_ORDER = ("power_cap", "thermal", "power_brake", "hw_slowdown")
+
+
+def throttle_faults(reasons: Any) -> list[str]:
+    """The fault kinds among ``reasons``: ``[]`` when none is a fault."""
+    kinds = {FAULT_THROTTLE_REASONS[r] for r in reasons if r in FAULT_THROTTLE_REASONS}
+    return [kind for kind in FAULT_ORDER if kind in kinds]
 
 
 def _cpu(stats: Any) -> dict[str, Any]:

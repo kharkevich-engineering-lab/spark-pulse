@@ -1854,5 +1854,36 @@
       "mcp": "MCP",
       "sweep": "balayage"
     }
+  },
+  "nodeGpu": {
+    "heading": "GPU",
+    "graphicsClock": "Fréquence graphique",
+    "smClock": "Fréquence SM",
+    "videoClock": "Fréquence vidéo",
+    "memClock": "Fréquence mémoire",
+    "clock": "{current} MHz",
+    "clockOf": "{current} / {max} MHz",
+    "performanceState": "État de performance",
+    "ecc": "Erreurs ECC",
+    "eccCorrected": "{count} corrigées",
+    "eccUncorrected": "{count} non corrigées",
+    "energy": "Énergie depuis le chargement du pilote",
+    "kwh": "{value} kWh",
+    "pcie": "Lien PCIe",
+    "pcieLink": "Génération {gen} x{width}",
+    "pcieGen": "Génération {gen}",
+    "driver": "Pilote",
+    "driverCuda": "{driver} (CUDA {cuda})",
+    "nothing": "Aucune fréquence ni aucun compteur signalé.",
+    "byNvml": "Mesuré par NVML.",
+    "byNvidiaSmi": "Mesuré par nvidia-smi.",
+    "whyNotNvml": "Pourquoi pas NVML",
+    "finding": "{gpu} est bridé : {reasons}.",
+    "fault": {
+      "powerCap": "Limite de puissance",
+      "thermal": "Thermique",
+      "powerBrake": "Frein de puissance",
+      "hwSlowdown": "Ralentissement matériel"
+    }
   }
 }
