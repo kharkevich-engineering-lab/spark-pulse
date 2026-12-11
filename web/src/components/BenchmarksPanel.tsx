@@ -61,7 +61,7 @@ type Results = Record<string, unknown> | null;
 
 /** What a benchmark measured. Results from before a benchmark named its kind
  *  are chat: nothing else could be measured then. */
-type Kind = "chat" | "image" | "video" | "embedding" | "speech" | "transcription" | "music";
+type Kind = "chat" | "image" | "video" | "embedding" | "speech" | "transcription" | "music" | "decision";
 const KINDS: { kind: Kind; title: string }[] = [
   { kind: "chat", title: "benchmarking.kind.chat" },
   { kind: "image", title: "benchmarking.kind.image" },
@@ -70,6 +70,7 @@ const KINDS: { kind: Kind; title: string }[] = [
   { kind: "speech", title: "benchmarking.kind.speech" },
   { kind: "transcription", title: "benchmarking.kind.transcription" },
   { kind: "music", title: "benchmarking.kind.music" },
+  { kind: "decision", title: "benchmarking.kind.decision" },
 ];
 
 function kindOf(results: Results | undefined): Kind {
@@ -81,6 +82,21 @@ function kindOf(results: Results | undefined): Kind {
 const percent = (key: string) => (results: Results) => {
   const value = results?.[key];
   return typeof value === "number" ? `${formatNumber(value * 100)}%` : DASH;
+};
+
+/** Seconds as milliseconds, for a figure that is a few dozen or hundred of them. */
+const millis = (key: string) => (results: Results) => {
+  const value = results?.[key];
+  return typeof value === "number" ? `${Math.round(value * 1000)} ms` : DASH;
+};
+
+/** A raw figure and the same one after the fitted temperatures, as `0.146 → 0.142`.
+ *  A dash where it was not measured. */
+const rawToCalibrated = (key: string) => (results: Results) => {
+  const raw = results?.[key];
+  const fitted = results?.[`${key}_calibrated`];
+  if (typeof raw !== "number") return DASH;
+  return typeof fitted === "number" ? `${raw.toFixed(3)} → ${fitted.toFixed(3)}` : raw.toFixed(3);
 };
 
 /** Seconds of first sound, in milliseconds: it is a few dozen of them. */
@@ -244,6 +260,19 @@ const COLUMNS: Record<Kind, Column[]> = {
     { label: "benchmarking.api", cell: setting("api") },
     ...host("benchmarking.colEnergyTrack"),
   ],
+  decision: [
+    { label: "benchmarking.colAccuracy", cell: percent("accuracy") },
+    { label: "benchmarking.colAccuracyChoice", cell: percent("accuracy_choice") },
+    { label: "benchmarking.colAccuracyNoul", cell: percent("accuracy_noul") },
+    { label: "benchmarking.colAccuracyScore", cell: percent("accuracy_score") },
+    { label: "benchmarking.colBrier", cell: rawToCalibrated("brier") },
+    { label: "benchmarking.colEce", cell: rawToCalibrated("ece") },
+    { label: "benchmarking.colQuestionP50", cell: millis("question_seconds_p50") },
+    { label: "benchmarking.colQuestionP95", cell: millis("question_seconds_p95") },
+    { label: "benchmarking.colBatchP50", cell: millis("batch_seconds_p50") },
+    { label: "benchmarking.colQuestionsPerMinute", cell: figure("items_per_minute", 0) },
+    ...host("benchmarking.colEnergyQuestion"),
+  ],
 };
 
 /** The figures of a picture, clip or embedding benchmark that a comparison
@@ -283,6 +312,18 @@ const LABELLED_METRICS = new Set([
   "first_audio_seconds",
   "sample_rate",
   "word_error_rate",
+  "accuracy",
+  "accuracy_choice",
+  "accuracy_noul",
+  "accuracy_score",
+  "brier",
+  "brier_calibrated",
+  "ece",
+  "ece_calibrated",
+  "question_seconds_p50",
+  "question_seconds_p95",
+  "batch_seconds_p50",
+  "batch_seconds_p95",
 ]);
 
 export default function BenchmarksPanel({

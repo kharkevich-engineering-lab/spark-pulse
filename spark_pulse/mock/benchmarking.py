@@ -12,6 +12,7 @@ from typing import Any
 from filelock import FileLock
 
 from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not re-implemented
+    DECISION_DEFAULTS,
     EMBEDDING_DEFAULTS,
     ENERGY_ITEM,
     MEDIA_DEFAULTS,
@@ -23,7 +24,11 @@ from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not 
     TRANSCRIPTION_DEFAULTS,
     _media_speeds,
     bench_audio,
+    bench_decisions,
     benchmark_kind,
+    decision_probabilities,
+    decision_scores,
+    fit_temperature,
     latest_rows,
     mixed_kinds_reason,
     no_driver_reason,
@@ -469,11 +474,67 @@ def _music_results(params: dict) -> dict:
     }
 
 
+def _decision_results(params: dict) -> dict:
+    """Canned figures in the shape the real decision driver answers.
+
+    The order of Clef-Flash on a GB10: about nine answers in ten right, well
+    calibrated as it comes, a tenth of a second a question and a fifth for ten
+    questions about one state.
+    """
+    d = DECISION_DEFAULTS
+    language = str(params.get("language") or d["language"])
+    rows = bench_decisions(language if language in ("en", "ru") else "all")
+    batch = max(1, min(int(params.get("batch_size") or d["batch_size"]), 32))
+    seconds = [round(0.093 * (0.9 + random.random() * 0.2), 4) for _ in rows]
+    mean = sum(seconds) / len(seconds)
+    ordered = sorted(seconds)
+    scored = sum(1 for r in rows if r["split"] == "test")
+    return {
+        "tool": "spark-pulse",
+        "kind": "decision",
+        "model": "simulated",
+        "api": "systemone",
+        "seconds_per_item": ordered[len(ordered) // 2],
+        "seconds_min": ordered[0],
+        "seconds_max": ordered[-1],
+        "items_per_minute": round(60.0 / mean, 1),
+        "items": len(seconds),
+        "warmup_seconds": 0.4 if params.get("warmup", d["warmup"]) else None,
+        "questions_scored": scored,
+        "questions_dev": len(rows) - scored,
+        "accuracy": 0.8917,
+        "accuracy_choice": 0.95,
+        "accuracy_noul": 0.925,
+        "accuracy_score": 0.8,
+        "brier": 0.146,
+        "brier_calibrated": 0.142,
+        "ece": 0.037,
+        "ece_calibrated": 0.024,
+        "temperatures": {"choice": 1.0, "noul": 0.87, "score": 1.15},
+        "question_seconds_p50": ordered[len(ordered) // 2],
+        "question_seconds_p95": ordered[int(len(ordered) * 0.95)],
+        "batch_seconds_p50": 0.189,
+        "batch_seconds_p95": 0.214,
+        "batch_size": batch,
+        "settings": {
+            "language": language,
+            "batch_size": batch,
+            "latency_requests": 20,
+            "min_seconds": float(params.get("min_seconds", d["min_seconds"]) or 0),
+        },
+        "tests": [
+            {"seconds": s, "at": round(i * 0.1, 2)} for i, s in enumerate(seconds)
+        ],
+        **_host_results("decision", mean),
+    }
+
+
 #: The audio kinds simulation answers with canned figures, and how.
 _AUDIO_RESULTS = {
     "speech": _speech_results,
     "transcription": _transcription_results,
     "music": _music_results,
+    "decision": _decision_results,
 }
 
 

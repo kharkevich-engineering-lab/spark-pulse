@@ -84,6 +84,7 @@ describe("benchmarkKind", () => {
     expect(benchmarkKind("speech")).toBe("speech");
     expect(benchmarkKind("transcription")).toBe("transcription");
     expect(benchmarkKind("music")).toBe("music");
+    expect(benchmarkKind("decision")).toBe("decision");
     expect(benchmarkKind("hologram")).toBeNull();
   });
 });
@@ -126,7 +127,7 @@ describe("RunRow", () => {
     expect(screen.getByRole("button", { name: /Benchmark/ })).toBeInTheDocument();
   });
 
-  it.each(["image", "video", "embedding", "speech", "transcription", "music"])("offers a benchmark on a live %s run", (kind) => {
+  it.each(["image", "video", "embedding", "speech", "transcription", "music", "decision"])("offers a benchmark on a live %s run", (kind) => {
     row(run({ serves: kind }));
     expect(screen.getByRole("button", { name: /Benchmark/ })).toBeInTheDocument();
   });
@@ -180,6 +181,20 @@ describe("BenchmarkLauncher", () => {
     await user.click(screen.getByLabelText("Instrumental, no lyrics"));
     await user.click(screen.getByRole("button", { name: /^Run$/ }));
     expect(vi.mocked(runBenchmark).mock.calls.at(-1)?.[0].params).toEqual({ seconds: 20, lyrics: "" });
+  });
+
+  it("asks a decision run which questions and how big a batch, and sends a choice only", async () => {
+    vi.mocked(runBenchmark).mockResolvedValue({} as never);
+    const user = userEvent.setup();
+    render(<BenchmarkLauncher run={run({ serves: "decision" })} onClose={vi.fn()} onStarted={vi.fn()} />);
+    expect(screen.getByTestId("benchmark-decision-fields")).toBeInTheDocument();
+    expect(screen.queryByText(/context length/i)).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^Run$/ }));
+    expect(vi.mocked(runBenchmark).mock.calls.at(-1)?.[0].params).toEqual({});
+    await user.selectOptions(screen.getByLabelText("Questions"), "ru");
+    await user.type(screen.getByLabelText("Questions per batch"), "4");
+    await user.click(screen.getByRole("button", { name: /^Run$/ }));
+    expect(vi.mocked(runBenchmark).mock.calls.at(-1)?.[0].params).toEqual({ language: "ru", batch_size: 4 });
   });
 
   it("asks a transcription run which recording and API, and sends a choice only", async () => {

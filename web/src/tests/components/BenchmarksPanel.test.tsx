@@ -571,6 +571,45 @@ describe("BenchmarksPanel", () => {
       expect(music.getByRole("columnheader", { name: "GPU energy / track" })).toBeInTheDocument();
     });
 
+    it("gives decisions their own table, with calibration raw and fitted", async () => {
+      vi.mocked(fetchLatestByRecipe).mockResolvedValue({
+        "oci-clef-flash": run({
+          recipe_name: "Clef-Flash",
+          results: {
+            kind: "decision",
+            api: "systemone",
+            accuracy: 0.8917,
+            accuracy_choice: 0.95,
+            accuracy_noul: 0.925,
+            accuracy_score: 0.8,
+            brier: 0.146,
+            brier_calibrated: 0.142,
+            ece: 0.037,
+            ece_calibrated: 0.024,
+            question_seconds_p50: 0.093,
+            question_seconds_p95: 0.121,
+            batch_seconds_p50: 0.189,
+            items_per_minute: 612.4,
+            ...HOST,
+          },
+        }),
+      });
+      render(<Harness />);
+
+      await userEvent.click(await screen.findByRole("tab", { name: /Summary/ }));
+
+      const decided = within(screen.getByTestId("summary-decision"));
+      expect(decided.getByText("Clef-Flash")).toBeInTheDocument();
+      expect(decided.getByText("89.2%")).toBeInTheDocument();
+      expect(decided.getByText("92.5%")).toBeInTheDocument();
+      expect(decided.getByText("0.146 → 0.142")).toBeInTheDocument();
+      expect(decided.getByText("0.037 → 0.024")).toBeInTheDocument();
+      expect(decided.getByText("93 ms")).toBeInTheDocument();
+      expect(decided.getByText("189 ms")).toBeInTheDocument();
+      expect(decided.getByText("612")).toBeInTheDocument();
+      expect(decided.getByRole("columnheader", { name: "GPU energy / question" })).toBeInTheDocument();
+    });
+
     it("draws no table for a kind with no rows", async () => {
       vi.mocked(fetchLatestByRecipe).mockResolvedValue(LATEST);
       render(<Harness />);

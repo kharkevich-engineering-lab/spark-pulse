@@ -1055,7 +1055,10 @@ TOOLS: list[Tool] = [
         "a speech run by timing spoken phrases (seconds of work a second of "
         "speech, and the first sound), a transcription run by transcribing a "
         "packaged recording (seconds a second of audio, word error rate), a "
-        "music run by timing songs (seconds of work a second of track). "
+        "music run by timing songs (seconds of work a second of track), a "
+        "decision run by asking packaged typed questions (accuracy, Brier and "
+        "ECE raw and after fitting temperatures, seconds a question and a "
+        "batch). "
         "A kind with no driver is refused. "
         "Returns at once with "
         "status running; poll get_benchmark. Needs benchmarking turned on "
@@ -1070,7 +1073,9 @@ TOOLS: list[Tool] = [
                 "requests, size, steps, guidance_scale, warmup, prompt, timeout, "
                 "and for clips seconds or num_frames with fps; for embeddings: "
                 "requests, min_seconds, batch_size, words, warmup, timeout; for "
-                "transcription: requests, min_seconds, language, api, warmup, timeout"
+                "transcription: requests, min_seconds, language, api, warmup, "
+                "timeout; for decisions: language, batch_size, latency_requests, "
+                "min_seconds, warmup, timeout"
             ),
         },
         required=("deployment_id",),
