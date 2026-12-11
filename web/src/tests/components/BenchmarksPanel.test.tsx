@@ -11,7 +11,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import BenchmarksPanel from "@/components/BenchmarksPanel";
+import BenchmarksPanel, { cellNumber } from "@/components/BenchmarksPanel";
 import { useQuery } from "@/hooks/useQuery";
 import type { BenchmarkResult } from "@/lib/types";
 
@@ -756,3 +756,13 @@ describe("BenchmarksPanel", () => {
     });
   });
 });
+
+describe("cellNumber", () => {
+  it("reads the first figure of a summary cell, and a dash as nothing", () => {
+    expect(cellNumber("4.8–4.9 s")).toBe(4.8);
+    expect(cellNumber("1024x1024")).toBe(1024);
+    expect(cellNumber("48,567")).toBe(48567);
+    expect(cellNumber("—")).toBeNull();
+  });
+});
+

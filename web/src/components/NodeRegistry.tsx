@@ -66,6 +66,7 @@ import {
   IconButton,
   type NodeCondition,
   Skeleton,
+  useSort,
 } from "@/ui";
 import { UsageBar } from "@/components/nodes/NodeLive";
 import NodeRole from "@/components/nodes/NodeRole";
@@ -1087,6 +1088,18 @@ export default function NodeRegistry({
   const awaiting = (nodes ?? []).filter((n) => n.state === "awaiting_approval");
   const listed = (nodes ?? []).filter((n) => n.state !== "awaiting_approval");
   const statsFor = (id: string) => stats?.find((s) => s.id === id);
+  const gpuOf = (id: string) => {
+    const live = statsFor(id);
+    return live?.reachable ? live.gpu[0] : undefined;
+  };
+  const { sorted: listedSorted, sortable } = useSort(listed, {
+    node: (n) => n.name,
+    role: (n) => (n.is_control_plane ? 0 : 1),
+    state: (n) => n.state,
+    address: (n) => n.address || null,
+    gpu: (n) => gpuOf(n.id)?.utilization ?? null,
+    temp: (n) => gpuOf(n.id)?.temperature ?? null,
+  });
 
   return (
     <div data-testid="node-registry" className="space-y-3">
@@ -1127,18 +1140,18 @@ export default function NodeRegistry({
         {nodes && listed.length > 0 && (
           <Table>
             <THead>
-              <Th>{t("nodesPage.colNode")}</Th>
-              <Th>{t("nodesPage.colRole")}</Th>
-              <Th>{t("nodesPage.colState")}</Th>
-              <Th>{t("nodesPage.colAddress")}</Th>
+              <Th {...sortable("node")}>{t("nodesPage.colNode")}</Th>
+              <Th {...sortable("role")}>{t("nodesPage.colRole")}</Th>
+              <Th {...sortable("state")}>{t("nodesPage.colState")}</Th>
+              <Th {...sortable("address")}>{t("nodesPage.colAddress")}</Th>
               <Th>{t("nodesPage.colMemory")}</Th>
-              <Th numeric>{t("nodesPage.colGpu")}</Th>
-              <Th numeric>{t("nodesPage.colTemp")}</Th>
+              <Th numeric {...sortable("gpu")}>{t("nodesPage.colGpu")}</Th>
+              <Th numeric {...sortable("temp")}>{t("nodesPage.colTemp")}</Th>
               <Th>{t("nodesPage.agent")}</Th>
               <Th srOnly>{t("runs.actions")}</Th>
             </THead>
             <tbody>
-              {listed.map((node) => {
+              {listedSorted.map((node) => {
                 const live = statsFor(node.id);
                 const gpu = live?.reachable ? live.gpu[0] : undefined;
                 const nodeFindings = findingsFor(node.id);

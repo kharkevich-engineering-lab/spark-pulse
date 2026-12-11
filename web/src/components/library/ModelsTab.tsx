@@ -58,6 +58,7 @@ import {
   matchesQuery,
   type NodeCondition,
   Skeleton,
+  useSort,
 } from "@/ui";
 import type { AlertTone } from "@/ui";
 import type {
@@ -400,6 +401,12 @@ export default function ModelsTab({
     () => (models ?? []).filter((m) => matchesQuery(query, m.id, describePrecision(m))),
     [models, query],
   );
+  const { sorted: shownSorted, sortable } = useSort(shown, {
+    model: (m) => m.id,
+    size: (m) => m.size_bytes || null,
+    revision: (m) => m.revision ?? null,
+    quant: (m) => describePrecision(m),
+  });
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -702,15 +709,15 @@ export default function ModelsTab({
               <Section flush>
                 <Table data-testid="models-table">
                   <THead>
-                    <Th>{t("models.colModel")}</Th>
-                    <Th numeric>{t("models.colSize")}</Th>
-                    <Th>{t("models.colRevision")}</Th>
-                    <Th>{t("library.colQuant")}</Th>
+                    <Th {...sortable("model")}>{t("models.colModel")}</Th>
+                    <Th numeric {...sortable("size")}>{t("models.colSize")}</Th>
+                    <Th {...sortable("revision")}>{t("models.colRevision")}</Th>
+                    <Th {...sortable("quant")}>{t("library.colQuant")}</Th>
                     <Th>{t("library.colWhere")}</Th>
                     <Th srOnly>{t("models.colActions")}</Th>
                   </THead>
                   <tbody>
-                    {shown.map((m) => {
+                    {shownSorted.map((m) => {
                       const where = whereFor(m);
                       const open = m.id === selected;
                       return (

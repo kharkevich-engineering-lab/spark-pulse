@@ -9,8 +9,8 @@
 
 import { Link, useNavigate } from "react-router-dom";
 import { useT } from "@/lib/i18n";
-import { cn, formatDuration } from "@/lib/utils";
-import { IconButton, StatusBadge, isSettling } from "@/ui";
+import { formatDuration } from "@/lib/utils";
+import { IconButton, StatusBadge, Th, isSettling, useSort } from "@/ui";
 import { isLiveRun } from "@/hooks/useDeployments";
 import { Square, Trash2, X } from "lucide-react";
 import ServesChip from "./ServesChip";
@@ -66,32 +66,54 @@ export interface RunsTableProps {
 export function RunsTable({ runs, onTeardown, benchmarks, pulls }: RunsTableProps) {
   const t = useT();
   const navigate = useNavigate();
-  const head = "px-3 py-2 text-left text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted";
   // A column no row has a value for is a column of dashes: finished runs were
   // never measured and have no uptime, so on that list the two columns go and
   // the names and models get the width.
   const showThroughput = runs.some((run) => throughputOf(benchmarks.get(run.id), t) !== "—");
   const showUp = runs.some((run) => runTiming(run, t) !== "—");
+  const { sorted, sortable } = useSort(runs, {
+    run: (run) => run.name,
+    phase: (run) => run.status,
+    engine: (run) => run.engine ?? null,
+    model: (run) => run.model || null,
+    nodes: (run) => placement(run, t("runs.thisNode")),
+    port: (run) => run.port ?? null,
+    throughput: (run) => {
+      const shown = parseFloat(throughputOf(benchmarks.get(run.id), t));
+      return Number.isFinite(shown) ? shown : null;
+    },
+    // When it started: the column reads as how long ago, so up is the newest first.
+    up: (run) => {
+      const at = run.started_at || run.created_at;
+      return at ? -new Date(at).getTime() : null;
+    },
+  });
   return (
     <div className="overflow-x-auto rounded-md border border-line bg-surface">
       <table className="w-full border-collapse text-[13px]" data-testid="runs-table">
         <thead>
           <tr className="border-b border-line">
-            <th className={head}>{t("overview.colRun")}</th>
-            <th className={head}>{t("overview.colPhase")}</th>
-            <th className={head}>{t("overview.colEngine")}</th>
-            <th className={head}>{t("runs.model")}</th>
-            <th className={head}>{t("overview.colNodes")}</th>
-            <th className={head}>{t("overview.colPort")}</th>
-            {showThroughput && <th className={cn(head, "text-right")}>{t("runs.throughput")}</th>}
-            {showUp && <th className={cn(head, "text-right")}>{t("overview.colUp")}</th>}
-            <th className={head}>
-              <span className="sr-only">{t("runs.actions")}</span>
-            </th>
+            <Th {...sortable("run")}>{t("overview.colRun")}</Th>
+            <Th {...sortable("phase")}>{t("overview.colPhase")}</Th>
+            <Th {...sortable("engine")}>{t("overview.colEngine")}</Th>
+            <Th {...sortable("model")}>{t("runs.model")}</Th>
+            <Th {...sortable("nodes")}>{t("overview.colNodes")}</Th>
+            <Th {...sortable("port")}>{t("overview.colPort")}</Th>
+            {showThroughput && (
+              <Th numeric {...sortable("throughput")}>
+                {t("runs.throughput")}
+              </Th>
+            )}
+            {showUp && (
+              <Th numeric {...sortable("up")}>
+                {t("overview.colUp")}
+              </Th>
+            )}
+            <Th srOnly>{t("runs.actions")}</Th>
           </tr>
         </thead>
         <tbody>
-          {runs.map((run) => {
+          {sorted.map((run) => {
             const pull = run.status === "pulling" ? pulls.get(run.id) : undefined;
             const label = teardownLabel(run, t);
             return (

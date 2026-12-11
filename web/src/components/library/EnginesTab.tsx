@@ -65,6 +65,7 @@ import {
   Tr,
   matchesQuery,
   Skeleton,
+  useSort,
 } from "@/ui";
 import type { AlertTone } from "@/ui";
 import type { EngineSummary, ImageEntry, ImagePresence, ImagePullJob } from "@/lib/types";
@@ -284,6 +285,13 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
       ),
     [rows, filter, query, standingOf],
   );
+
+  const { sorted: shownSorted, sortable } = useSort(shown, {
+    engine: (row) => [row.image.engine, row.image.variant].filter(Boolean).join("/"),
+    version: (row) => row.engine?.version || row.image.version || null,
+    image: (row) => row.image.ref,
+    size: (row) => (row.image.present ? row.image.size_bytes || null : null),
+  });
 
   // Enabled state is per engine name, not per image row: two variants of the
   // same engine share one switch in config.engines. This is every engine the
@@ -633,16 +641,16 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
               {wide ? (
                 <Table data-testid="engines-table">
                   <THead>
-                    <Th>{t("engines.colEngine")}</Th>
-                    <Th>{t("engines.colVersion")}</Th>
-                    <Th>{t("engines.colImage")}</Th>
+                    <Th {...sortable("engine")}>{t("engines.colEngine")}</Th>
+                    <Th {...sortable("version")}>{t("engines.colVersion")}</Th>
+                    <Th {...sortable("image")}>{t("engines.colImage")}</Th>
                     <Th>{t("engines.colStatus")}</Th>
-                    <Th numeric>{t("engines.colSize")}</Th>
+                    <Th numeric {...sortable("size")}>{t("engines.colSize")}</Th>
                     <Th>{t("engines.colEnabled")}</Th>
                     <Th srOnly>{t("engines.colActions")}</Th>
                   </THead>
                   <tbody>
-                    {shown.map((row) => {
+                    {shownSorted.map((row) => {
                       const { image, engine } = row;
                       const open = selected === row.key;
                       return (
