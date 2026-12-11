@@ -8,13 +8,13 @@ compares.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
-
-pytest.importorskip("grpc_tools")
 
 REPO = Path(__file__).resolve().parent.parent
 PROTOS = ("agent", "helper")
@@ -22,6 +22,7 @@ PROTOS = ("agent", "helper")
 
 @pytest.mark.parametrize("name", PROTOS)
 def test_committed_stubs_match_their_proto(tmp_path, name):
+    pytest.importorskip("grpc_tools")
     result = subprocess.run(
         [
             sys.executable,
@@ -43,3 +44,47 @@ def test_committed_stubs_match_their_proto(tmp_path, name):
         assert (
             committed.read_text() == regenerated.read_text()
         ), f"{committed.name} is stale: run scripts/generate-proto.sh"
+
+
+# ── The generator's version (#486) ──────────────────────────────────────────
+
+
+def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split("."))
+
+
+def _floor(package: str) -> str:
+    deps = tomllib.loads((REPO / "pyproject.toml").read_text())["project"][
+        "dependencies"
+    ]
+    for dep in deps:
+        match = re.fullmatch(rf"{re.escape(package)}>=([\d.]+)", dep)
+        if match:
+            return match.group(1)
+    raise AssertionError(f"pyproject.toml has no {package}>= floor")
+
+
+def test_the_generator_is_pinned_to_the_grpcio_floor():
+    """A newer grpcio-tools writes its own version into the stubs, which then
+    refuse an install at the floor; the script pins the one the floor names."""
+    script = (REPO / "scripts" / "generate-proto.sh").read_text()
+    match = re.search(r"^GRPCIO_TOOLS_VERSION=([\d.]+)$", script, re.M)
+    assert match, "generate-proto.sh pins no GRPCIO_TOOLS_VERSION"
+    assert match.group(1) == _floor("grpcio")
+
+
+def test_the_committed_grpc_stub_needs_no_grpcio_above_the_floor():
+    stub = (REPO / "spark_pulse" / "agent" / "agent_pb2_grpc.py").read_text()
+    match = re.search(r"^GRPC_GENERATED_VERSION = '([\d.]+)'$", stub, re.M)
+    assert match, "agent_pb2_grpc.py names no GRPC_GENERATED_VERSION"
+    assert _version(match.group(1)) <= _version(
+        _floor("grpcio")
+    ), f"agent_pb2_grpc.py needs grpcio>={match.group(1)}: run scripts/generate-proto.sh"
+
+
+@pytest.mark.parametrize("name", PROTOS)
+def test_the_committed_stubs_need_no_protobuf_above_the_floor(name):
+    stub = (REPO / "spark_pulse" / "agent" / f"{name}_pb2.py").read_text()
+    match = re.search(r"^# Protobuf Python Version: ([\d.]+)$", stub, re.M)
+    assert match, f"{name}_pb2.py names no protobuf version"
+    assert _version(match.group(1)) <= _version(_floor("protobuf"))

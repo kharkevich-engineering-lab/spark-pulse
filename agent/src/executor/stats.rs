@@ -299,8 +299,13 @@ fn read_gpus_smi(unavailable: &mut Vec<String>) -> (Vec<GpuStat>, Vec<GpuProcess
     (gpus, processes, answered)
 }
 
-/// A sensor sample as the protocol's own stats. Every optional stays optional.
+/// A sensor sample as the protocol's own stats. Every optional stays optional;
+/// the driver's versions, which NVML reads once for the machine, go on every
+/// GPU, and an empty one is absent.
 pub(crate) fn from_sample(sample: GpuSample) -> (Vec<GpuStat>, Vec<GpuProcess>) {
+    let present = |v: &str| (!v.is_empty()).then(|| v.to_string());
+    let driver_version = present(&sample.driver_version);
+    let cuda_driver_version = present(&sample.cuda_driver_version);
     let gpus = sample
         .gpus
         .into_iter()
@@ -315,6 +320,23 @@ pub(crate) fn from_sample(sample: GpuSample) -> (Vec<GpuStat>, Vec<GpuProcess>) 
             temperature_celsius: g.temperature_celsius,
             power_watts: g.power_watts,
             power_limit_watts: g.power_limit_watts,
+            graphics_clock_mhz: g.graphics_clock_mhz,
+            graphics_clock_max_mhz: g.graphics_clock_max_mhz,
+            sm_clock_mhz: g.sm_clock_mhz,
+            sm_clock_max_mhz: g.sm_clock_max_mhz,
+            video_clock_mhz: g.video_clock_mhz,
+            video_clock_max_mhz: g.video_clock_max_mhz,
+            mem_clock_mhz: g.mem_clock_mhz,
+            mem_clock_max_mhz: g.mem_clock_max_mhz,
+            performance_state: g.performance_state,
+            throttle_reasons: g.throttle_reasons,
+            ecc_corrected: g.ecc_corrected,
+            ecc_uncorrected: g.ecc_uncorrected,
+            energy_millijoules: g.energy_millijoules,
+            pcie_gen: g.pcie_gen,
+            pcie_width: g.pcie_width,
+            driver_version: driver_version.clone(),
+            cuda_driver_version: cuda_driver_version.clone(),
         })
         .collect();
     let processes = sample
@@ -447,6 +469,8 @@ fn gpu_from(row: &[String]) -> Option<GpuStat> {
         temperature_celsius: number(row.get(7)),
         power_watts: number(row.get(8)),
         power_limit_watts: number(row.get(9)),
+        // The rest is the NVML sensor's alone.
+        ..GpuStat::default()
     })
 }
 
@@ -642,6 +666,10 @@ mod tests {
         assert_eq!(gpu.temperature_celsius, Some(41.0));
         assert_eq!(gpu.power_watts, None);
         assert_eq!(gpu.power_limit_watts, None);
+        // NVML's fields are not read through nvidia-smi: absent, not zero.
+        assert_eq!(gpu.graphics_clock_mhz, None);
+        assert_eq!(gpu.throttle_reasons, None);
+        assert_eq!(gpu.energy_millijoules, None);
     }
 
     #[test]
@@ -845,11 +873,16 @@ mod tests {
     }
 
     fn sample_of(gpu_name: &str) -> GpuSample {
-        use spark_pulse_helper::proto::{SensorGpu, SensorProcess};
+        use spark_pulse_helper::proto::{SensorGpu, SensorProcess, ThrottleReasons};
         GpuSample {
+            driver_version: "580.159.03".into(),
+            cuda_driver_version: "13.0".into(),
             gpus: vec![SensorGpu {
                 name: gpu_name.into(),
                 temperature_celsius: Some(57.0),
+                graphics_clock_mhz: Some(2405),
+                performance_state: Some("P0".into()),
+                throttle_reasons: Some(ThrottleReasons { active: vec![] }),
                 ..Default::default()
             }],
             processes: vec![SensorProcess {
@@ -859,7 +892,6 @@ mod tests {
                 gpu_index: 0,
             }],
             problems: vec!["GPU 0 power: GPU is lost".into()],
-            ..Default::default()
         }
     }
 
@@ -876,6 +908,18 @@ mod tests {
         assert_eq!(gpus[0].memory_total_bytes, None);
         assert_eq!(gpus[0].power_limit_watts, None);
         assert_eq!(gpus[0].temperature_celsius, Some(57.0));
+        assert_eq!(gpus[0].graphics_clock_mhz, Some(2405));
+        assert_eq!(gpus[0].mem_clock_mhz, None);
+        assert_eq!(gpus[0].performance_state.as_deref(), Some("P0"));
+        // Measured with none active stays a present, empty list.
+        assert!(gpus[0]
+            .throttle_reasons
+            .as_ref()
+            .is_some_and(|r| r.active.is_empty()));
+        assert_eq!(gpus[0].ecc_corrected, None);
+        assert_eq!(gpus[0].pcie_gen, None);
+        assert_eq!(gpus[0].driver_version.as_deref(), Some("580.159.03"));
+        assert_eq!(gpus[0].cuda_driver_version.as_deref(), Some("13.0"));
         assert_eq!(processes[0].used_memory_bytes, None);
         // A failed call is said; nothing else is.
         assert_eq!(unavailable, vec!["GPUs: GPU 0 power: GPU is lost"]);

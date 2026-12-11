@@ -684,6 +684,9 @@ message GpuSample {
   repeated SensorGpu gpus = 2;
   repeated SensorProcess processes = 3;
   repeated string problems = 4;
+  // The CUDA version the driver supports, as `13.0`. Empty when NVML did not
+  // say.
+  string cuda_driver_version = 5;
 }
 
 message SensorGpu {
@@ -697,6 +700,37 @@ message SensorGpu {
   optional double temperature_celsius = 8;
   optional double power_watts = 9;
   optional double power_limit_watts = 10;
+  // Current clocks and their maxima, in MHz (#304). A GB10 has no memory
+  // clock: those two stay absent.
+  optional uint32 graphics_clock_mhz = 11;
+  optional uint32 graphics_clock_max_mhz = 12;
+  optional uint32 sm_clock_mhz = 13;
+  optional uint32 sm_clock_max_mhz = 14;
+  optional uint32 video_clock_mhz = 15;
+  optional uint32 video_clock_max_mhz = 16;
+  optional uint32 mem_clock_mhz = 17;
+  optional uint32 mem_clock_max_mhz = 18;
+  // `P0` (most performance) to `P15`.
+  optional string performance_state = 19;
+  // Absent: not measured. Present with an empty `active`: none active.
+  optional ThrottleReasons throttle_reasons = 20;
+  optional uint64 ecc_corrected = 21;
+  optional uint64 ecc_uncorrected = 22;
+  // Cumulative since the driver loaded.
+  optional uint64 energy_millijoules = 23;
+  // Only for a GPU with memory of its own: a GB10 answers 1 / x1, which
+  // means nothing there.
+  optional uint32 pcie_gen = 24;
+  optional uint32 pcie_width = 25;
+}
+
+// Why the clocks are held down, from NVML's clocks-event (throttle) reason
+// mask: `sw_power_cap`, `hw_slowdown`, `hw_thermal_slowdown`,
+// `sw_thermal_slowdown`, `hw_power_brake_slowdown`, `sync_boost`,
+// `display_clock_setting`, `applications_clocks_setting` and `idle`. `idle`
+// is nothing running on the GPU, not a fault.
+message ThrottleReasons {
+  repeated string active = 1;
 }
 
 message SensorProcess {

@@ -131,7 +131,7 @@ Not part of the installed CLI, but in the repository:
 ./scripts/run-dev-oidc-full.sh   # + a mock OIDC provider on :9400
 ./scripts/run-e2e-tests.sh       # Playwright against a simulation backend
 ./scripts/check-agent-only.sh    # the "nothing runs locally" ratchet, and what is excused
-./scripts/generate-proto.sh      # regenerate the agent protocol stubs
+./scripts/generate-proto.sh      # regenerate the agent protocol stubs (with grpcio-tools pinned to the grpcio floor)
 ./scripts/build-agent.sh         # build the node agent binary
 ./scripts/build-helper.sh        # build the glibc helper that ships beside it
 ```

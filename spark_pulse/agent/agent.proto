@@ -725,6 +725,32 @@ message GpuStat {
   // The ceiling `power_watts` is drawing against. Absent on hardware that
   // does not publish one, which is not the same as unlimited.
   optional double power_limit_watts = 10;
+  // From the NVML sensor only (#304); `nvidia-smi` leaves them absent, and so
+  // does a device that does not support one (a GB10's memory clock, ECC and
+  // PCIe link). Clocks in MHz.
+  optional uint32 graphics_clock_mhz = 11;
+  optional uint32 graphics_clock_max_mhz = 12;
+  optional uint32 sm_clock_mhz = 13;
+  optional uint32 sm_clock_max_mhz = 14;
+  optional uint32 video_clock_mhz = 15;
+  optional uint32 video_clock_max_mhz = 16;
+  optional uint32 mem_clock_mhz = 17;
+  optional uint32 mem_clock_max_mhz = 18;
+  // `P0` to `P15`.
+  optional string performance_state = 19;
+  // Absent: not measured. Present with an empty list: measured, none active.
+  // `idle` is reported when NVML says so and is not a fault.
+  optional sparkpulse.helper.v1.ThrottleReasons throttle_reasons = 20;
+  optional uint64 ecc_corrected = 21;
+  optional uint64 ecc_uncorrected = 22;
+  // Cumulative since the driver loaded.
+  optional uint64 energy_millijoules = 23;
+  // Only for a GPU with memory of its own.
+  optional uint32 pcie_gen = 24;
+  optional uint32 pcie_width = 25;
+  optional string driver_version = 26;
+  // As `13.0`.
+  optional string cuda_driver_version = 27;
 }
 
 // A process holding GPU memory on this node.

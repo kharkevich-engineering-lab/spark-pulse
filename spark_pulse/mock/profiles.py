@@ -79,6 +79,26 @@ class NodeProfile:
     gpu_temperature_celsius: float = 41.0
     gpu_power_watts: float = 46.5
     gpu_source: str = "nvml"
+    #: The rest of what the sensor reads (#304), ``None`` where the device
+    #: answers ``NotSupported``. The Spark's come from the GB10 recording; the
+    #: workstation's are #484's and left absent until it has one.
+    gpu_graphics_clock_mhz: int | None = None
+    gpu_graphics_clock_max_mhz: int | None = None
+    gpu_sm_clock_mhz: int | None = None
+    gpu_sm_clock_max_mhz: int | None = None
+    gpu_video_clock_mhz: int | None = None
+    gpu_video_clock_max_mhz: int | None = None
+    gpu_mem_clock_mhz: int | None = None
+    gpu_mem_clock_max_mhz: int | None = None
+    gpu_performance_state: str | None = None
+    #: ``None`` is not measured; ``()`` is measured, none active.
+    gpu_throttle_reasons: tuple[str, ...] | None = None
+    gpu_ecc_corrected: int | None = None
+    gpu_ecc_uncorrected: int | None = None
+    gpu_energy_millijoules: int | None = None
+    gpu_pcie_gen: int | None = None
+    gpu_pcie_width: int | None = None
+    gpu_cuda_driver_version: str | None = None
     #: What ``podman info`` would call the image store, for the disk check.
     store_root: str = ""
     #: ``getconf PAGESIZE`` and ``/proc/buddyinfo``, for the memory shape.
@@ -245,6 +265,19 @@ SPARK = NodeProfile(
     gpu_power_limit_watts=None,
     gpu_temperature_celsius=57.0,
     gpu_power_watts=15.304,
+    # The same recording (gb10-spark-a-user): clocks and their maxima, P0, no
+    # throttle reason active, the energy counter. No memory clock, ECC or
+    # (meaningful) PCIe link: absent.
+    gpu_graphics_clock_mhz=2405,
+    gpu_graphics_clock_max_mhz=3003,
+    gpu_sm_clock_mhz=2405,
+    gpu_sm_clock_max_mhz=3003,
+    gpu_video_clock_mhz=2080,
+    gpu_video_clock_max_mhz=3003,
+    gpu_performance_state="P0",
+    gpu_throttle_reasons=(),
+    gpu_energy_millijoules=50_648_483_783,
+    gpu_cuda_driver_version="13.0",
     container_runtime="docker",
     runtime_version="",
     rootless=False,

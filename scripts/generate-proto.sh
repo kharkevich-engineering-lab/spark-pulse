@@ -13,9 +13,33 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-PYTHON="${PYTHON:-python3}"
-if [ -x .venv/bin/python ]; then
-    PYTHON=.venv/bin/python
+# The generator is pinned to the grpcio floor in pyproject.toml (#486): a newer
+# grpcio-tools writes its own version into `GRPC_GENERATED_VERSION`, and the
+# stubs then refuse to import on an install at the floor.
+# tests/test_generate_proto.py holds this pin, the floor and the committed
+# stubs to one another.
+GRPCIO_TOOLS_VERSION=1.83.1
+
+BASE="${PYTHON:-python3}"
+if [ -z "${PYTHON:-}" ] && [ -x .venv/bin/python ]; then
+    BASE=.venv/bin/python
+fi
+
+tools_version() {
+    "$1" -c 'import importlib.metadata as m; print(m.version("grpcio-tools"))' 2>/dev/null || true
+}
+
+PYTHON="$BASE"
+if [ "$(tools_version "$PYTHON")" != "$GRPCIO_TOOLS_VERSION" ]; then
+    # Not the pinned generator: use (or make) a venv that has it, beside the
+    # other caches rather than in the tree.
+    VENV="${XDG_CACHE_HOME:-$HOME/.cache}/spark-pulse/grpcio-tools-$GRPCIO_TOOLS_VERSION"
+    if [ "$(tools_version "$VENV/bin/python")" != "$GRPCIO_TOOLS_VERSION" ]; then
+        echo "installing grpcio-tools==$GRPCIO_TOOLS_VERSION into $VENV" >&2
+        "$BASE" -m venv "$VENV"
+        "$VENV/bin/python" -m pip install --quiet "grpcio-tools==$GRPCIO_TOOLS_VERSION"
+    fi
+    PYTHON="$VENV/bin/python"
 fi
 
 "$PYTHON" -m grpc_tools.protoc \

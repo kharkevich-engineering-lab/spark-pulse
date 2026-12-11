@@ -93,7 +93,46 @@ def _gpu(stat: Any) -> dict[str, Any]:
         "power_limit": (
             stat.power_limit_watts if stat.HasField("power_limit_watts") else None
         ),
+        **_nvml_fields(stat),
     }
+
+
+#: What only the NVML sensor reads (#304), passed through under the protocol's
+#: own names: ``None`` where the device does not support it or nvidia-smi
+#: answered instead, never a zero. #252 owns how the page shows them.
+NVML_FIELDS = (
+    "graphics_clock_mhz",
+    "graphics_clock_max_mhz",
+    "sm_clock_mhz",
+    "sm_clock_max_mhz",
+    "video_clock_mhz",
+    "video_clock_max_mhz",
+    "mem_clock_mhz",
+    "mem_clock_max_mhz",
+    "performance_state",
+    "ecc_corrected",
+    "ecc_uncorrected",
+    "energy_millijoules",
+    "pcie_gen",
+    "pcie_width",
+    "driver_version",
+    "cuda_driver_version",
+)
+
+
+def _nvml_fields(stat: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        name: getattr(stat, name) if stat.HasField(name) else None
+        for name in NVML_FIELDS
+    }
+    # ``None`` is not measured; ``[]`` is measured with none active. ``idle``
+    # is in the list when NVML says so and is not a fault.
+    out["throttle_reasons"] = (
+        list(stat.throttle_reasons.active)
+        if stat.HasField("throttle_reasons")
+        else None
+    )
+    return out
 
 
 def _cpu(stats: Any) -> dict[str, Any]:
