@@ -36,7 +36,7 @@ The doctor reads only. The hub already knows the agent's liveness, version and w
 
 One check looks across nodes: `fleet-skew` compares the `versions` readings of every node (kernel, driver, firmware, container runtime) and attaches a finding to each node that differs.
 
-Checks of the **light** tier are cheap and run in the health sweep; **full** ones run when somebody runs the doctor. Every catalogued check runs as the agent's own user: none needs root. A few findings are written by hand: the helper's units, engine cache ownership and the node clean-ups sit under Other, and the identity files and reachability, read over SSH, under identity.
+Checks of the **light** tier are cheap and run in the health sweep; **full** ones run when somebody runs the doctor. Every catalogued check runs as the agent's own user: none needs root. A few findings are written by hand and sit under Other: the helper's units, engine cache ownership, the node clean-ups, and the identity files and reachability read over SSH.
 
 One check is about the upgrade rather than the machine: **engine cache ownership**. Engines ran as root until 1.28.2 and run as the operator now, so a node that deployed before then has root-owned files under `~/.cache/vllm`, `~/.cache/flashinfer`, `~/.triton`, `~/.tilelang` and `~/.cache/huggingface`, and the next deploy fails with `Permission denied` on a temp file inside one of them. The doctor names the directories and the counts, repairs a peer with `chown -R`, and on the control node — which it reads over that node's own agent and never repairs over SSH — hands you the `sudo chown -R $USER …` line to run there.
 

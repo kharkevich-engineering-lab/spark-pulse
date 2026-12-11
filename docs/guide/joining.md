@@ -26,7 +26,7 @@ spark-pulse node join-token --name spark-b [--ttl 900] [--preapproved] [--sudoer
 
 It prints the command, with the token on its own line beside it. Run the command on the node as the user the agent should run as, and paste the token at the `Join token:` prompt. The token is single use, shown once, and valid for `--ttl` seconds (60 to 3600, default 900).
 
-The node then shows under **Awaiting approval**, with its address and hardware fingerprint. **Admit** lets it connect; **Deny** removes it. A token minted with `--preapproved` skips that step: keep it short-lived. Minting a token and admitting a node are not MCP tools, so a client cannot approve its own join.
+The node then appears under **Awaiting approval**, with its address and hardware fingerprint. **Admit** lets it connect; **Deny** removes it. A token minted with `--preapproved` skips that step: keep it short-lived. Minting a token and admitting a node are not MCP tools, so a client cannot approve its own join.
 
 `--helper` (**Install the helper** in the dialog) also installs the [privileged helper](nodes.md#the-privileged-helper); `--sudoers` (the default; **Allow node tuning** in the dialog) installs the doctor's sudo rules. Both need `sudo` on the node. Sudo asks for its password on the terminal. Where no terminal is attached, add `--sudo-password-stdin` to the `spark-pulse-agent install` line and pipe the password in; the token then comes from `--token-file` or `SPARK_PULSE_JOIN_TOKEN`, because stdin carries the password.
 

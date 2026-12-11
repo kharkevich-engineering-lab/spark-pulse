@@ -32,8 +32,8 @@ flowchart LR
   subgraph CP["Control machine, no agent"]
     API["Control plane"] --> DB[("SQLite or PostgreSQL")]
   end
-  A["Node A agent"] -->|"dials 8110"| CP
-  C["Node B agent"] -->|"dials 8110"| CP
+  A["spark-a agent"] -->|"dials 8110"| CP
+  C["spark-b agent"] -->|"dials 8110"| CP
 ```
 
 ```bash
