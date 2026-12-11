@@ -25,6 +25,8 @@ import { useCallback, useEffect, useState } from "react";
 import { fetchDeployments } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useSSEConnection } from "@/hooks/useSSEConnection";
+import { nodeHealthFrame, useNodeHealthFeed } from "@/hooks/useNodeHealth";
+import type { NodeHealthFeed } from "@/hooks/useNodeHealth";
 import { eventFromFrame } from "@/lib/operations";
 import type { DeploymentEvent, DeploymentEventFrame } from "@/lib/operations";
 import type { Deployment } from "@/lib/types";
@@ -73,20 +75,31 @@ export interface UseDeploymentsResult {
   events: DeploymentEvent[];
   /** Drop one run's events without touching the others. */
   clearEvents: (resource: string) => void;
+  /** The `node_health` frames of this same connection, for a page that also
+   * shows a node's health and should not open a second stream for them. */
+  nodeHealth: NodeHealthFeed;
 }
 
 export function useDeployments(): UseDeploymentsResult {
   const { data, loading, error, refetch } = useQuery(fetchDeployments);
   const [events, setEvents] = useState<DeploymentEvent[]>([]);
+  const { feed: nodeHealth, publish } = useNodeHealthFeed();
 
   const onMessage = useCallback(
     (_event: string, payload: unknown) => {
       if (!payload || typeof payload !== "object" || !("type" in payload)) return;
       const frame = payload as DeploymentEventFrame;
+      // The health sweep shares this stream; it is not a run's event, and is
+      // handed on to whoever listens for it.
+      if ((frame.type as string) === "node_health") {
+        const node = nodeHealthFrame(payload);
+        if (node) publish(node);
+        return;
+      }
       setEvents((prev) => [eventFromFrame(frame), ...prev].slice(0, EVENT_LIMIT));
       if (REFETCH_ON.has(frame.type as string)) refetch();
     },
-    [refetch],
+    [refetch, publish],
   );
 
   useSSEConnection("/sse/events/deployments", onMessage);
@@ -105,7 +118,7 @@ export function useDeployments(): UseDeploymentsResult {
     setEvents((prev) => prev.filter((e) => e.resource !== resource));
   }, []);
 
-  return { deployments: data, loading, error, refetch, events, clearEvents };
+  return { deployments: data, loading, error, refetch, events, clearEvents, nodeHealth };
 }
 
 export default useDeployments;

@@ -84,8 +84,20 @@ done
 # builds. The signing it will need and the guard that requires it are #300.
 for binary in "${AGENT_BIN}"/spark-pulse-helper-*; do
   [[ -f "$binary" ]] || continue
+  [[ "$binary" == *.version || "$binary" == *.sig || "$binary" == *.cert ]] && continue
   echo "  $(basename "$binary")  $(du -h "$binary" | cut -f1)"
 done
+
+# A signature that does not match the binary beside it would ship a helper every
+# node refuses to install (#302). With helper/trust/roots.pub present (the key
+# ceremony, #297) each signed helper is verified against it; a mismatch, a
+# half-present .sig/.cert pair or a malformed roots file fails the release.
+python3 -m pip install --quiet "cryptography>=49"
+PYTHONPATH=. python3 -c "
+from spark_pulse.agent.bundle import verify_packaged_helpers
+checked = verify_packaged_helpers()
+print('Helper signatures checked:', ', '.join(checked) if checked else 'none')
+"
 
 # Build Python package
 echo "Building Python package..."

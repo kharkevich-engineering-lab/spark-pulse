@@ -65,7 +65,9 @@ const SHOTS = [
   { name: "fleet", path: "/cluster", settle: "[data-testid=node-registry]" },
   // What one node is doing: its own page, opened from the registry. Full
   // page, because the stat strip, the charts, the processes and the storage
-  // are one answer.
+  // are one answer. Capture it from a backend started with
+  // `SPARK_PULSE_SIM_PROFILE=spark-with-helper`, so the helper's units, its
+  // events and the stall series are on it rather than "not read".
   {
     name: "fleet-monitoring",
     path: "/cluster",

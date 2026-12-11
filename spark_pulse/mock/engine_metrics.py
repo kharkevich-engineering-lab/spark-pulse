@@ -31,7 +31,9 @@ from spark_pulse.tools.engine_metrics import (
     SAMPLE_INTERVAL_SECONDS as SAMPLE_INTERVAL_SECONDS,
     SCRAPE_TIMEOUT_SECONDS as SCRAPE_TIMEOUT_SECONDS,
     LLAMA_CPP_METRICS as LLAMA_CPP_METRICS,
+    SGLANG_DIFFUSION_METRICS as SGLANG_DIFFUSION_METRICS,
     SGLANG_METRICS as SGLANG_METRICS,
+    VLLM_OMNI_METRICS as VLLM_OMNI_METRICS,
     VLLM_METRICS as VLLM_METRICS,
     Availability as Availability,
     METRIC_NAMES as METRIC_NAMES,
@@ -98,6 +100,42 @@ def render_vllm_body(tick: int, model: str = "sim/model") -> str:
     )
 
 
+_VLLM_OMNI_BODY = """\
+# HELP vllm_omni:num_requests_running Number of requests accepted and not finished.
+# TYPE vllm_omni:num_requests_running gauge
+vllm_omni:num_requests_running{{model_name="{model}"}} {running}
+# HELP vllm_omni:num_requests_waiting Number of requests waiting to be processed.
+# TYPE vllm_omni:num_requests_waiting gauge
+vllm_omni:num_requests_waiting{{model_name="{model}"}} {waiting}
+# HELP vllm_omni:requests_success_total Requests finished.
+# TYPE vllm_omni:requests_success_total counter
+vllm_omni:requests_success_total{{model_name="{model}",finished_reason="stop"}} {finished}
+# HELP vllm_omni:image_count_total Pictures made.
+# TYPE vllm_omni:image_count_total counter
+vllm_omni:image_count_total{{model_name="{model}"}} {finished}
+"""
+
+#: Engines that serve pictures and clips: they count requests, not tokens, and
+#: publish no KV cache. Simulation answers with their own names so a simulated
+#: picture run's panel is the one a cluster shows — a vLLM body under it drew
+#: a KV-cache gauge and tokens a second for a model that has neither.
+_REQUEST_COUNTING = frozenset({"vllm-omni"})
+
+
+def render_vllm_omni_body(tick: int, model: str = "sim/model") -> str:
+    """One simulated scrape of an image engine: requests, and no tokens.
+
+    One picture at a time, so at most one is running; a request finishes
+    every other sweep. Deterministic, as `render_vllm_body` is.
+    """
+    return _VLLM_OMNI_BODY.format(
+        model=model,
+        running=tick % 2,
+        waiting=max(0, (tick % 11) - 8),
+        finished=tick // 2,
+    )
+
+
 class MetricsSampler(_RealSampler):
     """The real sampler with the network replaced by a rendered body.
 
@@ -122,8 +160,13 @@ class MetricsSampler(_RealSampler):
             return None
         tick = self._ticks.get(dep_id, 0)
         self._ticks[dep_id] = tick + 1
-        body = render_vllm_body(tick, str(record.get("model") or "sim/model"))
-        reading = read_families(parse_prometheus_text(body), "vllm")
+        model = str(record.get("model") or "sim/model")
+        engine = str(record.get("engine") or "").lower()
+        if engine in _REQUEST_COUNTING:
+            body = render_vllm_omni_body(tick, model)
+        else:
+            engine, body = "vllm", render_vllm_body(tick, model)
+        reading = read_families(parse_prometheus_text(body), engine)
         self._set_status(dep_id, AVAILABLE)
         return self._ring(dep_id).append(reading)
 

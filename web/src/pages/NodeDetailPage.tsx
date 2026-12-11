@@ -12,22 +12,28 @@ import { Children, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Globe, RefreshCw, Server, Stethoscope } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { fetchFabric, fetchNodeDiagnostics, fetchNodeSignals, fetchNodes, probeNodeOutbound, updateNode } from "@/lib/api";
+import { fetchFabric, fetchNodeDiagnostics, fetchNodeHelper, fetchNodeSignals, fetchNodes, probeNodeOutbound, updateNode } from "@/lib/api";
 import { isSchedulable } from "@/lib/nodeRole";
 import { useQuery } from "@/hooks/useQuery";
 import { useNodeStats } from "@/hooks/useNodeStats";
 import { useGpuHistory } from "@/hooks/useGpuHistory";
+import { useSharedNodeHealth } from "@/hooks/useNodeHealth";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import { cn } from "@/lib/utils";
-import type { ClusterNode, FabricResponse, NodeFinding, NodeOutbound, NodeSignalsWindow, NodeStats } from "@/lib/types";
+import type { ClusterNode, FabricResponse, NodeHelper, NodeFinding, NodeOutbound, NodeSignalsWindow, NodeStats } from "@/lib/types";
 import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadge, Section, Spinner, Skeleton, Toggle } from "@/ui";
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
 import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
+import NodeEvents from "@/components/nodes/NodeEvents";
+import NodeDoctorHistory from "@/components/nodes/NodeDoctorHistory";
 import NodePressure, { mergeSignals } from "@/components/nodes/NodePressure";
 import NodeDoctor from "@/components/NodeDoctor";
+import NodeSweep, { sweepProblems, sweepSpeaks } from "@/components/nodes/NodeSweep";
 import NodeRole from "@/components/nodes/NodeRole";
+import HelperChip from "@/components/nodes/HelperChip";
+import NodeGpu, { gpuThrottleFindings } from "@/components/nodes/NodeGpu";
 
 /** Two things side by side at a wide width, or the one that is there across
  *  all of it — never a half-width section beside a hole. */
@@ -168,12 +174,22 @@ export default function NodeDetailPage() {
   const { data: nodes, loading, error, refetch } = useQuery<ClusterNode[]>(fetchNodes);
   const stats = useNodeStats();
   const history = useGpuHistory(stats.nodes);
-  const { deployments } = useDeployments();
+  const { deployments, nodeHealth } = useDeployments();
   const [findings, setFindings] = useState<NodeFinding[]>([]);
+  // One connection: the deployments hook already holds the stream the sweep's
+  // frames arrive on.
+  const { health, refetch: refetchHealth } = useSharedNodeHealth(id, nodeHealth);
   const [fabric, setFabric] = useState<FabricResponse | null>(null);
   const [fabricError, setFabricError] = useState<string | null>(null);
+  // The helper is one cheap read of what the node's agent finds.
+  // The reading carries its node, so a page that moves to another node never
+  // shows the last one's units under the new heading.
+  const readHelper = useCallback(async () => ({ id, helper: await fetchNodeHelper(id) }), [id]);
+  const { data: helperRead, error: helperError, refetch: refetchHelper } = useQuery<{ id: string; helper: NodeHelper }>(readHelper);
+  const helper = helperRead?.id === id ? helperRead.helper : null;
   // The doctor is asked when somebody asks: it logs into the machine.
   const [checksRun, setChecksRun] = useState(0);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   // The node's memory pressure, polled while the page is open. A missed poll
   // keeps the last window.
@@ -245,10 +261,13 @@ export default function NodeDetailPage() {
   }, []);
   useEffect(loadDiagnostics, [loadDiagnostics]);
 
+  // A repair can install the helper, so it is read again with the node.
   const reload = useCallback(() => {
     refetch();
     loadDiagnostics();
-  }, [refetch, loadDiagnostics]);
+    refetchHelper();
+    refetchHealth();
+  }, [refetch, loadDiagnostics, refetchHelper, refetchHealth]);
 
   const actions = useNodeActions({ reload, onForgotten: () => navigate("/cluster") });
 
@@ -282,7 +301,12 @@ export default function NodeDetailPage() {
     );
   }
 
-  const nodeFindings = findings.filter((f) => f.node_ids.length === 1 && f.node_ids[0] === node.id);
+  // A throttled GPU is read off the live stats, so it leaves the list on the
+  // poll that no longer reports it.
+  const nodeFindings = [
+    ...gpuThrottleFindings(live, t),
+    ...findings.filter((f) => f.node_ids.length === 1 && f.node_ids[0] === node.id),
+  ];
   const reachable = live?.reachable ?? false;
   const hasStorage = reachable && live !== undefined && (live.cpu.total > 0 || live.disk.length > 0);
 
@@ -312,9 +336,26 @@ export default function NodeDetailPage() {
 
         {live && <NodeCharts stats={live} history={history} />}
 
+        {live && <NodeGpu stats={live} />}
+
         <Section title={t("pressure.heading")}>
           <ErrorLine>{signalsError}</ErrorLine>
           <NodePressure window={signals} loading={signalsLoading} />
+        </Section>
+
+        <Section title={t("nodeEvents.heading")}>
+          <NodeEvents nodeId={node.id} />
+        </Section>
+
+        <Section
+          title={t("doctorHistory.heading")}
+          actions={
+            <Button size="sm" aria-expanded={historyOpen} onClick={() => setHistoryOpen((v) => !v)}>
+              {historyOpen ? t("doctorHistory.hide") : t("doctorHistory.show")}
+            </Button>
+          }
+        >
+          {historyOpen && <NodeDoctorHistory nodeId={node.id} refreshKey={checksRun} />}
         </Section>
 
         {live && reachable && (
@@ -336,7 +377,15 @@ export default function NodeDetailPage() {
               <Spinner size="sm" label={t("common.loading")} />
             )}
           </Section>
-          <Section title={t("nodesPage.findings")} meta={nodeFindings.length > 0 ? String(nodeFindings.length) : undefined}>
+          <Section
+            title={t("nodesPage.findings")}
+            meta={
+              nodeFindings.length + sweepProblems(health).length > 0
+                ? String(nodeFindings.length + sweepProblems(health).length)
+                : undefined
+            }
+          >
+            <NodeSweep nodeId={node.id} health={health} onOpenDoctor={() => setChecksRun((n) => n + 1)} />
             {nodeFindings.length > 0 ? (
               <div className="space-y-1.5" data-testid={`node-finding-${node.id}`}>
                 {nodeFindings.map((finding) => (
@@ -344,10 +393,14 @@ export default function NodeDetailPage() {
                 ))}
               </div>
             ) : (
-              <p className="text-[12.5px] text-muted">{t("nodesPage.noFindings")}</p>
+              !sweepSpeaks(health) && <p className="text-[12.5px] text-muted">{t("nodesPage.noFindings")}</p>
             )}
           </Section>
         </Row>
+
+        <Section title={t("helper.title")}>
+          <HelperChip node={node} helper={helper} error={helperError} />
+        </Section>
 
         <NodeScheduling node={node} onChanged={reload} />
 
@@ -366,7 +419,7 @@ export default function NodeDetailPage() {
           }
         >
           {checksRun > 0 ? (
-            <NodeDoctor key={checksRun} node={node} onChanged={reload} />
+            <NodeDoctor key={checksRun} node={node} onChanged={reload} onDiagnosed={refetchHelper} />
           ) : (
             <p className="text-[12.5px] text-muted">{t("nodesPage.checksIdle")}</p>
           )}

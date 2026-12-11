@@ -1,4 +1,4 @@
-import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineDetail, EngineIndexRefreshResult, RenderRequest, RenderResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, ScheduledDeploy } from "@/lib/types";
+import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineDetail, EngineIndexRefreshResult, RenderRequest, RenderResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy } from "@/lib/types";
 
 import type { DeploymentEventPage } from "@/lib/operations";
 
@@ -120,6 +120,38 @@ export async function fetchLogs(id: string, n = 200): Promise<{ logs: string }> 
 export async function fetchNodeSignals(id: string, window = 3600, since?: number): Promise<NodeSignalsWindow> {
   const tail = since === undefined ? "" : `&since=${since}`;
   return json<NodeSignalsWindow>(`/nodes/${encodeURIComponent(id)}/signals?window=${window}${tail}`);
+}
+
+/** What the doctor found and did on a node, kept, newest first. `before` is the
+ *  `seq` of the oldest row already held. */
+export async function fetchNodeDoctorHistory(
+  id: string,
+  opts: { limit?: number; before_seq?: number } = {},
+): Promise<DoctorHistoryWindow> {
+  const params = new URLSearchParams();
+  if (opts.limit !== undefined) params.set("limit", String(opts.limit));
+  if (opts.before_seq !== undefined) params.set("before_seq", String(opts.before_seq));
+  const query = params.toString();
+  return json<DoctorHistoryWindow>(`/nodes/${encodeURIComponent(id)}/doctor/history${query ? `?${query}` : ""}`);
+}
+
+/** A node's privileged helper, one reading per unit. */
+export async function fetchNodeHelper(id: string): Promise<NodeHelper> {
+  return json<NodeHelper>(`/nodes/${encodeURIComponent(id)}/helper`);
+}
+
+/** What a node's host reported, newest first (stored by the control plane).
+ *  `before_id` is the previous page's `next_before_id`: only older rows come back. */
+export async function fetchNodeEvents(
+  id: string,
+  opts: { limit?: number; before_id?: number; kind?: string } = {},
+): Promise<NodeEventsWindow> {
+  const params = new URLSearchParams();
+  if (opts.limit !== undefined) params.set("limit", String(opts.limit));
+  if (opts.before_id !== undefined) params.set("before_id", String(opts.before_id));
+  if (opts.kind) params.set("kind", opts.kind);
+  const query = params.toString();
+  return json<NodeEventsWindow>(`/nodes/${encodeURIComponent(id)}/events${query ? `?${query}` : ""}`);
 }
 
 /** The engine's own metrics window for one deployment. Empty with a stated
@@ -607,7 +639,7 @@ export async function fetchImagePresence(ref: string, nodes: string[]): Promise<
 
 // ── Node registry ────────────────────────────────────────────────────────────
 
-import type { AddNodeRequest, AgentUpdateResult, ClusterNode, DiscoverNodesResult, DoctorReport, FabricApplyRequest, FabricApplyResponse, FabricResponse, InstallAgentRequest, InstallReport, NodeFinding, NodeHostKey, NodeOutbound } from "@/lib/types";
+import type { AddNodeRequest, AgentUpdateResult, ClusterNode, DiscoverNodesResult, DoctorReport, FabricApplyRequest, FabricApplyResponse, FabricResponse, InstallAgentRequest, InstallReport, JoinToken, JoinTokenRequest, NodeFinding, NodeHostKey, NodeOutbound } from "@/lib/types";
 
 export async function fetchNodes(signal?: AbortSignal): Promise<ClusterNode[]> {
   return json<ClusterNode[]>("/nodes", { signal });
@@ -627,9 +659,37 @@ export async function removeNode(id: string): Promise<{ removed: boolean; node: 
   return json(`/nodes/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
+/** Mint a join token: one command to run on a new node, no SSH. The token is
+ * in the reply once and is not kept anywhere. */
+export async function createJoinToken(body: JoinTokenRequest): Promise<JoinToken> {
+  return json<JoinToken>("/nodes/join-tokens", { method: "POST", body: JSON.stringify(body) });
+}
+
+/** End a join token nobody has used yet. */
+export async function revokeJoinToken(id: string): Promise<{ revoked: boolean }> {
+  return json(`/nodes/join-tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/** Let a node that is awaiting approval connect. */
+export async function admitNode(id: string): Promise<ClusterNode> {
+  return json<ClusterNode>(`/nodes/${encodeURIComponent(id)}/admit`, { method: "POST" });
+}
+
+/** Refuse a node that is awaiting approval. */
+export async function denyNode(id: string): Promise<{ denied: boolean; node: ClusterNode }> {
+  return json(`/nodes/${encodeURIComponent(id)}/deny`, { method: "POST" });
+}
+
 /** Browse the LAN for peers. Returns an empty list when mDNS is unavailable. */
 export async function discoverNodes(timeout = 3): Promise<DiscoverNodesResult> {
   return json<DiscoverNodesResult>(`/nodes/discover?timeout=${timeout}`);
+}
+
+/** What the background health sweep last found on a node: the doctor's light
+ *  checks. `stale` means the node could not be asked at the last sweep and
+ *  these are its previous findings. */
+export async function fetchNodeHealth(id: string): Promise<NodeHealth> {
+  return json<NodeHealth>(`/nodes/${encodeURIComponent(id)}/health`);
 }
 
 export async function fetchNodeDiagnostics(): Promise<{ findings: NodeFinding[] }> {
@@ -658,11 +718,13 @@ export async function treatNode(
   id: string,
   sudoPassword?: string,
   /** Node clean-ups to change. Naming one is the only way one is changed. */
-  change?: { apply?: string[]; restore?: string[] },
+  change?: { apply?: string[]; restore?: string[]; force?: string[] },
 ): Promise<DoctorReport> {
   const body: Record<string, unknown> = sudoPassword ? { sudo_password: sudoPassword } : {};
   if (change?.apply?.length) body.apply = change.apply;
   if (change?.restore?.length) body.restore = change.restore;
+  // The checks whose gated repair the operator decided to force.
+  if (change?.force?.length) body.force = change.force;
   return json<DoctorReport>(`/nodes/${encodeURIComponent(id)}/doctor`, {
     method: "POST",
     body: JSON.stringify(body),

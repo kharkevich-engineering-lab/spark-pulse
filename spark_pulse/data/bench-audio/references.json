@@ -1,0 +1,17 @@
+{
+  "source": "FLEURS (Conneau et al., 2022), test split, https://huggingface.co/datasets/google/fleurs",
+  "license": "CC BY 4.0, https://creativecommons.org/licenses/by/4.0/",
+  "changes": "converted to 16 kHz mono 16-bit PCM WAV",
+  "clips": {
+    "en": {
+      "file": "en.wav",
+      "fleurs_id": "en_us/10323357556845456822",
+      "text": "The Northern Marianas emergency management office said that there were no damages reported in the nation."
+    },
+    "ru": {
+      "file": "ru.wav",
+      "fleurs_id": "ru_ru/10002861505982796062",
+      "text": "Мадагаскар намного больше других и является самобытным континентом в том, что касается дикой природы."
+    }
+  }
+}

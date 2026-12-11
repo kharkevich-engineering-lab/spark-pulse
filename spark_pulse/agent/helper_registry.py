@@ -17,6 +17,18 @@ from spark_pulse.agent import helper_pb2
 #: The units, by the ``Unit`` enum's names.
 SERVE = "SERVE"
 ACTIONS = "ACTIONS"
+CACHES = "CACHES"
+
+#: Every unit, in the order they are walked, and the systemd service each runs
+#: as. The one list the control plane reads for "every unit": the currency
+#: check, the status report, the restart advice. Held to the helper's own
+#: (``helper/src/units.rs``) by ``tests/test_helper_units.py``.
+UNITS = (SERVE, ACTIONS, CACHES)
+SERVICES = {
+    SERVE: "spark-pulse-helper",
+    ACTIONS: "spark-pulse-actions",
+    CACHES: "spark-pulse-caches",
+}
 ANY = "UNIT_UNSPECIFIED"
 
 
@@ -27,7 +39,7 @@ class ActionDecl:
     name: str  # the request message name, e.g. WriteKernelKnobs
     field: str  # its member of the HelperRequest oneof
     capability: str
-    unit: str  # SERVE, ACTIONS, or UNIT_UNSPECIFIED (either unit)
+    unit: str  # SERVE, ACTIONS, CACHES, or UNIT_UNSPECIFIED (any unit)
     capabilities: tuple[str, ...]
     write_paths: tuple[str, ...]
     disruptive: bool

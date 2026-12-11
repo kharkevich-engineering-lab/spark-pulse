@@ -35,6 +35,7 @@ __all__ = [
     "OFFLINE",
     "SPARK",
     "SPARK_WITH_HELPER",
+    "SPARK_WITHOUT_HELPER",
     "WORKSTATION",
     "FLEETS",
     "fleet_name",
@@ -64,11 +65,41 @@ class NodeProfile:
     #: ``[N/A]`` — a GB10. A number is a card with memory of its own.
     gpu_memory_total_bytes: int | None
     gpu_memory_used_bytes: int | None
-    gpu_power_limit_watts: float
+    #: ``None`` where the driver publishes none: a GB10's NVML answers
+    #: ``NotSupported`` for the limit, and absent is not unlimited.
+    gpu_power_limit_watts: float | None
     container_runtime: str
     runtime_version: str
     rootless: bool
     cdi_devices: tuple[str, ...] = ()
+    #: What NVML reads on this GPU (#251). The Spark's are taken from the
+    #: recorded GB10 fixtures (``agent/tests/fixtures/nvml/``); the workstation
+    #: has no recording (#245 did not run on it), so its figures are plausible
+    #: ones for an idle RTX 3060. ``gpu_source`` is what the agent reports.
+    gpu_utilization_percent: float = 12.0
+    gpu_temperature_celsius: float = 41.0
+    gpu_power_watts: float = 46.5
+    gpu_source: str = "nvml"
+    #: The rest of what the sensor reads (#304), ``None`` where the device
+    #: answers ``NotSupported``. The Spark's come from the GB10 recording; the
+    #: workstation's are #484's and left absent until it has one.
+    gpu_graphics_clock_mhz: int | None = None
+    gpu_graphics_clock_max_mhz: int | None = None
+    gpu_sm_clock_mhz: int | None = None
+    gpu_sm_clock_max_mhz: int | None = None
+    gpu_video_clock_mhz: int | None = None
+    gpu_video_clock_max_mhz: int | None = None
+    gpu_mem_clock_mhz: int | None = None
+    gpu_mem_clock_max_mhz: int | None = None
+    gpu_performance_state: str | None = None
+    #: ``None`` is not measured; ``()`` is measured, none active.
+    gpu_throttle_reasons: tuple[str, ...] | None = None
+    gpu_ecc_corrected: int | None = None
+    gpu_ecc_uncorrected: int | None = None
+    gpu_energy_millijoules: int | None = None
+    gpu_pcie_gen: int | None = None
+    gpu_pcie_width: int | None = None
+    gpu_cuda_driver_version: str | None = None
     #: What ``podman info`` would call the image store, for the disk check.
     store_root: str = ""
     #: ``getconf PAGESIZE`` and ``/proc/buddyinfo``, for the memory shape.
@@ -120,6 +151,12 @@ class NodeProfile:
         ("pswpout", 0),
     )
     extra_facts: dict[str, Any] = field(default_factory=dict)
+    #: False simulates an agent older than the ``tilde_paths`` capability.
+    tilde_paths: bool = True
+    #: The agent user's home, as ``NodeFacts.home``. Replication places a copy
+    #: under it, and an agent that reports facts without one is refused, so
+    #: every profile that reports facts must have one.
+    home: str = "/home/spark"
     #: Whether the node reaches the internet: the Hub and the registries (#295).
     online: bool = True
     #: The privileged helper's units on this node (#249): unit name (``SERVE``,
@@ -134,6 +171,33 @@ class NodeProfile:
     #: Capabilities a running helper knows and cannot offer on this machine, as
     #: ``(capability, reason)``: what its ``Hello`` reports as ``unavailable``.
     helper_unavailable: tuple[tuple[str, str], ...] = ()
+    #: The ``update_mode`` a running helper reports (#356): ``unsigned`` is what
+    #: every release does until signing lands, with root's switch on.
+    helper_update_mode: str = "unsigned"
+    #: The eBPF probes the simulated ``serve`` unit attached (#255), reported as
+    #: capabilities beside its actions'. One that could not attach is a
+    #: ``helper_unavailable`` entry instead, with the kernel's reason.
+    helper_ebpf: tuple[str, ...] = ()
+    #: Whether the sudoers drop-in for the memory writes is installed (#259):
+    #: what `CompactMemory` falls back to when the helper's `actions` unit is
+    #: not running. Every profile has it, as every installed agent does today.
+    memory_sudo: bool = True
+    #: Host events this node's agent ring starts with (#254): dicts with
+    #: ``kind`` and optionally ``source``, ``severity``, ``pid``, ``comm``,
+    #: ``container_id``, ``detail`` and ``time_unix_ms``. Fed to ``GetHostEvents``.
+    #: One with ``source: sensor`` is the GPU sensor's (an Xid, #317) and goes
+    #: into its ring, not the helper's.
+    host_events: tuple[Mapping[str, Any], ...] = ()
+    #: Why the GPU sensor's event watcher is not watching (#317), as the agent
+    #: reports it; empty is watching, for a profile whose ``gpu_source`` is
+    #: ``nvml``.
+    gpu_events_unavailable: str = ""
+    #: What the helper's reclaim probe aggregated over the last minute (#256):
+    #: dicts with ``container_id``, ``kind`` (``reclaim`` / ``compaction``),
+    #: ``count``, ``total_ns`` and ``buckets``. Only a profile whose
+    #: ``helper_ebpf`` names ``ebpf.reclaim`` answers them; every other one says
+    #: why it has none.
+    stall_summaries: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def discrete(self) -> bool:
@@ -147,6 +211,13 @@ class NodeProfile:
         from spark_pulse.mock import agent_node
 
         extra = dict(self.extra_facts)
+        extra.setdefault("home", self.home)
+        # Merged, not defaulted: a profile that names capabilities of its own
+        # still reports the one every current agent does.
+        capabilities = list(extra.get("capabilities") or [])
+        if self.tilde_paths and "tilde_paths" not in capabilities:
+            capabilities.append("tilde_paths")
+        extra["capabilities"] = capabilities
         if self.helper_units:
             from spark_pulse.mock import helper_sim
 
@@ -197,7 +268,23 @@ SPARK = NodeProfile(
     gpu_uuid="GPU-00000000-0000-0000-0000-000000000000",
     gpu_memory_total_bytes=None,
     gpu_memory_used_bytes=None,
-    gpu_power_limit_watts=140.0,
+    # The recording of a GB10 (#245): 57 C, 15.304 W, and no power limit.
+    gpu_power_limit_watts=None,
+    gpu_temperature_celsius=57.0,
+    gpu_power_watts=15.304,
+    # The same recording (gb10-spark-a-user): clocks and their maxima, P0, no
+    # throttle reason active, the energy counter. No memory clock, ECC or
+    # (meaningful) PCIe link: absent.
+    gpu_graphics_clock_mhz=2405,
+    gpu_graphics_clock_max_mhz=3003,
+    gpu_sm_clock_mhz=2405,
+    gpu_sm_clock_max_mhz=3003,
+    gpu_video_clock_mhz=2080,
+    gpu_video_clock_max_mhz=3003,
+    gpu_performance_state="P0",
+    gpu_throttle_reasons=(),
+    gpu_energy_millijoules=50_648_483_783,
+    gpu_cuda_driver_version="13.0",
     container_runtime="docker",
     runtime_version="",
     rootless=False,
@@ -246,6 +333,7 @@ WORKSTATION = NodeProfile(
     gpu_memory_total_bytes=12_288 * MiB,
     gpu_memory_used_bytes=960 * MiB,
     gpu_power_limit_watts=170.0,
+    home="/home/ark",
     container_runtime="podman",
     runtime_version="4.9.3",
     rootless=True,
@@ -291,18 +379,92 @@ WORKSTATION = NodeProfile(
 #: (#295). It reports facts, because its agent was asked and said so.
 OFFLINE = replace(SPARK, name="offline", reports_facts=True, online=False)
 
-#: A Spark whose helper is installed and answering on both units (#249). It
+#: A Spark whose helper is installed and answering on every unit (#249). It
 #: reports facts because that is how its agent says the helper is there.
 SPARK_WITH_HELPER = replace(
     SPARK,
     name="spark-with-helper",
     reports_facts=True,
-    helper_units={"SERVE": "RUNNING", "ACTIONS": "RUNNING"},
+    helper_units={"SERVE": "RUNNING", "ACTIONS": "RUNNING", "CACHES": "RUNNING"},
+    helper_ebpf=("ebpf.oom", "ebpf.reclaim", "ebpf.rdma"),
+    # What the OOM probe saw (#255): the kernel killed a process of a run's
+    # container, and the allocation that triggered it was somebody else's.
+    host_events=(
+        {
+            "kind": "mem.oom_kill",
+            "pid": 4242,
+            "comm": "VLLM::EngineCore",
+            "severity": 3,
+            "container_id": "5f0c1d2e3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+            "detail": {
+                "oom_score_adj": "-998",
+                "rss_bytes": "103079215104",
+                "total_vm_bytes": "125829120000",
+                "trigger_pid": "9150",
+            },
+        },
+        # A direct-reclaim stall of 1.8 s in the same container (#256) ...
+        {
+            "kind": "mem.reclaim_stall",
+            "pid": 4242,
+            "comm": "VLLM::EngineCore",
+            "severity": 2,
+            "container_id": "5f0c1d2e3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+            "detail": {"kind": "reclaim", "duration_ms": "1840"},
+        },
+        # ... and a memory registration the fabric could not pin (#257): the
+        # `reg_mr` ENOMEM that took a cluster down.
+        {
+            "kind": "net.rdma_reg_mr_failed",
+            "pid": 4300,
+            "comm": "python3",
+            "severity": 3,
+            "container_id": "5f0c1d2e3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+            "detail": {
+                "errno": "12",
+                "errno_name": "ENOMEM",
+                "length_bytes": "2147483648",
+                "functions": "ib_umem_get,mlx5_ib_reg_user_mr",
+            },
+        },
+    ),
+    stall_summaries=(
+        {
+            "container_id": "5f0c1d2e3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+            "kind": "reclaim",
+            "count": 5,
+            "total_ns": 2_450_000_000,
+            "buckets": [0] * 12 + [3, 1, 0, 1] + [0] * 16,
+        },
+        {
+            "container_id": "",
+            "kind": "compaction",
+            "count": 2,
+            "total_ns": 3_000_000,
+            "buckets": [0] * 10 + [2] + [0] * 21,
+        },
+    ),
+)
+
+#: A Spark whose agent is current and says no helper is installed: every unit
+#: ``ABSENT`` (#260). The node page and the doctor read that as a node going
+#: without, not as a fault, and the memory writes fall back to the sudo rule.
+SPARK_WITHOUT_HELPER = replace(
+    SPARK,
+    name="spark-without-helper",
+    reports_facts=True,
+    helper_units={"SERVE": "ABSENT", "ACTIONS": "ABSENT", "CACHES": "ABSENT"},
 )
 
 PROFILES = {
     profile.name: profile
-    for profile in (SPARK, SPARK_WITH_HELPER, WORKSTATION, OFFLINE)
+    for profile in (
+        SPARK,
+        SPARK_WITH_HELPER,
+        SPARK_WITHOUT_HELPER,
+        WORKSTATION,
+        OFFLINE,
+    )
 }
 
 #: Profiles chosen per node address, over the environment's default.
@@ -323,7 +485,16 @@ def profile_for(address: str) -> NodeProfile:
     if address in _chosen:
         return _chosen[address]
     default = os.environ.get("SPARK_PULSE_SIM_PROFILE", "").strip().lower()
-    return PROFILES.get(default, SPARK)
+    if not default:
+        return SPARK
+    if default not in PROFILES:
+        # A typo would otherwise run every node as a Spark, and whatever was
+        # meant to be tested against the named machine would pass untested.
+        raise ValueError(
+            f"SPARK_PULSE_SIM_PROFILE={default!r} is not a profile; "
+            f"use one of {', '.join(sorted(PROFILES))}"
+        )
+    return PROFILES[default]
 
 
 #: Which machines a simulated registry holds, as opposed to what each is.

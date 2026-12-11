@@ -20,14 +20,21 @@ as letting the browser change it, and the ones that would be dangerous — or, i
 masked; the raw value leaves this process only in a deployment's environment.
 """
 
+import threading
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import APIRouter, HTTPException
 
-from spark_pulse import tools
+from spark_pulse import cluster, tools
 from spark_pulse.agent.node_tuning import TUNING_IDS
-from spark_pulse.config import config
+from spark_pulse.config import (
+    STALL_EVENT_MS_MAX,
+    STALL_EVENT_MS_MIN,
+    SWEEP_INTERVAL_MAX,
+    SWEEP_INTERVAL_MIN,
+    config,
+)
 from spark_pulse.engines import reset_registry
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -59,7 +66,10 @@ _ALLOWED_SETTING_KEYS = frozenset(
         "engines",
         "docker",
         "mod",
+        "models",
         "memory",
+        "doctor",
+        "image_registry",
     }
 )
 
@@ -93,6 +103,55 @@ _ALLOWED_MOD_KEYS = frozenset({"network_policy"})
 
 _MOD_NETWORK_POLICIES = ("allow", "warn", "deny")
 
+#: The keys the `models:` block may carry: where a download runs, and how a
+#: model is copied from one node to another.
+_ALLOWED_MODELS_KEYS = frozenset({"download_on", "replicate_via"})
+
+_REPLICATE_VIA = ("auto", "rsync", "pull")
+
+#: The keys the `image_registry:` block may carry (#288): where the registry
+#: runs. Its port, address, mode and upstream stay reported, not editable, since
+#: a change to any of them rebuilds the container.
+_ALLOWED_IMAGE_REGISTRY_KEYS = frozenset({"host"})
+
+
+def _checked_registry_host(value: Any) -> str:
+    """``image_registry.host``: ``control``, ``off`` or a registered node's id."""
+    from spark_pulse.tools import registry
+
+    host = "" if value is None else str(value).strip()
+    if not host:
+        # null or empty clears the field back to its default.
+        return ""
+    if host in (registry.HOST_CONTROL, registry.HOST_OFF):
+        return host
+    known = {
+        n.id: n
+        for n in tools.node_registry.admitted_of(tools.node_registry.list_nodes())
+    }
+    node = known.get(host)
+    if node is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"image_registry.host names {host!r}, which is not a registered "
+            "node; use control, off or the id of a node on the Nodes page",
+        )
+    if node.is_control_plane:
+        return registry.HOST_CONTROL
+    if not node.address:
+        raise HTTPException(
+            status_code=400,
+            detail=f"image_registry.host names node {host!r}, which has no agent "
+            "to run a registry yet",
+        )
+    return host
+
+
+#: The keys the `doctor:` block may carry (#271): how often the health sweep
+#: runs, in seconds, 0 being off.
+_ALLOWED_DOCTOR_KEYS = frozenset({"sweep_interval_seconds"})
+
+
 #: The keys the `memory:` block may carry: three booleans, a wait in seconds,
 #: and `node_tuning`, a list of ids from the doctor's catalogue.
 _ALLOWED_MEMORY_KEYS = frozenset(
@@ -102,6 +161,7 @@ _ALLOWED_MEMORY_KEYS = frozenset(
         "launch_wait_seconds",
         "lazy_nccl_communicators",
         "node_tuning",
+        "stall_event_ms",
     }
 )
 
@@ -172,6 +232,14 @@ def _environment_block() -> dict:
         "cors_allowed_origins": config.cors_allowed_origins,
         "auth_enabled": config.auth_enabled,
         "oidc_provider_url": config.oidc_provider_url,
+        "control_agent": config.control_agent,
+        "advertise_url": config.advertise_url,
+        "leader": _leader_block(),
+        # Where settings and secrets are read from (#292), and which fields
+        # *this process's* environment pins. Overrides are per replica, not
+        # shared state: another replica may report a different list.
+        "config_store": "database" if cluster.ha_configured() else "files",
+        "env_overrides": config.env_managed,
         "mcp_enabled": config.mcp_enabled,
         "mcp_path": config.mcp_path,
         "thread_pool_size": config.thread_pool_size,
@@ -185,15 +253,48 @@ def _environment_block() -> dict:
     }
 
 
+def _leader_block() -> dict:
+    """The leader lease as this process sees it (#284): who leads, which term,
+    and whether this replica does. Read from memory, never the database."""
+    from spark_pulse.tools import leadership
+
+    lease = leadership.current()
+    if lease is None:
+        return {
+            "mode": "single",
+            "role": "leader",
+            "holder": "",
+            "url": "",
+            "term": 0,
+            "this_replica": "",
+            "error": "",
+        }
+    return lease.holder_summary()
+
+
 def _image_registry() -> dict:
     """The control node's registry settings, as they resolve right now."""
     try:
         from spark_pulse.tools import registry
 
+        host = registry.resolve_host()
+        reason = registry.unavailable_reason()
+        base = {
+            "host": host,
+            "host_default": registry.default_host(),
+            "host_warning": registry.host_warning(host),
+        }
+        if reason:
+            return {
+                **base,
+                "available": False,
+                "reason": registry.reason_code(reason),
+            }
         resolved = registry.load_settings()
     except Exception:  # pragma: no cover - the report must not fail the page
         return {}
     return {
+        **base,
         "mode": resolved.mode,
         "address": resolved.address,
         "port": resolved.port,
@@ -220,6 +321,7 @@ def _cluster_block() -> dict:
     """
     try:
         nodes = tools.node_registry.list_nodes()
+        # schedulable_of drops an inert control row, so it is never counted.
         live = tools.node_registry.schedulable_of(nodes)
     except Exception:
         # The report must not fail the page: a settings screen that 500s
@@ -229,13 +331,43 @@ def _cluster_block() -> dict:
     control = next((n for n in nodes if n.is_control_plane), None)
     # The control row counts unless it is marked unschedulable; its state is
     # not consulted, since this process is running on it.
-    control_counts = control is None or control.schedulable
+    # With no agent of its own (control-only) this machine runs nothing, so it
+    # never counts, whatever a stale control row from an earlier run says.
+    control_counts = config.control_agent_enabled and (
+        control is None or control.schedulable
+    )
     node_count = len(peers) + (1 if control_counts else 0)
     return {
         "available": node_count >= 2 or config.cluster_enabled,
         "node_count": node_count,
         "forced": config.cluster_enabled,
     }
+
+
+def _checked_download_on(value: Any) -> str:
+    """``models.download_on``: ``control``, ``auto`` or a registered ``node:<id>``."""
+    from spark_pulse.tools import download_target
+
+    if value is None:
+        # null clears the field back to its default.
+        return download_target.MODE_CONTROL
+    try:
+        mode, node_id = download_target.parse_mode(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if mode == "node":
+        known = {
+            n.id
+            for n in tools.node_registry.admitted_of(tools.node_registry.list_nodes())
+        }
+        if node_id not in known:
+            raise HTTPException(
+                status_code=400,
+                detail=f"models.download_on names node {node_id!r}, which is not a "
+                "registered node; use control, auto or node:<id> of a node on "
+                "the Nodes page",
+            )
+    return f"node:{node_id}" if mode == "node" else mode
 
 
 def _settings_response() -> dict:
@@ -256,13 +388,24 @@ def _settings_response() -> dict:
         "engines": config.engines,
         "docker": _docker_block(),
         "mod": {"network_policy": config.mod_network_policy},
+        "models": {
+            "download_on": config.models_download_on,
+            "replicate_via": config.models_replicate_via,
+        },
         "memory": {
             "compact_before_launch": config.memory_compact_before_launch,
             "check_before_launch": config.memory_check_before_launch,
             "launch_wait_seconds": config.memory_launch_wait_seconds,
             "lazy_nccl_communicators": config.memory_lazy_nccl_communicators,
             "node_tuning": config.memory_node_tuning,
+            "stall_event_ms": config.memory_stall_event_ms,
         },
+        "doctor": {
+            "sweep_interval_seconds": config.doctor_sweep_interval_seconds,
+        },
+        # What is stored, not what resolves: an empty host is "the default for
+        # this install", and saving another setting must not pin it.
+        "image_registry": {"host": str(config.image_registry.get("host") or "")},
         "env_managed": config.env_managed,
         "environment": _environment_block(),
         "cluster": _cluster_block(),
@@ -329,6 +472,21 @@ def update_settings(req: dict):
                 f"{', '.join(_MOD_NETWORK_POLICIES)}",
             )
         incoming["mod"] = block
+    if "models" in incoming:
+        block = _checked_block("models", incoming["models"], _ALLOWED_MODELS_KEYS)
+        if "download_on" in block:
+            block["download_on"] = _checked_download_on(block["download_on"])
+        if "replicate_via" in block:
+            # null clears the field back to its default.
+            via = "auto" if block["replicate_via"] is None else block["replicate_via"]
+            if via not in _REPLICATE_VIA:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"models.replicate_via must be one of "
+                    f"{', '.join(_REPLICATE_VIA)}",
+                )
+            block["replicate_via"] = via
+        incoming["models"] = block
     if "memory" in incoming:
         block = _checked_block("memory", incoming["memory"], _ALLOWED_MEMORY_KEYS)
         tuning = block.get("node_tuning")
@@ -360,10 +518,22 @@ def update_settings(req: dict):
                     detail="memory.launch_wait_seconds must be whole seconds "
                     "from 0 to 3600",
                 )
+        if "stall_event_ms" in block:
+            stall = block["stall_event_ms"]
+            if (
+                isinstance(stall, bool)
+                or not isinstance(stall, int)
+                or not STALL_EVENT_MS_MIN <= stall <= STALL_EVENT_MS_MAX
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="memory.stall_event_ms must be whole milliseconds "
+                    f"from {STALL_EVENT_MS_MIN} to {STALL_EVENT_MS_MAX}",
+                )
         wrong = sorted(
             k
             for k, v in block.items()
-            if k not in ("node_tuning", "launch_wait_seconds")
+            if k not in ("node_tuning", "launch_wait_seconds", "stall_event_ms")
             and not isinstance(v, bool)
         )
         if wrong:
@@ -373,8 +543,49 @@ def update_settings(req: dict):
             )
         incoming["memory"] = block
 
+    if "doctor" in incoming:
+        block = _checked_block("doctor", incoming["doctor"], _ALLOWED_DOCTOR_KEYS)
+        if "sweep_interval_seconds" in block:
+            every = block["sweep_interval_seconds"]
+            if (
+                isinstance(every, bool)
+                or not isinstance(every, int)
+                or not (every == 0 or SWEEP_INTERVAL_MIN <= every <= SWEEP_INTERVAL_MAX)
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="doctor.sweep_interval_seconds must be 0 (off) or whole "
+                    f"seconds from {SWEEP_INTERVAL_MIN} to {SWEEP_INTERVAL_MAX}",
+                )
+        incoming["doctor"] = block
+
+    if "image_registry" in incoming:
+        block = _checked_block(
+            "image_registry", incoming["image_registry"], _ALLOWED_IMAGE_REGISTRY_KEYS
+        )
+        # The block is replaced whole by `config.update`, so what is not
+        # editable here is carried over from what is stored.
+        merged = dict(config.image_registry)
+        if "host" in block:
+            host = _checked_registry_host(block["host"])
+            if host:
+                merged["host"] = host
+            else:
+                merged.pop("host", None)
+        incoming["image_registry"] = merged
+
+    host_before = tools.registry.resolve_host() if "image_registry" in incoming else ""
     before = tools.outbound.current_probe()
     config.update(**incoming)
+    if host_before and tools.registry.resolve_host() != host_before:
+        # The registry moves in the background: stopping one and starting
+        # another pulls an image and can take a while, and the PUT is a form save.
+        threading.Thread(
+            target=tools.registry.converge,
+            args=(host_before,),
+            name="registry-converge",
+            daemon=True,
+        ).start()
     # A setting that newly reads (or stops reading) a node's reachability
     # starts or stops the checks on connected agents, with no reconnect.
     tools.outbound.apply_in_background(before, tools.outbound.current_probe())

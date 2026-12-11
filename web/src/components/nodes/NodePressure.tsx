@@ -36,6 +36,15 @@ export function mergeSignals(
   return { ...next, series: [...prev.series, ...fresh].slice(-cap) };
 }
 
+/** The codes the server answers instead of a sentence. */
+const REASON_CODES = ["unreachable", "no_psi", "no_sample", "agent_old", "no_data"];
+
+/** A server reason code as the operator's language; any other text as it is. */
+export function reasonText(reason: string | null | undefined, t: Translator["t"]): string | null {
+  if (!reason) return null;
+  return REASON_CODES.includes(reason) ? t(`pressure.reasons.${reason}`) : reason;
+}
+
 export function pressureSeries(w: NodeSignalsWindow, t: Translator["t"]): HealthSeries[] {
   const s = w.series;
   const breaks = s.filter((x) => x.counter_reset || x.gap).map((x) => x.t * 1000);
@@ -59,6 +68,20 @@ export function pressureSeries(w: NodeSignalsWindow, t: Translator["t"]): Health
       samples: points(s, (x) => x.reclaim_stalls_per_minute),
       breaks,
     },
+    {
+      label: t("pressure.reclaimStallMs"),
+      unit: "ms",
+      color: "var(--color-danger)",
+      samples: points(s, (x) => x.reclaim_stall_ms_per_min ?? null),
+      breaks,
+    },
+    {
+      label: t("pressure.compactionStallMs"),
+      unit: "ms",
+      color: "var(--color-info)",
+      samples: points(s, (x) => x.compaction_stall_ms_per_min ?? null),
+      breaks,
+    },
   ].filter((series) => series.samples.length > 0);
 }
 
@@ -78,7 +101,9 @@ export default function NodePressure({ window: w, loading = false }: NodePressur
   }
   // Counters can still flow when PSI is off; the chart then has the stalls only.
   const series = pressureSeries(w, t);
-  const reason = !w.available ? (w.detail ?? t("pressure.unreadable")) : null;
+  const reason = !w.available
+    ? [reasonText(w.reason, t), w.detail].filter(Boolean).join(": ") || t("pressure.unreadable")
+    : null;
   return (
     <div className="space-y-2" data-testid="node-pressure">
       {reason && (
@@ -92,6 +117,21 @@ export default function NodePressure({ window: w, loading = false }: NodePressur
       )}
       {series.length > 0 && (
         <HealthHistoryChart bare series={series} caption={t("pressure.volatileCaption")} />
+      )}
+      {!reason && w.stalls && !w.stalls.available && (
+        <p data-testid="node-stalls-unavailable" className="text-[12.5px] text-muted">
+          {t("pressure.stallsUnavailable", { reason: reasonText(w.stalls.reason, t) ?? t("pressure.unreadable") })}
+        </p>
+      )}
+      {!reason && w.stalls?.available && w.stalls.compaction && (
+        <p data-testid="node-compaction-unavailable" className="text-[12.5px] text-muted">
+          {t("pressure.compactionUnavailable", { reason: w.stalls.compaction })}
+        </p>
+      )}
+      {!reason && w.stalls?.available && w.stalls.degraded && (
+        <p data-testid="node-stalls-degraded" className="text-[12.5px] text-warn">
+          {t("pressure.stallsDegraded", { reason: w.stalls.degraded })}
+        </p>
       )}
       {!reason && w.detail && (
         <p data-testid="node-pressure-note" className="text-[12.5px] text-muted">

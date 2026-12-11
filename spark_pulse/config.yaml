@@ -1,4 +1,9 @@
 auth_enabled: false
+control_plane:
+  # `auto` runs an agent for this machine and registers it as the control node.
+  # `off` is a control-only deployment: no local agent, no control node row,
+  # every GPU node an agent-only peer. Env SPARK_PULSE_CONTROL_AGENT wins.
+  agent: auto
 # Offers recipes marked `cluster_only`. The recipes page reads it.
 cluster_enabled: false
 benchmarking_enabled: false
@@ -67,10 +72,31 @@ memory:
   # Experimental, torch 2.16+: ranks of a multi-node run get
   # TORCH_DIST_USE_NCCL2=0 so NCCL communicators are made lazily.
   lazy_nccl_communicators: false
+  # A single direct-reclaim or compaction stall at least this many milliseconds
+  # long is recorded as a node event (needs the helper's eBPF probe); shorter
+  # ones are only counted. 100 to 60000.
+  stall_event_ms: 500
   # Which node clean-ups the doctor checks (desktop, bluetooth, printing, snapd,
   # dgx_dashboard, fwupd_refresh, watermark_boost). Checking is all this does:
   # a node is changed only when an operator applies one from its doctor.
   node_tuning: []
+
+# ── Doctor ───────────────────────────────────────────────────────────────────
+doctor:
+  # How often the health sweep asks every node for the doctor's light checks
+  # (one read per node, never SSH, never a repair). 0 turns it off; otherwise
+  # 60 to 86400.
+  sweep_interval_seconds: 600
+
+# ── Models ───────────────────────────────────────────────────────────────────
+models:
+  # Where a download runs. "control" (the default): this machine, as it always
+  # did; nothing then asks a node whether it reaches the Hub. "auto":
+  # this machine when it has an agent and room; else the node the run will
+  # start on; else the node with the most free disk that reaches the Hub.
+  # "node:<id>" pins one registered node. A node downloads through its own
+  # agent, and the Hub token goes to that node only.
+  download_on: control
 
 # ── Image registry (control node) ────────────────────────────────────────────
 # Images are seeded into a registry on the control node and pulled from there

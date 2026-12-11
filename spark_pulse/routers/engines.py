@@ -17,7 +17,26 @@ from spark_pulse.engines import (
     get_registry,
 )
 
+from spark_pulse.engines.registry import engine_class
+
 router = APIRouter(prefix="/api/engines", tags=["engines"])
+
+
+def _summary(spec: Any) -> dict[str, Any]:
+    """``spec.summary()`` with ``capabilities.serves`` as what the engine serves.
+
+    The spec's own list is empty for every engine whose renderer makes the
+    claim, which is most of them, and an empty list reads as "serves
+    nothing". What a caller wants is the answer ``Engine.supports`` gives:
+    the spec's kinds when it lists any, the renderer's otherwise.
+    """
+    summary = spec.summary()
+    try:
+        serves = sorted(engine_class(spec)(spec).serves)
+    except EngineNotFound:  # a renderer this build lacks: the spec's word only
+        serves = list(spec.capabilities.serves)
+    summary["capabilities"] = {**summary["capabilities"], "serves": serves}
+    return summary
 
 
 class RenderNode(BaseModel):
@@ -67,7 +86,7 @@ def list_engines():
         "indexes_env_managed": config.engine_indexes_env_managed,
         "engines": [
             {
-                **spec.summary(),
+                **_summary(spec),
                 "enabled": registry.enabled(spec.engine),
                 "available": spec.available,
                 "usable": registry.usable(spec),
@@ -154,7 +173,7 @@ def get_engine(engine: str, variant: str = "default"):
     except EngineNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {
-        **spec.summary(),
+        **_summary(spec),
         "enabled": registry.enabled(spec.engine),
         "available": spec.available,
         "usable": registry.usable(spec),

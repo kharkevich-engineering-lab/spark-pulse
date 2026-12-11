@@ -33,9 +33,46 @@ from spark_pulse.tools.docker import (
     split_ref,
 )
 
-
 #: When this process started, so simulated counters have somewhere to count from.
 _SIMULATION_STARTED = time.time()
+
+
+#: ``NodeProfile`` attribute -> ``GpuStat`` field, for what the NVML sensor
+#: alone reads (#304).
+_NVML_PROFILE_FIELDS = (
+    ("gpu_graphics_clock_mhz", "graphics_clock_mhz"),
+    ("gpu_graphics_clock_max_mhz", "graphics_clock_max_mhz"),
+    ("gpu_sm_clock_mhz", "sm_clock_mhz"),
+    ("gpu_sm_clock_max_mhz", "sm_clock_max_mhz"),
+    ("gpu_video_clock_mhz", "video_clock_mhz"),
+    ("gpu_video_clock_max_mhz", "video_clock_max_mhz"),
+    ("gpu_mem_clock_mhz", "mem_clock_mhz"),
+    ("gpu_mem_clock_max_mhz", "mem_clock_max_mhz"),
+    ("gpu_performance_state", "performance_state"),
+    ("gpu_ecc_corrected", "ecc_corrected"),
+    ("gpu_ecc_uncorrected", "ecc_uncorrected"),
+    ("gpu_energy_millijoules", "energy_millijoules"),
+    ("gpu_pcie_gen", "pcie_gen"),
+    ("gpu_pcie_width", "pcie_width"),
+    ("gpu_cuda_driver_version", "cuda_driver_version"),
+)
+
+
+def _nvml_fields(gpu: Any, profile: Any) -> None:
+    """Fill what the profile's sensor measured and leave the rest absent, as
+    the agent does for a ``NotSupported`` call: never a zero."""
+    if profile.gpu_source != "nvml":
+        return
+    for attr, name in _NVML_PROFILE_FIELDS:
+        value = getattr(profile, attr)
+        if value is not None:
+            setattr(gpu, name, value)
+    if profile.driver_version:
+        gpu.driver_version = profile.driver_version
+    if profile.gpu_throttle_reasons is not None:
+        # SetInParent keeps an empty list present: measured, none active.
+        gpu.throttle_reasons.SetInParent()
+        gpu.throttle_reasons.active.extend(profile.gpu_throttle_reasons)
 
 
 def _psi(line: tuple[float, float, float, int]) -> dict[str, Any]:
@@ -71,8 +108,8 @@ class MockContainer:
     #: keepalive container outlives the engine inside it — that is the whole
     #: of the failure ``native_runtime.serve_process_alive`` exists to catch —
     #: so a simulation that could not show a live container with a dead serve
-    #: process could not show the bug either. Flip it to ``False`` and the
-    #: liveness probe below answers the way a real ``pgrep`` would.
+    #: process could not show the bug either. Flip it to ``False`` and
+    #: ``MockDockerService.probe_serve_process`` answers *no such process*.
     serve_process_running: bool = True
     #: Docker's ``--user``, as resolved by the service before the call.
     user: str | None = None
@@ -118,13 +155,6 @@ class MockContainer:
         text = command if isinstance(command, str) else " ".join(command)
         self.executed_commands.append(text)
         self.executed_as.append((text, user))
-        if "pgrep -f" in text:
-            # A liveness probe is a question, not a command: the answer is the
-            # exit code, and nothing of it reaches ``docker logs`` — an exec's
-            # output does not on a real daemon either.
-            code = 0 if self.serve_process_running else 1
-            out = b"1\n" if code == 0 else b""
-            return MockExecResult(exit_code=code, output=(out, None) if demux else out)
         self.log_lines.append(f"[mock] exec: {text}")
         output = f"{text.split()[-1] if text else ''}\n".encode()
         return MockExecResult(exit_code=0, output=(output, None) if demux else output)
@@ -546,6 +576,12 @@ class MockDockerService(DockerService):
             repo: {rev: list(files) for rev, files in revisions.items()}
             for repo, revisions in _models.simulated_snapshots().items()
         }
+        #: The completion marker beside each repository, as its agent would
+        #: list it: what a filtered download or a replica wrote.
+        self.snapshot_markers: dict[str, str] = {}
+        #: Downloads asked of this node (#287) and serves it holds open (#294).
+        self.downloads: list[dict] = []
+        self.serves: dict[str, dict] = {}
         #: Processes a caller asked this node to signal.
         self.terminated: list[tuple[int, bool]] = []
         self.fabric_applied: list = []
@@ -557,6 +593,36 @@ class MockDockerService(DockerService):
         self.helper_overrides: dict[str, str] = {}
         #: Every request relayed to a helper unit: ``(unit name, action)``.
         self.helper_calls: list[tuple[str, str]] = []
+        #: This simulated agent's ring of host events (#254), the real one's
+        #: semantics: one ``seq`` and one ``boot_epoch`` whatever the source.
+        #: The simulated *helper's* own ring: events put there with
+        #: :meth:`emit_host_event`. It is the helper's, so an agent restart
+        #: does not empty it, and its epoch changes only when the helper does
+        #: (:meth:`restart_helper`).
+        self.helper_ring: list[tuple[int, Any]] = []
+        self.helper_epoch = int(time.time() * 1000) % 10**9 + 1
+        self.helper_last_seq = 0
+        #: The agent's ring (the real one's semantics): one ``seq`` and one
+        #: ``boot_epoch`` whatever the source, entries ``(seq, event, source,
+        #: source_epoch, source_seq)``, fed from the helper's ring by a cursor.
+        self.host_ring: list[tuple[int, Any, str, int, int]] = []
+        self.host_ring_last_seq = 0
+        self.host_ring_capacity = 1000
+        self.host_ring_epoch = int(time.time() * 1000)
+        self.host_ring_seeded = False
+        self.helper_cursor = 0
+        self.helper_epoch_seen: int | None = None
+        #: The simulated GPU sensor's event ring (#317): ``source: sensor``
+        #: events (an Xid with :meth:`emit_xid`), numbered by the sensor and
+        #: read by the agent from its own cursor, as the helper's ring is.
+        self.sensor_ring: list[tuple[int, Any]] = []
+        self.sensor_epoch = int(time.time() * 1000) % 10**9 + 2
+        self.sensor_last_seq = 0
+        self.sensor_cursor = 0
+        self.sensor_epoch_seen: int | None = None
+        #: Why the sensor is not watching, set with :meth:`set_sensor_down`;
+        #: ``None`` leaves it to the profile.
+        self.sensor_down: str | None = None
         #: This node's own caches: ``~``-relative path -> (bytes, files).
         #: One table per simulated machine, because that is the property the
         #: real thing has and the one the page is about — two nodes hold two
@@ -565,7 +631,9 @@ class MockDockerService(DockerService):
 
     # ── Beyond containers: what the agent answers about its machine ──────
 
-    def get_node_stats(self, include: Sequence[str] = ()) -> Any:
+    def get_node_stats(
+        self, include: Sequence[str] = (), stall_event_ms: int = 0
+    ) -> Any:
         """This simulated node's live stats, in the protocol's own shape.
 
         The numbers are a DGX Spark's: one GB10 reporting ``[N/A]`` for GPU
@@ -594,14 +662,17 @@ class MockDockerService(DockerService):
             stats.buddy.free_blocks.extend(
                 memory_shape.parse_buddyinfo(profile.buddyinfo)
             )
+        stats.gpu_source = profile.gpu_source
         gpu = stats.gpus.add()
         gpu.index = 0
         gpu.name = profile.gpu_name
         gpu.uuid = profile.gpu_uuid
-        gpu.utilization_percent = 12.0
-        gpu.temperature_celsius = 41.0
-        gpu.power_watts = 46.5
-        gpu.power_limit_watts = profile.gpu_power_limit_watts
+        gpu.utilization_percent = profile.gpu_utilization_percent
+        gpu.temperature_celsius = profile.gpu_temperature_celsius
+        gpu.power_watts = profile.gpu_power_watts
+        if profile.gpu_power_limit_watts is not None:
+            gpu.power_limit_watts = profile.gpu_power_limit_watts
+        _nvml_fields(gpu, profile)
         if profile.gpu_memory_total_bytes is not None:
             used = profile.gpu_memory_used_bytes or 0
             gpu.memory_total_bytes = profile.gpu_memory_total_bytes
@@ -639,6 +710,7 @@ class MockDockerService(DockerService):
             if "gpus" not in include:
                 del stats.gpus[:]
                 del stats.processes[:]
+                stats.gpu_source = ""
             if "memory" not in include:
                 stats.ClearField("memory")
             if "buddy" not in include:
@@ -651,7 +723,37 @@ class MockDockerService(DockerService):
             if "proc_pressure" not in include:
                 stats.ClearField("pressure")
                 stats.vm_counters.clear()
+        if "stalls" in include:
+            self._simulated_stalls(stats, profile)
         return stats
+
+    def _simulated_stalls(self, stats: Any, profile: Any) -> None:
+        """The agent's ``stalls`` section (#256): what the helper's reclaim probe
+        answered, or ``stalls: <reason>`` when it cannot. Never a zero."""
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.mock import helper_sim
+
+        state = self._helper_state("SERVE")
+        if state != "RUNNING":
+            stats.unavailable.append(
+                f"stalls: the helper's serve unit is {state.lower()}"
+            )
+            return
+        answer = helper_sim.stall_summaries_for(profile)
+        if answer.unavailable:
+            stats.unavailable.append(f"stalls: {answer.unavailable}")
+            return
+        for summary in answer.summaries:
+            stats.stalls.append(
+                pb.StallSummary(
+                    container_id=summary.container_id,
+                    kind=summary.kind,
+                    count=summary.count,
+                    total_ns=summary.total_ns,
+                    buckets=list(summary.buckets),
+                )
+            )
+        stats.stalls_window_seconds = answer.window_seconds
 
     def _simulated_gpu_processes(self) -> list[Any]:
         """One GPU process per running managed container, plus one stray.
@@ -698,6 +800,21 @@ class MockDockerService(DockerService):
         result = pb.MemoryCompaction(
             dropped_caches=bool(drop_caches), compacted=bool(compact)
         )
+        # Which path wrote: the helper when its `actions` unit is running, else
+        # the sudoers drop-in, else nothing (#259).
+        if self._helper_state("ACTIONS") == "RUNNING":
+            result.via = "helper"
+            self._compact_through_helper(drop_caches, compact)
+        elif profile.memory_sudo:
+            result.via = "sudo"
+        else:
+            result.via = "none"
+            result.dropped_caches = False
+            result.compacted = False
+            result.detail = (
+                "drop_caches: sudo rule missing; reinstall the agent to add it"
+            )
+            return result
         if not compact or not profile.buddyinfo:
             return result
         counts = memory_shape.parse_buddyinfo(profile.buddyinfo)
@@ -716,6 +833,220 @@ class MockDockerService(DockerService):
         result.after.page_size_bytes = page
         result.after.free_blocks.extend(folded)
         return result
+
+    def _compact_through_helper(self, drop_caches: bool, compact: bool) -> None:
+        """The request the agent would relay to the `actions` unit, answered by
+        the simulated helper so its files and its call log show it."""
+        from spark_pulse.agent import helper_pb2
+        from spark_pulse.mock import helper_sim, profiles
+
+        request = helper_pb2.HelperRequest(
+            id=1,
+            write_kernel_knobs=helper_pb2.WriteKernelKnobs(
+                drop_caches=3 if drop_caches else 0, compact_memory=bool(compact)
+            ),
+        )
+        self.helper_calls.append(("ACTIONS", "write_kernel_knobs"))
+        helper_sim.dispatch(
+            helper_pb2.ACTIONS,
+            request.SerializeToString(),
+            profiles.profile_for(self.address),
+            helper_sim.node_for(self.address),
+        )
+
+    def emit_host_event(self, kind: str, **fields: Any) -> int:
+        """Put an event into the simulated helper's ring, as the helper would,
+        or into the GPU sensor's when ``source`` is ``sensor`` (#317).
+
+        Returns the source's own position for it (its source ``seq``).
+        ``fields`` are the ``HostEvent`` fields (``source``, ``severity``,
+        ``pid``, ``comm``, ``container_id``, ``detail``, ``time_unix_ms``).
+        """
+        from spark_pulse.agent import helper_pb2
+
+        self._seed_host_ring()
+        detail = fields.pop("detail", None) or {}
+        event = helper_pb2.HostEvent(
+            kind=kind,
+            source=fields.pop("source", "helper"),
+            time_unix_ms=fields.pop("time_unix_ms", int(time.time() * 1000)),
+            **fields,
+        )
+        for key, value in detail.items():
+            event.detail[str(key)] = str(value)
+        if event.source == "sensor":
+            self.sensor_last_seq += 1
+            self.sensor_ring.append((self.sensor_last_seq, event))
+            return self.sensor_last_seq
+        self.helper_last_seq += 1
+        self.helper_ring.append((self.helper_last_seq, event))
+        return self.helper_last_seq
+
+    def emit_xid(self, code: int, gpu: int = 0) -> int:
+        """An Xid error from the simulated GPU sensor, as its watcher records
+        one (#317): ``gpu.xid``, ``source: sensor``, the code in ``detail``."""
+        return self.emit_host_event(
+            "gpu.xid",
+            source="sensor",
+            severity=3,
+            detail={"xid": str(code), "gpu": str(gpu)},
+        )
+
+    def restart_sensor(self) -> None:
+        """A sensor restart: its ring is gone and its epoch is a new one."""
+        self.sensor_ring = []
+        self.sensor_last_seq = 0
+        self.sensor_epoch += 1
+
+    def set_sensor_down(self, reason: str | None) -> None:
+        """Make the simulated sensor not watching, with ``reason`` (``None``
+        gives it back to the profile)."""
+        self.sensor_down = reason
+
+    def _sensor_unavailable(self) -> str:
+        """Why the sensor is not watching; empty while it is."""
+        from spark_pulse.mock import profiles
+
+        if self.sensor_down is not None:
+            return self.sensor_down
+        profile = profiles.profile_for(self.address)
+        if profile.gpu_events_unavailable:
+            return profile.gpu_events_unavailable
+        if profile.gpu_source != "nvml":
+            return "the GPU sensor (spark-pulse-helper) is not beside the agent"
+        return ""
+
+    def restart_host_ring(self) -> None:
+        """An agent restart: a new epoch and seqs from 1, the agent's ring
+        gone. The helper's ring is not the agent's, so it is still there and
+        the new agent reads it again from the start."""
+        self.host_ring = []
+        self.host_ring_last_seq = 0
+        self.host_ring_epoch += 1
+        self.host_ring_seeded = True
+        self.helper_cursor = 0
+        self.helper_epoch_seen = None
+        self.sensor_cursor = 0
+        self.sensor_epoch_seen = None
+
+    def restart_helper(self) -> None:
+        """A helper restart: its ring is gone and its epoch is a new one."""
+        self.helper_ring = []
+        self.helper_last_seq = 0
+        self.helper_epoch += 1
+
+    def _seed_host_ring(self) -> None:
+        from spark_pulse.mock import profiles
+
+        if self.host_ring_seeded:
+            return
+        self.host_ring_seeded = True
+        for event in profiles.profile_for(self.address).host_events:
+            self.emit_host_event(**dict(event))
+
+    def _pump_helper(self) -> None:
+        """What the agent does on every ask: read the helper's ring from its
+        own cursor and stamp what is new."""
+        if self.helper_epoch_seen is not None and (
+            self.helper_epoch_seen != self.helper_epoch
+        ):
+            # The helper restarted: what it held past our cursor is gone, and
+            # that is a record in the ring with a seq of its own, as the real
+            # agent writes it.
+            self._push_host_event(
+                self._gap_event("source_restart"),
+                "helper:gap",
+                self.helper_epoch,
+                1,
+            )
+            self.helper_cursor = 0
+        self.helper_epoch_seen = self.helper_epoch
+        for seq, event in self.helper_ring:
+            if seq <= self.helper_cursor:
+                continue
+            self._push_host_event(event, "helper", self.helper_epoch, seq)
+            self.helper_cursor = seq
+
+    def _pump_sensor(self) -> None:
+        """The same for the GPU sensor's ring (#317). A sensor that is not
+        watching is not read: its ring is not what the agent would see."""
+        if self._sensor_unavailable():
+            return
+        if self.sensor_epoch_seen is not None and (
+            self.sensor_epoch_seen != self.sensor_epoch
+        ):
+            self._push_host_event(
+                self._gap_event("source_restart"),
+                "sensor:gap",
+                self.sensor_epoch,
+                1,
+            )
+            self.sensor_cursor = 0
+        self.sensor_epoch_seen = self.sensor_epoch
+        for seq, event in self.sensor_ring:
+            if seq <= self.sensor_cursor:
+                continue
+            self._push_host_event(event, "sensor", self.sensor_epoch, seq)
+            self.sensor_cursor = seq
+
+    def _push_host_event(
+        self, event: Any, source: str, source_epoch: int, source_seq: int
+    ) -> None:
+        self.host_ring_last_seq += 1
+        self.host_ring.append(
+            (self.host_ring_last_seq, event, source, source_epoch, source_seq)
+        )
+        if len(self.host_ring) > self.host_ring_capacity:
+            self.host_ring.pop(0)
+
+    @staticmethod
+    def _gap_event(reason: str) -> Any:
+        from spark_pulse.agent import helper_pb2
+
+        event = helper_pb2.HostEvent(
+            kind="gap", source="agent", time_unix_ms=int(time.time() * 1000)
+        )
+        event.detail["reason"] = reason
+        return event
+
+    def get_host_events(
+        self, after_seq: int = 0, max_events: int = 0, boot_epoch: int = 0
+    ) -> Any:
+        """The ring's answer, with the real agent's cursor and gap rules."""
+        from spark_pulse.agent import agent_pb2 as pb
+
+        self._seed_host_ring()
+        self._pump_helper()
+        self._pump_sensor()
+        if boot_epoch and boot_epoch != self.host_ring_epoch:
+            after_seq = 0
+        page = min(max_events or 200, 1000)
+        oldest = self.host_ring[0][0] if self.host_ring else None
+        dropped = oldest is not None and oldest > after_seq + 1
+        picked = [row for row in self.host_ring if row[0] > after_seq][:page]
+        next_seq = picked[-1][0] if picked else min(after_seq, self.host_ring_last_seq)
+        answer = pb.HostEvents(
+            next_seq=next_seq,
+            boot_epoch=self.host_ring_epoch,
+            gap=dropped,
+        )
+        down = self._sensor_unavailable()
+        answer.sources.add(
+            source="sensor",
+            state=(
+                pb.HostEventSource.NOT_WATCHING if down else pb.HostEventSource.WATCHING
+            ),
+            reason=down,
+        )
+        for seq, event, source, source_epoch, source_seq in picked:
+            answer.events.add(
+                seq=seq,
+                event=event,
+                source=source,
+                source_epoch=source_epoch,
+                source_seq=source_seq,
+            )
+        return answer
 
     def scan_cache(self, paths: Any) -> Any:
         """Measure this simulated node's caches, from its own table.
@@ -816,23 +1147,130 @@ class MockDockerService(DockerService):
         interfaces: list[tuple[str, str, str, int]],
         peers: list[tuple[str, str]],
     ) -> Any:
-        """Apply the fabric on a simulated node.
+        """Apply the fabric on a simulated node, as its agent would (#306).
 
-        There is no real nmcli here, so the ports are recorded as applied
-        exactly as asked and every peer answers — the flow is exercised end to
-        end without a network. A test that wants a failure overrides this.
+        With the ``actions`` unit RUNNING and offering the action, each port
+        goes to the simulated helper, one ``ConfigureFabricPort`` per interface
+        with no connection name, and ``via`` is ``helper``; a refusal raises
+        and is not retried over sudo. Without one the sudo path stands in: the
+        ports are recorded as applied exactly as asked and ``via`` is ``sudo``.
+        Either way every peer answers, so the flow is exercised end to end
+        without a network. A test that wants a failure overrides this.
         """
         from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent import helper_pb2
+        from spark_pulse.agent.errors import NodeOperationError
+        from spark_pulse.mock import helper_sim, profiles
 
-        self.fabric_applied = list(interfaces)
+        steps = [f"configured {len(interfaces)} port(s) via nmcli (simulated)"]
+        via = "sudo"
+        error = ""
+        changed: list[str] = []  # touched: finished, plus the one that failed
+        applied = [netdev for netdev, _n, _c, _m in interfaces]
+        offered = helper_sim.capabilities_for(
+            helper_pb2.ACTIONS, profiles.profile_for(self.address)
+        )
+        if (
+            self._helper_state("ACTIONS") == "RUNNING"
+            and "action.configure_fabric_port" in offered
+        ):
+
+            def call(netdev: str, cidr: str, mtu: Any, validate_only: bool) -> Any:
+                answer = self.invoke_helper(
+                    helper_pb2.ACTIONS,
+                    helper_pb2.HelperRequest(
+                        id=1,
+                        configure_fabric_port=helper_pb2.ConfigureFabricPort(
+                            netdev=netdev,
+                            cidr=cidr,
+                            mtu=int(mtu),
+                            validate_only=validate_only,
+                        ),
+                    ).SerializeToString(),
+                )
+                reply = helper_pb2.HelperReply.FromString(answer.reply)
+                if reply.WhichOneof("outcome") == "failure":
+                    kind = helper_pb2.FailureKind.Name(reply.failure.kind)
+                    # Only INVALID_ARGUMENT is a verdict on the request; every
+                    # other kind is the helper being unable (as the agent reads
+                    # it), PARTIAL being one that changed something first.
+                    raise NodeOperationError(
+                        self.address or "simulated",
+                        (
+                            "HelperRefused"
+                            if reply.failure.kind == helper_pb2.INVALID_ARGUMENT
+                            else (
+                                "HelperPartial"
+                                if reply.failure.kind == helper_pb2.PARTIAL
+                                else "HelperUnable"
+                            )
+                        ),
+                        f"the helper refused {netdev} ({kind}): {reply.failure.detail}",
+                    )
+                return reply.fabric_port
+
+            def never_reached(exc: NodeOperationError) -> bool:
+                return exc.error_type == "HelperNotDelivered"
+
+            via = "helper"
+            try:
+                # Every port is checked before any is changed. A check changes
+                # nothing, so a helper that is not there is simply not used.
+                for netdev, _name, cidr, mtu in interfaces:
+                    call(netdev, cidr, mtu, True)
+            except NodeOperationError as exc:
+                # Only the helper saying no is final: a check changes nothing,
+                # so any other failure of it just means it is not used.
+                if exc.error_type == "HelperRefused":
+                    raise
+                via = "sudo"
+            if via == "helper":
+                steps = []
+                applied = []
+                for index, (netdev, _name, cidr, mtu) in enumerate(interfaces):
+                    try:
+                        steps.extend(call(netdev, cidr, mtu, False).steps)
+                    except NodeOperationError as exc:
+                        if exc.error_type == "HelperRefused" and not changed:
+                            raise
+                        if (
+                            never_reached(exc) or exc.error_type == "HelperUnable"
+                        ) and not changed:
+                            via = "sudo"
+                            steps = [
+                                f"configured {len(interfaces)} port(s) via nmcli (simulated)"
+                            ]
+                            applied = [i[0] for i in interfaces]
+                            break
+                        # Past validation: this port may be half-configured.
+                        unattempted = [i[0] for i in interfaces[index + 1 :]]
+                        error = (
+                            f"{exc.error_message}; ports changed before it: "
+                            f"{', '.join(changed) or 'none'}; not attempted: "
+                            f"{', '.join(unattempted) or 'none'}"
+                        )
+                        # Only a PARTIAL failure or a transport loss after
+                        # delivery marks the port; a refusal before any change
+                        # (or a connect that failed) does not.
+                        if exc.error_type not in (
+                            "HelperNotDelivered",
+                            "HelperUnable",
+                            "HelperRefused",
+                        ):
+                            error += f"; {netdev} may be half-configured"
+                            changed.append(netdev)
+                        break
+                    changed.append(netdev)
+                    applied.append(netdev)
+        self.fabric_applied = [i for i in interfaces if i[0] in applied]
         return pb.FabricResult(
             ports=[
                 pb.FabricPortState(
                     netdev=netdev,
-                    cidr=cidr,
-                    address_ok=True,
-                    mtu=int(mtu),
-                    mtu_ok=True,
+                    cidr=cidr if netdev in applied else "",
+                    address_ok=netdev in applied,
+                    mtu=int(mtu) if netdev in applied else 0,
+                    mtu_ok=netdev in applied,
                 )
                 for netdev, _name, cidr, mtu in interfaces
             ],
@@ -840,7 +1278,10 @@ class MockDockerService(DockerService):
                 pb.FabricPing(netdev=netdev, address=addr, reachable=True)
                 for netdev, addr in peers
             ],
-            steps=[f"configured {len(interfaces)} port(s) via nmcli (simulated)"],
+            steps=steps,
+            via=via,
+            error=error,
+            changed=changed if error else [],
         )
 
     # ── The privileged helper (#249) ─────────────────────────────────────
@@ -848,7 +1289,7 @@ class MockDockerService(DockerService):
     def set_helper_unit(self, unit: str, state: str) -> None:
         """Set one unit's state (``RUNNING``, ``STOPPED``, ``ABSENT``,
         ``INCOMPATIBLE``, ``REFUSED``, ``UNKNOWN``), leaving the other alone."""
-        if unit not in ("SERVE", "ACTIONS"):
+        if unit not in ("SERVE", "ACTIONS", "CACHES"):
             raise ValueError(f"{unit!r} is not a helper unit")
         self.helper_overrides[unit] = state
 
@@ -881,7 +1322,9 @@ class MockDockerService(DockerService):
         from spark_pulse.agent import agent_pb2 as pb
         from spark_pulse.mock import helper_sim, profiles
 
-        states = {unit: self._helper_state(unit) for unit in ("SERVE", "ACTIONS")}
+        states = {
+            unit: self._helper_state(unit) for unit in ("SERVE", "ACTIONS", "CACHES")
+        }
         if all(state == "UNKNOWN" for state in states.values()):
             raise self._no_helper_ops()
         profile = profiles.profile_for(self.address)
@@ -907,20 +1350,22 @@ class MockDockerService(DockerService):
         from spark_pulse.mock import helper_sim, profiles
 
         name = helper_pb2.Unit.Name(unit)
-        if name not in ("SERVE", "ACTIONS"):
+        if name not in ("SERVE", "ACTIONS", "CACHES"):
             raise NodeOperationError(
                 self.address or "simulated",
                 "ValueError",
-                "invoke_helper names no unit: it is SERVE or ACTIONS",
+                "invoke_helper names no unit: it is SERVE, ACTIONS or CACHES",
             )
-        states = {u: self._helper_state(u) for u in ("SERVE", "ACTIONS")}
+        states = {u: self._helper_state(u) for u in ("SERVE", "ACTIONS", "CACHES")}
         if all(state == "UNKNOWN" for state in states.values()):
             raise self._no_helper_ops()
         state = states[name]
         if state != "RUNNING":
             raise NodeOperationError(
                 self.address or "simulated",
-                "HelperUnavailable",
+                # A refusing unit hangs up on a connection that was made; every
+                # other state is a connect that failed.
+                "HelperUnavailable" if state == "REFUSED" else "HelperNotDelivered",
                 (
                     f"{state}: {detail}"
                     if (detail := self._helper_detail(name, state))
@@ -979,24 +1424,53 @@ class MockDockerService(DockerService):
             checked_unix=int(time.time()),
         )
 
-    def run_host_probe(self, command_line: str, timeout_seconds: int = 0) -> Any:
-        """Run a host probe on a simulated node.
+    def probe_serve_process(self, container: str, patterns: Any) -> Any:
+        """The simulated container's serve process, as the agent would say.
 
-        Simulation reads its host facts through ``mock.preflight``'s simulated
-        host, not this transport, so this exists only to satisfy the machine
-        service contract and records the command it was asked to run. It answers
-        the reachability probe truthfully and everything else with an empty
-        success, which is enough for a caller that resolves a mock service
-        directly.
+        ``serve_process_running`` is the switch: flip it off and the probe
+        answers *no such process* while the container stays up, which is the
+        failure it exists to catch. A container this node does not hold is
+        an unanswered question, never a death.
         """
         from spark_pulse.agent import agent_pb2 as pb
 
-        self.host_probes = getattr(self, "host_probes", [])
-        self.host_probes.append(command_line)
-        stdout = (
-            "spark-pulse-preflight\n" if "spark-pulse-preflight" in command_line else ""
+        found = self.client.containers._containers.get(str(container))
+        if found is None or not [p for p in patterns or [] if p]:
+            return pb.ServeProcessProbe(answered=False, detail="cannot tell")
+        return pb.ServeProcessProbe(
+            answered=True, alive=bool(found.serve_process_running)
         )
-        return pb.HostProbeResult(exit_code=0, stdout=stdout, stderr="")
+
+    def diagnose(self, request: Any) -> Any:
+        """The doctor's node-local reads on a simulated node.
+
+        Answered from a simulated machine built from the node's hardware
+        profile (:func:`spark_pulse.mock.node_diagnosis.simulated_node`), as its
+        agent would answer, so the health sweep over a dev server shows real
+        findings. A node a test installs an agent on answers through its own
+        :class:`~spark_pulse.mock.bootstrap_node.SimulatedNode` instead.
+        """
+        from spark_pulse.mock import node_diagnosis
+
+        self.diagnoses = getattr(self, "diagnoses", [])
+        self.diagnoses.append(request)
+        # Answered from the node's profile, as its agent would, so a dev server
+        # and the health sweep show what a machine of that hardware reports.
+        return node_diagnosis.answer_for_address(request, self.address)
+
+    def check_node(self, request: Any) -> Any:
+        """The node-local checks of a simulated node, judged as its agent would.
+
+        The simulated host is the node's profile (a Spark unless a test chose
+        another): :mod:`spark_pulse.mock.node_checks` reads it and judges it
+        with the reasons and readings the agent's own checks use.
+        """
+        from spark_pulse.agent import checks as node_checks
+        from spark_pulse.mock import node_checks as simulated
+        from spark_pulse.mock import profiles
+
+        host = simulated.host_for(profiles.profile_for(self.address))
+        return simulated.answer(node_checks.CheckRequest.from_pb(request), host).to_pb()
 
     def list_snapshot(
         self, repo_path: str, revision: str = "", deep: bool = False
@@ -1004,10 +1478,14 @@ class MockDockerService(DockerService):
         """What this simulated node holds for one model snapshot."""
         from spark_pulse.agent import agent_pb2 as pb
 
-        revisions = self.snapshots.get(repo_path) or {}
+        revisions = self.snapshots.get(self._expand(repo_path)) or {}
         resolved = revision or next(iter(revisions), "")
         files = revisions.get(resolved)
-        listing = pb.SnapshotListing(revision=resolved, present=files is not None)
+        listing = pb.SnapshotListing(
+            revision=resolved,
+            present=files is not None,
+            marker_json=self.snapshot_markers.get(self._expand(repo_path), ""),
+        )
         for name, size in files or []:
             entry = listing.files.add()
             entry.path = name
@@ -1019,10 +1497,160 @@ class MockDockerService(DockerService):
             listing.bytes_present += size
         return listing
 
+    @staticmethod
+    def _expand(repo_path: str) -> str:
+        """``~/…`` against this simulated node's home, as its agent would."""
+        from pathlib import Path
+
+        if repo_path.startswith("~"):
+            return str(Path.home() / repo_path[1:].lstrip("/"))
+        return repo_path
+
+    def download_snapshot(
+        self,
+        repo_path: str,
+        model_id: str,
+        revision: str,
+        files: Any,
+        **kwargs: Any,
+    ) -> Any:
+        """Land a snapshot on this simulated node, as its agent would.
+
+        Every file is refused unless it is a plain relative path inside the
+        repository — the same rule the agent holds, and the reason a simulated
+        node can never hold a link that leaves its repository directory — and
+        carries a hash. Progress is reported file by file, and a cancel is read
+        between them.
+        """
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent.errors import NodeOperationError
+
+        repo = self._expand(repo_path)
+        plan = list(files)
+        for entry in plan:
+            path = str(entry["path"])
+            parts = path.split("/")
+            if not path or any(p in ("", ".", "..") for p in parts):
+                raise NodeOperationError(
+                    "simulated",
+                    "ValueError",
+                    f"{path!r} is not a path inside the repository",
+                )
+            if not (entry.get("sha256") or entry.get("git_sha1")):
+                raise NodeOperationError(
+                    "simulated", "ValueError", f"{path} carries no hash"
+                )
+        total = sum(int(e.get("size") or 0) for e in plan)
+        progress = kwargs.get("progress")
+        cancel = kwargs.get("cancel")
+        peer = kwargs.get("peer")
+        if peer is not None:
+            # A simulated pull: the source must be serving this revision to this
+            # node's ticket, as the real listener would insist. The peer's
+            # addresses are tried in order and the first is the one used.
+            if not peer.get("addresses"):
+                raise NodeOperationError(
+                    "simulated",
+                    "RuntimeError",
+                    "no address of the source node accepted a connection: "
+                    "none was listed",
+                )
+        landed: list[tuple[str, int]] = []
+        done = 0
+        for index, entry in enumerate(plan, start=1):
+            if cancel is not None and cancel():
+                raise NodeOperationError(
+                    "simulated", "DownloadCancelled", "the download was cancelled"
+                )
+            size = int(entry.get("size") or 0)
+            landed.append((str(entry["path"]), size))
+            done += size
+            if progress is not None:
+                progress(
+                    {
+                        "current_file": str(entry["path"]),
+                        "files_done": index,
+                        "files_total": len(plan),
+                        "bytes_done": done,
+                        "bytes_total": total,
+                    }
+                )
+        self.snapshots.setdefault(repo, {})[revision] = landed
+        marker = kwargs.get("marker_json")
+        if marker:
+            self.snapshot_markers[repo] = str(marker)
+        self.downloads.append(
+            {
+                "repo_path": repo_path,
+                "model_id": model_id,
+                "revision": revision,
+                "files": [p for p, _ in landed],
+                "token_sent": bool(kwargs.get("token")),
+                "marker": bool(kwargs.get("marker_json")),
+                "peer": dict(peer) if peer is not None else None,
+            }
+        )
+        return pb.SnapshotTransfer(
+            files_done=len(landed),
+            bytes_done=done,
+            repo_path=repo,
+            snapshot_path=f"{repo}/snapshots/{revision}",
+            address_used=str(peer["addresses"][0]) if peer is not None else "",
+        )
+
+    def serve_snapshot(
+        self,
+        repo_path: str,
+        revision: str,
+        bind_addresses: Any,
+        ticket_verifier: bytes,
+        ttl_seconds: int,
+    ) -> Any:
+        """Open a simulated serve, refusing what the agent refuses."""
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent.errors import NodeOperationError
+
+        addresses = [str(a) for a in bind_addresses]
+        if not addresses or any(a in ("0.0.0.0", "::", "") for a in addresses):
+            raise NodeOperationError(
+                "simulated",
+                "ValueError",
+                "bind_addresses must name interfaces, never every interface",
+            )
+        if not 1 <= int(ttl_seconds) <= 900:
+            raise NodeOperationError(
+                "simulated", "ValueError", "ttl_seconds must be between 1 and 900"
+            )
+        if revision not in (self.snapshots.get(self._expand(repo_path)) or {}):
+            raise NodeOperationError(
+                "simulated",
+                "FileNotFoundError",
+                "that snapshot is not on this node, so there is nothing to serve",
+            )
+        import time
+
+        serve_id = f"serve-{len(self.serves) + 1}"
+        port = 40000 + len(self.serves) + 1
+        expires = int(time.time()) + int(ttl_seconds)
+        self.serves[serve_id] = {
+            "repo_path": repo_path,
+            "revision": revision,
+            "addresses": addresses,
+            "port": port,
+        }
+        return pb.SnapshotServed(
+            serve_id=serve_id, port=port, expires_unix=expires, addresses=addresses
+        )
+
+    def stop_serve(self, serve_id: str) -> bool:
+        """Close a simulated serve. False when there was none."""
+        return self.serves.pop(serve_id, None) is not None
+
     def remove_snapshot(self, repo_path: str, revision: str = "") -> Any:
         """Delete one revision, or the whole repository."""
         from spark_pulse.agent import agent_pb2 as pb
 
+        repo_path = self._expand(repo_path)
         revisions = self.snapshots.get(repo_path)
         if not revisions:
             return pb.SnapshotRemoval(removed=False)
@@ -1036,6 +1664,7 @@ class MockDockerService(DockerService):
             freed = sum(size for files in revisions.values() for _name, size in files)
             paths = [repo_path]
             self.snapshots.pop(repo_path, None)
+            self.snapshot_markers.pop(repo_path, None)
         return pb.SnapshotRemoval(removed=True, freed_bytes=freed, paths=paths)
 
     def copy_to_container(

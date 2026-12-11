@@ -100,8 +100,9 @@ REASON_DETAIL: dict[str, str] = {
     ),
     REASON_UNRECOGNISED: (
         "The endpoint answered, but published no metric this build knows how "
-        "to read. Engines rename metrics between releases; an image far from "
-        "the one the engine spec pins can do this."
+        "to read. An engine this build has no name map for does this, and so "
+        "can an image far from the one the engine spec pins: engines rename "
+        "metrics between releases."
     ),
 }
 
@@ -244,6 +245,29 @@ def _sum(families: dict[str, list[Series]], names: Iterable[str]) -> float | Non
     return float(sum(s.value for s in series))
 
 
+def _sum_without(
+    families: dict[str, list[Series]],
+    names: Iterable[str],
+    skip: Iterable[tuple[str, str]],
+) -> float | None:
+    """``_sum`` over the label sets that carry none of the ``skip`` pairs.
+
+    A series that does not have the label at all is counted: an engine build
+    from before the label existed is read as it always was.
+    """
+    series = _first_present(families, names)
+    if series is None:
+        return None
+    skipped = set(skip)
+    return float(
+        sum(
+            s.value
+            for s in series
+            if not any(pair in skipped for pair in s.labels.items())
+        )
+    )
+
+
 def _max(families: dict[str, list[Series]], names: Iterable[str]) -> float | None:
     """Highest across label sets — right for a fraction, which cannot be added."""
     series = _first_present(families, names)
@@ -257,10 +281,13 @@ def _max(families: dict[str, list[Series]], names: Iterable[str]) -> float | Non
 
 @dataclass(frozen=True)
 class MetricNames:
-    """One engine's names for the six quantities this module reads.
+    """One engine's names for the quantities this module reads.
 
     Each field is a tuple of candidates, newest first, because both engines
     have renamed metrics inside the version range an operator can pin.
+    ``completed`` is the one an image server has in place of token counters:
+    requests finished since it started. Empty for the language engines, which
+    are read as they always were.
     """
 
     running: tuple[str, ...]
@@ -269,6 +296,10 @@ class MetricNames:
     prompt_tokens: tuple[str, ...]
     generation_tokens: tuple[str, ...]
     preemptions: tuple[str, ...]
+    completed: tuple[str, ...] = ()
+    #: ``(label, value)`` pairs whose series are left out of ``completed``:
+    #: requests the engine made itself, which nobody asked for.
+    completed_skip: tuple[tuple[str, str], ...] = ()
 
 
 #: vLLM. ``kv_cache_usage_perc`` is a fraction from 0 to 1 despite its suffix;
@@ -309,10 +340,53 @@ LLAMA_CPP_METRICS = MetricNames(
     preemptions=(),
 )
 
+#: SGLang Diffusion (``sglang serve`` over a diffusion model), which publishes
+#: under ``sglang:diffusion_*`` and counts requests, not tokens: there is no
+#: KV cache, no prompt or generation counter and nothing to preempt, so those
+#: stay empty rather than borrowed from the language server's names. Read from
+#: ``multimodal_gen/runtime/observability/metrics.py`` at v1.0.0.
+#: ``requests_total`` is every finished request, labelled ``status``
+#: (``success`` / ``error``) and ``is_warmup`` (``true`` / ``false``). The
+#: warm-up request the server sends itself at start is left out, so a run
+#: nobody has used reads 0; errors stay in, a failed request has finished.
+SGLANG_DIFFUSION_METRICS = MetricNames(
+    running=("sglang:diffusion_num_running_reqs",),
+    waiting=("sglang:diffusion_num_queue_reqs",),
+    kv_fraction=(),
+    prompt_tokens=(),
+    generation_tokens=(),
+    preemptions=(),
+    completed=("sglang:diffusion_requests_total",),
+    completed_skip=(("is_warmup", "true"),),
+)
+
+#: vLLM-Omni, which publishes under ``vllm_omni:`` rather than ``vllm:``. Read
+#: from ``vllm_omni/metrics/definitions.py`` and ``prometheus.py`` at v0.34.0.
+#: ``requests_success`` is a counter per finish reason (aborts among them), so
+#: its sum is requests finished. Its token counters are left unmapped: this
+#: build launches it for pictures, and a row of zeros is not a reading.
+#: ``num_requests_running`` is "requests currently running across all pipeline
+#: stages": every job the server has accepted and not finished, so four video
+#: jobs sent together read 4 while one is being made. Nothing it publishes at
+#: v0.34.0 counts the job actually executing (``stage_waiting_requests`` is a
+#: snapshot that only moves when an output arrives), so the figure is passed on
+#: as it is and the panel's hint says what it means.
+VLLM_OMNI_METRICS = MetricNames(
+    running=("vllm_omni:num_requests_running",),
+    waiting=("vllm_omni:num_requests_waiting",),
+    kv_fraction=(),
+    prompt_tokens=(),
+    generation_tokens=(),
+    preemptions=(),
+    completed=("vllm_omni:requests_success_total",),
+)
+
 METRIC_NAMES: dict[str, MetricNames] = {
     "vllm": VLLM_METRICS,
     "sglang": SGLANG_METRICS,
     "llama-cpp": LLAMA_CPP_METRICS,
+    "sglang-diffusion": SGLANG_DIFFUSION_METRICS,
+    "vllm-omni": VLLM_OMNI_METRICS,
 }
 
 #: Every map, in the order an unknown engine is tried against them.
@@ -320,6 +394,8 @@ ALL_METRICS: tuple[MetricNames, ...] = (
     VLLM_METRICS,
     SGLANG_METRICS,
     LLAMA_CPP_METRICS,
+    SGLANG_DIFFUSION_METRICS,
+    VLLM_OMNI_METRICS,
 )
 
 
@@ -354,6 +430,9 @@ class Reading:
     prompt_tokens_total: float | None = None
     generation_tokens_total: float | None = None
     preemptions_total: float | None = None
+    #: Requests finished since the engine started. Published by the image
+    #: engines only; ``None`` for an engine that counts tokens instead.
+    completed_total: float | None = None
     prompt_tokens_per_second: float | None = None
     generation_tokens_per_second: float | None = None
     preemptions_per_second: float | None = None
@@ -376,6 +455,9 @@ def read_families(families: dict[str, list[Series]], engine: str | None) -> Read
             prompt_tokens_total=_sum(families, names.prompt_tokens),
             generation_tokens_total=_sum(families, names.generation_tokens),
             preemptions_total=_sum(families, names.preemptions),
+            completed_total=_sum_without(
+                families, names.completed, names.completed_skip
+            ),
         )
         if not _is_empty(reading):
             return reading
@@ -393,6 +475,7 @@ def _is_empty(reading: Reading) -> bool:
             "prompt_tokens_total",
             "generation_tokens_total",
             "preemptions_total",
+            "completed_total",
         )
     )
 
@@ -436,6 +519,11 @@ def with_rates(reading: Reading, previous: Reading | None) -> Reading:
     preemptions, reset_preemptions = _rate(
         previous.preemptions_total, previous.t, reading.preemptions_total, reading.t
     )
+    # No rate is kept for finished requests, but the counter going backwards
+    # is the same restart, and on an image engine it is the only one there is.
+    _, reset_completed = _rate(
+        previous.completed_total, previous.t, reading.completed_total, reading.t
+    )
     return Reading(
         t=reading.t,
         running=reading.running,
@@ -444,10 +532,13 @@ def with_rates(reading: Reading, previous: Reading | None) -> Reading:
         prompt_tokens_total=reading.prompt_tokens_total,
         generation_tokens_total=reading.generation_tokens_total,
         preemptions_total=reading.preemptions_total,
+        completed_total=reading.completed_total,
         prompt_tokens_per_second=prompt,
         generation_tokens_per_second=generation,
         preemptions_per_second=preemptions,
-        counter_reset=reset_prompt or reset_generation or reset_preemptions,
+        counter_reset=(
+            reset_prompt or reset_generation or reset_preemptions or reset_completed
+        ),
     )
 
 
@@ -522,10 +613,12 @@ def _engine_metrics_path(record: dict[str, Any]) -> str | None:
 def metrics_url(record: dict[str, Any]) -> str | None:
     """Where to scrape a deployment, or ``None`` if it has no endpoint.
 
-    The head rank runs with the host's network, so its API port is a host port
-    and the readiness probe already reaches it at ``127.0.0.1``. The scrape is
-    the same address with the metrics path on it — no SSH, no credentials, no
-    new state.
+    The head rank runs with the host's network, so its API port is a port of
+    its node, and the readiness probe already reaches it there: ``127.0.0.1``
+    when that node is this machine, the node's address when it is a peer
+    (:func:`~spark_pulse.tools.readiness.api_host`). The scrape is the same
+    address with the metrics path on it — no SSH, no credentials, no new
+    state.
     """
     path = _engine_metrics_path(record)
     if not path:

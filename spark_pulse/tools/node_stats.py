@@ -39,8 +39,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from spark_pulse import tools
+from spark_pulse.config import config
 from spark_pulse.tools import memory_shape
-from spark_pulse.tools.labels import DEPLOYMENT_LABEL
+from spark_pulse.tools.labels import DEPLOYMENT_LABEL, is_infrastructure
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,68 @@ def _gpu(stat: Any) -> dict[str, Any]:
         "power_limit": (
             stat.power_limit_watts if stat.HasField("power_limit_watts") else None
         ),
+        **_nvml_fields(stat),
     }
+
+
+#: What only the NVML sensor reads (#304), passed through under the protocol's
+#: own names: ``None`` where the device does not support it or nvidia-smi
+#: answered instead, never a zero. The node page's GPU section shows them.
+NVML_FIELDS = (
+    "graphics_clock_mhz",
+    "graphics_clock_max_mhz",
+    "sm_clock_mhz",
+    "sm_clock_max_mhz",
+    "video_clock_mhz",
+    "video_clock_max_mhz",
+    "mem_clock_mhz",
+    "mem_clock_max_mhz",
+    "performance_state",
+    "ecc_corrected",
+    "ecc_uncorrected",
+    "energy_millijoules",
+    "pcie_gen",
+    "pcie_width",
+    "driver_version",
+    "cuda_driver_version",
+)
+
+
+def _nvml_fields(stat: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        name: getattr(stat, name) if stat.HasField(name) else None
+        for name in NVML_FIELDS
+    }
+    # ``None`` is not measured; ``[]`` is measured with none active. ``idle``
+    # is in the list when NVML says so and is not a fault.
+    measured = stat.HasField("throttle_reasons")
+    out["throttle_reasons"] = list(stat.throttle_reasons.active) if measured else None
+    out["throttle_faults"] = (
+        throttle_faults(stat.throttle_reasons.active) if measured else None
+    )
+    return out
+
+
+#: The throttle reasons that mean something is holding the clocks down, by the
+#: kind the page names. ``idle`` (nothing running), ``sync_boost``, the two
+#: clock settings and any name this build does not know are not faults: they
+#: stay in ``throttle_reasons`` and never become a chip or a finding.
+FAULT_THROTTLE_REASONS = {
+    "sw_power_cap": "power_cap",
+    "hw_power_brake_slowdown": "power_brake",
+    "hw_slowdown": "hw_slowdown",
+    "hw_thermal_slowdown": "thermal",
+    "sw_thermal_slowdown": "thermal",
+}
+
+#: The order the kinds are listed in, once each.
+FAULT_ORDER = ("power_cap", "thermal", "power_brake", "hw_slowdown")
+
+
+def throttle_faults(reasons: Any) -> list[str]:
+    """The fault kinds among ``reasons``: ``[]`` when none is a fault."""
+    kinds = {FAULT_THROTTLE_REASONS[r] for r in reasons if r in FAULT_THROTTLE_REASONS}
+    return [kind for kind in FAULT_ORDER if kind in kinds]
 
 
 def _cpu(stats: Any) -> dict[str, Any]:
@@ -211,6 +273,8 @@ def _owners(service: Any) -> dict[str, dict[str, str]]:
         return owners
     for container in containers:
         labels = getattr(container, "labels", {}) or {}
+        if is_infrastructure(labels):
+            continue  # the registry is the control plane's, not a run's
         owners[str(getattr(container, "id", ""))[:12]] = {
             "name": str(getattr(container, "name", "")),
             "deployment": str(labels.get(DEPLOYMENT_LABEL, "")),
@@ -309,6 +373,8 @@ def _held(stats: Any, service: Any) -> dict[str, int | None]:
 def _empty_block(**fields: Any) -> dict[str, Any]:
     block = {
         "gpu": [],
+        "gpu_source": None,
+        "gpu_source_detail": None,
         "cpu": {"total": 0, "used": 0, "free": 0, "available": 0, "usage_percent": 0},
         "memory_shape": None,
         "disk": [],
@@ -338,6 +404,10 @@ def for_node(node: Any, services: Any | None = None) -> dict[str, Any]:
     return _empty_block(
         reachable=True,
         gpu=[_gpu(gpu) for gpu in stats.gpus],
+        # Which reader answered (`nvml` · `nvidia-smi` · `none`); `None` from an
+        # agent older than the field, or a call that did not ask for GPUs.
+        gpu_source=stats.gpu_source or None,
+        gpu_source_detail=stats.gpu_source_detail or None,
         cpu=_cpu(stats),
         memory_shape=_memory_shape(stats),
         disk=_disks(stats),
@@ -354,7 +424,13 @@ def for_node(node: Any, services: Any | None = None) -> dict[str, Any]:
 def _registry_nodes() -> list[Any]:
     """The registry's records, control plane first. Empty when unreadable."""
     try:
-        return list(tools.node_registry.list_nodes())
+        return [
+            n
+            # registry-all: an inert control row is shown unreachable and never
+            # asked (see the callers); only a node awaiting approval is left out.
+            for n in tools.node_registry.list_nodes()
+            if getattr(n, "state", "") != "awaiting_approval"
+        ]
     except Exception as exc:  # noqa: BLE001 — a registry we cannot read
         logger.warning("could not read the node registry: %s", exc)
         return []
@@ -378,6 +454,9 @@ def collect(services: Any | None = None) -> dict[str, Any]:
     twice invites a page to read the wrong half and call it the cluster.
     """
     records = _registry_nodes()
+    if not records and not config.control_agent_enabled:
+        # Control-only: this machine is not a node, so nothing is asked of it.
+        return {"nodes": []}
     if not records:
         # No registry at all: this process still runs on a machine, and that
         # machine still has a GPU worth reporting.
@@ -387,7 +466,18 @@ def collect(services: Any | None = None) -> dict[str, Any]:
         return {"nodes": [control]}
 
     def _one(record: Any) -> dict[str, Any]:
-        block = for_node(_node_for(record), services)
+        if tools.node_registry.is_inert_control(record):
+            # A control row left by an earlier run: shown, not asked.
+            block = _empty_block(
+                error="this control plane runs no agent of its own (control-only)"
+            )
+        else:
+            block = for_node(_node_for(record), services)
+        # Whether the GPU sensor is watching for Xid errors (#317), from the
+        # node events sampler's last answer; ``None`` is not known.
+        block["gpu_events"] = tools.node_events.get_sampler().source(
+            str(getattr(record, "id", "") or ""), "sensor"
+        )
         block.update(
             {
                 "id": getattr(record, "id", ""),

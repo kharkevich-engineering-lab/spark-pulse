@@ -21,10 +21,11 @@ for all of them:
   per worker instead of a rendezvous. A variant that does not declare that style
   renders here, as one process on one machine, exactly as before.
 
-So the launch is the serve command, the model, and the engine-neutral params
-mapped through ``param_flags`` — all of it read from the engine spec, none of
-it written here. A class per engine exists only to carry the name the registry
-looks up and, where the engine wants one, a default a recipe did not give.
+So the launch is the serve command, the model, the engine-neutral params
+mapped through ``param_flags`` and the spec's fixed ``extra_args`` — all of it
+read from the engine spec, none of it written here. A class per engine exists
+only to carry the name the registry looks up and, where the engine wants one,
+a default a recipe did not give.
 
 The single-node claim is not this module's opinion: each of these specs
 declares ``cluster: false``, so :meth:`Engine.supports_size` refuses a larger
@@ -37,6 +38,7 @@ node builds the same serve line rather than a second copy of it.
 
 from __future__ import annotations
 
+import shlex
 from typing import Any
 
 from spark_pulse.engines.base import (
@@ -112,8 +114,9 @@ class SoloEngine(Engine):
 
         Split out of :meth:`render` so a subclass that renders above one node
         — llama.cpp's RPC head — builds the same command rather than its own
-        near-copy. ``tail`` lands after the mapped params and before the
-        recipe's own arguments, so what an operator wrote still comes last.
+        near-copy. The spec's ``runtime.extra_args`` and then ``tail`` land
+        after the mapped params and before the recipe's own arguments, so
+        what an operator wrote still comes last.
 
         ``model_file`` is a path the control plane resolved inside the mounted
         cache; :meth:`_model_parts` and :meth:`_recipe_args` are where an
@@ -136,6 +139,7 @@ class SoloEngine(Engine):
         parts = [serve]
         parts.extend(self._model_parts(resolved_model, model_file))
         parts.extend(self._flag_args(resolved, order=_PARAM_ORDER))
+        parts.extend(self.spec.runtime.extra_args)
         parts.extend(tail or [])
 
         args = self._recipe_args(recipe, model_file)
@@ -182,8 +186,13 @@ class SoloEngine(Engine):
         return [model_arg, resolved_model]
 
     def _recipe_args(self, recipe: dict[str, Any], model_file: str) -> str:
-        """The recipe's own argument tail, normalised to one line."""
-        return " ".join(self._block_args(recipe).split())
+        """The recipe's own argument tail, normalised to one line.
+
+        The rendered ``--stage-overrides`` goes first, so an argument the
+        recipe writes after it still has the last word on anything else.
+        """
+        own = " ".join(self._block_args(recipe).split())
+        return " ".join(p for p in (self.stage_overrides_arg(recipe), own) if p)
 
 
 class TrtllmEngine(SoloEngine):
@@ -214,7 +223,21 @@ class GenericEngine(SoloEngine):
     whatever the spec claims: a spec that spans nodes in a dialect this build
     does not render must say ``runtime.renderer``, and until a renderer exists
     for it the honest answer is "one node".
+
+    The launch starts in the spec's ``runtime.workdir`` when it names one. An
+    image nobody here built keeps its files where its publisher put them, the
+    engine runs as the operator rather than as root, and a server that writes
+    beside itself — SGLang Diffusion's ``outputs/`` — is refused there. The
+    ``cd`` is a line of the script and not part of the command, so the command
+    still starts with the program and the liveness probe still names it. The
+    engines with a class of their own are launched where they always were.
     """
+
+    def _script(self, env: dict[str, str], command: str) -> str:
+        workdir = (self.spec.runtime.workdir or "").strip()
+        if workdir:
+            command = f"cd {shlex.quote(workdir)}\n{command}"
+        return super()._script(env, command)
 
     def supports_size(self, node_count: int) -> tuple[bool, str]:
         ok, reason = super().supports_size(node_count)

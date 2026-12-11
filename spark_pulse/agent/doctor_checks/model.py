@@ -1,9 +1,9 @@
 """The shapes the doctor's catalogue is made of. Pure: no I/O, no transport.
 
-A :class:`Check` says *what to ask a node* (``commands``, read-only shell lines
-the agent runs as ``RunHostProbe``) and *how to read the answer* (``evaluate``),
-and nothing about how the question travels. The doctor, and later the
-continuous sweep, run the same check over whichever channel they have.
+A :class:`Check` says *what to ask a node* (``read``, the name of one of the
+agent's own typed reads, :mod:`spark_pulse.agent.diagnosis`) and *how to word the
+answer* (``evaluate``). Nothing here is a command line: the agent holds the
+catalogue of reads, takes them itself, and sends back typed readings.
 """
 
 from __future__ import annotations
@@ -26,8 +26,6 @@ TIERS = ("light", "full")
 #: ``none`` runs as the agent's own user. ``helper-read`` needs root and names a
 #: read action of the privileged helper; with no dispatcher it is unknown.
 PRIVILEGES = ("none", "helper-read")
-
-NEEDS = ("agent", "ssh")
 
 #: Below this on the identity filesystem, an image pull will fail.
 LOW_DISK_BYTES = 5 * 1024 * 1024 * 1024
@@ -59,35 +57,106 @@ class Finding:
     #: produced; empty for the ones still written by hand.
     category: str = ""
     tier: str = ""
+    #: The numeric readings a delta check took, for the sweep (#271) to store
+    #: and hand back as ``CheckContext.previous``. ``None`` for every check
+    #: that is not a delta.
+    readings: dict[str, float] | None = None
+    #: Set only on a helper finding (#303): a treat that names ``helper`` can
+    #: install it here. The generic repair never does; the operator asks for it.
+    install: bool = False
+    #: A stable, typed marker for what a check read, for a repair row to key on
+    #: instead of a status or a sentence (``persistence_disabled``). Empty for
+    #: every finding that has no repair keyed this way.
+    reading: str = ""
 
     @property
     def ok(self) -> bool:
         return self.status == "ok"
 
 
-@dataclass(frozen=True)
-class Outcome:
-    """One command's result in the shape the checks read.
+#: What the agent's own ``reason_code`` for a read it could not take says. The
+#: agent produces no English; this is where it becomes the operator's.
+REASON_WORDS = {
+    "timeout": "the agent's read took too long and was stopped",
+    "deadline": "the agent did not finish this read in time",
+    "unmeasured": "the agent could not measure this",
+    "unreadable": "the node refused the agent this read",
+    "refused_path": "the agent reads only directories under its own home, or a "
+    "directory it owns that is not a system path",
+    "not_owned": "the directory is not one the agent owns, or does not exist",
+    "no_home": "the agent has no home directory to look in",
+    "invalid_unit": "the unit name was refused by the agent",
+    "before_epoch": "the node's clock reads before 1970",
+    "unknown_check": "this agent does not know the read; update the agent",
+}
 
-    ``reachable`` false means the command never ran (no agent, a dropped
-    stream, an agent too old for the op): that is *unknown*, kept apart from a
-    command that ran and failed, which is a fact to read.
+
+def reason_words(reason: str) -> str:
+    return REASON_WORDS.get(reason, f"the agent could not read this: {reason}")
+
+
+@dataclass(frozen=True)
+class Row:
+    """One row of a typed read: a device, a peer, a unit."""
+
+    subject: str
+    kind: str = ""
+    values: Mapping[str, Any] = field(default_factory=dict)
+    status: str = "ok"
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class Reads:
+    """What the agent read for one check, as typed values.
+
+    ``reachable`` false means the agent never answered (no stream, a dropped
+    call, an agent too old for the operation): that is *unknown*, kept apart
+    from a read that ran and found something, which is a fact to judge.
+    ``status``/``reason`` are the agent's own word for a read it could not take
+    (``timeout``, ``unmeasured``): also unknown, never a pass.
     """
 
-    reachable: bool
-    returncode: int = 1
-    stdout: str = ""
-    stderr: str = ""
+    reachable: bool = True
     error: str = ""
+    status: str = "ok"
+    reason: str = ""
+    values: Mapping[str, Any] = field(default_factory=dict)
+    rows: tuple[Row, ...] = ()
+
+    def get(self, name: str, default: Any = None) -> Any:
+        return self.values.get(name, default)
+
+    def text(self, name: str) -> str:
+        value = self.values.get(name, "")
+        return value if isinstance(value, str) else str(value)
+
+    def flag(self, name: str) -> bool:
+        return bool(self.values.get(name, False))
+
+    def listing(self, name: str) -> tuple[str, ...]:
+        value = self.values.get(name, ())
+        return tuple(value) if isinstance(value, (list, tuple)) else ()
+
+    def rows_of(self, kind: str) -> tuple[Row, ...]:
+        return tuple(r for r in self.rows if r.kind == kind)
+
+
+@dataclass(frozen=True)
+class FabricRecord:
+    """What the registry records about a node's ConnectX fabric, and who is on
+    the other end of it. Empty when no fabric apply has been verified."""
+
+    ethernet_interface: str = ""
+    infiniband_interfaces: tuple[str, ...] = ()
+    #: Every address the node holds on the fabric (bare, no prefix).
+    addresses: tuple[str, ...] = ()
+    #: The peers' fabric addresses that share a /24 with one of ours.
+    peer_addresses: tuple[str, ...] = ()
 
     @property
-    def ok(self) -> bool:
-        return self.reachable and self.returncode == 0
-
-    @property
-    def message(self) -> str:
-        text = (self.stderr or self.stdout or self.error or "").strip()
-        return text.splitlines()[0][:200] if text else ""
+    def configured(self) -> bool:
+        return bool(self.addresses)
 
 
 @dataclass(frozen=True)
@@ -106,6 +175,16 @@ class CheckContext:
     #: This check's last stored numeric readings; ``None`` until the sweep
     #: stores them (#271), so a delta check is pure.
     previous: Mapping[str, float] | None = None
+    #: The registry's fabric record for this node, or ``None``.
+    fabric: FabricRecord | None = None
+    #: The capabilities a running, current helper actions unit serves
+    #: (``action.configure_fabric_port``...); empty with no helper or one that
+    #: is not current, so a check that subtracts them changes nothing then.
+    helper_capabilities: frozenset[str] = frozenset()
+    #: The ``gpu.xid`` events the control plane stored for this node in the last
+    #: 24 h as ``(code, epoch seconds)``, or ``None`` when they could not be
+    #: read (which is not the same as there being none).
+    stored_xids: tuple[tuple[int, float], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -113,10 +192,13 @@ class Check:
     id: str
     category: str
     tier: str
-    commands: tuple[str, ...]
-    evaluate: Callable[[Sequence[Outcome], CheckContext], Finding]
+    #: The agent read that answers it (``Diagnose.checks``). Several checks may
+    #: share one: the fabric's ports, MTU and registry all read ``fabric``.
+    read: str
+    #: ``None`` says the check is not meaningful on this node after all (the
+    #: read found no RoCE hardware): nothing is reported, not even an ``ok``.
+    evaluate: Callable[[Reads, CheckContext], Finding | None]
     privilege: str = "none"
-    needs: tuple[str, ...] = ("agent",)
     #: For ``helper-read``: the read action that serves it.
     helper_action: str = ""
     #: Whether the check is meaningful on this node (the docker socket says
@@ -136,11 +218,9 @@ class FleetFinding:
 class FleetCheck:
     """A check over every node at once (a skew between nodes is a fact about
     the pair). ``evaluate`` takes each node's light-tier readings, keyed by
-    node id, then check id, then the outcomes of that check's commands."""
+    node id, then the agent read's name."""
 
     id: str
     category: str
-    evaluate: Callable[
-        [Mapping[str, Mapping[str, Sequence[Outcome]]]], Sequence[FleetFinding]
-    ]
+    evaluate: Callable[[Mapping[str, Mapping[str, Reads]]], Sequence[FleetFinding]]
     tier: str = "light"

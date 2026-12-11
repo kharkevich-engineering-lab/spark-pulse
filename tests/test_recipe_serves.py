@@ -3,7 +3,9 @@
 ``serves`` is one field read in five places — the parser, the listing, the
 vLLM renderer, every other engine's ``supports`` and the benchmark router —
 and each test here pins one of them. The plan and the record carrying it are
-in ``test_tools_native_runtime.py::TestServes``, beside the fixtures they need.
+in ``test_tools_native_runtime.py::TestServes``, beside the fixtures they need,
+and a spec's own claim (``capabilities.serves``) is in
+``test_engines_open_registry.py``, beside the engines that have no class.
 """
 
 from __future__ import annotations
@@ -49,7 +51,7 @@ def validator():
 
 class TestSchema:
     def test_the_published_enum_is_the_parser_enum(self):
-        """The JSON Schema and the pydantic model name the same five kinds."""
+        """The JSON Schema and the pydantic model name the same seven kinds."""
         published = load_schema("2")["properties"]["serves"]
         assert tuple(published["enum"]) == SERVES
         assert published["default"] == DEFAULT_SERVES == "chat"
@@ -130,12 +132,121 @@ class TestPayload:
         assert support["sglang"]["supported"] is False
         assert "serves embedding" in support["sglang"]["reason"]
 
+    def test_the_engine_table_offers_an_image_recipe_where_a_spec_claims_it(self):
+        """No class claims image; simulation's vllm-omni spec does."""
+        payload = recipe_sources.to_payload(
+            parse_recipe(
+                {
+                    **V2_DOC,
+                    "serves": "image",
+                    "engines": {"vllm-omni": {}, "vllm": {}},
+                }
+            ),
+            "custom-picture",
+            "picture",
+        )
+        support = {e["engine"]: e for e in payload["engine_support"]}
+        assert support["vllm-omni"]["supported"] is True
+        assert support["vllm"]["supported"] is False
+        assert support["vllm"]["reason"] == (
+            "recipe serves image, and vllm here serves only chat, embedding, transcription"
+        )
+
+    def test_the_engine_table_offers_a_video_recipe_where_a_spec_claims_it(self):
+        payload = recipe_sources.to_payload(
+            parse_recipe(
+                {
+                    **V2_DOC,
+                    "serves": "video",
+                    "engines": {"vllm-omni": {}, "sglang": {}},
+                }
+            ),
+            "custom-clip",
+            "clip",
+        )
+        support = {e["engine"]: e for e in payload["engine_support"]}
+        assert support["vllm-omni"]["supported"] is True
+        assert support["sglang"]["reason"] == (
+            "recipe serves video, and sglang here serves only chat"
+        )
+
+    @pytest.mark.parametrize(
+        ("kind", "engine"),
+        [
+            ("speech", "vllm-omni"),
+            ("music", "vllm-omni"),
+            ("music", "ace-step"),
+            ("transcription", "vllm"),
+        ],
+    )
+    def test_an_audio_kind_is_offered_where_an_engine_claims_it(self, kind, engine):
+        payload = recipe_sources.to_payload(
+            parse_recipe({**V2_DOC, "serves": kind, "engines": {engine: {}}}),
+            f"custom-{kind}",
+            kind,
+        )
+        support = {e["engine"]: e for e in payload["engine_support"]}
+        assert support[engine]["supported"] is True
+
+    def test_a_decision_recipe_is_offered_on_laya_and_on_sglangs_clef_variant(self):
+        laya = recipe_sources.to_payload(
+            parse_recipe({**V2_DOC, "serves": "decision", "engines": {"laya": {}}}),
+            "custom-laya",
+            "laya",
+        )
+        assert {e["engine"]: e for e in laya["engine_support"]}["laya"]["supported"]
+        clef = recipe_sources.to_payload(
+            parse_recipe(
+                {
+                    **V2_DOC,
+                    "serves": "decision",
+                    "engine": "sglang/clef",
+                    "engines": {"sglang": {}},
+                }
+            ),
+            "custom-clef",
+            "clef",
+        )
+        assert {e["engine"]: e for e in clef["engine_support"]}["sglang"]["supported"]
+
+    def test_a_decision_recipe_is_refused_by_sglangs_default_variant(self):
+        payload = recipe_sources.to_payload(
+            parse_recipe({**V2_DOC, "serves": "decision", "engines": {"sglang": {}}}),
+            "custom-decide",
+            "decide",
+        )
+        support = {e["engine"]: e for e in payload["engine_support"]}
+        assert support["sglang"]["reason"] == (
+            "recipe serves decision, and sglang here serves only chat"
+        )
+
+    def test_a_voice_recipe_is_refused_by_an_engine_that_does_not_claim_it(self):
+        payload = recipe_sources.to_payload(
+            parse_recipe({**V2_DOC, "serves": "speech", "engines": {"sglang": {}}}),
+            "custom-voice",
+            "voice",
+        )
+        assert not any(e["supported"] for e in payload["engine_support"])
+
+    def test_an_engine_whose_spec_claims_image_refuses_a_chat_recipe(self):
+        payload = recipe_sources.to_payload(
+            parse_recipe({**V2_DOC, "engines": {"vllm-omni": {}}}), "custom-c", "c"
+        )
+        support = {e["engine"]: e for e in payload["engine_support"]}
+        assert support["vllm-omni"]["supported"] is False
+        assert support["vllm-omni"]["reason"] == (
+            "recipe serves chat, and vllm-omni here serves only image, music, speech, video"
+        )
+
 
 # ── Engines ──────────────────────────────────────────────────────────────────
 
 
 def _engine(cls, name):
-    return cls(next(s for s in load_spec_dir() if s.engine == name))
+    # The default variant: sglang also has a clef variant that serves only
+    # decisions, and the files sort it first.
+    specs = [s for s in load_spec_dir() if s.engine == name]
+    return cls(next((s for s in specs if s.variant == "default"), specs[0]))
 
 
 EMBED = {
@@ -180,8 +291,23 @@ class TestVllmRunner:
         recipe = {**EMBED, "engines": {"vllm": {"args": "--runner-x 1"}}}
         assert "--runner pooling" in vllm.render(recipe).command
 
-    def test_vllm_claims_chat_and_embedding_only(self, vllm):
+    def test_a_recogniser_renders_no_runner(self, vllm):
+        """Whisper and Qwen3-ASR answer /v1/audio/transcriptions on the
+        default runner; nothing is added for them."""
+        recipe = {
+            **EMBED,
+            "model": "openai/whisper-large-v3-turbo",
+            "serves": "transcription",
+        }
+        assert vllm.supports(recipe) == (True, "")
+        assert "--runner" not in vllm.render(recipe).command
+
+    def test_vllm_claims_chat_embedding_and_transcription_only(self, vllm):
         assert vllm.supports(EMBED) == (True, "")
+        for kind in ("speech", "music"):
+            ok, reason = vllm.supports({**EMBED, "serves": kind})
+            assert ok is False
+            assert f"serves {kind}" in reason
         ok, reason = vllm.supports({**EMBED, "serves": "image"})
         assert ok is False
         assert "serves image" in reason
@@ -229,7 +355,7 @@ class TestDispatch:
             assert deploy_dispatch.get_deployment("a") is None
 
 
-# ── Benchmarks are chat-only ─────────────────────────────────────────────────
+# ── Benchmarks follow the kind ─────────────────────────────────────────────────
 
 
 class TestBenchmarkRefusal:
@@ -255,11 +381,37 @@ class TestBenchmarkRefusal:
             resp = client.post("/api/benchmarks", json={"deployment_id": "dep-1"})
         return resp, create
 
-    def test_an_embedding_run_is_refused_with_a_reason(self, client):
-        resp, create = self._post(client, {"id": "dep-1", "serves": "embedding"})
+    def test_a_kind_nothing_measures_is_refused(self, client):
+        """A kind this build has no driver for (one a newer control plane
+        recorded): refused at the click, in words that name the kind, rather
+        than failed in the background."""
+        resp, create = self._post(client, {"id": "dep-1", "serves": "hologram"})
         assert resp.status_code == 409
-        assert "serves embedding" in resp.json()["detail"]
+        detail = resp.json()["detail"]
+        assert "serves hologram" in detail
+        assert "no benchmark driver exists for hologram yet" in detail
         create.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "kind", ["image", "video", "embedding", "speech", "transcription", "music"]
+    )
+    def test_a_run_that_serves_another_kind_is_benchmarked(self, client, kind):
+        """Timed over its own API: seconds for one, or texts a second."""
+        resp, create = self._post(client, {"id": "dep-1", "serves": kind})
+        assert resp.status_code == 200
+        create.assert_called_once()
+
+    @pytest.mark.parametrize("kind", ["image", "video", "embedding"])
+    def test_pictures_and_clips_do_not_need_llama_benchy(self, client, kind):
+        """The control plane times those itself, so a missing llama-benchy
+        refuses a chat benchmark and nothing else."""
+        missing = {"available": False, "reason": "not installed", "install": "pip"}
+        with patch.object(tools.benchmarking, "tool_status", return_value=missing):
+            media, create = self._post(client, {"id": "dep-1", "serves": kind})
+            chat, _ = self._post(client, {"id": "dep-1", "serves": "chat"})
+        assert media.status_code == 200
+        create.assert_called_once()
+        assert chat.status_code == 503
 
     def test_a_chat_run_is_benchmarked(self, client):
         resp, create = self._post(client, {"id": "dep-1", "serves": "chat"})

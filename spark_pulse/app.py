@@ -1,6 +1,9 @@
 """FastAPI application factory for Spark Pulse."""
 
+import asyncio
+import logging
 import os
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -9,8 +12,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from spark_pulse.agent import runtime as agent_runtime
+from spark_pulse.agent.control_state import TermCorrupt
 from spark_pulse.config import config, assert_safe_startup
 from spark_pulse.engines import get_registry
+from spark_pulse.leader_proxy import (
+    LeaderProxy,
+    ProxySignature,
+    close_shared_client,
+)
 from spark_pulse.routers import (
     recipes,
     deployments,
@@ -27,6 +36,7 @@ from spark_pulse.routers import (
     custom_files as custom_files_router,
     oci as oci_router,
     discovery as discovery_router,
+    agent_public,
     nodes as nodes_router,
     fabric as fabric_router,
     engines as engines_router,
@@ -34,7 +44,9 @@ from spark_pulse.routers import (
 )
 from spark_pulse.auth import AuthMiddleware, CsrfMiddleware, router as auth_router
 from spark_pulse.sse import router as sse_router
-from spark_pulse import oauth, tools
+from spark_pulse import mcp_tasks, oauth, tools
+from spark_pulse import library_store
+from spark_pulse.tools import leadership
 from spark_pulse.tools import is_simulation
 from sqlalchemy.exc import OperationalError
 
@@ -108,6 +120,286 @@ async def configure_thread_pool() -> int:
     return int(limiter.total_tokens)
 
 
+#: A single-process start waits this long for a holder that crashed to lapse
+#: before it concludes another process really is running on the database.
+STARTUP_LEASE_WAIT_SECONDS = leadership.TTL_SECONDS + 2.0
+
+#: Simulation skips the one-process-per-database refusal; tests of the refusal
+#: set this to get it back.
+ENFORCE_LEASE_ENV = "SPARK_PULSE_ENFORCE_LEASE"
+
+
+def _register_leader_loops() -> None:
+    """The loops only the lease holder runs (#284). Looked up at call time so a
+    test that patches a ``start_*`` is honoured."""
+    register = leadership.register_loop
+    register(
+        "oci-updater",
+        lambda: start_background_updater(),
+        lambda: stop_background_updater(),
+    )
+    if not is_simulation():
+        register(
+            "agent-update",
+            lambda: tools.agent_update.start_updater(),
+            lambda: tools.agent_update.stop_updater(),
+        )
+    register(
+        "engine-metrics",
+        lambda: tools.engine_metrics.start_sampler(),
+        lambda: tools.engine_metrics.stop_sampler(),
+    )
+    register(
+        "footprints",
+        lambda: tools.footprints.start_sampler(),
+        lambda: tools.footprints.stop_sampler(),
+    )
+    register(
+        "host-signals",
+        lambda: tools.host_signals.start_sampler(),
+        lambda: tools.host_signals.stop_sampler(),
+    )
+    register(
+        "node-health",
+        lambda: tools.node_health.start_sampler(),
+        lambda: tools.node_health.stop_sampler(),
+    )
+    register(
+        "node-events",
+        lambda: tools.node_events.start_sampler(),
+        lambda: tools.node_events.stop_sampler(),
+    )
+    # Its own thread, never the reconciler's sweep (#288).
+    register(
+        "registry-keeper",
+        lambda: tools.registry.start_keeper(),
+        lambda: tools.registry.stop_keeper(),
+    )
+    # Last: the reconciler's first sweep sees a settled store.
+    register(
+        "reconciler",
+        lambda: tools.reconciler.start_reconciler(),
+        lambda: tools.reconciler.stop_reconciler(),
+    )
+
+
+def _not_leader_response(exc: Exception) -> JSONResponse:
+    """A write this replica may not make: 503, who leads, and when to retry."""
+    lease = leadership.current()
+    hint = lease.leader_hint() if lease is not None else {}
+    headers = {"Retry-After": str(int(leadership.RENEW_INTERVAL_SECONDS))}
+    if hint.get("leader"):
+        headers["X-Spark-Pulse-Leader"] = hint["leader"]
+    return JSONResponse(
+        {"detail": str(exc) or "not the leader", **hint},
+        status_code=503,
+        headers=headers,
+    )
+
+
+async def _release_lease(lease: leadership.Leadership) -> None:
+    """Give the lease up and uninstall it: the start-up that took it is failing."""
+    try:
+        await asyncio.to_thread(lease.stop)
+    finally:
+        leadership.uninstall(lease)
+
+
+async def _acquire_before_runtime(
+    lease: leadership.Leadership, stop: threading.Event | None = None
+) -> None:
+    """HA start-up: acquire or stand by, and wait until the stores are readable.
+
+    Readable means this process migrated them (it won the lease and its
+    ``prepare`` finished), or the schema is already current. A standby on an
+    older schema keeps waiting for the leader's migration.
+    """
+    from spark_pulse import db
+
+    lease.hold_for_runtime()
+    await asyncio.to_thread(lease.start)
+
+    def wait() -> None:
+        announced = False
+        announced_error = ""
+        announced_older = False
+        while True:
+            if stop is not None and stop.is_set():
+                return  # shut down while waiting: give up cleanly
+            if lease.wait_prepared(1.0):
+                return
+            stored, required = db.schema_status()
+            if stored is not None and stored > required:
+                # A rolling upgrade: this binary was restarted after the new
+                # one migrated. Its code cannot read what is there.
+                if not announced_older:
+                    announced_older = True
+                    print(
+                        f"Database schema is version {stored}, but this build "
+                        f"only knows {required}: this build is older than the "
+                        "database. Not starting; upgrade this replica"
+                    )
+                continue
+            if stored is None or stored >= required:
+                return  # readable: a stale failure of ours does not hold it back
+            if lease.prepare_error:
+                if lease.prepare_error != announced_error:
+                    announced_error = lease.prepare_error
+                    print(
+                        f"Warning: preparing to lead failed ({announced_error}); "
+                        "the runtime does not start until it succeeds"
+                    )
+                continue
+            if not announced:
+                announced = True
+                print(
+                    f"Database schema is version {stored}, this build needs "
+                    f"{required}: waiting for the leader to migrate it"
+                )
+
+    await asyncio.to_thread(wait)
+
+
+def _build_leadership(app: FastAPI) -> leadership.Leadership:
+    """The lease and what holding it means for this process."""
+    from spark_pulse import db
+
+    def runtime():
+        return getattr(app.state, "control_plane", None)
+
+    def sync_ssh() -> None:
+        # HA: this replica's bootstrap key and known_hosts are renderings of the
+        # shared rows, refreshed on acquiring the lease (#310), as part of
+        # preparing to lead. A key this replica cannot open (the wrong cluster
+        # key, a key that disagrees with its public half) means it would lead
+        # with an identity no node trusts: that refuses the lease and shows in
+        # the leader block. Anything else is logged and the lease is kept.
+        import logging
+
+        from spark_pulse import cluster as cluster_mod
+        from spark_pulse.agent import ssh_store
+
+        try:
+            ssh_store.sync_to_files(agent_state_dir(), tools.ssh.known_hosts_path())
+        except cluster_mod.ClusterKeyError:
+            logging.getLogger(__name__).error(
+                "could not sync the SSH identity: the cluster key does not "
+                "open it; not leading",
+                exc_info=True,
+            )
+            raise
+        except Exception:
+            logging.getLogger(__name__).error(
+                "could not sync the SSH identity", exc_info=True
+            )
+
+    def sync_library() -> None:
+        # HA: recipes, mods, registries and installed OCI recipes are rows,
+        # rendered back to the directories every reader uses (#314). Never
+        # fatal: the files already there keep serving.
+        import logging
+
+        from spark_pulse import library_store
+
+        try:
+            library_store.sync_to_files()
+        except Exception:
+            logging.getLogger(__name__).error(
+                "could not sync the shared recipe library", exc_info=True
+            )
+
+    def prepare(term: int) -> None:
+        # In order, before an agent session is accepted: migrate (and refuse a
+        # database newer than this binary), then reload the ledger's working
+        # copy, which a standby holds as of its own start.
+        if lease.ha:
+            db.migrate()
+            sync_ssh()
+            sync_library()
+            current = runtime()
+            if current is not None:
+                current.server.ledger.reload()
+
+    def on_term(term: int) -> None:
+        current = runtime()
+        if lease.ha and current is not None:
+            current.hub.set_epoch(term)
+
+    def on_lose() -> None:
+        # Closes every agent stream: the agents redial and are told who leads.
+        current = runtime()
+        if lease.ha and current is not None:
+            current.loop.call_soon_threadsafe(current.hub.close_all)
+        if lease.ha and not config.control_agent_enabled:
+            try:
+                tools.discovery.stop_announcement()
+            except Exception:  # pragma: no cover - best effort
+                pass
+
+    def recover() -> None:
+        # Recover deployment state from container labels: a restart loses
+        # nothing the containers still know. `deploy_dispatch.list_deployments`
+        # asks every node through its own agent, adopts any container it has
+        # no record for, marks a record whose container is gone stopped,
+        # sweeps the orphans it can now confirm gone, and persists it.
+        try:
+            recovered = tools.deploy_dispatch.list_deployments()
+            print(f"Reconciliation complete: {len(recovered)} deployments")
+        except Exception as e:
+            print(f"Warning: reconciliation failed: {e}")
+
+    def reconcile_scheduled() -> None:
+        # Deployments queued behind a model download: hook up the trigger,
+        # then settle whatever was waiting when the last leader stopped. Both,
+        # in that order — the hook only fires for downloads this process runs,
+        # and a model that arrived meanwhile would otherwise wait for ever.
+        try:
+            tools.models.add_finish_listener(
+                tools.scheduled_deploys.on_download_finished
+            )
+            settled = tools.scheduled_deploys.reconcile()
+            if settled:
+                print(f"Settled {settled} deployment(s) that were waiting on a model")
+        except Exception as e:
+            print(f"Warning: could not reconcile scheduled deployments: {e}")
+
+    def reload_ledger() -> None:
+        # Right before this process leads: the runtime (and its ledger copy)
+        # may have started after ``prepare`` ran, and a standby's copy is as old
+        # as its own start.
+        current = runtime()
+        if lease.ha and current is not None:
+            current.server.ledger.reload()
+
+    def fail_stale_tasks() -> None:
+        # MCP tasks a lower term left running will never finish: say so, so a
+        # client polling one gets a terminal state (#286).
+        try:
+            ended = mcp_tasks.fail_stale(lease.term)
+            if ended:
+                print(f"Ended {ended} MCP task(s) a previous control plane left")
+        except Exception as e:
+            print(f"Warning: could not settle MCP tasks: {e}")
+
+    def announce() -> None:
+        # HA, control-only: the leader announces itself, a standby never does.
+        if lease.ha and not config.control_agent_enabled:
+            try:
+                tools.discovery.announce_self("", config.webui_port, get_version())
+            except Exception as e:
+                print(f"Warning: could not announce over mDNS: {e}")
+
+    lease = leadership.Leadership(
+        url=config.advertise_url,
+        prepare=prepare,
+        before_ready=reload_ledger,
+        settle=[announce, fail_stale_tasks, recover, reconcile_scheduled],
+        on_term=on_term,
+        on_lose=on_lose,
+    )
+    return lease
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup: log the mode, check state, register this node, reconcile.
@@ -125,6 +417,33 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # pragma: no cover - defensive
         print(f"Warning: could not set the worker thread pool size: {e}")
 
+    # HA: the shared settings snapshot is filled in a thread, so no request
+    # meets an empty one and refreshes it on the event loop.
+    from spark_pulse import config_store
+
+    try:
+        await asyncio.to_thread(config_store.warm)
+    except Exception as e:
+        from spark_pulse import cluster as _cluster
+        from spark_pulse.config import HaConfigError
+
+        # A key that cannot be read makes `ha_mode()` raise, and that is HA only
+        # when a key is configured with PostgreSQL: a stale key path on a
+        # SQLite install is not an HA refusal.
+        try:
+            ha = _cluster.ha_mode()
+        except _cluster.ClusterKeyError:
+            ha = _cluster.ha_configured()
+        if ha:
+            # A replica that cannot read its shared settings would refresh them
+            # on the event loop at the first request and may serve the wrong
+            # ones: stop where an operator is watching.
+            raise HaConfigError(
+                f"cannot start in HA mode: the shared settings could not be "
+                f"read at startup ({e})"
+            ) from e
+        print(f"Warning: could not read the shared settings at startup: {e}")
+
     mode = "SIMULATION" if is_simulation() else "PRODUCTION"
     print(f"Spark Pulse starting in {mode} mode")
 
@@ -133,28 +452,81 @@ async def lifespan(app: FastAPI):
     # so engines are there before the first request rather than after it.
     get_registry()
 
+    # The lease comes first of everything that reads or publishes state. Single
+    # process: built here and taken below, after the state file check. HA: taken
+    # *now*, before any store is read, so the winner migrates first and a
+    # standby waits (on an older schema) before it touches anything, then reads
+    # but never publishes: no mDNS announcement, no control-node registration.
+    # Installed on every replica, leader or not: a download can finish on a
+    # standby, and the finish hook itself answers only on the leader.
+    tools.models.add_finish_listener(tools.scheduled_deploys.on_download_finished)
+    lease = _build_leadership(app)
+    app.state.leadership = lease
+    leadership.install(lease)
+    _register_leader_loops()
+    if lease.ha:
+        acquiring = threading.Event()
+        try:
+            await _acquire_before_runtime(lease, acquiring)
+        except BaseException as e:
+            acquiring.set()  # the waiting thread stops with us
+            print(f"FATAL: {e}")
+            try:
+                await asyncio.to_thread(lease.stop)
+            finally:
+                leadership.uninstall(lease)
+            raise
+
     # Refuse to start on an unreadable state file. An unreadable state file is
     # not an empty cluster: coming up with an empty view while containers are
     # still running is what lets a control plane tear down live work.
     try:
-        tools.deployment_records.check_state_file()
-    except OperationalError as e:
-        # `check_state_file` now also opens the database, and an unreachable
-        # one raises from SQLAlchemy rather than as a StateFileError. Without
-        # this the operator got a raw traceback instead of the sentence below,
-        # which is the whole point of catching anything here.
-        print(f"FATAL: cannot open the state database: {e}")
-        print("FATAL: refusing to start with an empty view of running deployments.")
+        try:
+            tools.deployment_records.check_state_file()
+        except OperationalError as e:
+            # `check_state_file` now also opens the database, and an unreachable
+            # one raises from SQLAlchemy rather than as a StateFileError. Without
+            # this the operator got a raw traceback instead of the sentence below,
+            # which is the whole point of catching anything here.
+            print(f"FATAL: cannot open the state database: {e}")
+            print("FATAL: refusing to start with an empty view of running deployments.")
+            raise
+        except StateFileError as e:
+            print(f"FATAL: cannot read deployment state file {e.path}: {e.reason}")
+            if e.quarantine_path is not None:
+                print(
+                    f"FATAL: the unreadable file was moved aside to {e.quarantine_path}. "
+                    "Inspect or restore it, then restart Spark Pulse."
+                )
+            print("FATAL: refusing to start with an empty view of running deployments.")
+            raise
+    except BaseException:
+        await _release_lease(lease)
         raise
-    except StateFileError as e:
-        print(f"FATAL: cannot read deployment state file {e.path}: {e.reason}")
-        if e.quarantine_path is not None:
-            print(
-                f"FATAL: the unreadable file was moved aside to {e.quarantine_path}. "
-                "Inspect or restore it, then restart Spark Pulse."
+
+    # The lease comes before anything this process would publish: the node
+    # registry, the mDNS announcement and the runtime. In HA it was taken above,
+    # before any store was read; outside HA it is taken here, so a second
+    # process on one database is refused before it has touched the registry.
+    if not lease.ha:
+        # Taken now, but no recovery, reconcile or loop until the runtime is up
+        # (runtime_started below): they ask nodes through the hub.
+        lease.hold_for_runtime()
+        try:
+            await asyncio.to_thread(
+                lease.start,
+                wait_for_holder=STARTUP_LEASE_WAIT_SECONDS,
+                # Simulation shares one database file between a dev server, an
+                # e2e run on another port and the screenshot flow, on purpose.
+                refuse=not is_simulation() or bool(os.environ.get(ENFORCE_LEASE_ENV)),
             )
-        print("FATAL: refusing to start with an empty view of running deployments.")
-        raise
+        except BaseException as e:
+            print(f"FATAL: {e}")
+            try:
+                await asyncio.to_thread(lease.stop)
+            finally:
+                leadership.uninstall(lease)
+            raise
 
     # Put this machine in the node registry, then say so on the LAN.
     #
@@ -165,20 +537,38 @@ async def lifespan(app: FastAPI):
     # knows which control plane it found. Both steps are best effort: a control
     # plane that cannot announce itself still runs, and its peers can still be
     # added by address.
-    try:
-        this_node = tools.node_registry.register_self()
-        print(f"Control node registered: {this_node.label} ({this_node.id[:8]})")
-        announced = tools.discovery.announce_self(
-            this_node.id, config.webui_port, get_version()
+    #
+    # A control-only deployment (`control_plane.agent: off`) has no node of its
+    # own to register or announce: it runs no agent and holds no GPU. A control
+    # row from an earlier `auto` run stays where it is, shown as not connected.
+    this_node = None
+    if not config.control_agent_enabled:
+        print(
+            "Control-only: no agent runs on this machine and no control node "
+            "is registered"
         )
-        if announced:
-            print(
-                "Announced _spark-pulse._tcp on "
-                f"{', '.join(tools.discovery.real_interface_names()) or 'no interface'}"
+        # Still announced, so a node's scan finds this control plane; the record
+        # carries no node id because there is no control node to name.
+        if not lease.ha:  # in HA the leader announces, once it leads (settle step)
+            try:
+                tools.discovery.announce_self("", config.webui_port, get_version())
+            except Exception as e:
+                print(f"Warning: could not announce over mDNS: {e}")
+    else:
+        try:
+            this_node = tools.node_registry.register_self()
+            print(f"Control node registered: {this_node.label} ({this_node.id[:8]})")
+            announced = tools.discovery.announce_self(
+                this_node.id, config.webui_port, get_version()
             )
-    except Exception as e:
-        this_node = None
-        print(f"Warning: could not register this node: {e}")
+            if announced:
+                print(
+                    "Announced _spark-pulse._tcp on "
+                    f"{', '.join(tools.discovery.real_interface_names()) or 'no interface'}"
+                )
+        except Exception as e:
+            this_node = None
+            print(f"Warning: could not register this node: {e}")
 
     # Bring up the agent transport, and with it this machine's own agent.
     #
@@ -199,12 +589,18 @@ async def lifespan(app: FastAPI):
     # this certificate, so a name missing here is an enrolment that fails.
     from spark_pulse.agent.advertise import advertised_names
 
-    dns_names, ip_addresses = advertised_names()
+    try:
+        dns_names, ip_addresses = advertised_names()
+    except BaseException:
+        await _release_lease(lease)
+        raise
     try:
         app.state.control_plane = await agent_runtime.start_runtime(
+            leadership=lease,
             directory=agent_state_dir(),
             node_id=this_node.id if this_node is not None else "",
             session_port=0 if is_simulation() else None,
+            enrollment_port=0 if is_simulation() else None,
             dns_names=dns_names,
             ip_addresses=ip_addresses,
             # In simulation the resolver is the mock and never consults the
@@ -212,7 +608,7 @@ async def lifespan(app: FastAPI):
             # for, and never asked anything. Skipped rather than tolerated:
             # every test that builds an app was paying the full connect
             # timeout for a process nothing would use.
-            local_agent=not is_simulation(),
+            local_agent=not is_simulation() and config.control_agent_enabled,
         )
         control_id = app.state.control_plane.control_node_id
         print(
@@ -220,87 +616,80 @@ async def lifespan(app: FastAPI):
             f"{app.state.control_plane.server.session_port}; control node is "
             + (f"{control_id[:8]}" if control_id else "not running an agent here")
         )
+    except TermCorrupt as e:
+        # The app still comes up, with the agent layer disabled: the operator
+        # sees why in /api/config and the log, and can repair the row.
+        app.state.control_plane = None
+        app.state.agent_layer_error = (
+            f"{e}. Repair the control.term row in the meta table, or run "
+            "`spark-pulse-agent --reset-epoch` on the nodes, then restart."
+        )
+        import logging
+
+        logging.getLogger(__name__).error(
+            "agent layer disabled: %s", app.state.agent_layer_error
+        )
     except Exception as e:
         app.state.control_plane = None
         print(f"FATAL: could not start the agent transport: {e}")
         print("FATAL: without it no node — including this one — can be reached.")
+        # The lease was taken before the runtime (HA): give it up, so a standby
+        # leads instead of waiting out the TTL behind a process that is dying.
+        try:
+            await asyncio.to_thread(lease.stop)
+        finally:
+            leadership.uninstall(lease)
         raise
 
-    # Start OCI background update checker
-    start_background_updater()
-    if not is_simulation():
-        tools.agent_update.start_updater()
-
-    # Recover deployment state from container labels: a restart loses nothing
-    # the containers still know. `deploy_dispatch.list_deployments` (over
-    # `native_runtime.list_deployments`, the Docker backend's) asks every
-    # node through its own agent — the control node over loopback — adopts any
-    # container it has no record for, marks a record whose container is gone
-    # stopped, sweeps the orphans it can now confirm gone, and persists all of
-    # it. That is the agent-routed recovery; the old local-only reconciler
-    # only counted.
+    # Everything below this line that is a singleton (the reconciler, the
+    # samplers, the sweeps, the recovery pass) belongs to whichever process
+    # holds the leader lease (#284). The loops register by name; acquiring the
+    # lease runs the on-acquire sequence and starts them, losing it stops them.
+    # With no other replica the lease is taken here, now, and this is exactly
+    # the order it always was.
     try:
-        recovered = tools.deploy_dispatch.list_deployments()
-        print(f"Reconciliation complete: {len(recovered)} deployments")
-    except Exception as e:
-        print(f"Warning: reconciliation failed: {e}")
-
-    # Deployments queued behind a model download: hook up the trigger, then
-    # settle whatever was waiting when this process last stopped. Both, in
-    # that order — the hook only fires for downloads this process runs, and a
-    # model that arrived while it was down would otherwise wait for ever.
-    try:
-        tools.models.add_finish_listener(tools.scheduled_deploys.on_download_finished)
-        settled = tools.scheduled_deploys.reconcile()
-        if settled:
-            print(f"Settled {settled} deployment(s) that were waiting on a model")
-    except Exception as e:
-        print(f"Warning: could not reconcile scheduled deployments: {e}")
-
-    # Start the engine-metrics sampler. It discovers its own subjects on every
-    # sweep — every running deployment — so nothing has to remember to register
-    # a deployment when it is created or forget it when it is deleted. That is
-    # the failure mode of the health monitor this replaced: it was constructed,
-    # restored into, and never started, and nothing ever tracked anything.
-    try:
-        tools.engine_metrics.start_sampler()
-        print(
-            "Engine metrics sampler started "
-            f"(every {tools.engine_metrics.SAMPLE_INTERVAL_SECONDS:.0f}s, "
-            f"{tools.engine_metrics.RING_SIZE} samples in memory per deployment)"
-        )
-    except Exception as e:
-        print(f"Warning: could not start the engine metrics sampler: {e}")
-
-    # What each running run holds, sampled once a minute, so the next plan of
-    # the same thing is budgeted from a measurement rather than arithmetic.
-    try:
-        tools.footprints.start_sampler()
-    except Exception as e:
-        print(f"Warning: could not start the footprint sampler: {e}")
-
-    # Host pressure (PSI and the reclaim counters) from every node's agent,
-    # every five seconds into an hour of memory.
-    try:
-        tools.host_signals.start_sampler()
-    except Exception as e:
-        print(f"Warning: could not start the host signals sampler: {e}")
-
-    # The reconciler, which is what makes a delete answer immediately: the
-    # request records the intent, this thread converges the nodes. Started
-    # after the recovery pass above so its first sweep sees a settled store.
-    try:
-        tools.reconciler.start_reconciler()
-        print(
-            "Reconciler started (sweeping every "
-            f"{tools.reconciler.SWEEP_INTERVAL_SECONDS:.0f}s)"
-        )
-    except Exception as e:
-        print(f"Warning: could not start the reconciler: {e}")
+        # A standby that won the lease while the runtime was starting ran its
+        # on-acquire step before there was a hub to tell; tell it now.
+        current = getattr(app.state, "control_plane", None)
+        if lease.ha and current is not None and lease.term > 0:
+            current.hub.set_epoch(lease.term)
+        lease.runtime_started()
+        if not lease.ha:
+            # A single process leads at start, with recovery done and the loops
+            # running, exactly as before the gain moved off its caller's thread.
+            await asyncio.to_thread(lease.wait_settled, 600.0)
+    except BaseException as e:
+        # The agent runtime is already listening (and, in production, running
+        # this machine's agent): a refused start must not leave them behind.
+        print(f"FATAL: {e}")
+        try:
+            await asyncio.to_thread(lease.stop)
+        except Exception as stop_error:  # pragma: no cover — best effort
+            print(f"Warning: could not release the leader lease: {stop_error}")
+        leadership.uninstall(lease)
+        try:
+            await agent_runtime.stop_runtime(getattr(app.state, "control_plane", None))
+        except Exception as stop_error:  # pragma: no cover — best effort
+            print(f"Warning: could not stop the agent transport: {stop_error}")
+        raise
+    print(
+        f"Control plane role: {lease.role()} "
+        f"({'HA, term ' + str(lease.term) if lease.ha else 'single process'})"
+    )
 
     yield
 
-    # Cleanup on shutdown
+    # The standby proxy's connection pool belongs to this lifespan.
+    await close_shared_client()
+
+    # Cleanup on shutdown: stop the loops and give the lease up first, so a
+    # standby takes over now rather than after the TTL.
+    try:
+        await asyncio.to_thread(lease.stop)
+    except Exception as e:  # pragma: no cover — shutdown is best effort
+        print(f"Warning: could not release the leader lease: {e}")
+    leadership.uninstall(lease)
+    tools.models.remove_finish_listener(tools.scheduled_deploys.on_download_finished)
     stop_background_updater()
     try:
         tools.agent_update.stop_updater()
@@ -316,6 +705,8 @@ async def lifespan(app: FastAPI):
         tools.engine_metrics.stop_sampler()
         tools.footprints.stop_sampler()
         tools.host_signals.stop_sampler()
+        tools.node_events.stop_sampler()
+        tools.node_health.stop_sampler()
         tools.reconciler.stop_reconciler()
     except Exception as e:  # pragma: no cover — shutdown is best effort
         print(f"Warning: could not stop a background thread: {e}")
@@ -359,6 +750,11 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    # A standby hands the stateful surface to the leader (#285). Added before
+    # the auth and CSRF layers so it sits inside CSRF: a foreign Origin is
+    # refused by the standby itself, and the leader runs auth and CSRF again.
+    app.add_middleware(LeaderProxy)
+
     # Auth middleware (only active when auth is configured)
     app.add_middleware(AuthMiddleware)
 
@@ -366,6 +762,10 @@ def create_app() -> FastAPI:
     # because the CSRF case is precisely one where the browser *has* the
     # operator's credentials. Added after AuthMiddleware so it runs first.
     app.add_middleware(CsrfMiddleware)
+
+    # Outermost: a request claiming to come from a standby must prove it
+    # before anything else reads it.
+    app.add_middleware(ProxySignature)
 
     # API routes
     app.include_router(custom_files_router.router)
@@ -384,6 +784,7 @@ def create_app() -> FastAPI:
     app.include_router(oci_router.router)
     app.include_router(discovery_router.router)
     app.include_router(nodes_router.router)
+    app.include_router(agent_public.router)
     app.include_router(fabric_router.router)
     app.include_router(engines_router.router)
     app.include_router(preflight_router.router)
@@ -391,10 +792,52 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(sse_router)
 
+    @app.exception_handler(leadership.NotLeader)
+    async def not_leader_handler(request: Request, exc: leadership.NotLeader):
+        return _not_leader_response(exc)
+
+    @app.exception_handler(library_store.PartialPush)
+    async def partial_push_handler(request: Request, exc: library_store.PartialPush):
+        # Some kinds are shared and some are not: neither a success nor a
+        # plain failure, so the answer says "partial" and names both sides.
+        # The cause (a driver error) stays in the server's log, not the body.
+        logging.getLogger(__name__).error(
+            "partial library push: %s", exc, exc_info=exc.__cause__
+        )
+        return JSONResponse(
+            {
+                "detail": (
+                    f"the change is partial: {exc.pushed} saved, {exc.failed} not"
+                ),
+                "partial": True,
+                "pushed": exc.pushed,
+                "failed": exc.failed,
+            },
+            # 409, not a gateway error: the change is half applied, so a blind
+            # retry is wrong (it must read first). Nothing treats 409 as
+            # transient, where 502 invites an automatic retry (#442).
+            status_code=409,
+        )
+
+    @app.exception_handler(leadership.WriteContended)
+    async def write_contended_handler(request: Request, exc: leadership.WriteContended):
+        # Contention on the lease row, not a verdict on leadership: retry.
+        return JSONResponse(
+            {"detail": str(exc)},
+            status_code=503,
+            headers={"Retry-After": "1"},
+        )
+
     # Health check
     @app.get("/health")
-    def health_check():
-        return {"status": "ok"}
+    def health_check(role: str | None = None):
+        # `role` is the leader lease's verdict (#284). `?role=leader` answers
+        # 200 on the leader only, for a load balancer that must send agent-
+        # facing and write traffic to one replica.
+        mine = leadership.role()
+        if role == "leader" and mine != "leader":
+            return JSONResponse({"status": "ok", "role": mine}, status_code=503)
+        return {"status": "ok", "role": mine}
 
     # Version
     @app.get("/version")

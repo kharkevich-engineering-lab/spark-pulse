@@ -52,6 +52,11 @@ class EnrollmentStub:
                 request_serializer=spark__pulse_dot_agent_dot_agent__pb2.RenewRequest.SerializeToString,
                 response_deserializer=spark__pulse_dot_agent_dot_agent__pb2.Identity.FromString,
                 _registered_method=True)
+        self.GetTrustBundle = channel.unary_unary(
+                '/sparkpulse.agent.v1.Enrollment/GetTrustBundle',
+                request_serializer=spark__pulse_dot_agent_dot_agent__pb2.TrustBundleRequest.SerializeToString,
+                response_deserializer=spark__pulse_dot_agent_dot_agent__pb2.TrustBundle.FromString,
+                _registered_method=True)
 
 
 class EnrollmentServicer:
@@ -77,6 +82,16 @@ class EnrollmentServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def GetTrustBundle(self, request, context):
+        """The public trust bundle, for an agent joining without SSH (#311). Reached
+        before the agent trusts anything: it carries no token and no secret, and
+        the agent checks the bundle against the pin the operator's command carried
+        before it opens the enrolment connection.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_EnrollmentServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -89,6 +104,11 @@ def add_EnrollmentServicer_to_server(servicer, server):
                     servicer.Renew,
                     request_deserializer=spark__pulse_dot_agent_dot_agent__pb2.RenewRequest.FromString,
                     response_serializer=spark__pulse_dot_agent_dot_agent__pb2.Identity.SerializeToString,
+            ),
+            'GetTrustBundle': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetTrustBundle,
+                    request_deserializer=spark__pulse_dot_agent_dot_agent__pb2.TrustBundleRequest.FromString,
+                    response_serializer=spark__pulse_dot_agent_dot_agent__pb2.TrustBundle.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -153,6 +173,33 @@ class Enrollment:
             '/sparkpulse.agent.v1.Enrollment/Renew',
             spark__pulse_dot_agent_dot_agent__pb2.RenewRequest.SerializeToString,
             spark__pulse_dot_agent_dot_agent__pb2.Identity.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetTrustBundle(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/sparkpulse.agent.v1.Enrollment/GetTrustBundle',
+            spark__pulse_dot_agent_dot_agent__pb2.TrustBundleRequest.SerializeToString,
+            spark__pulse_dot_agent_dot_agent__pb2.TrustBundle.FromString,
             options,
             channel_credentials,
             insecure,

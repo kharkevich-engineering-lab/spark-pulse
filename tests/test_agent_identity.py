@@ -750,3 +750,509 @@ def test_a_session_presenting_no_key_is_judged_on_v1(ledger):
     )
     assert not verdict
     assert ledger.get(node_id).fingerprint_v2 == ""
+
+
+# ── Endpoints in the identity (#281) ────────────────────────────────────────
+
+
+def test_control_endpoints_round_trip_and_an_old_identity_has_none(tmp_path, ca):
+    pair = ident.build_csr()
+    issued = ca.issue_node_certificate(pair.csr_pem, "abc")
+    identity = AgentIdentity(
+        directory=tmp_path / "agent",
+        node_id="abc",
+        key_pem=pair.key_pem,
+        certificate_pem=issued.certificate_pem,
+        trust_bundle_pem=ca.trust_bundle_pem,
+        trust_bundle_pin=ca.trust_bundle_pin,
+        control_endpoints=["a:8110", "b:8110"],
+    )
+    identity.save()
+    assert AgentIdentity.load(tmp_path / "agent").control_endpoints == [
+        "a:8110",
+        "b:8110",
+    ]
+    meta = tmp_path / "agent" / "identity.json"
+    import json
+
+    data = json.loads(meta.read_text())
+    del data["control_endpoints"]
+    meta.write_text(json.dumps(data))
+    assert AgentIdentity.load(tmp_path / "agent").control_endpoints == []
+
+
+# ── The shared CA (#283) ────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def cluster_key(tmp_path, monkeypatch):
+    from spark_pulse import cluster
+
+    path = cluster.generate_key_file(tmp_path / "cluster.key")
+    monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(path))
+    return path
+
+
+def _rows(table):
+    from spark_pulse import db
+
+    with db.session_scope() as session:
+        return session.query(table).count()
+
+
+def test_subkeys_differ_per_purpose_and_never_equal_the_key(cluster_key):
+    from spark_pulse import cluster
+
+    keys = {p: cluster.subkey(p) for p in cluster.PURPOSES}
+    assert len(set(keys.values())) == len(cluster.PURPOSES)
+    assert cluster.cluster_key() not in keys.values()
+    assert cluster.subkey("ca-seal") == cluster.subkey("ca-seal")
+    with pytest.raises(ValueError):
+        cluster.subkey("made-up")
+
+
+def test_a_sealed_value_is_bound_to_its_purpose_and_row(cluster_key):
+    from spark_pulse import cluster
+
+    sealed = cluster.seal("ca-seal", b"secret", b"row-1")
+    assert cluster.unseal("ca-seal", sealed, b"row-1") == b"secret"
+    with pytest.raises(cluster.SealError):
+        cluster.unseal("ca-seal", sealed, b"row-2")
+    with pytest.raises(cluster.SealError):
+        cluster.unseal("config-secrets", sealed, b"row-1")
+
+
+def test_generating_a_key_refuses_to_overwrite_and_is_private(tmp_path):
+    from spark_pulse import cluster
+
+    path = cluster.generate_key_file(tmp_path / "k")
+    assert path.stat().st_mode & 0o777 == 0o600
+    with pytest.raises(FileExistsError):
+        cluster.generate_key_file(path)
+    cluster.generate_key_file(path, force=True)
+
+
+def test_ha_mode_needs_postgres_and_a_key(cluster_key, monkeypatch):
+    from spark_pulse import cluster
+
+    # Whatever database the suite runs on, say which one this is.
+    monkeypatch.setattr("spark_pulse.db.database_url", lambda: "sqlite:////tmp/x.db")
+    assert not cluster.ha_mode()
+    monkeypatch.setattr(
+        "spark_pulse.db.database_url", lambda: "postgresql+psycopg://u@h/db"
+    )
+    assert cluster.ha_mode()
+    monkeypatch.delenv(cluster.CLUSTER_KEY_FILE_ENV)
+    assert not cluster.ha_mode()
+
+
+def test_the_key_is_validated_once_per_content(cluster_key, monkeypatch):
+    from spark_pulse import cluster
+
+    decoded = []
+    real = cluster.base64.b64decode
+    monkeypatch.setattr(
+        cluster.base64, "b64decode", lambda *a, **k: decoded.append(1) or real(*a, **k)
+    )
+    first = cluster.cluster_key()
+    assert cluster.cluster_key() == first
+    assert len(decoded) == 1
+
+
+def test_an_in_place_rewrite_with_the_same_mtime_is_picked_up(cluster_key):
+    import os
+
+    from spark_pulse import cluster
+
+    first = cluster.cluster_key()
+    stamp = cluster_key.stat()
+    other = cluster.base64.b64encode(bytes(range(32))) + b"\n"
+    assert len(other) == stamp.st_size
+    with open(cluster_key, "r+b") as handle:  # same inode, same size
+        handle.write(other)
+    os.utime(cluster_key, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert cluster_key.stat().st_mtime_ns == stamp.st_mtime_ns
+    assert cluster.cluster_key() == bytes(range(32)) != first
+
+
+def test_a_replaced_key_file_is_picked_up(cluster_key):
+    from spark_pulse import cluster
+
+    first = cluster.cluster_key()
+    cluster.generate_key_file(cluster_key, force=True)
+    second = cluster.cluster_key()
+    assert second != first and len(second) == cluster.KEY_BYTES
+
+
+def test_a_key_file_that_vanishes_after_being_cached_still_raises(
+    cluster_key, monkeypatch
+):
+    from spark_pulse import cluster
+
+    monkeypatch.setattr(cluster, "postgres_configured", lambda: True)
+    cluster.ha_key()
+    cluster_key.unlink()
+    with pytest.raises(cluster.ClusterKeyError, match="cannot read"):
+        cluster.ha_key()
+    with pytest.raises(cluster.ClusterKeyError, match="cannot read"):
+        cluster.ha_mode()
+    # Reporting sites ask for the path only and never raise.
+    assert cluster.ha_configured()
+
+
+def test_a_key_made_malformed_after_being_cached_raises(cluster_key):
+    from spark_pulse import cluster
+
+    cluster.cluster_key()
+    cluster_key.write_text("not a key at all, and longer than before\n")
+    with pytest.raises(cluster.ClusterKeyError, match="not base64|decodes to"):
+        cluster.cluster_key()
+
+
+def test_the_permission_warning_is_once_per_file_version(cluster_key, caplog):
+    import logging
+
+    from spark_pulse import cluster
+
+    cluster_key.chmod(0o644)
+    with caplog.at_level(logging.WARNING):
+        cluster.cluster_key()
+        cluster.cluster_key()
+        cluster.generate_key_file(cluster_key, force=True)  # a new version
+        cluster_key.chmod(0o644)
+        cluster.cluster_key()
+    assert sum("readable by" in r.message for r in caplog.records) == 2
+
+
+def test_a_chmod_after_caching_is_warned_about(cluster_key, caplog):
+    import logging
+
+    from spark_pulse import cluster
+
+    cluster.cluster_key()
+    assert not caplog.records
+    cluster_key.chmod(0o644)
+    with caplog.at_level(logging.WARNING):
+        cluster.cluster_key()
+        cluster.cluster_key()
+    assert sum("readable by" in r.message for r in caplog.records) == 1
+
+
+def test_the_colocated_default_keeps_its_files_and_creates_no_rows(tmp_path):
+    from spark_pulse.agent import ca_store
+
+    store = ca_store.store_for(tmp_path / "ca")
+    assert isinstance(store, ca_store.FileStore)
+    store.load_or_create()
+    assert (tmp_path / "ca" / "ca.key").exists()
+    assert _rows(ca_store.CaRow) == 0
+    assert _rows(ca_store.IssuedCertificateRow) == 0
+
+
+def test_two_stores_over_one_database_share_one_ca(tmp_path, cluster_key):
+    from spark_pulse.agent import ca_store
+
+    a = ca_store.DbStore(tmp_path / "a" / "ca").load_or_create()
+    b = ca_store.DbStore(tmp_path / "b" / "ca").load_or_create()
+    assert a.trust_bundle_pem == b.trust_bundle_pem
+    assert a.cluster_id == b.cluster_id
+    assert _rows(ca_store.CaRow) == 1
+    # A certificate issued through A verifies under B's bundle, and the
+    # issuance is recorded sealed.
+    pair = ident.build_csr()
+    issued = a.issue_node_certificate(pair.csr_pem, "node-1")
+    a.record(issued, "node-1")
+    cert = x509.load_pem_x509_certificate(issued.certificate_pem)
+    cert.verify_directly_issued_by(x509.load_pem_x509_certificate(b.trust_bundle_pem))
+    assert _rows(ca_store.IssuedCertificateRow) == 1
+    serial = format(cert.serial_number, "x")
+    meta = ca_store.DbStore(key=None).issued(serial)
+    assert meta["node_id"] == "node-1"
+
+
+def test_a_database_dump_without_the_key_cannot_sign(tmp_path, cluster_key):
+    from spark_pulse import cluster, db
+    from spark_pulse.agent import ca_store
+
+    ca_store.DbStore().load_or_create()
+    with db.session_scope() as session:
+        row = session.get(ca_store.CaRow, "ca")
+        assert "PRIVATE KEY" not in row.key_sealed
+        assert "PRIVATE KEY" not in row.cert_pem
+    other = tmp_path / "other.key"
+    cluster.generate_key_file(other)
+    with pytest.raises(cluster.SealError):
+        ca_store.DbStore(key=_key(other)).load_or_create()
+
+
+def _key(path):
+    import base64
+
+    return base64.b64decode(path.read_text().strip())
+
+
+def test_a_wrong_key_refuses_to_start(tmp_path, cluster_key, monkeypatch):
+    from spark_pulse import cluster
+    from spark_pulse.agent import ca_store
+
+    ca_store.DbStore().load_or_create()
+    other = cluster.generate_key_file(tmp_path / "other.key")
+    monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(other))
+    with pytest.raises(cluster.ClusterKeyError):
+        ca_store.DbStore().load_or_create()
+
+
+def test_a_tampered_sealed_row_is_refused(cluster_key):
+    from spark_pulse import cluster, db
+    from spark_pulse.agent import ca_store
+
+    ca_store.DbStore().load_or_create()
+    with db.session_scope() as session:
+        row = session.get(ca_store.CaRow, "ca")
+        head, nonce, body = row.key_sealed.split(".")
+        flipped = ("A" if body[0] != "A" else "B") + body[1:]
+        row.key_sealed = ".".join((head, nonce, flipped))
+    with pytest.raises(cluster.SealError):
+        ca_store.DbStore().load_or_create()
+
+
+def test_a_swapped_certificate_on_the_row_is_refused(tmp_path, cluster_key):
+    from spark_pulse import cluster, db
+    from spark_pulse.agent import ca_store
+
+    ca_store.DbStore().load_or_create()
+    other = ident.CertificateAuthority.load_or_create(tmp_path / "elsewhere")
+    with db.session_scope() as session:
+        session.get(ca_store.CaRow, "ca").cert_pem = other.certificate_pem.decode()
+    with pytest.raises(cluster.SealError):
+        ca_store.DbStore().load_or_create()
+
+
+def test_the_file_ca_is_adopted_once_and_not_again_after_a_row_is_deleted(
+    tmp_path, cluster_key
+):
+    from spark_pulse import db
+    from spark_pulse.agent import ca_store
+
+    original = ident.CertificateAuthority.load_or_create(tmp_path / "agent" / "ca")
+    # A database start beside an unadopted file CA refuses to mint another.
+    with pytest.raises(ca_store.UnadoptedCaError):
+        ca_store.DbStore(tmp_path / "agent" / "ca").load_or_create()
+
+    assert ca_store.adopt_file_ca(tmp_path / "agent" / "ca") is True
+    adopted = ca_store.DbStore(tmp_path / "agent" / "ca").load_or_create()
+    assert adopted.trust_bundle_pem == original.trust_bundle_pem
+
+    assert ca_store.adopt_file_ca(tmp_path / "agent" / "ca") is False
+    with db.session_scope() as session:
+        session.delete(session.get(ca_store.CaRow, "ca"))
+    assert ca_store.adopt_file_ca(tmp_path / "agent" / "ca") is False
+    assert _rows(ca_store.CaRow) == 0
+    # A vanished row is not a reason to mint a CA that orphans every node.
+    with pytest.raises(ca_store.CaMissingError):
+        ca_store.DbStore(tmp_path / "agent" / "ca").load_or_create()
+    assert _rows(ca_store.CaRow) == 0
+
+
+def test_adopting_refuses_over_a_different_ca(tmp_path, cluster_key):
+    from spark_pulse.agent import ca_store
+
+    ca_store.DbStore().load_or_create()
+    ident.CertificateAuthority.load_or_create(tmp_path / "agent" / "ca")
+    with pytest.raises(ca_store.AdoptRefused):
+        ca_store.adopt_file_ca(tmp_path / "agent" / "ca")
+
+
+def test_a_database_holding_a_ca_without_a_key_is_refused(
+    tmp_path, cluster_key, monkeypatch
+):
+    from spark_pulse import cluster
+    from spark_pulse.agent import ca_store
+
+    ca_store.DbStore().load_or_create()
+    monkeypatch.delenv(cluster.CLUSTER_KEY_FILE_ENV)
+    monkeypatch.setattr(cluster, "postgres_configured", lambda: True)
+    with pytest.raises(cluster.ClusterKeyMissing):
+        ca_store.store_for(tmp_path / "ca")
+
+
+def test_issuing_does_not_record_and_recording_is_its_own_step(tmp_path, cluster_key):
+    from spark_pulse.agent import ca_store
+
+    ca = ca_store.DbStore().load_or_create()
+    pair = ident.build_csr()
+    issued = ca.issue_node_certificate(pair.csr_pem, "node-1")
+    assert _rows(ca_store.IssuedCertificateRow) == 0
+    ca.record(issued, "node-1")
+    assert _rows(ca_store.IssuedCertificateRow) == 1
+
+
+def test_issuance_rows_past_expiry_and_retention_are_pruned_on_write(
+    tmp_path, cluster_key
+):
+    from spark_pulse import db
+    from spark_pulse.agent import ca_store
+
+    ca = ca_store.DbStore().load_or_create()
+    pair = ident.build_csr()
+    old = ca.issue_node_certificate(pair.csr_pem, "old")
+    ca.record(old, "old")
+    with db.session_scope() as session:
+        row = session.query(ca_store.IssuedCertificateRow).one()
+        row.not_after = 1.0  # long expired
+    fresh = ca.issue_node_certificate(pair.csr_pem, "new")
+    ca.record(fresh, "new")
+    with db.session_scope() as session:
+        assert [r.node_id for r in session.query(ca_store.IssuedCertificateRow)] == [
+            "new"
+        ]
+
+
+def test_forcing_a_new_key_replaces_it_atomically_and_leaves_no_temp(tmp_path):
+    import os
+
+    from spark_pulse import cluster
+
+    path = cluster.generate_key_file(tmp_path / "k")
+    before = path.read_text()
+    cluster.generate_key_file(path, force=True)
+    assert path.read_text() != before
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert os.listdir(tmp_path) == ["k"]
+
+
+def test_recording_an_issuance_twice_is_a_success(cluster_key):
+    from spark_pulse.agent import ca_store
+
+    ca = ca_store.DbStore().load_or_create()
+    issued = ca.issue_node_certificate(ident.build_csr().csr_pem, "node-1")
+    ca.record(issued, "node-1")
+    ca.record(issued, "node-1")
+    assert _rows(ca_store.IssuedCertificateRow) == 1
+
+
+def test_adoption_that_loses_a_race_reads_what_the_winner_wrote(
+    tmp_path, cluster_key, monkeypatch
+):
+    from sqlalchemy.exc import IntegrityError
+
+    from spark_pulse.agent import ca_store
+
+    original = ident.CertificateAuthority.load_or_create(tmp_path / "agent" / "ca")
+
+    def lost(*args, **kwargs):
+        # The other replica's adoption lands first.
+        raise IntegrityError("insert", {}, Exception("duplicate key"))
+
+    # Same CA won: already adopted.
+    winner = ca_store.DbStore(tmp_path / "agent" / "ca")
+    cert_pem, sealed = winner._seal_key(original)
+    from spark_pulse import db
+
+    with db.session_scope() as session:
+        session.add(ca_store.CaRow(name="ca", cert_pem=cert_pem, key_sealed=sealed))
+    monkeypatch.setattr(ca_store, "_adopt_once", lost)
+    assert ca_store.adopt_file_ca(tmp_path / "agent" / "ca") is False
+
+    # A different CA won: refused.
+    with db.session_scope() as session:
+        session.get(ca_store.CaRow, "ca").cert_pem = "someone else's"
+    with pytest.raises(ca_store.AdoptRefused):
+        ca_store.adopt_file_ca(tmp_path / "agent" / "ca")
+
+
+def test_a_key_others_can_read_is_warned_about(tmp_path, cluster_key, caplog):
+    import logging
+
+    from spark_pulse import cluster
+
+    cluster._cache.clear()
+    cluster_key.chmod(0o644)
+    assert "readable by its group or others" in cluster.key_permission_warning()
+    with caplog.at_level(logging.WARNING):
+        cluster.cluster_key()
+        cluster.cluster_key()
+    assert sum("readable by" in r.message for r in caplog.records) == 1
+    cluster_key.chmod(0o600)
+    assert cluster.key_permission_warning() is None
+
+
+# ── Join tokens and the awaiting state (#282) ───────────────────────────────
+
+
+def test_a_join_token_redeems_to_awaiting_and_a_preapproved_one_to_pending(ledger):
+    """Redemption alone is never admission: ``record_issue`` is what accepts a
+    node, and it leaves an awaiting one awaiting."""
+    secret = ledger.mint_token("lab", join=True)
+    node_id = ledger.redeem_token(secret)
+    assert ledger.get(node_id).state == NodeState.AWAITING_APPROVAL.value
+
+    pre = ledger.mint_token("pre", join=True, preapproved=True)
+    pre_id = ledger.redeem_token(pre)
+    assert ledger.get(pre_id).state == NodeState.PENDING.value
+    ledger.record_issue(pre_id, public_key_fingerprint="k", not_after=1.0)
+    assert ledger.get(pre_id).state == NodeState.ACCEPTED.value
+
+    ledger.record_issue(node_id, public_key_fingerprint="k2", not_after=1.0)
+    assert ledger.get(node_id).state == NodeState.AWAITING_APPROVAL.value
+
+
+def test_an_awaiting_node_is_refused_with_a_reason_until_admitted(ledger):
+    node_id = ledger.redeem_token(ledger.mint_token("lab", join=True))
+    ledger.record_issue(node_id, public_key_fingerprint="k", not_after=1.0)
+    verdict = ledger.authorize(node_id, public_key_fingerprint="k")
+    assert not verdict
+    assert "awaiting approval" in verdict.reason
+    assert [e.node_id for e in ledger.awaiting()] == [node_id]
+
+    ledger.admit(node_id)
+    assert ledger.authorize(node_id, public_key_fingerprint="k")
+    assert ledger.awaiting() == []
+
+
+def test_admit_only_takes_an_awaiting_node(ledger):
+    with pytest.raises(KeyError):
+        ledger.admit("nobody")
+    node_id = ledger.redeem_token(ledger.mint_token("lab", join=True))
+    ledger.deny(node_id, "no")
+    with pytest.raises(ValueError, match="denied"):
+        ledger.admit(node_id)
+
+
+def test_a_join_token_is_single_use_and_expires(ledger):
+    secret = ledger.mint_token("lab", join=True, ttl=10)
+    ledger.redeem_token(secret)
+    with pytest.raises(EnrollmentRejected, match="already used"):
+        ledger.redeem_token(secret)
+    late = ledger.mint_token("late", join=True, ttl=10)
+    with pytest.raises(EnrollmentRejected, match="expired"):
+        ledger.redeem_token(late, now=10**12)
+
+
+def test_only_the_hash_of_a_join_token_is_stored_and_the_flags_survive(ledger):
+    secret = ledger.mint_token("lab", join=True, preapproved=True)
+    grant = ledger.token_for(secret)
+    assert grant.token_hash == hashlib.sha256(secret.encode()).hexdigest()
+    assert secret not in str(grant.to_dict())
+    assert grant.preapproved and grant.join
+    reloaded = EnrollmentLedger(ledger.path)
+    assert reloaded.token_for(secret).preapproved is True
+    assert reloaded.live_tokens() == 1
+
+
+def test_a_reimaged_node_is_denied_whatever_state_it_joined_in(ledger):
+    node_id = ledger.redeem_token(ledger.mint_token("lab", join=True))
+    ledger.record_issue(
+        node_id,
+        public_key_fingerprint="k",
+        not_after=1.0,
+        facts={"fingerprint_v2": "machine-a"},
+    )
+    ledger.admit(node_id)
+    assert ledger.authorize(
+        node_id, public_key_fingerprint="k", facts={"fingerprint_v2": "machine-a"}
+    )
+    assert not ledger.authorize(
+        node_id, public_key_fingerprint="k", facts={"fingerprint_v2": "machine-b"}
+    )
+    assert ledger.get(node_id).state == NodeState.DENIED.value

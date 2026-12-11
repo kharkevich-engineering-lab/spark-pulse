@@ -58,6 +58,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -79,6 +80,7 @@ from spark_pulse.tools.events import EventType
 # What a run is, apart from how Docker runs it (#161). The helpers are
 # re-exported so callers and tests that reach them here keep working.
 from spark_pulse.tools.labels import (
+    is_infrastructure,
     DEPLOYMENT_LABEL,
     GENERATION_LABEL,
     RANK_LABEL,
@@ -95,6 +97,7 @@ from spark_pulse.tools.readiness import (
     _models_answering,
     probe_ready,
 )
+from spark_pulse.agent.leadership import NotLeader
 from spark_pulse.tools.runtime_errors import NativeRuntimeError
 
 logger = logging.getLogger(__name__)
@@ -237,118 +240,262 @@ _EXCEPTION_LINE = re.compile(
     r"(?:[A-Za-z_][\w]*\.)*[A-Za-z_]\w*(?:Error|Exception|Exit)\b:?.*\S"
 )
 
-#: What the liveness probe exits with when it could not find out. Any code
-#: that is neither "alive" (0) nor "no such process" (1) means the same
-#: thing; this is the one the probe chooses when the image has no ``pgrep``.
-PROBE_CANNOT_TELL = 111
-
-#: A bound on the probe, which is one ``pgrep`` in a container that is up.
-LIVENESS_PROBE_TIMEOUT = 10
-
-#: Characters an ERE gives a meaning to. ``pgrep -f`` takes an ERE and every
-#: pattern here is a literal — a path, a program name.
-_ERE_SPECIAL = frozenset(".[]\\()*+?{}|^$")
-
-#: Leading words that are not the program: ``env`` and its friends, and the
-#: ``VAR=value`` assignments a recipe may prefix its command with.
-_COMMAND_WRAPPERS = frozenset({"env", "exec", "nohup", "setsid", "stdbuf", "time"})
+serve_program = state.serve_program
+serve_patterns = state.serve_patterns
 
 
-def _ere_literal(text: str) -> str:
-    """``text`` as an ERE that matches nothing but itself."""
-    return "".join("\\" + ch if ch in _ERE_SPECIAL else ch for ch in text)
-
-
-def _self_excluding_pattern(text: str) -> str:
-    """An ERE matching ``text`` in *another* process's command line.
-
-    ``pgrep -f`` reads every command line in the namespace, and the shell
-    asking the question carries the pattern in its own — so a naive probe
-    finds itself and every serve process is alive forever. The first character
-    goes into a bracket expression: ``[l]lama-server`` matches
-    ``llama-server`` and does not match the literal ``[l]lama-server`` that
-    the probe's own command line holds.
-
-    A first character a bracket expression cannot carry falls back to the
-    plain literal, which self-matches — a probe that says "alive" when it
-    cannot tell, which is the direction that fails no deploy wrongly.
-    """
-    if not text:
-        return ""
-    head, rest = text[0], text[1:]
-    if not (head.isalnum() or head in "/_-"):
-        return _ere_literal(text)
-    return f"[{head}]{_ere_literal(rest)}"
-
-
-def serve_program(command: str) -> str:
-    """The program a rendered launch command actually runs.
-
-    ``pgrep -f`` matches a command line, and an engine's command line starts
-    with its program: ``llama-server``, ``ggml-rpc-server``, ``vllm``. Leading
-    environment assignments are skipped because they are not *in* a command
-    line at all — they are the environment — and a probe looking for
-    ``NCCL_DEBUG=INFO`` would find nothing and call a healthy engine dead.
-    """
+def probe_serve_process(
+    docker: Any, name: str, patterns: list[str]
+) -> tuple[bool | None, str]:
+    """:func:`serve_process_alive` with the reason when it could not answer."""
     try:
-        tokens = shlex.split(command)
-    except ValueError:  # an unbalanced quote in a recipe's template
-        tokens = command.split()
-    for token in tokens:
-        if token.startswith("-"):
-            continue
-        if "=" in token and not token.startswith("/"):
-            continue
-        if token in _COMMAND_WRAPPERS:
-            continue
-        return token
-    return ""
+        result = docker.probe_serve_process(name, patterns)
+    except NotLeader:
+        raise  # a deposed leader stops here; nothing below is its to settle
+    except Exception as exc:
+        logger.debug("could not probe the serve process in %s: %s", name, exc)
+        if "carries no op" in str(exc):
+            return None, (
+                "the node's agent is too old to read a run's process table "
+                "(it does not know ProbeServeProcess): update the agent"
+            )
+        return None, "the node could not be asked"
+    if not getattr(result, "answered", False):
+        detail = str(getattr(result, "detail", "") or "no answer")
+        logger.debug("the serve-process probe in %s could not answer: %s", name, detail)
+        return None, "its process table could not be read"
+    return bool(result.alive), ""
 
 
-def serve_process_alive(docker: Any, name: str, command: str) -> bool | None:
+def serve_process_alive(
+    docker: Any, name: str, command: str, patterns: list[str] | None = None
+) -> bool | None:
     """Whether the process the launch script exec'd is still in the container.
 
     The serve command is an ``exec`` inside a keepalive container, so the
     container outlives it. On the two-node cluster ``llama-server`` exited at
     t=0.4s on a flag llama.cpp had removed, the container stayed ``running``
     with nothing listening on the port, and the only thing that eventually
-    noticed was the readiness deadline — minutes later, with no reason
+    noticed was the readiness deadline, minutes later, with no reason
     attached. This is what notices within one poll instead.
 
-    The question is asked on the node, through that node's container service,
-    as one ``pgrep -f`` per poll. Two patterns, because bash may or may not
-    have replaced itself with the engine by the time we look: the launch
-    script's own path, and the program the script runs.
+    The question goes to the node's agent as ``ProbeServeProcess``: it reads
+    the daemon's process table for the container and looks for the patterns.
+    Nothing is executed on the node, so the image needs no shell tools.
 
     Three answers, and the third is the point. ``True`` is alive, ``False`` is
     *no such process* — evidence, not inference — and ``None`` is a probe that
-    could not answer: an image without ``pgrep``, a node that stopped
-    replying, an agent that refused the exec. Only ``False`` fails a deploy.
+    could not answer: a table that could not be read, a node that stopped
+    replying, an agent too old to know the operation. Only ``False`` fails a
+    run.
     """
-    patterns = [p for p in (_self_excluding_pattern(state.SCRIPT_PATH),) if p]
-    program = serve_program(command)
-    if program:
-        patterns.append(_self_excluding_pattern(program))
-    script = f"command -v pgrep >/dev/null 2>&1 || exit {PROBE_CANNOT_TELL}\n"
-    script += "".join(
-        f"pgrep -f {shlex.quote(pattern)} >/dev/null 2>&1 && exit 0\n"
-        for pattern in patterns
+    wanted = patterns if patterns is not None else serve_patterns(command)
+    return probe_serve_process(docker, name, wanted)[0]
+
+
+#: How many consecutive checks may find rank zero's readiness URL refusing
+#: before it is said so (#354). A busy engine can fail one; several in a row
+#: with the serve process up is a wedged server, which is *reported* (the run
+#: stays, unverified) rather than ended: only the process being gone is proof.
+LIVENESS_REFUSALS = 4
+
+#: Consecutive refusals so far, per run. In memory: a restart starts the count
+#: again, which can only delay a report.
+_refusals: dict[str, int] = {}
+
+ALIVE = "alive"
+DEAD = "dead"
+UNKNOWN = "unknown"
+SKIP = "skip"
+
+
+def _unknown(reason: str) -> dict[str, Any]:
+    return {"verdict": UNKNOWN, "reason": reason}
+
+
+def _judgeable(record: dict[str, Any]) -> bool:
+    """Whether a record is a ready run nothing is changing under.
+
+    Used before the probes *and* inside the write that follows them: a stop or
+    delete that lands while a slow node is being asked must win.
+    """
+    return (
+        record.get("status") == "running"
+        and not record.get("sync_intent")
+        and record.get("sync") not in ("in_progress", "deleting")
     )
-    script += "exit 1\n"
+
+
+def check_liveness(
+    deployment_id: str, services: Callable[[str], Any] | None = None
+) -> dict[str, Any]:
+    """Whether a run that was ready still has its engine (#354).
+
+    The container runs a keepalive and the engine is an ``exec`` inside it, so
+    a rank's engine can die — an NCCL watchdog abort, an OOM kill — while both
+    containers stay up and ``ready_at`` stays written. Readiness is observed
+    once; this asks again, for a record that says ``running``: each rank's
+    process table through its node's agent, and rank zero's readiness URL.
+
+    ``{"verdict": "dead"}`` is evidence (no such process on a rank, or its
+    container gone): the run's containers on every rank have been torn down
+    and it has been moved to ``error`` through :func:`state._record_error`,
+    naming the rank with its log excerpt. ``{"verdict": "unknown", "reason"}``
+    is a node that could not be asked, or an engine that is up but whose port
+    keeps refusing: the phase stays and is reported unverified. ``alive``
+    means every rank answered and rank zero is serving. ``skip`` is a run this
+    does not judge — not running, or a stop or delete is in flight.
+
+    A rank recorded before ``serve_patterns`` existed has nothing to look for
+    in a process table: its container exiting still ends the run, and refusals
+    of the readiness URL are reported like any other, never fatal (a long
+    prefill refuses for minutes).
+    """
+    records = state._load_records()
+    live = {str(r.get("id")) for r in records}
+    for stale in [k for k in _refusals if k not in live]:
+        _refusals.pop(stale, None)
+    record = next((r for r in records if r.get("id") == deployment_id), None)
+    if record is None or not _judgeable(record):
+        _refusals.pop(deployment_id, None)
+        return {"verdict": SKIP, "reason": ""}
+
+    services = services or state.rank_services()
+    unknown_reason = ""
+    entries = sorted(state.rank_entries(record), key=lambda e: e.get("rank", 0))
+    for entry in entries:
+        rank = entry.get("rank", 0)
+        name = str(entry.get("container_name") or "")
+        node = str(entry.get("node") or "") or "this machine"
+        where = f"rank {rank} ({name} on {node})"
+        try:
+            docker = services(str(entry.get("node") or ""))
+            container = docker.get_container_status(name)
+        except NotLeader:
+            raise
+        except Exception as exc:  # noqa: BLE001 — a node that would not answer
+            logger.debug("could not ask %s: %s", where, exc)
+            unknown_reason = unknown_reason or f"{where} could not be asked"
+            continue
+        status = str(container.get("status") or "")
+        if status == "unknown":
+            unknown_reason = unknown_reason or f"{where} could not be asked"
+            continue
+        if not container.get("running"):
+            # Only an explicit terminal state is death. A container that is
+            # restarting, created or paused is on its way somewhere else, and
+            # nothing here knows where.
+            if status in ("exited", "dead") or _is_confirmed_gone(container):
+                return _liveness_dead(
+                    deployment_id,
+                    services,
+                    entries,
+                    entry,
+                    f"{where}: its container "
+                    + (
+                        "no longer exists"
+                        if _is_confirmed_gone(container)
+                        else "has exited"
+                    ),
+                )
+            unknown_reason = unknown_reason or f"{where} is {status or 'not running'}"
+            continue
+        patterns = [str(p) for p in entry.get("serve_patterns") or [] if p]
+        if not patterns:
+            continue  # a pre-#354 record: only a gone container proves death
+        alive, why = probe_serve_process(docker, name, patterns)
+        if alive is False:
+            return _liveness_dead(
+                deployment_id,
+                services,
+                entries,
+                entry,
+                f"{where}: the serve process is gone while the container is "
+                "still up, because what it runs is a keepalive and the "
+                "engine is an exec inside it",
+            )
+        if alive is None:
+            unknown_reason = unknown_reason or f"{where}: {why}"
+
+    if unknown_reason:
+        _refusals.pop(deployment_id, None)  # no refusal was added this pass
+        return _unknown(unknown_reason)
+
+    url = str(record.get("readiness_url") or "")
+    if not url or probe_ready(url, model=str(record.get("served_model") or "")):
+        _refusals.pop(deployment_id, None)
+        return {"verdict": ALIVE, "reason": ""}
+    count = _refusals.get(deployment_id, 0) + 1
+    _refusals[deployment_id] = count
+    if count < LIVENESS_REFUSALS:
+        return {"verdict": ALIVE, "reason": ""}
+    logger.debug("%s refused %d checks in a row", url, count)
+    return _unknown(
+        f"{url} keeps refusing although the serve process is up "
+        "(or answers for another model)"
+    )
+
+
+def _liveness_dead(
+    deployment_id: str,
+    services: Callable[[str], Any],
+    entries: list[dict[str, Any]],
+    entry: dict[str, Any],
+    headline: str,
+) -> dict[str, Any]:
+    """End a run whose engine is gone: record why, then reap every rank.
+
+    The same settlement a launch failure gets (:func:`_fail_launched_gang`):
+    the other ranks' keepalives would otherwise stay up holding memory the
+    next run is budgeted against. A stop, delete or create holding the
+    lifecycle lock wins, and so does one that marked the record while the
+    probes were out — the write below is a compare-and-set.
+    """
+    _refusals.pop(deployment_id, None)
+    lock = _lifecycle_lock(deployment_id)
+    if not lock.acquire(blocking=False):
+        return {"verdict": SKIP, "reason": ""}
     try:
-        result = docker.exec_in_container(
-            name, ["bash", "-lc", script], timeout=LIVENESS_PROBE_TIMEOUT
+        current = state.get_deployment(deployment_id)
+        if current is None or not _judgeable(current):
+            return {"verdict": SKIP, "reason": ""}
+        name = str(entry.get("container_name") or "")
+        try:
+            tail = _log_tail(services(str(entry.get("node") or "")), name)
+        except NotLeader:
+            raise
+        except Exception as exc:  # noqa: BLE001 — the reason stands without the log
+            logger.debug("could not read the logs of %s: %s", name, exc)
+            tail = ""
+        message = f"the engine exited after the run was ready: {headline}."
+        if tail:
+            message += f" Last log lines:\n{tail}"
+        message = state._with_host_cause(deployment_id, message)
+        current = state.get_deployment(deployment_id)
+        if current is None or not _judgeable(current):
+            return {"verdict": SKIP, "reason": ""}
+        # The compare-and-set comes first: a stop or delete that won owns the
+        # teardown, and nothing is torn down on the strength of a verdict the
+        # record no longer agrees with.
+        written = state._record_error(deployment_id, message, only_if=_judgeable)
+        if written is None:
+            # What was learned is kept as an event rather than lost.
+            state.publish_event(EventType.HEALTH_CHECK_FAILED, deployment_id, message)
+            return {"verdict": SKIP, "reason": ""}
+        gang = [dict(e) for e in entries]
+        orphans = _teardown_entries(services, gang)
+        state._update_record(
+            deployment_id,
+            orphans=orphans,
+            final_logs={
+                str(e.get("rank", 0)): e["final_logs"]
+                for e in gang
+                if e.get("final_logs")
+            },
         )
-    except Exception as exc:
-        logger.debug("could not probe the serve process in %s: %s", name, exc)
-        return None
-    code = getattr(result, "returncode", None)
-    if code == 0:
-        return True
-    if code == 1:
-        return False
-    logger.debug("the serve-process probe in %s could not answer (%s)", name, code)
-    return None
+    finally:
+        lock.release()
+    return {"verdict": DEAD, "reason": message}
 
 
 #: How long a head waits for its RPC workers to start listening, and how
@@ -436,6 +583,8 @@ def _wait_rpc_workers(
             name = rank_plan.container.name
             try:
                 status = docker.get_container_status(name)
+            except NotLeader:
+                raise  # a deposed leader stops here; nothing below is its to settle
             except Exception as exc:  # a node that stopped answering
                 logger.debug("could not check rank %s: %s", rank_plan.rank, exc)
                 status = {}
@@ -565,6 +714,8 @@ def _readiness_deadline_message(
             )
     try:
         tail = _log_tail(services(head.node), head.container.name)
+    except NotLeader:
+        raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:  # pragma: no cover - a node that stopped answering
         logger.debug("could not read the logs of %s: %s", head.container.name, exc)
         return message
@@ -600,19 +751,34 @@ def _wait_ready(
             name = rank_plan.container.name
             try:
                 status = docker.get_container_status(name)
+            except NotLeader:
+                raise  # a deposed leader stops here; nothing below is its to settle
             except Exception as exc:  # pragma: no cover - transport specific
                 logger.debug("could not check rank %s: %s", rank_plan.rank, exc)
                 continue
             if not status.get("running"):
                 raise NativeRuntimeError(
-                    _container_exit_message(docker, rank_plan, status)
+                    state._with_host_cause(
+                        plan_obj.deployment_id,
+                        _container_exit_message(docker, rank_plan, status),
+                    )
                 )
             if serve_process_alive(docker, name, rank_plan.command) is False:
-                raise NativeRuntimeError(_serve_process_gone_message(docker, rank_plan))
+                raise NativeRuntimeError(
+                    state._with_host_cause(
+                        plan_obj.deployment_id,
+                        _serve_process_gone_message(docker, rank_plan),
+                    )
+                )
         if probe_ready(plan_obj.readiness_url, model=plan_obj.served_model):
             return
         time.sleep(interval)
-    raise NativeRuntimeError(_readiness_deadline_message(services, plan_obj, timeout))
+    raise NativeRuntimeError(
+        state._with_host_cause(
+            plan_obj.deployment_id,
+            _readiness_deadline_message(services, plan_obj, timeout),
+        )
+    )
 
 
 # ── Reaping, confirmation and teardown ───────────────────────────────────────
@@ -655,7 +821,7 @@ def _confirm_gone(
 def _reap(docker: Any, name: str, where: str) -> None:
     """Remove one leftover container and wait for the evidence it is gone."""
     logger.info("Reaping leftover container %s", name)
-    docker.stop_container(name)
+    docker.stop_container(name, timeout=state.RANK_STOP_SECONDS)
     if not _confirm_gone(docker, name):
         raise NativeRuntimeError(
             f"container {name} on {where or 'this machine'} did not go away "
@@ -680,6 +846,8 @@ def _stale_names(
         containers = docker.list_managed_containers(
             {DEPLOYMENT_LABEL: plan_obj.deployment_id}
         )
+    except NotLeader:
+        raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:
         raise NativeRuntimeError(
             f"could not list containers on {rank_plan.node or 'this machine'} "
@@ -698,6 +866,8 @@ def _stale_names(
             # loudly rather than racing a container that may still hold the
             # GPU. The asymmetry with `_is_confirmed_gone` is the point.
             present = not _is_confirmed_gone(docker.get_container_status(target))
+        except NotLeader:
+            raise  # a deposed leader stops here; nothing below is its to settle
         except Exception:  # pragma: no cover - defensive
             present = False
         if present:
@@ -747,6 +917,8 @@ def _final_logs(docker: Any, name: str) -> str:
     """
     try:
         text = docker.get_logs(name, tail=FINAL_LOG_LINES)
+    except NotLeader:
+        raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:  # pragma: no cover - best effort by definition
         logger.debug("could not read the final logs of %s: %s", name, exc)
         return ""
@@ -768,13 +940,17 @@ def _teardown_entry(docker: Any, entry: dict[str, Any]) -> dict[str, Any] | None
         return None
     entry["final_logs"] = _final_logs(docker, name)
     try:
-        docker.stop_container(name)
+        docker.stop_container(name, timeout=state.RANK_STOP_SECONDS)
+    except NotLeader:
+        raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:
         logger.warning("Stopping %s failed: %s", name, exc)
         return _orphan(entry, f"the node could not be reached: {exc}")
     try:
         if _confirm_gone(docker, name):
             return None
+    except NotLeader:
+        raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:
         logger.warning("Could not confirm %s is gone: %s", name, exc)
         return _orphan(entry, f"removal could not be confirmed: {exc}")
@@ -826,6 +1002,8 @@ def _teardown_entries(
     for entry in sorted(entries, key=lambda e: int(e.get("rank", 0))):
         try:
             docker = services(str(entry.get("node") or ""))
+        except NotLeader:
+            raise  # a deposed leader stops here; nothing below is its to settle
         except Exception as exc:
             orphans.append(_orphan(entry, f"the node could not be reached: {exc}"))
             continue
@@ -944,7 +1122,7 @@ def _create_rank(
             )
 
     try:
-        docker.run_container(
+        created = docker.run_container(
             image=spec.image,
             name=spec.name,
             env_vars=spec.env,
@@ -970,6 +1148,10 @@ def _create_rank(
         raise NativeRuntimeError(
             f"could not start container {spec.name}: {exc}"
         ) from exc
+
+    # Which run this container belongs to, kept so that an event about it (an
+    # OOM kill) still links to the run after the container is gone.
+    tools.node_events.note_container(getattr(created, "id", "") or "", dep_id)
 
     state.publish_event(
         EventType.DEPLOYMENT_CONTAINER_STARTED,
@@ -1009,7 +1191,7 @@ def _launch_rank(
     """
     try:
         _deploy_script(docker, rank_plan)
-    except NativeRuntimeError:
+    except (NativeRuntimeError, NotLeader):
         raise
     except Exception as exc:
         raise NativeRuntimeError(
@@ -1091,6 +1273,8 @@ def start(
         _reap_earlier_generations(services, plan_obj)
     except NativeRuntimeError as exc:
         return _fail(str(exc))
+    except NotLeader:
+        raise  # a deposed leader stops here; it does not write an error over a record it lost
     except Exception as exc:
         # Resolving a node's service can fail outright — it is not registered,
         # its agent is not connected — and that is not a NativeRuntimeError.
@@ -1117,6 +1301,8 @@ def start(
         }
     except NativeRuntimeError as exc:
         return _fail(str(exc))
+    except NotLeader:
+        raise
     except Exception as exc:
         # Everything else the pull phase can raise — a node that is not
         # registered, an agent that stops answering, a bug in the resolver —
@@ -1330,6 +1516,10 @@ def create_deployment(
         dep_id = plan_obj.deployment_id
         try:
             _wait_ready(services, plan_obj, config.deploy_ready_timeout_seconds)
+        except NotLeader as exc:
+            # Not the leader any more: whoever is owns this record now.
+            logger.warning("the watcher of %s stops: %s", dep_id, exc)
+            return
         except NativeRuntimeError as exc:
             # A stop or delete may have settled this record while we waited. A
             # readiness timeout after a deliberate teardown is not a crash, and
@@ -1365,6 +1555,9 @@ def create_deployment(
                 started = start(
                     plan_obj, services=services, wait=False, initial_status="pulling"
                 )
+            except NotLeader as exc:
+                logger.warning("the background start of %s stops: %s", dep_id, exc)
+                return
             except BaseException as exc:  # noqa: BLE001 — the record outlives us
                 # This thread is the only thing that will ever move this record
                 # out of "pulling". If it dies here the record stays there with
@@ -1678,13 +1871,14 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
         logger.debug("Native reconciliation skipped: %s", exc)
         return native
 
-    by_name = {c.name: c for c in containers}
+    by_name = {c.name: c for c in containers if not is_infrastructure(c.labels)}
     known_ids = {r.get("id") for r in native}
     changed = False
     # Runs found stopped here, and why, told to the event log once the records
     # are written: without it a run that died while nobody watched kept
     # "is serving on port 8000" as the last thing its timeline said.
     found_stopped: list[tuple[str, str]] = []
+    found_errors: list[tuple[str, str]] = []
 
     for record in native:
         # "pulling" and a not-yet-launched "starting" are records mid-creation:
@@ -1701,9 +1895,27 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
         # — because "running" is only written where readiness is observed, and
         # a control plane that restarts inside that window takes the watcher
         # with it. Without this, that record would say *starting* forever.
-        if record.get("status") in ("stopped", "error", "pulling"):
+        mid_creation = record.get("status") == "pulling" or (
+            record.get("status") == "starting" and not record.get("started_at")
+        )
+        if mid_creation:
+            # Owned by a thread of this process, or by nobody: a record a
+            # deposed leader (or a process that died) left mid-creation has no
+            # thread behind it anywhere, and would otherwise say pulling for
+            # ever. It is settled here, once it has been that way long enough
+            # for a start in flight to have written its next state.
+            if _abandoned_mid_creation(record):
+                dep_id = str(record.get("id") or "")
+                record["status"] = "error"
+                record["error_message"] = (
+                    "this run was being started by a control plane that stopped "
+                    "before it finished; no container was launched. Start it again."
+                )
+                record.setdefault("stopped_at", state._now())
+                changed = True
+                found_errors.append((dep_id, str(record["error_message"])))
             continue
-        if record.get("status") == "starting" and not record.get("started_at"):
+        if record.get("status") in ("stopped", "error"):
             continue
         # Only ranks on the machine we just enumerated produce evidence. A
         # rank on a node we did not ask about says nothing either way, and
@@ -1731,6 +1943,9 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
 
     for container in containers:
         if not container.name.startswith(state.CONTAINER_PREFIX):
+            continue
+        if is_infrastructure(container.labels):
+            # `spark-pulse-registry` shares the prefix; it is not a run to adopt.
             continue
         dep_id = container.labels.get(DEPLOYMENT_LABEL) or container.name.removeprefix(
             state.CONTAINER_PREFIX
@@ -1789,6 +2004,8 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
         state._save_records(records)
     for dep_id, message in found_stopped:
         state.publish_event(EventType.DEPLOYMENT_STOPPED, dep_id, message)
+    for dep_id, message in found_errors:
+        state.publish_event(EventType.DEPLOYMENT_ERROR, dep_id, message)
 
     if docker_arg is None:
         # Only with the real resolver: asking this machine's daemon about a
@@ -1800,6 +2017,39 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
             logger.debug("orphan sweep skipped: %s", exc)
 
     return native
+
+
+#: How long a pulling or starting run may go without a progress stamp before
+#: the leader reads it as abandoned; a memory-gate wait adds its own budget.
+ABANDONED_AFTER_SECONDS = 120.0
+
+
+def _abandoned_mid_creation(record: dict[str, Any]) -> bool:
+    """A pulling or not-yet-launched run that has made no progress for long
+    enough that whoever was starting it is gone (a deposed leader, a crashed
+    process). Judged on the record's own ``progress_at`` stamp, never on this
+    process's threads, and only by the leader: a standby does not know."""
+    from spark_pulse.tools import leadership
+
+    if not leadership.is_leader():
+        return False
+    dep_id = str(record.get("id") or "")
+    if not dep_id:
+        return False
+    lock = _lifecycle_lock(dep_id)
+    if not lock.acquire(blocking=False):
+        return False  # a start or stop holds it right now
+    lock.release()
+    stamp = record.get("progress_at") or record.get("created_at")
+    try:
+        last = datetime.fromisoformat(str(stamp or ""))
+        age = (datetime.now(timezone.utc) - last).total_seconds()
+    except (ValueError, TypeError):
+        return False
+    allowance = ABANDONED_AFTER_SECONDS
+    if config.memory_check_before_launch:
+        allowance += float(config.memory_launch_wait_seconds)
+    return age >= allowance
 
 
 def sweep_orphans(
@@ -1846,7 +2096,7 @@ def sweep_orphans(
                 if not gone and status.get("status") != "unknown":
                     # The node answered and the container is still there:
                     # retry the removal rather than wait for someone else.
-                    service.stop_container(name)
+                    service.stop_container(name, timeout=state.RANK_STOP_SECONDS)
                     gone = _is_confirmed_gone(service.get_container_status(name))
             except Exception as exc:
                 logger.debug("orphan %s still unverifiable: %s", name, exc)

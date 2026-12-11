@@ -620,6 +620,20 @@ class TestCompareRuns:
         data = resp.json()
         assert "not found" in data["detail"]
 
+    def test_compare_runs_of_different_kinds_is_refused_in_words(self, app_client):
+        """A picture's seconds are not set beside tokens a second: 409."""
+        with patch(
+            "spark_pulse.routers.benchmarking.tools.benchmarking.compare_runs",
+            side_effect=ValueError("these benchmarks measured different kinds"),
+        ):
+            resp = app_client.post(
+                "/api/benchmarks/compare",
+                json={"run_ids": ["b1", "b2"]},
+            )
+
+        assert resp.status_code == 409
+        assert "different kinds" in resp.json()["detail"]
+
     def test_compare_empty_run_ids(self, app_client):
         """POST /api/benchmarks/compare with empty IDs list returns 400."""
         resp = app_client.post(

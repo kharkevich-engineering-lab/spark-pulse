@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Iterator
 
 from contextlib import contextmanager
 
+from spark_pulse.agent import ca_store
 from spark_pulse.agent.hub import AgentHub, Liveness
 from spark_pulse.agent.local import CONTROL_NODE_NAME, LocalAgent, start_local_agent
 from spark_pulse.agent.server import ControlPlaneServer
@@ -106,6 +107,7 @@ class ControlPlaneRuntime:
         try:
             from spark_pulse.tools import node_registry
 
+            # registry-all: only maps an address to the id it enrolled under
             for record in node_registry.list_nodes():
                 if record.address == address:
                     return record.id
@@ -122,7 +124,14 @@ class ControlPlaneRuntime:
         own docker daemon for a node we cannot reach is the exact bug
         ``docs/transport-reexamined.md`` §5.1 recorded thirteen instances of.
         """
+        from spark_pulse.config import config
+
         node_id = self.node_id_for(node)
+        if not node_id and node.is_self and not config.control_agent_enabled:
+            raise LookupError(
+                "this control plane runs no agent of its own (control-only), "
+                "so this machine cannot be asked anything"
+            )
         if not node_id:
             raise LookupError(
                 f"{node.label} has no enrolled agent, so there is no way to "
@@ -185,6 +194,7 @@ async def start_runtime(
     local_agent: bool = True,
     dns_names: list[str] | None = None,
     ip_addresses: list[str] | None = None,
+    leadership: Any | None = None,
 ) -> ControlPlaneRuntime:
     """Start the listeners and the control node's own agent.
 
@@ -213,20 +223,62 @@ async def start_runtime(
         ports["session_port"] = session_port
     if enrollment_port is not None:
         ports["enrollment_port"] = enrollment_port
+    # Loading the CA touches the disk and the hub reads and advances the
+    # persisted term in the database: both block, so both run off the loop.
+    ca = await asyncio.to_thread(
+        lambda: ca_store.store_for(Path(directory) / "ca").load_or_create()
+    )
+    leader_check = None
+    if leadership is not None and leadership.ha:
+        # A lease (#284) decides who leads: its term is the epoch the hub
+        # sends, and a standby answers an agent with NotLeader and a hint. The
+        # port is read lazily because the server binds after this is built.
+        # The hub's epoch is a placeholder until the lease is held; a standby
+        # never sends a command.
+        hub = AgentHub(
+            cluster_id=ca.cluster_id,
+            epoch=max(1, leadership.term),
+            term_source=leadership.raise_floor,
+        )
+        hub.command_gate = leadership.is_leader
+        holder: dict[str, Any] = {}
+        leader_check = leadership.leader_check(
+            lambda: holder["server"].session_port if "server" in holder else 0
+        )
+    else:
+        hub = await asyncio.to_thread(AgentHub, cluster_id=ca.cluster_id)
     server = ControlPlaneServer(
+        leader_check=leader_check,
+        hub=hub,
+        ca=ca,
         directory=directory,
         host=host,
         dns_names=dns_names,
         ip_addresses=ip_addresses,
         **ports,
     )
+    if leader_check is not None:
+        holder["server"] = server
     await server.start()
+    if leadership is not None and leadership.ha:
+        leadership.set_agent_port(server.session_port)
     logger.info("listener certificate issued for %s", ", ".join(server.names))
+    # A join command printed before a restart is still good until its token
+    # expires (#282): reopen the enrolment listener, on its stable port, for
+    # the longest remaining life.
+    remaining = await asyncio.to_thread(
+        lambda: server.ledger.longest_live_ttl(join_only=True)
+    )
+    if remaining > 0:
+        await server.hold_enrollment(remaining)
+        logger.info(
+            "held the enrolment listener open for %ds (live join tokens)", remaining
+        )
     runtime = ControlPlaneRuntime(server, asyncio.get_running_loop())
     if install:
         set_current(runtime)
     if not local_agent:
-        logger.info("not starting an agent for this machine (simulation)")
+        logger.info("not starting an agent for this machine")
         return runtime
     try:
         runtime.local = await start_local_agent(

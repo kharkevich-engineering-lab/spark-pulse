@@ -281,3 +281,33 @@ class TestTheClusterBlock:
         mock_registry.update_node(peer.id, schedulable=False)
         block = client.get("/api/settings").json()["cluster"]
         assert block == {"available": False, "node_count": 1, "forced": False}
+
+
+def test_control_only_with_no_peers_still_shows_the_inert_control_row(monkeypatch):
+    """/api/memory and /api/cache keep the stale control row as unreachable."""
+    from spark_pulse import tools
+    from spark_pulse.config import config
+    from spark_pulse.mock import node_registry as registry
+    import importlib
+
+    cache = importlib.import_module("spark_pulse.tools.cache")  # the real one
+    from spark_pulse.tools import node_stats
+
+    registry.reset()
+    for record in list(registry.list_nodes()):
+        if not record.is_control_plane:
+            registry.remove_node(record.id)
+    monkeypatch.setattr(
+        type(config), "control_agent_enabled", property(lambda self: False)
+    )
+    rows = node_stats._registry_nodes()
+    assert [r.is_control_plane for r in rows] == [True]
+    assert rows == cache._registry_nodes()
+    assert tools.node_registry.is_inert_control(rows[0])
+    memory = node_stats.collect()
+    assert [n["is_control_plane"] for n in memory["nodes"]] == [True]
+    assert memory["nodes"][0]["error"]
+    caches = cache.get_cache_status()
+    assert [n["is_control_plane"] for n in caches["nodes"]] == [True]
+    assert caches["nodes"][0]["reachable"] is False
+    registry.reset()

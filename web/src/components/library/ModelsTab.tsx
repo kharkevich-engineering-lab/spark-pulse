@@ -58,6 +58,7 @@ import {
   matchesQuery,
   type NodeCondition,
   Skeleton,
+  useSort,
 } from "@/ui";
 import type { AlertTone } from "@/ui";
 import type {
@@ -249,7 +250,7 @@ export default function ModelsTab({
   // The other machines a copy could be sitting on. Deleting from this one and
   // calling the model gone is what left 26 GB on three Sparks.
   const peers = useMemo(
-    () => (nodes ?? []).filter((n) => !n.is_control_plane).map((n) => n.address),
+    () => (nodes ?? []).filter((n) => !n.is_control_plane && n.state !== "awaiting_approval").map((n) => n.address),
     [nodes],
   );
   const controlName = useMemo(() => {
@@ -400,6 +401,12 @@ export default function ModelsTab({
     () => (models ?? []).filter((m) => matchesQuery(query, m.id, describePrecision(m))),
     [models, query],
   );
+  const { sorted: shownSorted, sortable } = useSort(shown, {
+    model: (m) => m.id,
+    size: (m) => m.size_bytes || null,
+    revision: (m) => m.revision ?? null,
+    quant: (m) => describePrecision(m),
+  });
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -428,14 +435,32 @@ export default function ModelsTab({
   const doDelete = async (id: string, onNodes: string[]) => {
     try {
       const result = await deleteModel(id, onNodes);
-      const removed = (result.nodes ?? []).filter((n) => n.removed).length;
-      const refused = (result.nodes ?? []).filter((n) => n.error);
-      if (refused.length > 0) {
-        // Partly done is its own outcome. A page that says "deleted" while a
-        // node still holds 26 GB is the reason this reports per node.
+      const rows = result.nodes ?? [];
+      const removed = rows.filter((n) => n.removed).length;
+      const refused = rows.filter((n) => n.error);
+      const linked = rows.filter((n) => n.left_behind);
+      if (refused.length > 0 || linked.length > 0) {
+        // Partly done is its own outcome, and every part is said: a link that
+        // was only unlinked (nothing freed, and where its data stays), the
+        // real copies removed and what they freed, and each node that failed
+        // with its error. A page that says "deleted" while a node still holds
+        // 26 GB is the reason this reports per node.
+        const lines = linked.map((n) =>
+          t("models.linkRemoved", { node: n.node || t("library.thisNode"), target: n.left_behind ?? "" }),
+        );
+        const copies = rows.filter((n) => n.removed && !n.left_behind && !n.error);
+        if (copies.length > 0) {
+          const freed = copies.reduce((sum, n) => sum + (n.freed_bytes ?? 0), 0);
+          lines.push(t("models.removedFrom", { count: copies.length, size: formatSize(freed) }));
+        }
+        lines.push(...refused.map((n) => `${n.node || t("library.thisNode")}: ${n.error}`));
+        // "Failed" only when nothing was done: an unlinked or removed node
+        // beside a failed one is a partial result.
+        const failedTitle = removed + linked.length > 0 ? t("models.deletePartial") : t("models.deleteFailed");
         setAlert({
-          title: t("models.deleteFailed"),
-          message: refused.map((n) => `${n.node || t("library.thisNode")}: ${n.error}`).join("\n"),
+          title: refused.length > 0 ? failedTitle : t("models.deleteTitle"),
+          message: lines.join("\n"),
+          ...(refused.length > 0 ? {} : { tone: "info" as const }),
         });
       } else if (onNodes.length > 0) {
         setAlert({
@@ -684,15 +709,15 @@ export default function ModelsTab({
               <Section flush>
                 <Table data-testid="models-table">
                   <THead>
-                    <Th>{t("models.colModel")}</Th>
-                    <Th numeric>{t("models.colSize")}</Th>
-                    <Th>{t("models.colRevision")}</Th>
-                    <Th>{t("library.colQuant")}</Th>
+                    <Th {...sortable("model")}>{t("models.colModel")}</Th>
+                    <Th numeric {...sortable("size")}>{t("models.colSize")}</Th>
+                    <Th {...sortable("revision")}>{t("models.colRevision")}</Th>
+                    <Th {...sortable("quant")}>{t("library.colQuant")}</Th>
                     <Th>{t("library.colWhere")}</Th>
                     <Th srOnly>{t("models.colActions")}</Th>
                   </THead>
                   <tbody>
-                    {shown.map((m) => {
+                    {shownSorted.map((m) => {
                       const where = whereFor(m);
                       const open = m.id === selected;
                       return (

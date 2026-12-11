@@ -13,8 +13,9 @@ Evidence for every claim below is in `docs/health-history.md` on the
 A background sampler (`spark_pulse/tools/engine_metrics.py`), started by the
 app's `lifespan` and stopped on shutdown, sweeps every **running** deployment
 every **5 seconds**. For each one it derives the metrics URL from the record —
-the head rank runs on the host's network, so it is the same `127.0.0.1:{port}`
-the readiness probe already uses — fetches the Prometheus text body, and
+the head rank runs on its node's host network, so it is the same address the
+readiness probe already uses: `127.0.0.1:{port}` when rank zero is on the
+control node, `<node address>:{port}` when it is on a peer — fetches the Prometheus text body, and
 appends one reading to a `collections.deque` holding **720 readings**: one hour
 per deployment, tens of kilobytes.
 
@@ -37,6 +38,52 @@ alongside it publish either nothing (TensorRT-LLM's `/metrics` is JSON
 iteration stats, not Prometheus text) or names nobody here has read off a
 running instance, so they have no map: an unknown engine is tried against
 every map in turn, and a body in one of these dialects still charts.
+
+The two image and video engines count requests rather than tokens, and are read for
+what they count:
+
+| Reading field | SGLang Diffusion | vLLM-Omni |
+|---|---|---|
+| `running` | `sglang:diffusion_num_running_reqs` | `vllm_omni:num_requests_running` |
+| `waiting` | `sglang:diffusion_num_queue_reqs` | `vllm_omni:num_requests_waiting` |
+| `completed_total` | `sglang:diffusion_requests_total` | `vllm_omni:requests_success_total` |
+
+`completed_total` is requests finished since the engine started: for SGLang
+Diffusion every status, without the warm-up request the server sends itself
+at start (the series labelled `is_warmup="true"`), so a run nobody has used
+reads 0; for vLLM-Omni every finish reason, aborts among them. `running` does
+not mean the same on both. SGLang Diffusion's is requests dispatched and not
+completed. vLLM-Omni's is every request it has accepted and not finished:
+four video jobs sent together read 4 while one is being made, and nothing it
+publishes at v0.34.0 counts the one executing, so the figure is passed on and
+the panel's hint says so. It is `null`
+for an engine that counts tokens. The names were read from the sources of
+SGLang v1.0.0 (`multimodal_gen/runtime/observability/metrics.py`) and
+vLLM-Omni v0.34.0 (`vllm_omni/metrics/`), not off a running instance. Nothing
+else is mapped: both publish latency only as histograms, vLLM-Omni's token
+counters are left alone because it is launched here for pictures, and there
+is no KV cache or preemption to report. For such a run the panel shows
+running, queued and finished, and leaves out the two cells it could never
+fill.
+
+The audio kinds are read the same way, by engine:
+
+- **Speech and music on vLLM-Omni** are the same server launched for another
+  model class, and are tried against the vLLM-Omni map above first: requests
+  running, waiting and finished. Nobody here has read `/metrics` off a running
+  speech or music instance yet, so whether those names are all it publishes
+  for them is not known; an unknown dialect is still tried against every map.
+- **Transcription on vLLM** is vLLM, and its panel is a language model's:
+  the prompt tokens a recording becomes, the generated tokens of its text,
+  the KV cache.
+- **Decisions on `sglang/clef`** are SGLang, launched with `--enable-metrics`, and read with SGLang's map: requests running and waiting, the prompt tokens a state and its questions become. A System 1 model writes no text, so its generated-token counters stay near zero; nobody here has read `/metrics` off a running Clef instance yet, so which of SGLang's names move for it is not known.
+- **Laya** publishes no Prometheus endpoint (`metrics: null`), and the panel says so.
+- **ACE-Step** publishes no Prometheus endpoint (its spec says `metrics:
+  null`); its queue is JSON at `GET /v1/stats`. The panel says the engine
+  publishes no metrics, as for any engine that does not.
+
+The hint on "running" names pictures, clips, phrases and songs: an engine
+that makes one at a time may count the ones waiting their turn.
 
 `GET /api/deployments/{id}/metrics` returns the window. The Runs page
 shows the newest reading as a row of gauges and the window behind them as

@@ -8,6 +8,7 @@
  */
 
 import { cn } from "@/lib/utils";
+import type { SortDir } from "./sort";
 
 export function Table({
   className,
@@ -35,11 +36,17 @@ export interface ThProps extends React.ThHTMLAttributes<HTMLTableCellElement> {
   numeric?: boolean;
   /** An actions column: named for a screen reader, drawn empty. */
   srOnly?: boolean;
+  /** Sortable: the column's current direction (null when it does not sort the
+   *  table) and what a click on its title does. From `useSort().sortable(key)`. */
+  sortDir?: SortDir | null;
+  onSort?: () => void;
 }
 
-export function Th({ numeric, srOnly, className, children, ...rest }: ThProps) {
+export function Th({ numeric, srOnly, sortDir, onSort, className, children, ...rest }: ThProps) {
+  const sortable = Boolean(onSort) && !srOnly;
   return (
     <th
+      aria-sort={sortable ? (sortDir === "asc" ? "ascending" : sortDir === "desc" ? "descending" : "none") : undefined}
       className={cn(
         "whitespace-nowrap px-3 py-2 text-left text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted",
         numeric && "text-right",
@@ -47,7 +54,26 @@ export function Th({ numeric, srOnly, className, children, ...rest }: ThProps) {
       )}
       {...rest}
     >
-      {srOnly ? <span className="sr-only">{children}</span> : children}
+      {srOnly ? (
+        <span className="sr-only">{children}</span>
+      ) : sortable ? (
+        <button
+          type="button"
+          onClick={onSort}
+          className={cn(
+            "inline-flex items-center gap-1 uppercase tracking-[0.08em] hover:text-text",
+            numeric && "flex-row-reverse",
+            sortDir && "text-text",
+          )}
+        >
+          {children}
+          <span aria-hidden className="w-2 text-[9px]">
+            {sortDir === "asc" ? "▲" : sortDir === "desc" ? "▼" : ""}
+          </span>
+        </button>
+      ) : (
+        children
+      )}
     </th>
   );
 }

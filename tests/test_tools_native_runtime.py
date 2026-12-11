@@ -170,10 +170,36 @@ V2_EMBEDDING = {
     "serves": "embedding",
 }
 
+#: An image recipe on the one simulated engine whose *spec* claims the kind.
+IMAGE_MODEL = "black-forest-labs/FLUX.2-klein-4B"
+V2_IMAGE = {
+    **V2_RECIPE,
+    "id": "flux2-klein-image",
+    "name": "FLUX.2 klein 4B",
+    "model": IMAGE_MODEL,
+    "engine": "vllm-omni",
+    "engines": ["vllm-omni", "sglang"],
+    "serves": "image",
+    "params": {"host": "0.0.0.0"},
+    "defaults": {"port": 8000},
+    "args": "--served-model-name flux2-klein",
+}
+
+#: A video recipe on the same engine: the launch is the one pictures use.
+V2_VIDEO = {
+    **V2_IMAGE,
+    "id": "clip-video",
+    "name": "A video model",
+    "serves": "video",
+    "args": "--served-model-name clip",
+}
+
 RECIPES = {
     r["id"]: r
     for r in (
         V2_EMBEDDING,
+        V2_IMAGE,
+        V2_VIDEO,
         V1_RECIPE,
         V1_TP2,
         V1_TP3,
@@ -192,6 +218,7 @@ RECIPES = {
 
 CATALOGUE = [
     {"id": "Qwen/Qwen3-8B", "source": "hf", "path": "/models/qwen3-8b"},
+    {"id": IMAGE_MODEL, "source": "hf", "path": "/models/flux2-klein-4b"},
     {
         "id": GGUF_MODEL,
         "source": "hf",
@@ -306,6 +333,171 @@ class TestServes:
         with pytest.raises(native.NativeRuntimeError) as exc:
             native.plan("qwen3-embedding", engine="sglang")
         assert "serves embedding" in str(exc.value)
+
+    def test_an_image_recipe_plans_on_an_engine_whose_spec_claims_it(self, native):
+        plan = native.plan("flux2-klein-image")
+        assert plan.serves == "image"
+        assert native._record_from_plan(plan, "pending")["serves"] == "image"
+        # The spec's fixed arguments sit after the model and the mapped params
+        # and before the recipe's own; no LLM flag is rendered.
+        assert plan.launch_command == (
+            f"vllm serve {IMAGE_MODEL} --host 0.0.0.0 --port 8000 "
+            "--omni --log-stats --served-model-name flux2-klein"
+        )
+        assert plan.gpu_memory_utilization is None
+
+    def test_a_recipes_memory_figure_is_the_claim_and_not_the_intent(self, native):
+        """`engines.<name>.memory_gib` gives a no-fraction run its claim before
+        anything was measured. It is not what the run is: the same recipe with
+        and without the figure is the same intent, so footprints measured
+        before the figure was written still belong to it."""
+        block = {"env": {}, "mods": []}
+        silent = {**V2_IMAGE, "engine_specs": {"vllm-omni": block}}
+        with patch.dict(RECIPES, {"flux2-klein-image": silent}):
+            bare = native.plan("flux2-klein-image")
+        assert bare.memory_budget[0]["claim_bytes"] is None
+
+        claimed = {
+            **V2_IMAGE,
+            "engine_specs": {"vllm-omni": {**block, "memory_gib": 19.5}},
+        }
+        with patch.dict(RECIPES, {"flux2-klein-image": claimed}):
+            plan = native.plan("flux2-klein-image")
+
+        (entry,) = plan.memory_budget
+        assert entry["claim_bytes"] == int(19.5 * 2**30)
+        assert entry["claim_source"] == "recipe"
+        assert plan.intent_hash == bare.intent_hash
+        assert plan.launch_command == bare.launch_command
+
+    def test_a_recipes_stages_are_the_claim_and_part_of_the_intent(
+        self, native, monkeypatch
+    ):
+        """`engines.vllm-omni.stages` renders `--stage-overrides`, so it is
+        what the run is and changes the intent; with no `memory_gib` the
+        stages' fractions together are the claim, and a written figure wins."""
+        from spark_pulse import tools
+
+        gib = 2**30
+        monkeypatch.setattr(
+            tools.node_stats,
+            "node_memory",
+            lambda _service: tools.node_stats.NodeMemory(
+                model="unified", total_bytes=100 * gib, free_bytes=90 * gib, held={}
+            ),
+        )
+        block = {"env": {}, "mods": []}
+        stages = [{"gpu_memory_utilization": 0.08}, {"gpu_memory_utilization": 0.08}]
+        bare = {**V2_IMAGE, "engine_specs": {"vllm-omni": block}}
+        staged = {
+            **V2_IMAGE,
+            "engine_specs": {"vllm-omni": {**block, "stages": stages}},
+        }
+        measured = {
+            **V2_IMAGE,
+            "engine_specs": {
+                "vllm-omni": {**block, "stages": stages, "memory_gib": 16}
+            },
+        }
+        with patch.dict(RECIPES, {"flux2-klein-image": bare}):
+            plain = native.plan("flux2-klein-image")
+        with patch.dict(RECIPES, {"flux2-klein-image": staged}):
+            plan = native.plan("flux2-klein-image")
+        with patch.dict(RECIPES, {"flux2-klein-image": measured}):
+            figure = native.plan("flux2-klein-image")
+
+        assert "--stage-overrides" in plan.launch_command
+        assert plan.intent_hash != plain.intent_hash
+        (entry,) = plan.memory_budget
+        assert entry["claim_bytes"] == int(0.16 * 100 * gib)
+        assert entry["claim_source"] == "fraction"
+        (entry,) = figure.memory_budget
+        assert entry["claim_bytes"] == 16 * gib
+        assert entry["claim_source"] == "recipe"
+
+    def test_a_request_with_no_params_is_refused_by_the_recipes_figure(
+        self, native, monkeypatch
+    ):
+        """The console's picture and clip form sends `params: {}`. With nothing
+        measured under that intent there was no claim and the answer was
+        "ready"; the recipe's figure is read off the recipe, whatever the
+        request names, so the same model on the same full node is refused."""
+        from spark_pulse import tools
+        from spark_pulse.tools import preflight
+
+        gib = 2**30
+        monkeypatch.setattr(
+            tools.node_stats,
+            "node_memory",
+            lambda _service: tools.node_stats.NodeMemory(
+                model="unified", total_bytes=128 * gib, free_bytes=60 * gib, held={}
+            ),
+        )
+        block = {"env": {}, "mods": [], "memory_gib": 104}
+        claimed = {**V2_IMAGE, "engine_specs": {"vllm-omni": block}}
+        with patch.dict(RECIPES, {"flux2-klein-image": claimed}):
+            empty = native.plan("flux2-klein-image", params={})
+            pinned = native.plan("flux2-klein-image", params={"port": 8123})
+
+        for plan in (empty, pinned):
+            (entry,) = plan.memory_budget
+            assert entry["claim_bytes"] == 104 * gib
+            assert entry["claim_source"] == "recipe"
+            assert entry["fits"] is False
+        # The port is part of the intent, so what one request was seen holding
+        # is not found by the other; the recipe's figure does not depend on it.
+        assert empty.intent_hash != pinned.intent_hash
+
+        report = preflight.run(
+            plan={
+                "model": "",
+                "image_ref": "",
+                "serves": "image",
+                "memory_budget": empty.memory_budget,
+            },
+            targets=[
+                preflight.NodeTarget(
+                    id="control", label="spark-01", address="", is_control_plane=True
+                )
+            ],
+            checker_factory=tools.preflight.checker_for,
+            model_config=lambda _m: None,
+        )
+        assert report["verdict"] == "blocked"
+        (check,) = [c for c in report["checks"] if c["id"] == preflight.CHECK_MEMORY]
+        assert "the recipe says a run of this takes 104.0 GiB" in check["observed"]
+
+    def test_a_memory_figure_is_ignored_for_an_engine_that_takes_a_fraction(
+        self, native
+    ):
+        claimed = {**V2_RECIPE, "engine_specs": {"vllm": {"memory_gib": 5}}}
+        with patch.dict(RECIPES, {V2_RECIPE["id"]: claimed}):
+            plan = native.plan(V2_RECIPE["id"])
+        (entry,) = plan.memory_budget
+        assert entry["claim_source"] == "fraction"
+
+    def test_a_video_recipe_plans_as_an_image_one_does(self, native):
+        """Nothing is rendered for the kind: same serve line, same fixed
+        arguments. What the plan and the record carry is what it serves."""
+        plan = native.plan("clip-video")
+        assert plan.serves == "video"
+        assert native._record_from_plan(plan, "pending")["serves"] == "video"
+        assert plan.launch_command == (
+            f"vllm serve {IMAGE_MODEL} --host 0.0.0.0 --port 8000 "
+            "--omni --log-stats --served-model-name clip"
+        )
+
+    def test_a_video_recipe_is_refused_by_an_engine_that_claims_only_chat(self, native):
+        with pytest.raises(native.NativeRuntimeError) as exc:
+            native.plan("clip-video", engine="sglang")
+        assert "recipe serves video, and sglang here serves only chat" in str(exc.value)
+
+    def test_an_image_recipe_is_refused_by_an_engine_that_claims_only_chat(
+        self, native
+    ):
+        with pytest.raises(native.NativeRuntimeError) as exc:
+            native.plan("flux2-klein-image", engine="sglang")
+        assert "recipe serves image, and sglang here serves only chat" in str(exc.value)
 
 
 class TestTopologyConstraints:
@@ -715,23 +907,32 @@ class TestServeProcessLiveness:
     readiness deadline, minutes later, with no reason attached.
     """
 
-    def test_the_pattern_matches_the_program_and_not_the_probe(self):
-        """``pgrep -f`` would otherwise find the shell asking the question."""
-        import re
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cd /workspace && vllm serve m",
+            "bash -lc 'vllm serve m'",
+            "env FOO=1 sh run.sh",
+            "python3 -m vllm.entrypoints.openai.api_server",
+            "python3",
+            "",
+        ],
+    )
+    def test_a_command_with_no_nameable_program_gives_no_patterns(self, command):
+        assert nr.serve_patterns(command) == []
 
-        pattern = nr._self_excluding_pattern("llama-server")
+    def test_a_python_script_is_named_by_its_basename(self):
+        assert nr.serve_patterns("python3 /opt/app/serve.py --port 1") == [
+            nr.SCRIPT_PATH,
+            "serve.py",
+        ]
 
-        assert re.search(pattern, "llama-server --model /m/q.gguf")
-        # The probe's own command line carries the pattern *literally*.
-        assert not re.search(pattern, f"bash -lc pgrep -f {pattern}")
-
-    def test_the_script_path_is_matched_too(self):
-        import re
-
-        pattern = nr._self_excluding_pattern(nr.SCRIPT_PATH)
-
-        assert re.search(pattern, f"bash {nr.SCRIPT_PATH}")
-        assert not re.search(pattern, f"pgrep -f {pattern}")
+    def test_the_patterns_are_the_script_and_the_program(self):
+        """Plain substrings of a command line: the agent matches them."""
+        assert nr.serve_patterns("llama-server --port 8000") == [
+            nr.SCRIPT_PATH,
+            "llama-server",
+        ]
 
     def test_the_program_is_the_command_not_its_environment(self):
         """A recipe may prefix its command; an environment is not a process."""
@@ -743,22 +944,18 @@ class TestServeProcessLiveness:
         assert nr.serve_program("") == ""
 
     def test_a_probe_that_cannot_answer_is_not_a_dead_process(self, docker):
-        """An image without ``pgrep`` must not fail every deploy onto it.
-
-        Three answers, and the third is the point: only *no such process*
-        fails a deploy. Anything else is a probe that could not tell.
-        """
-        from spark_pulse.tools.docker import ExecResult
+        """Only *no such process* fails a run; an unread table is not that."""
+        from spark_pulse.agent import agent_pb2 as pb
 
         with patch.object(
             docker,
-            "exec_in_container",
-            return_value=ExecResult(returncode=nr.PROBE_CANNOT_TELL),
+            "probe_serve_process",
+            return_value=pb.ServeProcessProbe(answered=False, detail="no table"),
         ):
             assert nr.serve_process_alive(docker, "c", "llama-server") is None
 
         with patch.object(
-            docker, "exec_in_container", side_effect=RuntimeError("node is gone")
+            docker, "probe_serve_process", side_effect=RuntimeError("node is gone")
         ):
             assert nr.serve_process_alive(docker, "c", "llama-server") is None
 
@@ -775,9 +972,9 @@ class TestServeProcessLiveness:
         container.serve_process_running = False
         assert nr.serve_process_alive(docker, name, command) is False
 
-        # A probe is a question, not a command: none of it reaches the log
-        # the error message is about to quote.
-        assert not [line for line in container.log_lines if "pgrep" in line]
+        # The agent reads the daemon's process table; nothing is exec'd in the
+        # container, so nothing reaches the log the error is about to quote.
+        assert not [line for line in container.executed_commands if "pgrep" in line]
 
     def test_a_dead_serve_process_fails_the_deploy_within_one_poll(
         self, native, docker
@@ -813,6 +1010,292 @@ class TestServeProcessLiveness:
         assert "--draft-max" in record["error_message"]
         # The whole point: it did not sit out the sixty-second deadline.
         assert elapsed < 10, "the deploy waited for the readiness deadline"
+
+    # ── After readiness (#354) ──────────────────────────────────────────
+
+    def _running_run(self, native, docker):
+        plan = native.plan("qwen3-8b")
+        record = native.start(plan, docker=docker, wait=True)
+        assert record["status"] == "running"
+        return plan, docker.client.containers.get(plan.container.name)
+
+    def test_a_healthy_run_is_alive(self, native, docker):
+        plan, _ = self._running_run(native, docker)
+
+        result = native.check_liveness(plan.deployment_id, services=lambda _n: docker)
+
+        assert result["verdict"] == "alive"
+
+    def test_an_engine_that_exits_after_readiness_ends_in_error(self, native, docker):
+        plan, container = self._running_run(native, docker)
+        container.log_lines.append("RuntimeError: NCCL watchdog abort on rank 1")
+        container.serve_process_running = False
+
+        result = native.check_liveness(plan.deployment_id, services=lambda _n: docker)
+
+        assert result["verdict"] == "dead"
+        record = native.get_deployment(plan.deployment_id)
+        assert record["status"] == "error"
+        assert "rank 0" in record["error_message"]
+        assert "NCCL watchdog abort" in record["error_message"]
+
+    def test_a_silent_node_keeps_the_run_and_says_why(self, native, docker):
+        plan, _ = self._running_run(native, docker)
+
+        with patch.object(
+            docker, "get_container_status", side_effect=RuntimeError("node is silent")
+        ):
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+
+        assert result["verdict"] == "unknown"
+        assert result["reason"].endswith("could not be asked")
+        assert "node is silent" not in result["reason"]
+        assert native.get_deployment(plan.deployment_id)["status"] == "running"
+
+    def test_a_table_that_cannot_be_read_is_not_a_death(self, native, docker):
+        from spark_pulse.agent import agent_pb2 as pb
+
+        plan, _ = self._running_run(native, docker)
+
+        with patch.object(
+            docker,
+            "probe_serve_process",
+            return_value=pb.ServeProcessProbe(answered=False, detail="no table"),
+        ):
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+
+        assert result["verdict"] == "unknown"
+        assert native.get_deployment(plan.deployment_id)["status"] == "running"
+
+    def test_refusals_with_the_process_up_leave_the_run_unverified(
+        self, native, docker
+    ):
+        """Process-dead is the hard signal; a busy engine is not killed."""
+        plan, _ = self._running_run(native, docker)
+
+        with patch.object(docker_lifecycle, "probe_ready", return_value=False):
+            for _ in range(docker_lifecycle.LIVENESS_REFUSALS - 1):
+                result = native.check_liveness(
+                    plan.deployment_id, services=lambda _n: docker
+                )
+                assert result["verdict"] == "alive"
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+
+        assert result["verdict"] == "unknown"
+        assert "keeps refusing" in result["reason"]
+        assert native.get_deployment(plan.deployment_id)["status"] == "running"
+
+    def test_a_run_from_before_serve_patterns_is_never_ended_by_refusals(
+        self, native, docker
+    ):
+        plan, container = self._running_run(native, docker)
+        records = tools.deployment_records.load()
+        for rank in records[0]["ranks"]:
+            rank.pop("serve_patterns")
+        tools.deployment_records.save(records)
+        services = lambda _n: docker  # noqa: E731
+
+        assert native.check_liveness(plan.deployment_id, services=services)[
+            "verdict"
+        ] == ("alive")
+
+        with patch.object(docker_lifecycle, "probe_ready", return_value=False):
+            for _ in range(docker_lifecycle.LIVENESS_REFUSALS + 2):
+                result = native.check_liveness(plan.deployment_id, services=services)
+
+        assert result["verdict"] == "unknown"
+        assert native.get_deployment(plan.deployment_id)["status"] == "running"
+
+        # A container that exited is still proof.
+        container.stop()
+        result = native.check_liveness(plan.deployment_id, services=services)
+        assert result["verdict"] == "dead"
+        assert native.get_deployment(plan.deployment_id)["status"] == "error"
+
+    def test_a_restarting_rank_is_not_a_dead_one(self, native, docker):
+        plan, container = self._running_run(native, docker)
+
+        with patch.object(
+            docker,
+            "get_container_status",
+            return_value={"status": "restarting", "running": False, "id": "x"},
+        ):
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+
+        assert result["verdict"] == "unknown"
+        assert "restarting" in result["reason"]
+        assert native.get_deployment(plan.deployment_id)["status"] == "running"
+
+    def test_the_reason_is_the_same_text_on_every_pass(self, native, docker):
+        plan, _ = self._running_run(native, docker)
+        reasons = set()
+
+        with patch.object(docker_lifecycle, "probe_ready", return_value=False):
+            for _ in range(docker_lifecycle.LIVENESS_REFUSALS + 3):
+                result = native.check_liveness(
+                    plan.deployment_id, services=lambda _n: docker
+                )
+                if result["verdict"] == "unknown":
+                    reasons.add(result["reason"])
+
+        assert len(reasons) == 1
+
+    def test_what_a_refused_write_learned_is_kept_as_an_event(self, native, docker):
+        plan, container = self._running_run(native, docker)
+        container.serve_process_running = False
+
+        with patch.object(docker_lifecycle.state, "_record_error", return_value=None):
+            with patch.object(docker_lifecycle.state, "publish_event") as published:
+                result = native.check_liveness(
+                    plan.deployment_id, services=lambda _n: docker
+                )
+
+        assert result["verdict"] == "skip"
+        assert published.called
+        assert "serve process is gone" in published.call_args.args[2]
+
+    def test_a_plan_names_a_node_whose_agent_is_too_old(self, native):
+        with patch.object(
+            tools.agent_update, "lacks_liveness_probe", return_value=True
+        ):
+            plan = native.plan("qwen3-8b-tp2", nodes=PAIR, solo=False)
+
+        assert any(f"update the agent on {PAIR[0]}" in w for w in plan.warnings)
+
+    def test_nothing_is_torn_down_when_the_write_is_refused(self, native, docker):
+        plan, container = self._running_run(native, docker)
+        container.serve_process_running = False
+
+        with patch.object(docker_lifecycle.state, "_record_error", return_value=None):
+            native.check_liveness(plan.deployment_id, services=lambda _n: docker)
+
+        docker.client.containers.get(plan.container.name)  # still there
+
+    def test_the_two_ways_a_container_is_gone_are_worded_apart(self, native, docker):
+        plan, container = self._running_run(native, docker)
+
+        with patch.object(
+            docker,
+            "get_container_status",
+            return_value={"status": "missing", "running": False, "id": None},
+        ):
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+        assert "no longer exists" in result["reason"]
+
+    def test_an_exited_container_says_it_exited(self, native, docker):
+        plan, container = self._running_run(native, docker)
+
+        with patch.object(
+            docker,
+            "get_container_status",
+            return_value={"status": "exited", "running": False, "id": "x"},
+        ):
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+        assert "has exited" in result["reason"]
+
+    def test_a_pass_that_adds_no_refusal_resets_the_count(self, native, docker):
+        plan, _ = self._running_run(native, docker)
+        services = lambda _n: docker  # noqa: E731
+
+        with patch.object(docker_lifecycle, "probe_ready", return_value=False):
+            native.check_liveness(plan.deployment_id, services=services)
+            assert docker_lifecycle._refusals[plan.deployment_id] == 1
+            with patch.object(
+                docker, "get_container_status", side_effect=RuntimeError("silent")
+            ):
+                result = native.check_liveness(plan.deployment_id, services=services)
+            assert result["verdict"] == "unknown"
+            assert plan.deployment_id not in docker_lifecycle._refusals
+
+    def test_a_dead_engine_reaps_every_rank(self, native, docker):
+        plan, container = self._running_run(native, docker)
+        container.serve_process_running = False
+
+        native.check_liveness(plan.deployment_id, services=lambda _n: docker)
+
+        with pytest.raises(Exception):
+            docker.client.containers.get(plan.container.name)
+
+    def test_a_stop_that_lands_during_the_probe_wins(self, native, docker):
+        plan, container = self._running_run(native, docker)
+        container.serve_process_running = False
+        real = docker.probe_serve_process
+
+        def _probe_while_a_stop_is_recorded(name, patterns):
+            tools.deployment_records.update(
+                plan.deployment_id, sync="in_progress", sync_intent="stop"
+            )
+            return real(name, patterns)
+
+        with patch.object(
+            docker, "probe_serve_process", side_effect=_probe_while_a_stop_is_recorded
+        ):
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+
+        assert result["verdict"] == "skip"
+        record = native.get_deployment(plan.deployment_id)
+        assert record["status"] == "running"
+        assert record["sync_intent"] == "stop"
+        docker.client.containers.get(plan.container.name)  # the stop still has them
+
+    def test_an_agent_without_the_op_says_it_needs_an_update(self, native, docker):
+        plan, _ = self._running_run(native, docker)
+
+        with patch.object(
+            docker,
+            "probe_serve_process",
+            side_effect=RuntimeError("command carries no op"),
+        ):
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+
+        assert result["verdict"] == "unknown"
+        assert "update the agent" in result["reason"]
+
+    def test_refusal_counts_of_runs_that_are_gone_are_dropped(self, native, docker):
+        plan, _ = self._running_run(native, docker)
+        docker_lifecycle._refusals["ghost"] = 3
+
+        native.check_liveness(plan.deployment_id, services=lambda _n: docker)
+
+        assert "ghost" not in docker_lifecycle._refusals
+
+    def test_an_answer_in_between_resets_the_refusals(self, native, docker):
+        plan, _ = self._running_run(native, docker)
+        services = lambda _n: docker  # noqa: E731
+
+        with patch.object(docker_lifecycle, "probe_ready", return_value=False):
+            for _ in range(docker_lifecycle.LIVENESS_REFUSALS - 1):
+                native.check_liveness(plan.deployment_id, services=services)
+        native.check_liveness(plan.deployment_id, services=services)
+        with patch.object(docker_lifecycle, "probe_ready", return_value=False):
+            result = native.check_liveness(plan.deployment_id, services=services)
+
+        assert result["verdict"] == "alive"
+
+    def test_a_run_that_is_not_running_is_not_judged(self, native, docker):
+        plan, container = self._running_run(native, docker)
+        container.serve_process_running = False
+        native.stop_deployment(plan.deployment_id, docker=docker)
+
+        result = native.check_liveness(plan.deployment_id, services=lambda _n: docker)
+
+        assert result["verdict"] == "skip"
 
     @staticmethod
     def _engine_dies_in(docker):
@@ -872,6 +1355,22 @@ class TestServeProcessLiveness:
         assert not [
             c for c in docker.client.containers.list(all=True) if dep_id in c.name
         ]
+
+    def test_each_rank_container_is_noted_against_its_run_at_create(
+        self, native, docker
+    ):
+        """So an event about a container that is later removed still links."""
+        from spark_pulse.tools import node_events
+
+        plan = native.plan("qwen3-8b")
+        native.start(plan, docker=docker, wait=False)
+        ids = [
+            c.id
+            for c in docker.client.containers.list(all=True)
+            if plan.deployment_id in c.name
+        ]
+        assert ids
+        assert node_events.runs_of(ids)[ids[0][:12]] == plan.deployment_id
 
     def test_list_and_detail_agree_when_the_container_is_up_but_never_ready(
         self, native, docker
@@ -1828,6 +2327,41 @@ class TestLifecycle:
         assert listed[0]["reconciled"] is True
         assert listed[0]["container_name"] == plan.container.name
 
+    @pytest.mark.parametrize("mode", ["registry", "registry-seed"])
+    def test_list_does_not_adopt_the_registry_or_its_copies(
+        self, native, docker, records, mode
+    ):
+        """`spark-pulse-registry` shares the run-container prefix; a node-hosted
+        registry is labelled managed, and must not turn into a run (#288)."""
+        from spark_pulse.tools.docker import ContainerMetadata
+
+        docker.run_container(
+            "registry:3",
+            "spark-pulse-registry",
+            {},
+            ContainerMetadata(mode=mode, privileged=False),
+        )
+
+        assert native.list_deployments(docker=docker) == []
+
+    def test_a_registry_container_owns_no_gpu_process(self):
+        from spark_pulse.tools import node_stats
+        from spark_pulse.tools.docker import ContainerInfo, ContainerMetadata
+
+        class Service:
+            def list_managed_containers(self):
+                return [
+                    ContainerInfo(
+                        id="abc123abc123abc",
+                        name="spark-pulse-registry",
+                        status="running",
+                        image="registry:3",
+                        labels=ContainerMetadata(mode="registry").to_labels(),
+                    )
+                ]
+
+        assert node_stats._owners(Service()) == {}
+
 
 # ── Port allocation ─────────────────────────────────────────────────────────
 
@@ -2083,6 +2617,156 @@ class TestTeardownDoesNotStrandAContainer:
             "deleted — the exact strand the lifecycle lock exists to prevent"
         )
 
+    def test_a_deposed_leaders_deploy_thread_stops_without_writing_an_error(
+        self, native, docker, records
+    ):
+        """NotLeader out of the background start ends the thread: it neither
+        writes an error over a record it no longer owns nor carries on."""
+        from spark_pulse.tools import leadership
+        from spark_pulse.tools.backends.docker import state
+
+        image_ref = native.plan("qwen3-8b").container.image
+        _forget_image(docker, image_ref)
+
+        def _deposed(*_a, **_k):
+            raise leadership.NotLeader("the lease no longer names this process")
+
+        with _one_service(docker):
+            with patch.object(docker, "pull_image", side_effect=_deposed):
+                with patch.object(state, "_record_error") as record_error:
+                    record = native.create_deployment("qwen3-8b")
+                    dep_id = record["id"]
+                    assert self._wait_until(
+                        lambda: not any(
+                            t.name == f"native-deploy-{dep_id}"
+                            for t in threading.enumerate()
+                        )
+                    ), "the deploy thread did not stop"
+        record_error.assert_not_called()
+
+    def test_a_record_a_dead_leader_left_pulling_is_settled_by_recovery(
+        self, native, docker, records
+    ):
+        """No thread anywhere works on it: the new leader's recovery pass
+        marks it error rather than leaving it pulling for ever."""
+        from datetime import datetime, timedelta, timezone
+
+        from spark_pulse.tools import deployment_records
+
+        old = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+        deployment_records.upsert(
+            {
+                "id": "ghost-pull",
+                "recipe_id": "qwen3-8b",
+                "status": "pulling",
+                "runtime": "native",
+                "created_at": old,
+            }
+        )
+        deployment_records.upsert(
+            {
+                "id": "ghost-start",
+                "recipe_id": "qwen3-8b",
+                "status": "starting",
+                "runtime": "native",
+                "created_at": old,
+            }
+        )
+        deployment_records.upsert(
+            {
+                "id": "fresh-pull",
+                "recipe_id": "qwen3-8b",
+                "status": "pulling",
+                "runtime": "native",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        with _one_service(docker):
+            native.list_deployments(docker=docker)
+        assert native.get_deployment("ghost-pull")["status"] == "error"
+        assert native.get_deployment("ghost-start")["status"] == "error"
+        assert "stopped before it finished" in (
+            native.get_deployment("ghost-pull")["error_message"]
+        )
+        assert native.get_deployment("fresh-pull")["status"] == "pulling"
+
+    def test_a_long_memory_gate_wait_is_not_abandonment(self, native, docker, records):
+        from datetime import datetime, timedelta, timezone
+
+        from spark_pulse.tools import deployment_records
+
+        def stamped(seconds_ago: float) -> str:
+            return (
+                datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)
+            ).isoformat()
+
+        deployment_records.upsert(
+            {
+                "id": "waiting",
+                "recipe_id": "qwen3-8b",
+                "status": "starting",
+                "runtime": "native",
+                "created_at": stamped(3600),
+                "progress_at": stamped(200),  # inside 120 s + the 90 s gate wait
+            }
+        )
+        deployment_records.upsert(
+            {
+                "id": "silent",
+                "recipe_id": "qwen3-8b",
+                "status": "starting",
+                "runtime": "native",
+                "created_at": stamped(3600),
+                "progress_at": stamped(400),
+            }
+        )
+        with _one_service(docker):
+            native.list_deployments(docker=docker)
+        assert native.get_deployment("waiting")["status"] == "starting"
+        assert native.get_deployment("silent")["status"] == "error"
+
+    def test_a_standby_never_settles_a_mid_creation_run(
+        self, native, docker, records, monkeypatch
+    ):
+        from datetime import datetime, timedelta, timezone
+
+        from spark_pulse.tools import deployment_records, leadership
+
+        old = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        deployment_records.upsert(
+            {
+                "id": "theirs",
+                "recipe_id": "qwen3-8b",
+                "status": "pulling",
+                "runtime": "native",
+                "created_at": old,
+            }
+        )
+        monkeypatch.setattr(leadership, "is_leader", lambda: False)
+        with _one_service(docker):
+            native.list_deployments(docker=docker)
+        assert native.get_deployment("theirs")["status"] == "pulling"
+
+    def test_a_readiness_watcher_stops_at_once_when_the_lease_is_lost(
+        self, native, docker, records
+    ):
+        from spark_pulse.tools import leadership
+        from spark_pulse.tools.backends.docker import lifecycle
+
+        plan_obj = native.plan("qwen3-8b")
+        calls: list[int] = []
+
+        class Deposed:
+            def get_container_status(self, name):
+                calls.append(1)
+                raise leadership.NotLeader("this control plane is not the leader")
+
+        started = time.monotonic()
+        with pytest.raises(leadership.NotLeader):
+            lifecycle._wait_ready(lambda node: Deposed(), plan_obj, 30)
+        assert time.monotonic() - started < 5
+        assert len(calls) == 1
+
     def test_watch_does_not_overwrite_a_stopped_status(self, native, docker, records):
         """A readiness timeout after a deliberate stop is not a crash.
 
@@ -2283,15 +2967,12 @@ class TestSizeOneIsUnchanged:
         name = plan.container.name
         # Create the idle container, make the folder the script goes into
         # (an image need not have it), copy the script in, chmod it, exec it —
-        # the pre-rank sequence — and then one more exec per readiness poll,
-        # which is the serve-process liveness probe. It is an exec rather than
-        # anything new because a process inside a container can only be asked
-        # about from inside that container.
+        # the pre-rank sequence. The serve-process liveness probe is not an
+        # exec: the agent reads the daemon's process table (#354).
         assert journal == [
             ("run_container", "", name),
             ("exec_in_container", "", name),
             ("copy_to_container", "", name),
-            ("exec_in_container", "", name),
             ("exec_in_container", "", name),
             ("exec_in_container", "", name),
         ]
@@ -2612,8 +3293,9 @@ class TestMemoryBeforeLaunch:
             compacted=False, detail="drop_caches: sudo rule missing; reinstall"
         )
         message, meta = compaction.describe("spark-02", result)
-        assert "sudoers rule is missing" in message
-        assert "reinstall the agent" in message
+        # Neither path is there: the remedy is the helper, found by the doctor.
+        assert "privileged helper" in message
+        assert "doctor" in message
         assert meta["compacted"] is False
 
     def test_lazy_nccl_is_set_on_every_rank_of_a_multi_node_run(self, native):
@@ -3408,7 +4090,7 @@ class TestPortPreference:
         assert any("held by run near" in w for w in plan.warnings)
 
     def test_a_probe_that_raises_is_not_an_answer(self, native):
-        with patch.object(tools.preflight, "probe_for", side_effect=OSError("boom")):
+        with patch.object(tools.preflight, "checker_for", side_effect=OSError("boom")):
             plan = native.plan("qwen3-8b")
 
         assert plan.port == 8000
@@ -3416,17 +4098,46 @@ class TestPortPreference:
             "could not list the ports" in w and "boom" in w for w in plan.warnings
         )
 
-    def test_a_failed_command_is_not_an_answer(self, native):
-        class Failing:
-            def run(self, command, timeout=0):
-                return tools.preflight.ProbeResult(
-                    reachable=True, returncode=127, stderr="ss: not found"
-                )
+    def test_a_node_that_cannot_be_asked_is_not_an_answer(self, native):
+        from spark_pulse.agent import checks as node_checks
 
-        with patch.object(tools.preflight, "probe_for", return_value=Failing()):
+        class Silent:
+            def check(self, request):
+                raise node_checks.NodeChecksUnavailable("its agent is not connected")
+
+        with patch.object(tools.preflight, "checker_for", return_value=Silent()):
             plan = native.plan("qwen3-8b")
 
-        assert any("ss: not found" in w for w in plan.warnings)
+        assert any("its agent is not connected" in w for w in plan.warnings)
+
+    def test_an_agent_too_old_to_know_the_op_says_to_update_it(self, native):
+        from spark_pulse.agent import checks as node_checks
+
+        class Old:
+            def check(self, request):
+                raise node_checks.NodeChecksUnavailable(
+                    "command carries no op", outdated=True
+                )
+
+        with patch.object(tools.preflight, "checker_for", return_value=Old()):
+            plan = native.plan("qwen3-8b")
+
+        assert any(
+            "command carries no op" in w and "update the agent" in w
+            for w in plan.warnings
+        )
+
+    def test_sockets_the_agent_could_not_read_are_not_an_answer(self, native):
+        from spark_pulse.agent import checks as node_checks
+
+        class Blind:
+            def check(self, request):
+                return node_checks.NodeChecks(listening_read=False)
+
+        with patch.object(tools.preflight, "checker_for", return_value=Blind()):
+            plan = native.plan("qwen3-8b")
+
+        assert any("could not read the listening sockets" in w for w in plan.warnings)
 
     def test_an_unreadable_registry_is_not_an_answer(self, native):
         with patch.object(tools.preflight, "targets_for", side_effect=OSError("db")):
@@ -3655,6 +4366,7 @@ GOLDEN_CASES = [
         ONE_GGUF,
     ),
     ("vllm-embedding", {"recipe_id": "qwen3-embedding"}, None),
+    ("vllm-omni-image", {"recipe_id": "flux2-klein-image"}, None),
     (
         "vllm-pinned-port",
         {"recipe_id": "qwen3-8b", "params": {"port": 9123}},
@@ -3703,7 +4415,7 @@ def golden_config(monkeypatch):
     with open(config_module._CONFIG_PATH) as handle:
         defaults = yaml.safe_load(handle) or {}
     defaults["auth_enabled"] = False
-    monkeypatch.setattr(config, "_data", defaults)
+    monkeypatch.setattr(config, "_raw", defaults)
     monkeypatch.setenv("HF_TOKEN", GOLDEN_HF_TOKEN)
 
 
@@ -4181,3 +4893,33 @@ class TestTheLaunchChecksMemoryAgain:
             record = native.start(plan, docker=docker, wait=True)
 
         assert record["status"] == "running"
+
+
+class TestRankStopGrace:
+    """A rank's keepalive ignores SIGTERM as PID 1, so ``docker stop`` always
+    ran out its grace: a stop must not wait the old 30 seconds for nothing."""
+
+    def test_teardown_and_reap_stop_with_the_short_grace(self):
+        from spark_pulse.tools.backends.docker import lifecycle, state
+
+        calls: list[tuple[str, object]] = []
+
+        class Service:
+            def stop_container(self, name, timeout=30):
+                calls.append((name, timeout))
+                return True
+
+            def get_container_status(self, name):
+                return {"status": "missing", "running": False}
+
+            def get_logs(self, name, tail=200):
+                return ""
+
+        service = Service()
+        lifecycle._teardown_entry(service, {"container_name": "spark-pulse-x-r0-g1"})
+        lifecycle._reap(service, "spark-pulse-x-r0-g0", "node")
+        assert state.RANK_STOP_SECONDS <= 5
+        assert calls == [
+            ("spark-pulse-x-r0-g1", state.RANK_STOP_SECONDS),
+            ("spark-pulse-x-r0-g0", state.RANK_STOP_SECONDS),
+        ]

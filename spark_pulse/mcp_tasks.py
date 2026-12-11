@@ -20,10 +20,15 @@ last reading>}``, flagged as an error when the operation ended in failure — a
 tool execution error, never a JSON-RPC one, which is the only thing a task's
 ``failed`` status may carry.
 
-Tasks live in this process's memory. The control plane runs one worker, a
-task outlives its client's connection but not a restart, and every task is
-bound to the subject that created it: another caller asking for its id is
-told it does not exist.
+Tasks live in the database (``mcp_tasks``, #286), so a request answered by a
+different process than the one that started the task still finds it. What
+stays in memory is only what cannot be stored: the asyncio worker that follows
+the operation and the queues of the listen streams watching it, both on the
+process serving them. A task records the lease term it was started under, and
+the leader that takes a higher term marks every task still ``working`` under a
+lower one ``failed: control plane restarted`` (:func:`fail_stale`): unknown is
+not done. Every task is bound to the subject that created it: another caller
+asking for its id is told it does not exist.
 """
 
 from __future__ import annotations
@@ -35,6 +40,13 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
+
+from sqlalchemy import JSON, BigInteger, Float, String, Text, delete, select, update
+from sqlalchemy.exc import DataError, DBAPIError, StatementError
+from sqlalchemy.orm import Mapped, mapped_column
+from starlette.concurrency import run_in_threadpool
+
+from spark_pulse.db import Base, session_scope
 
 logger = logging.getLogger(__name__)
 
@@ -221,6 +233,24 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+class McpTask(Base):
+    """One MCP task: what ``tasks/get`` answers, and the term that owns it."""
+
+    __tablename__ = "mcp_tasks"
+
+    task_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(512))
+    status: Mapped[str] = mapped_column(String(16), default="working")
+    status_message: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[str] = mapped_column(String(40))
+    last_updated_at: Mapped[str] = mapped_column(String(40))
+    finished: Mapped[float | None] = mapped_column(Float, nullable=True, index=True)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    #: The lease term of the process that runs the task.
+    term: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
 @dataclass
 class TaskRecord:
     task_id: str
@@ -232,7 +262,12 @@ class TaskRecord:
     finished: float | None = None
     result: dict[str, Any] | None = None
     error: dict[str, Any] | None = None
-    worker: asyncio.Task | None = None
+    term: int = 0
+
+    @property
+    def worker(self) -> asyncio.Task | None:
+        """The follower on *this* process; None for a task another one runs."""
+        return _workers.get(self.task_id)
 
     def wire(self) -> dict[str, Any]:
         """The task as ``tasks/get`` and ``notifications/tasks`` carry it."""
@@ -253,26 +288,125 @@ class TaskRecord:
         return body
 
 
-_tasks: dict[str, TaskRecord] = {}
-#: task id → queues of the listen streams watching it.
+_COLUMNS = (
+    "subject",
+    "status",
+    "status_message",
+    "created_at",
+    "last_updated_at",
+    "finished",
+    "result",
+    "error",
+    "term",
+)
+
+#: task id -> the asyncio task following it, on this process only.
+_workers: dict[str, asyncio.Task] = {}
+#: task id -> queues of the listen streams watching it.
 _watchers: dict[str, set[asyncio.Queue]] = {}
 
 
-def _sweep(now: float | None = None) -> None:
+def _term() -> int:
+    from spark_pulse.tools import leadership
+
+    lease = leadership.current()
+    return lease.term if lease is not None else 0
+
+
+def _row_record(row: McpTask) -> TaskRecord:
+    return TaskRecord(
+        task_id=row.task_id,
+        subject=row.subject,
+        status=row.status,
+        status_message=row.status_message or "",
+        created_at=row.created_at,
+        last_updated_at=row.last_updated_at,
+        finished=row.finished,
+        result=row.result,
+        error=row.error,
+        term=int(row.term or 0),
+    )
+
+
+#: Between two sweeps of finished tasks past their time to live. A read never
+#: waits on one: it filters the expired out itself.
+SWEEP_SECONDS = 60.0
+_last_sweep = 0.0
+
+
+def _sweep(now: float | None = None, *, force: bool = False) -> None:
+    """Drop finished tasks past their time to live, at most once a minute."""
+    global _last_sweep
     now = time.time() if now is None else now
-    for task_id, record in list(_tasks.items()):
-        if record.finished is not None and now - record.finished > TTL_MS / 1000:
-            _tasks.pop(task_id, None)
-            _watchers.pop(task_id, None)
+    if not force and now - _last_sweep < SWEEP_SECONDS:
+        return
+    _last_sweep = now
+    with session_scope() as db:
+        ids = list(
+            db.execute(
+                select(McpTask.task_id).where(McpTask.finished < now - TTL_MS / 1000)
+            ).scalars()
+        )
+        if ids:
+            db.execute(delete(McpTask).where(McpTask.task_id.in_(ids)))
+    for task_id in ids:
+        _watchers.pop(task_id, None)
 
 
-def get(task_id: Any, subject: str) -> TaskRecord | None:
-    """The task, if it exists and belongs to ``subject``."""
-    _sweep()
-    record = _tasks.get(task_id) if isinstance(task_id, str) else None
+def _values(record: TaskRecord, *skip: str) -> dict[str, Any]:
+    return {k: getattr(record, k) for k in _COLUMNS if k not in skip}
+
+
+def _insert(record: TaskRecord) -> None:
+    with session_scope() as db:
+        db.add(McpTask(task_id=record.task_id, **_values(record)))
+
+
+def _save(record: TaskRecord) -> bool:
+    """Write ``record`` unless the stored task already ended.
+
+    A deposed leader's follower finishing late must not overwrite the
+    ``failed`` a new leader wrote for it, nor a cancel its own ending.
+    """
+    with session_scope() as db:
+        done = db.execute(
+            update(McpTask)
+            .where(
+                McpTask.task_id == record.task_id,
+                McpTask.status.notin_(TERMINAL),
+            )
+            .values(**_values(record, "term"))
+        )
+        return bool(done.rowcount)
+
+
+def load(task_id: Any, subject: str) -> TaskRecord | None:
+    """The task, if it exists and belongs to ``subject``. Blocks on the
+    database: call it from a thread, or use :func:`get`."""
+    if not isinstance(task_id, str):
+        return None
+    with session_scope() as db:
+        row = db.get(McpTask, task_id)
+        record = None if row is None else _row_record(row)
     if record is None or not secrets.compare_digest(record.subject, subject):
         return None
+    if record.finished is not None and time.time() - record.finished > TTL_MS / 1000:
+        return None
     return record
+
+
+async def get(task_id: Any, subject: str) -> TaskRecord | None:
+    return await run_in_threadpool(load, task_id, subject)
+
+
+def _adopt(record: TaskRecord) -> None:
+    """Take the stored row's state: another process ended the task first."""
+    with session_scope() as db:
+        row = db.get(McpTask, record.task_id)
+        stored = None if row is None else _row_record(row)
+    if stored is not None:
+        for name in _COLUMNS:
+            setattr(record, name, getattr(stored, name))
 
 
 def watch(task_id: str) -> asyncio.Queue:
@@ -289,15 +423,100 @@ def unwatch(task_id: str, queue: asyncio.Queue) -> None:
             _watchers.pop(task_id, None)
 
 
-def _changed(record: TaskRecord) -> None:
+def _touch(record: TaskRecord) -> None:
     record.last_updated_at = _now_iso()
     if record.status in TERMINAL and record.finished is None:
         record.finished = time.time()
+
+
+def _notify(record: TaskRecord) -> None:
     for queue in list(_watchers.get(record.task_id, ())):
         queue.put_nowait(record.wire())
 
 
-def start(
+def _persist(record: TaskRecord) -> None:
+    """Write the change; when the stored task had already ended (a new leader
+    failed it, a cancel won) the stored state is the truth, and what watchers
+    hear."""
+    _touch(record)
+    if not _save(record):
+        _adopt(record)
+
+
+def _changed(record: TaskRecord) -> None:
+    _persist(record)
+    _notify(record)
+
+
+async def _changed_async(record: TaskRecord) -> None:
+    await run_in_threadpool(_persist, record)
+    _notify(record)
+
+
+#: Tries to write a task's last state, and the pause between them.
+FINAL_ATTEMPTS = 4
+FINAL_RETRY_SECONDS = 0.5
+
+
+def _is_data_error(exc: BaseException) -> bool:
+    """Whether the database refused the *value*, so a retry cannot help.
+
+    A result that will not serialise or a column that will not hold it. A
+    connection that dropped (``OperationalError``) says nothing about the
+    result, which is kept intact for the retry.
+    """
+    if isinstance(exc, (TypeError, ValueError, DataError)):
+        return True
+    if isinstance(exc, DBAPIError):
+        return False
+    # SQLAlchemy wraps a bind-time failure (JSON serialising) in StatementError.
+    return isinstance(exc, StatementError) and isinstance(
+        exc.orig, (TypeError, ValueError)
+    )
+
+
+async def _write_final(record: TaskRecord) -> None:
+    """Make sure the task's terminal state reaches the database, and is heard.
+
+    A failed write must not leave a task ``working`` for ever: retry briefly
+    with the result intact, and if the *value* is what the database refuses
+    record the task as failed with that reason instead. Whatever happens,
+    watchers are told the state this process holds before it returns.
+    """
+    written = False
+    try:
+        for attempt in range(FINAL_ATTEMPTS):
+            try:
+                await _changed_async(record)
+                written = True
+                return
+            except Exception as exc:
+                logger.exception(
+                    "could not record MCP task %s as %s (try %d)",
+                    record.task_id,
+                    record.status,
+                    attempt + 1,
+                )
+                if _is_data_error(exc) and record.status == "completed":
+                    record.status = "failed"
+                    record.result = None
+                    record.error = {
+                        "code": -32603,
+                        "message": "Internal error: the result could not be recorded",
+                    }
+                else:
+                    await asyncio.sleep(FINAL_RETRY_SECONDS)
+        logger.error(
+            "MCP task %s was left unrecorded; the next leader will fail it",
+            record.task_id,
+        )
+    finally:
+        if not written:
+            _touch(record)
+            _notify(record)
+
+
+async def start(
     subject: str,
     work: Callable[[Report], Awaitable[dict[str, Any]]],
     *,
@@ -306,42 +525,59 @@ def start(
     """Create a task that runs ``work`` and records what it returns.
 
     ``work`` returns the tool result; a raised exception is the task's
-    JSON-RPC error. The record exists before this returns, so a ``tasks/get``
-    for its id resolves the moment the handle is sent.
+    JSON-RPC error. The record is stored before this returns, so a
+    ``tasks/get`` for its id resolves the moment the handle is sent.
     """
-    _sweep()
-    record = TaskRecord(task_id=secrets.token_urlsafe(24), subject=subject)
+    record = TaskRecord(
+        task_id=secrets.token_urlsafe(24), subject=subject, term=_term()
+    )
     record.status_message = message
-    _tasks[record.task_id] = record
+
+    def store() -> None:
+        _sweep()
+        _insert(record)
+
+    await run_in_threadpool(store)
 
     async def report(text: str) -> None:
         if record.status == "working" and text != record.status_message:
             record.status_message = text
-            _changed(record)
+            try:
+                await _changed_async(record)
+            except Exception:  # a progress note is not worth the task
+                logger.exception(
+                    "could not record MCP task %s progress", record.task_id
+                )
 
     async def run() -> None:
         try:
-            result = await work(report)
-        except asyncio.CancelledError:
-            return
-        except Exception as exc:  # recorded, not raised: nobody awaits this
-            logger.exception("MCP task %s failed", record.task_id)
+            try:
+                result = await work(report)
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:  # recorded, not raised: nobody awaits this
+                logger.exception("MCP task %s failed", record.task_id)
+                if record.status == "working":
+                    record.status = "failed"
+                    record.error = {
+                        "code": -32603,
+                        "message": f"Internal error: {exc}",
+                    }
+                    await _write_final(record)
+                return
             if record.status == "working":
-                record.status = "failed"
-                record.error = {"code": -32603, "message": f"Internal error: {exc}"}
-                _changed(record)
-            return
-        if record.status == "working":
-            record.status = "completed"
-            record.result = result
-            record.status_message = ""
-            _changed(record)
+                record.status = "completed"
+                record.result = result
+                record.status_message = ""
+                await _write_final(record)
+        finally:
+            _workers.pop(record.task_id, None)
 
-    record.worker = asyncio.ensure_future(run())
+    _workers[record.task_id] = asyncio.ensure_future(run())
     return record
 
 
-def cancel(record: TaskRecord) -> None:
+async def cancel(record: TaskRecord) -> None:
     """Stop following. The operation itself is not undone: a run keeps
     converging and a download keeps going until stopped with its own tool."""
     if record.status in TERMINAL:
@@ -351,29 +587,78 @@ def cancel(record: TaskRecord) -> None:
         "Stopped following. The operation itself was not undone; stop it with "
         "its own tool if it should not finish."
     )
-    if record.worker is not None:
-        record.worker.cancel()
-    _changed(record)
+    worker = _workers.get(record.task_id)
+    if worker is not None:
+        worker.cancel()
+    await _changed_async(record)
+
+
+RESTARTED = "control plane restarted"
+
+
+def fail_stale(term: int) -> int:
+    """Mark every task a lower term left ``working`` as failed.
+
+    Run by the process that has just taken the lease at ``term``: the process
+    that was following those tasks is gone (or deposed), so they will never
+    finish, and a client polling one is owed a definite answer rather than
+    ``working`` for ever. A task whose follower is alive on *this* process
+    (the same replica regaining the lease) is not ended: it is re-stamped with
+    the new term and runs on. Returns how many it ended.
+    """
+    now = time.time()
+    mine = [task_id for task_id, worker in _workers.items() if not worker.done()]
+    with session_scope() as db:
+        if mine:
+            db.execute(
+                update(McpTask)
+                .where(
+                    McpTask.task_id.in_(mine),
+                    McpTask.status == "working",
+                    McpTask.term < term,
+                )
+                .values(term=term)
+            )
+        done = db.execute(
+            update(McpTask)
+            .where(
+                McpTask.status == "working",
+                McpTask.term < term,
+                McpTask.task_id.notin_(mine),
+            )
+            .values(
+                status="failed",
+                status_message="",
+                error={"code": -32603, "message": f"Internal error: {RESTARTED}"},
+                finished=now,
+                last_updated_at=_now_iso(),
+            )
+        )
+        return int(done.rowcount or 0)
 
 
 def clear() -> None:
     """Every task, for tests."""
-    for record in _tasks.values():
-        if record.worker is not None:
-            record.worker.cancel()
-    _tasks.clear()
+    for worker in list(_workers.values()):
+        worker.cancel()
+    _workers.clear()
     _watchers.clear()
+    with session_scope() as db:
+        db.execute(delete(McpTask))
 
 
 __all__ = [
     "EXTENSION",
     "FOLLOWS",
     "Follow",
+    "McpTask",
     "TaskRecord",
     "cancel",
+    "fail_stale",
     "follow",
     "followed_result",
     "get",
+    "load",
     "start",
     "unwatch",
     "watch",

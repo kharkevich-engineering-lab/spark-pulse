@@ -46,6 +46,7 @@ __all__ = [
     "unit_status",
     "reset",
     "simulated_action",
+    "stall_summaries_for",
     "unit_facts",
 ]
 
@@ -111,11 +112,15 @@ def capabilities_for(unit: int, profile: Any) -> list[str]:
     if profile.helper_capabilities is not None:
         return list(profile.helper_capabilities)
     name = helper_pb2.Unit.Name(unit)
-    return [
+    capabilities = [
         a.capability
         for a in helper_registry.hosted_by(name)
         if a.name in _HANDLERS or a.name in ("Hello", "Ping")
     ]
+    # The probes are the serve unit's, and are capabilities of their own.
+    if name == "SERVE":
+        capabilities += list(profile.helper_ebpf)
+    return capabilities
 
 
 _DETAIL = {
@@ -129,14 +134,16 @@ _DETAIL = {
 def unit_status(unit: str, state: str, profile: Any) -> Any:
     """One unit as its agent reports it: the single place a simulated unit's
     version, digest, capabilities and detail are decided, so ``GetHelperStatus``
-    and ``NodeFacts.helper_units`` (which keeps unit, state and version) cannot
+    and ``NodeFacts.helper_units`` (which keeps unit, state, version and digest) cannot
     disagree."""
     from spark_pulse.agent import agent_pb2 as pb
     from spark_pulse.version import __version__
 
     number = helper_pb2.Unit.Value(unit)
-    socket = "helper.sock" if unit == "SERVE" else "actions.sock"
-    directory = "spark-pulse-helper" if unit == "SERVE" else "spark-pulse-actions"
+    socket = "helper.sock" if unit == "SERVE" else f"{unit.lower()}.sock"
+    directory = (
+        "spark-pulse-helper" if unit == "SERVE" else f"spark-pulse-{unit.lower()}"
+    )
     status = pb.UnitStatus(
         unit=number,
         state=pb.UnitStatus.State.Value(state),
@@ -149,6 +156,7 @@ def unit_status(unit: str, state: str, profile: Any) -> Any:
     if state == "RUNNING":
         status.capabilities.extend(capabilities_for(number, profile))
         status.unavailable.extend(unavailable_for(profile))
+        status.update_mode = profile.helper_update_mode
     return status
 
 
@@ -162,14 +170,20 @@ def unavailable_for(profile: Any) -> list[Any]:
 
 def unit_facts(profile: Any) -> list[Any]:
     """The ``NodeFacts.helper_units`` a profile's agent would send: unit, state
-    and version only (an unnamed unit is ``UNKNOWN``)."""
+    version and running digest only (an unnamed unit is ``UNKNOWN``)."""
     from spark_pulse.agent import agent_pb2 as pb
 
     units = []
-    for name in ("SERVE", "ACTIONS"):
+    for name in ("SERVE", "ACTIONS", "CACHES"):
         full = unit_status(name, profile.helper_units.get(name, "UNKNOWN"), profile)
         units.append(
-            pb.UnitStatus(unit=full.unit, state=full.state, version=full.version)
+            pb.UnitStatus(
+                unit=full.unit,
+                state=full.state,
+                version=full.version,
+                binary_sha256=full.binary_sha256,
+                update_mode=full.update_mode,
+            )
         )
     return units
 
@@ -245,6 +259,7 @@ def _hello(request: Any, node: Any) -> Any:
         unit=context.unit,
         capabilities=capabilities_for(context.unit, context.profile),
         unavailable=unavailable_for(context.profile),
+        update_mode=context.profile.helper_update_mode,
     )
 
 
@@ -255,8 +270,55 @@ def _ping(request: Any, node: Any) -> Any:
 
 @simulated_action("PollEvents")
 def _poll_events(request: Any, node: Any) -> Any:
-    # No probes yet (#254, #255 extend this): nothing has happened.
-    return helper_pb2.HelperEvents(next_cursor=request.after_cursor, epoch=1)
+    """The profile's canned events (#255: an OOM kill), numbered from 1."""
+    events = helper_pb2.HelperEvents(next_cursor=request.after_cursor, epoch=1)
+    # A sensor event (#317) is the GPU sensor's, not this unit's.
+    fields = [e for e in current().profile.host_events if e.get("source") != "sensor"]
+    for seq, canned in enumerate(fields, start=1):
+        if seq <= request.after_cursor or (
+            request.max and len(events.events) >= request.max
+        ):
+            continue
+        fields_ = dict(canned)
+        detail = fields_.pop("detail", None) or {}
+        event = events.events.add(
+            source="helper",
+            time_unix_ms=fields_.pop("time_unix_ms", 1_700_000_000_000 + seq),
+            seq=seq,
+            **fields_,
+        )
+        for key, value in detail.items():
+            event.detail[str(key)] = str(value)
+        events.next_cursor = seq
+    return events
+
+
+def stall_summaries_for(profile: Any) -> Any:
+    """What the simulated ``serve`` unit answers to ``ReadStallSummaries`` (#256):
+    the profile's aggregates when its reclaim probe is attached, and otherwise
+    no summaries and the reason (the probe's own, when the profile names one)."""
+    if "ebpf.reclaim" not in profile.helper_ebpf:
+        reason = next(
+            (r for c, r in profile.helper_unavailable if c == "ebpf.reclaim"),
+            "ebpf.reclaim is not one of this unit's probes",
+        )
+        return helper_pb2.StallSummaries(unavailable=reason)
+    answer = helper_pb2.StallSummaries(window_seconds=60)
+    for canned in profile.stall_summaries:
+        answer.summaries.add(**canned)
+    return answer
+
+
+@simulated_action("ReadStallSummaries")
+def _read_stall_summaries(request: Any, node: Any) -> Any:
+    return stall_summaries_for(current().profile)
+
+
+@simulated_action("UpdateHelper")
+def _update_helper(request: Any, node: Any) -> Any:
+    from spark_pulse.version import __version__
+
+    return helper_pb2.HelperUpdated(version=__version__, restarting=True)
 
 
 @simulated_action("WriteKernelKnobs")
@@ -275,3 +337,482 @@ def _write_kernel_knobs(request: Any, node: Any) -> Any:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(value + "\n")
     return written
+
+
+# ── The doctor's first repairs (#265) ────────────────────────────────────────
+
+
+def _failure(kind: int, detail: str) -> Any:
+    return helper_pb2.Failure(kind=kind, detail=detail)
+
+
+def agent_user(node: Any) -> Any | None:
+    """The user the simulated node's agent runs as: its one non-root account."""
+    if node is None:
+        return None
+    return next((u for n, u in node.users.items() if n != "root"), None)
+
+
+@simulated_action("ChownEngineCaches")
+def _chown_engine_caches(request: Any, node: Any) -> Any:
+    from spark_pulse.agent import helper_rules
+    from spark_pulse.mock.bootstrap_node import _foreign_keys_under
+
+    dirs = list(request.dirs)
+    if not dirs or len(dirs) > helper_rules.MAX_DIRS:
+        return _failure(helper_pb2.INVALID_ARGUMENT, "no directory, or too many")
+    for raw in dirs:
+        try:
+            helper_rules.confine_cache_dir(raw)
+        except ValueError as exc:
+            return _failure(helper_pb2.INVALID_ARGUMENT, str(exc))
+    user = agent_user(node)
+    done = helper_pb2.CachesChowned()
+    if node is None or user is None:
+        return done
+    resolved = []
+    for raw in dirs:
+        walked = node.root
+        linked = ""
+        for part in node.expand(raw, user.name).strip("/").split("/"):
+            walked = walked / part
+            if walked.is_symlink():
+                linked = part
+                break
+        if linked:
+            done.refused.add(
+                dir=raw, reason=f"{linked!r} is a symlink or not a plain directory"
+            )
+        else:
+            resolved.append((raw, walked))
+    for raw, walked in resolved:
+        if not walked.exists():
+            done.missing.append(raw)
+            continue
+        changed = 0
+        for recorded in _foreign_keys_under(node, user.name, raw):
+            changed += node.foreign_owned.pop(recorded)
+        if changed:
+            done.chowned.append(raw)
+            done.entries_changed += changed
+    return done
+
+
+@simulated_action("EnableLinger")
+def _enable_linger(request: Any, node: Any) -> Any:
+    user = agent_user(node)
+    if user is None:
+        return helper_pb2.LingerEnabled()
+    if request.user != user.name:
+        return _failure(
+            helper_pb2.REFUSED,
+            f"lingering is enabled for the agent's own user ({user.name}) only, "
+            f"not {request.user!r}",
+        )
+    if not node.linger_settable:
+        return _failure(
+            helper_pb2.FAILED,
+            "loginctl enable-linger failed: Read-only file system",
+        )
+    changed = not node.linger.get(user.name)
+    node.linger[user.name] = True
+    return helper_pb2.LingerEnabled(changed=changed)
+
+
+@simulated_action("AddAgentUserToGroup")
+def _add_agent_user_to_group(request: Any, node: Any) -> Any:
+    from spark_pulse.agent import helper_rules
+
+    if request.group != helper_rules.DOCKER_GROUP:
+        return _failure(
+            helper_pb2.INVALID_ARGUMENT,
+            f"only the {helper_rules.DOCKER_GROUP} group, not {request.group!r}",
+        )
+    user = agent_user(node)
+    if user is None:
+        return helper_pb2.GroupAdded()
+    if request.group in user.groups:
+        return helper_pb2.GroupAdded(changed=False)
+    # Like `usermod`: the account has it; a running manager does not until it
+    # restarts, so the node's docker socket users are left as they are.
+    user.groups = user.groups + (request.group,)
+    return helper_pb2.GroupAdded(changed=True)
+
+
+def _restart_gate(node: Any, force: bool) -> tuple[Any, int | None]:
+    """The real helper's gate: ``(failure, None)`` when it refuses, else
+    ``(None, running)``. A daemon that is down runs nothing, so it restarts
+    unforced (a simulated daemon is either answering or down)."""
+    if not node.docker_running:
+        return None, 0
+    running = node.managed_running
+    if running == 0 or force:
+        return None, running
+    return (
+        _failure(
+            helper_pb2.NEEDS_DECISION,
+            f"not restarting Docker: {running} managed container(s) are "
+            "running and a restart stops them; decide, then send it forced",
+        ),
+        None,
+    )
+
+
+@simulated_action("RestartDocker")
+def _restart_docker(request: Any, node: Any) -> Any:
+    """What the real helper does: ask Docker which managed containers run, and
+    refuse (unknown is not "none") unless forced; then restart the daemon."""
+    if node is None:
+        return helper_pb2.DockerRestarted(managed_running_known=True)
+    refusal, running = _restart_gate(node, request.force)
+    if refusal is not None:
+        return refusal
+    node.managed_running = 0
+    node.docker_running = True
+    node.docker_restarts += 1
+    return helper_pb2.DockerRestarted(
+        managed_running=running or 0, managed_running_known=running is not None
+    )
+
+
+@simulated_action("RestartUserManager")
+def _restart_user_manager(request: Any, node: Any) -> Any:
+    user = agent_user(node)
+    if user is None:
+        return helper_pb2.UserManagerRestarting()
+    if request.uid not in (0, user.uid):
+        return _failure(
+            helper_pb2.INVALID_ARGUMENT,
+            f"only the agent's own user manager is restarted (uid {user.uid}), "
+            f"not uid {request.uid}",
+        )
+    node.user_manager_restarts += 1
+    # The restarted manager has the groups the account has now.
+    if "docker" in user.groups:
+        node.docker_socket_users.add(user.name)
+    return helper_pb2.UserManagerRestarting(unit=f"user@{user.uid}.service")
+
+
+@simulated_action("MoveAsideBuildkitDb")
+def _move_aside_buildkit_db(request: Any, node: Any) -> Any:
+    import time
+
+    if node is None:
+        return helper_pb2.BuildkitMoved(managed_running_known=True)
+    refusal, running = _restart_gate(node, request.force)
+    if refusal is not None:
+        return refusal
+    source = node.root / "var/lib/docker/buildkit"
+    if not source.is_dir() or source.is_symlink():
+        return _failure(helper_pb2.FAILED, f"cannot read {source.name}")
+    target = source.with_name(f"buildkit.bak-{int(time.time())}")
+    source.rename(target)
+    node.managed_running = 0
+    node.docker_running = True
+    node.docker_restarts += 1
+    return helper_pb2.BuildkitMoved(
+        moved_to="/var/lib/docker/" + target.name,
+        managed_running=running or 0,
+        managed_running_known=running is not None,
+    )
+
+
+def _tuning_refusal(request: Any, consequential: bool) -> tuple[Any, Any]:
+    """The real helper's checks, from the same catalogue it embeds:
+    ``(failure, tuning)``. An id outside the catalogue, an advisory one, one
+    of the other class and a direction that is not apply or restore are all
+    ``INVALID_ARGUMENT``."""
+    from spark_pulse.agent import node_tuning
+
+    invalid = helper_pb2.INVALID_ARGUMENT
+    if request.direction not in ("apply", "restore"):
+        return (
+            _failure(
+                invalid, f"direction is apply or restore, not {request.direction!r}"
+            ),
+            None,
+        )
+    tuning = node_tuning.tuning_for(request.id)
+    if tuning is None:
+        return _failure(invalid, f"{request.id!r} is not a node tuning"), None
+    if tuning.advisory:
+        return _failure(invalid, f"{tuning.id} is advisory only"), None
+    if tuning.consequential != consequential:
+        return (
+            _failure(
+                invalid,
+                f"{tuning.id} is "
+                + (
+                    "a SetConsequentialTuning, not a SetTuning"
+                    if tuning.consequential
+                    else "not a consequential tuning: it is a SetTuning"
+                ),
+            ),
+            None,
+        )
+    return None, tuning
+
+
+def _change_tuning(request: Any, node: Any, consequential: bool) -> Any:
+    """Carry the catalogue's steps out on the simulated node: units that are
+    not on it are skipped, as the real helper skips them."""
+    import shlex
+
+    from spark_pulse.agent import node_tuning
+
+    refusal, tuning = _tuning_refusal(request, consequential)
+    if refusal is not None:
+        return refusal
+    if node is None:
+        return helper_pb2.TuningSet(id=request.id, direction=request.direction)
+    build = (
+        node_tuning.apply_commands
+        if request.direction == "apply"
+        else node_tuning.restore_commands
+    )
+    ran = skipped = 0
+    for command in build(tuning):
+        argv = shlex.split(command)
+        name = argv[-1]
+        if argv[0] == node_tuning.SYSTEMCTL:
+            verb = argv[1]
+            if verb == "set-default":
+                node.default_target = name
+            else:
+                unit = node.system_units.get(name)
+                if unit is None:
+                    skipped += 1
+                    continue
+                if verb == "disable":
+                    unit.enabled = False
+                    unit.active = False
+                elif verb == "enable":
+                    unit.enabled = True
+                    unit.active = True
+                elif verb == "stop":
+                    unit.active = False
+        elif argv[0] == node_tuning.SYSCTL:
+            knob = node.path("/proc/sys/vm/watermark_boost_factor", "root")
+            knob.parent.mkdir(parents=True, exist_ok=True)
+            knob.write_text(argv[-1].partition("=")[2] + "\n")
+        elif argv[0] == node_tuning.TEE:
+            target = node.path(argv[1], "root")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(node_tuning.WATERMARK_BOOST_CONF)
+        elif argv[0] == node_tuning.RM:
+            node.path(argv[-1], "root").unlink(missing_ok=True)
+        ran += 1
+    return helper_pb2.TuningSet(
+        id=request.id,
+        direction=request.direction,
+        steps_run=ran,
+        steps_skipped=skipped,
+    )
+
+
+@simulated_action("SetTuning")
+def _set_tuning(request: Any, node: Any) -> Any:
+    return _change_tuning(request, node, consequential=False)
+
+
+@simulated_action("SetConsequentialTuning")
+def _set_consequential_tuning(request: Any, node: Any) -> Any:
+    return _change_tuning(request, node, consequential=True)
+
+
+@simulated_action("SetTimeSync")
+def _set_time_sync(request: Any, node: Any) -> Any:
+    """What the real helper does (#270): ``timedatectl set-ntp``, read back. A
+    time service that is switched on finds its source, so the clock follows."""
+    if node is not None and request.enabled and node.signals.other_time_service:
+        return _failure(
+            helper_pb2.REFUSED,
+            f"{node.signals.other_time_service} is in charge of the clock: not "
+            "starting systemd-timesyncd beside it",
+        )
+    if node is not None:
+        node.signals.ntp_enabled = request.enabled
+        node.signals.ntp_synchronized = request.enabled
+        if request.enabled:
+            # Just switched on: it finds its source after a few reads.
+            node.signals.ntp_synchronized = False
+            node.signals.sync_in_reads = 3
+            node.signals.time_service_age = 2
+    return helper_pb2.TimeSyncSet(enabled=request.enabled)
+
+
+@simulated_action("SetKernelCmdlineSnippet")
+def _set_kernel_cmdline_snippet(request: Any, node: Any) -> Any:
+    """What the real helper does (#267): write or remove the fixed GRUB drop-in
+    and run ``update-grub``. It never reboots, so ``/proc/cmdline`` is exactly
+    as it was: the running kernel gains the word only after a reboot, which a
+    test simulates by adding it to the command line."""
+    from spark_pulse.mock import node_signals
+
+    if request.id != helper_pb2.KERNEL_SNIPPET_ID_KHO_OFF:
+        return _failure(
+            helper_pb2.INVALID_ARGUMENT, f"{request.id} is not a snippet it knows"
+        )
+    changed = True
+    if node is not None:
+        path = node.path(node_signals.KHO_SNIPPET_PATH, "root")
+        before = path.read_text() if path.exists() else None
+        wanted = node_signals.KHO_SNIPPET_TEXT if request.enabled else None
+        changed = before != wanted
+        if wanted is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(wanted)
+    return helper_pb2.KernelCmdlineSnippetSet(
+        id=request.id,
+        enabled=request.enabled,
+        changed=changed,
+        path=node_signals.KHO_SNIPPET_PATH,
+    )
+
+
+@simulated_action("SetGpuPersistence")
+def _set_gpu_persistence(request: Any, node: Any) -> Any:
+    """What the real helper does (#406): the persistence daemon's unit where
+    the node has one, else ``nvidia-smi -pm 1``, which a GPU that does not
+    report persistence mode refuses."""
+    if node is None:
+        return helper_pb2.GpuPersistenceSet(
+            method="nvidia-persistenced", observed="enabled"
+        )
+    signals = node.signals
+
+    def observed() -> str:
+        if signals.persistence is None:
+            return "not_reported"
+        return "enabled" if signals.persistence else "disabled"
+
+    def flag() -> Any | None:
+        if signals.persistence is None:
+            return _failure(
+                helper_pb2.FAILED,
+                "/usr/bin/nvidia-smi -pm 1 failed: Setting persistence mode is "
+                "not supported for GPU.",
+            )
+        signals.persistence = True
+        return None
+
+    unit = node.system_units.get("nvidia-persistenced.service")
+    if unit is not None:
+        unit.enabled = unit.active = True
+        if signals.persistence is not None and signals.daemon_sets_persistence:
+            signals.persistence = True
+        # Enabling the unit is not the mode being on: read it back, and set it
+        # with the flag as well when the daemon left it off.
+        flag_run = False
+        if observed() == "disabled":
+            flag_run = True
+            flag()
+        return helper_pb2.GpuPersistenceSet(
+            method="nvidia-persistenced", observed=observed(), flag_run=flag_run
+        )
+    refusal = flag()
+    if refusal is not None:
+        return refusal
+    return helper_pb2.GpuPersistenceSet(
+        method="nvidia-smi", observed=observed(), flag_run=True
+    )
+
+
+@simulated_action("ConfigureFabricPort")
+def _configure_fabric_port(request: Any, node: Any) -> Any:
+    """What the real helper does (#306): check every field against what it can
+    see itself, name the connection itself, quiet any competing profile, add or
+    modify ``spark-pulse-<netdev>``, bring it up.
+
+    The checks mirror ``ConfigureFabricPort::validate`` and ``validate_host``
+    in ``helper/src/catalogue.rs``; a failure is ``INVALID_ARGUMENT`` and
+    changes nothing. On a simulated machine the profiles, addresses and MTUs
+    are the node's own (``nm_profiles``, ``addresses``, ``mtus``), so the
+    agent's read-back sees what the helper did.
+    """
+    import ipaddress
+    import re
+
+    def refuse(detail: str) -> Any:
+        return helper_pb2.Failure(kind=helper_pb2.INVALID_ARGUMENT, detail=detail)
+
+    netdev = request.netdev
+    if not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,14}", netdev):
+        return refuse(f"{netdev!r} is not a network interface name")
+    address, _, prefix = request.cidr.partition("/")
+    try:
+        parsed = ipaddress.IPv4Address(address)
+    except ValueError:
+        return refuse(f"{address!r} is not an IPv4 address")
+    if str(parsed) != address:
+        return refuse(f"{address!r} is not written as {parsed}")
+    # One or two ASCII digits: no sign, no space, no leading zero.
+    if not re.fullmatch(r"[0-9]|[1-9][0-9]", prefix):
+        return refuse(f"{prefix!r} is not a prefix length")
+    if not 8 <= int(prefix) <= 30:
+        return refuse(f"the prefix must be 8 to 30, not {int(prefix)}")
+    if (
+        parsed.is_unspecified
+        or parsed.is_loopback
+        or parsed.is_multicast
+        or parsed.is_link_local
+        or parsed == ipaddress.IPv4Address("255.255.255.255")
+    ):
+        return refuse(f"{address} is not an address a port can be given")
+    host_mask = (1 << (32 - int(prefix))) - 1
+    if int(parsed) & host_mask in (0, host_mask):
+        return refuse(
+            f"{address} is the network or broadcast address of /{prefix}, not a host"
+        )
+    if not 1500 <= request.mtu <= 9216:
+        return refuse(f"the mtu must be 1500 to 9216, not {request.mtu}")
+    # What the helper finds is the machine's own: the bound node's profile,
+    # not whichever unit the request happened to be addressed through.
+    profile = getattr(node, "profile", None) or current().profile
+    behind_rdma = [behind for _device, behind in profile.rdma_ports]
+    if netdev not in behind_rdma:
+        return refuse(
+            f"{netdev} is not behind an RDMA device on this host "
+            f"(found: {', '.join(behind_rdma) or 'none'})"
+        )
+
+    name = f"spark-pulse-{netdev}"
+    steps: list[str] = []
+    # Our own profile bound to another port is not ours to change: the real
+    # helper checks this by uuid before quieting anything, at validation too.
+    own = (node.nm_profiles or {}).get(name) if node is not None else None
+    if own is not None and own["device"] != netdev:
+        return refuse(
+            f"the profile {name!r} is bound to {own['device'] or 'no port'!r}, "
+            f"not {netdev}; it is not ours to change"
+        )
+    if request.validate_only:
+        return helper_pb2.FabricPortConfigured(connection_name=name)
+    if node is not None and node.nm_profiles is not None:
+        for other, profile in list(node.nm_profiles.items()):
+            if profile["device"] == netdev and other != name:
+                profile["autoconnect"] = False
+                profile["active"] = False
+                steps.append(f"quieted the profile {other!r} on {netdev}")
+        known = name in node.nm_profiles
+        node.nm_profiles[name] = {
+            "device": netdev,
+            "autoconnect": True,
+            "active": True,
+        }
+        steps.append(
+            f"modified connection {name!r}"
+            if known
+            else f"added connection {name!r} on {netdev}"
+        )
+        node.addresses[netdev] = request.cidr
+        node.mtus[netdev] = request.mtu
+        sysfs = node.path(f"/sys/class/net/{netdev}/mtu", "root")
+        sysfs.parent.mkdir(parents=True, exist_ok=True)
+        sysfs.write_text(f"{request.mtu}\n")
+    else:
+        steps.append(f"added connection {name!r} on {netdev}")
+    steps.append(f"brought {name!r} up")
+    return helper_pb2.FabricPortConfigured(connection_name=name, steps=steps)

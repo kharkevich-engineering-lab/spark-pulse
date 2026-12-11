@@ -306,7 +306,8 @@ TOOLS: list[Tool] = [
         "List recipes",
         "Every recipe (bundled, custom and installed from OCI collections), "
         "each with `fit` (runs · unknown · wont_run on this fleet) and "
-        "`serves` (chat, embedding, image, video or speech)",
+        "`serves` (chat, embedding, image, video, speech, transcription, "
+        "music or decision)",
         "GET",
         "/recipes",
         read_only=True,
@@ -1019,7 +1020,9 @@ TOOLS: list[Tool] = [
     Tool(
         "latest_benchmarks_by_recipe",
         "Latest benchmark per recipe",
-        "The newest benchmark result for each recipe",
+        "The newest benchmark result for each recipe, keyed by recipe id; a "
+        "recipe measured on a second engine has that result too, keyed "
+        "<recipe id>@<engine>",
         "GET",
         "/benchmarks/latest-by-recipe",
         read_only=True,
@@ -1046,7 +1049,18 @@ TOOLS: list[Tool] = [
     Tool(
         "run_benchmark",
         "Benchmark a run",
-        "Benchmark a running chat run with llama-benchy. Returns at once with "
+        "Benchmark a running run: a chat run with llama-benchy, a run that "
+        "serves pictures or clips by timing them (seconds for one), a run "
+        "that serves embeddings by timing batches of texts (texts a second), "
+        "a speech run by timing spoken phrases (seconds of work a second of "
+        "speech, and the first sound), a transcription run by transcribing a "
+        "packaged recording (seconds a second of audio, word error rate), a "
+        "music run by timing songs (seconds of work a second of track), a "
+        "decision run by asking packaged typed questions (accuracy, Brier and "
+        "ECE raw and after fitting temperatures, seconds a question and a "
+        "batch). "
+        "A kind with no driver is refused. "
+        "Returns at once with "
         "status running; poll get_benchmark. Needs benchmarking turned on "
         "(get_config)",
         "POST",
@@ -1054,14 +1068,23 @@ TOOLS: list[Tool] = [
         properties={
             "deployment_id": RUN_ID,
             "baseline_id": _s("A benchmark id to compare against"),
-            "params": _o("llama-benchy parameters"),
+            "params": _o(
+                "llama-benchy parameters for a chat run; for pictures or clips: "
+                "requests, size, steps, guidance_scale, warmup, prompt, timeout, "
+                "and for clips seconds or num_frames with fps; for embeddings: "
+                "requests, min_seconds, batch_size, words, warmup, timeout; for "
+                "transcription: requests, min_seconds, language, api, warmup, "
+                "timeout; for decisions: language, batch_size, latency_requests, "
+                "min_seconds, warmup, timeout"
+            ),
         },
         required=("deployment_id",),
     ),
     Tool(
         "compare_benchmarks",
         "Compare benchmarks",
-        "Compare benchmark runs against each other",
+        "Compare benchmark runs of one kind against each other; runs that "
+        "measured different kinds (chat, image, video, embedding) are refused",
         "POST",
         "/benchmarks/compare",
         properties={"run_ids": _strings("Benchmark ids to compare")},
@@ -1148,6 +1171,11 @@ TOOLS: list[Tool] = [
             "revision": REVISION,
             "allow_patterns": _strings(
                 'Only files matching these globs, e.g. ["*Q4_K_M.gguf"]'
+            ),
+            "node": _s(
+                "Download on this node, through its agent (default: models."
+                "download_on decides: the control node, else the run's first "
+                "node, else the node with the most free disk that reaches the Hub)"
             ),
         },
         required=("model",),
@@ -1474,8 +1502,12 @@ TOOLS: list[Tool] = [
             "passphrase": _s("The private key's passphrase"),
             "sudo_password": _s("sudo password, for a node that asks for one"),
             "port": _i("SSH port (default 22)"),
-            "scope": _s("Install scope", enum=["auto", "user", "system"]),
+            "scope": _s("Install scope", enum=["auto", "user"]),
             "control_host": _s("Address the node should dial the control plane at"),
+            "force_helper": {
+                "type": "boolean",
+                "description": "Reinstall the privileged helper even over a newer one, with no checks of the old one (recovery after a suspected compromise)",
+            },
         },
         required=("node_id", "username", "auth", "host_key_fingerprint"),
         timeout=600,
@@ -1515,6 +1547,82 @@ TOOLS: list[Tool] = [
         },
         required=("node_id",),
         query=("window", "since"),
+        read_only=True,
+    ),
+    Tool(
+        "get_node_health",
+        "Get what the health sweep found on a node",
+        "The doctor's light checks as the background sweep last read them "
+        "through the node's agent: findings (check, status, detail, remedy), "
+        "when the node last answered, and `stale` with a reason when it could "
+        "not be asked at the last sweep (the findings are then its previous "
+        "ones, never a clean bill). Read-only; the repair is the node's doctor",
+        "GET",
+        "/nodes/{node_id}/health",
+        properties={"node_id": NODE_ID},
+        required=("node_id",),
+        read_only=True,
+    ),
+    Tool(
+        "get_node_doctor_history",
+        "Get what the doctor found and did on a node",
+        "The doctor's kept history for a node, newest first: reads that found "
+        "something or whose statuses changed (`diagnose`), each `treat`, one "
+        "`repair` row per step (`via` helper, ssh or human, and whether it "
+        "`applied`) and the sweep's `transition`s, with who ran it and how it "
+        "was triggered. Bounded per node and by age; the limits are in the "
+        "answer. Read-only",
+        "GET",
+        "/nodes/{node_id}/doctor/history",
+        properties={
+            "node_id": NODE_ID,
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 500,
+                "description": "Rows to return (default 100)",
+            },
+            "before_seq": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Only rows with a smaller `seq` (the previous "
+                "page's `next_before_seq`)",
+            },
+        },
+        required=("node_id",),
+        query=("limit", "before_seq"),
+        read_only=True,
+    ),
+    Tool(
+        "get_node_events",
+        "Get what a node's host reported",
+        "The durable timeline of what a node's host reported, newest first: "
+        "GPU Xid errors, OOM kills, reclaim stalls, RDMA registration "
+        "failures, each with the process and container where there is one. "
+        "A gap row says events were missed. `reachable: false` means the "
+        "node could not be asked, not that nothing happened",
+        "GET",
+        "/nodes/{node_id}/events",
+        properties={
+            "node_id": NODE_ID,
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000,
+                "description": "Events to return (default 200)",
+            },
+            "before_id": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Page cursor: `next_before_id` of the previous page",
+            },
+            "kind": {
+                "type": "string",
+                "description": "Only this kind, e.g. gpu.xid or mem.oom_kill",
+            },
+        },
+        required=("node_id",),
+        query=("limit", "before_id", "kind"),
         read_only=True,
     ),
     Tool(
@@ -1559,15 +1667,34 @@ TOOLS: list[Tool] = [
     Tool(
         "treat_node",
         "Repair a node",
-        "Repair the doctor's fixable-here findings on a peer over SSH and "
-        "check again. Tunings change only when named in apply or restore",
+        "Repair the doctor's fixable-here findings and check again, each by the "
+        "way the node allows: its privileged helper, SSH with sudo, or the line "
+        "to run on that machine (repairs[].via says which). Works on the control "
+        "node too. A disruptive helper repair runs only while sign-in is on. "
+        "Tunings change only when named in apply or restore; the privileged "
+        'helper is installed only when apply names "helper"; the kho-off fix of '
+        "a known kernel problem is written by naming it in apply and removed "
+        "by naming it in restore (it needs a reboot, which is never done here)",
         "POST",
         "/nodes/{node_id}/doctor",
         properties={
             "node_id": NODE_ID,
-            "sudo_password": _s("sudo password, used for this call only"),
-            "apply": _strings("Node tuning ids to apply"),
-            "restore": _strings("Node tuning ids to restore"),
+            "sudo_password": _s(
+                "sudo password, used for this call only and only for an SSH "
+                "fallback step that needs root"
+            ),
+            "apply": _strings(
+                'Node tuning ids to apply, "helper" to install the privileged '
+                'helper, or "kho-off" to write that kernel command-line setting'
+            ),
+            "restore": _strings(
+                'Node tuning ids to restore, or "kho-off" to remove it'
+            ),
+            "force": _strings(
+                "Check ids (for example docker-socket) whose Docker restart is "
+                "made over whatever it is still running, after that repair "
+                "answered needs-a-decision"
+            ),
         },
         required=("node_id",),
         destructive=True,
@@ -1621,7 +1748,13 @@ TOOLS: list[Tool] = [
         "get_memory",
         "Node memory and GPU",
         "Every node's GPU, memory, disk and GPU processes, each asked "
-        "through its own agent",
+        "through its own agent. Per GPU: utilisation, temperature, power, and "
+        "where the NVML sensor reads them clocks against their maxima (MHz), "
+        "performance state, throttle_reasons (null: not measured; [] none "
+        "active; idle is not a fault) with throttle_faults, ECC, energy, PCIe "
+        "and driver versions. A field the device does not report is null, "
+        "never zero. gpu_source per node says which reader answered: nvml, "
+        "nvidia-smi or none",
         "GET",
         "/memory",
         read_only=True,
@@ -1684,6 +1817,22 @@ TOOLS_BY_NAME: dict[str, Tool] = {tool.name: tool for tool in TOOLS}
 #: REST routes with no tool, and why. The coverage test fails on a route that
 #: is in neither place.
 EXCLUDED_ROUTES: dict[str, str] = {
+    "POST /api/nodes/join-tokens": (
+        "a join token is a credential that lets a machine enrol; it is minted "
+        "by the operator, in the browser or `spark-pulse node join-token`, "
+        "never by a tool call"
+    ),
+    "DELETE /api/nodes/join-tokens/{token_id}": (
+        "revoking a join token is the operator's half of minting one; the "
+        "credential is never in a tool's reach, so neither is ending it"
+    ),
+    "POST /api/nodes/{node_id}/admit": (
+        "admitting a node that joined with a token is the human approval the "
+        "token flow exists to require; a client must not approve its own join"
+    ),
+    "POST /api/nodes/{node_id}/deny": (
+        "the other half of the operator's approval decision, kept with admit"
+    ),
     "GET /api/mcp/tools": (
         "the Settings page's copy of this catalogue; a client reads it with "
         "tools/list"

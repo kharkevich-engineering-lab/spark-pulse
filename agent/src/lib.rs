@@ -3,9 +3,13 @@
 //! Split into a library and a thin binary so the integration tests can drive
 //! the same code the binary runs, rather than a copy of it.
 
+pub mod endpoints;
 pub mod enroll;
 pub mod executor;
 pub mod facts;
+pub mod helper_install;
 pub mod identity;
+pub mod install;
 pub mod proto;
+pub mod render;
 pub mod session;

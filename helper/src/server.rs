@@ -7,8 +7,8 @@
 
 use crate::catalogue::{self, Env, Registered};
 use crate::proto::{
-    helper_reply::Outcome, helper_request, Failure, FailureKind, HelloReply, HelperEvents,
-    HelperReply, HelperRequest, Pong, Unavailable, Unit,
+    helper_reply::Outcome, helper_request, Failure, FailureKind, HelloReply, HelperReply,
+    HelperRequest, Pong, StallSummaries, Unavailable, Unit,
 };
 use prost::Message;
 use std::io::{Read, Write};
@@ -18,14 +18,14 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// A frame larger than this is refused unread.
 pub const MAX_FRAME: usize = 1 << 20;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONNECTIONS: usize = 32;
-/// Actions running at once. `Hello`, `Ping` and `PollEvents` never take a slot,
-/// so a slow action cannot block them.
+/// Actions running at once. `Hello`, `Ping`, `PollEvents` and `ReadStallSummaries`
+/// never take a slot, so a slow action cannot block them.
 const MAX_ACTIONS: usize = 4;
 
 /// The directory override; the units use their own default and never set it.
@@ -34,17 +34,11 @@ pub const RUNTIME_DIR_ENV: &str = "SPARK_PULSE_HELPER_RUNTIME_DIR";
 /// Each unit has its own runtime directory: systemd removes a unit's runtime
 /// directory when it stops, so a shared one would delete the other's socket.
 pub fn default_runtime_dir(unit: Unit) -> PathBuf {
-    match unit {
-        Unit::Actions => PathBuf::from("/run/spark-pulse-actions"),
-        _ => PathBuf::from("/run/spark-pulse-helper"),
-    }
+    crate::units::runtime_dir(unit)
 }
 
 pub fn socket_name(unit: Unit) -> &'static str {
-    match unit {
-        Unit::Actions => "actions.sock",
-        _ => "helper.sock",
-    }
+    crate::units::def(unit).socket
 }
 
 /// The caller check, on its own so it is testable without a second uid.
@@ -108,6 +102,30 @@ pub fn primary_gid(uid: u32) -> std::io::Result<u32> {
     Ok(pwd.pw_gid)
 }
 
+/// Name of the file a unit leaves in its runtime directory: the digest of the
+/// binary it is running, for the update action to compare (that unit cannot
+/// read another process's `/proc/<pid>/exe`, and a socket answers only the
+/// agent's uid).
+pub fn digest_file(unit: Unit) -> &'static str {
+    crate::units::def(unit).digest_file
+}
+
+/// Write `unit`'s own digest into `dir`. Best effort: a failure is logged and
+/// reads, to the update action, as an unreadable unit (restart needed).
+pub fn publish_digest(unit: Unit, dir: &Path) {
+    let file = digest_file(unit);
+    let tmp = dir.join(format!(".{file}.new"));
+    let written = std::fs::write(&tmp, format!("{}\n", executable_sha256()))
+        .and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)))
+        .and_then(|_| std::fs::rename(&tmp, dir.join(file)));
+    if let Err(e) = written {
+        eprintln!(
+            "spark-pulse-helper: cannot publish the {} digest: {e}",
+            unit.as_str_name()
+        );
+    }
+}
+
 fn executable_sha256() -> &'static str {
     static DIGEST: OnceLock<String> = OnceLock::new();
     DIGEST.get_or_init(|| {
@@ -168,6 +186,23 @@ pub fn reply_failure(id: u64, kind: FailureKind, detail: impl Into<String>) -> H
 }
 
 /// A counter that gives back its slot when dropped.
+/// Exit once the reply is out and no other action holds a slot: the units are
+/// socket-activated, so the next connection starts a fresh process in a fresh
+/// mount namespace. Waits for in-flight actions (up to a minute, so a stuck
+/// one cannot keep a stale process forever) rather than cutting them off.
+fn exit_when_idle(actions: Arc<AtomicUsize>) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        for _ in 0..600 {
+            if actions.load(Ordering::SeqCst) == 0 {
+                std::process::exit(0);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::process::exit(0);
+    });
+}
+
 struct Slot(Arc<AtomicUsize>);
 
 impl Slot {
@@ -198,7 +233,7 @@ pub struct Server {
     unit: Unit,
     agent_uid: u32,
     env: Env,
-    epoch: u64,
+    probes: Arc<crate::ebpf::ProbeSet>,
 }
 
 impl Server {
@@ -254,18 +289,21 @@ impl Server {
         agent_uid: u32,
         env: Env,
     ) -> Server {
-        let epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
         Server {
             listener,
             socket_path,
             unit,
             agent_uid,
             env,
-            epoch,
+            probes: crate::ebpf::ProbeSet::empty(),
         }
+    }
+
+    /// Serve events from `probes` (the `serve` unit's eBPF set, #255) and
+    /// report what each could not do in `Hello`.
+    pub fn with_probes(mut self, probes: Arc<crate::ebpf::ProbeSet>) -> Server {
+        self.probes = probes;
+        self
     }
 
     /// Bind the unit's socket in `dir` itself, for tests and development:
@@ -418,17 +456,42 @@ impl Server {
         let outcome = match &action {
             helper_request::Action::Hello(_) => Outcome::Hello(self.hello()),
             helper_request::Action::Ping(_) => Outcome::Pong(Pong {}),
-            helper_request::Action::PollEvents(poll) => Outcome::Events(HelperEvents {
-                events: Vec::new(),
-                next_cursor: poll.after_cursor,
-                epoch: self.epoch,
-                gap: false,
-            }),
+            helper_request::Action::PollEvents(poll) => {
+                Outcome::Events(self.probes.poll(poll.after_cursor, poll.max))
+            }
+            helper_request::Action::ReadStallSummaries(read) => {
+                Outcome::Stalls(self.stall_summaries(read.stall_event_ms))
+            }
             other => return self.run_action(id, name, other, peer, actions),
         };
         HelperReply {
             id,
             outcome: Some(outcome),
+        }
+    }
+
+    /// The reclaim and compaction stalls of the last minute (#256): the probe's
+    /// aggregates when it is attached, and otherwise no summaries and the reason
+    /// -- never an empty list that would read as a quiet node.
+    fn stall_summaries(&self, stall_event_ms: u32) -> StallSummaries {
+        match self.probes.stall_summaries(stall_event_ms) {
+            Ok(summaries) => {
+                let (compaction, degraded) = self.probes.stall_notes();
+                StallSummaries {
+                    summaries: summaries.iter().map(|s| s.to_proto()).collect(),
+                    window_seconds: crate::ebpf::reclaim::WINDOW.as_secs() as u32,
+                    unavailable: String::new(),
+                    compaction_unavailable: compaction.unwrap_or_default(),
+                    degraded: degraded.unwrap_or_default(),
+                }
+            }
+            Err(reason) => StallSummaries {
+                summaries: Vec::new(),
+                window_seconds: 0,
+                unavailable: reason,
+                compaction_unavailable: String::new(),
+                degraded: String::new(),
+            },
         }
     }
 
@@ -477,13 +540,22 @@ impl Server {
         // Not a bare copy: a later action with a heap field must still compile.
         #[allow(clippy::clone_on_copy)]
         let action = action.clone();
-        let env = self.env.clone();
+        let mut env = self.env.clone();
+        env.cancelled = Default::default();
+        env.restart = Default::default();
+        let cancelled = env.cancelled.clone();
+        let restart = env.restart.clone();
+        let counter = actions.clone();
         std::thread::spawn(move || {
             let _slot = slot; // held until the action ends, even past its timeout
             let Registered { invoke, .. } = registered;
             let _ = tx.send(invoke(&action, &env));
         });
-        match rx.recv_timeout(timeout) {
+        let received = rx.recv_timeout(timeout);
+        if restart.load(std::sync::atomic::Ordering::SeqCst) {
+            exit_when_idle(counter);
+        }
+        match received {
             Ok(Some(Ok(outcome))) => HelperReply {
                 id,
                 outcome: Some(outcome),
@@ -493,11 +565,14 @@ impl Server {
                 outcome: Some(Outcome::Failure(failure)),
             },
             Ok(None) => reply_failure(id, FailureKind::Unsupported, "no handler"),
-            Err(_) => reply_failure(
-                id,
-                FailureKind::Failed,
-                "the action timed out; its outcome is unknown and it may still complete",
-            ),
+            Err(_) => {
+                cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                reply_failure(
+                    id,
+                    FailureKind::Failed,
+                    "the action timed out; its outcome is unknown and it may still complete",
+                )
+            }
         }
     }
 
@@ -524,6 +599,21 @@ impl Server {
                 }),
             }
         }
+        // Probes are not actions: each is a capability of its own (`ebpf.oom`)
+        // that is offered when it attached and otherwise says why not.
+        for (capability, status) in self.probes.report() {
+            match status {
+                Ok(()) => capabilities.push(capability.to_string()),
+                // A probe that does not apply to this node (no RoCE links) is
+                // absent, not faulted: it is neither offered nor listed as
+                // something that failed.
+                Err(reason) if reason.starts_with(crate::ebpf::NOT_APPLICABLE) => {}
+                Err(reason) => unavailable.push(Unavailable {
+                    capability: capability.to_string(),
+                    reason,
+                }),
+            }
+        }
         HelloReply {
             protocol_version: crate::PROTOCOL_VERSION,
             helper_version: crate::VERSION.to_string(),
@@ -531,6 +621,7 @@ impl Server {
             unit: self.unit as i32,
             capabilities,
             unavailable,
+            update_mode: self.env.update.mode().name().to_string(),
         }
     }
 }

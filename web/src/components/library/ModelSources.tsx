@@ -8,11 +8,11 @@
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { fetchModelSources, saveModelSources } from "@/lib/api";
+import { fetchModelSources, fetchNodes, fetchSettings, saveModelSources, updateSettings } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import type { ModelSource } from "@/lib/types";
 import { IconButton, Input, Select, Spinner } from "@/ui";
-import SettingsSection from "@/components/SettingsSection";
+import SettingsSection, { SettingRow } from "@/components/SettingsSection";
 import SourcesSaveBar from "./SourcesSaveBar";
 
 export const NEW_MODEL_SOURCE: ModelSource = {
@@ -30,7 +30,11 @@ export interface ModelSourcesProps {
 export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
   const { t } = useI18n();
   const { data: saved, refetch } = useQuery(fetchModelSources);
+  const { data: settings, refetch: refetchSettings } = useQuery(fetchSettings);
+  const { data: nodes } = useQuery(fetchNodes);
   const [draft, setDraft] = useState<ModelSource[] | null>(null);
+  const [downloadDraft, setDownloadDraft] = useState<string | null>(null);
+  const [viaDraft, setViaDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,18 +56,40 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
     );
   }
 
-  const dirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(saved);
+  const savedDownloadOn = settings?.models?.download_on ?? "control";
+  const downloadOn = downloadDraft ?? savedDownloadOn;
+  const savedVia = settings?.models?.replicate_via ?? "auto";
+  const via = viaDraft ?? savedVia;
+  const sourcesDirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(saved);
+  const dirty =
+    sourcesDirty ||
+    (downloadDraft !== null && downloadDraft !== savedDownloadOn) ||
+    (viaDraft !== null && viaDraft !== savedVia);
+  const peers = (nodes ?? []).filter((n) => !n.is_control_plane);
+  // A saved `node:<id>` whose node has since been removed stays selectable, as
+  // what it is, rather than the select silently showing another value.
+  const unknownNode =
+    downloadOn.startsWith("node:") && !peers.some((n) => `node:${n.id}` === downloadOn)
+      ? downloadOn.slice("node:".length)
+      : null;
   const patch = (i: number, change: Partial<ModelSource>) =>
     setDraft(sources.map((s, idx) => (idx === i ? { ...s, ...change } : s)));
 
   const save = async () => {
-    if (!draft) return;
     setSaving(true);
     setError(null);
     try {
-      await saveModelSources(draft);
+      if (draft && sourcesDirty) await saveModelSources(draft);
+      const models: { download_on?: string; replicate_via?: string } = {};
+      if (downloadDraft !== null && downloadDraft !== savedDownloadOn) {
+        models.download_on = downloadDraft;
+      }
+      if (viaDraft !== null && viaDraft !== savedVia) models.replicate_via = viaDraft;
+      if (Object.keys(models).length > 0) await updateSettings({ models });
       setDraft(null);
-      await refetch();
+      setDownloadDraft(null);
+      setViaDraft(null);
+      await Promise.all([refetch(), refetchSettings()]);
     } catch (e) {
       setError(e instanceof Error ? e.message : t("common.unknownError"));
     } finally {
@@ -132,6 +158,35 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
             </div>
           ))}
         </div>
+        <SettingRow label={t("models.downloadOn")} hint={t("models.downloadOnHint")}>
+          <Select
+            aria-label={t("models.downloadOn")}
+            value={downloadOn}
+            onChange={(e) => setDownloadDraft(e.target.value)}
+          >
+            <option value="auto">{t("models.downloadOnAuto")}</option>
+            <option value="control">{t("models.downloadOnControl")}</option>
+            {peers.map((n) => (
+              <option key={n.id} value={`node:${n.id}`}>
+                {n.name || n.address}
+              </option>
+            ))}
+            {unknownNode && (
+              <option value={downloadOn}>{t("models.downloadOnUnknown", { id: unknownNode })}</option>
+            )}
+          </Select>
+        </SettingRow>
+        <SettingRow label={t("models.replicateVia")} hint={t("models.replicateViaHint")}>
+          <Select
+            aria-label={t("models.replicateVia")}
+            value={via}
+            onChange={(e) => setViaDraft(e.target.value)}
+          >
+            <option value="auto">{t("models.replicateViaAuto")}</option>
+            <option value="pull">{t("models.replicateViaPull")}</option>
+            <option value="rsync">{t("models.replicateViaRsync")}</option>
+          </Select>
+        </SettingRow>
       </SettingsSection>
 
       <SourcesSaveBar
@@ -141,6 +196,8 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
         onSave={save}
         onDiscard={() => {
           setDraft(null);
+          setDownloadDraft(null);
+          setViaDraft(null);
           setError(null);
         }}
       />

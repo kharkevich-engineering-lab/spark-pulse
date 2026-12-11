@@ -201,6 +201,32 @@ def spki_pin(bundle_pem: bytes | str) -> str:
     return base64.b64encode(digest.digest()).decode()
 
 
+def cluster_id_of(bundle_pem: bytes | str) -> str:
+    """The cluster's id, derived from its CA's public key.
+
+    The first 16 bytes of the SHA-256 over the DER SPKI of the **first**
+    certificate in the bundle — the CA the control plane signs with — formatted
+    as a UUID. The rest of a bundle (an authority added for a rotation) does
+    not change it. Nothing is stored and nothing is minted: the id survives a
+    database reset or restore because the CA does, and it changes exactly when
+    the CA does, which already forces every node to re-enrol.
+    """
+    if isinstance(bundle_pem, str):
+        bundle_pem = bundle_pem.encode()
+    certs = x509.load_pem_x509_certificates(bundle_pem)
+    if not certs:
+        raise ValueError("trust bundle contains no certificates")
+    spki = (
+        certs[0]
+        .public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.DER,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+    )
+    return str(uuid.UUID(bytes=hashlib.sha256(spki).digest()[:16]))
+
+
 def public_key_fingerprint(cert_pem: bytes | str) -> str:
     """sha256 of a certificate's public key, hex.
 
@@ -325,6 +351,19 @@ class CertificateAuthority:
 
         directory.mkdir(parents=True, exist_ok=True)
         os.chmod(directory, 0o700)
+        authority = cls.create()
+        key, cert = authority._key, authority._cert
+        # The key is written first and 0600 from the moment it exists: a
+        # world-readable window, however short, is the whole compromise.
+        fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(_key_pem(key))
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        return cls(key, cert)
+
+    @classmethod
+    def create(cls) -> CertificateAuthority:
+        """A new authority, held in memory only. Persisting it is the store's job."""
         key = generate_key()
         now = _now()
         subject = x509.Name(
@@ -355,13 +394,27 @@ class CertificateAuthority:
             )
             .sign(key, hashes.SHA256())
         )
-        # The key is written first and 0600 from the moment it exists: a
-        # world-readable window, however short, is the whole compromise.
-        fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(_key_pem(key))
-        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
         return cls(key, cert)
+
+    @classmethod
+    def from_pem(cls, key_pem: bytes, cert_pem: bytes) -> CertificateAuthority:
+        """Rebuild an authority from its two PEMs, checking they belong together."""
+        key = serialization.load_pem_private_key(key_pem, None)
+        cert = x509.load_pem_x509_certificate(cert_pem)
+        public = lambda k: k.public_bytes(  # noqa: E731
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        if public(key.public_key()) != public(cert.public_key()):  # type: ignore[union-attr]
+            raise ValueError("the CA key does not match the CA certificate")
+        return cls(key, cert)  # type: ignore[arg-type]
+
+    def private_key_pem(self) -> bytes:
+        """The CA key as PEM, for a store that seals it. Never log or send it."""
+        return _key_pem(self._key)
+
+    #: Called by :meth:`record` with ``(issued, node_id)`` for every node
+    #: certificate signed, so a store can keep the issuance beside the CA (#283).
+    recorder = None
 
     # ── The bundle ───────────────────────────────────────────────────────
 
@@ -384,6 +437,11 @@ class CertificateAuthority:
     def trust_bundle_pin(self) -> str:
         """The SPKI pin a node stores at enrollment and checks thereafter."""
         return spki_pin(self.trust_bundle_pem)
+
+    @property
+    def cluster_id(self) -> str:
+        """The cluster's id: a digest of this CA's public key."""
+        return cluster_id_of(self.trust_bundle_pem)
 
     # ── Issuing ──────────────────────────────────────────────────────────
 
@@ -442,6 +500,15 @@ class CertificateAuthority:
             lifetime_days or NODE_CERT_LIFETIME_DAYS,
             server=False,
         )
+
+    def record(self, issued: IssuedCertificate, node_id: str) -> None:
+        """Keep the issuance beside the CA, when the store keeps one.
+
+        A step of its own, after signing: a database failure here is not a bad
+        CSR and must not be reported or cleaned up as one.
+        """
+        if self.recorder is not None:
+            self.recorder(issued, node_id)
 
     def issue_server_certificate(
         self,

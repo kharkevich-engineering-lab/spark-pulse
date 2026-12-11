@@ -16,6 +16,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from spark_pulse import tools
+from spark_pulse.tools import intent as run_intent
 from spark_pulse.tools.native_runtime import NativeRuntimeError
 
 logger = logging.getLogger(__name__)
@@ -79,6 +80,12 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
     missing model — so the client re-sends what it already had rather than
     assembling a second, subtly different request.
     """
+    from spark_pulse.tools import leadership
+
+    # Before anything starts: a standby must not begin a download it cannot
+    # then record a deploy behind.
+    if not leadership.is_leader():
+        raise leadership.NotLeader("only the leader queues a scheduled deploy")
     recipe_id = req.get("recipe_id", "")
     if tools.recipes.get_recipe(recipe_id) is None:
         raise HTTPException(status_code=404, detail=f"Recipe '{recipe_id}' not found")
@@ -121,21 +128,31 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
     # and the recipe names one. Empty patterns are the whole repository.
     patterns = list(plan.get("model_patterns") or []) or None
     try:
-        job = tools.models.start_download(
+        jobs = tools.models.start_downloads(
             model,
             source=req.get("source"),
             revision=req.get("revision"),
             allow_patterns=patterns,
+            # Where the run lands: its own nodes, or for a solo run the control
+            # node, so a `download_on: node:<peer>` pin cannot put the model on
+            # a machine the run will not use (#392).
+            run_nodes=run_intent.landing_nodes(list(plan.get("nodes") or [])),
         )
+    except tools.models.DownloadInProgress as exc:
+        raise HTTPException(
+            status_code=409, detail={"message": str(exc), "job": exc.job}
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 — disk, network, hub all land here
         logger.exception("could not start the download of %s", model)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    job = jobs[0]
     entry = tools.scheduled_deploys.schedule(
         model=model,
         download_job_id=str(job.get("id") or ""),
+        download_job_ids=[str(j.get("id") or "") for j in jobs],
         request={
             "recipe_id": recipe_id,
             "name": req.get("name") or recipe_id,
@@ -150,6 +167,7 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
     # The download is part of the answer: the client that just asked for this
     # needs the job id to follow progress without a second round trip.
     entry["download"] = job
+    entry["downloads"] = jobs
     return entry
 
 

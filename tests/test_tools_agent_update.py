@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import httpx
 import pytest
 
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import runtime as agent_runtime
+from spark_pulse.agent.helper_registry import UNITS
 from spark_pulse.agent.hub import AgentConnection
 from spark_pulse.agent.runtime import ControlPlaneRuntime
 from spark_pulse.app import create_app
@@ -250,3 +252,852 @@ class TestArchitecture:
             )
         )
         assert [n.id for n in real_agent_update().stale_peers()] == [PEER_ID]
+
+
+class TestHelperUpdate:
+    """#302: one model. The running helper's digest says whether it is stale,
+    the node's stage (a fact) says what it can install, the bundle is pushed at
+    most once per packaged digest and nothing unsigned is ever sent."""
+
+    PACKAGED = "p" * 64
+
+    @pytest.fixture
+    def helper(self, monkeypatch):
+        from spark_pulse import tools
+        from spark_pulse.agent import bundle
+        from spark_pulse.agent.helper_pb2 import UpdateHelper
+
+        au = real_agent_update()
+        for table in (
+            au._helper_state,
+            au._reported_unavailable,
+            au._restaged,
+            au._helper_final,
+            au._current_for,
+            au._repushed,
+        ):
+            table.clear()
+        monkeypatch.setattr(au, "RESTART_WAIT_SECONDS", 0.0)
+        calls = {"invoked": [], "pushed": []}
+        state = {
+            "actions": "RUNNING",
+            "serve": "RUNNING",
+            "running": "old",
+            "serve_running": None,
+            "signed": True,
+            "restage": True,  # whether pushing the bundle fills the stage
+            "restarting": True,
+            "connection": None,
+        }
+        monkeypatch.setattr(
+            bundle,
+            "helper_digests",
+            lambda: {"aarch64-unknown-linux-gnu": self.PACKAGED},
+        )
+        monkeypatch.setattr(
+            bundle,
+            "helper_signatures",
+            lambda target: (b"s", b"c") if state["signed"] else None,
+        )
+
+        class Report:
+            def unit(self, name):
+                actions = name == "ACTIONS"
+                digest = state["running"]
+                if not actions and state["serve_running"] is not None:
+                    digest = state["serve_running"]
+                return type(
+                    "U",
+                    (),
+                    {
+                        "state": state["actions" if actions else "serve"],
+                        "binary_sha256": digest,
+                        "detail": "",
+                    },
+                )()
+
+        monkeypatch.setattr(
+            tools.helper, "status", lambda node, services=None: Report()
+        )
+
+        def invoke(node, request, **_):
+            assert isinstance(request, UpdateHelper)
+            calls["invoked"].append(node.id)
+            if state.get("refuse"):
+                raise tools.helper.HelperRefused("REFUSED", state["refuse"])
+            return type("R", (), {"restarting": state["restarting"]})()
+
+        monkeypatch.setattr(tools.helper, "invoke", invoke)
+
+        def update_node(node):
+            calls["pushed"].append(node.id)
+            if state["restage"] and state["connection"] is not None:
+                state["connection"].facts.helper_staged_sha256 = self.PACKAGED
+            return {"updated": True, "name": "peer"}
+
+        monkeypatch.setattr(au, "update_node", update_node)
+        return au, calls, state
+
+    def node(self):
+        return next(n for n in mock_registry.list_nodes() if n.id == PEER_ID)
+
+    def attach(self, running, state=None, **facts):
+        connection = AgentConnection(PEER_ID, facts=pb.NodeFacts(**facts))
+        running.hub.attach(connection)
+        if state is not None:
+            state["connection"] = connection
+        return connection
+
+    async def test_a_stale_helper_with_a_current_stage_is_updated(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        report = au.update_helper(self.node())
+        assert calls["invoked"] == [PEER_ID] and calls["pushed"] == []
+        assert report["state"] == "pending" and report["pushed"] is True
+        assert au.helper_update_state(PEER_ID) == "pending"
+
+    async def test_a_stale_stage_is_pushed_once_then_acted_on_from_fresh_facts(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        self.attach(running, state, helper_staged_sha256="old")
+        au.update_helper(self.node())
+        # The push filled the stage; the facts were read again and the update
+        # asked for in the same call.
+        assert calls["pushed"] == [PEER_ID] and calls["invoked"] == [PEER_ID]
+
+    async def test_a_stage_that_stays_wrong_is_reported_not_pushed_forever(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        state["restage"] = False
+        self.attach(
+            running,
+            state,
+            helper_staged_sha256="",
+            helper_stage_reason="the stage is incomplete (missing x.sig)",
+        )
+        first = au.update_helper(self.node())
+        assert first["state"] == "pending" and calls["pushed"] == [PEER_ID]
+        for _ in range(3):
+            report = au.update_helper(self.node())
+        assert calls["pushed"] == [PEER_ID], "the bundle is pushed once per digest"
+        assert calls["invoked"] == []
+        assert report["state"] == (
+            "unavailable: could not stage: the stage is incomplete (missing x.sig)"
+        )
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "the stage directory /var/lib/x does not exist",
+            "the stage directory /var/lib/x is not writable by the agent",
+        ],
+    )
+    async def test_a_stage_directory_a_push_cannot_fix_is_never_pushed(
+        self, running, helper, reason
+    ):
+        au, calls, state = helper
+        self.attach(running, state, helper_stage_reason=reason)
+        report = au.update_helper(self.node())
+        assert calls == {"invoked": [], "pushed": []}
+        assert report["state"] == f"unavailable: could not stage: {reason}"
+
+    async def test_a_stage_being_checked_is_pending_not_failed(self, running, helper):
+        au, calls, state = helper
+        self.attach(
+            running, state, helper_stage_reason="the staged helper is being checked"
+        )
+        assert au.update_helper(self.node())["state"] == "pending"
+        assert calls == {"invoked": [], "pushed": []}
+
+    async def test_current_clears_what_an_earlier_pass_remembered(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        state["restage"] = False
+        self.attach(running, state)
+        au.update_helper(self.node())
+        assert au._restaged
+        state["running"] = self.PACKAGED
+        assert au.update_helper(self.node())["state"] == "current"
+        assert not au._restaged and not au._helper_final
+
+    async def test_one_nodes_failure_does_not_stop_the_sweep(
+        self, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        self.attach(running, state)
+        monkeypatch.setattr(au, "stale_peers", lambda: [])
+        monkeypatch.setattr(au, "_connected_peers", lambda: [self.node()])
+
+        def boom(node, **_):
+            raise RuntimeError("the agent exploded")
+
+        monkeypatch.setattr(au, "update_helper", boom)
+        au.sweep_once()
+        assert au.helper_update_state(PEER_ID) == (
+            "unavailable: RuntimeError: the agent exploded"
+        )
+
+    async def test_the_update_route_answers_at_once_and_runs_the_pass_in_the_background(
+        self, client, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        patch(monkeypatch)
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        passes = []
+        monkeypatch.setattr(au, "_helper_pass", lambda node: passes.append(node.id))
+        monkeypatch.setattr(au, "update_node", lambda node: {"updated": True})
+        body = (await client.post(f"/api/nodes/{PEER_ID}/update")).json()
+        assert body["helper_update"] == "pending"
+        for _ in range(100):
+            if passes:
+                break
+            time.sleep(0.01)
+        assert passes == [PEER_ID]
+
+    async def test_a_known_unavailable_state_is_not_overwritten_by_a_push(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        key = au._packaged_helper(self.node())[2]
+        au._helper_state[PEER_ID] = "unavailable: refused: bad signature"
+        au.note_bundle_pushed(self.node())
+        assert au.helper_update_state(PEER_ID) == (
+            "unavailable: refused: bad signature"
+        )
+        au._helper_state.pop(PEER_ID)
+        au._helper_final[key] = "x"
+        au.note_bundle_pushed(self.node())
+        assert au.helper_update_state(PEER_ID) is None
+
+    async def test_the_pass_polls_past_a_stage_being_checked_and_reaches_current(
+        self, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        from spark_pulse.agent import bundle as _bundle
+
+        monkeypatch.setattr(
+            _bundle, "packaged_digests", lambda: {"aarch64-unknown-linux-musl": "ag"}
+        )
+        monkeypatch.setattr(au, "_wait_for_agent", lambda node, digest: True)
+        connection = self.attach(
+            running, state, helper_stage_reason="the staged helper is being checked"
+        )
+        polls = []
+
+        def pause():
+            polls.append(1)
+            connection.facts.helper_staged_sha256 = self.PACKAGED
+            connection.facts.helper_stage_reason = ""
+
+        monkeypatch.setattr(au, "_pause", pause)
+        from spark_pulse import tools
+
+        real_invoke = tools.helper.invoke
+
+        def invoke(node, request, **kw):
+            reply = real_invoke(node, request, **kw)
+            state["running"] = state["serve_running"] = self.PACKAGED
+            return reply
+
+        monkeypatch.setattr(tools.helper, "invoke", invoke)
+        au._helper_pass(self.node())
+        assert polls and calls["invoked"] == [PEER_ID]
+        assert au.helper_update_state(PEER_ID) == "current"
+
+    async def test_named_root_refusals_are_final_for_the_release(self, running, helper):
+        au, calls, state = helper
+        for name in ("revoked serial", "lower version", "bad signature"):
+            au.reset()
+            state["refuse"] = f"{name}: nope"
+            self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+            first = au.update_helper(self.node())
+            assert first["state"] == f"unavailable: refused: {name}: nope"
+            invoked = len(calls["invoked"])
+            au.update_helper(self.node())
+            assert len(calls["invoked"]) == invoked  # not asked again
+
+    async def test_a_push_that_did_not_happen_runs_no_helper_pass(
+        self, client, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        patch(monkeypatch)
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        monkeypatch.setattr(au, "update_node", lambda node: {"updated": False})
+        body = (await client.post(f"/api/nodes/{PEER_ID}/update")).json()
+        assert calls == {"invoked": [], "pushed": []}
+        # No heartbeat reading of the units yet: nothing recorded either.
+        assert body["helper_update"] is None
+
+    async def test_pending_is_never_stale_it_is_read_from_the_units(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        from spark_pulse.agent import helper_pb2
+
+        def units(digest):
+            return [
+                pb.UnitStatus(
+                    unit=helper_pb2.Unit.Value(name),
+                    state=pb.UnitStatus.RUNNING,
+                    binary_sha256=digest,
+                )
+                for name in UNITS
+            ]
+
+        connection = self.attach(running, state)
+        au._helper_state[PEER_ID] = "pending"
+        # No units in the heartbeat yet: what was recorded.
+        assert au.helper_state_now(self.node()) == "pending"
+        connection.facts.helper_units.extend(units(self.PACKAGED))
+        assert au.helper_state_now(self.node()) == "current"
+        assert au.helper_update_state(PEER_ID) == "current"
+        # No call to the node is made for the listing.
+        del connection.facts.helper_units[:]
+        connection.facts.helper_units.extend(units("old"))
+        au._helper_state[PEER_ID] = "unavailable: could not stage: x"
+        assert au.helper_state_now(self.node()) == "unavailable: could not stage: x"
+        au._helper_state[PEER_ID] = "pending"
+        assert au.helper_state_now(self.node()) == "pending"
+
+    async def test_pending_names_the_unit_still_on_the_old_build(self, running, helper):
+        au, calls, state = helper
+        from spark_pulse.agent import helper_pb2
+
+        connection = self.attach(running, state)
+        connection.facts.helper_units.extend(
+            pb.UnitStatus(
+                unit=helper_pb2.Unit.Value(name),
+                state=pb.UnitStatus.RUNNING,
+                binary_sha256="old" if name == "CACHES" else self.PACKAGED,
+            )
+            for name in UNITS
+        )
+        # One unit behind is never current, and the listing names it.
+        assert au.helper_state_now(self.node()) == "pending"
+        assert au.helper_units_behind_now(self.node()) == ["CACHES"]
+
+    async def test_a_removed_node_is_forgotten(self, running, helper):
+        au, calls, state = helper
+        au._helper_state[PEER_ID] = "pending"
+        key = (PEER_ID, "h", "a")
+        au._restaged.add(key)
+        au._current_for.add(key)
+        au._helper_final[key] = "x"
+        au._restaged.add(("other", "h", "a"))
+        au.forget_node(PEER_ID)
+        assert au.helper_update_state(PEER_ID) is None
+        assert not au._current_for and not au._helper_final
+        assert au._restaged == {("other", "h", "a")}
+
+    async def test_a_bundle_built_without_the_helper_records_why(self, monkeypatch):
+        from spark_pulse.tools import node_service
+
+        au = real_agent_update()
+        au._helper_state.clear()
+
+        class B:
+            helper_error = "bad_signature"
+            data, name, version = b"x", "n", "1"
+
+        monkeypatch.setattr(au, "_bundle_for", lambda target: B())
+
+        class Stub:
+            def __init__(self, ok):
+                self.ok = ok
+
+            def install_bundle(self, data, name, version):
+                if not self.ok:
+                    raise node_service.NoAgent("no agent")
+                return type(
+                    "R", (), {"version": "1", "path": "p", "restarting": True}
+                )()
+
+        # A push that failed records nothing about the helper.
+        monkeypatch.setattr(node_service, "service_for", lambda target: Stub(False))
+        report = au.update_node(self.node())
+        assert "helper_error" not in report and au.helper_update_state(PEER_ID) is None
+        monkeypatch.setattr(node_service, "service_for", lambda target: Stub(True))
+        report = au.update_node(self.node())
+        assert "bad_signature" in report["helper_error"]
+        assert "bad_signature" in au.helper_update_state(PEER_ID)
+
+    async def test_the_untrusted_state_directory_backs_off_and_clears_on_success(
+        self, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        clock = [1000.0]
+        monkeypatch.setattr(au, "_now", lambda: clock[0])
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        state["refuse"] = "untrusted state directory: /etc/spark-pulse is bad"
+        first = au.update_helper(self.node())
+        assert "untrusted state directory" in first["state"]
+        assert len(calls["invoked"]) == 1
+        au.update_helper(self.node())
+        assert len(calls["invoked"]) == 1  # backing off, not asking
+        clock[0] += au.BACKOFF_SECONDS + 1
+        state["refuse"] = None
+        au.update_helper(self.node())
+        assert len(calls["invoked"]) == 2  # retried once the hour passed
+        assert not au._backoff  # cleared on success
+
+    async def test_no_trust_roots_is_final_and_reads_as_an_unsigned_release(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        state["refuse"] = "no trust roots compiled in: nothing can verify"
+        assert au.update_helper(self.node())["state"] == "unavailable: unsigned release"
+        au.update_helper(self.node())
+        assert len(calls["invoked"]) == 1
+
+    async def test_an_unsigned_release_never_reads_pending(self, running, helper):
+        au, calls, state = helper
+        state["signed"] = False
+        self.attach(running, state)
+        assert au.helper_state_now(self.node()) == "unavailable: unsigned release"
+
+    async def test_an_unsigned_release_is_pushed_only_to_a_node_that_allows_it(
+        self, running, helper, monkeypatch
+    ):
+        """#356: no signature for this release. A node whose helper reports
+        `update_mode: unsigned` is pushed to; `unavailable` and `signed` are not."""
+        from spark_pulse import tools
+
+        au, calls, state = helper
+        state["signed"] = False
+        modes = {"mode": "unavailable"}
+
+        class Report:
+            def unit(self, name):
+                return type(
+                    "U",
+                    (),
+                    {
+                        "state": "RUNNING",
+                        "binary_sha256": "old",
+                        "detail": "",
+                        "update_mode": modes["mode"],
+                    },
+                )()
+
+        monkeypatch.setattr(
+            tools.helper, "status", lambda node, services=None: Report()
+        )
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        for mode in ("unavailable", "signed"):
+            modes["mode"] = mode
+            report = au.update_helper(self.node())
+            assert report["state"].startswith("unavailable: unsigned release")
+            assert calls["invoked"] == [] and calls["pushed"] == []
+        modes["mode"] = "unavailable"
+        assert "allow_unsigned_updates is off" in au.update_helper(self.node())["state"]
+        modes["mode"] = "unsigned"
+        au.update_helper(self.node())
+        assert calls["invoked"] == [PEER_ID]
+
+    async def test_the_listing_reads_unsigned_from_the_heartbeat_not_as_unavailable(
+        self, running, helper
+    ):
+        from spark_pulse.agent import helper_pb2
+
+        au, calls, state = helper
+        state["signed"] = False
+
+        def units(mode):
+            return [
+                pb.UnitStatus(
+                    unit=helper_pb2.Unit.Value(name),
+                    state=pb.UnitStatus.State.RUNNING,
+                    binary_sha256="old",
+                    update_mode=mode,
+                )
+                for name in UNITS
+            ]
+
+        connection = self.attach(running, state, helper_units=units("unsigned"))
+        assert au.helper_state_now(self.node()) == "pending"
+        connection.facts.ClearField("helper_units")
+        connection.facts.helper_units.extend(units("unavailable"))
+        assert "allow_unsigned_updates is off" in au.helper_state_now(self.node())
+        connection.facts.ClearField("helper_units")
+        connection.facts.helper_units.extend(units(""))
+        assert au.helper_state_now(self.node()) == "unavailable: unsigned release"
+
+    async def test_a_failure_reading_the_update_mode_is_named_not_called_unsigned(
+        self, running, helper, monkeypatch
+    ):
+        from spark_pulse import tools
+
+        au, calls, state = helper
+        state["signed"] = False
+
+        first = tools.helper.status  # the units read first answers (the fixture's)
+        asked = []
+
+        def boom(node, services=None):
+            asked.append(node)
+            if len(asked) == 1:
+                return first(node, services)
+            raise RuntimeError("socket gone")
+
+        monkeypatch.setattr(tools.helper, "status", boom)
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        reported = au.update_helper(self.node())["state"]
+        assert (
+            "could not read the helper's update mode: RuntimeError: socket gone"
+            in reported
+        )
+        assert "unsigned release" not in reported
+        assert calls["invoked"] == []
+
+    async def test_a_signed_helper_is_not_pushed_a_stage_with_no_signature(
+        self, running, helper, monkeypatch
+    ):
+        from spark_pulse import tools
+
+        au, calls, state = helper
+
+        class Report:
+            def unit(self, name):
+                return type(
+                    "U",
+                    (),
+                    {
+                        "state": "RUNNING",
+                        "binary_sha256": "old",
+                        "detail": "",
+                        "update_mode": "signed",
+                    },
+                )()
+
+        monkeypatch.setattr(
+            tools.helper, "status", lambda node, services=None: Report()
+        )
+        connection = self.attach(
+            running,
+            state,
+            helper_staged_sha256=self.PACKAGED,
+            helper_stage_signed=False,
+        )
+        assert "carries no signature" in au.update_helper(self.node())["state"]
+        assert calls["invoked"] == []
+        # An agent that does not say is unknown, not unsigned: not refused.
+        connection.facts.ClearField("helper_stage_signed")
+        assert au._stage_signed(self.node()) is None
+        au.update_helper(self.node())
+        assert calls["invoked"] == [PEER_ID]
+        calls["invoked"].clear()
+        connection.facts.helper_stage_signed = True
+        au.update_helper(self.node())
+        assert calls["invoked"] == [PEER_ID]
+
+    async def test_a_signed_node_with_an_unsigned_stage_reads_unavailable_not_pending(
+        self, running, helper
+    ):
+        from spark_pulse.agent import helper_pb2
+
+        au, calls, state = helper
+        units = [
+            pb.UnitStatus(
+                unit=helper_pb2.Unit.Value(name),
+                state=pb.UnitStatus.State.RUNNING,
+                binary_sha256="old",
+                update_mode="signed",
+            )
+            for name in UNITS
+        ]
+        self.attach(
+            running,
+            state,
+            helper_units=units,
+            helper_staged_sha256=self.PACKAGED,
+            helper_stage_signed=False,
+        )
+        listed = au.helper_state_now(self.node())
+        assert listed.startswith("unavailable") and "no signature" in listed
+        # And the update path reads the heartbeat's mode: no live status call.
+        from spark_pulse import tools
+
+        calls_made = []
+        original = tools.helper.status
+
+        def watched(node, services=None):
+            calls_made.append(node)
+            return original(node, services)
+
+        tools.helper.status = watched
+        try:
+            assert au._update_mode(self.node()) == ("signed", "")
+        finally:
+            tools.helper.status = original
+        assert calls_made == []
+
+    async def test_a_version_the_bytes_do_not_print_is_final(self, running, helper):
+        au, calls, state = helper
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        state["refuse"] = (
+            'staged helper does not run: `--version` answered "spark-pulse-helper 1"'
+        )
+        au.update_helper(self.node())
+        au.update_helper(self.node())
+        assert len(calls["invoked"]) == 1
+
+    async def test_an_empty_agent_digest_is_unavailable_at_once(
+        self, running, helper, monkeypatch
+    ):
+        from spark_pulse.agent import bundle
+
+        au, calls, state = helper
+        self.attach(running, state)
+        monkeypatch.setattr(bundle, "packaged_digests", lambda: {})
+        monkeypatch.setattr(
+            au, "_wait_for_agent", lambda node, digest: pytest.fail("waited")
+        )
+        au._helper_pass(self.node())
+        assert "no agent digest" in au.helper_update_state(PEER_ID)
+
+    async def test_only_one_pass_runs_for_a_node(self, running, helper, monkeypatch):
+        au, calls, state = helper
+        self.attach(running, state)
+        import threading
+
+        started, release = threading.Event(), threading.Event()
+        runs = []
+
+        def slow(node):
+            runs.append(node.id)
+            started.set()
+            release.wait(2)
+
+        monkeypatch.setattr(au, "_helper_pass", slow)
+        au.helper_after_update(self.node(), {"updated": True})
+        assert started.wait(2)
+        au.helper_after_update(self.node(), {"updated": True})
+        release.set()
+        for _ in range(100):
+            if not au._passes_running:
+                break
+            time.sleep(0.01)
+        assert runs == [PEER_ID]
+
+    async def test_helper_state_now_is_total(self, running, helper, monkeypatch):
+        au, calls, state = helper
+        au._helper_state[PEER_ID] = "pending"
+        monkeypatch.setattr(
+            au, "_packaged_helper", lambda node: (_ for _ in ()).throw(KeyError("x"))
+        )
+        assert au.helper_state_now(self.node()) == "pending"
+
+    async def test_every_named_refusal_is_final_except_the_transient_ones(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        state["refuse"] = "malformed stage metadata: not UTF-8"
+        au.update_helper(self.node())
+        au.update_helper(self.node())
+        assert len(calls["invoked"]) == 1  # final
+        au.reset()
+        state["refuse"] = "staged file unreadable: spark-pulse-helper: busy"
+        au.update_helper(self.node())
+        au.update_helper(self.node())
+        assert len(calls["invoked"]) == 3  # transient: asked again
+
+    async def test_a_running_unit_with_no_digest_in_the_heartbeat_is_unknown(
+        self, running, helper
+    ):
+        from spark_pulse.agent import helper_pb2
+
+        au, calls, state = helper
+        connection = self.attach(running, state)
+        connection.facts.helper_units.extend(
+            pb.UnitStatus(unit=helper_pb2.Unit.Value(name), state=pb.UnitStatus.RUNNING)
+            for name in UNITS
+        )
+        au._helper_state[PEER_ID] = "current"
+        assert au.helper_state_now(self.node()) == "current"  # recorded, not pending
+
+    async def test_the_pass_always_records_an_outcome(
+        self, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        from spark_pulse.agent import bundle as _bundle
+
+        monkeypatch.setattr(
+            _bundle, "packaged_digests", lambda: {"aarch64-unknown-linux-musl": "ag"}
+        )
+        self.attach(running, state)
+        monkeypatch.setattr(au, "_wait_for_agent", lambda node, digest: False)
+        au._helper_pass(self.node())
+        assert au.helper_update_state(PEER_ID) == (
+            "unavailable: the agent did not come back with the pushed release"
+        )
+
+    async def test_an_agent_on_the_new_build_with_an_empty_stage_is_pushed_once_more(
+        self, running, helper, monkeypatch
+    ):
+        from spark_pulse.agent import bundle
+
+        au, calls, state = helper
+        monkeypatch.setattr(
+            bundle,
+            "packaged_digests",
+            lambda: {"aarch64-unknown-linux-musl": "agentdigest"},
+        )
+        state["restage"] = False
+        self.attach(running, state, binary_sha256="agentdigest")
+        au.update_helper(self.node())
+        assert calls["pushed"] == [PEER_ID]
+        au.update_helper(self.node(), repush=False)
+        assert calls["pushed"] == [PEER_ID]
+        au.update_helper(self.node())
+        assert calls["pushed"] == [PEER_ID, PEER_ID]
+        # Once, not forever.
+        au.update_helper(self.node())
+        assert calls["pushed"] == [PEER_ID, PEER_ID]
+
+    async def test_a_new_packaged_digest_may_be_pushed_again(self, running, helper):
+        au, calls, state = helper
+        state["restage"] = False
+        self.attach(running, state)
+        au.update_helper(self.node())
+        au._restaged.clear()  # a different packaged digest is a different key
+        au.update_helper(self.node())
+        assert calls["pushed"] == [PEER_ID, PEER_ID]
+
+    async def test_the_sweep_pushes_a_stale_agent_once_not_twice(
+        self, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        state["restage"] = False
+        self.attach(running, state)
+        stale = [self.node()]
+        monkeypatch.setattr(au, "stale_peers", lambda: stale)
+        monkeypatch.setattr(au, "_connected_peers", lambda: [self.node()])
+        au.sweep_once()
+        # The agent loop pushed; the helper pass was told and did not push or
+        # ask the helper in the same sweep.
+        assert calls == {"pushed": [PEER_ID], "invoked": []}
+        assert au.helper_update_state(PEER_ID) == "pending"
+        # Next sweep: the agent is current now, the stage is still wrong, and
+        # that is reported rather than pushed again.
+        stale.clear()
+        au.sweep_once()
+        assert calls == {"pushed": [PEER_ID], "invoked": []}
+        assert au.helper_update_state(PEER_ID).startswith(
+            "unavailable: could not stage"
+        )
+
+    async def test_a_nothing_staged_refusal_is_reported(self, running, helper):
+        au, calls, state = helper
+        state["refuse"] = "nothing staged: spark-pulse-helper.sig is missing"
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        au.update_helper(self.node())
+        assert au.helper_update_state(PEER_ID).startswith(
+            "unavailable: could not stage: nothing staged"
+        )
+        assert calls["pushed"] == []
+
+    async def test_a_helper_refusal_is_reported(self, running, helper):
+        au, calls, state = helper
+        state["refuse"] = "wrong root: not signed by a trusted root"
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        au.update_helper(self.node())
+        assert au.helper_update_state(PEER_ID).startswith(
+            "unavailable: refused: wrong root"
+        )
+
+    async def test_a_protocol_change_needs_a_reinstall_and_is_not_retried(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        state["refuse"] = (
+            "protocol mismatch: the staged helper speaks protocol 2, this one 1"
+        )
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        for _ in range(3):
+            au.update_helper(self.node())
+        assert au.helper_update_state(PEER_ID) == (
+            "unavailable: needs a reinstall (protocol 1→2)"
+        )
+        assert calls["invoked"] == [PEER_ID], "final for this packaged digest"
+
+    async def test_current_requires_both_units_on_the_packaged_digest(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        state["running"] = self.PACKAGED
+        state["serve_running"] = "old"
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        # A stale serve unit is asked of the helper first (its own restart
+        # path finishes the job); only after that fails is the manual line given.
+        report = au.update_helper(self.node())
+        assert report["state"].startswith("unavailable: the serve unit still runs")
+        assert calls == {"invoked": [PEER_ID], "pushed": []}
+        state["serve_running"] = self.PACKAGED
+        assert au.update_helper(self.node())["state"] == "current"
+
+    async def test_an_update_that_changed_nothing_says_what_the_units_run(
+        self, running, helper
+    ):
+        # Staged equals installed: the helper answers without restarting, and
+        # the serve unit is the one left behind.
+        au, calls, state = helper
+        state["restarting"] = False
+        state["serve_running"] = "old"
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        report = au.update_helper(self.node())
+        assert calls["invoked"] == [PEER_ID]
+        assert report["state"].startswith("unavailable: ")
+
+    async def test_the_staged_digest_alone_never_says_current(self, running, helper):
+        au, calls, state = helper
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        assert au.update_helper(self.node())["state"] != "current"
+
+    @pytest.mark.parametrize("state_name", ["STOPPED", "ABSENT"])
+    async def test_a_stopped_or_absent_helper_is_a_finding_not_an_install(
+        self, running, helper, state_name
+    ):
+        au, calls, state = helper
+        state["actions"] = state_name
+        self.attach(running, state)
+        report = au.update_helper(self.node())
+        assert report["state"].startswith(
+            f"unavailable: the actions unit is {state_name}"
+        )
+        assert calls == {"invoked": [], "pushed": []}
+
+    async def test_an_unsigned_release_is_never_pushed_and_reported_once(
+        self, running, helper, caplog
+    ):
+        au, calls, state = helper
+        state["signed"] = False
+        self.attach(running, state)
+        with caplog.at_level("WARNING"):
+            for _ in range(3):
+                report = au.update_helper(self.node())
+        assert report["state"] == "unavailable: unsigned release"
+        assert calls == {"invoked": [], "pushed": []}
+        assert sum("unsigned release" in r.message for r in caplog.records) == 1
+
+    async def test_the_node_listing_reports_the_state(self, client, running, helper):
+        au, _, state = helper
+        state["signed"] = False
+        self.attach(running, state)
+        au.update_helper(self.node())
+        body = (await client.get("/api/nodes")).json()
+        nodes = body["nodes"] if isinstance(body, dict) else body
+        listed = next(n for n in nodes if n["id"] == PEER_ID)
+        assert listed["helper_update"] == "unavailable: unsigned release"
+
+
+async def test_the_simulated_helper_answers_update_helper():
+    from spark_pulse.mock import helper_sim
+
+    assert "UpdateHelper" in helper_sim.registered()

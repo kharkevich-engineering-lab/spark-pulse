@@ -30,9 +30,9 @@ import {
   fetchEngineMetrics,
   stopDeployment,
 } from "@/lib/api";
-import { eventFromFrame, latestPullProgress, mergeEvents } from "@/lib/operations";
+import { EventType, eventFromFrame, latestPullProgress, mergeEvents } from "@/lib/operations";
 import type { DeploymentEvent } from "@/lib/operations";
-import { cn, formatSize, servesChat } from "@/lib/utils";
+import { benchmarkKind, cn, formatSize } from "@/lib/utils";
 import { useQuery } from "@/hooks/useQuery";
 import { useDeployments, isLiveRun } from "@/hooks/useDeployments";
 import {
@@ -81,6 +81,30 @@ function clockOf(iso: string): string {
 
 /** How many log lines are kept in the browser. */
 const LOG_LINES = 500;
+
+const HOST_EVENT_TYPES = new Set<string>([
+  EventType.HOST_EVENT,
+  EventType.HOST_STALL,
+  EventType.HOST_OOM_KILL,
+  EventType.HOST_RDMA_FAILURE,
+]);
+
+/** What a host event is: the kind it carries, else the one its type stands for
+ *  (a stored timeline from before the kind was sent still reads right). */
+function hostKindOf(e: DeploymentEvent): string {
+  const kind = e.metadata?.kind;
+  if (typeof kind === "string" && kind) return kind;
+  switch (e.event_type) {
+    case EventType.HOST_STALL:
+      return "mem.reclaim_stall";
+    case EventType.HOST_OOM_KILL:
+      return "mem.oom_kill";
+    case EventType.HOST_RDMA_FAILURE:
+      return "net.rdma_reg_mr_failed";
+    default:
+      return "other";
+  }
+}
 
 const TABS = ["overview", "logs", "events"] as const;
 type DetailTab = (typeof TABS)[number];
@@ -236,6 +260,7 @@ export default function RunDetailPage() {
     );
     return { events: merged, total: Math.max(history?.total ?? 0, merged.length) };
   }, [events, history, id]);
+  const hostEvents = useMemo(() => timeline.events.filter((e) => HOST_EVENT_TYPES.has(e.event_type)), [timeline]);
 
   // ── The log stream, for as long as the page is open ──────────────────────
   const [logs, setLogs] = useState<string[]>([]);
@@ -353,14 +378,19 @@ export default function RunDetailPage() {
             {url && live && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <Endpoint url={url} />
-                <CurlExample url={url} model={run.served_model || run.model || ""} />
+                <CurlExample
+                  url={url}
+                  model={run.served_model || run.model || ""}
+                  serves={run.serves}
+                  engine={run.engine}
+                />
               </div>
             )}
           </div>
         }
         actions={
           <>
-            {live && servesChat(run.serves) && (
+            {live && benchmarkKind(run.serves) !== null && (
               <Button
                 icon={Flame}
                 onClick={() => setBenchmarkOpen(true)}
@@ -503,6 +533,29 @@ export default function RunDetailPage() {
                       "min-w-0 truncate",
                       e.severity === "error" ? "text-bad" : e.severity === "warning" ? "text-warn" : "text-muted",
                     )}
+                  >
+                    {e.message}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </Section>
+        <Section flush title={t("runs.hostEvents")} data-testid="run-host-events">
+          {hostEvents.length === 0 ? (
+            <p className="px-3 py-3 text-[12.5px] text-muted">{historyLoading ? t("common.loading") : t("runs.noHostEvents")}</p>
+          ) : (
+            <ol className="divide-y divide-line">
+              {hostEvents.slice(0, RECENT_EVENTS).map((e) => (
+                <li key={e.event_id} className="flex flex-wrap gap-x-3 px-3 py-1.5 text-[12.5px]">
+                  <span className="w-11 shrink-0 font-mono tabular-nums text-muted">{clockOf(e.timestamp)}</span>
+                  <span className="shrink-0 rounded bg-surface px-1.5 font-mono text-[11.5px] text-muted">
+                    {t(`runs.hostKind.${hostKindOf(e).replace(/[^a-z_]/g, "_")}`)}
+                  </span>
+                  {e.node ? <span className="shrink-0 font-mono text-muted">{e.node}</span> : null}
+                  <span
+                    title={e.message}
+                    className={cn("min-w-0 truncate", e.severity === "error" ? "text-bad" : e.severity === "warning" ? "text-warn" : "text-muted")}
                   >
                     {e.message}
                   </span>

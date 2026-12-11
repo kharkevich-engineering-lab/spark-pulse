@@ -1,0 +1,53 @@
+schema_version: "1"
+engine: vllm-omni
+variant: default
+description: vLLM-Omni, the vLLM project's server for diffusion and audio models, from its own image. Serves one image, video, speech or music model through the OpenAI images API, the asynchronous videos API or the audio speech API.
+# Built by the vLLM project; `build.external` below. Simulation carries it as
+# the one engine that claims a kind in its spec rather than in a class, and
+# the one whose launch needs arguments after the model.
+image: docker.io/vllm/vllm-omni
+tag: v0.34.0
+version: 0.1.0
+arch: [linux/arm64]
+gpu_arch: ["12.1a"]
+build: {external: true}
+
+sources:
+  vllm-omni:
+    image: docker.io/vllm/vllm-omni@sha256:9ebe23bf849e2cc2c0d474db6fbb964ca81ba0cee912b8c21b4bd38b5d1c0791
+
+runtime:
+  workdir: /tmp
+  serve: vllm serve
+  model_arg: positional
+  # `vllm serve` wants the model as its first positional argument, so the two
+  # flags every launch needs cannot sit in `serve`: `--omni` picks the
+  # diffusion server and `--log-stats` is what fills /metrics.
+  extra_args: [--omni, --log-stats]
+  readiness: /health
+  models_endpoint: /v1/models
+  # Served under `vllm_omni:` names, which the metrics sampler has a map for:
+  # requests running, waiting and finished.
+  metrics: /metrics
+  ports: {api: 8000}
+  cache_mounts: [~/.cache/huggingface]
+  env:
+    HF_HUB_OFFLINE: "1"
+  container:
+    privileged: true
+    ipc_host: true
+    network_host: true
+    keepalive: sleep infinity
+  multi_node:
+    style: none
+  # Host and port only: a diffusion server has no context window, no KV cache
+  # and no memory fraction, so none of the LLM params is mapped and none is
+  # rendered, whatever the deploy form sends.
+  param_flags:
+    port: --port
+    host: --host
+
+capabilities: {mods: true, pr_mods: false, solo: true, cluster: false, mesh: false, serves: [image, video, speech, music]}
+# The project's own run on a GB10 is recorded in spark-pulse-engine's copy of
+# this spec; simulation's index carries no hardware evidence of its own.
+verified: []

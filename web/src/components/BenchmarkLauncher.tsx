@@ -12,15 +12,29 @@
  * What survives from the form is what was actually a choice: which metrics to
  * measure, what context length to measure them at, and which earlier run to
  * diff against.
+ *
+ * A run that serves pictures or clips is timed over its own API instead, so
+ * for those the form asks what one request should ask for: how many, at what
+ * size and step count, and for a clip how long. Empty means the default: three
+ * pictures at 1024x1024 after a warm-up, or one three-second clip.
+ *
+ * A speech run is asked to speak; the form takes the voice, the language and
+ * a phrase, and empty is eight phrases in English and Russian in the server's
+ * first voice. A transcription run is handed one of the two recordings the
+ * control plane carries; the form takes which (by language) and which API.
+ * A decision run is asked the packaged typed questions, in English, Russian or
+ * both, and then batches of questions about one state, as big as asked.
+ * A music run is asked for songs: how many, how long, in what style, and
+ * with lyrics or without.
  */
 
 import { Link } from "react-router-dom";
 import { useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { runBenchmark } from "@/lib/api";
-import { Button, ErrorLine, Field, Input, Modal } from "@/ui";
+import { Button, ErrorLine, Field, Input, Modal, Select } from "@/ui";
 import { Flame } from "lucide-react";
-import { servesChat } from "@/lib/utils";
+import { benchmarkKind } from "@/lib/utils";
 import type { Deployment } from "@/lib/types";
 
 /** Every metric the backend knows how to measure. */
@@ -49,7 +63,6 @@ export interface BenchmarkLauncherProps {
 }
 
 export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = true, tool }: BenchmarkLauncherProps) {
-  const missing = tool && !tool.available ? tool : null;
   const [copied, setCopied] = useState(false);
   const { t } = useI18n();
   const [types, setTypes] = useState<string[]>(DEFAULT_TYPES);
@@ -57,10 +70,82 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
   const [baseline, setBaseline] = useState("");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The row does not offer this for a run that serves something other than
-  // chat, but the launcher is a component somebody else can open; saying why
-  // here beats a 409 after the click.
-  const chat = servesChat(run.serves);
+  // The row does not offer this for a run nothing measures (music), but the launcher is a component somebody else can open; saying
+  // why here beats a 409 after the click.
+  const kind = benchmarkKind(run.serves);
+  const chat = kind === "chat";
+  const media = kind === "image" || kind === "video";
+  const embedding = kind === "embedding";
+  const speech = kind === "speech";
+  const transcription = kind === "transcription";
+  const music = kind === "music";
+  const decision = kind === "decision";
+  const timed = media || embedding || speech || transcription || music || decision;
+  // Kept as text: an empty field is "the default", which a number cannot say.
+  const [requests, setRequests] = useState("");
+  const [size, setSize] = useState("");
+  const [steps, setSteps] = useState("");
+  const [seconds, setSeconds] = useState("");
+  const [batchSize, setBatchSize] = useState("");
+  const [words, setWords] = useState("");
+  const [voice, setVoice] = useState("");
+  const [language, setLanguage] = useState("");
+  const [phrase, setPhrase] = useState("");
+  const [api, setApi] = useState("auto");
+  const [style, setStyle] = useState("");
+  const [instrumental, setInstrumental] = useState(false);
+  // llama-benchy is what a chat benchmark needs; every other kind is timed by
+  // the control plane itself.
+  const missing = chat && tool && !tool.available ? tool : null;
+
+  const whole = (text: string) => {
+    const value = parseInt(text, 10);
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  };
+  const embeddingParams = () => {
+    const params: Record<string, unknown> = {};
+    if (whole(requests)) params.requests = whole(requests);
+    if (whole(batchSize)) params.batch_size = whole(batchSize);
+    if (whole(words)) params.words = whole(words);
+    return params;
+  };
+  const speechParams = () => {
+    const params: Record<string, unknown> = {};
+    if (whole(requests)) params.requests = whole(requests);
+    if (voice.trim()) params.voice = voice.trim();
+    if (language.trim()) params.language = language.trim();
+    if (phrase.trim()) params.text = phrase.trim();
+    return params;
+  };
+  const transcriptionParams = () => {
+    const params: Record<string, unknown> = {};
+    if (whole(requests)) params.requests = whole(requests);
+    if (language) params.language = language;
+    if (api !== "auto") params.api = api;
+    return params;
+  };
+  const musicParams = () => {
+    const params: Record<string, unknown> = {};
+    if (whole(requests)) params.requests = whole(requests);
+    if (whole(seconds)) params.seconds = whole(seconds);
+    if (style.trim()) params.prompt = style.trim();
+    if (instrumental) params.lyrics = "";
+    return params;
+  };
+  const decisionParams = () => {
+    const params: Record<string, unknown> = {};
+    if (language) params.language = language;
+    if (whole(batchSize)) params.batch_size = whole(batchSize);
+    return params;
+  };
+  const mediaParams = () => {
+    const params: Record<string, unknown> = {};
+    if (whole(requests)) params.requests = whole(requests);
+    if (size.trim()) params.size = size.trim();
+    if (whole(steps)) params.steps = whole(steps);
+    if (kind === "video" && whole(seconds)) params.seconds = whole(seconds);
+    return params;
+  };
 
   const start = async () => {
     setRunning(true);
@@ -71,7 +156,19 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
         baseline_id: baseline || undefined,
         recipe_id: run.recipe_id,
         recipe_name: run.name,
-        params: { benchmarks: types, context_length: contextLength },
+        params: media
+          ? mediaParams()
+          : embedding
+            ? embeddingParams()
+            : speech
+              ? speechParams()
+              : transcription
+                ? transcriptionParams()
+                : music
+                  ? musicParams()
+                  : decision
+                    ? decisionParams()
+                    : { benchmarks: types, context_length: contextLength },
       });
       onStarted();
     } catch (e) {
@@ -98,7 +195,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
             size="sm"
             variant="primary"
             loading={running}
-            disabled={types.length === 0 || !chat || !enabled || Boolean(missing)}
+            disabled={(chat && types.length === 0) || kind === null || !enabled || Boolean(missing)}
             onClick={start}
           >
             {running ? t("common.working") : t("runs.benchmarkRun")}
@@ -141,8 +238,297 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
             </Link>
           </p>
         )}
-        {!chat && <ErrorLine>{t("serves.benchmarkChatOnly")}</ErrorLine>}
+        {kind === null && <ErrorLine>{t("serves.benchmarkChatOnly")}</ErrorLine>}
 
+        {media && (
+          <div className="space-y-3" data-testid="benchmark-media-fields">
+            <p className="text-[13px] text-muted">
+              {t(kind === "video" ? "benchmarking.videoHint" : "benchmarking.imageHint")}
+            </p>
+            <div className="flex flex-wrap gap-3">
+              <Field label={t(kind === "video" ? "benchmarking.clips" : "benchmarking.pictures")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="number"
+                    min={1}
+                    max={20}
+                    className="w-24"
+                    value={requests}
+                    placeholder={kind === "video" ? "1" : "3"}
+                    onChange={(e) => setRequests(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label={t("benchmarking.size")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="text"
+                    className="w-32"
+                    value={size}
+                    placeholder={kind === "video" ? t("benchmarking.serverDefault") : "1024x1024"}
+                    onChange={(e) => setSize(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label={t("benchmarking.steps")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="number"
+                    min={1}
+                    className="w-24"
+                    value={steps}
+                    placeholder={t("benchmarking.serverDefault")}
+                    onChange={(e) => setSteps(e.target.value)}
+                  />
+                )}
+              </Field>
+              {kind === "video" && (
+                <Field label={t("benchmarking.clipSeconds")}>
+                  {(control) => (
+                    <Input
+                      {...control}
+                      mono
+                      type="number"
+                      min={1}
+                      className="w-24"
+                      value={seconds}
+                      placeholder="3"
+                      onChange={(e) => setSeconds(e.target.value)}
+                    />
+                  )}
+                </Field>
+              )}
+            </div>
+          </div>
+        )}
+
+        {embedding && (
+          <div className="space-y-3" data-testid="benchmark-embedding-fields">
+            <p className="text-[13px] text-muted">{t("benchmarking.embeddingHint")}</p>
+            <div className="flex flex-wrap gap-3">
+              {(
+                [
+                  ["benchmarking.embeddingRequests", requests, setRequests, "20"],
+                  ["benchmarking.batchSize", batchSize, setBatchSize, "16"],
+                  ["benchmarking.textWords", words, setWords, "128"],
+                ] as const
+              ).map(([label, value, set, placeholder]) => (
+                <Field key={label} label={t(label)}>
+                  {(control) => (
+                    <Input
+                      {...control}
+                      mono
+                      type="number"
+                      min={1}
+                      className="w-28"
+                      value={value}
+                      placeholder={placeholder}
+                      onChange={(e) => set(e.target.value)}
+                    />
+                  )}
+                </Field>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {speech && (
+          <div className="space-y-3" data-testid="benchmark-speech-fields">
+            <p className="text-[13px] text-muted">{t("benchmarking.speechHint")}</p>
+            <div className="flex flex-wrap gap-3">
+              <Field label={t("benchmarking.phrases")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="number"
+                    min={1}
+                    max={50}
+                    className="w-24"
+                    value={requests}
+                    placeholder="8"
+                    onChange={(e) => setRequests(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label={t("benchmarking.voice")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="text"
+                    className="w-32"
+                    value={voice}
+                    placeholder={t("benchmarking.serverDefault")}
+                    onChange={(e) => setVoice(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label={t("benchmarking.language")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="text"
+                    className="w-32"
+                    value={language}
+                    placeholder={t("benchmarking.serverDefault")}
+                    onChange={(e) => setLanguage(e.target.value)}
+                  />
+                )}
+              </Field>
+            </div>
+            <Field label={t("benchmarking.phrase")}>
+              {(control) => (
+                <Input
+                  {...control}
+                  type="text"
+                  value={phrase}
+                  placeholder={t("benchmarking.phrasePlaceholder")}
+                  onChange={(e) => setPhrase(e.target.value)}
+                />
+              )}
+            </Field>
+          </div>
+        )}
+
+        {transcription && (
+          <div className="space-y-3" data-testid="benchmark-transcription-fields">
+            <p className="text-[13px] text-muted">{t("benchmarking.transcriptionHint")}</p>
+            <div className="flex flex-wrap gap-3">
+              <Field label={t("benchmarking.transcriptions")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="number"
+                    min={1}
+                    max={100}
+                    className="w-24"
+                    value={requests}
+                    placeholder="10"
+                    onChange={(e) => setRequests(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label={t("benchmarking.recording")}>
+                {(control) => (
+                  <Select {...control} value={language} onChange={(e) => setLanguage(e.target.value)}>
+                    <option value="">{t("benchmarking.recordingEn")}</option>
+                    <option value="ru">{t("benchmarking.recordingRu")}</option>
+                  </Select>
+                )}
+              </Field>
+              <Field label={t("benchmarking.api")}>
+                {(control) => (
+                  <Select {...control} value={api} onChange={(e) => setApi(e.target.value)}>
+                    <option value="auto">{t("benchmarking.apiAuto")}</option>
+                    <option value="transcriptions">/v1/audio/transcriptions</option>
+                    <option value="chat">/v1/chat/completions</option>
+                  </Select>
+                )}
+              </Field>
+            </div>
+          </div>
+        )}
+
+        {decision && (
+          <div className="space-y-3" data-testid="benchmark-decision-fields">
+            <p className="text-[13px] text-muted">{t("benchmarking.decisionHint")}</p>
+            <div className="flex flex-wrap gap-3">
+              <Field label={t("benchmarking.questionSet")}>
+                {(control) => (
+                  <Select {...control} value={language} onChange={(e) => setLanguage(e.target.value)}>
+                    <option value="">{t("benchmarking.questionSetAll")}</option>
+                    <option value="en">{t("benchmarking.questionSetEn")}</option>
+                    <option value="ru">{t("benchmarking.questionSetRu")}</option>
+                  </Select>
+                )}
+              </Field>
+              <Field label={t("benchmarking.questionBatch")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="number"
+                    min={1}
+                    max={32}
+                    className="w-24"
+                    value={batchSize}
+                    placeholder="10"
+                    onChange={(e) => setBatchSize(e.target.value)}
+                  />
+                )}
+              </Field>
+            </div>
+          </div>
+        )}
+
+        {music && (
+          <div className="space-y-3" data-testid="benchmark-music-fields">
+            <p className="text-[13px] text-muted">{t("benchmarking.musicHint")}</p>
+            <div className="flex flex-wrap gap-3">
+              <Field label={t("benchmarking.songs")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="number"
+                    min={1}
+                    max={10}
+                    className="w-24"
+                    value={requests}
+                    placeholder="1"
+                    onChange={(e) => setRequests(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label={t("benchmarking.songSeconds")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="number"
+                    min={5}
+                    max={600}
+                    className="w-24"
+                    value={seconds}
+                    placeholder="30"
+                    onChange={(e) => setSeconds(e.target.value)}
+                  />
+                )}
+              </Field>
+            </div>
+            <Field label={t("benchmarking.songStyle")}>
+              {(control) => (
+                <Input
+                  {...control}
+                  type="text"
+                  value={style}
+                  placeholder={t("benchmarking.songStylePlaceholder")}
+                  onChange={(e) => setStyle(e.target.value)}
+                />
+              )}
+            </Field>
+            <label className="flex cursor-pointer items-center gap-1.5 text-[14px]">
+              <input
+                type="checkbox"
+                className="accent-[var(--blue)]"
+                checked={instrumental}
+                onChange={(e) => setInstrumental(e.target.checked)}
+              />
+              <span className="text-muted">{t("benchmarking.instrumental")}</span>
+            </label>
+          </div>
+        )}
+
+        {!timed && (
         <div>
           <p className="mb-1.5 text-[13px] font-medium">{t("benchmarking.types")}</p>
           <div className="flex flex-wrap gap-x-4 gap-y-2">
@@ -164,6 +550,9 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
           </div>
         </div>
 
+        )}
+
+        {!timed && (
         <Field label={t("benchmarking.contextLength")}>
           {(control) => (
             <Input
@@ -176,6 +565,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
             />
           )}
         </Field>
+        )}
 
         <Field label={t("benchmarking.baseline")}>
           {(control) => (

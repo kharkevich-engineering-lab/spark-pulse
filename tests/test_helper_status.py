@@ -44,6 +44,9 @@ def service(profile=profiles.SPARK, **units) -> MockDockerService:
     profiles.use(ADDRESS, profile)
     svc = MockDockerService()
     svc.address = ADDRESS
+    # The cache repair's unit answers as the actions unit does unless named.
+    if "actions" in units:
+        units.setdefault("caches", units["actions"])
     for unit, state in units.items():
         svc.set_helper_unit(unit.upper(), state)
     return svc
@@ -66,7 +69,7 @@ def test_each_unit_reports_each_state_on_its_own(unit, state):
     report = helper.status(object(), resolver(svc))
     assert report.unit(unit).state == state
     assert report.unit(other).state == "RUNNING"
-    assert [u.unit for u in report.units] == ["SERVE", "ACTIONS"]
+    assert [u.unit for u in report.units] == ["SERVE", "ACTIONS", "CACHES"]
 
 
 def test_serve_running_and_actions_stopped_is_representable():
@@ -131,11 +134,24 @@ def test_a_profile_reports_helper_units_in_its_facts_and_spark_reports_none():
     assert states == {
         "SERVE": pb.UnitStatus.RUNNING,
         "ACTIONS": pb.UnitStatus.RUNNING,
+        "CACHES": pb.UnitStatus.RUNNING,
     }
     assert all(u.version for u in facts.helper_units)
-    # Facts carry unit, state and version only.
-    assert all(not u.capabilities and not u.binary_sha256 for u in facts.helper_units)
+    # Facts carry unit, state, version and the running digest, not the rest.
+    assert all(not u.capabilities and u.binary_sha256 for u in facts.helper_units)
     assert list(profiles.WORKSTATION.facts().helper_units) == []
+
+
+def test_the_helper_absent_profile_reports_every_unit_absent_and_is_selectable(
+    monkeypatch,
+):
+    facts = profiles.SPARK_WITHOUT_HELPER.facts()
+    states = {helper_pb2.Unit.Name(u.unit): u.state for u in facts.helper_units}
+    assert states == dict.fromkeys(("SERVE", "ACTIONS", "CACHES"), pb.UnitStatus.ABSENT)
+    assert not any(u.version for u in facts.helper_units)
+    # What the e2e backend for helper-absent.spec.ts is started with.
+    monkeypatch.setenv("SPARK_PULSE_SIM_PROFILE", "spark-without-helper")
+    assert profiles.profile_for("10.9.9.9") is profiles.SPARK_WITHOUT_HELPER
 
 
 # ── invoke ──────────────────────────────────────────────────────────────────
@@ -395,7 +411,7 @@ def test_the_route_reports_each_unit_for_each_profile(client):
     node = first_node(client)
     # Default simulation: an agent that does not know the ops, nothing absent.
     unknown = client.get(f"/api/nodes/{node['id']}/helper").json()
-    assert [u["unit"] for u in unknown["units"]] == ["SERVE", "ACTIONS"]
+    assert [u["unit"] for u in unknown["units"]] == ["SERVE", "ACTIONS", "CACHES"]
     assert {u["state"] for u in unknown["units"]} == {"UNKNOWN"}
     assert "command carries no op" in unknown["reason"]
 
@@ -412,6 +428,8 @@ def test_the_route_reports_each_unit_for_each_profile(client):
         "capabilities",
         "unavailable",
         "detail",
+        "update_mode",
+        "currency",
     }
 
     profiles.use(
@@ -419,7 +437,11 @@ def test_the_route_reports_each_unit_for_each_profile(client):
         profiles.NodeProfile(
             **{
                 **profiles.SPARK.__dict__,
-                "helper_units": {"SERVE": "RUNNING", "ACTIONS": "STOPPED"},
+                "helper_units": {
+                    "SERVE": "RUNNING",
+                    "ACTIONS": "STOPPED",
+                    "CACHES": "STOPPED",
+                },
             }
         ),
     )
@@ -427,7 +449,25 @@ def test_the_route_reports_each_unit_for_each_profile(client):
         u["unit"]: u["state"]
         for u in client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
     }
-    assert mixed == {"SERVE": "RUNNING", "ACTIONS": "STOPPED"}
+    assert mixed == {"SERVE": "RUNNING", "ACTIONS": "STOPPED", "CACHES": "STOPPED"}
+
+
+def test_the_route_and_the_listing_carry_the_update_mode(client):
+    node = first_node(client)
+    profiles.use(node["address"], profiles.SPARK_WITH_HELPER)
+    units = client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
+    assert {u["update_mode"] for u in units} == {"unsigned"}
+    profiles.use(
+        node["address"],
+        profiles.NodeProfile(
+            **{
+                **profiles.SPARK_WITH_HELPER.__dict__,
+                "helper_update_mode": "unavailable",
+            }
+        ),
+    )
+    units = client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
+    assert {u["update_mode"] for u in units} == {"unavailable"}
 
 
 def test_the_route_404s_an_unknown_node(client):
@@ -447,3 +487,51 @@ def test_the_catalogue_has_a_read_only_tool_for_the_route():
 
     tool = next(t for t in mcp_tools.TOOLS if t.name == "get_node_helper")
     assert tool.path == "/nodes/{node_id}/helper" and tool.read_only
+
+
+def test_the_invoke_timeout_outlasts_the_longest_action_plus_the_agents_margin():
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "helper" / "src"
+    longest = max(
+        int(n)
+        for n in re.findall(
+            r"const TIMEOUT: Duration = Duration::from_secs\((\d+)\)",
+            (root / "catalogue.rs").read_text(),
+        )
+    )
+    margin = int(
+        re.search(
+            r"const MARGIN: Duration = Duration::from_secs\((\d+)\)",
+            (root / "client.rs").read_text(),
+        ).group(1)
+    )
+    assert helper.INVOKE_TIMEOUT >= longest + margin + 20
+
+
+def test_the_route_says_how_each_running_unit_stands_against_the_shipped_helper(
+    client, monkeypatch
+):
+    from spark_pulse.agent import bundle
+
+    node = first_node(client)
+    profiles.use(node["address"], profiles.SPARK_WITH_HELPER)
+    # Nothing packaged (a source checkout): nothing is judged.
+    units = client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
+    assert {u["currency"] for u in units} == {""}
+
+    digests = {
+        t: "0" * 64 for t in ("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu")
+    }
+    monkeypatch.setattr(bundle, "helper_digests", lambda: digests)
+    # A build is shipped for this platform, at a version nothing runs ahead of.
+    monkeypatch.setattr(
+        bundle, "helper_binary", lambda target: __import__("pathlib").Path("/built")
+    )
+    monkeypatch.setattr(bundle, "helper_version_of", lambda path: "99.0.0")
+    units = client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
+    assert {u["currency"] for u in units} == {"out_of_date"}
+    body = client.get(f"/api/nodes/{node['id']}/helper").json()
+    want = "spark-pulse install-helper" if node.get("is_control_plane") else ""
+    assert body["install_command"] == want

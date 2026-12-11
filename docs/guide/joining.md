@@ -1,0 +1,35 @@
+# Joining a node
+
+There are two ways in. Both end the same way: the agent holds a mutually authenticated stream to the control plane and nothing uses SSH again. [Nodes and the cluster](nodes.md) has the detail of each; this page says what you need.
+
+| | From the browser | The join command |
+|---|---|---|
+| Who acts | The control plane logs in to the node over SSH, once | You run one command on the node |
+| You need | An SSH login to the node: a password, a key, or the control plane's own key | A shell on the node, with `curl` and `sha256sum` |
+| The control plane must reach | The node's SSH port | Nothing on the node |
+| The node must reach | The control plane's session port (8110) | Its web port, 8110 and the enrolment port 8111 |
+| Admission | Admitted as it installs | Waits for you to admit it, unless the token is `preapproved` |
+
+Pick the browser when you can already SSH to the node. Pick the join command when the control plane cannot reach the node (NAT, another network), when somebody else owns the node, or on an HA control plane, where the load balancer answers the node's calls.
+
+## From the browser
+
+On **Nodes**, add the address, then **Install agent**. Enter the SSH user and a password, a key, or choose the control plane's key. Check the host key fingerprint the dialog shows against `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the node. A sudo password is optional. The report lists every step.
+
+## With the join command
+
+On the control plane, **Join a node** on Nodes, or:
+
+```bash
+spark-pulse node join-token --name spark-02 [--ttl 900] [--preapproved] [--sudoers | --no-sudoers] [--helper] [--url http://control:8100]
+```
+
+It prints the command, with the token on its own line beside it. Run the command on the node as the user the agent should run as, and paste the token at the `Join token:` prompt. The token is single use, shown once, and valid for `--ttl` seconds (60 to 3600, default 900).
+
+The node then shows **awaiting approval**, with its address and hardware fingerprint. **Admit** lets it connect; **Deny** removes it. A token minted with `--preapproved` skips that step: keep it short-lived. Minting a token and admitting a node are not MCP tools, so a client cannot approve its own join.
+
+`--helper` also installs the [privileged helper](../reference/releases.md#updating-the-helper); `--sudoers` (the default) installs the doctor's sudo rules. Both need `sudo` on the node.
+
+On a node that has the package, `spark-pulse install --role agent --join …` runs the same install. See [the CLI](../reference/cli.md#install-roles).
+
+A node you do not want runs placed on can be set not [schedulable](nodes.md#schedulable).

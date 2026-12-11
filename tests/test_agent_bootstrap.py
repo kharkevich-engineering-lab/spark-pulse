@@ -22,11 +22,15 @@ The properties, in the order they cost the most to get wrong:
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import re
+import shutil
 
 import pytest
 
-from spark_pulse.agent import bootstrap
+from spark_pulse.agent import agent_render, bootstrap
 from spark_pulse.agent.bootstrap import (
     ExistingIdentity,
     NodeAccess,
@@ -34,7 +38,7 @@ from spark_pulse.agent.bootstrap import (
     remove_node_and_identity,
     uninstall_agent_keep_identity,
 )
-from spark_pulse.agent.bootstrap_probe import probe_node
+from spark_pulse.agent.bootstrap_probe import NodeCapabilities, probe_node
 from spark_pulse.agent.bootstrap_transport import (
     AuthFailed,
     BootstrapError,
@@ -42,7 +46,13 @@ from spark_pulse.agent.bootstrap_transport import (
     RootPasswordBootstrap,
     generate_keypair,
 )
-from spark_pulse.mock.bootstrap_node import SimulatedNode, SimulatedUser, SudoPolicy
+from spark_pulse.agent.bootstrap_transport import RunResult
+from spark_pulse.mock.bootstrap_node import (
+    InProcessAgentRunner,
+    SimulatedNode,
+    SimulatedUser,
+    SudoPolicy,
+)
 from tests.agent_bootstrap_fixtures import (
     HOST,
     PASSWORD,
@@ -331,24 +341,17 @@ async def test_offer_sudoers_installs_the_nmcli_grant_for_fabric_config(
         agent_server, agent_fleet, node, agent_bundle, offer_sudoers=True
     )
     assert report.connected
-    assert any("nmcli" in step for step in report.steps)
-    installed = node.read("/etc/sudoers.d/spark-pulse-agent-nmcli").decode()
-    assert installed.endswith(
-        f"{USER} ALL=(root) NOPASSWD: "
-        "/usr/bin/nmcli connection add *, "
-        "/usr/bin/nmcli connection modify *, "
-        "/usr/bin/nmcli connection up *, "
-        "/usr/bin/nmcli connection down *\n"
-    )
-    assert "NOPASSWD: /usr/bin/nmcli\n" not in installed
+    assert any("spark-pulse-agent-nmcli" in step for step in report.steps)
+    for kind in ("nmcli", "memory", "tuning"):
+        written = node.read(f"/etc/sudoers.d/spark-pulse-agent-{kind}").decode()
+        # The text is the shipped agent's (held to fixtures in the agent's own
+        # tests); a machine with no agent binary to ask gets a marked stand-in.
+        assert written == (
+            agent_render.sudoers(kind, USER)
+            or f"# simulated {kind} drop-in\n{USER} ALL=(root) NOPASSWD: /usr/bin/true\n"
+        )
+        assert not node.exists(f"/etc/sudoers.d/.spark-pulse-agent-{kind}.new")
     assert not any(c.capability == "fabric-sudoers" for c in report.concessions)
-    memory = node.read("/etc/sudoers.d/spark-pulse-agent-memory").decode()
-    assert memory.endswith(
-        f"{USER} ALL=(root) NOPASSWD: "
-        "/usr/bin/tee /proc/sys/vm/drop_caches, "
-        "/usr/bin/tee /proc/sys/vm/compact_memory\n"
-    )
-    assert not any(c.capability == "memory-sudoers" for c in report.concessions)
 
 
 async def test_without_offer_sudoers_no_nmcli_grant_is_written(
@@ -595,15 +598,17 @@ async def test_a_docker_daemon_that_is_down_is_not_read_as_no_permission(
     assert caps.in_docker_group is True
 
 
-async def test_no_user_manager_falls_back_to_a_system_unit(
+async def test_no_user_manager_is_refused_with_the_reason_not_given_a_system_unit(
     agent_server, agent_fleet, agent_bundle, tmp_path
 ):
+    """The agent's installer writes the login user's own unit and nothing else,
+    so a node with no ``systemd --user`` manager is refused by name."""
     node = make_node(tmp_path, user_manager=False, sudo=SudoPolicy(mode="nopasswd"))
-    report = await do_install(agent_server, agent_fleet, node, agent_bundle)
-    assert report.scope == "system"
-    assert "no systemd --user manager" in report.scope_reason
-    assert report.connected
-    assert node.exists("/etc/systemd/system/spark-pulse-agent.service")
+    with pytest.raises(BootstrapError) as caught:
+        await do_install(agent_server, agent_fleet, node, agent_bundle)
+    assert "no systemd --user manager" in str(caught.value)
+    assert "nothing was installed" in str(caught.value)
+    assert not node.exists("/etc/systemd/system/spark-pulse-agent.service")
 
 
 async def test_an_explicitly_requested_scope_is_never_quietly_downgraded(
@@ -627,31 +632,17 @@ async def test_an_explicitly_requested_scope_is_never_quietly_downgraded(
     assert "nothing was installed" in str(caught.value)
 
 
-async def test_a_node_with_no_way_to_run_anything_says_which(
+async def test_a_system_unit_is_not_a_scope_any_more(
     agent_server, agent_fleet, agent_bundle, tmp_path
 ):
-    node = make_node(
-        tmp_path,
-        user_manager=False,
-        system_manager=False,
-        sudo=SudoPolicy(mode="none"),
-    )
-    agent_fleet.add(node)
+    node = make_node(tmp_path, sudo=SudoPolicy(mode="nopasswd"))
     with pytest.raises(BootstrapError) as caught:
-        await install_agent(
-            agent_server,
-            host=node.host,
-            username=USER,
-            control_host="127.0.0.1",
-            connector=agent_fleet,
-            bundle=agent_bundle,
-            confirm_host_key=confirm,
-            password_prompt=password_prompt(PASSWORD),
-        )
-    assert "neither a user unit" in str(caught.value)
+        await do_install(agent_server, agent_fleet, node, agent_bundle, scope="system")
+    assert "only as the login user's own unit" in str(caught.value)
+    assert _installer_commands(node, "install") == []
 
 
-async def test_root_installs_a_system_unit_with_no_sudo(
+async def test_a_root_login_is_refused_not_given_a_system_unit(
     agent_server, agent_fleet, agent_bundle, tmp_path
 ):
     pair = generate_keypair("operator")
@@ -669,19 +660,18 @@ async def test_root_installs_a_system_unit_with_no_sudo(
         docker_socket_users={"root"},
     )
     agent_fleet.add(node)
-    report = await install_agent(
-        agent_server,
-        host=HOST,
-        username="root",
-        control_host="127.0.0.1",
-        connector=agent_fleet,
-        bundle=agent_bundle,
-        private_key=pair.private_openssh,
-        confirm_host_key=confirm,
-    )
-    assert report.scope == "system"
-    assert report.scope_reason == "the login user is root"
-    assert report.connected
+    with pytest.raises(BootstrapError) as caught:
+        await install_agent(
+            agent_server,
+            host=HOST,
+            username="root",
+            control_host="127.0.0.1",
+            connector=agent_fleet,
+            bundle=agent_bundle,
+            private_key=pair.private_openssh,
+            confirm_host_key=confirm,
+        )
+    assert "login user is root" in str(caught.value)
     assert sudo_elevations(node) == []
 
 
@@ -762,7 +752,7 @@ async def test_uninstall_keeps_the_identity_and_reinstall_rejoins_as_the_same_no
     access = NodeAccess(host=node.host, username=USER)
 
     removed = await uninstall_agent_keep_identity(
-        agent_server, access, connector=agent_fleet
+        agent_server, access, connector=agent_fleet, bundle=agent_bundle
     )
     assert removed.node_id == first.node_id
     assert not node.exists(f"/home/{USER}/.local/share/spark-pulse/agent/current", USER)
@@ -787,7 +777,9 @@ async def test_remove_wipes_the_identity_and_the_next_install_is_a_new_node(
     first = await do_install(agent_server, agent_fleet, node, agent_bundle)
     access = NodeAccess(host=node.host, username=USER)
 
-    await remove_node_and_identity(agent_server, access, connector=agent_fleet)
+    await remove_node_and_identity(
+        agent_server, access, connector=agent_fleet, bundle=agent_bundle
+    )
     assert not node.exists(
         f"/home/{USER}/.local/share/spark-pulse/agent-identity/identity.json", USER
     )
@@ -977,7 +969,7 @@ async def test_an_architecture_nothing_is_built_for_is_refused_before_shipping(
     node = make_node(tmp_path, machine="riscv64")
     with pytest.raises(MissingAgentBinary, match="riscv64"):
         await do_install(agent_server, agent_fleet, node, None)
-    assert not any("tar -xzf" in c["command"] for c in node.commands)
+    assert _installer_commands(node, "install") == []
 
 
 async def test_the_probe_records_the_nodes_architecture(agent_fleet, tmp_path):
@@ -987,3 +979,684 @@ async def test_the_probe_records_the_nodes_architecture(agent_fleet, tmp_path):
     caps = await probe_node(session, username=USER)
     assert caps.machine == "x86_64"
     assert caps.to_dict()["machine"] == "x86_64"
+
+
+# ── The agent's own installer: the JSON contract ────────────────────────────
+
+
+def _installer_commands(node: SimulatedNode, verb: str) -> list[dict]:
+    return [
+        c
+        for c in node.commands
+        if re.search(rf"/spark-pulse-agent-[0-9a-f]+ {verb} --json", c["command"])
+    ]
+
+
+def _staged_files(node: SimulatedNode) -> list[str]:
+    directory = node.path(f"/home/{USER}/.cache/spark-pulse/bootstrap", USER)
+    return sorted(p.name for p in directory.glob("*")) if directory.exists() else []
+
+
+class _Scripted(InProcessAgentRunner):
+    """A node whose installer answers as told, to hold the control plane to
+    the report it reads rather than to what it hopes happened."""
+
+    def __init__(self, result: RunResult, verb: str = "install"):
+        super().__init__()
+        self.result = result
+        self.verb = verb
+
+    async def __call__(self, node, user, argv, **kwargs):
+        if argv[:1] == [self.verb]:
+            return self.result
+        return await super().__call__(node, user, argv, **kwargs)
+
+
+async def test_the_installer_is_started_with_no_secret_in_its_argv(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(
+        tmp_path, linger=False, docker_socket=False, sudo_password=SUDO_PASSWORD
+    )
+    report = await do_install(
+        agent_server, agent_fleet, node, agent_bundle, offer_sudoers=True
+    )
+    assert report.connected
+    (started,) = _installer_commands(node, "install")
+    argv = started["command"]
+    assert "--scope user" in argv and "--sudoers nmcli,memory,tuning" in argv
+    # The token is a file, the password is stdin, and neither is an argument.
+    assert "--token-file" in argv and "--sudo-password-stdin" in argv
+    assert "--token " not in argv
+    assert SUDO_PASSWORD not in argv and PASSWORD not in argv
+    assert started["stdin"] == f"{SUDO_PASSWORD}\n"
+    assert _staged_files(node) == [], "the token is shredded, the installer removed"
+    assert SUDO_PASSWORD not in json.dumps(report.to_dict())
+
+
+async def test_the_privileged_steps_the_agent_took_are_in_the_report(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    report = await do_install(
+        agent_server, agent_fleet, node, agent_bundle, offer_sudoers=True
+    )
+    via_agent = [c for c in report.privileged_calls if c["via"] == "agent sudo"]
+    assert any("mv -T" in c["command"] for c in via_agent)
+    assert all(PASSWORD not in c["command"] for c in via_agent)
+    assert any("agent-nmcli" in step for step in report.steps)
+    unit = node.read(
+        f"/home/{USER}/.config/systemd/user/spark-pulse-agent.service", USER
+    ).decode()
+    expected = agent_render.unit(
+        USER, f"/home/{USER}", f"127.0.0.1:{agent_server.session_port}", "worker-1"
+    )
+    if expected is not None:
+        assert unit == expected
+
+
+async def test_a_node_whose_sudo_will_not_serve_still_gets_its_agent_and_says_what_it_lacks(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path, sudo=SudoPolicy(mode="none"))
+    report = await do_install(
+        agent_server, agent_fleet, node, agent_bundle, offer_sudoers=True
+    )
+    assert report.connected
+    assert not node.exists("/etc/sudoers.d/spark-pulse-agent-nmcli")
+    assert any(c.capability == "sudoers" for c in report.concessions)
+
+
+async def test_an_installer_that_prints_no_report_is_a_named_failure_and_the_token_is_gone(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path, runner=_Scripted(RunResult(1, "", "boom")))
+    with pytest.raises(BootstrapError, match="printed no report: boom"):
+        await do_install(agent_server, agent_fleet, node, agent_bundle)
+    assert not node.exists(f"/home/{USER}/.cache/spark-pulse/bootstrap/token", USER)
+
+
+async def test_a_failed_install_still_removes_the_uploaded_installer(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path, runner=_Scripted(RunResult(1, "", "boom")))
+    with pytest.raises(BootstrapError):
+        await do_install(agent_server, agent_fleet, node, agent_bundle)
+    assert _staged_files(node) == []
+
+
+async def test_an_identity_the_agent_refuses_to_replace_is_the_existing_identity_error(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    refused = RunResult(
+        2,
+        json.dumps({"ok": False, "error": "enrolled to another control plane"}),
+        "",
+    )
+    node = make_node(tmp_path, runner=_Scripted(refused))
+    with pytest.raises(ExistingIdentity, match="another control plane") as raised:
+        await do_install(agent_server, agent_fleet, node, agent_bundle)
+    assert (
+        raised.value.directory
+        == f"/home/{USER}/.local/share/spark-pulse/agent-identity"
+    )
+    assert _staged_files(node) == []
+
+
+async def test_a_report_that_says_not_ok_carries_the_agents_reason(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    refused = RunResult(1, json.dumps({"ok": False, "error": "no bus"}), "")
+    node = make_node(tmp_path, runner=_Scripted(refused))
+    with pytest.raises(BootstrapError, match="failed on 10.0.0.7: no bus"):
+        await do_install(agent_server, agent_fleet, node, agent_bundle)
+
+
+async def test_a_binary_that_arrives_changed_is_never_run(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    from spark_pulse.mock.bootstrap_node import SimulatedSession
+
+    async def lying(self, parts, stdin, as_root):
+        return RunResult(0, f"{'0' * 64}  {parts[-1]}\n", "")
+
+    monkeypatch.setattr(SimulatedSession, "_cmd_sha256sum", lying)
+    node = make_node(tmp_path)
+    with pytest.raises(BootstrapError, match="does not match the one that was sent"):
+        await do_install(agent_server, agent_fleet, node, agent_bundle)
+    assert _installer_commands(node, "install") == []
+
+
+async def test_uninstall_has_the_agent_remove_the_drop_ins_and_the_staging(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    await do_install(agent_server, agent_fleet, node, agent_bundle, offer_sudoers=True)
+    assert node.exists("/etc/sudoers.d/spark-pulse-agent-tuning")
+
+    report = await uninstall_agent_keep_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(PASSWORD),
+        bundle=agent_bundle,
+    )
+    assert any("removed" in step for step in report.steps)
+    for kind in ("nmcli", "memory", "tuning"):
+        assert not node.exists(f"/etc/sudoers.d/spark-pulse-agent-{kind}")
+    assert _staged_files(node) == []
+    first, second = _installer_commands(node, "uninstall")
+    assert "--remove-identity" not in first["command"]
+    assert "--privileged-only" not in first["command"]
+    assert "--privileged-only" in second["command"]
+    assert "--sudo-password-stdin" in second["command"]
+    assert PASSWORD not in second["command"]
+    assert second["stdin"] == f"{PASSWORD}\n"
+    assert not any(c.capability == "sudoers" for c in report.concessions)
+
+
+async def test_a_node_that_needs_no_password_is_never_asked_for_one(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path, sudo=SudoPolicy(mode="nopasswd"))
+    await do_install(agent_server, agent_fleet, node, agent_bundle, offer_sudoers=True)
+
+    async def forbidden(_text: str) -> str:
+        raise AssertionError("asked for a password nothing needed")
+
+    await uninstall_agent_keep_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        sudo_password_prompt=forbidden,
+        bundle=agent_bundle,
+    )
+    assert not node.exists("/etc/sudoers.d/spark-pulse-agent-nmcli")
+    assert len(_installer_commands(node, "uninstall")) == 1
+
+
+@pytest.mark.parametrize("typed", ["", "not-the-password"])
+async def test_an_empty_or_wrong_password_leaves_the_drop_ins_and_never_aborts(
+    agent_server, agent_fleet, agent_bundle, tmp_path, typed
+):
+    node = make_node(tmp_path)
+    await do_install(agent_server, agent_fleet, node, agent_bundle, offer_sudoers=True)
+    report = await uninstall_agent_keep_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(typed),
+        bundle=agent_bundle,
+    )
+    assert node.exists("/etc/sudoers.d/spark-pulse-agent-nmcli")
+    assert any(c.capability == "sudoers" for c in report.concessions)
+    assert not node.exists(
+        f"/home/{USER}/.local/share/spark-pulse/agent", USER
+    ), "the unprivileged part still happened"
+
+
+async def test_uninstall_without_a_prompt_leaves_the_drop_ins_and_the_agent_says_so(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    await do_install(agent_server, agent_fleet, node, agent_bundle, offer_sudoers=True)
+    report = await uninstall_agent_keep_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert node.exists("/etc/sudoers.d/spark-pulse-agent-nmcli")
+    assert any(
+        "left in place" in c.detail and c.capability == "sudoers"
+        for c in report.concessions
+    )
+
+
+async def test_a_system_unit_from_an_older_control_plane_is_stopped_and_removed(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path, sudo=SudoPolicy(mode="nopasswd"))
+    await do_install(agent_server, agent_fleet, node, agent_bundle)
+    paths = bootstrap.paths_for(
+        "user", NodeCapabilities(user=USER, uid=1000, home=f"/home/{USER}")
+    )
+    node.path(paths.unit_path, USER).unlink()
+    shutil.rmtree(node.path(paths.install_root, USER))
+    unit = node.path("/etc/systemd/system/spark-pulse-agent.service", "root")
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("[Unit]\n")
+    root = node.path("/opt/spark-pulse/agent", "root")
+    root.mkdir(parents=True, exist_ok=True)
+
+    report = await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert not unit.exists() and not root.exists()
+    assert report.scope == "system"
+    assert any(
+        "systemctl disable --now spark-pulse-agent.service" in c["command"]
+        for c in node.commands
+    )
+
+
+async def test_a_root_login_can_remove_a_system_unit(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path, sudo=SudoPolicy(mode="nopasswd"))
+    await do_install(agent_server, agent_fleet, node, agent_bundle)
+    paths = bootstrap.paths_for(
+        "user", NodeCapabilities(user=USER, uid=1000, home=f"/home/{USER}")
+    )
+    node.path(paths.unit_path, USER).unlink()
+    shutil.rmtree(node.path(paths.install_root, USER))
+    unit = node.path("/etc/systemd/system/spark-pulse-agent.service", "root")
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("[Unit]\n")
+    node.users[USER].uid = 0  # the same login, now root
+
+    report = await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert not unit.exists()
+    assert any("removed /etc/systemd/system" in step for step in report.steps)
+
+
+async def test_a_system_unit_that_was_left_is_a_concession_not_a_removal(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)  # sudo wants a password and none is offered
+    await do_install(agent_server, agent_fleet, node, agent_bundle)
+    paths = bootstrap.paths_for(
+        "user", NodeCapabilities(user=USER, uid=1000, home=f"/home/{USER}")
+    )
+    node.path(paths.unit_path, USER).unlink()
+    shutil.rmtree(node.path(paths.install_root, USER))
+    unit = node.path("/etc/systemd/system/spark-pulse-agent.service", "root")
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("[Unit]\n")
+
+    report = await uninstall_agent_keep_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert unit.exists()
+    assert not any(step.startswith("removed") for step in report.steps)
+    assert any("left in place" in c.detail for c in report.concessions)
+
+
+async def test_a_refused_teardown_still_forgets_the_node_when_removing(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    report = await do_install(agent_server, agent_fleet, node, agent_bundle)
+    node.agent_runner = _Scripted(RunResult(1, "", "boom"), verb="uninstall")
+    assert agent_server.ledger.get(report.node_id) is not None
+
+    removed = await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert agent_server.ledger.get(report.node_id) is None
+    assert any(c.capability == "install" for c in removed.concessions)
+    with pytest.raises(BootstrapError, match="printed no report"):
+        await uninstall_agent_keep_identity(
+            agent_server,
+            NodeAccess(host=node.host, username=USER),
+            connector=agent_fleet,
+            bundle=agent_bundle,
+        )
+
+
+async def test_an_install_beside_a_system_unit_is_refused_before_anything_is_written(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    unit = node.path("/etc/systemd/system/spark-pulse-agent.service", "root")
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("[Unit]\n")
+    with pytest.raises(BootstrapError, match="two agents"):
+        await do_install(agent_server, agent_fleet, node, agent_bundle)
+    assert _installer_commands(node, "install") == []
+    assert not node.exists(
+        f"/home/{USER}/.config/systemd/user/spark-pulse-agent.service", USER
+    )
+
+
+async def test_a_drop_in_that_will_not_install_costs_that_drop_in_not_the_agent(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    from spark_pulse.mock.bootstrap_node import SimulatedSession
+
+    async def refuses(self, parts, stdin, as_root):
+        return RunResult(1, "", "visudo: parse error")
+
+    monkeypatch.setattr(SimulatedSession, "_cmd_visudo", refuses)
+    node = make_node(tmp_path)
+    report = await do_install(
+        agent_server, agent_fleet, node, agent_bundle, offer_sudoers=True
+    )
+    assert report.connected
+    assert not node.exists("/etc/sudoers.d/spark-pulse-agent-nmcli")
+    assert any(c.capability == "sudoers" for c in report.concessions)
+
+
+async def test_the_token_and_the_window_end_when_the_agent_has_enrolled_not_after_the_install(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    seen: list[tuple[bool, int]] = []
+
+    class Lingering(InProcessAgentRunner):
+        async def __call__(self, node, user, argv, **kwargs):
+            result = await super().__call__(node, user, argv, **kwargs)
+            if argv[:1] == ["install"]:
+                # The unit is "still starting": the install is not over.
+                await asyncio.sleep(3.5)
+                seen.append(
+                    (agent_server._window_users > 0, agent_server.ledger.live_tokens())
+                )
+            return result
+
+    node = make_node(tmp_path, runner=Lingering())
+    report = await do_install(agent_server, agent_fleet, node, agent_bundle)
+    assert report.connected, "enrolment completed before the window closed"
+    assert seen == [(False, 0)]
+
+
+async def test_a_half_removed_node_has_its_identity_wiped_and_the_ledger_told(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    report = await do_install(agent_server, agent_fleet, node, agent_bundle)
+    paths = bootstrap.paths_for(
+        "user", NodeCapabilities(user=USER, uid=1000, home=f"/home/{USER}")
+    )
+    # The unit and the release are gone; the identity is what is left.
+    node.path(paths.unit_path, USER).unlink()
+    shutil.rmtree(node.path(paths.install_root, USER))
+    assert node.exists(paths.identity_dir, USER)
+    assert agent_server.ledger.get(report.node_id) is not None
+
+    wiped = await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert not node.exists(paths.identity_dir, USER)
+    assert agent_server.ledger.get(report.node_id) is None
+    assert any("wiped" in step for step in wiped.steps)
+
+
+async def test_nothing_left_means_nothing_wiped_and_the_ledger_is_not_touched(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await do_install(agent_server, agent_fleet, node, agent_bundle)
+    paths = bootstrap.paths_for(
+        "user", NodeCapabilities(user=USER, uid=1000, home=f"/home/{USER}")
+    )
+    node.path(paths.unit_path, USER).unlink()
+    shutil.rmtree(node.path(paths.install_root, USER))
+
+    # The agent finds the identity gone by the time it looks: it says it
+    # removed none, so nobody is forgotten and nothing is reported wiped.
+    real = bootstrap._agent_report
+
+    def nothing_removed(*args, **kwargs):
+        outcome = real(*args, **kwargs)
+        return {**outcome, "removed_identity": False}
+
+    monkeypatch.setattr(bootstrap, "_agent_report", nothing_removed)
+    wiped = await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert agent_server.ledger.get(report.node_id) is not None
+    assert not any(step.startswith("wiped") for step in wiped.steps)
+    assert any("no identity was removed" in step for step in wiped.steps)
+
+
+async def test_a_system_install_removed_with_its_identity_is_forgotten_by_the_ledger(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path, sudo=SudoPolicy(mode="nopasswd"))
+    report = await do_install(agent_server, agent_fleet, node, agent_bundle)
+    paths = bootstrap.paths_for(
+        "user", NodeCapabilities(user=USER, uid=1000, home=f"/home/{USER}")
+    )
+    # What an older control plane left: a root unit and a root-owned identity.
+    node.path(paths.unit_path, USER).unlink()
+    shutil.rmtree(node.path(paths.install_root, USER))
+    shutil.rmtree(node.path(paths.identity_dir, USER))
+    unit = node.path("/etc/systemd/system/spark-pulse-agent.service", "root")
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("[Unit]\n")
+    identity = node.path("/var/lib/spark-pulse/agent/identity.json", "root")
+    identity.parent.mkdir(parents=True, exist_ok=True)
+    identity.write_text(json.dumps({"node_id": report.node_id}))
+    assert agent_server.ledger.get(report.node_id) is not None
+
+    wiped = await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert not identity.exists() and not unit.exists()
+    assert wiped.node_id == report.node_id
+    assert agent_server.ledger.get(report.node_id) is None
+
+
+async def test_drop_ins_the_agent_never_recorded_are_not_worth_a_password(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    await do_install(agent_server, agent_fleet, node, agent_bundle)  # no drop-ins
+
+    async def forbidden(_text: str) -> str:
+        raise AssertionError("asked for a password for nothing recorded")
+
+    report = await uninstall_agent_keep_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        sudo_password_prompt=forbidden,
+        bundle=agent_bundle,
+    )
+    assert not any(c.capability == "sudoers" for c in report.concessions)
+    assert len(_installer_commands(node, "uninstall")) == 1
+
+
+async def test_what_a_failed_run_did_is_recorded_before_it_is_raised():
+    report = bootstrap.InstallReport(host="h", username="u")
+    failed = RunResult(
+        1,
+        json.dumps(
+            {
+                "ok": False,
+                "error": "could not move into place",
+                "steps": [
+                    {"action": "write", "target": "/home/u/x"},
+                    {
+                        "action": "run",
+                        "target": "sudo -n mv -T /etc/sudoers.d/.a /etc/sudoers.d/a",
+                        "status": 1,
+                    },
+                ],
+                "warnings": [{"capability": "linger", "message": "no linger"}],
+            }
+        ),
+        "",
+    )
+    with pytest.raises(BootstrapError, match="could not move"):
+        bootstrap._agent_report(failed, report, "the agent's installer")
+    assert any("write /home/u/x" in step for step in report.steps)
+    assert not any("installed" in step for step in report.steps)
+    (call,) = report.privileged_calls
+    assert call["returncode"] == 1
+    assert [c.capability for c in report.concessions] == ["linger"]
+
+
+async def test_a_failure_to_open_the_window_still_revokes_the_token(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    minted: list[str] = []
+    real = agent_server.mint_token
+
+    def spy(*args, **kwargs):
+        minted.append(real(*args, **kwargs))
+        return minted[-1]
+
+    async def broken():
+        raise RuntimeError("the listener would not open")
+
+    monkeypatch.setattr(agent_server, "mint_token", spy)
+    monkeypatch.setattr(agent_server, "window_enter", broken)
+    node = make_node(tmp_path)
+    with pytest.raises(RuntimeError, match="would not open"):
+        await do_install(agent_server, agent_fleet, node, agent_bundle)
+    (token,) = minted
+    grant = agent_server.ledger.token_for(token)
+    assert grant is None or grant.used_at > 0  # revoked
+    assert agent_server.ledger.live_tokens() == 0
+    assert _staged_files(node) == []
+
+
+async def test_a_missing_agent_binary_still_forgets_the_node_when_removing(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    report = await do_install(agent_server, agent_fleet, node, agent_bundle)
+    node.machine = "riscv64"  # nothing is built for it: no uninstaller to run
+    removed = await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+    )
+    assert agent_server.ledger.get(report.node_id) is None
+    assert any(c.capability == "install" for c in removed.concessions)
+
+
+async def test_a_refused_sudo_password_is_one_concession_and_no_sudoers_in_argv(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path, sudo_password=SUDO_PASSWORD)
+    report = await do_install(
+        agent_server,
+        agent_fleet,
+        node,
+        agent_bundle,
+        offer_sudoers=True,
+        sudo_password_prompt=password_prompt("wrong"),
+    )
+    assert report.connected
+    assert [c.capability for c in report.concessions].count("sudoers") == 1
+    (started,) = _installer_commands(node, "install")
+    assert "--sudoers" not in started["command"]
+    assert not node.exists("/etc/sudoers.d/spark-pulse-agent-nmcli")
+
+
+async def test_uninstall_removes_only_the_drop_ins_the_agent_recorded(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path, sudo=SudoPolicy(mode="nopasswd"))
+    await do_install(agent_server, agent_fleet, node, agent_bundle, offer_sudoers=True)
+    # A drop-in somebody else wrote under a name this agent also uses, but that
+    # it never recorded, is not its to remove once the record says otherwise.
+    state = node.path(f"/home/{USER}/.local/share/spark-pulse/sudoers-dropins", USER)
+    state.write_text("nmcli\n")
+    await uninstall_agent_keep_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert not node.exists("/etc/sudoers.d/spark-pulse-agent-nmcli")
+    assert node.exists("/etc/sudoers.d/spark-pulse-agent-memory")
+    assert node.exists("/etc/sudoers.d/spark-pulse-agent-tuning")
+
+
+async def test_a_partial_identity_still_forgets_the_node_when_the_agent_names_none(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await do_install(agent_server, agent_fleet, node, agent_bundle)
+    paths = bootstrap.paths_for(
+        "user", NodeCapabilities(user=USER, uid=1000, home=f"/home/{USER}")
+    )
+    node.path(paths.unit_path, USER).unlink()
+    shutil.rmtree(node.path(paths.install_root, USER))
+
+    # The agent reports a wipe but names no node: the id the control plane read
+    # from the identity before the teardown is the one forgotten.
+    real = bootstrap._agent_report
+
+    def unnamed(*args, **kwargs):
+        outcome = real(*args, **kwargs)
+        return {**outcome, "node_id": None}
+
+    monkeypatch.setattr(bootstrap, "_agent_report", unnamed)
+    await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert agent_server.ledger.get(report.node_id) is None
+
+
+async def test_a_wipe_that_could_not_use_sudo_says_the_identity_was_left_for_want_of_it(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    node = make_node(tmp_path)
+    await do_install(agent_server, agent_fleet, node, agent_bundle)
+    real = bootstrap._agent_report
+
+    def pending(*args, **kwargs):
+        outcome = real(*args, **kwargs)
+        return {**outcome, "removed_identity": False, "sudo_pending": True}
+
+    monkeypatch.setattr(bootstrap, "_agent_report", pending)
+    wiped = await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    said = [step for step in wiped.steps if "no identity was removed" in step]
+    assert said and "sudo was not available" in said[0], wiped.steps
+    assert "found none to wipe" not in said[0]
+
+
+async def test_an_installer_warning_about_a_dropin_is_filed_under_what_that_dropin_costs():
+    report = bootstrap.InstallReport(host="n1", username=USER)
+    bootstrap._record_agent_warnings(
+        report,
+        {
+            "warnings": [
+                {
+                    "capability": "sudoers",
+                    "message": "refused; carrying on without that sudoers drop-in",
+                    "dropin": "nmcli",
+                },
+                {"capability": "linger", "message": "no lingering"},
+            ]
+        },
+    )
+    fabric, linger = report.concessions
+    assert fabric.cost == bootstrap.SUDOERS_DROPINS[0].lost
+    assert "the fabric cannot be configured" in fabric.cost
+    assert "see the concession" not in fabric.cost + linger.cost

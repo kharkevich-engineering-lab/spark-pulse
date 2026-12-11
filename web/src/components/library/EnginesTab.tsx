@@ -18,6 +18,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownToLine, Copy, Layers, Trash2 } from "lucide-react";
+import { getConfig, useConfig } from "@/lib/config";
 import {
   cancelImagePull,
   deleteImage,
@@ -64,6 +65,7 @@ import {
   Tr,
   matchesQuery,
   Skeleton,
+  useSort,
 } from "@/ui";
 import type { AlertTone } from "@/ui";
 import type { EngineSummary, ImageEntry, ImagePresence, ImagePullJob } from "@/lib/types";
@@ -206,6 +208,11 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
   const { data: nodes } = useQuery(fetchNodes);
   const { data: settings, refetch: refetchSettings } = useQuery(fetchSettings);
   const wide = useWideLayout();
+  // No registry (control-only): nothing to copy an image through, so no sync.
+  // The config says so from the first render, before settings have loaded.
+  const controlOnly = (useConfig().config ?? getConfig()).control_agent === "off";
+  const registry = settings?.environment?.image_registry;
+  const syncAvailable = !controlOnly && registry?.available !== false;
 
   const [jobs, setJobs] = useState<ImagePullJob[]>([]);
   const [pulling, setPulling] = useState<string | null>(null);
@@ -251,7 +258,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
   const connected = sseStatus.state === SSEConnectionState.CONNECTED;
 
   const rows = useMemo(() => joinEngines(images, engineData?.engines ?? null), [images, engineData]);
-  const peers = useMemo(() => (nodes ?? []).filter((n) => !n.is_control_plane), [nodes]);
+  const peers = useMemo(() => (nodes ?? []).filter((n) => !n.is_control_plane && n.state !== "awaiting_approval"), [nodes]);
   const peerAddresses = useMemo(() => peers.map((n) => n.address), [peers]);
   const active = useMemo(() => jobs.filter((j) => ACTIVE_STATES.includes(j.status)), [jobs]);
   const recent = useMemo(
@@ -278,6 +285,13 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
       ),
     [rows, filter, query, standingOf],
   );
+
+  const { sorted: shownSorted, sortable } = useSort(shown, {
+    engine: (row) => [row.image.engine, row.image.variant].filter(Boolean).join("/"),
+    version: (row) => row.engine?.version || row.image.version || null,
+    image: (row) => row.image.ref,
+    size: (row) => (row.image.present ? row.image.size_bytes || null : null),
+  });
 
   // Enabled state is per engine name, not per image row: two variants of the
   // same engine share one switch in config.engines. This is every engine the
@@ -464,7 +478,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
             onClick={() => pull(image.ref)}
           />
         )}
-        {image.present && peers.length > 0 && (
+        {image.present && peers.length > 0 && syncAvailable && (
           <IconButton
             size="sm"
             icon={Copy}
@@ -615,6 +629,11 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
           <Skeleton variant="table" label={t("common.loading")} />
         )}
         <ErrorLine>{error}</ErrorLine>
+        {!syncAvailable && (
+          <p className="mb-3 text-[13px] text-muted" data-testid="engines-registry-unavailable">
+            {registry?.reason && registry.reason !== "control_only" ? registry.reason : t("settings.registryControlOnly")}
+          </p>
+        )}
 
         {rows.length > 0 && (
           <>
@@ -622,16 +641,16 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
               {wide ? (
                 <Table data-testid="engines-table">
                   <THead>
-                    <Th>{t("engines.colEngine")}</Th>
-                    <Th>{t("engines.colVersion")}</Th>
-                    <Th>{t("engines.colImage")}</Th>
+                    <Th {...sortable("engine")}>{t("engines.colEngine")}</Th>
+                    <Th {...sortable("version")}>{t("engines.colVersion")}</Th>
+                    <Th {...sortable("image")}>{t("engines.colImage")}</Th>
                     <Th>{t("engines.colStatus")}</Th>
-                    <Th numeric>{t("engines.colSize")}</Th>
+                    <Th numeric {...sortable("size")}>{t("engines.colSize")}</Th>
                     <Th>{t("engines.colEnabled")}</Th>
                     <Th srOnly>{t("engines.colActions")}</Th>
                   </THead>
                   <tbody>
-                    {shown.map((row) => {
+                    {shownSorted.map((row) => {
                       const { image, engine } = row;
                       const open = selected === row.key;
                       return (
@@ -793,7 +812,8 @@ function EngineDetail({
   const { engine, image } = row;
   const capabilities = engine
     ? Object.entries(engine.capabilities)
-        .filter(([, on]) => on)
+        // The switches only: `serves` is a list of kinds, not one of them.
+        .filter(([, on]) => on === true)
         .map(([name]) => name)
         .join(", ") || t("engines.noCapabilities")
     : null;

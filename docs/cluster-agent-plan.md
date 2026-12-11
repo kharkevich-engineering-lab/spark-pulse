@@ -2,7 +2,7 @@
 
 Status: proposal, 2026-09-04. Supersedes phase 4 of `native-runtime-plan.md`.
 
-Later decision on leader election and the fence: [Control-plane topologies and HA](architecture/control-plane-ha.md).
+Later decision on leader election and the fence: [Control-plane topologies and HA](architecture/control-plane-ha.md); how to run each: [Topologies](guide/topologies.md).
 
 Research basis: four parallel studies of node enrollment, agent transport and
 identity, cluster state and failure semantics, and artifact distribution,
@@ -281,7 +281,7 @@ with two and grew a third afterwards: Nomad's `unknown`, Swarm's `ORPHANED`,
 Kubernetes' `Terminating`, Volcano's `Unknown` phase. It is the design decision
 most expensive to retrofit.
 
-**Fencing is a cluster uuid plus a controller epoch**, bumped once per control
+**Fencing is a cluster uuid plus a controller epoch**, a persisted term raised on every control
 plane start and persisted by every agent, which refuses any command carrying a
 lower epoch. The same counter doubles as the monotonic desired-state index that
 prevents acting on stale state. Leader election is not fencing; the check has to

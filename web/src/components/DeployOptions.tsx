@@ -10,6 +10,7 @@ recipe carries a vLLM `command` template and therefore pins itself to vLLM.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n, type Translator } from "@/lib/i18n";
+import { getConfig, useConfig } from "@/lib/config";
 import { fetchEngines, fetchModels, fetchNodes, planDeployment, runPreflight } from "@/lib/api";
 import { KubernetesPreview } from "@/components/KubernetesPreview";
 import type {
@@ -240,6 +241,22 @@ export function describeOccupancy(
   };
 }
 
+/** Whether the recipe's engine reads the language-model knobs: tensor and
+ * pipeline parallelism and a GPU memory fraction.
+ *
+ * A run that serves pictures, video, speech or music is a diffusion or audio server:
+ * it has no rank layout to shape and maps no fraction, so the fields would be
+ * controls wired to nothing, and the params they send would be noise in the
+ * request. Absent is chat, as everywhere else `serves` is read.
+ */
+export function takesLlmParams(recipe: Pick<RecipeDetail, "serves">): boolean {
+  const serves = recipe.serves || "chat";
+  // A recogniser runs on vLLM, and a decision model on SGLang (Clef), both
+  // taking a memory fraction and a context length like any language model;
+  // speech and music servers take neither.
+  return serves === "chat" || serves === "embedding" || serves === "transcription" || serves === "decision";
+}
+
 /** The `params` body a plan, a pre-flight and a create all get.
  *
  * Falls back to the recipe's own numbers so an unseeded form still sends what
@@ -251,6 +268,10 @@ export function deployParams(
   value: DeployOptionsValue,
 ): Record<string, unknown> {
   const declared = recipeParallelism(recipe);
+  if (!takesLlmParams(recipe)) {
+    // Nothing the form hides is sent: see `takesLlmParams`.
+    return value.port !== undefined ? { port: value.port } : {};
+  }
   return {
     tensor_parallel: value.tensor_parallel ?? declared.tensor_parallel,
     pipeline_parallel: value.pipeline_parallel ?? declared.pipeline_parallel,
@@ -471,7 +492,7 @@ export default function DeployOptions({
   const { t, plural } = i18n;
   const [engines, setEngines] = useState<EngineSummary[]>([]);
   const [models, setModels] = useState<string[]>([]);
-  const [nodes, setNodes] = useState<ClusterNode[]>([]);
+  const [allNodes, setNodes] = useState<ClusterNode[]>([]);
   const [extraArgsText, setExtraArgsText] = useState("");
   // Free text rather than the number itself: a controlled number input snaps
   // an emptied field back to a digit, so clearing it to retype "2" would give
@@ -513,7 +534,14 @@ export default function DeployOptions({
       .catch(() => setNodes([]));
   }, [open]);
 
+  // Control-only is what the configuration says, not what the node list lacks:
+  // a list with no control row is also a registry that has not caught up. Read
+  // from the config the app already holds; until it says otherwise it is auto.
+  const appConfig = useConfig().config ?? getConfig();
+  const controlOnly = appConfig.control_agent === "off";
+
   const declared = useMemo(() => recipeParallelism(recipe), [recipe]);
+  const llm = takesLlmParams(recipe);
 
   // A registry of one (or zero, before the control node has registered
   // itself) has exactly one possible value for "which nodes take part" — the
@@ -521,11 +549,25 @@ export default function DeployOptions({
   // A node that is not schedulable is never offered: the server would refuse
   // it. When it is the control node that is out, the operator picks among the
   // peers and the first one picked leads (rank 0).
-  const controlRecord = useMemo(() => nodes.find((n) => n.is_control_plane), [nodes]);
+  // In a control-only deployment a control row is a leftover of an earlier
+  // run: never a node to pick, count or list as switched off.
+  const offered = useMemo(
+    () =>
+      allNodes.filter(
+        // A node awaiting approval is not offered or counted; neither is a
+        // control-only deployment's leftover control row.
+        (n) => n.state !== "awaiting_approval" && !(controlOnly && n.is_control_plane),
+      ),
+    [allNodes, controlOnly],
+  );
+  const nodes = offered;
+  const controlRecord = useMemo(() => offered.find((n) => n.is_control_plane), [offered]);
   const controlNode = controlRecord && isSchedulable(controlRecord) ? controlRecord : undefined;
-  const controlExcluded = !!controlRecord && !controlNode;
-  const otherNodes = useMemo(() => nodes.filter((n) => !n.is_control_plane && isSchedulable(n)), [nodes]);
-  const hiddenNodes = useMemo(() => nodes.filter((n) => !isSchedulable(n)), [nodes]);
+  // No control node leading is the same case whether its row is switched off or
+  // the deployment is control-only: the world size is the nodes picked.
+  const controlExcluded = offered.length > 0 && !controlNode && (!!controlRecord || controlOnly);
+  const otherNodes = useMemo(() => offered.filter((n) => !n.is_control_plane && isSchedulable(n)), [offered]);
+  const hiddenNodes = useMemo(() => offered.filter((n) => !isSchedulable(n)), [offered]);
 
   // Seed from the recipe, once per recipe. Seeding the *parent's* value —
   // rather than only the text on screen — is the point: the plan, the
@@ -537,12 +579,18 @@ export default function DeployOptions({
   // because both write the parent's value and two writes in one commit would
   // each start from the same stale `value` and the second would drop the first.
   const seededFor = useRef<string | null>(null);
-  const nodesSeededFor = useRef<string | null>(null);
+  // Which recipe the nodes were seeded for, and under which control-only reading.
+  const nodesSeededRecipe = useRef<string | null>(null);
+  const nodesSeededControlOnly = useRef<boolean | null>(null);
+  // The array the seed wrote, so an edit by the operator is told apart from it.
+  const nodesEdited = useRef(false);
   useEffect(() => {
     let next: DeployOptionsValue | null = null;
     if (seededFor.current !== recipe.id) {
       seededFor.current = recipe.id;
-      nodesSeededFor.current = null;
+      nodesSeededRecipe.current = null;
+      nodesSeededControlOnly.current = null;
+      nodesEdited.current = false;
       setTpText(String(declared.tensor_parallel));
       setPpText(String(declared.pipeline_parallel));
       setTpTouched(false);
@@ -556,8 +604,14 @@ export default function DeployOptions({
         gpu_memory_utilization: undefined,
       };
     }
-    if (nodes.length > 0 && nodesSeededFor.current !== recipe.id) {
-      nodesSeededFor.current = recipe.id;
+    // Once per recipe. The config may land after the nodes, flipping control-only
+    // on; that re-seeds only while the operator has not chosen nodes of their own.
+    const sameRecipe = nodesSeededRecipe.current === recipe.id;
+    const flipped = sameRecipe && nodesSeededControlOnly.current !== controlOnly;
+    const untouched = !nodesEdited.current;
+    if (nodes.length > 0 && (!sameRecipe || (flipped && untouched))) {
+      nodesSeededRecipe.current = recipe.id;
+      nodesSeededControlOnly.current = controlOnly;
       if (controlExcluded) {
         const chosen = defaultWithoutControl(nodes, declared);
         if (chosen.length > 0) {
@@ -607,7 +661,7 @@ export default function DeployOptions({
     // Deliberately only `recipe.id` and the registry: `value` and `onChange`
     // are read fresh from the render that changed it, and re-running on every
     // value change would undo the operator's own edits on the next keystroke.
-  }, [recipe.id, nodes]);
+  }, [recipe.id, nodes, controlOnly]);
 
   /** What the form is currently asking for, whether or not the parent kept it. */
   const shape: Parallelism = {
@@ -626,6 +680,8 @@ export default function DeployOptions({
   const fit = describeOccupancy(shape, worldSize, i18n);
 
   const toggleNode = (address: string) => {
+    // An emptied selection is an edit too: the operator chose it.
+    nodesEdited.current = true;
     const next = new Set(selectedAddresses);
     if (next.has(address)) next.delete(address);
     else next.add(address);
@@ -784,28 +840,30 @@ export default function DeployOptions({
               )}
             </Field>
 
-            <Field
-              label={t("memoryBudget.label")}
-              hint={t("memoryBudget.hint")}
-              error={fractionInvalid ? t("memoryBudget.invalid") : undefined}
-            >
-              {(control) => (
-                <Input
-                  {...control}
-                  mono
-                  type="text"
-                  inputMode="decimal"
-                  data-testid="deploy-gpu-memory"
-                  value={fractionText}
-                  placeholder={
-                    preferredFraction !== undefined
-                      ? String(preferredFraction)
-                      : t("memoryBudget.auto")
-                  }
-                  onChange={(e) => editFraction(e.target.value)}
-                />
-              )}
-            </Field>
+            {llm && (
+              <Field
+                label={t("memoryBudget.label")}
+                hint={t("memoryBudget.hint")}
+                error={fractionInvalid ? t("memoryBudget.invalid") : undefined}
+              >
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="text"
+                    inputMode="decimal"
+                    data-testid="deploy-gpu-memory"
+                    value={fractionText}
+                    placeholder={
+                      preferredFraction !== undefined
+                        ? String(preferredFraction)
+                        : t("memoryBudget.auto")
+                    }
+                    onChange={(e) => editFraction(e.target.value)}
+                  />
+                )}
+              </Field>
+            )}
 
             {unavailable.length > 0 && (
               <ul className="md:col-span-2 space-y-1" data-testid="engines-unavailable">
@@ -844,7 +902,7 @@ export default function DeployOptions({
             </Field>
           </div>
 
-          <div data-testid="deploy-parallelism" className="space-y-2">
+          {llm && <div data-testid="deploy-parallelism" className="space-y-2">
             <span className="block text-[13px] font-medium">{t("deployOptions.parallelism")}</span>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field label={t("deployOptions.tensorParallel")}>
@@ -880,7 +938,7 @@ export default function DeployOptions({
             >
               {fit.text}
             </p>
-          </div>
+          </div>}
 
           {nodes.length > 0 && !controlNode && otherNodes.length === 0 && (
             <p className="text-[13px] text-warn" data-testid="deploy-no-schedulable">

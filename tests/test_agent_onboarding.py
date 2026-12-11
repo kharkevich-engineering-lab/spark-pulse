@@ -122,13 +122,13 @@ class TestParseRequest:
                 **self.BASE,
                 "auth": "control_plane_key",
                 "port": "2222",
-                "scope": "system",
+                "scope": "user",
                 "control_host": " 10.0.0.1 ",
             }
         )
         assert (parsed.port, parsed.scope, parsed.control_host) == (
             2222,
-            "system",
+            "user",
             "10.0.0.1",
         )
 
@@ -181,6 +181,15 @@ class TestParseRequest:
                     "scope": "root",
                 },
                 "scope must be",
+            ),
+            (
+                {
+                    "username": "a",
+                    "auth": "control_plane_key",
+                    "host_key_fingerprint": "f",
+                    "scope": "system",
+                },
+                "scope must be auto or user",
             ),
         ],
     )

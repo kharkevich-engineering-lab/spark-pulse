@@ -13,7 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import RunsPage from "@/pages/RunsPage";
 import RunDetailPage from "@/pages/RunDetailPage";
-import { FUN_FACT_TOPICS, curlExample, shellQuote } from "@/components/RunRow";
+import { FUN_FACT_TOPICS, curlExample, curlKind, shellQuote } from "@/components/RunRow";
 import { translatorFor } from "@/lib/i18n";
 import type { BenchmarkResult, Deployment } from "@/lib/types";
 
@@ -484,6 +484,179 @@ describe("RunsPage row", () => {
     expect(fr).toContain("Donne-moi une anecdote surprenante sur les pieuvres");
     const en = curlExample("http://h/v1", "m", translatorFor("en").t, () => 0);
     expect(en).toContain("Tell me one surprising fun fact about octopuses");
+  });
+
+  /** The example was a chat completion for every run, embedding runs included. */
+  it("asks for what the run serves, not always for a chat completion", () => {
+    const { t } = translatorFor("en");
+    const body = (command: string) => {
+      const from = command.indexOf("-d '") + 4;
+      return JSON.parse(command.slice(from, command.indexOf("}'", from) + 1));
+    };
+
+    const embedding = curlExample("http://h/v1", "m", t, () => 0, "embedding");
+    expect(embedding).toMatch(/^curl -s http:\/\/h\/v1\/embeddings /);
+    expect(body(embedding)).toEqual({
+      model: "m",
+      input: "Tell me one surprising fun fact about octopuses, in two sentences.",
+    });
+
+    const image = curlExample("http://h/v1", "m", t, () => 0, "image");
+    expect(image).toMatch(/^curl -s http:\/\/h\/v1\/images\/generations /);
+    expect(body(image)).toEqual({
+      model: "m",
+      prompt: "A postcard illustration about octopuses",
+      size: "1024x1024",
+      response_format: "b64_json",
+    });
+    // The answer is base64 inside JSON, so the command ends by writing a file.
+    expect(image.endsWith(" | jq -r '.data[0].b64_json' | base64 -d > image.png")).toBe(true);
+
+    expect(curlExample("http://h/v1", "m", translatorFor("fr").t, () => 0, "image")).toContain(
+      "Une illustration de carte postale sur les pieuvres",
+    );
+    // Unsaid is chat, as before.
+    expect(curlExample("http://h/v1", "m", t, () => 0)).toContain("/v1/chat/completions ");
+  });
+
+  /** A clip is a job: created with a form, polled, then fetched. */
+  it("asks a video run for a clip in the three calls its API takes", () => {
+    const { t } = translatorFor("en");
+    const video = curlExample("http://h/v1", "org/model", t, () => 0, "video");
+
+    const steps = video.split("; ");
+    expect(steps[0]).toBe("U=http://h/v1/videos");
+    // Create: a multipart form, with only fields both engines read alike.
+    expect(steps[1]).toBe(
+      `ID=$(curl -s "$U" --form-string 'model=org/model' ` +
+        `--form-string 'prompt=A short film scene about octopuses' ` +
+        `-F size=832x480 -F seconds=3 | jq -r .id)`,
+    );
+    // Poll while the job is queued or running, and stop on anything else.
+    expect(steps[2]).toBe(`while S=$(curl -s "$U/$ID" | jq -r .status)`);
+    expect(steps[3]).toBe(`[ "$S" = queued ] || [ "$S" = in_progress ]`);
+    expect(steps[4]).toBe("do sleep 10");
+    expect(steps[5]).toBe("done");
+    // Fetch only what completed, and say how it ended either way.
+    expect(steps[6]).toBe(`[ "$S" = completed ] && curl -s "$U/$ID/content" -o video.mp4`);
+    expect(steps[7]).toBe(`echo "$S"`);
+    expect(video).not.toContain("application/json");
+  });
+
+  it("writes a video prompt a shell reads back whole, in the page's language", () => {
+    for (const language of ["en", "fr"] as const) {
+      const { t } = translatorFor(language);
+      FUN_FACT_TOPICS.forEach((id, index) => {
+        const command = curlExample("http://h/v1", "m", t, () => index, "video");
+        const from = command.indexOf("--form-string 'prompt=") + "--form-string ".length;
+        const word = command.slice(from, command.indexOf(" -F size="));
+        expect(word.startsWith("'") && word.endsWith("'")).toBe(true);
+        const read = word.slice(1, -1).split("'\\''").join("'");
+        expect(read).toBe(`prompt=${t("runs.videoPrompt", { topic: t(`runs.funFact.topics.${id}`) })}`);
+      });
+    }
+    expect(curlExample("http://h/v1", "m", translatorFor("fr").t, () => 0, "video")).toContain(
+      "Une courte scène de film sur les pieuvres",
+    );
+  });
+
+  /** Speech names a voice only when the server lists one; jq builds the body
+   *  on the machine that runs it, so the model and text reach it as words. */
+  it("asks a speech run to speak, in a voice the run lists", () => {
+    const { t } = translatorFor("en");
+    const speech = curlExample("http://h/v1", "Qwen/Qwen3-TTS", t, () => 0, "speech");
+    const [voices, speak] = speech.split("; ");
+    expect(voices).toContain("V=$(curl -s http://h/v1/audio/voices | jq -r");
+    expect(speak).toContain("curl -s http://h/v1/audio/speech ");
+    expect(speak).toContain("--arg m 'Qwen/Qwen3-TTS'");
+    expect(speak).toContain("--arg t 'Here is something surprising about octopuses.'");
+    expect(speak).toContain('if $v == "" then {} else {voice: $v} end');
+    expect(speak.endsWith("-o speech.wav")).toBe(true);
+  });
+
+  it("sends speech.wav back to a transcription run", () => {
+    const { t } = translatorFor("en");
+    expect(curlExample("http://h/v1", "openai/whisper", t, () => 0, "transcription")).toBe(
+      "curl -s http://h/v1/audio/transcriptions --form-string 'model=openai/whisper' -F file=@speech.wav | jq -r .text",
+    );
+  });
+
+  it("asks vLLM-Omni for a song through speech, and ACE-Step as a job at its root", () => {
+    const { t } = translatorFor("en");
+    const song = curlExample("http://h/v1", "MiniMax/Music", t, () => 0, "music");
+    expect(song).toContain("curl -s http://h/v1/audio/speech ");
+    expect(song).toContain('"instructions":"A bright acoustic pop song');
+    expect(song).toContain("octopuses");
+    expect(song.endsWith("-o song.wav")).toBe(true);
+
+    const job = curlExample("http://h:8001/v1", "ACE/Step", t, () => 0, "song-job").split("; ");
+    expect(job[0]).toBe("B=http://h:8001");
+    expect(job[1]).toContain(`curl -s "$B/release_task"`);
+    expect(job[1]).toContain('"audio_duration":30');
+    expect(job.join("; ")).toContain(`"$B/query_result"`);
+    expect(job.join("; ")).toContain(`curl -s "$B$F" -o song.wav`);
+    expect(job.at(-1)).toBe(`echo "$R" | jq .status`);
+  });
+
+  it("has an example for chat, embedding, image and video, and none for a kind it cannot ask", () => {
+    expect(curlKind(undefined)).toBe("chat");
+    expect(curlKind(null)).toBe("chat");
+    expect(curlKind("chat")).toBe("chat");
+    expect(curlKind("embedding")).toBe("embedding");
+    expect(curlKind("image")).toBe("image");
+    expect(curlKind("video")).toBe("video");
+    expect(curlKind("speech")).toBe("speech");
+    expect(curlKind("transcription")).toBe("transcription");
+    expect(curlKind("music")).toBe("music");
+    expect(curlKind("music", "vllm-omni")).toBe("music");
+    expect(curlKind("music", "ace-step")).toBe("song-job");
+    expect(curlKind("decision")).toBe("decision");
+    expect(curlKind("decision", "laya")).toBe("decision");
+    expect(curlKind("hologram")).toBeNull();
+  });
+
+  it.each([
+    ["image", "Copy a curl that asks this run for a picture", "/v1/images/generations "],
+    ["embedding", "Copy a curl that asks this run for an embedding", "/v1/embeddings "],
+    ["video", "Copy a snippet that asks this run for a short clip", "/v1/videos; "],
+    ["music", "Copy a snippet that asks this run for a song", "/v1/audio/speech "],
+    ["decision", "Copy a curl that asks this run two questions about a message", "/v1/systemone "],
+  ])("copies a curl for what an %s run serves", async (serves, label, path) => {
+    const run = deployment({ id: `kind-${serves}`, name: `${serves} job`, port: 8000, model: "org/model", serves });
+    vi.mocked(fetchDeployments).mockResolvedValue([run]);
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    show();
+
+    const row = await screen.findByTestId(`deployment-kind-${serves}`);
+    fireEvent.click(within(row).getByRole("button", { name: label }));
+    const command = (writeText.mock.calls[0] as unknown as [string])[0];
+    expect(command).toContain(`http://${window.location.hostname}:8000${path}`);
+    expect(command).toContain(serves === "video" ? "'model=org/model'" : '"model":"org/model"');
+    expect(command).not.toContain("chat/completions");
+  });
+
+  it("asks a decision run typed questions about one state and reads the probabilities", () => {
+    const t = (key: string) => key;
+    const command = curlExample("http://h:30000/v1", "Cloudflare/clef-flash", t, () => 0, "decision");
+    expect(command.startsWith("curl -s http://h:30000/v1/systemone ")).toBe(true);
+    const body = JSON.parse(command.match(/-d '(.*)' \| jq/)![1]);
+    expect(body.model).toBe("Cloudflare/clef-flash");
+    expect(body.state).toBe("runs.decisionState");
+    expect(body.questions.team.type).toBe("choice");
+    expect(Object.keys(body.questions.team.criteria)).toEqual(["billing", "tech", "delivery"]);
+    expect(body.questions.refund).toEqual({ type: "noul", instructions: "runs.decisionClaim" });
+    expect(command.endsWith("| jq .answers")).toBe(true);
+  });
+
+  it("offers the endpoint and no curl for a kind it has no request for", async () => {
+    const run = deployment({ id: "kind-hologram", name: "hologram job", port: 8000, serves: "hologram" });
+    vi.mocked(fetchDeployments).mockResolvedValue([run]);
+    show();
+
+    const row = await screen.findByTestId("deployment-kind-hologram");
+    expect(within(row).getByTestId("run-endpoint")).toBeInTheDocument();
+    expect(within(row).queryByTestId("run-curl")).toBeNull();
   });
 
   it("says so on the chip when the clipboard refuses", async () => {

@@ -26,6 +26,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from spark_pulse import tools
+from spark_pulse.config import config
 from spark_pulse.engines import (
     Engine,
     EngineError,
@@ -47,6 +48,9 @@ from spark_pulse.tools.runtime_errors import MissingModelError, NativeRuntimeErr
 #: listed — which engines are enabled, which support it — rather than written
 #: in the recipe. They would change a run's hash without changing the run.
 RECIPE_ANNOTATIONS = frozenset({"engine_support", "fit"})
+
+#: Keys of a per-engine block that describe a run's cost rather than the run.
+BLOCK_ANNOTATIONS = frozenset({"memory_gib"})
 
 
 def _redacted(value: Any) -> Any:
@@ -111,6 +115,20 @@ class RunIntent:
         ``warnings``): two runs of the same thing have the same intent.
         """
         recipe = {k: v for k, v in self.recipe.items() if k not in RECIPE_ANNOTATIONS}
+        for key in ("engines", "engine_specs"):
+            blocks = recipe.get(key)
+            if isinstance(blocks, dict):
+                # A claim says how much a run takes, not what it is: writing
+                # one into a recipe must not make its runs a different intent,
+                # or every footprint measured for them is orphaned.
+                recipe[key] = {
+                    name: (
+                        {k: v for k, v in block.items() if k not in BLOCK_ANNOTATIONS}
+                        if isinstance(block, dict)
+                        else block
+                    )
+                    for name, block in blocks.items()
+                }
         return _redacted(
             {
                 "recipe_id": self.recipe_id,
@@ -252,7 +270,7 @@ def resolve_intent(
         engine_name,
         resolved_variant,
         registry.get(engine_name, resolved_variant).arch,
-        recipe_fit.platforms_of(node_list),
+        recipe_fit.platforms_of(node_list, recipe_fit.nodes_needed(recipe)),
     )
     if refusal:
         raise NativeRuntimeError(f"recipe '{recipe_id}' cannot run here: {refusal}")
@@ -275,9 +293,16 @@ def resolve_intent(
     if version_reason:
         warnings.append(version_reason)
 
-    resolved_model, model_present = _resolve_model(
-        recipe, model, allow_missing_model, warnings
+    landing = landing_nodes(node_list)
+    resolved_model, model_present, lacking = _resolve_model(
+        recipe, model, allow_missing_model, warnings, landing
     )
+    if not model_present and not allow_missing_model:
+        # The refusal is the caller's, not the resolver's: a preview and a
+        # schedule plan with ``allow_missing_model`` and read the finding.
+        raise MissingModelError(
+            resolved_model, _partial_message(resolved_model, lacking, landing)
+        )
 
     mods = engine_obj.block_mods(recipe)
     if mods and not engine_obj.supports_mods():
@@ -403,8 +428,9 @@ def _resolve_model(
     model: str | None,
     allow_missing_model: bool,
     warnings: list[str],
-) -> tuple[str, bool]:
-    """Resolve the model and say whether it is on this machine.
+    nodes: list[str] | None = None,
+) -> tuple[str, bool, list[str]]:
+    """Resolve the model: ``(model, present, lacking nodes)``. Never raises.
 
     The presence check runs even when ``allow_missing_model`` is set, because
     the two questions are different: *may* this proceed without the model, and
@@ -412,11 +438,19 @@ def _resolve_model(
     model, which meant the preview could not tell the operator what the deploy
     was about to refuse — they found out from a 400 after pressing Deploy.
     The answer now travels on the plan as ``model_present``.
+
+    A model downloaded *on a node* (#287) is not in this machine's catalogue,
+    so the nodes the run occupies are asked too (each through its own agent,
+    verified). It is present when the control plane holds it (so it can be
+    replicated) or every node of the run does. Held on some of the run's nodes
+    and not on the control plane, there is nothing to replicate from until
+    #313, so the plan names the nodes that lack it and refuses with the remedy
+    rather than offering a download that would land on the wrong node.
     """
     resolved = str(model or recipe.get("model") or "").strip()
     if not resolved or resolved == "unknown":
         # v1 recipes embed the model in the command template; nothing to check.
-        return "", True
+        return "", True, []
     try:
         entry = tools.models.get_model(resolved)
     except Exception as exc:  # pragma: no cover - catalogue is best effort
@@ -424,16 +458,95 @@ def _resolve_model(
         # Unknown, not absent. Reported as present so an unreachable catalogue
         # cannot invent a missing model and offer to download one that is
         # already here.
-        return resolved, True
+        return resolved, True, []
     if entry is None:
-        if not allow_missing_model:
-            raise MissingModelError(resolved)
+        held, lacking = _held_on_nodes(resolved, nodes or [])
+        if held and not lacking:
+            return resolved, True, []
+        if held and lacking:
+            warnings.append(_partial_message(resolved, lacking, nodes or [], held))
+            _note_pin(warnings, lacking)
+            return resolved, False, lacking
         warnings.append(
             f"model '{resolved}' is not in the local catalogue and would have "
             "to be downloaded before this can run"
         )
-        return resolved, False
-    return resolved, True
+        _note_pin(warnings, list(nodes or []))
+        return resolved, False, list(nodes or [])
+    return resolved, True, []
+
+
+def landing_nodes(node_list: list[str]) -> list[str]:
+    """The nodes the run actually lands on: its own, or the control node.
+
+    A solo run names no node and runs on the machine this process runs on, so
+    that is the node whose copy of the model decides whether it is here — a
+    download made on it through its own agent (``download_on: node:<it>``)
+    must satisfy the deploy scheduled behind that download.
+    """
+    if node_list:
+        return node_list
+    try:
+        # registry-all: the control node is found whatever its admission state
+        records = tools.node_registry.list_nodes()
+        control = next((r for r in records if r.is_control_plane), None)
+    except Exception:  # noqa: BLE001 — no registry: the catalogue answers alone
+        return []
+    return [control.address] if control is not None and control.address else []
+
+
+def _note_pin(warnings: list[str], lacking: list[str]) -> None:
+    """Say so when ``models.download_on`` pins a node the downloads will not use."""
+    from spark_pulse.config import config
+    from spark_pulse.tools import download_target
+
+    try:
+        mode, pinned = download_target.parse_mode(config.models_download_on)
+        note = (
+            download_target.pin_override_note(pinned, lacking)
+            if mode == "node" and lacking
+            else ""
+        )
+    except Exception:  # noqa: BLE001 — a note is never worth a failed plan
+        return
+    if note:
+        warnings.append(note)
+
+
+def _partial_message(
+    model: str,
+    lacking: list[str],
+    nodes: list[str],
+    held: list[str] | None = None,
+) -> str:
+    """The finding for a model some of the run's nodes lack."""
+    held = held if held is not None else [n for n in nodes if n not in lacking]
+    if not held:
+        return (
+            f"model '{model}' is not in the local catalogue; "
+            "download it first or deploy with allow_missing_model"
+        )
+    return (
+        f"model '{model}' is on {', '.join(held)} but not on "
+        f"{', '.join(lacking)}, and this control plane does not hold a copy to "
+        "replicate from; download it on each node, or on the control plane"
+    )
+
+
+def _held_on_nodes(model: str, nodes: list[str]) -> tuple[list[str], list[str]]:
+    """``(holding, lacking)`` among the run's own nodes, by verified presence.
+
+    A node that cannot be asked lacks it: unknown is not held. With no node
+    named the run is on this machine, which the catalogue already answered.
+    """
+    if not nodes:
+        return [], []
+    try:
+        rows = tools.models.presence(model, list(nodes))["nodes"]
+    except Exception:  # noqa: BLE001 — a presence that cannot be had is absence
+        return [], list(nodes)
+    held = [r["node"] for r in rows if r.get("present")]
+    return held, [n for n in nodes if n not in held]
 
 
 def _check_constraints(recipe_id: str, recipe: dict[str, Any], nodes: int) -> None:
@@ -534,6 +647,15 @@ def _apply_schedulable(
             ),
             None,
         )
+        if not config.control_agent_enabled and (
+            (record is not None and tools.node_registry.is_inert_control(record))
+            or (record is None and _is_local(address))
+        ):
+            raise NativeRuntimeError(
+                f"'{address}' is this machine, which runs no agent of its own "
+                "(control-only), so no run is placed on it. Name a node that "
+                "does, or name none and the peers are used"
+            )
         if record is None and control is not None and _is_local(address):
             record = control  # an alias of this machine is the control node
         if record is not None and not record.schedulable:
@@ -543,27 +665,37 @@ def _apply_schedulable(
                 '(PATCH /api/nodes/{id} with {"schedulable": true}, or the '
                 "update_node tool) or name another node"
             )
-    if node_list or control is None or control.schedulable:
+    # Without an agent of its own (control-only) this machine runs nothing,
+    # whether or not a stale control row is still in the registry.
+    runs_here = config.control_agent_enabled and (
+        control is None or control.schedulable
+    )
+    if node_list or runs_here:
         return node_list
     needed = recipe_fit.nodes_needed(recipe)
     candidates = [n for n in schedulable if n.address]
+    if not config.control_agent_enabled:
+        what = "this control plane runs no agent of its own"
+    else:
+        what = f"the control node '{control.label}' is not schedulable"
     if not candidates:
         raise NativeRuntimeError(
-            f"no schedulable node: the control node '{control.label}' is not "
-            "schedulable and no other node is registered and schedulable"
+            f"no schedulable node: {what} and no other node is registered "
+            "and schedulable"
         )
     if len(candidates) < needed:
         raise NativeRuntimeError(
-            f"the control node '{control.label}' is not schedulable and "
-            f"{len(candidates)} schedulable node(s) are registered; this run "
-            f"needs {needed}. Name {needed} nodes to run on"
+            f"{what} and {len(candidates)} schedulable node(s) are registered; "
+            f"this run needs {needed}. Name {needed} nodes to run on"
         )
-    chosen = node_choice.default_nodes(candidates, needed)
+    chosen = node_choice.default_placement(candidates, needed)
     names = ", ".join(n.label for n in chosen)
-    warnings.append(
-        f"the control node is not schedulable; running on {names} "
-        "(lowest id). Name nodes to choose."
-    )
+    # Control-only is the normal configuration, not a caveat: nothing to warn of.
+    if config.control_agent_enabled:
+        warnings.append(
+            f"the control node is not schedulable; running on {names} "
+            "(lowest id). Name nodes to choose."
+        )
     return [n.address for n in chosen]
 
 
@@ -582,6 +714,8 @@ def _registry_by_address() -> dict[str, Any]:
     registry we cannot read is not "no interfaces", it is "we do not know".
     """
     try:
+        # registry-all: an address lookup for interface names; placement has
+        # already refused this machine in control-only (_apply_schedulable).
         nodes = list(tools.node_registry.list_nodes())
     except Exception as exc:
         raise NativeRuntimeError(

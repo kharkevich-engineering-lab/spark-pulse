@@ -23,7 +23,17 @@ import secrets
 import time
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, Float, String, Text, delete, select, update
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Float,
+    String,
+    Text,
+    delete,
+    func,
+    select,
+    update,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from spark_pulse.db import Base, session_scope
@@ -101,6 +111,35 @@ class OAuthToken(Base):
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class OAuthPending(Base):
+    """A consent request between the page that shows it and the answer (#286).
+
+    Keyed by the SHA-256 of the ``request_id`` the page carries; the session
+    that saw the page is held the same way, so the table holds nothing a
+    reader could replay. It lives in the database, not in the process, so a
+    request proxied through a standby, or a leader that changed between the
+    two halves, loses nothing.
+    """
+
+    __tablename__ = "oauth_pending"
+
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_hash: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    expires_at: Mapped[float] = mapped_column(Float, index=True)
+
+
+class AuthPending(Base):
+    """An OIDC login in flight: the ``state``, its nonce and where to return."""
+
+    __tablename__ = "auth_pending"
+
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    nonce: Mapped[str] = mapped_column(String(128))
+    return_to: Mapped[str] = mapped_column(Text, default="")
+    expires_at: Mapped[float] = mapped_column(Float, index=True)
+
+
 # ── Clients ──────────────────────────────────────────────────────────────────
 
 
@@ -158,7 +197,7 @@ def issue_code(
 ) -> str:
     code = new_secret()
     with session_scope() as db:
-        db.execute(delete(OAuthCode).where(OAuthCode.expires_at < time.time()))
+        db.execute(delete(OAuthCode).where(OAuthCode.expires_at <= time.time()))
         db.add(
             OAuthCode(
                 code_hash=digest(code),
@@ -175,24 +214,50 @@ def issue_code(
 
 
 def redeem_code(code: str) -> dict[str, Any] | None:
-    """The code's grant, once: a code is deleted as it is read."""
+    """The code's grant, once: a code is deleted as it is read.
+
+    One atomic delete-and-return (:func:`_take`): of two replicas redeeming the
+    same code at once exactly one gets the grant, which a read followed by a
+    delete does not promise on PostgreSQL. A code that is expired (or was taken
+    by the other caller) is not returned, but its row is still deleted, so an
+    expired code presented once is cleared as it always was.
+    """
+    now = time.time()
     with session_scope() as db:
-        row = db.get(OAuthCode, digest(code))
-        if row is None:
-            return None
-        grant = {
-            "client_id": row.client_id,
-            "redirect_uri": row.redirect_uri,
-            "code_challenge": row.code_challenge,
-            "scope": row.scope,
-            "resource": row.resource,
-            "user": row.user or {},
-            "expires_at": row.expires_at,
-        }
-        db.delete(row)
-    if grant["expires_at"] < time.time():
+        row = _take(
+            db,
+            OAuthCode,
+            OAuthCode.code_hash,
+            digest(code),
+            (
+                OAuthCode.client_id,
+                OAuthCode.redirect_uri,
+                OAuthCode.code_challenge,
+                OAuthCode.scope,
+                OAuthCode.resource,
+                OAuthCode.user,
+                OAuthCode.expires_at,
+            ),
+            now,
+        )
+    if row is None:
+        with session_scope() as db:
+            db.execute(
+                delete(OAuthCode).where(
+                    OAuthCode.code_hash == digest(code),
+                    OAuthCode.expires_at <= now,
+                )
+            )
         return None
-    return grant
+    return {
+        "client_id": row[0],
+        "redirect_uri": row[1],
+        "code_challenge": row[2],
+        "scope": row[3],
+        "resource": row[4],
+        "user": row[5] or {},
+        "expires_at": row[6],
+    }
 
 
 # ── Tokens ───────────────────────────────────────────────────────────────────
@@ -211,7 +276,7 @@ def issue_tokens(
     now = time.time()
     family = family or secrets.token_hex(16)
     with session_scope() as db:
-        db.execute(delete(OAuthToken).where(OAuthToken.expires_at < now))
+        db.execute(delete(OAuthToken).where(OAuthToken.expires_at <= now))
         for value, kind, ttl in (
             (access, "access", ACCESS_TOKEN_SECONDS),
             (refresh, "refresh", REFRESH_TOKEN_SECONDS),
@@ -398,15 +463,149 @@ def forget_unused_clients(created_before: float) -> int:
         return len(stale)
 
 
+# ── Pending authorisations and logins (#286) ─────────────────────────────────
+
+
+#: Most live pending rows a table holds. A flood of logins must not push a
+#: legitimate one out, so a full table of live rows refuses the *new* one
+#: (:class:`PendingFull`) and only expired rows are ever dropped.
+MAX_PENDING = 1000
+#: Between two sweeps of expired rows. A take never waits on one: it refuses an
+#: expired row itself.
+SWEEP_SECONDS = 30.0
+_last_sweep: dict[str, float] = {}
+
+
+class PendingFull(Exception):
+    """Every slot of a pending table holds a live row."""
+
+
+def _supports_returning(db) -> bool:
+    """Whether ``DELETE ... RETURNING`` runs here: PostgreSQL always, SQLite
+    from 3.35."""
+    if db.get_bind().dialect.name != "sqlite":
+        return True
+    import sqlite3
+
+    return sqlite3.sqlite_version_info >= (3, 35, 0)
+
+
+def _room(db, model, *, now: float) -> bool:
+    """Whether a pending table can take one more row.
+
+    Expired rows are swept (throttled), and past the cap they are swept at
+    once; a live row is never dropped. False when the table is full of them.
+    """
+    name = model.__tablename__
+    if now - _last_sweep.get(name, 0.0) >= SWEEP_SECONDS:
+        _last_sweep[name] = now
+        db.execute(delete(model).where(model.expires_at <= now))
+    count = db.execute(select(func.count()).select_from(model)).scalar() or 0
+    if count >= MAX_PENDING:
+        db.execute(delete(model).where(model.expires_at <= now))
+        count = db.execute(select(func.count()).select_from(model)).scalar() or 0
+    return count < MAX_PENDING
+
+
+def _take(db, model, key_column, key_value, columns: tuple, now: float):
+    """Delete one unexpired row (``expires_at > now``) by key and return
+    ``columns``, or None.
+
+    Atomic: one ``DELETE ... RETURNING`` where the database has it, else a
+    ``SELECT`` and a ``DELETE`` whose row count must be one, in the same
+    transaction. Either way, of two callers exactly one gets the row.
+    """
+    # Expired at ``expires_at`` itself, as a token is: the fallback in
+    # :func:`redeem_code` clears ``<= now``, so every row is one or the other.
+    where = (key_column == key_value, model.expires_at > now)
+    if _supports_returning(db):
+        row = db.execute(delete(model).where(*where).returning(*columns)).first()
+        return None if row is None else tuple(row)
+    row = db.execute(select(*columns).where(*where)).first()
+    if row is None:
+        return None
+    gone = db.execute(delete(model).where(*where))
+    return tuple(row) if gone.rowcount == 1 else None
+
+
+def put_pending(
+    key: str, session_token: str, payload: dict[str, Any], ttl: float
+) -> None:
+    """Remember a consent request until it is answered or ``ttl`` passes."""
+    now = time.time()
+    with session_scope() as db:
+        room = _room(db, OAuthPending, now=now)
+        if room:
+            db.add(
+                OAuthPending(
+                    key_hash=digest(key),
+                    session_hash=digest(session_token),
+                    payload=payload,
+                    expires_at=now + ttl,
+                )
+            )
+    if not room:
+        raise PendingFull("too many authorisations are waiting")
+
+
+def take_pending(key: str) -> tuple[str, dict[str, Any]] | None:
+    """The request and its session's digest, once; None when absent or expired."""
+    with session_scope() as db:
+        row = _take(
+            db,
+            OAuthPending,
+            OAuthPending.key_hash,
+            digest(key),
+            (OAuthPending.session_hash, OAuthPending.payload),
+            time.time(),
+        )
+    return None if row is None else (row[0], dict(row[1] or {}))
+
+
+def put_login(state: str, nonce: str, return_to: str, ttl: float) -> None:
+    now = time.time()
+    with session_scope() as db:
+        room = _room(db, AuthPending, now=now)
+        if room:
+            db.add(
+                AuthPending(
+                    state_hash=digest(state),
+                    nonce=nonce,
+                    return_to=return_to,
+                    expires_at=now + ttl,
+                )
+            )
+    if not room:
+        raise PendingFull("too many logins are waiting")
+
+
+def take_login(state: str) -> tuple[str, str] | None:
+    """``(nonce, return_to)`` of an issued state, once; None if unknown or old."""
+    with session_scope() as db:
+        row = _take(
+            db,
+            AuthPending,
+            AuthPending.state_hash,
+            digest(state),
+            (AuthPending.nonce, AuthPending.return_to),
+            time.time(),
+        )
+    return None if row is None else (row[0], row[1] or "")
+
+
 def clear() -> None:
     """Every row, for tests."""
+    _last_sweep.clear()
     with session_scope() as db:
-        for model in (OAuthToken, OAuthCode, OAuthClient):
+        for model in (OAuthToken, OAuthCode, OAuthClient, OAuthPending, AuthPending):
             db.execute(delete(model))
 
 
 __all__ = [
+    "AuthPending",
     "OAuthClient",
+    "OAuthPending",
+    "PendingFull",
     "OAuthCode",
     "OAuthToken",
     "access_token",
@@ -416,9 +615,13 @@ __all__ = [
     "grants",
     "issue_code",
     "issue_tokens",
+    "put_login",
+    "put_pending",
     "redeem_code",
     "revoke_client",
     "revoke_token",
     "rotate_refresh",
     "save_client",
+    "take_login",
+    "take_pending",
 ]

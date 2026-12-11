@@ -20,6 +20,7 @@
 //! same defect the pre-flight had to grow a special case for.
 
 use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -27,8 +28,10 @@ use super::bounded;
 use std::collections::HashMap;
 
 use crate::proto::{
-    BuddyInfo, DiskStat, GpuProcess, GpuStat, MemoryStat, NodeStats, PressureStat, PsiLine,
+    BuddyInfo, DiskStat, GetNodeStats, GpuProcess, GpuStat, HubSpace, MemoryStat, NodeStats,
+    PressureStat, PsiLine, StallSummary,
 };
+use spark_pulse_helper::proto::{GpuSample, StallSummaries};
 
 /// How long `nvidia-smi` may run before it is killed and reported unavailable.
 ///
@@ -74,6 +77,57 @@ fn wants(include: &[String], section: &str) -> bool {
     include.is_empty() || include.iter().any(|s| s == section)
 }
 
+/// [`collect`], and the helper's stall summaries when `stalls` is named (#256).
+///
+/// `stalls` is opt-in like `proc_pressure`: an empty mask is the call as it was.
+/// The summaries come from the helper's eBPF probe through its socket; a helper
+/// that is absent, or whose probe is not attached, is reported in
+/// `unavailable` as `stalls: <reason>` and leaves the list empty, which the
+/// control plane reads as unknown and never as a quiet node.
+pub fn collect_with_stalls(request: &GetNodeStats, paths: &super::helper::Paths) -> NodeStats {
+    let mut stats = collect(&request.include);
+    if request.include.iter().any(|s| s == "stalls") {
+        apply_stalls(
+            &mut stats,
+            super::helper::read_stalls(paths, request.stall_event_ms),
+        );
+    }
+    stats
+}
+
+/// Put a helper answer (or its absence) on the stats.
+pub fn apply_stalls(stats: &mut NodeStats, answer: Result<StallSummaries, String>) {
+    match answer {
+        Ok(read) => {
+            stats.stalls = read
+                .summaries
+                .into_iter()
+                .map(|s| StallSummary {
+                    container_id: s.container_id,
+                    kind: s.kind,
+                    count: s.count,
+                    total_ns: s.total_ns,
+                    buckets: s.buckets,
+                })
+                .collect();
+            stats.stalls_window_seconds = read.window_seconds;
+            // Reclaim answered; say what did not, so it never reads as a zero.
+            if !read.compaction_unavailable.is_empty() {
+                stats.unavailable.push(format!(
+                    "stalls: compaction: {}",
+                    read.compaction_unavailable
+                ));
+            }
+            if !read.degraded.is_empty() {
+                stats
+                    .unavailable
+                    .push(format!("stalls: degraded: {}", read.degraded));
+            }
+        }
+        Err(reason) => stats.unavailable.push(format!("stalls: {reason}")),
+    }
+}
+
 /// Read the sections named in `include` (empty reads everything).
 ///
 /// A section that is not named is not read and starts nothing: a sampler that
@@ -82,24 +136,10 @@ fn wants(include: &[String], section: &str) -> bool {
 pub fn collect(include: &[String]) -> NodeStats {
     let mut unavailable = Vec::new();
 
-    let (gpus, processes) = if wants(include, "gpus") {
-        let gpus = match nvidia_smi(&["--query-gpu", GPU_QUERY]) {
-            Ok(rows) => rows.iter().filter_map(|row| gpu_from(row)).collect(),
-            Err(reason) => {
-                unavailable.push(format!("GPUs: {reason}"));
-                Vec::new()
-            }
-        };
-        let processes = match nvidia_smi(&["--query-compute-apps", PROCESS_QUERY]) {
-            Ok(rows) => rows.iter().filter_map(|row| process_from(row)).collect(),
-            Err(reason) => {
-                unavailable.push(format!("GPU processes: {reason}"));
-                Vec::new()
-            }
-        };
-        (gpus, processes)
+    let (gpus, processes, gpu_source, gpu_source_detail) = if wants(include, "gpus") {
+        read_gpus(&mut unavailable, || super::gpu_sensor::global().sample())
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), String::new(), String::new())
     };
 
     let memory = if wants(include, "memory") {
@@ -176,6 +216,8 @@ pub fn collect(include: &[String]) -> NodeStats {
     );
 
     NodeStats {
+        gpu_source,
+        gpu_source_detail,
         gpus,
         memory,
         buddy,
@@ -186,7 +228,128 @@ pub fn collect(include: &[String]) -> NodeStats {
         pressure,
         vm_counters,
         unavailable,
+        stalls: Vec::new(),
+        stalls_window_seconds: 0,
+        hub: if wants(include, "hub") {
+            hub_space()
+        } else {
+            None
+        },
     }
+}
+
+/// The GPUs and their processes, and which reader answered (`gpu_source`).
+///
+/// NVML through the supervised sensor first: typed calls, no process spawn per
+/// poll. When the sensor cannot answer (no sibling binary, the library does not
+/// load, `Nvml::init` fails, it hung or crashed) the reason goes on
+/// `unavailable` and `nvidia-smi` is asked instead, so a node with a driver but
+/// no sensor reads exactly as it did before the sensor existed. With neither:
+/// no GPUs, one more line, source `none`, never a panic.
+fn read_gpus(
+    unavailable: &mut Vec<String>,
+    sensor: impl FnOnce() -> Result<GpuSample, super::gpu_sensor::Fault>,
+) -> (Vec<GpuStat>, Vec<GpuProcess>, String, String) {
+    match sensor() {
+        Ok(sample) => {
+            // A call that failed (not one the device does not support) leaves
+            // its field absent and is said here.
+            unavailable.extend(sample.problems.iter().map(|p| format!("GPUs: {p}")));
+            let (gpus, processes) = from_sample(sample);
+            (gpus, processes, "nvml".to_string(), String::new())
+        }
+        // A driver that stopped answering would block `nvidia-smi` for its own
+        // timeout too: report it and ask nobody else this poll.
+        Err(fault) if fault.hung => {
+            unavailable.push(format!("GPUs: NVML sensor: {}", fault.reason));
+            (Vec::new(), Vec::new(), "none".to_string(), fault.reason)
+        }
+        Err(fault) => {
+            let (gpus, processes, answered) = read_gpus_smi(unavailable);
+            if answered {
+                // The fallback works, so this is not a warning: a node
+                // without the helper would show one forever.
+                (gpus, processes, "nvidia-smi".to_string(), fault.reason)
+            } else {
+                unavailable.push(format!("GPUs: NVML sensor: {}", fault.reason));
+                (gpus, processes, "none".to_string(), fault.reason)
+            }
+        }
+    }
+}
+
+/// The `nvidia-smi` path. `true` when it answered the GPU query.
+fn read_gpus_smi(unavailable: &mut Vec<String>) -> (Vec<GpuStat>, Vec<GpuProcess>, bool) {
+    let mut answered = true;
+    let gpus = match nvidia_smi(&["--query-gpu", GPU_QUERY]) {
+        Ok(rows) => rows.iter().filter_map(|row| gpu_from(row)).collect(),
+        Err(reason) => {
+            unavailable.push(format!("GPUs: {reason}"));
+            answered = false;
+            Vec::new()
+        }
+    };
+    let processes = match nvidia_smi(&["--query-compute-apps", PROCESS_QUERY]) {
+        Ok(rows) => rows.iter().filter_map(|row| process_from(row)).collect(),
+        Err(reason) => {
+            unavailable.push(format!("GPU processes: {reason}"));
+            Vec::new()
+        }
+    };
+    (gpus, processes, answered)
+}
+
+/// A sensor sample as the protocol's own stats. Every optional stays optional;
+/// the driver's versions, which NVML reads once for the machine, go on every
+/// GPU, and an empty one is absent.
+pub(crate) fn from_sample(sample: GpuSample) -> (Vec<GpuStat>, Vec<GpuProcess>) {
+    let present = |v: &str| (!v.is_empty()).then(|| v.to_string());
+    let driver_version = present(&sample.driver_version);
+    let cuda_driver_version = present(&sample.cuda_driver_version);
+    let gpus = sample
+        .gpus
+        .into_iter()
+        .map(|g| GpuStat {
+            index: g.index,
+            name: g.name,
+            uuid: g.uuid,
+            memory_total_bytes: g.memory_total_bytes,
+            memory_used_bytes: g.memory_used_bytes,
+            memory_free_bytes: g.memory_free_bytes,
+            utilization_percent: g.utilization_percent,
+            temperature_celsius: g.temperature_celsius,
+            power_watts: g.power_watts,
+            power_limit_watts: g.power_limit_watts,
+            graphics_clock_mhz: g.graphics_clock_mhz,
+            graphics_clock_max_mhz: g.graphics_clock_max_mhz,
+            sm_clock_mhz: g.sm_clock_mhz,
+            sm_clock_max_mhz: g.sm_clock_max_mhz,
+            video_clock_mhz: g.video_clock_mhz,
+            video_clock_max_mhz: g.video_clock_max_mhz,
+            mem_clock_mhz: g.mem_clock_mhz,
+            mem_clock_max_mhz: g.mem_clock_max_mhz,
+            performance_state: g.performance_state,
+            throttle_reasons: g.throttle_reasons,
+            ecc_corrected: g.ecc_corrected,
+            ecc_uncorrected: g.ecc_uncorrected,
+            energy_millijoules: g.energy_millijoules,
+            pcie_gen: g.pcie_gen,
+            pcie_width: g.pcie_width,
+            driver_version: driver_version.clone(),
+            cuda_driver_version: cuda_driver_version.clone(),
+        })
+        .collect();
+    let processes = sample
+        .processes
+        .into_iter()
+        .map(|p| GpuProcess {
+            pid: p.pid,
+            name: p.name,
+            used_memory_bytes: p.used_memory_bytes,
+            container_id: container_of(p.pid).unwrap_or_default(),
+        })
+        .collect();
+    (gpus, processes)
 }
 
 /// `/proc/pressure/memory`: `some avg10=0.00 avg60=0.00 avg300=0.00 total=0`
@@ -306,6 +469,8 @@ fn gpu_from(row: &[String]) -> Option<GpuStat> {
         temperature_celsius: number(row.get(7)),
         power_watts: number(row.get(8)),
         power_limit_watts: number(row.get(9)),
+        // The rest is the NVML sensor's alone.
+        ..GpuStat::default()
     })
 }
 
@@ -425,6 +590,47 @@ fn disk(mount: &str) -> Option<DiskStat> {
     })
 }
 
+/// Where the Hugging Face hub cache is: `HF_HUB_CACHE`, else `$HF_HOME/hub`,
+/// else `~/.cache/huggingface/hub` (what the engine containers bind).
+fn hub_dir() -> Option<PathBuf> {
+    let from_env = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(dir) = from_env("HF_HUB_CACHE") {
+        return Some(PathBuf::from(dir));
+    }
+    if let Some(home) = from_env("HF_HOME") {
+        return Some(PathBuf::from(home).join("hub"));
+    }
+    super::cache::home_dir().map(|h| h.join(".cache/huggingface/hub"))
+}
+
+/// The room on the filesystem the hub cache sits on, read with `statvfs` of the
+/// directory or its nearest existing parent (it may not have been made yet).
+fn hub_space() -> Option<HubSpace> {
+    let dir = hub_dir()?;
+    let mut probe = dir.as_path();
+    while !probe.exists() {
+        probe = probe.parent()?;
+    }
+    let path = std::ffi::CString::new(probe.as_os_str().as_encoded_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` is a valid NUL-terminated string and `stat` a zeroed
+    // `statvfs` the call fills in.
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    let block = stat.f_frsize as u64;
+    Some(HubSpace {
+        path: dir.to_string_lossy().to_string(),
+        total_bytes: stat.f_blocks as u64 * block,
+        free_bytes: stat.f_bavail as u64 * block,
+    })
+}
+
 fn num_cpus() -> u32 {
     std::thread::available_parallelism()
         .map(|n| n.get() as u32)
@@ -460,6 +666,10 @@ mod tests {
         assert_eq!(gpu.temperature_celsius, Some(41.0));
         assert_eq!(gpu.power_watts, None);
         assert_eq!(gpu.power_limit_watts, None);
+        // NVML's fields are not read through nvidia-smi: absent, not zero.
+        assert_eq!(gpu.graphics_clock_mhz, None);
+        assert_eq!(gpu.throttle_reasons, None);
+        assert_eq!(gpu.energy_millijoules, None);
     }
 
     #[test]
@@ -585,6 +795,176 @@ mod tests {
         assert!(stats.memory.is_none() && stats.buddy.is_none());
         assert!(stats.disks.is_empty());
         assert_eq!(stats.cpu_count, 0);
+        assert!(!stats.unavailable.iter().any(|u| u.starts_with("GPUs")));
+    }
+
+    #[test]
+    fn helper_stalls_become_stats_and_a_missing_probe_is_a_reason_not_a_zero() {
+        let mut stats = NodeStats::default();
+        apply_stalls(
+            &mut stats,
+            Ok(StallSummaries {
+                summaries: vec![spark_pulse_helper::proto::StallSummary {
+                    container_id: "abc123abc123".into(),
+                    kind: "compaction".into(),
+                    count: 4,
+                    total_ns: 9_000_000,
+                    buckets: vec![0, 0, 4],
+                }],
+                window_seconds: 60,
+                unavailable: String::new(),
+                compaction_unavailable: "compaction stalls are not measured: x".into(),
+                degraded: "threshold".into(),
+            }),
+        );
+        assert_eq!(
+            stats.unavailable,
+            vec![
+                "stalls: compaction: compaction stalls are not measured: x",
+                "stalls: degraded: threshold"
+            ]
+        );
+        stats.unavailable.clear();
+        assert_eq!(stats.stalls.len(), 1);
+        assert_eq!(stats.stalls[0].kind, "compaction");
+        assert_eq!(stats.stalls[0].buckets, vec![0, 0, 4]);
+        assert_eq!(stats.stalls_window_seconds, 60);
+        assert!(stats.unavailable.is_empty());
+
+        let mut none = NodeStats::default();
+        apply_stalls(&mut none, Err("this kernel has no BTF".to_string()));
+        assert!(none.stalls.is_empty());
+        assert_eq!(none.unavailable, vec!["stalls: this kernel has no BTF"]);
+    }
+
+    #[test]
+    fn stalls_are_read_only_when_named_and_a_node_with_no_helper_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = super::super::helper::Paths {
+            serve: dir.path().join("helper.sock"),
+            actions: dir.path().join("actions.sock"),
+            caches: dir.path().join("caches.sock"),
+            binary: dir.path().join("spark-pulse-helper"),
+        };
+        // Not named: no helper is asked, nothing is said about stalls.
+        let quiet = collect_with_stalls(
+            &GetNodeStats {
+                include: vec!["proc_pressure".to_string()],
+                stall_event_ms: 0,
+            },
+            &paths,
+        );
+        assert!(!quiet.unavailable.iter().any(|u| u.starts_with("stalls")));
+        // Named, and nothing is listening: the reason, and no summaries.
+        let asked = collect_with_stalls(
+            &GetNodeStats {
+                include: vec!["stalls".to_string()],
+                stall_event_ms: 500,
+            },
+            &paths,
+        );
+        assert!(asked.stalls.is_empty());
+        assert!(
+            asked.unavailable.iter().any(|u| u.starts_with("stalls: ")),
+            "{:?}",
+            asked.unavailable
+        );
+        assert!(asked.gpus.is_empty() && asked.memory.is_none());
+    }
+
+    fn sample_of(gpu_name: &str) -> GpuSample {
+        use spark_pulse_helper::proto::{SensorGpu, SensorProcess, ThrottleReasons};
+        GpuSample {
+            driver_version: "580.159.03".into(),
+            cuda_driver_version: "13.0".into(),
+            gpus: vec![SensorGpu {
+                name: gpu_name.into(),
+                temperature_celsius: Some(57.0),
+                graphics_clock_mhz: Some(2405),
+                performance_state: Some("P0".into()),
+                throttle_reasons: Some(ThrottleReasons { active: vec![] }),
+                ..Default::default()
+            }],
+            processes: vec![SensorProcess {
+                pid: 1,
+                name: "engine".into(),
+                used_memory_bytes: None,
+                gpu_index: 0,
+            }],
+            problems: vec!["GPU 0 power: GPU is lost".into()],
+        }
+    }
+
+    use super::super::gpu_sensor::Fault;
+
+    #[test]
+    fn a_sensor_answer_is_nvml_and_keeps_absent_fields_absent() {
+        let mut unavailable = Vec::new();
+        let (gpus, processes, source, detail) =
+            read_gpus(&mut unavailable, || Ok(sample_of("NVIDIA GB10")));
+        assert_eq!(source, "nvml");
+        assert_eq!(detail, "");
+        assert_eq!(gpus[0].name, "NVIDIA GB10");
+        assert_eq!(gpus[0].memory_total_bytes, None);
+        assert_eq!(gpus[0].power_limit_watts, None);
+        assert_eq!(gpus[0].temperature_celsius, Some(57.0));
+        assert_eq!(gpus[0].graphics_clock_mhz, Some(2405));
+        assert_eq!(gpus[0].mem_clock_mhz, None);
+        assert_eq!(gpus[0].performance_state.as_deref(), Some("P0"));
+        // Measured with none active stays a present, empty list.
+        assert!(gpus[0]
+            .throttle_reasons
+            .as_ref()
+            .is_some_and(|r| r.active.is_empty()));
+        assert_eq!(gpus[0].ecc_corrected, None);
+        assert_eq!(gpus[0].pcie_gen, None);
+        assert_eq!(gpus[0].driver_version.as_deref(), Some("580.159.03"));
+        assert_eq!(gpus[0].cuda_driver_version.as_deref(), Some("13.0"));
+        assert_eq!(processes[0].used_memory_bytes, None);
+        // A failed call is said; nothing else is.
+        assert_eq!(unavailable, vec!["GPUs: GPU 0 power: GPU is lost"]);
+    }
+
+    #[test]
+    fn a_missing_sensor_is_a_detail_not_a_warning_while_nvidia_smi_answers() {
+        let mut unavailable = Vec::new();
+        let (_g, _p, source, detail) = read_gpus(&mut unavailable, || {
+            Err(Fault {
+                reason: "not beside the agent".into(),
+                hung: false,
+            })
+        });
+        assert_eq!(detail, "not beside the agent");
+        if source == "nvidia-smi" {
+            assert!(unavailable.is_empty(), "{unavailable:?}");
+        } else {
+            // No nvidia-smi on this machine: neither reader works, so it is said.
+            assert_eq!(source, "none");
+            assert!(unavailable
+                .iter()
+                .any(|u| u == "GPUs: NVML sensor: not beside the agent"));
+        }
+    }
+
+    #[test]
+    fn a_hung_sensor_skips_the_fallback_and_says_so() {
+        let mut unavailable = Vec::new();
+        let (gpus, _p, source, _d) = read_gpus(&mut unavailable, || {
+            Err(Fault {
+                reason: "hung".into(),
+                hung: true,
+            })
+        });
+        assert!(gpus.is_empty());
+        assert_eq!(source, "none");
+        assert_eq!(unavailable, vec!["GPUs: NVML sensor: hung"]);
+    }
+
+    #[test]
+    fn gpus_not_asked_for_start_no_reader_and_name_no_source() {
+        let stats = collect(&["load".to_string()]);
+        assert!(stats.gpus.is_empty());
+        assert_eq!(stats.gpu_source, "");
         assert!(!stats.unavailable.iter().any(|u| u.starts_with("GPUs")));
     }
 }

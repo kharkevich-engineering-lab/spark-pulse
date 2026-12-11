@@ -240,3 +240,25 @@ class TestKillGpuProcess:
         assert response.status_code == 200
         assert response.json()["killed"] is False
         assert "10.0.0.11" in response.json()["error"]
+
+
+class TestControlOnly:
+    """`control_plane.agent: off`: peers are asked, this machine is not (#279)."""
+
+    @pytest.fixture(autouse=True)
+    def off(self, monkeypatch):
+        from spark_pulse.mock import node_registry
+
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        node_registry.reset()
+        yield
+        monkeypatch.delenv("SPARK_PULSE_CONTROL_AGENT")
+        node_registry.reset()
+
+    def test_memory_covers_the_peers_alone(self, client):
+        nodes = client.get("/api/memory").json()["nodes"]
+        assert nodes and not any(n["is_control_plane"] for n in nodes)
+
+    def test_cache_covers_the_peers_alone(self, client):
+        nodes = client.get("/api/cache").json()["nodes"]
+        assert nodes and not any(n["is_control_plane"] for n in nodes)

@@ -6,8 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Literal
-
+from typing import Any, Literal
 
 SERVICE_NAME = "spark-pulse.service"
 ServiceScope = Literal["system", "user"]
@@ -23,16 +22,15 @@ ServiceScope = Literal["system", "user"]
 _SYSTEM_SERVICE_TEMPLATE = """\
 [Unit]
 Description=Spark Pulse Web UI
-After=network.target docker.service
-Requires=docker.service
-
+After=network.target{docker_after}
+{docker_requires}
 [Service]
 Type=simple
 User={user}
 WorkingDirectory={work_dir}
 EnvironmentFile={env_file}
 Environment=SPARK_PULSE_BIND_HOST={host}
-ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
+{control_env}ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal
@@ -48,14 +46,14 @@ WantedBy=multi-user.target
 _USER_SERVICE_TEMPLATE = """\
 [Unit]
 Description=Spark Pulse Web UI
-After=network.target docker.service
+After=network.target{docker_after}
 
 [Service]
 Type=simple
 WorkingDirectory={work_dir}
 EnvironmentFile={env_file}
 Environment=SPARK_PULSE_BIND_HOST={host}
-ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
+{control_env}ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal
@@ -82,6 +80,148 @@ def _get_service_dir(scope: ServiceScope = "system") -> Path:
     if scope == "user":
         return Path.home() / ".local" / "share" / "spark-pulse"
     return Path("/var/lib/spark-pulse")
+
+
+def default_service_user() -> str:
+    """The service user when none is named: the invoking user, else ``spark``."""
+    return os.environ.get("USER", "spark")
+
+
+def _home_of(user: str | None) -> Path:
+    """The home of ``user``; the invoking user's is ``Path.home()``, as everywhere else."""
+    if not user:
+        return Path.home()
+    try:
+        import getpass
+
+        if user == getpass.getuser():
+            return Path.home()
+    except Exception:  # noqa: BLE001 — fall through to the account database
+        pass
+    try:
+        import pwd
+
+        return Path(pwd.getpwnam(user).pw_dir)
+    except (ImportError, KeyError) as exc:
+        # Never the invoking user's home: that would write another account's
+        # settings under the wrong owner.
+        raise SettingsFileError(
+            f"cannot find the account '{user}' to locate its settings.json; "
+            "name an existing --service-user"
+        ) from exc
+
+
+def _settings_path(user: str | None) -> Path:
+    """``settings.json`` in the service user's home, else this user's."""
+    return _home_of(user) / ".config" / "spark-pulse" / "settings.json"
+
+
+class SettingsFileError(RuntimeError):
+    """A settings.json this module will not overwrite."""
+
+
+def read_control_only(user: str | None) -> bool:
+    """Whether the service user's settings.json says ``control_plane.agent: off``.
+
+    Read with config's own parser, so every spelling it accepts means the same
+    here. A missing or unreadable file is not control-only.
+    """
+    import json
+
+    from spark_pulse.config import parse_control_agent
+
+    try:
+        data = json.loads(_settings_path(user).read_text())
+    except (OSError, ValueError):
+        return False
+    block = data.get("control_plane") if isinstance(data, dict) else None
+    agent = block.get("agent") if isinstance(block, dict) else None
+    return parse_control_agent(agent) == "off"
+
+
+def persist_control_only(user: str | None, on: bool) -> None:
+    """Write (or clear) ``control_plane.agent`` in the service user's settings.json.
+
+    Starts from an empty document only when the file does not exist. A file
+    that cannot be read or parsed raises :class:`SettingsFileError` naming it,
+    because rewriting it would discard every other setting. The write is
+    atomic (temp file, ``os.replace``), keeping an existing file's mode and
+    owner; a new one is 0600 and the service user's, as are any directories
+    this had to create.
+    """
+    import json
+    import tempfile
+
+    path = _settings_path(user)
+    if path.is_symlink():
+        path = path.resolve()  # replace the target, never the link
+    existing = None
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        data: Any = {}
+    except OSError as exc:
+        raise SettingsFileError(f"cannot read {path}: {exc}") from exc
+    else:
+        existing = path.stat()
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            raise SettingsFileError(
+                f"{path} is not valid JSON ({exc}); fix or remove it, then retry"
+            ) from exc
+        if not isinstance(data, dict):
+            raise SettingsFileError(
+                f"{path} does not hold a JSON object; fix or remove it, then retry"
+            )
+    block = (
+        data.get("control_plane") if isinstance(data.get("control_plane"), dict) else {}
+    )
+    if on:
+        block["agent"] = "off"
+        data["control_plane"] = block
+    else:
+        block.pop("agent", None)
+        if block:
+            data["control_plane"] = block
+        else:
+            data.pop("control_plane", None)
+    created: list[Path] = []
+    directory = path.parent
+    while not directory.exists():
+        created.append(directory)
+        directory = directory.parent
+    owner: tuple[int, int] | None = None
+    if existing is not None:
+        owner = (existing.st_uid, existing.st_gid)
+    elif user:
+        try:
+            import pwd
+
+            entry = pwd.getpwnam(user)
+            owner = (entry.pw_uid, entry.pw_gid)
+        except (ImportError, KeyError):
+            owner = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".settings-")
+        try:
+            with os.fdopen(fd, "w") as handle:
+                handle.write(json.dumps(data, indent=2))
+            os.chmod(tmp, (existing.st_mode & 0o777) if existing else 0o600)
+            if owner is not None:
+                try:
+                    for made in created:
+                        os.chown(made, *owner)
+                    os.chown(tmp, *owner)
+                except PermissionError:
+                    pass
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+    except OSError as exc:
+        raise SettingsFileError(f"cannot write {path}: {exc}") from exc
 
 
 def _get_env_file(scope: ServiceScope = "system") -> Path:
@@ -116,11 +256,21 @@ def _render_service_content(
     host: str,
     port: int,
     data_dir: Path,
+    control_only: bool = False,
 ) -> str:
-    """Render systemd unit content for system or user scope."""
+    """Render systemd unit content for system or user scope.
+
+    ``control_only`` writes ``SPARK_PULSE_CONTROL_AGENT=off`` into the unit and
+    drops the dependency on Docker, which that machine need not have.
+    """
     template = _USER_SERVICE_TEMPLATE if scope == "user" else _SYSTEM_SERVICE_TEMPLATE
     return template.format(
         user=user,
+        docker_after="" if control_only else " docker.service",
+        docker_requires="" if control_only else "Requires=docker.service\n",
+        control_env=(
+            "Environment=SPARK_PULSE_CONTROL_AGENT=off\n" if control_only else ""
+        ),
         work_dir=str(work_dir),
         python_exe=sys.executable,
         host=host,
@@ -130,16 +280,179 @@ def _render_service_content(
     )
 
 
+ROLE_ENV = "SPARK_PULSE_ROLE"
+ROLES = ("both", "control", "agent")
+#: What an agent-only install leaves: the agent's own user unit (the agent's
+#: ``render::UNIT_NAME``), which ``status`` looks for when no env file says.
+AGENT_UNIT_NAME = "spark-pulse-agent.service"
+
+
+#: The env keys a control-plane role owns; a reinstall without ``--role`` keeps them.
+ROLE_ENV_KEYS = (
+    ROLE_ENV,
+    "SPARK_PULSE_DATABASE_URL",
+    "SPARK_PULSE_CLUSTER_KEY_FILE",
+    "SPARK_PULSE_ADVERTISE_URL",
+    "SPARK_PULSE_REPLICA",
+)
+#: What systemd's ``EnvironmentFile=`` would split, expand or strip.
+_NEEDS_QUOTES = set(" \t\"'\\#;$")
+
+
+def render_env_line(key: str, value: str) -> str:
+    """``KEY=value`` for ``EnvironmentFile=``.
+
+    A value with whitespace, a quote, a backslash or a comment character is
+    written in double quotes with ``\\`` and ``\"`` escaped, which is how
+    systemd reads it back; a newline is refused (it would start another line).
+    """
+    if "\n" in value or "\r" in value or "\0" in value:
+        raise ValueError(f"{key} may not contain a newline")
+    if value and not (_NEEDS_QUOTES & set(value)):
+        return f"{key}={value}\n"
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'{key}="{escaped}"\n'
+
+
+def parse_env_value(raw: str) -> str:
+    """The inverse of :func:`render_env_line`'s value."""
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] == '"':
+        out, i, body = [], 0, raw[1:-1]
+        while i < len(body):
+            if body[i] == "\\" and i + 1 < len(body):
+                i += 1
+            out.append(body[i])
+            i += 1
+        return "".join(out)
+    return raw
+
+
+def read_env_values(scope: ServiceScope = "system") -> dict[str, str]:
+    """The role's own keys from this scope's env file; ``{}`` when it has none."""
+    try:
+        text = _get_env_file(scope).read_text()
+    except OSError:
+        return {}
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() in ROLE_ENV_KEYS:
+            found[key.strip()] = parse_env_value(value)
+    return found
+
+
+def _same_path(a: str, b: str) -> bool:
+    """Equal absolute paths after ``normpath``. systemd's ``EnvironmentFile``
+    expands neither ``~`` nor a relative path, so one is never a match."""
+    if not (os.path.isabs(a) and os.path.isabs(b)):
+        return False
+    return os.path.normpath(a) == os.path.normpath(b)
+
+
+def point_cluster_key(old: str, new: str) -> tuple[list[Path], list[Path], list[Path]]:
+    """Point ``SPARK_PULSE_CLUSTER_KEY_FILE`` in the env files at ``new`` (#442).
+
+    Only a line whose value resolves to the same path as ``old`` is rewritten.
+    Returns ``(changed, failed, unmatched)``: a file this user may not write is
+    reported, never forced, and a file that sets the variable to something
+    else, a relative one and one starting with ``~`` included (systemd expands
+    neither), is listed so the operator can say where it points.
+    """
+    changed: list[Path] = []
+    failed: list[Path] = []
+    unmatched: list[Path] = []
+    for scope in ("system", "user"):
+        path = _get_env_file(scope)
+        try:
+            lines = path.read_text().splitlines(keepends=True)
+        except OSError:
+            continue
+        out, hit, other = [], False, False
+        for line in lines:
+            key, _, value = line.partition("=")
+            named = key.strip() == "SPARK_PULSE_CLUSTER_KEY_FILE"
+            if named and _same_path(parse_env_value(value), old):
+                out.append(render_env_line(key.strip(), new))
+                hit = True
+            else:
+                other = other or named
+                out.append(line)
+        if not hit:
+            if other:
+                unmatched.append(path)
+            continue
+        try:
+            _write_env_file(path, "".join(out), private=True, system=scope == "system")
+            changed.append(path)
+        except OSError:
+            failed.append(path)
+    return changed, failed, unmatched
+
+
+def _write_env_file(path: Path, content: str, *, private: bool, system: bool) -> None:
+    """Write the env file and set its mode explicitly, whatever it was before.
+
+    0600 when it holds a secret (a database URL) and for a user-scope file;
+    0644 for a system file without one. Created 0600, so it is never readable
+    before the mode is set.
+    """
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        os.fchmod(handle.fileno(), 0o600 if private or not system else 0o644)
+        handle.write(content)
+
+
+def read_role(scope: ServiceScope = "system") -> str:
+    """The role this machine was installed as, read from the env file.
+
+    ``both`` writes no role line (its env file is the one it always was), so an
+    env file without one is ``both``. The requested scope's env file answers
+    alone; the other scope's is read only when the requested one does not
+    exist, so ``status --user`` never prints a role from a leftover system
+    file beside the user unit's state. With no env file at all, an agent unit
+    in the user's systemd directory is ``agent``; otherwise ``both``.
+    """
+    for candidate in dict.fromkeys((scope, "system", "user")):
+        try:
+            text = _get_env_file(candidate).read_text()
+        except OSError:
+            continue
+        for line in text.splitlines():
+            key, _, value = line.partition("=")
+            if key.strip() == ROLE_ENV and parse_env_value(value) in ROLES:
+                return parse_env_value(value)
+        return "both"
+    agent_unit = Path.home() / ".config" / "systemd" / "user" / AGENT_UNIT_NAME
+    return "agent" if agent_unit.exists() else "both"
+
+
 def install_systemd(
     host: str = "127.0.0.1",
     port: int = 8100,
     user: str | None = None,
     start: bool = True,
     scope: ServiceScope = "system",
-) -> None:
-    """Install the systemd service unit file and environment file."""
+    control_only: bool = False,
+    env_extra: dict[str, str] | None = None,
+) -> list[str]:
+    """Install the systemd service unit file and environment file.
+
+    ``env_extra`` is written to the env file after the port (a control-plane
+    role's database, cluster key and advertise address); a database URL can
+    carry a password, so it makes the file 0600.
+
+    A system-scope install also writes the control node's agent the same three
+    sudoers drop-ins (fabric, memory, node clean-ups) a peer's install writes
+    (:func:`spark_pulse.agent.bootstrap.write_agent_dropins`), validated with
+    ``visudo`` before they are moved into place. A user-scope install has no
+    root to write them, and says which features that costs; a control-only
+    install runs no agent here, so it writes none. Returns what the operator
+    should be told: one line per drop-in not installed, or per feature a
+    user-scope install cannot offer.
+    """
     if user is None:
-        user = os.environ.get("USER", "spark")
+        user = default_service_user()
 
     package_dir = _get_package_dir()
     work_dir = _get_service_dir(scope)
@@ -155,9 +468,18 @@ def install_systemd(
 
     # Create env file
     env_content = ENV_TEMPLATE.format(port=port)
-    env_file.write_text(env_content)
-    if scope == "system":
-        env_file.chmod(0o644)
+    if control_only:
+        # The EnvironmentFile is read after Environment=, so it is the file that
+        # has to say it for a hand-edited unit or a later reinstall to agree.
+        env_content += "SPARK_PULSE_CONTROL_AGENT=off\n"
+    for key, value in (env_extra or {}).items():
+        env_content += render_env_line(key, value)
+    _write_env_file(
+        env_file,
+        env_content,
+        private="SPARK_PULSE_DATABASE_URL" in (env_extra or {}),
+        system=scope == "system",
+    )
 
     # Create service unit
     service_content = _render_service_content(
@@ -168,6 +490,7 @@ def install_systemd(
         host=host,
         port=port,
         data_dir=data_dir,
+        control_only=control_only,
     )
     service_file = unit_dir / SERVICE_NAME
     service_file.write_text(service_content)
@@ -178,12 +501,38 @@ def install_systemd(
     _run_cmd(_systemctl_cmd(["daemon-reload"], scope=scope))
     _run_cmd(_systemctl_cmd(["enable", SERVICE_NAME], scope=scope))
 
+    notes = [] if control_only else _agent_privilege_notes(user, scope)
+
     if start:
         _run_cmd(_systemctl_cmd(["start", SERVICE_NAME], scope=scope))
+    return notes
 
 
-def uninstall_systemd(scope: ServiceScope = "system") -> None:
-    """Remove the systemd service unit and env file."""
+def _agent_privilege_notes(user: str, scope: ServiceScope) -> list[str]:
+    """Write the agent's sudoers drop-ins (system scope) or say what a user
+    scope cannot do, as lines for the operator."""
+    from spark_pulse.agent import bootstrap
+
+    if scope == "user":
+        features = ", ".join(d.feature for d in bootstrap.SUDOERS_DROPINS)
+        return [
+            "A user-scope install cannot write /etc/sudoers.d, so this machine's "
+            f"agent cannot do these without a password: {features}. "
+            "Run 'sudo spark-pulse install' for a system install to enable them."
+        ]
+    features = {d.name: d.feature for d in bootstrap.SUDOERS_DROPINS}
+    return [
+        f"Not installed: {result.path} ({result.reason}); this machine's agent "
+        f"cannot {features[result.name]} until it is."
+        for result in bootstrap.write_agent_dropins(user)
+        if not result.written
+    ]
+
+
+def uninstall_systemd(scope: ServiceScope = "system") -> list[str]:
+    """Remove the systemd service unit and env file, and (system scope) the
+    sudoers drop-ins this install recorded writing. Returns a note for each
+    drop-in that could not be removed or was left because it is not ours."""
     service_file = _get_unit_dir(scope) / SERVICE_NAME
     env_file = _get_env_file(scope)
 
@@ -194,6 +543,16 @@ def uninstall_systemd(scope: ServiceScope = "system") -> None:
     for f in (service_file, env_file):
         if f.exists():
             f.unlink()
+
+    if scope == "system":
+        from spark_pulse.agent import bootstrap
+
+        return [
+            f"Left {r.path}: {r.reason}"
+            for r in bootstrap.remove_agent_dropins()
+            if not r.written
+        ]
+    return []
 
 
 def start_server(scope: ServiceScope = "system") -> None:
@@ -222,3 +581,14 @@ def get_status(scope: ServiceScope = "system") -> str:
 def _run_cmd(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
     """Run a command and return the result."""
     return subprocess.run(cmd, capture_output=True, text=True, check=check)
+
+
+def get_agent_status() -> str:
+    """The agent-only install's user unit: ``active``, ``inactive``, ``failed``…"""
+    try:
+        out = _run_cmd(
+            _systemctl_cmd(["is-active", AGENT_UNIT_NAME], scope="user"), check=False
+        ).stdout.strip()
+    except FileNotFoundError:
+        return "not-installed"
+    return out or "not installed"

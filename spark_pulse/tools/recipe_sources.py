@@ -274,6 +274,11 @@ def _engine_specs(recipe: RecipeV2) -> dict[str, dict[str, Any]]:
             "env": dict(spec.env),
             "args": spec.args_string(),
             "command": spec.command,
+            # Only when the recipe says it: a payload without the claim is the
+            # payload it always was.
+            **({"memory_gib": spec.memory_gib} if spec.memory_gib else {}),
+            # The same rule: a recipe without stages serves the payload it did.
+            **({"stages": [dict(s) for s in spec.stages]} if spec.stages else {}),
         }
         for name, spec in recipe.engines.items()
     }
@@ -318,6 +323,10 @@ def to_payload(
             "source": source_of(recipe_id),
             "serves": recipe.serves,
         }
+        # The default engine's figure, beside its env and mods: a listing
+        # entry drops the engine blocks, and the listing is what judges fit.
+        if spec and spec.memory_gib:
+            payload["memory_gib"] = spec.memory_gib
         payload["engine_support"] = engine_support(payload)
         return payload
 
@@ -467,6 +476,16 @@ def resolve_recipe(recipe_id: str) -> dict[str, Any] | None:
 def summarize(payload: dict[str, Any], is_customized: bool) -> dict[str, Any]:
     """Reduce a full payload to a listing entry."""
     summary = {field: payload[field] for field in SUMMARY_FIELDS}
+    if payload.get("memory_gib"):
+        summary["memory_gib"] = payload["memory_gib"]
+    # What a run downloads is read off the engine's arguments, which a
+    # listing entry does not carry; the listing turns it into sizes and drops it.
+    try:
+        from spark_pulse.tools import recipe_fit
+
+        summary["download_plan"] = recipe_fit.download_plan(payload)
+    except Exception:  # noqa: BLE001 — a size is never worth a broken listing
+        summary["download_plan"] = None
     summary["is_customized"] = is_customized
     return summary
 

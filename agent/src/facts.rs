@@ -211,7 +211,7 @@ pub fn classify_interface(name: &str) -> &'static str {
 /// therefore an empty hardware fingerprint on a control plane that is a
 /// developer's machine. A fact that is right on a node and absent everywhere
 /// it can be tested is a fact nobody can test.
-fn interfaces() -> (Vec<NetworkInterface>, Vec<String>) {
+pub fn interfaces() -> (Vec<NetworkInterface>, Vec<String>) {
     let mut found: Vec<NetworkInterface> = Vec::new();
     for name in interface_names() {
         let base = Path::new("/sys/class/net").join(&name);
@@ -329,6 +329,46 @@ fn ipv4_via_getifaddrs(want: &str) -> Option<(String, u32)> {
     // SAFETY: `head` came from getifaddrs and is freed exactly once.
     unsafe { libc::freeifaddrs(head) };
     answer
+}
+
+/// Every IPv4 address a netdev holds as `address/prefix`, in the order the
+/// kernel lists them (a link-local one may come first). Unlike [`interfaces`],
+/// nothing is filtered: the doctor wants what is really there.
+pub fn ipv4_cidrs(want: &str) -> Vec<String> {
+    use std::ffi::CStr;
+    let mut found = Vec::new();
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: as in `ipv4_via_getifaddrs`: the list is freed below and every
+    // pointer is null-checked before it is read.
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return found;
+    }
+    let mut cursor = head;
+    while !cursor.is_null() {
+        let entry = unsafe { &*cursor };
+        cursor = entry.ifa_next;
+        if entry.ifa_name.is_null() || entry.ifa_addr.is_null() {
+            continue;
+        }
+        if unsafe { CStr::from_ptr(entry.ifa_name) }.to_string_lossy() != want {
+            continue;
+        }
+        if unsafe { &*entry.ifa_addr }.sa_family as i32 != libc::AF_INET {
+            continue;
+        }
+        let sin = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
+        let o = u32::from_be(sin.sin_addr.s_addr).to_be_bytes();
+        let prefix = if entry.ifa_netmask.is_null() {
+            0
+        } else {
+            let mask = unsafe { &*(entry.ifa_netmask as *const libc::sockaddr_in) };
+            u32::from_be(mask.sin_addr.s_addr).count_ones()
+        };
+        found.push(format!("{}.{}.{}.{}/{}", o[0], o[1], o[2], o[3], prefix));
+    }
+    // SAFETY: `head` came from getifaddrs and is freed exactly once.
+    unsafe { libc::freeifaddrs(head) };
+    found
 }
 
 fn board_serial() -> String {
@@ -535,7 +575,7 @@ pub fn composite_fingerprint_v2(macs: &[String], serial: &str) -> String {
     hex(Sha256::digest(text.as_bytes()))
 }
 
-fn hex(bytes: impl AsRef<[u8]>) -> String {
+pub(crate) fn hex(bytes: impl AsRef<[u8]>) -> String {
     bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -598,53 +638,159 @@ pub fn binary_sha256() -> String {
         .clone()
 }
 
-/// The helper the agent bundle delivered beside this executable, and whether
-/// it runs: `(sha256, runs)`, `("", false)` when none was staged.
+/// The helper in the stage directory, whether it runs, and why there is none:
+/// `(sha256, runs, reason)`.
 ///
-/// What the *bundle delivered*, not what runs as root; the running helper
+/// What `UpdateHelper` would install, not what runs as root; the running helper
 /// reports its own digest. Computed **once, off the heartbeat path**: the first
 /// call starts a background thread (reading the file and running `--version`
 /// can take seconds) and answers `("", false)`; the next heartbeat has the
 /// result. A self-update restarts the agent, which is when it is read again.
-pub fn helper_staged() -> (String, bool) {
-    static STAGED: OnceLock<(String, bool)> = OnceLock::new();
-    static STARTED: std::sync::Once = std::sync::Once::new();
-    STARTED.call_once(|| {
-        std::thread::spawn(|| {
-            let found = std::env::current_exe()
-                .ok()
-                .and_then(|exe| {
-                    helper_candidates(&exe)
-                        .into_iter()
-                        .find(|candidate| candidate.is_file())
-                })
-                .map(|path| inspect_helper(&path))
-                .unwrap_or_default();
-            let _ = STAGED.set(found);
-        });
+pub fn helper_staged() -> (String, bool, String) {
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::Mutex;
+
+    type Stamp = Vec<(u64, i64, i64)>;
+    struct Cache {
+        stamp: Stamp,
+        value: Option<(String, bool)>,
+        computing: bool,
+    }
+    static CACHE: Mutex<Cache> = Mutex::new(Cache {
+        stamp: Vec::new(),
+        value: None,
+        computing: false,
     });
-    STAGED.get().cloned().unwrap_or_default()
+
+    let exe = std::env::current_exe().unwrap_or_default();
+    let stage = Path::new(HELPER_STAGE_DIR);
+    // The cheap part, read every time: a stage directory created (or a set
+    // completed) after the agent started is seen on the next heartbeat.
+    if let Err(reason) = stage_problem(stage, &exe) {
+        return (String::new(), false, reason);
+    }
+    let stamp: Stamp = [HELPER_NAME.to_string(), format!("{HELPER_NAME}.meta")]
+        .iter()
+        .filter_map(|n| stage.join(n).metadata().ok())
+        .map(|m| (m.len(), m.mtime(), m.mtime_nsec()))
+        .collect();
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.stamp == stamp {
+        if let Some((sha, runs)) = &cache.value {
+            return (sha.clone(), *runs, String::new());
+        }
+    }
+    if !cache.computing {
+        // Hashing the binary and running `--version` can take seconds, so it
+        // stays off the heartbeat path and reruns only when the files change.
+        cache.computing = true;
+        cache.stamp = stamp.clone();
+        cache.value = None;
+        let binary = stage.join(HELPER_NAME);
+        std::thread::spawn(move || {
+            // A panic must not leave `computing` set for the life of the
+            // process: it would stop the stage ever being read again.
+            let found = std::panic::catch_unwind(|| inspect_helper(&binary))
+                .unwrap_or((String::new(), false));
+            let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.stamp == stamp {
+                cache.value = Some(found);
+            }
+            cache.computing = false;
+        });
+    }
+    (
+        String::new(),
+        false,
+        "the staged helper is being checked".to_string(),
+    )
 }
 
-/// Where the helper may sit relative to the agent executable `exe`, in order:
-/// the bundle layout (`bin/spark-pulse-helper` beside `bin/spark-pulse-agent`)
-/// and the wheel's layout, which the control node's own agent runs from
-/// (`spark-pulse-agent-<arch>-unknown-linux-musl` beside
-/// `spark-pulse-helper-<arch>-unknown-linux-gnu`). Pure.
-pub fn helper_candidates(exe: &Path) -> Vec<std::path::PathBuf> {
+/// Where `UpdateHelper` reads from (#250 creates it, owned by the agent user,
+/// mode 0700). The fixed names inside are `helper/src/update.rs`'s.
+pub const HELPER_STAGE_DIR: &str = "/var/lib/spark-pulse/helper-stage";
+
+/// Why the stage cannot hold a usable set right now, or `Ok`: the directory is
+/// missing or not writable by the agent, or the set is incomplete. `exe` is the
+/// agent's own executable, whose bundle sibling tells "the bundle carries no
+/// helper" from "the stage is broken". A set is the binary and its `.meta`: the
+/// signature files beside them are the helper's business (an unsigned release
+/// has none, #356).
+pub fn stage_problem(stage: &Path, exe: &Path) -> Result<(), String> {
+    let signed = bundle_has_helper(exe);
+    let unsigned = || "the bundle carries no helper".to_string();
+    if !stage.is_dir() {
+        return Err(if signed {
+            format!("the stage directory {} does not exist", stage.display())
+        } else {
+            unsigned()
+        });
+    }
+    let writable = std::ffi::CString::new(stage.as_os_str().as_encoded_bytes())
+        // SAFETY: a valid C string for the duration of the call.
+        .map(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK | libc::X_OK) } == 0)
+        .unwrap_or(false);
+    if !writable {
+        return Err(format!(
+            "the stage directory {} is not writable by the agent",
+            stage.display()
+        ));
+    }
+    let missing: Vec<String> = ["", ".meta"]
+        .iter()
+        .map(|ext| format!("{HELPER_NAME}{ext}"))
+        .filter(|n| !stage.join(n).is_file())
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else if signed {
+        Err(format!(
+            "the stage is incomplete (missing {})",
+            missing.join(", ")
+        ))
+    } else {
+        Err(unsigned())
+    }
+}
+
+/// Whether the stage holds a signature pair beside the helper (#356).
+pub fn stage_signed(stage: &Path) -> bool {
+    [".sig", ".cert"]
+        .iter()
+        .all(|ext| stage.join(format!("{HELPER_NAME}{ext}")).is_file())
+}
+
+/// What the stage directory holds: `(sha256, runs, reason)`, computed inline
+/// (the heartbeat path uses [`helper_staged`], which caches the expensive
+/// part). The digest is of the staged binary, reported only for a complete set.
+pub fn stage_state(stage: &Path, exe: &Path) -> (String, bool, String) {
+    match stage_problem(stage, exe) {
+        Err(reason) => (String::new(), false, reason),
+        Ok(()) => {
+            let (sha, runs) = inspect_helper(&stage.join(HELPER_NAME));
+            (sha, runs, String::new())
+        }
+    }
+}
+
+fn bundle_has_helper(exe: &Path) -> bool {
     let Some(dir) = exe.parent() else {
-        return Vec::new();
+        return false;
     };
-    let mut found = vec![dir.join(HELPER_NAME)];
+    // The bundle layout (`bin/spark-pulse-helper` beside the agent) and the
+    // wheel's, which the control node's own agent runs from
+    // (`spark-pulse-agent-<arch>-unknown-linux-musl` beside
+    // `spark-pulse-helper-<arch>-unknown-linux-gnu`).
+    let mut bases = vec![HELPER_NAME.to_string()];
     if let Some(arch) = exe
         .file_name()
         .and_then(|n| n.to_str())
         .and_then(|n| n.strip_prefix("spark-pulse-agent-"))
         .and_then(|n| n.strip_suffix("-unknown-linux-musl"))
     {
-        found.push(dir.join(format!("{HELPER_NAME}-{arch}-unknown-linux-gnu")));
+        bases.push(format!("{HELPER_NAME}-{arch}-unknown-linux-gnu"));
     }
-    found
+    bases.iter().any(|b| dir.join(b).is_file())
 }
 
 /// The file name the helper has in a bundle's `bin/`.
@@ -862,13 +1008,26 @@ fn unquote(value: &str) -> String {
         .to_string()
 }
 
+/// Operations added after the first release that a control plane may want to
+/// know this agent answers before it asks (#354). Older agents send none.
+pub const CAPABILITIES: &[&str] = &[
+    "probe_serve_process",
+    "check_node",
+    "diagnose",
+    // `~/...` repo paths in the snapshot ops, and `hub` space in GetNodeStats (#287).
+    "tilde_paths",
+    "hub_space",
+    // `DownloadSnapshot.peer`: pull a snapshot from another node's listener (#313).
+    "peer_pull",
+];
+
 /// Describe this machine. Never fails.
 pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
     let machine_id = read_machine_id();
     let (interfaces, infiniband_interfaces) = interfaces();
     let cpus = cpu_count();
     let memory = memory_bytes();
-    let (helper_staged_sha256, helper_staged_runs) = helper_staged();
+    let (helper_staged_sha256, helper_staged_runs, helper_stage_reason) = helper_staged();
     NodeFacts {
         hostname: hostname(),
         boot_id: read_boot_id(),
@@ -893,10 +1052,16 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
         rootless: runtime.rootless,
         cdi_devices: cdi_devices(),
         platform: platform(),
+        home: crate::executor::cache::home_dir()
+            .map(|home| home.to_string_lossy().to_string())
+            .unwrap_or_default(),
         // Set by the executor, which owns the last check (#295).
         outbound: None,
         helper_staged_sha256,
         helper_staged_runs,
+        helper_stage_reason,
+        helper_stage_signed: Some(stage_signed(Path::new(HELPER_STAGE_DIR))),
+        capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
         // Set by the executor, which owns the cached helper status (#249).
         helper_units: Vec::new(),
     }

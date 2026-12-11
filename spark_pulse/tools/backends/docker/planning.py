@@ -42,6 +42,7 @@ from spark_pulse.tools.placement import (
 )
 from spark_pulse.tools.readiness import (
     _served_model_name,
+    api_host,
 )
 
 logger = logging.getLogger(__name__)
@@ -239,6 +240,12 @@ def _hf_home() -> str:
         return str(tools.models.hf_home())
     except Exception:  # pragma: no cover - defensive
         return state._expand("~/.cache/huggingface")
+
+
+def model_cache_dir() -> str:
+    """The model cache (`HF_HOME`) a deploy binds, as ``engine_cache_dirs``
+    writes it: ``~``-relative under a home."""
+    return _home_relative(_hf_home())
 
 
 def engine_cache_dirs(engine_obj: Engine | None = None) -> list[str]:
@@ -539,6 +546,18 @@ def realise(
             )
         )
 
+    for stale in sorted(
+        {
+            rp.node
+            for rp in rank_plans
+            if rp.node and tools.agent_update.lacks_liveness_probe(rp.node)
+        }
+    ):
+        warnings.append(
+            f"update the agent on {stale}: it is too old to say whether this "
+            "run's engine is still alive once it is ready"
+        )
+
     # The scalar container spec is rank zero's, by identity rather than by
     # copy, so every existing reader keeps working.
     container = rank_plans[0].container
@@ -551,7 +570,21 @@ def realise(
         served_model = _served_model_name(ranks[0].command) or intent.model
 
     fraction = _claimed_fraction(engine_obj, ranks[0].command, merged)
-    budget = _memory_budget(node_list, fraction, dep_id, services, intent.intent_hash())
+    # What the recipe says a run holds, for an engine with no fraction to
+    # read: without it a first run has no claim and cannot be refused.
+    claim_bytes = engine_obj.block_memory_bytes(recipe)
+    if fraction is None and claim_bytes is None:
+        # An engine built of stages takes their fractions together; a written
+        # `memory_gib` is a measurement and wins over them.
+        fraction = engine_obj.block_stage_fraction(recipe)
+    budget = _memory_budget(
+        node_list,
+        fraction,
+        dep_id,
+        services,
+        intent.intent_hash(),
+        claim_bytes=claim_bytes,
+    )
     return state.DeployPlan(
         deployment_id=dep_id,
         recipe_id=str(recipe.get("id") or recipe_id),
@@ -568,7 +601,10 @@ def realise(
         rendezvous_port=rendezvous_port,
         rpc_port=rpc_port,
         readiness_path=readiness,
-        readiness_url=f"http://127.0.0.1:{port}{readiness}",
+        # Asked of the node rank zero is on, which is not always this one.
+        readiness_url=(
+            f"http://{api_host(node_list[0] if node_list else '')}:{port}{readiness}"
+        ),
         metrics_path=engine_obj.metrics_path(),
         workdir=engine_obj.spec.runtime.workdir or "/workspace",
         mods=intent.mods,

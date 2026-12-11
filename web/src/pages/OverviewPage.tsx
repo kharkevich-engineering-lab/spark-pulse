@@ -24,7 +24,7 @@ import { fetchDeploymentEvents, fetchNodeDiagnostics, fetchNodes } from "@/lib/a
 import { eventFromFrame, mergeEvents, type DeploymentEvent } from "@/lib/operations";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import { cn, formatDuration } from "@/lib/utils";
-import { Button, EmptyState, ErrorLine, PageHeader, Spinner, StatusBadge } from "@/ui";
+import { Button, EmptyState, ErrorLine, PageHeader, Spinner, StatusBadge, Th, useSort } from "@/ui";
 import NodeCard from "@/components/overview/NodeCard";
 import { placement } from "@/components/RunRow";
 import { openCommandPalette, paletteShortcut } from "@/components/CommandPalette";
@@ -43,6 +43,12 @@ function uptime(run: Deployment, now: number): string {
   if (!Number.isFinite(start)) return "—";
   return formatDuration(Math.max(0, Math.floor((now - start) / 1000)));
 }
+
+/** A timestamp as milliseconds, or null. */
+const msOf = (at?: string | null) => {
+  const ms = at ? new Date(at).getTime() : NaN;
+  return Number.isFinite(ms) ? ms : null;
+};
 
 /** When a finished run ended, and how long it had lasted. */
 function ending(run: Deployment): { at: string; lasted: string } {
@@ -88,21 +94,33 @@ function FleetFindings({ findings }: { findings: NodeFinding[] }) {
 }
 
 function LiveRuns({ runs, now, colors, t }: { runs: Deployment[]; now: number; colors: Map<string, string>; t: T }) {
+  const { sorted, sortable } = useSort(runs, {
+    run: (run) => run.name,
+    phase: (run) => run.status,
+    engine: (run) => run.engine || null,
+    nodes: (run) => placement(run, t("runs.thisNode")),
+    port: (run) => run.port ?? null,
+    // Up is how long: the earliest start is the longest up.
+    up: (run) => {
+      const start = run.status === "running" ? msOf(run.started_at || run.created_at) : null;
+      return start === null ? null : now - start;
+    },
+  });
   return (
     <div className="overflow-x-auto">
       <table className="w-full border-collapse text-[13px]" data-testid="overview-runs">
         <thead>
           <tr className="text-left text-[10.5px] uppercase tracking-[0.08em] text-muted">
-            <th className="px-3 py-2 font-semibold">{t("overview.colRun")}</th>
-            <th className="px-3 py-2 font-semibold">{t("overview.colPhase")}</th>
-            <th className="px-3 py-2 font-semibold">{t("overview.colEngine")}</th>
-            <th className="px-3 py-2 font-semibold">{t("overview.colNodes")}</th>
-            <th className="px-3 py-2 font-semibold">{t("overview.colPort")}</th>
-            <th className="px-3 py-2 font-semibold">{t("overview.colUp")}</th>
+            <Th {...sortable("run")}>{t("overview.colRun")}</Th>
+            <Th {...sortable("phase")}>{t("overview.colPhase")}</Th>
+            <Th {...sortable("engine")}>{t("overview.colEngine")}</Th>
+            <Th {...sortable("nodes")}>{t("overview.colNodes")}</Th>
+            <Th {...sortable("port")}>{t("overview.colPort")}</Th>
+            <Th {...sortable("up")}>{t("overview.colUp")}</Th>
           </tr>
         </thead>
         <tbody>
-          {runs.map((run) => (
+          {sorted.map((run) => (
             <tr key={run.id} className="border-t border-line">
               <td className="max-w-[280px] truncate px-3 py-2">
                 <span
@@ -141,20 +159,31 @@ function LiveRuns({ runs, now, colors, t }: { runs: Deployment[]; now: number; c
 /** The runs that ended last: what was just there, so a quiet fleet still
  *  says what it was doing, and a run that failed is one click from its logs. */
 function RecentRuns({ runs, t }: { runs: Deployment[]; t: T }) {
+  const { sorted, sortable } = useSort(runs, {
+    run: (run) => run.name,
+    phase: (run) => run.status,
+    engine: (run) => run.engine || null,
+    ended: (run) => msOf(run.stopped_at),
+    lasted: (run) => {
+      const end = msOf(run.stopped_at);
+      const start = msOf(run.started_at || run.created_at);
+      return end === null || start === null ? null : end - start;
+    },
+  });
   return (
     <div className="overflow-x-auto">
       <table className="w-full border-collapse text-[13px]" data-testid="overview-recent">
         <thead>
           <tr className="text-left text-[10.5px] uppercase tracking-[0.08em] text-muted">
-            <th className="px-3 py-2 font-semibold">{t("overview.colRun")}</th>
-            <th className="px-3 py-2 font-semibold">{t("overview.colPhase")}</th>
-            <th className="px-3 py-2 font-semibold">{t("overview.colEngine")}</th>
-            <th className="px-3 py-2 font-semibold">{t("overview.colEnded")}</th>
-            <th className="px-3 py-2 font-semibold">{t("overview.colLasted")}</th>
+            <Th {...sortable("run")}>{t("overview.colRun")}</Th>
+            <Th {...sortable("phase")}>{t("overview.colPhase")}</Th>
+            <Th {...sortable("engine")}>{t("overview.colEngine")}</Th>
+            <Th {...sortable("ended")}>{t("overview.colEnded")}</Th>
+            <Th {...sortable("lasted")}>{t("overview.colLasted")}</Th>
           </tr>
         </thead>
         <tbody>
-          {runs.map((run) => {
+          {sorted.map((run) => {
             const { at, lasted } = ending(run);
             return (
               <tr key={run.id} className="border-t border-line">

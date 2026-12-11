@@ -22,7 +22,6 @@ import pytest
 from spark_pulse.mock import events as mock_events
 from spark_pulse.mock import ssh as mock_ssh
 
-
 # ── SSH ──────────────────────────────────────────────────────────────────────
 
 

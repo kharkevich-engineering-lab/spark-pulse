@@ -26,6 +26,7 @@ from spark_pulse.tools.events import EventType
 # a browser reads, the readiness question, and which nodes, ports and memory a
 # run occupies. Re-exported under their old names so every caller and every
 # test that reaches them here keeps working.
+from spark_pulse.agent.leadership import NotLeader
 from spark_pulse.tools.runtime_errors import NativeRuntimeError
 
 logger = logging.getLogger(__name__)
@@ -132,13 +133,16 @@ def _relayed_source(node: str, ref: str) -> tuple[str, str | None] | None:
     control node pulls the loopback name directly: the registry is on its
     loopback already, and a relay there would collide with it.
     """
+    if tools.registry.unavailable_reason():
+        return None  # control-only: no registry, every node pulls upstream
     copy = _registry_copy(ref)
     if not copy:
         return None
     try:
+        on_node = bool(tools.registry.load_settings().on_node)
         if tools.registry.node_reference(ref) == ref:
             return None
-        if state._rank_is_here({"node": node}):
+        if not on_node and state._rank_is_here({"node": node}):
             return copy, None
         relay = str(tools.registry.relay_target() or "")
     except Exception as exc:  # noqa: BLE001 — an unreachable registry is a no-op
@@ -280,6 +284,8 @@ def _pull_with_retries(
                 {"image_ref": ref, "node": where},
             )
             raise
+        except NotLeader:
+            raise  # a deposed leader's pull is not retried
         except Exception as exc:
             # A teardown that arrived mid-pull is not a failure to retry: the
             # record is already on its way out, and attempt two would pull an
@@ -407,6 +413,7 @@ def _pull_image_if_missing(
     last: dict[str, Any] = {}
 
     def _progress(snapshot: dict[str, Any]) -> None:
+        state.touch_progress(dep_id)
         last.update(snapshot)
         state.publish_event(
             EventType.IMAGE_PULL_PROGRESS,

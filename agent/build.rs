@@ -51,7 +51,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     tonic_prost_build::configure()
-        .build_server(false)
+        // helper.proto uses proto3 `optional` (the sensor's messages, #251); an
+        // older protoc, the release image's, refuses it without this.
+        .protoc_arg("--experimental_allow_proto3_optional")
+        // Server code only for the tests that stand up a one-rpc enrolment
+        // listener (`--features test-server`); never in the release agent.
+        .build_server(std::env::var_os("CARGO_FEATURE_TEST_SERVER").is_some())
         .build_client(true)
         // The helper's messages are the helper crate's, not a second copy.
         .extern_path(".sparkpulse.helper.v1", "::spark_pulse_helper::proto")

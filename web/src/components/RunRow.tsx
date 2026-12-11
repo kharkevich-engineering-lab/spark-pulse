@@ -22,7 +22,7 @@
 import { Link } from "react-router-dom";
 import { useT, type Translator } from "@/lib/i18n";
 import { StatusBadge, Button, isSettling } from "@/ui";
-import { formatDuration, formatSize, servesChat } from "@/lib/utils";
+import { benchmarkKind, formatDuration, formatSize, servesChat } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 import ServesChip from "./ServesChip";
 import { isLiveRun } from "@/hooks/useDeployments";
@@ -48,6 +48,28 @@ export function metric(result: BenchmarkResult | undefined, ...keys: string[]): 
     if (typeof value === "number" && Number.isFinite(value)) return value;
   }
   return null;
+}
+
+/** Seconds for one picture or clip, when that is what the benchmark measured.
+ *
+ * A picture or clip benchmark carries `seconds_per_item` and `kind` and no
+ * token figures; said as what one costs, so it is never read as tokens. */
+export function mediaFigure(
+  benchmark: BenchmarkResult | undefined,
+  t: ReturnType<typeof useT>,
+): string | null {
+  // An embedding benchmark: texts a second, which is not tokens either.
+  const texts = metric(benchmark, "texts_per_second");
+  if (texts != null) return t("runs.textsPerSecond", { texts: texts.toFixed(1) });
+  // Speech and transcription: seconds of work for a second of audio.
+  const audio = metric(benchmark, "compute_seconds_per_audio_second");
+  if (audio != null) return t("runs.secondsPerAudioSecond", { seconds: audio.toFixed(2) });
+  const seconds = metric(benchmark, "seconds_per_item");
+  if (seconds == null) return null;
+  const kind = (benchmark?.results as Record<string, unknown> | null | undefined)?.kind;
+  return t(kind === "video" ? "runs.secondsPerClip" : "runs.secondsPerPicture", {
+    seconds: seconds.toFixed(1),
+  });
 }
 
 /** Where this run's ranks are, named rather than counted.
@@ -102,22 +124,157 @@ export const FUN_FACT_TOPICS = [
   "ancientRome",
 ] as const;
 
-/** A copy-and-run chat completion against the endpoint, asked in the page's
- *  language. Pure but for the topic, which `pick` chooses (random by default). */
+/** The kinds of run the copy button has a request for. A kind outside this
+ *  list (one this build has never heard of) gets no button rather than a chat
+ *  completion its endpoint would answer 404 to. `song-job` is music on
+ *  ACE-Step, whose API is a job of its own rather than OpenAI's speech. */
+export type CurlKind =
+  | "chat"
+  | "embedding"
+  | "image"
+  | "video"
+  | "speech"
+  | "transcription"
+  | "music"
+  | "song-job"
+  | "decision";
+
+const SERVED: readonly string[] = ["embedding", "image", "video", "speech", "transcription", "music", "decision"];
+
+/** Which example a run's `serves` gets; absent is chat, as everywhere. Music
+ *  on ACE-Step is asked as a job; on vLLM-Omni through the speech API. */
+export function curlKind(serves?: string | null, engine?: string | null): CurlKind | null {
+  if (servesChat(serves)) return "chat";
+  if (serves === "music" && engine === "ace-step") return "song-job";
+  return SERVED.includes(serves as string) ? (serves as CurlKind) : null;
+}
+
+/** A copy-and-run request against the endpoint, asked in the page's language:
+ *  a chat completion, an embedding of the same question, one picture written
+ *  to `image.png`, or one clip written to `video.mp4`. Pure but for the topic,
+ *  which `pick` chooses (random by default).
+ *
+ *  A clip is not one request. Both engines that serve video speak OpenAI's
+ *  asynchronous shape: a multipart form creates a job, the job is polled until
+ *  it is `completed`, and its content is the mp4. So the video example is
+ *  those three steps on one line, and it takes minutes to finish. The form
+ *  carries only fields both engines read the same way; 832x480 is the smaller
+ *  of the two sizes the models here were run at.
+ *
+ *  Speech is written to `speech.wav`, in the first voice the server lists
+ *  when it lists any (a voice model of named speakers refuses a request that
+ *  names none). Transcription sends `speech.wav` back, so the two examples
+ *  make a round trip. Music on vLLM-Omni is the speech API with lyrics as the
+ *  input and the style as instructions; on ACE-Step it is a job, released,
+ *  polled and fetched, like a clip. A decision run is asked two typed
+ *  questions about one support message, a choice and a statement, and its
+ *  answer is probabilities. */
 export function curlExample(
   url: string,
   model: string,
   t: Translator["t"],
   pick: (n: number) => number = (n) => Math.floor(Math.random() * n),
+  kind: CurlKind = "chat",
 ): string {
   const id = FUN_FACT_TOPICS[pick(FUN_FACT_TOPICS.length)];
-  const question = t("runs.funFact.prompt", { topic: t(`runs.funFact.topics.${id}`) });
-  const body = JSON.stringify({
+  const topic = t(`runs.funFact.topics.${id}`);
+  const question = t("runs.funFact.prompt", { topic });
+  const post = (path: string, body: unknown) =>
+    `curl -s ${url}/${path} -H 'Content-Type: application/json' -d ${shellQuote(JSON.stringify(body))}`;
+  if (kind === "embedding") return post("embeddings", { model, input: question });
+  if (kind === "speech") {
+    const text = t("runs.speechText", { topic });
+    // The voice is chosen on the machine that runs it: jq builds the body so
+    // a server with no voice list is sent none.
+    const voices = `jq -r '(.voices // .data // .)[0] | if type == "object" then (.id // .name) else . end // empty'`;
+    const body = `jq -n --arg m ${shellQuote(model)} --arg t ${shellQuote(text)} --arg v "$V" '{model: $m, input: $t, response_format: "wav"} + (if $v == "" then {} else {voice: $v} end)'`;
+    return [
+      `V=$(curl -s ${url}/audio/voices | ${voices})`,
+      `curl -s ${url}/audio/speech -H 'Content-Type: application/json' -d "$(${body})" -o speech.wav`,
+    ].join("; ");
+  }
+  if (kind === "transcription") {
+    return `curl -s ${url}/audio/transcriptions --form-string ${shellQuote(`model=${model}`)} -F file=@speech.wav | jq -r .text`;
+  }
+  if (kind === "music") {
+    const body = {
+      model,
+      input: t("runs.songLyrics", { topic }),
+      instructions: t("runs.songStyle"),
+      response_format: "wav",
+    };
+    return `${post("audio/speech", body)} -o song.wav`;
+  }
+  if (kind === "song-job") {
+    // ACE-Step's routes are at the server's root, not under /v1.
+    const body = {
+      prompt: t("runs.songStyle"),
+      lyrics: t("runs.songLyrics", { topic }),
+      audio_duration: 30,
+      inference_steps: 8,
+      audio_format: "wav",
+      thinking: true,
+    };
+    const poll = `jq -c '.data[0]'`;
+    return [
+      `B=${url.replace(/\/v1$/, "")}`,
+      `ID=$(curl -s "$B/release_task" -H 'Content-Type: application/json' -d ${shellQuote(JSON.stringify(body))} | jq -r .data.task_id)`,
+      `while R=$(curl -s "$B/query_result" -H 'Content-Type: application/json' -d "{\"task_id_list\": [\"$ID\"]}" | ${poll}); [ "$(echo "$R" | jq .status)" = 0 ]; do sleep 5; done`,
+      `F=$(echo "$R" | jq -r '.result | fromjson | .[0].file')`,
+      `[ -n "$F" ] && [ "$F" != null ] && curl -s "$B$F" -o song.wav`,
+      `echo "$R" | jq .status`,
+    ].join("; ");
+  }
+  if (kind === "decision") {
+    // A System 1 model answers typed questions about a state with
+    // probabilities, over a Jev-shaped body; nothing is generated.
+    const body = {
+      model,
+      state: t("runs.decisionState"),
+      questions: {
+        team: {
+          type: "choice",
+          instructions: t("runs.decisionQuestion"),
+          criteria: {
+            billing: t("runs.decisionBilling"),
+            tech: t("runs.decisionTech"),
+            delivery: t("runs.decisionDelivery"),
+          },
+        },
+        refund: { type: "noul", instructions: t("runs.decisionClaim") },
+      },
+    };
+    return `${post("systemone", body)} | jq .answers`;
+  }
+  if (kind === "image") {
+    const body = {
+      model,
+      prompt: t("runs.imagePrompt", { topic }),
+      size: "1024x1024",
+      response_format: "b64_json",
+    };
+    // The answer is the picture as base64 inside JSON, which is no use on a
+    // terminal, so the example ends by writing the file.
+    return `${post("images/generations", body)} | jq -r '.data[0].b64_json' | base64 -d > image.png`;
+  }
+  if (kind === "video") {
+    // --form-string, not -F: a prompt that begins with @ or < is a prompt.
+    const form = [`model=${model}`, `prompt=${t("runs.videoPrompt", { topic })}`]
+      .map((field) => `--form-string ${shellQuote(field)}`)
+      .join(" ");
+    return [
+      `U=${url}/videos`,
+      `ID=$(curl -s "$U" ${form} -F size=832x480 -F seconds=3 | jq -r .id)`,
+      `while S=$(curl -s "$U/$ID" | jq -r .status); [ "$S" = queued ] || [ "$S" = in_progress ]; do sleep 10; done`,
+      `[ "$S" = completed ] && curl -s "$U/$ID/content" -o video.mp4`,
+      `echo "$S"`,
+    ].join("; ");
+  }
+  return post("chat/completions", {
     model,
     messages: [{ role: "user", content: question }],
     max_tokens: 200,
   });
-  return `curl -s ${url}/chat/completions -H 'Content-Type: application/json' -d ${shellQuote(body)}`;
 }
 
 /** `text` as one single-quoted shell word. A `'` inside closes the quote, so
@@ -142,16 +299,42 @@ function useCopy() {
   return { state, copy };
 }
 
-/** A curl that asks the run for a fun fact, copied in one click. */
-export function CurlExample({ url, model }: { url: string; model: string }) {
+/** Label and tooltip of the copy button, per kind of run. */
+const CURL_LABELS: Record<CurlKind, [label: string, title: string]> = {
+  chat: ["runs.copyCurl", "runs.copyCurlTitle"],
+  embedding: ["runs.copyCurlEmbedding", "runs.copyCurlEmbeddingTitle"],
+  image: ["runs.copyCurlImage", "runs.copyCurlImageTitle"],
+  video: ["runs.copyCurlVideo", "runs.copyCurlVideoTitle"],
+  speech: ["runs.copyCurlSpeech", "runs.copyCurlSpeechTitle"],
+  transcription: ["runs.copyCurlTranscription", "runs.copyCurlTranscriptionTitle"],
+  music: ["runs.copyCurlMusic", "runs.copyCurlMusicTitle"],
+  "song-job": ["runs.copyCurlMusic", "runs.copyCurlSongJobTitle"],
+  decision: ["runs.copyCurlDecision", "runs.copyCurlDecisionTitle"],
+};
+
+/** A curl that asks the run for what it serves, copied in one click. */
+export function CurlExample({
+  url,
+  model,
+  serves,
+  engine,
+}: {
+  url: string;
+  model: string;
+  serves?: string | null;
+  engine?: string | null;
+}) {
   const t = useT();
   const { state, copy } = useCopy();
+  const kind = curlKind(serves, engine);
+  if (!kind) return null;
+  const [label, title] = CURL_LABELS[kind];
   return (
     <button
       type="button"
-      onClick={() => void copy(curlExample(url, model, t))}
-      aria-label={t("runs.copyCurl")}
-      title={t("runs.copyCurlTitle")}
+      onClick={() => void copy(curlExample(url, model, t, undefined, kind))}
+      aria-label={t(label)}
+      title={t(title)}
       data-testid="run-curl"
       className={cn(
         "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[13px] transition-colors",
@@ -270,6 +453,8 @@ export default function RunRow({
   // launcher's to say, when the operator clicks Benchmark — not the row's.
   const measuring = benchmark?.status === "running";
   const throughput = metric(benchmark, "throughput");
+  // A picture or clip run was timed, not counted in tokens: seconds for one.
+  const media = mediaFigure(benchmark, t);
   // No engine publishes a time-to-first-token of its own, so the first-token
   // figure is the benchmark's own latency — named for what it measures rather
   // than for what would look better in the column.
@@ -291,11 +476,12 @@ export default function RunRow({
       ? t("runs.cancel")
       : t("runs.stop");
 
-  // Benchmarks drive chat completions; against an embeddings endpoint the
-  // button would only start a run the backend refuses.
+  // A chat run is driven by llama-benchy and a picture or clip run is timed
+  // over its own API; against an embeddings endpoint the button would only
+  // start a run the backend refuses.
   // Shown whether or not the feature is on: off, the launcher says so and
   // where to turn it on, rather than the button vanishing without a word.
-  const benchmarkable = live && servesChat(run.serves);
+  const benchmarkable = live && benchmarkKind(run.serves) !== null;
   const actionCount = benchmarkable ? 2 : 1;
 
   return (
@@ -334,7 +520,12 @@ export default function RunRow({
             return url && live ? (
               <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                 <Endpoint url={url} />
-                <CurlExample url={url} model={run.served_model || run.model || ""} />
+                <CurlExample
+                  url={url}
+                  model={run.served_model || run.model || ""}
+                  serves={run.serves}
+                  engine={run.engine}
+                />
               </div>
             ) : null;
           })()}
@@ -370,9 +561,8 @@ export default function RunRow({
               value={
                 measuring
                   ? t("runs.benchmarkMeasuring")
-                  : throughput != null
-                    ? `${throughput.toFixed(1)} tok/s`
-                    : "—"
+                  : (media ??
+                    (throughput != null ? `${throughput.toFixed(1)} tok/s` : "—"))
               }
             />
             <Figure

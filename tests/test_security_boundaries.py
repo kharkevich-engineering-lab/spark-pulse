@@ -297,3 +297,266 @@ def test_mcp_requires_an_oauth_token_while_auth_is_on(monkeypatch):
             ).status_code
             == 401
         )
+
+
+# ── Joining without SSH (#282) ───────────────────────────────────────────────
+
+
+def test_only_the_binary_and_the_bundle_are_public_under_agent(monkeypatch):
+    """With auth on, two paths under ``/agent/`` answer without a session and
+    nothing else does; the routes that mint, admit or deny need one."""
+    app = create_app()
+    monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
+    with TestClient(app) as guarded:
+        assert guarded.get("/agent/bin?platform=plan9").status_code == 400
+        assert guarded.get("/agent/install.sh").status_code == 401
+        # Plain GET with no Accept header, as curl sends it.
+        assert guarded.get("/agent/bundle?platform=plan9").status_code == 400
+        for path in ("/agent/", "/agent/token", "/agent/bin/x", "/agent/other"):
+            assert guarded.get(path).status_code == 401, path
+        for path in (
+            "/api/nodes/join-tokens",
+            "/api/nodes/abc/admit",
+            "/api/nodes/abc/deny",
+        ):
+            assert guarded.post(path, json={}).status_code == 401, path
+
+
+def test_a_minted_token_is_in_the_one_response_and_nowhere_else_on_the_web_port(
+    monkeypatch,
+):
+    """The token is returned once, to the operator who minted it. It is in no
+    URL, no header and no other body the web port serves."""
+    import asyncio
+    import tempfile
+    from pathlib import Path
+
+    from spark_pulse.agent import join as agent_join
+
+    monkeypatch.setattr(
+        agent_join, "bundle_hashes", lambda: {"aarch64-unknown-linux-musl": "ab" * 32}
+    )
+    monkeypatch.setattr(
+        agent_join, "binary_hashes", lambda: {"aarch64-unknown-linux-musl": "cd" * 32}
+    )
+
+    import httpx
+
+    from spark_pulse.agent import identity as ident
+    from spark_pulse.agent import runtime as agent_runtime
+    from spark_pulse.agent.hub import AgentHub
+    from spark_pulse.agent.runtime import ControlPlaneRuntime
+    from spark_pulse.agent.server import ControlPlaneServer
+    from spark_pulse.mock import node_registry as mock_registry
+
+    async def scenario():
+        directory = Path(tempfile.mkdtemp())
+        ca = ident.CertificateAuthority.load_or_create(directory / "ca")
+        server = ControlPlaneServer(
+            ca=ca,
+            directory=directory,
+            host="127.0.0.1",
+            session_port=0,
+            enrollment_port=0,
+            ip_addresses=["10.9.8.7"],
+            hub=AgentHub(cluster_id=ca.cluster_id, epoch=1),
+        )
+        await server.start()
+        mock_registry.reset()
+        mock_registry.update_node(
+            "c0ntr01plane00000000000000000001", address="10.9.8.7"
+        )
+        try:
+            runtime = ControlPlaneRuntime(server, asyncio.get_running_loop())
+            with agent_runtime.use(runtime):
+                transport = httpx.ASGITransport(app=create_app())
+                async with httpx.AsyncClient(
+                    transport=transport, base_url="http://test"
+                ) as web:
+                    minted = await web.post(
+                        "/api/nodes/join-tokens",
+                        json={"name": "lab", "ttl_seconds": 600},
+                    )
+                    token = minted.json()["token"]
+                    secret = token.rsplit(".", 1)[1]
+                    seen = [
+                        await web.get("/api/nodes"),
+                        await web.get("/agent/bundle?platform=plan9"),
+                        await web.get("/api/config"),
+                    ]
+                    for response in seen:
+                        assert secret not in response.text
+                        assert secret not in str(response.headers)
+                        assert secret not in str(response.url)
+                    command = minted.json()["command"]
+                    # Not in the command at all (the agent asks for it); the URL the
+                    # binary is fetched from carries no token.
+                    assert secret not in command
+                    fetched = command.split("curl -fsSL ")[1].split(" ")[0]
+                    # The URL the binary is fetched from names the platform and
+                    # nothing else: no token in it.
+                    assert secret not in fetched and "token" not in fetched
+        finally:
+            await server.stop(grace=0)
+            mock_registry.reset()
+
+    asyncio.run(scenario())
+
+
+# ── Replicas (#285) ─────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def replicas(tmp_path, monkeypatch):
+    """A leader and a standby of the real app, joined in process."""
+    from standby_fixtures import standby_of
+
+    from spark_pulse import cluster
+
+    # Only the key, not HA mode: these apps are real but run without a lease.
+    monkeypatch.setattr(cluster, "cluster_key", lambda: b"k" * 32)
+    leader_app = create_app()
+    standby_app, http = standby_of(leader_app)
+    reached = []
+    inner = http._transport
+
+    original = inner.handle_async_request
+
+    async def counted(request):
+        reached.append(request)
+        return await original(request)
+
+    inner.handle_async_request = counted
+    with TestClient(leader_app) as leader, TestClient(standby_app) as standby:
+        yield leader, standby, reached
+
+
+def test_a_foreign_origin_is_refused_through_a_standby(replicas):
+    """The standby refuses it itself: the leader is never asked."""
+    _leader, standby, reached = replicas
+    response = standby.post(
+        "/api/settings", json={}, headers={"Origin": "https://evil.example"}
+    )
+    assert response.status_code == 403
+    assert reached == []
+
+
+def test_a_same_origin_write_is_proxied_and_the_leader_accepts_it(replicas):
+    """The client's own Host and Origin reach the leader, whose CSRF check
+    therefore sees what it would have seen had the request come to it."""
+    _leader, standby, reached = replicas
+    response = standby.post(
+        "/api/mcp/tools",
+        json={},
+        headers={"Origin": "http://testserver"},
+    )
+    assert len(reached) == 1
+    assert response.status_code != 403
+    assert reached[0].headers["origin"] == "http://testserver"
+    assert reached[0].headers["host"] == "testserver"
+
+
+def test_a_standby_answers_like_the_leader(replicas):
+    leader, standby, _reached = replicas
+    for path in ("/api/config", "/api/mcp/tools", "/api/nope"):
+        a, b = leader.get(path), standby.get(path)
+        assert (a.status_code, a.json()) == (b.status_code, b.json()), path
+
+
+def test_a_proxy_header_from_outside_is_refused(replicas):
+    """Nobody but a replica can claim to be one, on either kind of replica."""
+    leader, standby, _reached = replicas
+    for client in (leader, standby):
+        forged = client.get(
+            "/api/config", headers={"X-Spark-Pulse-Proxy": "v1.1.abc.deadbeef"}
+        )
+        assert forged.status_code == 403
+    from spark_pulse import leader_proxy
+
+    header = leader_proxy.sign(
+        "GET",
+        "/api/config",
+        b"",
+        audience=leader_proxy.audience_of("leader:2:bb", 3),
+    )
+    assert (
+        leader.get("/api/config", headers={"X-Spark-Pulse-Proxy": header}).status_code
+        == 200
+    )
+    # The same header again is a replay.
+    assert (
+        leader.get("/api/config", headers={"X-Spark-Pulse-Proxy": header}).status_code
+        == 403
+    )
+
+
+def test_a_standby_serves_health_itself(replicas):
+    _leader, standby, reached = replicas
+    assert standby.get("/health").status_code == 200
+    assert reached == []
+
+
+# ── The helper's consequential tunings (#308) ───────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_consequential_tuning_never_rides_the_helper_with_sign_in_off(
+    request,
+    agent_server,
+    agent_fleet,
+    agent_bundle,
+    tmp_path,
+    helper_fleet,
+    monkeypatch,
+):
+    """With ``auth_enabled`` false the API answers every caller, so a POST that
+    names the desktop (or snapd) must not reach the helper's
+    ``SetConsequentialTuning``: nobody has been asked, and the helper acts as
+    root. The plain class still may. Through the real route and the real treat."""
+    import asyncio
+
+    import httpx
+
+    from spark_pulse.agent import doctor
+    from spark_pulse.agent import runtime as agent_runtime
+    from spark_pulse.agent.runtime import ControlPlaneRuntime
+    from spark_pulse.mock import node_registry as mock_registry
+    from spark_pulse.mock import profiles
+    from tests.agent_bootstrap_fixtures import make_node
+    from tests.test_agent_doctor import install
+    from tests.test_router_nodes_install import PEER_ID
+
+    node = make_node(tmp_path, profile=profiles.SPARK_WITH_HELPER)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    mock_registry.reset()
+    request.addfinalizer(mock_registry.reset)
+    real = doctor.treat
+
+    async def onto_the_enrolled_node(server, node_id, **kwargs):
+        kwargs["access"] = None
+        return await real(server, report.node_id, **kwargs)
+
+    monkeypatch.setattr(doctor, "treat", onto_the_enrolled_node)
+    runtime = ControlPlaneRuntime(agent_server, asyncio.get_running_loop())
+    transport = httpx.ASGITransport(app=create_app())
+    with agent_runtime.use(runtime):
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            assert config.auth_enabled is False
+            answer = await c.post(
+                f"/api/nodes/{PEER_ID}/doctor",
+                json={"apply": ["desktop", "snapd", "bluetooth"]},
+            )
+    assert answer.status_code == 200, answer.text
+    repairs = {r["check"]: r for r in answer.json()["repairs"]}
+    for check in ("tuning-desktop", "tuning-snapd"):
+        assert repairs[check]["applied"] is False
+        assert "run these on that machine" in repairs[check]["detail"]
+    assert node.default_target == "graphical.target"
+    assert node.system_units["gdm3.service"].active
+    assert node.system_units["snapd.service"].active
+    calls = [c[1] for c in helper_fleet.service.helper_calls]
+    assert "set_consequential_tuning" not in calls
+    # The plain class is the helper's whenever it is running.
+    assert repairs["tuning-bluetooth"]["applied"] is True
+    assert repairs["tuning-bluetooth"]["via"] == "helper"

@@ -40,6 +40,18 @@ import "spark_pulse/agent/helper.proto";
 service Enrollment {
   rpc Enroll(EnrollRequest) returns (Identity);
   rpc Renew(RenewRequest) returns (Identity);
+  // The public trust bundle, for an agent joining without SSH (#311). Reached
+  // before the agent trusts anything: it carries no token and no secret, and
+  // the agent checks the bundle against the pin the operator's command carried
+  // before it opens the enrolment connection.
+  rpc GetTrustBundle(TrustBundleRequest) returns (TrustBundle);
+}
+
+message TrustBundleRequest {}
+
+message TrustBundle {
+  // The CA certificates, PEM. Public by construction.
+  bytes trust_bundle_pem = 1;
 }
 
 // The command and liveness channel. mTLS only; the servicer rejects any
@@ -105,7 +117,22 @@ message ControlMessage {
     Welcome welcome = 1;
     Command command = 2;
     Cancel cancel = 3;
+    // The first and only reply from a control plane that is not the leader
+    // (#281). Never sent by a single-replica install.
+    NotLeader not_leader = 4;
   }
+}
+
+// A standby's answer to a session: dial the leader. A hint, never a fact: an
+// agent dials `leader` and persists nothing until a Welcome from that address
+// succeeds, and drops a hint whose `term` is older than one it already holds.
+message NotLeader {
+  // The leader's agent address (host:port), when this replica knows it.
+  string leader = 1;
+  // Every replica's agent address this replica knows of.
+  repeated string endpoints = 2;
+  // The term this replica last saw. 0 means it does not know one.
+  uint64 term = 3;
 }
 
 // First message on every stream. The node_id claimed here must equal the uuid
@@ -115,6 +142,10 @@ message Hello {
   string agent_version = 2;
   NodeFacts facts = 3;
   uint64 known_epoch = 4;
+  // A read-only question, not a session (`--check-identity`): the control
+  // plane authorises the identity, answers with a Welcome and closes, and
+  // attaches nothing, so asking never displaces a live session of the node.
+  bool probe = 5;
 }
 
 message Welcome {
@@ -130,6 +161,10 @@ message Welcome {
   repeated string hf_endpoints = 5;
   // Registry hosts to check, when `probe_outbound`.
   repeated string probe_registries = 6;
+  // Every replica's agent address (host:port), when the control plane runs
+  // as several (#281). The agent merges them into the endpoint list it keeps
+  // in its identity. Empty for a single control plane.
+  repeated string endpoints = 7;
 }
 
 message Heartbeat {
@@ -152,6 +187,18 @@ message Cancel {
 message Progress {
   string command_id = 1;
   PullProgress pull = 2;
+  // A snapshot download's progress (DownloadSnapshot).
+  SnapshotProgress snapshot = 3;
+}
+
+// Where a model download has got: counted against the control plane's file
+// list, never against whatever else sits in the cache entry.
+message SnapshotProgress {
+  string current_file = 1;
+  uint32 files_done = 2;
+  uint32 files_total = 3;
+  uint64 bytes_done = 4;
+  uint64 bytes_total = 5;
 }
 
 message PullProgress {
@@ -195,14 +242,24 @@ message Command {
     TerminateProcess terminate_process = 30;
     ConfigureFabric configure_fabric = 31;
     InstallBundle install_bundle = 32;
-    RunHostProbe run_host_probe = 33;
     ScanCache scan_cache = 34;
     CleanCache clean_cache = 35;
     CompactMemory compact_memory = 36;
     ProbeOutbound probe_outbound = 37;
     InvokeHelper invoke_helper = 38;
     GetHelperStatus get_helper_status = 39;
+    GetHostEvents get_host_events = 40;
+    ProbeServeProcess probe_serve_process = 41;
+    CheckNode check_node = 42;
+    Diagnose diagnose = 43;
+    DownloadSnapshot download_snapshot = 44;
+    ServeSnapshot serve_snapshot = 45;
+    StopServe stop_serve = 46;
   }
+  // 33 was RunHostProbe, a shell line the control plane chose and the agent ran
+  // under /bin/sh. Removed (#366): nothing sends a node a command to run.
+  reserved 33;
+  reserved "run_host_probe";
 }
 
 message CommandResult {
@@ -229,14 +286,21 @@ message CommandResult {
     ProcessTermination termination = 17;
     FabricResult fabric = 18;
     BundleInstalled bundle_installed = 19;
-    HostProbeResult host_probe = 20;
     CacheScan cache_scan = 21;
     CacheClean cache_clean = 22;
     MemoryCompaction memory_compaction = 23;
     OutboundReach outbound = 24;
     HelperAnswer helper_answer = 25;
     HelperStatus helper_status = 26;
+    HostEvents host_events = 27;
+    ServeProcessProbe serve_probe = 28;
+    NodeChecks node_checks = 29;
+    Diagnosis diagnosis = 30;
+    SnapshotTransfer snapshot_transfer = 31;
+    SnapshotServed snapshot_served = 32;
   }
+  reserved 20;
+  reserved "host_probe";
 }
 
 message CommandFailure {
@@ -400,6 +464,10 @@ message GetNodeStats {
   // when named. A sampler that wants only the cheap /proc files names them
   // and the agent starts no process for it.
   repeated string include = 1;
+  // With `stalls` in `include`: a single reclaim or compaction stall at least
+  // this many milliseconds long is a node event (`memory.stall_event_ms`, #256).
+  // 0 leaves the helper's own threshold.
+  uint32 stall_event_ms = 2;
 }
 
 // The files of one HuggingFace snapshot, as they are on this node.
@@ -424,6 +492,108 @@ message RemoveSnapshot {
   string repo_path = 1;
   // Empty removes the repository and every revision in it.
   string revision = 2;
+}
+
+// One file of a snapshot the control plane wants on a node: what the hub
+// lists for the revision, already narrowed by `allow_patterns`.
+message SnapshotEntry {
+  // Repo-relative path.
+  string path = 1;
+  uint64 size_bytes = 2;
+  // The hub's LFS/Xet sha256. Empty for a small file tracked by the hub's VCS.
+  string sha256 = 3;
+  // The VCS blob sha1; the blob's name and its check when `sha256` is empty.
+  string git_sha1 = 4;
+}
+
+// Download a model snapshot onto this node, from the Hub, file by file.
+//
+// The control plane holds the manifest and is the plan: this agent fetches
+// exactly `files`, hashes each as it streams and refuses one whose hash is not
+// the manifest's. The token travels in this command to this node only; the
+// agent never logs it, persists it or puts it in a progress frame.
+message DownloadSnapshot {
+  // `~/...` or absolute. The control plane cannot know this node's $HOME, so
+  // the agent expands it and reports where the bytes are.
+  string repo_path = 1;
+  string model_id = 2;
+  // The resolved commit, never a ref.
+  string revision = 3;
+  // Written to refs/<ref>; empty writes none.
+  string ref = 4;
+  // Empty is https://huggingface.co.
+  string endpoint = 5;
+  string token = 6;
+  repeated SnapshotEntry files = 7;
+  // The exact trees/<revision>.json bytes the control plane holds.
+  string trees_json = 8;
+  // The completion marker's bytes; empty writes none (an unfiltered download
+  // needs no marker).
+  string marker_json = 9;
+  uint32 parallel_files = 10;
+  bool want_progress = 11;
+  // Read the files from another node's snapshot listener instead of the Hub
+  // (#313). `endpoint` and `token` are then unused: no credential is sent to a
+  // peer. The plan, the hashes, the layout and the marker are as for a Hub
+  // download, so a pull verifies exactly as a download does.
+  PeerSource peer = 12;
+  // Trust nothing already on this node (#313): a blob that is there is hashed
+  // again and replaced when it is not the manifest's, rather than accepted for
+  // having the right size, and nothing is reused from an earlier copy.
+  bool force = 13;
+}
+
+// Where a pull reads from: one source node's listener (ServeSnapshot), over
+// mTLS. The destination tries `addresses` in order and keeps the first that
+// accepts a connection; the certificate it then sees must be `source_node_id`'s.
+message PeerSource {
+  // The source agent's id (the SPIFFE id of its certificate).
+  string source_node_id = 1;
+  repeated string addresses = 2;
+  uint32 port = 3;
+  // The ticket the control plane minted for this destination (see
+  // spark_pulse/tools/snapshot_ticket.py).
+  string ticket = 4;
+}
+
+// Serve one snapshot to one peer, over mTLS, for one ticket. The first
+// listener an agent opens for a peer: one ephemeral port on the listed
+// addresses only, closed on StopServe, on expiry or when the ticket's file set
+// has been read once.
+message ServeSnapshot {
+  // `~/...` or absolute.
+  string repo_path = 1;
+  string revision = 2;
+  // Fabric first. Empty, or any unspecified address (0.0.0.0, ::), is refused.
+  repeated string bind_addresses = 3;
+  // The key the control plane minted for this serve; the agent keeps no
+  // long-lived secret.
+  bytes ticket_verifier = 4;
+  // At most 900.
+  uint32 ttl_seconds = 5;
+}
+
+message StopServe {
+  string serve_id = 1;
+}
+
+message SnapshotTransfer {
+  uint32 files_done = 1;
+  uint64 bytes_done = 2;
+  // Where the bytes are on this node (the expanded repo_path).
+  string repo_path = 3;
+  string snapshot_path = 4;
+  repeated string failed_paths = 5;
+  // The source address a pull connected to; empty for a Hub download.
+  string address_used = 6;
+}
+
+message SnapshotServed {
+  string serve_id = 1;
+  uint32 port = 2;
+  int64 expires_unix = 3;
+  // The addresses actually bound.
+  repeated string addresses = 4;
 }
 
 // ── Shared shapes ───────────────────────────────────────────────────────────
@@ -555,6 +725,32 @@ message GpuStat {
   // The ceiling `power_watts` is drawing against. Absent on hardware that
   // does not publish one, which is not the same as unlimited.
   optional double power_limit_watts = 10;
+  // From the NVML sensor only (#304); `nvidia-smi` leaves them absent, and so
+  // does a device that does not support one (a GB10's memory clock, ECC and
+  // PCIe link). Clocks in MHz.
+  optional uint32 graphics_clock_mhz = 11;
+  optional uint32 graphics_clock_max_mhz = 12;
+  optional uint32 sm_clock_mhz = 13;
+  optional uint32 sm_clock_max_mhz = 14;
+  optional uint32 video_clock_mhz = 15;
+  optional uint32 video_clock_max_mhz = 16;
+  optional uint32 mem_clock_mhz = 17;
+  optional uint32 mem_clock_max_mhz = 18;
+  // `P0` to `P15`.
+  optional string performance_state = 19;
+  // Absent: not measured. Present with an empty list: measured, none active.
+  // `idle` is reported when NVML says so and is not a fault.
+  optional sparkpulse.helper.v1.ThrottleReasons throttle_reasons = 20;
+  optional uint64 ecc_corrected = 21;
+  optional uint64 ecc_uncorrected = 22;
+  // Cumulative since the driver loaded.
+  optional uint64 energy_millijoules = 23;
+  // Only for a GPU with memory of its own.
+  optional uint32 pcie_gen = 24;
+  optional uint32 pcie_width = 25;
+  optional string driver_version = 26;
+  // As `13.0`.
+  optional string cuda_driver_version = 27;
 }
 
 // A process holding GPU memory on this node.
@@ -602,6 +798,42 @@ message NodeStats {
   // compact_fail, oom_kill, pgmajfault, pswpin, pswpout), cumulative since
   // boot. A counter the kernel does not have is simply not in the map.
   map<string, uint64> vm_counters = 10;
+  // The filesystem the Hugging Face hub cache lives on (statvfs of that
+  // directory, or of its nearest existing parent): where a model downloaded on
+  // this node would land, which `disks` cannot say because it lists mounts.
+  // Absent from an agent older than the field, and when it could not be read.
+  HubSpace hub = 11;
+  // Direct-reclaim and compaction stalls over the last minute, per container,
+  // from the helper's eBPF probe (#256). Present only when `stalls` was asked
+  // for; why there are none is in `unavailable` (`stalls: <reason>`).
+  repeated StallSummary stalls = 12;
+  uint32 stalls_window_seconds = 13;
+  // Which reader answered for `gpus`: `nvml` (the helper's sensor),
+  // `nvidia-smi` (the fallback, with the reason in `unavailable`) or `none`
+  // (neither answered). Empty when `gpus` was not asked for, and from an agent
+  // older than the field.
+  string gpu_source = 14;
+  // Why the NVML sensor did not answer when `nvidia-smi` did (the helper is
+  // not beside the agent, the library is missing): information, not a warning,
+  // so it is not in `unavailable`. Empty when `gpu_source` is `nvml`.
+  string gpu_source_detail = 15;
+}
+
+message HubSpace {
+  // The hub directory this answers for.
+  string path = 1;
+  uint64 total_bytes = 2;
+  uint64 free_bytes = 3;
+}
+
+// The same shape the helper's `StallSummary` has: log2 microsecond buckets and
+// a total, no percentile.
+message StallSummary {
+  string container_id = 1;
+  string kind = 2;
+  uint64 count = 3;
+  uint64 total_ns = 4;
+  repeated uint64 buckets = 5;
 }
 
 // Memory pressure stall information: the share of time tasks were stalled on
@@ -670,28 +902,167 @@ message BundleInstalled {
   bool restarting = 3;
 }
 
-message RunHostProbe {
-  // A read-only host diagnostic. The agent runs it with `/bin/sh -c` as its
-  // own unprivileged user — never under sudo — with a hard timeout, and
-  // returns what the shell said. This is how the pre-flight learns a node's
-  // host facts (docker version, GPU, free memory, listening ports, network
-  // interfaces, free disk) now that it no longer logs in over SSH to ask. It
-  // grants the control plane nothing `InstallBundle` does not: that op already
-  // unpacks and runs a delivered binary as this same user. The command is set
-  // by the control plane's own pre-flight, not by any node input.
-  string command = 1;
-  // Seconds before the command is killed. 0 means the agent's default.
-  uint32 timeout_seconds = 2;
+// The node-local checks the pre-flight and the runtime checks need, read and
+// judged by the agent itself (#364, #365): no shell, no text to parse on the
+// control plane. The request carries what the deploy needs on this node and the
+// policy the verdicts depend on; the reply is one typed finding per check with a
+// `reason_code` the control plane puts into the operator's language, plus the
+// readings the control plane's own checks (the memory budget, the estimate)
+// still use. A check that is not named in `checks` is not run.
+message CheckNode {
+  // runtime | gpu | memory | memory_shape | ports | interfaces | disk
+  repeated string checks = 1;
+  // Ports this run binds on this node (judged when `ports` is named).
+  repeated WantedPort ports = 2;
+  // Interface names the plan pins, whole names (judged against
+  // /sys/class/net and /sys/class/infiniband, by prefix like NCCL does).
+  repeated string netdevs = 3;
+  repeated string ibdevs = 4;
+  // Where bytes have to land, and how many (judged when `disk` is named).
+  repeated WantedPath paths = 5;
+  // Policy: bytes demanded beyond the payload, as a multiplier (1.25).
+  double disk_headroom = 6;
+  // Policy for the memory-shape verdict. 0 keeps the agent's default.
+  double shape_fragmented_below_percent = 7;
+  uint64 shape_min_free_bytes = 8;
+  uint64 shape_huge_block_bytes = 9;
 }
 
-message HostProbeResult {
-  // The shell's exit status. 124 is a timeout, matching coreutils `timeout`;
-  // 127 means the shell itself could not be started. A result arriving at all
-  // means the node was reachable — that distinction lives in the transport,
-  // never in this message.
-  int32 exit_code = 1;
-  string stdout = 2;
-  string stderr = 3;
+message WantedPort {
+  uint32 port = 1;
+  // api | rendezvous | rpc
+  string role = 2;
+  // Whether a bound port blocks (true) or is only worth saying (false).
+  bool fatal = 3;
+}
+
+message WantedPath {
+  string path = 1;
+  // The caller sends the path to measure. For `image_store` that is the root
+  // the runtime check reported (`NodeChecks.storage_root`), which may be empty:
+  // the agent then answers `disk.unmeasured` rather than guessing one. Any
+  // other role (`weights`) is carried back as a label; a path may start with
+  // `~/`, which the agent expands against its own home.
+  string role = 2;
+  uint64 need_bytes = 3;
+}
+
+message Reading {
+  string name = 1;
+  oneof value {
+    sint64 integer = 2;
+    double number = 3;
+    string text = 4;
+    bool flag = 5;
+    StringList list = 6;
+  }
+}
+
+message CheckFinding {
+  // The check this answers: docker-daemon, podman-daemon, container-runtime,
+  // gpu-access, podman-socket, subuid, gpu, ports, interfaces, disk,
+  // memory_shape.
+  string check = 1;
+  // daemon | gpu | host for the runtime's; the check's own name otherwise.
+  string kind = 2;
+  // ok | warn | broken | unknown
+  string status = 3;
+  // What happened, in a word the control plane has text for. No English is
+  // produced on the node.
+  string reason_code = 4;
+  // What it is about: a port, an interface, a mount.
+  string subject = 5;
+  repeated Reading readings = 6;
+}
+
+message GpuReading {
+  uint32 index = 1;
+  string name = 2;
+  // Absent is `[N/A]`: never zero.
+  optional uint64 memory_total_mib = 3;
+  optional uint64 memory_free_mib = 4;
+}
+
+message NodeChecks {
+  repeated CheckFinding findings = 1;
+  // docker | podman | unknown
+  string runtime = 2;
+  // Where the runtime keeps images ("" when unknown).
+  string storage_root = 3;
+  repeated GpuReading gpus = 4;
+  // Absent when /proc/meminfo could not be read.
+  optional uint64 mem_total_bytes = 5;
+  optional uint64 mem_available_bytes = 6;
+  // Whether the listening sockets could be read, and which ports they hold.
+  bool listening_read = 7;
+  repeated uint32 listening = 8;
+  // The `fabric` check: the RoCE devices, their netdev and port state, and
+  // the addresses, as the heartbeat carries them.
+  repeated RoceLink roce_links = 9;
+  repeated NetworkInterface interfaces = 10;
+}
+
+// The doctor's node-local reads, taken by the agent itself (#366).
+//
+// What the doctor used to send as shell text (`systemctl is-active`, `df -Pk`,
+// `sudo -n -l`, a `for` loop over /sys/class/infiniband, `find ! -user`) is a
+// fixed catalogue the agent holds: it reads the files and execs the few
+// programs it needs by argv, never through a shell, and answers with typed
+// readings. Nothing the control plane sends is ever run as a command line; the
+// request names *which* reads and carries the few values they need (peer
+// addresses, directories, the units of the clean-ups the operator selected).
+//
+// The reply is one finding per read, in the shape of `CheckNode`'s: a status,
+// a `reason_code` the control plane puts into words, and the readings. A read
+// the agent could not take is `unknown` with a reason, never a pass. The
+// verdicts that depend on policy and on the fleet (what a low disk is, what a
+// skew is) stay on the control plane, which holds the registry, the catalogue
+// of clean-ups and the wording.
+//
+// Checks: unit, linger, docker_socket, agent_disk, clock, agent_privilege,
+// fabric, fabric_counters, versions, fabric_peers, engine_caches, tunings.
+message Diagnose {
+  // light | full. A read whose tier is `full` is skipped in a `light` request.
+  string tier = 1;
+  repeated string checks = 2;
+  // The agent's own unit name (the control plane's catalogue says it).
+  string unit = 3;
+  // Directories whose filesystem is the agent's identity store, in the order
+  // they are tried; `~/` is expanded on the node.
+  repeated string identity_dirs = 4;
+  // Fabric peer addresses to ping (the `fabric_peers` check): three
+  // unfragmentable 9000-byte echoes each. IPv4 only; anything else is refused.
+  repeated string peers = 5;
+  // Directories whose entries owned by someone else are counted (the
+  // `engine_caches` check); `~/` is expanded on the node.
+  repeated string cache_dirs = 6;
+  // The node clean-ups to read (the `tunings` check).
+  repeated TuningRead tunings = 7;
+  // The RDMA port counters to read (the `fabric_counters` check), as
+  // `counters/<name>` or `hw_counters/<name>` under each port. The control
+  // plane owns which counters are judged and which only reported; the agent
+  // reads exactly these and refuses a name that is not a plain leaf.
+  repeated string counters = 8;
+  // The directory the engine binds as its model cache (`HF_HOME`), as the
+  // control plane's deploy names it; the `storage` read measures its
+  // filesystem. Empty leaves that place unmeasured.
+  string model_dir = 9;
+  // The control plane holds a recent reading of the swap counters to compare
+  // with, so an on-demand `swap` read does not take its own second sample.
+  bool swap_baseline = 10;
+}
+
+message TuningRead {
+  string id = 1;
+  // The units whose state is read (`systemctl show`), in the order asked.
+  repeated string units = 2;
+  // What else it needs: `default_target` (systemd's), `watermark` (the
+  // kernel's vm.watermark_boost_factor), `cmdline` (/proc/cmdline) or `snaps`.
+  repeated string also = 3;
+}
+
+message Diagnosis {
+  repeated CheckFinding findings = 1;
 }
 
 // The engine caches on this node's disk, measured.
@@ -790,6 +1161,13 @@ message MemoryCompaction {
   // Why it did not, or a note. A missing sudo rule says so in plain words so
   // the caller can name the remedy.
   string detail = 5;
+  // Which path did the writes (#259): `helper` (the privileged helper's
+  // `actions` unit), `sudo` (the sudoers drop-in), `none` (nothing was
+  // written: neither path was available, or the one asked said no) or
+  // `unknown` (the helper took the request and never answered, so the write
+  // may have happened). Empty from an agent older than the field, which can
+  // only have been `sudo`.
+  string via = 6;
 }
 
 message ConfigureFabric {
@@ -819,6 +1197,15 @@ message FabricResult {
   repeated FabricPing pings = 2;
   // What the agent did, in order, for the operator to read.
   repeated string steps = 3;
+  // How the privileged part ran (#306): `helper` (the actions unit) or `sudo`
+  // (`sudo -n nmcli`, the fallback while no helper is running). Empty from an
+  // agent that predates the field.
+  string via = 4;
+  // Set when a port failed *after* an earlier one had been changed: the
+  // result is the fabric as it now stands, `changed` names the ports already
+  // done and this says what went wrong. Empty on success.
+  string error = 5;
+  repeated string changed = 6;
 }
 
 message FabricPortState {
@@ -869,6 +1256,11 @@ message SnapshotListing {
   bool present = 2;
   repeated SnapshotFile files = 3;
   uint64 bytes_present = 4;
+  // The completion marker beside the snapshot (`<repo>/.spark-pulse/replica.json`)
+  // as the node holds it, or "" when there is none. It records the filter a
+  // filtered download was made with, which the node alone still knows when the
+  // control plane's own manifest store is empty (an HA standby).
+  string marker_json = 5;
 }
 
 message SnapshotRemoval {
@@ -876,6 +1268,10 @@ message SnapshotRemoval {
   uint64 freed_bytes = 2;
   // What was removed, for a log the operator can read afterwards.
   repeated string paths = 3;
+  // When the repository removed was a link in the hub: the directory it
+  // named, which was left where it is (only the link was removed, so
+  // `freed_bytes` is 0). Empty otherwise.
+  string left_behind = 4;
 }
 
 message NodeFacts {
@@ -953,19 +1349,39 @@ message NodeFacts {
   // the control plane named, as of `outbound.checked_unix` (#295). Unset until
   // the agent has been asked to check; unset is unknown, never unreachable.
   OutboundReach outbound = 24;
-  // SHA-256 of `bin/spark-pulse-helper` beside the agent's own executable:
-  // what the agent *bundle delivered*, not what runs as root (the running
-  // helper reports its own digest). Empty when no helper was staged, and from
-  // an agent older than the field.
+  // SHA-256 of the helper in the helper's *stage directory*
+  // (`/var/lib/spark-pulse/helper-stage/`, #302): what `UpdateHelper` would
+  // install, not what runs as root (the running helper reports its own
+  // digest). Reported only for a complete stage (binary, signature,
+  // certificate and metadata); empty otherwise, and from an agent older than
+  // the field. The bundle's sibling binary is not this: it can be present
+  // while the stage is not.
   string helper_staged_sha256 = 25;
   // Whether that staged helper answered `--version`. False when absent or when
   // it will not run (glibc below 2.35, say); advisory, never fails an update.
   bool helper_staged_runs = 26;
-  // The helper's two units as the agent last found them (unit, state and
-  // version only; `GetHelperStatus` has the rest). Refreshed from a cached
+  // The helper's two units as the agent last found them (unit, state,
+  // version and the digest of the binary running; `GetHelperStatus` has the rest). Refreshed from a cached
   // status at most once per heartbeat interval. Empty from an agent older than
   // the field, which is unknown, never absent.
   repeated UnitStatus helper_units = 27;
+  // Why `helper_staged_sha256` is empty: the stage directory is missing, the
+  // bundle carries no helper, or the stage is incomplete (a set is the binary
+  // and its `.meta`; `.sig` and `.cert` ride along when the bundle has them). Empty when
+  // the stage is complete.
+  string helper_stage_reason = 28;
+  // Whether the stage holds a `.sig` and `.cert` beside the helper (#356): a
+  // helper that verifies signatures cannot install a stage that does not.
+  // `optional`: an agent that does not send it is unknown, not "unsigned".
+  optional bool helper_stage_signed = 29;
+  // The agent's own list of the operations it answers, by their `Command`
+  // field names (`probe_serve_process`, ...). Empty means the agent predates
+  // the list, which is unknown, never "answers none". Added with #354.
+  repeated string capabilities = 30;
+  // The agent user's home directory (`$HOME`, else the passwd entry). What the
+  // control plane resolves a `~/`-relative path against for a rsync, so it no
+  // longer logs in to ask (#392). Empty from an agent older than the field.
+  string home = 31;
 }
 
 // ── The privileged helper (#249) ────────────────────────────────────────────
@@ -976,9 +1392,11 @@ message NodeFacts {
 // action never needs an agent release. Authority is the helper's.
 
 // Send one encoded `sparkpulse.helper.v1.HelperRequest` to a unit's socket.
-// Opaque to the agent. An unreachable unit answers `CommandFailure{type:
-// "HelperUnavailable", message: "<state>: <detail>"}`; one that took the request
-// and did not answer in time answers `HelperTimeout`: the outcome is unknown.
+// Opaque to the agent. A unit the connect to which failed answers
+// `CommandFailure{type: "HelperNotDelivered", message: "<state>: <detail>"}`: the
+// request never reached it. One that took the connection and closed it with no
+// reply answers `HelperUnavailable`, and one that took the request and did not
+// answer in time answers `HelperTimeout`: for both the outcome is unknown.
 message InvokeHelper {
   sparkpulse.helper.v1.Unit unit = 1;
   bytes request = 2;
@@ -1014,10 +1432,92 @@ message UnitStatus {
   repeated string capabilities = 6;
   repeated sparkpulse.helper.v1.Unavailable unavailable = 7;
   string detail = 8;
+  // The helper's own `HelloReply.update_mode` (#356): `signed`, `unsigned` or
+  // `unavailable`; empty from a helper that predates it or a unit not running.
+  string update_mode = 9;
 }
 
 message HelperStatus {
   repeated UnitStatus units = 1;
+}
+
+// ── Host events (#254) ──────────────────────────────────────────────────────
+//
+// Unsolicited traffic on the stream is only `Progress` and `Heartbeat`, so
+// host events are polled with a cursor. The agent's ring assigns ONE `seq`
+// and ONE `boot_epoch` to every event whatever its source (the helper's
+// `PollEvents` and the GPU sensor's event ring, #317), so the control plane
+// holds a single cursor per node and a helper or sensor restart cannot move it.
+message StampedHostEvent {
+  uint64 seq = 1;
+  sparkpulse.helper.v1.HostEvent event = 2;
+  // Where the event came from, end to end: the source's name, its own epoch
+  // and its own position (the helper's epoch and cursor, for the helper).
+  // `seq` is this agent's and restarts with it; the source's identity does
+  // not, so an agent restart that reads a source's ring again is recognisably
+  // the same events and the control plane stores them once.
+  string source = 3;
+  uint64 source_epoch = 4;
+  uint64 source_seq = 5;
+}
+
+// Events after `after_seq`, oldest first, at most `max` (0 is the agent's
+// default page). `boot_epoch` is the epoch the cursor was taken under; a
+// cursor from another epoch is not a position in this ring, so the agent
+// answers from its oldest event instead.
+message GetHostEvents {
+  uint64 after_seq = 1;
+  uint32 max = 2;
+  uint64 boot_epoch = 3;
+}
+
+message HostEvents {
+  repeated StampedHostEvent events = 1;
+  // The cursor to send next: the last `seq` returned, or `after_seq` again
+  // when nothing is new.
+  uint64 next_seq = 2;
+  // Changes when the ring was reset (agent restart): seqs restart at 1.
+  uint64 boot_epoch = 3;
+  // The ring dropped events the caller never saw (it was polled too rarely
+  // for its capacity), or a source reported that it did.
+  bool gap = 4;
+  // Whether each source that can say is watching (#317): today the GPU
+  // sensor, `sensor`. A source that is not is no events *and* a reason, never
+  // a quiet node. Empty from an agent older than the field.
+  repeated HostEventSource sources = 5;
+}
+
+message HostEventSource {
+  string source = 1;
+  // Unknown is its own answer: not asked yet, or still starting. It is never
+  // read as watching, and never as not watching either.
+  enum State {
+    STATE_UNKNOWN = 0;
+    WATCHING = 1;
+    NOT_WATCHING = 2;
+  }
+  State state = 2;
+  // Why not, or what it is waiting on; empty while watching.
+  string reason = 3;
+}
+
+// Whether the process a run's launch script exec'd is still in a container.
+// The engine is an exec inside a keepalive container, so the container outlives
+// it. The agent asks the daemon for the container's process table and looks
+// for a command line containing any of `patterns`; nothing is executed inside
+// the container.
+message ProbeServeProcess {
+  string container = 1;
+  repeated string patterns = 2;
+}
+
+message ServeProcessProbe {
+  // False when the table could not be read (no such container, a container
+  // that is not running, a daemon that did not answer, no pattern to look
+  // for): `alive` then means nothing and `detail` says why.
+  bool answered = 1;
+  bool alive = 2;
+  string detail = 3;
 }
 
 // Run one outbound-reachability check now: one HEAD of a small public

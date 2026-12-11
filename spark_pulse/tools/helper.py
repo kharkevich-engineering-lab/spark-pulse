@@ -21,6 +21,7 @@ Two rules from the rest of the system apply here:
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import logging
 from dataclasses import dataclass, field
@@ -47,22 +48,26 @@ __all__ = [
     "STATES",
     "UNITS",
     "UnitReading",
+    "report_of",
+    "unreadable",
+    "ainvoke",
     "available",
     "invoke",
     "status",
     "unit_of",
 ]
 
-#: The helper's two units, by the ``Unit`` enum's names.
-UNITS = ("SERVE", "ACTIONS")
+#: The helper's units, by the ``Unit`` enum's names.
+UNITS = helper_registry.UNITS
 
 #: The states a unit reports, by the ``UnitStatus.State`` enum's names.
 STATES = tuple(pb.UnitStatus.State.keys())
 
 #: The wait for a relayed request. The agent bounds its own read by the helper
-#: registry's longest action timeout plus a margin (35 s today); this is longer
-#: so the agent's answer, not this deadline, is what a slow action produces.
-INVOKE_TIMEOUT = 60.0
+#: registry's longest action timeout plus a margin (65 s today: 60 + 5); this
+#: is longer so the agent's answer, not this deadline, is what a slow action
+#: produces. `tests/test_helper_status.py` holds the two in step.
+INVOKE_TIMEOUT = 90.0
 
 #: What an agent older than the helper ops answers to one of them.
 _NO_OP = "command carries no op"
@@ -124,6 +129,10 @@ class UnitReading:
     capabilities: tuple[str, ...] = ()
     unavailable: tuple[tuple[str, str], ...] = ()
     detail: str = ""
+    #: How the helper would accept an update (#356): ``signed``, ``unsigned``,
+    #: ``unavailable``; empty from a helper that predates the field or a unit
+    #: that is not running.
+    update_mode: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -137,6 +146,7 @@ class UnitReading:
                 {"capability": c, "reason": r} for c, r in self.unavailable
             ],
             "detail": self.detail,
+            "update_mode": self.update_mode,
         }
 
 
@@ -203,6 +213,7 @@ def _reading(unit: Any) -> UnitReading:
         capabilities=tuple(unit.capabilities),
         unavailable=tuple((u.capability, u.reason) for u in unit.unavailable),
         detail=unit.detail,
+        update_mode=unit.update_mode,
     )
 
 
@@ -210,6 +221,38 @@ def _unknown(reason: str) -> HelperReport:
     return HelperReport(
         units=tuple(UnitReading(unit=u, state="UNKNOWN", detail=reason) for u in UNITS),
         reason=reason,
+    )
+
+
+def unreadable(exc: BaseException) -> HelperReport:
+    """What a failed ``GetHelperStatus`` reads as: ``UNKNOWN`` for both units
+    with the reason. Anything that is not the node or its transport failing is
+    a bug and is re-raised, so it surfaces rather than reading as a node."""
+    if isinstance(exc, NodeUnreachable):
+        return _unknown(f"the node's agent could not be reached: {exc}")
+    if isinstance(exc, NodeOperationError):
+        if _NO_OP in exc.error_message:
+            return _unknown(
+                "the node's agent is older than the helper protocol "
+                f"({_NO_OP}); update it"
+            )
+        return _unknown(f"{exc.error_type}: {exc.error_message}")
+    if isinstance(exc, (AgentError, OSError, TimeoutError, asyncio.TimeoutError)):
+        # The transport's own failures: the node could not be asked.
+        return _unknown(f"the node could not be asked: {exc}")
+    raise exc
+
+
+def report_of(answer: Any) -> HelperReport:
+    """The agent's ``HelperStatus`` as a report. The agent answers both units;
+    one it left out is not known, not absent."""
+    readings = {r.unit: r for r in (_reading(u) for u in answer.units)}
+    return HelperReport(
+        units=tuple(
+            readings.get(u)
+            or UnitReading(unit=u, state="UNKNOWN", detail="the agent did not say")
+            for u in UNITS
+        )
     )
 
 
@@ -222,36 +265,75 @@ def status(node: Any, services: Any | None = None) -> HelperReport:
     """
     try:
         answer = _service(node, services).get_helper_status()
-    except NodeUnreachable as exc:
-        return _unknown(f"the node's agent could not be reached: {exc}")
-    except NodeOperationError as exc:
-        if _NO_OP in exc.error_message:
-            return _unknown(
-                "the node's agent is older than the helper protocol "
-                f"({_NO_OP}); update it"
-            )
-        return _unknown(f"{exc.error_type}: {exc.error_message}")
-    except (AgentError, OSError, TimeoutError) as exc:
-        # The transport's own failures: the node could not be asked.
-        return _unknown(f"the node could not be asked: {exc}")
-    except Exception:
-        # A bug, not an unreachable node: say so loudly and let it surface.
-        logger.exception("reading the helper status failed unexpectedly")
-        raise
-    readings = {r.unit: r for r in (_reading(u) for u in answer.units)}
-    # The agent answers both; a unit it left out is not known, not absent.
-    return HelperReport(
-        units=tuple(
-            readings.get(u)
-            or UnitReading(unit=u, state="UNKNOWN", detail="the agent did not say")
-            for u in UNITS
-        )
-    )
+    except Exception as exc:
+        try:
+            return unreadable(exc)
+        except Exception:
+            # A bug, not an unreachable node: say so loudly and let it surface.
+            logger.error("reading the helper status failed unexpectedly", exc_info=exc)
+            raise
+    return report_of(answer)
 
 
 def available(node: Any, unit: str, services: Any | None = None) -> bool:
     """True only when ``unit`` is ``RUNNING`` on the node right now."""
     return status(node, services).unit(unit).state == "RUNNING"
+
+
+def _prepare(request: Any, unit: str | None) -> tuple[str, bytes]:
+    """The unit a request goes to and its encoded envelope."""
+    declared = helper_registry.unit_for(type(request).DESCRIPTOR.name)
+    if unit is None:
+        unit = unit_of(request)
+    elif declared in UNITS and declared != unit:
+        raise ValueError(
+            f"{type(request).DESCRIPTOR.name} is hosted by {declared}, not {unit}"
+        )
+    envelope = helper_pb2.HelperRequest(id=next(_ids))
+    member = next(
+        m
+        for m in helper_pb2.HelperRequest.DESCRIPTOR.oneofs_by_name["action"].fields
+        if m.message_type is type(request).DESCRIPTOR
+    )
+    getattr(envelope, member.name).CopyFrom(request)
+    return unit, envelope.SerializeToString()
+
+
+def _translate(exc: BaseException, unit: str) -> BaseException:
+    """What a failed relay means: a helper error to raise, or ``exc`` itself
+    (an unreachable *node* is not a statement about the helper)."""
+    if isinstance(exc, NodeUnreachable):
+        # The agent took a request and the answer never came back: the helper
+        # may have acted. Not being connected at all is not that.
+        if exc.reason is UnreachableReason.TIMED_OUT:
+            return HelperOutcomeUnknown(unit, "the node's agent did not answer in time")
+        return exc
+    if isinstance(exc, NodeOperationError):
+        if exc.error_type in ("HelperUnavailable", "HelperNotDelivered"):
+            state, detail = _split(exc.error_message)
+            return HelperUnavailable(unit, state, detail)
+        if exc.error_type == "HelperProtocolError":
+            state, detail = _split(exc.error_message)
+            return HelperUnavailable(unit, "INCOMPATIBLE", detail)
+        if exc.error_type == "HelperTimeout":
+            return HelperOutcomeUnknown(unit, exc.error_message)
+        if _NO_OP in exc.error_message:
+            return HelperUnavailable(
+                unit, "UNKNOWN", f"the node's agent is too old to relay ({_NO_OP})"
+            )
+    return exc
+
+
+def _decode(answer: Any) -> Any:
+    reply = helper_pb2.HelperReply.FromString(answer.reply)
+    outcome = reply.WhichOneof("outcome")
+    if outcome is None:
+        raise HelperRefused("UNSPECIFIED", "the helper answered with no outcome")
+    if outcome == "failure":
+        raise HelperRefused(
+            helper_pb2.FailureKind.Name(reply.failure.kind), reply.failure.detail
+        )
+    return getattr(reply, outcome)
 
 
 def invoke(
@@ -271,54 +353,31 @@ def invoke(
     unreachable *node* raises ``NodeUnreachable`` untouched, because that is not
     a statement about the helper.
     """
-    declared = helper_registry.unit_for(type(request).DESCRIPTOR.name)
-    if unit is None:
-        unit = unit_of(request)
-    elif declared in UNITS and declared != unit:
-        raise ValueError(
-            f"{type(request).DESCRIPTOR.name} is hosted by {declared}, not {unit}"
-        )
-    envelope = helper_pb2.HelperRequest(id=next(_ids))
-    member = next(
-        m
-        for m in helper_pb2.HelperRequest.DESCRIPTOR.oneofs_by_name["action"].fields
-        if m.message_type is type(request).DESCRIPTOR
-    )
-    getattr(envelope, member.name).CopyFrom(request)
+    unit, body = _prepare(request, unit)
     try:
         answer = _service(node, services).invoke_helper(
-            helper_pb2.Unit.Value(unit),
-            envelope.SerializeToString(),
-            INVOKE_TIMEOUT,
+            helper_pb2.Unit.Value(unit), body, INVOKE_TIMEOUT
         )
-    except NodeUnreachable as exc:
-        # The agent took a request and the answer never came back: the helper
-        # may have acted. Not being connected at all is not that.
-        if exc.reason is UnreachableReason.TIMED_OUT:
-            raise HelperOutcomeUnknown(
-                unit, "the node's agent did not answer in time"
-            ) from None
-        raise
-    except NodeOperationError as exc:
-        if exc.error_type == "HelperUnavailable":
-            state, detail = _split(exc.error_message)
-            raise HelperUnavailable(unit, state, detail) from None
-        if exc.error_type == "HelperProtocolError":
-            state, detail = _split(exc.error_message)
-            raise HelperUnavailable(unit, "INCOMPATIBLE", detail) from None
-        if exc.error_type == "HelperTimeout":
-            raise HelperOutcomeUnknown(unit, exc.error_message) from None
-        if _NO_OP in exc.error_message:
-            raise HelperUnavailable(
-                unit, "UNKNOWN", f"the node's agent is too old to relay ({_NO_OP})"
-            ) from None
-        raise
-    reply = helper_pb2.HelperReply.FromString(answer.reply)
-    outcome = reply.WhichOneof("outcome")
-    if outcome is None:
-        raise HelperRefused("UNSPECIFIED", "the helper answered with no outcome")
-    if outcome == "failure":
-        raise HelperRefused(
-            helper_pb2.FailureKind.Name(reply.failure.kind), reply.failure.detail
+    except (NodeUnreachable, NodeOperationError) as exc:
+        translated = _translate(exc, unit)
+        if translated is exc:
+            raise
+        raise translated from None
+    return _decode(answer)
+
+
+async def ainvoke(ops: Any, request: Any, *, unit: str | None = None) -> Any:
+    """:func:`invoke` for a caller that already holds the node's agent
+    operations (``NodeOperations``): the doctor, which reaches nodes through the
+    hub rather than a node service. Same unit choice, same errors."""
+    unit, body = _prepare(request, unit)
+    try:
+        answer = await ops.invoke_helper(
+            helper_pb2.Unit.Value(unit), body, INVOKE_TIMEOUT
         )
-    return getattr(reply, outcome)
+    except (NodeUnreachable, NodeOperationError) as exc:
+        translated = _translate(exc, unit)
+        if translated is exc:
+            raise
+        raise translated from None
+    return _decode(answer)

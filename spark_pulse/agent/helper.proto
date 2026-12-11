@@ -26,6 +26,10 @@ enum Unit {
   UNIT_UNSPECIFIED = 0;
   SERVE = 1;
   ACTIONS = 2;
+  // The engine-cache repair, alone: it is the only action that holds
+  // CAP_CHOWN, CAP_FOWNER and CAP_DAC_READ_SEARCH, so the unit that hosts
+  // the fabric and the self-update never does.
+  CACHES = 3;
 }
 
 message ActionSpec {
@@ -60,6 +64,28 @@ message HelperRequest {
     Ping ping = 3;
     PollEvents poll_events = 4;
     WriteKernelKnobs write_kernel_knobs = 5;
+    UpdateHelper update_helper = 6;
+    // The doctor's first repairs (#265). Numbered apart from the low range so
+    // an action another change adds beside these never shares a field.
+    ChownEngineCaches chown_engine_caches = 20;
+    EnableLinger enable_linger = 21;
+    AddAgentUserToGroup add_agent_user_to_group = 22;
+    // The disruptive service repairs (#307).
+    RestartDocker restart_docker = 23;
+    RestartUserManager restart_user_manager = 24;
+    MoveAsideBuildkitDb move_aside_buildkit_db = 25;
+    // Node tunings as repairs (#308), and time sync once its check exists (#270).
+    SetTuning set_tuning = 26;
+    SetConsequentialTuning set_consequential_tuning = 27;
+    // GPU persistence mode as a repair (#406).
+    SetGpuPersistence set_gpu_persistence = 28;
+    SetTimeSync set_time_sync = 29;
+    // A kernel command-line snippet for a known kernel problem (#267).
+    SetKernelCmdlineSnippet set_kernel_cmdline_snippet = 30;
+
+    ConfigureFabricPort configure_fabric_port = 7;
+    // Reclaim and compaction stall histograms, per container (#256).
+    ReadStallSummaries read_stall_summaries = 8;
   }
 }
 
@@ -72,6 +98,20 @@ message HelperReply {
     Pong pong = 4;
     HelperEvents events = 5;
     KnobsWritten knobs = 6;
+    HelperUpdated updated = 7;
+    CachesChowned caches_chowned = 20;
+    LingerEnabled linger_enabled = 21;
+    GroupAdded group_added = 22;
+    DockerRestarted docker_restarted = 23;
+    UserManagerRestarting user_manager_restarting = 24;
+    BuildkitMoved buildkit_moved = 25;
+    TuningSet tuning_set = 26;
+    GpuPersistenceSet gpu_persistence_set = 27;
+    TimeSyncSet time_sync_set = 28;
+    KernelCmdlineSnippetSet kernel_cmdline_snippet_set = 29;
+
+    FabricPortConfigured fabric_port = 8;
+    StallSummaries stalls = 9;
   }
 }
 
@@ -91,6 +131,10 @@ message HelloReply {
   Unit unit = 4;
   repeated string capabilities = 5;
   repeated Unavailable unavailable = 6;
+  // How `UpdateHelper` would accept a bundle (#356): `signed` (trust roots are
+  // compiled in), `unsigned` (none are, and root's `allow_unsigned_updates` in
+  // `helper.toml` is on) or `unavailable`. Empty from a helper built before it.
+  string update_mode = 7;
 }
 
 // A capability the helper knows and cannot offer here, and why.
@@ -115,6 +159,14 @@ enum FailureKind {
   REFUSED = 2;
   UNSUPPORTED = 3;
   FAILED = 4;
+  // The action changed something and then failed. The detail says what was
+  // done, so the caller can treat the target as half-configured rather than
+  // as untouched.
+  PARTIAL = 5;
+  // The action goes ahead only on a person's decision, and sending it again
+  // with `force` is that decision (a Docker restart over containers it would
+  // stop). Never used for a refusal `force` cannot change.
+  NEEDS_DECISION = 6;
 }
 
 message Failure {
@@ -133,23 +185,80 @@ message HostEvent {
   string container_id = 7;
   uint64 cgroup_id = 8;
   map<string, string> detail = 9;
+  // The event's position in the helper's own ring (`PollEvents.after_cursor`
+  // of a reader that has consumed it), assigned by the helper and stable for
+  // as long as `HelperEvents.epoch` is. It is the event's identity at its
+  // source: the agent carries it end to end so a re-read is recognisable.
+  // 0 is "the helper did not say", and such an event has no identity.
+  uint64 seq = 10;
 }
 
 // Pages the helper's own event ring. The agent's ring (#254) assigns the one
 // `seq` and `boot_epoch` the control plane sees for every source.
 //
-// Declares no capability: nothing in `serve` needs one until the probes
-// (#255-#257) register their actions, and each of those declares its own
-// (`CAP_BPF CAP_PERFMON CAP_DAC_READ_SEARCH` were measured on both Sparks for
-// eBPF under Secure Boot's integrity lockdown, #246).
+// The `serve` unit's probes (#255-#257) feed the ring, and this action's
+// declaration is where the unit's capability set comes from: `CAP_BPF` and
+// `CAP_PERFMON` load and attach the programs, `CAP_DAC_READ_SEARCH` reads
+// tracefs and other users' `/proc` (measured on both Sparks under Secure
+// Boot's integrity lockdown, #246). A kernel or a unit that cannot use them
+// reports the probe unavailable in `HelloReply.unavailable`; the action itself
+// always answers.
 message PollEvents {
   option (action) = {
     capability: "events.poll"
     unit: SERVE
+    capabilities: ["CAP_BPF", "CAP_PERFMON", "CAP_DAC_READ_SEARCH"]
     disruptive: false
   };
   uint64 after_cursor = 1;
   uint32 max = 2;
+}
+
+// Direct-reclaim and compaction stalls, aggregated in the kernel per cgroup
+// (#256) and read here: what a launch that "hung for a minute" cost, and in
+// which container. Only histogram buckets and totals: no percentile is
+// claimed, and no per-event record exists besides the `mem.reclaim_stall`
+// host event for a single stall above `stall_event_ms`. It reads the probe's
+// aggregates and writes nothing on the host.
+message ReadStallSummaries {
+  option (action) = {
+    capability: "stalls.read"
+    unit: SERVE
+    capabilities: ["CAP_BPF", "CAP_PERFMON", "CAP_DAC_READ_SEARCH"]
+    disruptive: false
+  };
+  // A single stall at least this many milliseconds long becomes an event.
+  // 0 leaves the threshold the probe already has.
+  uint32 stall_event_ms = 1;
+}
+
+message StallSummaries {
+  repeated StallSummary summaries = 1;
+  // How much time the summaries cover (the helper keeps one minute).
+  uint32 window_seconds = 2;
+  // Why there are no summaries when the probe is not attached. Empty when it
+  // is, so an idle node answers `summaries: []` and `unavailable: ""`, and a
+  // node without the probe never answers a zero.
+  string unavailable = 3;
+  // Why compaction stalls are not measured though reclaim stalls are (a
+  // tracepoint missing or one that would not attach). Empty when they are.
+  string compaction_unavailable = 4;
+  // Set once the probe has failed to apply the threshold five times running:
+  // attached, but not doing everything it was asked.
+  string degraded = 5;
+}
+
+// One container's (or the host's, with an empty container id) stalls of one
+// kind over the window. `buckets[i]` counts stalls of at least 2^i and under
+// 2^(i+1) microseconds (bucket 0 also holds anything under 2 microseconds, the
+// last bucket anything longer).
+message StallSummary {
+  string container_id = 1;
+  // `reclaim` or `compaction`.
+  string kind = 2;
+  uint64 count = 3;
+  uint64 total_ns = 4;
+  repeated uint64 buckets = 5;
 }
 
 message HelperEvents {
@@ -176,4 +285,507 @@ message WriteKernelKnobs {
 message KnobsWritten {
   bool drop_caches_written = 1;
   bool compact_memory_written = 2;
+}
+
+// Hand the engine caches back to the agent's user (#265): what `chown -R` did
+// over SSH with a typed sudo password. The one action that takes a path, and
+// the paths are not free text: each is `~/.cache/<something>` (below the agent
+// user's home, below `.cache`), has no `..`, passes through no symlink, and
+// reaches `~/.cache/huggingface/hub` only by naming it exactly (a walk of a
+// parent leaves it alone). The control plane fills `dirs` from the engine
+// index at the moment of the repair, so a cache an engine declares after this
+// build is covered without a release. Entries are changed with the equivalent
+// of `chown -h`, never through a link, and the walk does not leave the
+// directory's filesystem. Not reversible (ownership is not recorded); not
+// disruptive.
+message ChownEngineCaches {
+  option (action) = {
+    capability: "action.chown_engine_caches"
+    unit: CACHES
+    capabilities: ["CAP_CHOWN", "CAP_FOWNER", "CAP_DAC_READ_SEARCH"]
+    write_paths: ["~/.cache"]
+    disruptive: false
+  };
+  // `~/`-relative directories, e.g. `~/.cache/vllm`.
+  repeated string dirs = 1;
+}
+
+message CachesChowned {
+  // Directories that had something changed in them.
+  repeated string chowned = 1;
+  // Directories that do not exist: nothing to do, not a failure.
+  repeated string missing = 2;
+  // Entries whose owner was changed.
+  uint64 entries_changed = 3;
+  // Directories the helper would not walk (a symlink in the path, a component
+  // that is not a plain directory), each with its reason. They are refused
+  // alone: the rest of the list is still done.
+  repeated CacheRefusal refused = 4;
+  // Entries left alone, each with its reason: a file the agent user does not
+  // own that has other hard links is never changed (the link may have been
+  // made to reach it). At most 20 are listed; `skipped_total` is the count.
+  repeated CacheRefusal skipped = 5;
+  uint64 skipped_total = 6;
+}
+
+message CacheRefusal {
+  string dir = 1;
+  string reason = 2;
+  // True when the directory was walked and some entries could not be changed
+  // (a chown the kernel refused): the rest of it was done. False when the
+  // helper would not walk the directory at all (a link in its path).
+  bool partial = 3;
+}
+
+// `loginctl enable-linger` for the agent's own user: a user unit survives the
+// last logout and starts at boot. `user` must equal the agent's user (the one
+// the helper's config names); anything else is refused. Reversible
+// (`loginctl disable-linger`); not disruptive.
+message EnableLinger {
+  option (action) = {
+    capability: "action.enable_linger"
+    unit: ACTIONS
+    write_paths: ["/var/lib/systemd/linger"]
+    disruptive: false
+  };
+  string user = 1;
+}
+
+message LingerEnabled {
+  // False when lingering was already on.
+  bool changed = 1;
+}
+
+// Add the agent's user to a group, so the agent may drive that group's socket.
+// Only `docker`, only the agent's user. It rewrites `/etc/group`. A running
+// manager does not have the group until it restarts, so the caller still owes
+// the user-manager restart (#307 registers it). Disruptive: it changes who may
+// drive Docker.
+message AddAgentUserToGroup {
+  option (action) = {
+    capability: "action.add_agent_user_to_group"
+    unit: ACTIONS
+    write_paths: ["/etc/group", "/etc/group-", "/etc/gshadow", "/etc/gshadow-", "/etc/.pwd.lock"]
+    disruptive: true
+  };
+  string group = 1;
+}
+
+message GroupAdded {
+  // False when the user was already a member.
+  bool changed = 1;
+}
+
+// Restart `docker.service`. Refused (`REFUSED`) while a container the agent
+// manages (`spark-pulse.managed=true`) is running, unless `force`: the helper
+// asks Docker's socket itself, and when it is up and cannot ask it refuses,
+// because unknown is not "none running". A daemon that is down (its unit
+// inactive or failed, nothing listening) runs nothing: it restarts unforced. The doctor reports that refusal as
+// `needs-a-decision`. Disruptive: whatever the daemon runs stops.
+message RestartDocker {
+  option (action) = {
+    capability: "action.restart_docker"
+    unit: ACTIONS
+    disruptive: true
+  };
+  bool force = 1;
+}
+
+message DockerRestarted {
+  // Managed containers that were running and the restart stopped (only ever
+  // non-zero with `force`). 0 and `managed_running_known` false when Docker
+  // could not be asked: unknown, not none.
+  uint32 managed_running = 1;
+  bool managed_running_known = 2;
+}
+
+// Restart `user@<agent uid>.service`, so a group the agent was just given is
+// seen. The helper replies first and queues the restart on a timer a couple
+// of seconds out (a transient unit, run by systemd itself), because the agent
+// is a child of that manager and dies with it: the doctor re-verifies once the
+// agent reconnects. `uid` is the agent's own or 0 ("the agent's own"); any
+// other is refused. Disruptive: the agent's service manager stops.
+message RestartUserManager {
+  option (action) = {
+    capability: "action.restart_user_manager"
+    unit: ACTIONS
+    disruptive: true
+  };
+  uint32 uid = 1;
+}
+
+message UserManagerRestarting {
+  // The unit that was queued, e.g. `user@1000.service`.
+  string unit = 1;
+}
+
+// Move Docker's BuildKit database (`/var/lib/docker/buildkit`, a fixed path)
+// aside to `buildkit.bak-<unix time>` beside it, then restart `docker.service`
+// so it opens a fresh one. Only the build cache is lost. The caller names no
+// path. The restart is gated like `RestartDocker`: refused (`REFUSED`) while a
+// managed container is running or when Docker is up and cannot be asked,
+// unless `force`; a daemon that is down (its unit inactive or failed, nothing
+// listening) runs nothing and is restarted unforced. Disruptive: the daemon restarts.
+message MoveAsideBuildkitDb {
+  option (action) = {
+    capability: "action.move_aside_buildkit_db"
+    unit: ACTIONS
+    write_paths: ["/var/lib/docker"]
+    disruptive: true
+  };
+  bool force = 1;
+}
+
+message BuildkitMoved {
+  // Where the database went.
+  string moved_to = 1;
+  uint32 managed_running = 2;
+  bool managed_running_known = 3;
+  // The move is done but `systemctl restart docker.service` failed: the
+  // database is already aside at `moved_to`, so nothing is retried over it.
+  bool restart_failed = 4;
+  string restart_error = 5;
+}
+
+// Apply or restore one node tuning from the embedded catalogue
+// (`helper/catalogue/tunings.json`, exported from `node_tuning.py`; the helper
+// holds no second copy of the commands). `id` must be in the catalogue and not
+// `advisory` (`splash` is a person's GRUB edit), and in this class: `SetTuning`
+// refuses a `consequential` tuning (`desktop`, `snapd`) as `INVALID_ARGUMENT`,
+// `SetConsequentialTuning` refuses the rest. `direction` is `apply` or
+// `restore`. A unit the node does not have is skipped, as the doctor does.
+message SetTuning {
+  option (action) = {
+    capability: "action.set_tuning"
+    unit: ACTIONS
+    write_paths: ["/etc/systemd/system", "/etc/sysctl.d", "/proc/sys/vm"]
+    disruptive: false
+  };
+  string id = 1;
+  string direction = 2;
+}
+
+// The same request for the tunings that change what a person at the machine
+// sees or loses: kept a separate message so `disruptive` is exact.
+message SetConsequentialTuning {
+  option (action) = {
+    capability: "action.set_consequential_tuning"
+    unit: ACTIONS
+    write_paths: ["/etc/systemd/system", "/etc/sysctl.d", "/proc/sys/vm"]
+    disruptive: true
+  };
+  string id = 1;
+  string direction = 2;
+}
+
+message TuningSet {
+  string id = 1;
+  string direction = 2;
+  // Catalogue steps run, and steps skipped because the node lacks their unit.
+  // A failure carries the steps that ran in its detail (`partial: ...`).
+  uint32 steps_run = 3;
+  uint32 steps_skipped = 4;
+}
+
+// Turn GPU persistence mode on (#406). Takes no argument: the helper picks the
+// way. Where the node has `nvidia-persistenced.service` it runs
+// `systemctl enable --now` on it, so the mode survives a reboot; otherwise it
+// runs `nvidia-smi -pm 1`, which lasts until the next boot. Both are fixed argv
+// under an empty environment. Enabling the unit is not the mode being on (a
+// daemon started with `--no-persistence-mode` leaves it off), so the helper
+// reads the mode back, waiting a few seconds for the daemon, and runs
+// `nvidia-smi -pm 1` as well when it is still disabled; the reply says what it
+// observed. A GPU whose driver does not report persistence mode (a GB10's
+// `[N/A]`) is never sent here: the doctor offers no repair for it.
+//
+// Sandbox (the `actions` unit): `nvidia-smi` runs as root with the unit's
+// capability set and opens `/dev/nvidiactl` and `/dev/nvidia*` (the unit sets no
+// `PrivateDevices`, and root passes their 0666 mode) and reads
+// `/proc/driver/nvidia`, which `ProtectSystem=strict` leaves readable. It writes
+// no path of its own. What the sandbox does not allow is creating a missing
+// device node (`nvidia-modprobe` is setuid, which `NoNewPrivileges` blocks) or
+// loading the module (`ProtectKernelModules`): on a node whose nodes are not
+// there the action fails (`FAILED`), and the doctor falls to SSH or the printed
+// line. The CI sandbox harness has no GPU, so the run itself is checked on
+// hardware, not there.
+message SetGpuPersistence {
+  option (action) = {
+    capability: "action.set_gpu_persistence"
+    unit: ACTIONS
+    write_paths: ["/etc/systemd/system"]
+    disruptive: false
+  };
+}
+
+message GpuPersistenceSet {
+  // `nvidia-persistenced` (unit enabled and started: survives a reboot) or
+  // `nvidia-smi` (the flag, until the next boot).
+  string method = 1;
+  // The mode read back after the change: `enabled`, `disabled`,
+  // `not_reported` (the driver says N/A) or `unknown` (the read failed).
+  string observed = 2;
+  // The unit was enabled but the mode stayed off, so the flag was run too.
+  bool flag_run = 3;
+  // systemd did not answer about the unit (timeout, bus error), so the flag
+  // was used without knowing whether the unit exists: the mode is not
+  // known to survive a reboot.
+  bool manager_unanswered = 4;
+}
+
+// `timedatectl set-ntp true|false`, then a read of the answer back. Reversible;
+// not disruptive. The caller names a switch and nothing else. A failure after
+// the switch was set says so in its detail (`partial: ...`).
+message SetTimeSync {
+  option (action) = {
+    capability: "action.set_time_sync"
+    unit: ACTIONS
+    disruptive: false
+  };
+  bool enabled = 1;
+}
+
+message TimeSyncSet {
+  // What `timedatectl show -p NTP` reads after the change.
+  bool enabled = 1;
+}
+
+// The snippets the helper knows how to write. One today; the file name and the
+// text are fixed in the helper, never the caller's.
+enum KernelSnippetId {
+  KERNEL_SNIPPET_ID_UNSPECIFIED = 0;
+  // `kho=off` on the kernel command line, as
+  // `/etc/default/grub.d/99-zz-kho-off.cfg`.
+  KERNEL_SNIPPET_ID_KHO_OFF = 1;
+}
+
+// Write (`enabled`) or remove one fixed GRUB drop-in under
+// `/etc/default/grub.d`, then run `update-grub` by constant argv. It changes the
+// boot configuration and **never reboots**: the node keeps its old command line
+// until a person restarts it, which is why it is `disruptive` (through the
+// helper only while sign-in is on). Reversible with `enabled: false`. A
+// failing `update-grub` puts the file back as it was and says so.
+// `/boot/grub` is where `update-grub` writes `grub.cfg`. Write paths are
+// granted per unit (`ReadWritePaths=` of the whole `actions` unit), so a path
+// scoped to this action alone would need a unit of its own; the grant is
+// narrowed to `/boot/grub` instead of `/boot`, and `dry_run` checks it.
+message SetKernelCmdlineSnippet {
+  option (action) = {
+    capability: "action.set_kernel_cmdline_snippet"
+    unit: ACTIONS
+    write_paths: ["/etc/default/grub.d", "/boot/grub"]
+    disruptive: true
+  };
+  KernelSnippetId id = 1;
+  bool enabled = 2;
+}
+
+message KernelCmdlineSnippetSet {
+  KernelSnippetId id = 1;
+  bool enabled = 2;
+  // The drop-in was written or removed (false: it already was as asked).
+  bool changed = 3;
+  // The path of the drop-in, as the helper names it.
+  string path = 4;
+}
+
+// Give one ConnectX port its fabric address through NetworkManager (#306): quiet
+// any other profile on the device, add or modify the profile named
+// `spark-pulse-<netdev>`, bring it up. The caller names no connection and no
+// argv; the helper checks every field against its own knowledge: `netdev` must
+// be a netdev it finds behind an RDMA device (`/sys/class/infiniband/*`),
+// `cidr` an IPv4 address with a prefix of 8 to 30, `mtu` 1500 to 9216.
+// NetworkManager writes its own state, so there are no write paths, and over
+// D-Bus as root there is no Linux capability to ask for. Disruptive: it
+// changes network configuration and drops the link for a moment.
+message ConfigureFabricPort {
+  option (action) = {
+    capability: "action.configure_fabric_port"
+    unit: ACTIONS
+    disruptive: true
+  };
+  string netdev = 1;
+  // `<ip>/<prefix>`, e.g. `192.168.177.11/24`.
+  string cidr = 2;
+  uint32 mtu = 3;
+  // Check every field against the host and change nothing, so a caller with
+  // several ports can have all of them refused before any is touched.
+  bool validate_only = 4;
+}
+
+message FabricPortConfigured {
+  // The profile the helper named, `spark-pulse-<netdev>`.
+  string connection_name = 1;
+  // What it did, in order, for the operator to read.
+  repeated string steps = 2;
+}
+
+// Install the helper the agent staged in `/var/lib/spark-pulse/helper-stage/`
+// (#302). It takes no path: the files have fixed names (`spark-pulse-helper`,
+// `.sig`, `.cert`, `.meta`) and the action reads them into memory, once,
+// before verifying anything (it only reads that directory; #299's chain: a
+// certificate under a compiled-in root, its serial against the root-owned
+// `min_serial` file, the bundle signature, target, protocol; then no rollback).
+// A refusal's `Failure.detail` starts with its named reason and leaves the
+// running helper untouched. On success both units restart onto the new binary:
+// `actions` exits cleanly after restarting `serve`; the units are
+// `Restart=on-failure` with socket activation, so it comes back on the new
+// binary at the next connection to its socket.
+message UpdateHelper {
+  option (action) = {
+    capability: "action.update_helper"
+    unit: ACTIONS
+    capabilities: ["CAP_DAC_READ_SEARCH"]
+    write_paths: ["/usr/local/lib/spark-pulse", "/etc/spark-pulse"]
+    disruptive: true
+  };
+}
+
+message HelperUpdated {
+  string version = 1;
+  // The certificate's serial, and the `min_serial` now recorded.
+  uint64 serial = 2;
+  uint64 min_serial = 3;
+  // Whether the units were scheduled to restart onto the new binary.
+  bool restarting = 4;
+}
+
+// ── The GPU sensor (#251) ──────────────────────────────────────────────────
+//
+// `spark-pulse-helper gpu-sensor` is not a service: it runs as the agent's own
+// user, spawned and supervised by the agent, and speaks over its stdin and
+// stdout. Each frame is a 4-byte big-endian length and one message (1 MiB at
+// most), a SensorRequest in and a SensorReply out, one reply per request.
+// These messages are outside `HelperRequest`, so they are not actions and
+// carry no `action` option.
+
+message SensorRequest {
+  oneof request {
+    // Read every GPU and the compute processes on it, once.
+    SampleGpus sample = 1;
+    // The GPU events the sensor's watcher has kept past a cursor (#317). The
+    // first one starts the watcher.
+    ReadGpuEvents events = 2;
+  }
+}
+
+message SampleGpus {}
+
+message SensorReply {
+  oneof outcome {
+    // The sensor is up and could not read at all (NVML did not load or
+    // initialise); the detail says which.
+    Failure failure = 1;
+    GpuSample sample = 2;
+    GpuEvents events = 3;
+  }
+}
+
+// ── GPU events (#317) ───────────────────────────────────────────────────────
+//
+// The sensor registers `XidCriticalError`, `PState` and `Clock` one type at a
+// time on every GPU (a GB10 refuses the combined mask, because it does not
+// support the ECC types), waits with `nvmlEventSetWait_v2` on a thread of its
+// own and keeps the last 256 events in a ring, numbered from 1 within an
+// epoch, which the agent pages through like the helper's own ring.
+
+message ReadGpuEvents {
+  // The last position read; 0 reads from the oldest kept.
+  uint64 since = 1;
+  // At most this many; 0 is the sensor's default page.
+  uint32 max = 2;
+}
+
+message GpuEvents {
+  // `source: sensor`; `kind: gpu.xid` with the code in `detail.xid`, or
+  // `kind: gpu.throttle` for a pstate or clock change that came with a
+  // throttle reason that is a fault (`idle` is not one).
+  repeated HostEvent events = 1;
+  uint64 next_cursor = 2;
+  // The watcher's ring: a sensor restart is a new epoch.
+  uint64 epoch = 3;
+  // Events between the cursor and the oldest kept were dropped.
+  bool gap = 4;
+  // One per GPU and event type, each tried on its own.
+  repeated GpuEventRegistration registrations = 5;
+  // Why Xid errors are not being watched (NVML did not start, a GPU refused
+  // the registration, the wait failed); empty while they are. An empty ring
+  // with a reason here is not "no errors".
+  string unavailable = 6;
+  // The watcher has not finished registering yet: not watching, but not a
+  // fault either. `unavailable` then says it is starting.
+  bool starting = 7;
+}
+
+message GpuEventRegistration {
+  uint32 gpu_index = 1;
+  // `xid`, `pstate` or `clock`.
+  string type = 2;
+  bool registered = 3;
+  // Why not, when not: `not supported` or the driver's text.
+  string detail = 4;
+}
+
+// What NVML answered. A field NVML says the device does not support is absent;
+// one it failed to read is absent and named in `problems`. Nothing is zero
+// for lack of a measurement.
+message GpuSample {
+  string driver_version = 1;
+  repeated SensorGpu gpus = 2;
+  repeated SensorProcess processes = 3;
+  repeated string problems = 4;
+  // The CUDA version the driver supports, as `13.0`. Empty when NVML did not
+  // say.
+  string cuda_driver_version = 5;
+}
+
+message SensorGpu {
+  uint32 index = 1;
+  string name = 2;
+  string uuid = 3;
+  optional uint64 memory_total_bytes = 4;
+  optional uint64 memory_used_bytes = 5;
+  optional uint64 memory_free_bytes = 6;
+  optional double utilization_percent = 7;
+  optional double temperature_celsius = 8;
+  optional double power_watts = 9;
+  optional double power_limit_watts = 10;
+  // Current clocks and their maxima, in MHz (#304). A GB10 has no memory
+  // clock: those two stay absent.
+  optional uint32 graphics_clock_mhz = 11;
+  optional uint32 graphics_clock_max_mhz = 12;
+  optional uint32 sm_clock_mhz = 13;
+  optional uint32 sm_clock_max_mhz = 14;
+  optional uint32 video_clock_mhz = 15;
+  optional uint32 video_clock_max_mhz = 16;
+  optional uint32 mem_clock_mhz = 17;
+  optional uint32 mem_clock_max_mhz = 18;
+  // `P0` (most performance) to `P15`.
+  optional string performance_state = 19;
+  // Absent: not measured. Present with an empty `active`: none active.
+  optional ThrottleReasons throttle_reasons = 20;
+  optional uint64 ecc_corrected = 21;
+  optional uint64 ecc_uncorrected = 22;
+  // Cumulative since the driver loaded.
+  optional uint64 energy_millijoules = 23;
+  // Only for a GPU with memory of its own: a GB10 answers 1 / x1, which
+  // means nothing there.
+  optional uint32 pcie_gen = 24;
+  optional uint32 pcie_width = 25;
+}
+
+// Why the clocks are held down, from NVML's clocks-event (throttle) reason
+// mask: `sw_power_cap`, `hw_slowdown`, `hw_thermal_slowdown`,
+// `sw_thermal_slowdown`, `hw_power_brake_slowdown`, `sync_boost`,
+// `display_clock_setting`, `applications_clocks_setting` and `idle`. `idle`
+// is nothing running on the GPU, not a fault.
+message ThrottleReasons {
+  repeated string active = 1;
+}
+
+message SensorProcess {
+  uint32 pid = 1;
+  string name = 2;
+  // Absent when the driver does not say (NVML_VALUE_NOT_AVAILABLE).
+  optional uint64 used_memory_bytes = 3;
+  uint32 gpu_index = 4;
 }

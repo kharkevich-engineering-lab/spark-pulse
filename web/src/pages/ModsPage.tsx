@@ -37,6 +37,7 @@ import {
   Tr,
   matchesQuery,
   Skeleton,
+  useSort,
 } from "@/ui";
 import SlideDrawer from "@/components/SlideDrawer";
 import CustomModDrawer from "@/components/CustomModDrawer";
@@ -260,6 +261,12 @@ export default function ModsPage() {
     custom: rows.filter((r) => r.source === "custom").length,
   };
 
+  const { sorted: visibleSorted, sortable } = useSort(visible, {
+    mod: (r) => r.name,
+    description: (r) => r.description || null,
+    source: (r) => r.source,
+  });
+
   const open = (row: Row) => {
     if (row.bundled) setActiveModId(row.bundled.id);
     else if (row.custom) void openCustom(row.custom);
@@ -297,10 +304,10 @@ export default function ModsPage() {
         <Section flush>
           <Table data-testid="mods-table">
             <THead>
-              <Th>{t("mods.colMod")}</Th>
-              <Th>{t("mods.colDescription")}</Th>
+              <Th {...sortable("mod")}>{t("mods.colMod")}</Th>
+              <Th {...sortable("description")}>{t("mods.colDescription")}</Th>
               <Th>{t("mods.colFiles")}</Th>
-              <Th>{t("mods.colSource")}</Th>
+              <Th {...sortable("source")}>{t("mods.colSource")}</Th>
               <Th>{t("mods.colState")}</Th>
               <Th srOnly>{t("runs.actions")}</Th>
             </THead>
@@ -322,7 +329,7 @@ export default function ModsPage() {
                   )}
                 </EmptyRow>
               )}
-              {visible.map((row) => (
+              {visibleSorted.map((row) => (
                 <Tr key={row.key} data-testid={`mod-row-${row.name}`} interactive onClick={() => open(row)}>
                   <Td className="whitespace-nowrap">
                     <button

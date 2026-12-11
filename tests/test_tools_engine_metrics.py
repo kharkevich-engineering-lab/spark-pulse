@@ -176,6 +176,118 @@ class TestNames:
         assert reading.kv_fraction is None
         assert reading.preemptions_total is None
 
+    def test_the_image_engines_have_maps_of_their_own(self):
+        assert em.names_for("sglang-diffusion")[0] is em.SGLANG_DIFFUSION_METRICS
+        assert em.names_for("vllm-omni")[0] is em.VLLM_OMNI_METRICS
+
+    def test_an_sglang_diffusion_body_becomes_the_numbers_it_publishes(self):
+        """Requests, not tokens: running, queued and finished. Nothing is read
+        off the language server's names, and nothing about tokens or a KV
+        cache is invented. The body is what v1.0.0 served on a GB10 after its
+        warm-up and two pictures."""
+        text = (
+            'sglang:diffusion_num_queue_reqs{replica="tcp://127.0.0.1:5575",role="monolithic"} 2.0\n'
+            'sglang:diffusion_num_running_reqs{replica="tcp://127.0.0.1:5575",role="monolithic"} 1.0\n'
+            'sglang:diffusion_requests_total{is_warmup="true",replica="tcp://127.0.0.1:5575",'
+            'role="monolithic",status="success"} 1.0\n'
+            'sglang:diffusion_requests_total{is_warmup="false",replica="tcp://127.0.0.1:5575",'
+            'role="monolithic",status="success"} 2.0\n'
+            'sglang:diffusion_request_latency_seconds_count{status="success"} 3\n'
+        )
+
+        reading = em.read_families(em.parse_prometheus_text(text), "sglang-diffusion")
+
+        assert (reading.running, reading.waiting) == (1.0, 2.0)
+        assert reading.completed_total == 2.0
+        assert reading.kv_fraction is None
+        assert reading.prompt_tokens_total is None
+        assert reading.generation_tokens_total is None
+        assert reading.preemptions_total is None
+
+    def test_the_warm_up_is_not_a_finished_request(self):
+        """The server sends itself one request at start. Counted, a run nobody
+        had used read "Finished 1"."""
+        text = (
+            'sglang:diffusion_num_running_reqs{role="monolithic"} 0\n'
+            'sglang:diffusion_requests_total{is_warmup="true",role="monolithic",status="success"} 1\n'
+        )
+        reading = em.read_families(em.parse_prometheus_text(text), "sglang-diffusion")
+        assert reading.completed_total == 0.0
+
+    def test_a_failed_request_has_finished(self):
+        text = (
+            'sglang:diffusion_num_running_reqs{role="monolithic"} 0\n'
+            'sglang:diffusion_requests_total{is_warmup="false",role="monolithic",status="success"} 3\n'
+            'sglang:diffusion_requests_total{is_warmup="false",role="monolithic",status="error"} 1\n'
+            'sglang:diffusion_requests_total{is_warmup="true",role="monolithic",status="error"} 1\n'
+        )
+        reading = em.read_families(em.parse_prometheus_text(text), "sglang-diffusion")
+        assert reading.completed_total == 4.0
+
+    def test_a_series_without_the_warm_up_label_is_counted(self):
+        """A build from before the label is read as it always was."""
+        text = (
+            'sglang:diffusion_num_running_reqs{role="monolithic"} 0\n'
+            'sglang:diffusion_requests_total{role="monolithic",status="success"} 5\n'
+        )
+        reading = em.read_families(em.parse_prometheus_text(text), "sglang-diffusion")
+        assert reading.completed_total == 5.0
+
+    def test_only_the_engines_that_warm_up_skip_anything(self):
+        assert em.SGLANG_DIFFUSION_METRICS.completed_skip == (("is_warmup", "true"),)
+        for names in em.ALL_METRICS:
+            if names is not em.SGLANG_DIFFUSION_METRICS:
+                assert names.completed_skip == ()
+
+    def test_a_vllm_omni_body_becomes_the_numbers_it_publishes(self):
+        text = (
+            'vllm_omni:num_requests_running{model_name="m"} 1\n'
+            'vllm_omni:num_requests_waiting{model_name="m"} 0\n'
+            'vllm_omni:requests_success_total{model_name="m",finished_reason="stop"} 4\n'
+            'vllm_omni:image_count_total{model_name="m"} 4\n'
+        )
+
+        reading = em.read_families(em.parse_prometheus_text(text), "vllm-omni")
+
+        assert (reading.running, reading.waiting) == (1.0, 0.0)
+        assert reading.completed_total == 4.0
+        assert reading.generation_tokens_total is None
+
+    def test_a_speaking_vllm_omni_is_read_by_its_own_names_not_per_stage(self):
+        """A speech or music server publishes the `vllm:` counters once per
+        pipeline stage as well (Qwen3-TTS on a GB10, 2026-12-10): adding them
+        up counts one phrase twice. Its `vllm_omni:` names count it once."""
+        text = (
+            'vllm:num_requests_running{replica="0",stage="0"} 1\n'
+            'vllm:num_requests_running{replica="0",stage="1"} 0\n'
+            'vllm:request_success_total{finished_reason="stop",stage="0"} 1\n'
+            'vllm:request_success_total{finished_reason="stop",stage="1"} 1\n'
+            'vllm:generation_tokens_total{stage="0"} 120\n'
+            'vllm_omni:num_requests_running{model_name="m"} 1\n'
+            'vllm_omni:num_requests_waiting{model_name="m"} 0\n'
+            'vllm_omni:requests_success_total{finished_reason="stop",model_name="m"} 1\n'
+            'vllm_omni:audio_duration_s_sum{model_name="m",stage="1"} 4.2\n'
+        )
+
+        reading = em.read_families(em.parse_prometheus_text(text), "vllm-omni")
+
+        assert (reading.running, reading.waiting) == (1.0, 0.0)
+        assert reading.completed_total == 1.0
+        assert reading.generation_tokens_total is None
+
+    def test_a_language_engine_reports_no_finished_requests(self):
+        text = "vllm:num_requests_running 1\nvllm:prompt_tokens_total 10\n"
+        reading = em.read_families(em.parse_prometheus_text(text), "vllm")
+        assert reading.completed_total is None
+        assert "completed_total" in reading.to_dict()
+
+    def test_finished_requests_going_backwards_is_a_restart(self):
+        before = em.Reading(t=100.0, running=0.0, completed_total=9.0)
+        after = em.Reading(t=105.0, running=0.0, completed_total=1.0)
+        rated = em.with_rates(after, before)
+        assert rated.counter_reset is True
+        assert rated.completed_total == 1.0
+
     def test_an_engine_name_is_matched_case_insensitively(self):
         assert em.names_for("VLLM")[0] is em.VLLM_METRICS
 
@@ -390,6 +502,13 @@ class TestRing:
 class TestAddressing:
     def test_the_url_is_the_readiness_host_with_the_metrics_path_on_it(self):
         assert em.metrics_url(record()) == "http://127.0.0.1:9000/metrics"
+
+    def test_a_run_on_a_peer_is_scraped_at_the_peers_address(self):
+        """The readiness URL names rank zero's node, and the scrape follows it:
+        a run on a peer was scraped on the control plane's own loopback."""
+        on_peer = record(readiness_url="http://10.0.0.11:9000/v1/models")
+
+        assert em.metrics_url(on_peer) == "http://10.0.0.11:9000/metrics"
 
     def test_a_path_without_a_leading_slash_still_makes_a_url(self):
         assert em.metrics_url(record(metrics_path="metrics")) == (

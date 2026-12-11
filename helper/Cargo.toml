@@ -18,7 +18,7 @@ path = "src/lib.rs"
 name = "spark-pulse-helper"
 path = "src/main.rs"
 
-# NVML is `dlopen`ed by later issues, never linked, and
+# NVML is `dlopen`ed (the `gpu-sensor` subcommand, #251), never linked, and
 # `scripts/check-helper-binary.sh` fails the build on a NEEDED entry for it.
 [features]
 # Lets the environment point the helper at a scratch config file and runtime
@@ -32,17 +32,44 @@ prost = "0.14"
 # name is refused instead of silently dropped by the typed decode.
 prost-reflect = "0.16"
 libc = "0.2"
+# The OOM ring buffer record, shared with the BPF programs (#255).
+spark-pulse-ebpf-common = { path = "ebpf-common" }
 sha2 = "0.10"
+# Signature checks for the update path (#299). `verify_strict` only.
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+# Post-quantum half of every key and signature (#349). Pure Rust, so the
+# helper still needs no C toolchain.
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
+# The GPU sensor (#251). nvml-wrapper loads `libnvidia-ml.so.1` at run time with
+# `libloading` (`Nvml::builder().lib_path(..)`), so the binary has no NVML
+# NEEDED entry.
+nvml-wrapper = "0.13"
+
+# The eBPF loader (#255). Linux only: the programs are Rust in `ebpf/`, built
+# by CI into `ebpf/prebuilt/` and embedded by `build.rs`, never compiled on a
+# node. Pure Rust, so the helper still has no libbpf NEEDED entry.
+[target.'cfg(target_os = "linux")'.dependencies]
+aya = "0.13"
 
 [build-dependencies]
+# Checks the Ed25519 half of every root in trust/roots.pub (#349).
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 prost-build = "0.14"
 prost-reflect = "0.16"
+# Reads `catalogue/tunings.json`, the node-tuning export, at build time (#308).
+serde_json = "1"
 
 [dev-dependencies]
 # The helper's own `dev-overrides` feature, on for its tests only: the
 # binary-level tests point it at a scratch config through the environment.
 spark-pulse-helper = { path = ".", features = ["dev-overrides"] }
 tempfile = "3"
+# The NVML spike (`examples/nvml_dump.rs`) and its fixture test.
+nvml-wrapper-sys = "0.10"
+# bpf_facts reads /proc/config.gz (an example, never the helper).
+flate2 = "1"
+serde_json = "1"
+serde = "1"
 
 [profile.release]
 opt-level = "z"
@@ -50,3 +77,11 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# For `examples/nvml_dump.rs` only: release's `panic = "abort"` would let one
+# panicking NVML call end the whole run, and the example records it instead.
+[profile.dump]
+inherits = "release"
+panic = "unwind"
+lto = false
+strip = false

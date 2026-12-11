@@ -11,6 +11,7 @@ into :class:`EngineSpec`. The Python subclass only holds rendering logic.
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 import socket
@@ -32,6 +33,13 @@ from pydantic import BaseModel, ConfigDict, Field
 #: https://forums.developer.nvidia.com/t/6x-spark-setup/354399 — but nothing
 #: authoritative describes how to configure one, so we do not pretend to.
 MAX_CLUSTER_NODES = 4
+
+#: Engines that take ``engines.<name>.stages``: a server built of stages, each
+#: with its own memory fraction and settings, which it reads from
+#: ``--stage-overrides``. vLLM-Omni's speech and music deploys are two stages
+#: at 0.3 of the device each by default (about 72 GB for a 1.7B voice model on
+#: a GB10), so a recipe has to be able to say less.
+STAGE_ENGINES = frozenset({"vllm-omni"})
 
 # ── Spec model (mirrors engine.yaml) ─────────────────────────────────────────
 
@@ -87,6 +95,11 @@ class EngineRuntime(BaseModel):
     container: EngineContainer = Field(default_factory=EngineContainer)
     multi_node: EngineMultiNode = Field(default_factory=EngineMultiNode)
     param_flags: dict[str, str] = Field(default_factory=dict)
+    #: Fixed arguments the spec-driven renderer puts after the model and the
+    #: mapped params, before the recipe's own. For a server that wants its
+    #: model first, so a flag every launch needs cannot ride in ``serve``:
+    #: ``vllm serve <model> --omni``. Empty for every spec written before it.
+    extra_args: list[str] = Field(default_factory=list)
     #: Which renderer speaks this engine's command line, for an engine whose
     #: name this build does not know: ``vllm``, ``sglang``, ``llama-cpp`` or
     #: ``solo`` (see ``registry.RENDERERS``). Unset, the engine's name decides,
@@ -118,6 +131,14 @@ class EngineCapabilities(BaseModel):
     None of these is a claim that the size has been *run*; it is a claim that
     the engine renders and is documented for it. See
     :data:`MAX_CLUSTER_NODES` for the ceiling no engine may claim past.
+
+    ``serves`` is the other kind of claim: which of a recipe's ``serves``
+    kinds this image is launched for. Empty, as in every spec written before
+    the field, the renderer class decides (:attr:`Engine.serves`). A spec that
+    lists kinds claims exactly those, in place of the class's — it is how an
+    engine that exists only in an index can serve anything but chat. Unlike
+    the sizes, this one *is* a claim that the kind has been launched: the
+    spec's ``verified`` is where that run is recorded.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -127,6 +148,7 @@ class EngineCapabilities(BaseModel):
     solo: bool = True
     cluster: bool = False
     mesh: bool = False
+    serves: list[str] = Field(default_factory=list)
 
 
 class EngineVerification(BaseModel):
@@ -371,10 +393,19 @@ class Engine:
     a promise made on the strength of someone else's documentation. An engine
     that does not claim a kind refuses the recipe in :meth:`supports`, which is
     both the plan-time check and what the recipe page's engine table reads.
+
+    This is the class's claim, and it holds for every spec that says nothing.
+    A spec that lists ``capabilities.serves`` claims exactly those kinds
+    instead: the list replaces this set, it is not added to it, so an image
+    launched only for pictures does not also promise chat. Nothing is rendered
+    for a kind on the strength of the spec alone — its ``serve`` command and
+    ``runtime.extra_args`` have to be the whole of what the kind needs.
     """
 
     def __init__(self, spec: EngineSpec):
         self.spec = spec
+        if spec.capabilities.serves:
+            self.serves = frozenset(spec.capabilities.serves)
         # The name a recipe's ``engines:`` block is keyed by is the spec's, so
         # a renderer shared by several engines (``renderer: vllm`` on a vLLM
         # fork, or the generic one) answers to each engine's own name.
@@ -770,6 +801,69 @@ class Engine:
     def block_env(self, recipe: dict[str, Any]) -> dict[str, str]:
         """Public alias for :meth:`_block_env`, used by the deploy runtime."""
         return self._block_env(recipe)
+
+    def block_memory_bytes(self, recipe: dict[str, Any]) -> int | None:
+        """What the recipe says a run on this engine takes from a node.
+
+        ``engines.<name>.memory_gib``, in bytes; ``None`` when the recipe does
+        not say, or says something that is not a positive number.
+        """
+        try:
+            gib = float(self._engine_block(recipe).get("memory_gib"))
+        except (TypeError, ValueError):
+            return None
+        return int(gib * 2**30) if gib > 0 else None
+
+    def block_stages(self, recipe: dict[str, Any]) -> list[dict[str, Any]]:
+        """``engines.<name>.stages`` for this engine; empty when not written.
+
+        One mapping per stage of a multi-stage server, in stage order: the
+        overrides vLLM-Omni takes for that stage (``gpu_memory_utilization``
+        first of all). Only an engine in :data:`STAGE_ENGINES` is handed it;
+        the recipe parser refuses it on any other.
+        """
+        stages = self._engine_block(recipe).get("stages")
+        if not isinstance(stages, list):
+            return []
+        return [dict(s) if isinstance(s, dict) else {} for s in stages]
+
+    def block_stage_fraction(self, recipe: dict[str, Any]) -> float | None:
+        """The memory fraction the recipe's stages take together, if it says.
+
+        The sum of every stage's ``gpu_memory_utilization`` (each is a share of
+        the whole device). ``None`` unless every stage names one: a stage left
+        at the engine's default would make the sum a guess.
+        """
+        stages = self.block_stages(recipe)
+        if not stages:
+            return None
+        try:
+            total = sum(float(s["gpu_memory_utilization"]) for s in stages)
+        except (KeyError, TypeError, ValueError):
+            return None
+        return total if 0 < total <= 1 else None
+
+    def stage_overrides_arg(self, recipe: dict[str, Any]) -> str:
+        """``--stage-overrides '<json>'`` rendered from the recipe's stages.
+
+        vLLM-Omni keys its overrides by stage index as a string
+        (``{"0": {...}, "1": {...}}``); an empty stage is left out so it keeps
+        the server's own settings.
+        """
+        stages = self.block_stages(recipe)
+        if not stages:
+            return ""
+        if self.name not in STAGE_ENGINES:
+            raise EngineError(
+                f"recipe sets engines.{self.name}.stages, and only "
+                f"{', '.join(sorted(STAGE_ENGINES))} takes per-stage settings"
+            )
+        overrides = {str(i): s for i, s in enumerate(stages) if s}
+        if not overrides:
+            return ""
+        return "--stage-overrides " + shlex.quote(
+            json.dumps(overrides, separators=(",", ":"), sort_keys=True)
+        )
 
     def _block_args(self, recipe: dict[str, Any]) -> str:
         """The engine-specific argument tail, normalised to one string."""

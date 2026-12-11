@@ -329,10 +329,21 @@ fn resolve(path: &Path) -> PathBuf {
     }
 }
 
-fn home_dir() -> Option<PathBuf> {
+/// This node's home: `$HOME`, else the passwd entry of the user the agent
+/// runs as (a service unit may carry no `HOME`). The one place a `~/` is
+/// resolved and the one `NodeFacts.home` reports.
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
+        .or_else(|| {
+            // SAFETY: getuid has no preconditions.
+            let uid = unsafe { libc::getuid() };
+            super::checks::host::passwd_entry(uid)
+                .map(|(_, home)| home)
+                .filter(|home| home.starts_with('/'))
+                .map(PathBuf::from)
+        })
 }
 
 /// `~/.cache/vllm` against this node's own home.
@@ -340,7 +351,7 @@ fn home_dir() -> Option<PathBuf> {
 /// The control plane sends the tilde form because it cannot know a peer's
 /// home; an absolute path is passed through unchanged, which is what lets a
 /// test — and an operator debugging one node — name a directory directly.
-fn expand(raw: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+pub(super) fn expand(raw: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err("empty path".into());

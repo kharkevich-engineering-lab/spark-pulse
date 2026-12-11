@@ -23,8 +23,10 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from spark_pulse import mcp_auth, oauth, sessions
+from spark_pulse import mcp_auth, oauth, oauth_store, sessions
+from spark_pulse.rate_limit import SlidingWindow
 from spark_pulse.config import config
+from spark_pulse.routers import agent_public
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -32,20 +34,13 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 #: browser redirect to the provider and back; ten minutes is generous.
 _STATE_TTL_SECONDS = 600
 
-#: Issued ``state`` values, mapped to ``(minted_at, nonce)``. Verified and
-#: consumed on the callback — without this the callback accepts a code from
-#: anyone, which is login CSRF: an attacker can complete the flow in the
-#: victim's browser and land them in the attacker's session.
-#:
-#: The nonce travels with the state because it is the *same* round trip: the
-#: state ties the callback to a login we started, and the nonce ties the ID
-#: token to it. Keeping them in one entry means neither can be checked against
-#: a login the other did not come from.
-_pending_states: dict[str, tuple[float, str]] = {}
-
-#: Where a login returns to, by state: the OAuth consent page sends the
-#: operator to sign in and expects them back. Only a path on this server.
-_return_to: dict[str, str] = {}
+# The ``state`` and nonce a login was started with, and where it returns to,
+# live in the database (``oauth_store.AuthPending``, #286): the callback may
+# be answered by a different process than the one that sent the redirect (a
+# leader change between the two), and a state is single-use. The state ties
+# the callback to a login we started, which is what stops login CSRF; the
+# nonce travels with it because it is the same round trip and ties the ID
+# token to it; the return path is only ever a path on this server.
 
 #: How long a discovery document is reused before it is fetched again. The
 #: provider's endpoints change about as often as the provider does, and
@@ -54,16 +49,6 @@ _DISCOVERY_TTL_SECONDS = 3600
 
 #: ``provider_url`` → ``(fetched_at, document)``.
 _discovery_cache: dict[str, tuple[float, dict]] = {}
-
-
-def _sweep_states(now: float | None = None) -> None:
-    now = time.time() if now is None else now
-    for state, (minted, _nonce) in list(_pending_states.items()):
-        if now - minted > _STATE_TTL_SECONDS:
-            _pending_states.pop(state, None)
-    for state in list(_return_to):
-        if state not in _pending_states:
-            _return_to.pop(state, None)
 
 
 def safe_return_path(value: str | None) -> str:
@@ -84,24 +69,20 @@ def safe_return_path(value: str | None) -> str:
     return value
 
 
-def _issue_state() -> tuple[str, str]:
+def _issue_state(return_to: str = "") -> tuple[str, str]:
     """A fresh ``(state, nonce)`` pair, remembered until the callback."""
     state = secrets.token_urlsafe(24)
     nonce = secrets.token_urlsafe(24)
-    _sweep_states()
-    _pending_states[state] = (time.time(), nonce)
+    oauth_store.put_login(state, nonce, return_to, _STATE_TTL_SECONDS)
     return state, nonce
 
 
-def _consume_state(state: str) -> str | None:
-    """The nonce issued with ``state``, or None if we did not issue it.
-
-    Single-use: a state redeemed twice is a replayed callback, and the second
-    attempt gets None.
-    """
-    _sweep_states()
-    entry = _pending_states.pop(state, None)
-    return None if entry is None else entry[1]
+def _consume_login(state: str) -> tuple[str, str] | None:
+    """``(nonce, return_to)`` for an issued ``state``, once, else None."""
+    taken = oauth_store.take_login(state)
+    if taken is None:
+        return None
+    return taken[0], taken[1] or "/"
 
 
 def _session_expired(user: dict, now: float | None = None) -> bool:
@@ -336,6 +317,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         if (
             path in self.PUBLIC_PATHS
+            or path in agent_public.PUBLIC_PATHS
             or path.startswith("/auth/")
             or path.startswith("/assets/")
             or path.startswith("/static/")
@@ -400,11 +382,29 @@ class AuthMiddleware(BaseHTTPMiddleware):
 # ── Auth routes ──────────────────────────────────────────────────────────────
 
 
+#: Logins one address may start a minute. Each leaves a pending row until the
+#: callback, so this and the table's cap together keep a flood from filling it.
+LOGINS_PER_MINUTE = 20
+login_limiter = SlidingWindow(LOGINS_PER_MINUTE, 60.0)
+
+
+def _too_many(retry_after: int, detail: str) -> JSONResponse:
+    return JSONResponse(
+        {"detail": detail},
+        status_code=429,
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
 @router.get("/login")
 async def login(request: Request):
     """Redirect to OIDC provider login page."""
     if not _oidc_configured():
         return {"message": "Authentication is not configured"}
+
+    wait = login_limiter.hit(request.client.host if request.client else "")
+    if wait is not None:
+        return _too_many(wait, "too many sign-in attempts; wait and retry")
 
     document = await discover(config.oidc_provider_url)
     auth_url = document.get("authorization_endpoint", "")
@@ -413,10 +413,13 @@ async def login(request: Request):
             status_code=500, detail="Missing authorization_endpoint in OIDC config"
         )
 
-    state, nonce = _issue_state()
     target = safe_return_path(request.query_params.get("next"))
-    if target != "/":
-        _return_to[state] = target
+    try:
+        state, nonce = await run_in_threadpool(
+            _issue_state, "" if target == "/" else target
+        )
+    except oauth_store.PendingFull:
+        return _too_many(5, "too many sign-ins are waiting; retry shortly")
     redirect_uri = callback_url(request)
 
     params = {
@@ -445,12 +448,12 @@ async def callback(request: Request, code: str, state: str):
     # this the callback accepts an authorization code from anybody — which is
     # login CSRF: an attacker completes the flow in the victim's browser and
     # the victim ends up working inside the attacker's account.
-    nonce = _consume_state(state)
-    return_to = _return_to.pop(state, "/")
-    if nonce is None:
+    login = await run_in_threadpool(_consume_login, state)
+    if login is None:
         raise HTTPException(
             status_code=400, detail="Invalid or expired authentication state"
         )
+    nonce, return_to = login
 
     document = await discover(config.oidc_provider_url)
     token_endpoint = document.get("token_endpoint")

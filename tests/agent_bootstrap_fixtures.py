@@ -2,7 +2,10 @@
 
 The fixtures live in ``tests/conftest.py`` (``agent_server``, ``agent_fleet``,
 ``agent_bundle``) rather than here, so neither suite has to import a fixture by
-name and then shadow it with a parameter of the same name.
+name and then shadow it with a parameter of the same name. ``agent_bundle``
+wraps a small stand-in binary, never skips, and is shipped to simulated nodes
+without being run; a test that must execute the agent asks for
+``a_runnable_agent_binary``, which skips when this machine has none.
 """
 
 from __future__ import annotations
@@ -18,6 +21,8 @@ from spark_pulse.mock.bootstrap_node import (
 HOST = "10.0.0.7"
 USER = "alex"
 PASSWORD = "correct-horse-battery-staple"
+#: The address the ``helper_fleet`` fixture (``tests/conftest.py``) serves.
+HELPER_ADDRESS = "10.0.0.7"
 SUDO_PASSWORD = "a-different-sudo-secret"
 
 

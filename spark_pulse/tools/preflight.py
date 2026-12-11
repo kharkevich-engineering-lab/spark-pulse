@@ -27,18 +27,18 @@ useless — an operator learns to ignore it, because it is always red. So
 **One transport, through the agent.** Container facts — is the image here, at
 which digest — go through the node service, which phase C bound to a node at
 construction so no call can silently ask the wrong machine. Host facts — a GPU,
-a port, an interface, free disk — need a shell, and that shell is the node's own
-agent: a :class:`HostProbe` sends each command as a ``RunHostProbe`` operation
-and the agent runs it unprivileged with a timeout. The control node is reached
-over its own agent (loopback), exactly as a peer is, so there is no local
-subprocess and no SSH login — the pre-flight follows the same agent-only rule as
-the rest of the control plane. The probe keeps the structural distinction
-between *unreachable* and *the command failed*: a result that arrives means the
-node answered, and its exit code is the command's own; a transport failure (no
-agent, a dropped connection) comes back unreachable. A pre-flight that reported
-"docker is missing" when the truth was "the node is off" would be worse than
-none. A node whose agent is too old to run probes reads as unreachable with that
-said in words — its remedy is to update the agent.
+a port, an interface, free disk, the container runtime — are the node's own
+agent's to read *and judge* (#364, #365): the pre-flight sends one ``CheckNode``
+naming what this deploy needs on the node (the ports it binds, the interface
+names it pins, the paths and how many bytes each needs) and the policy a verdict
+rests on, and the agent answers with a typed finding per check — a status, a
+``reason_code`` and the readings. No shell is sent and nothing is parsed here;
+this module turns each ``reason_code`` into the operator's words and adds what
+only the control plane knows (the fleet's fabric, the model's presence, the
+memory budget, the verdict). The control node is reached over its own agent
+(loopback), exactly as a peer is. A node that cannot be asked at all reads as
+unreachable; an agent that predates the operation reads as one to update,
+never as a node whose docker is missing.
 
 **One hardware fact is baked in.** ``nvidia-smi`` reports no GPU memory at all
 on a DGX Spark — total, used and free all come back ``[N/A]``, because the GPU
@@ -55,26 +55,16 @@ report. The coordinator wires it in once the parallel start-path work lands.
 from __future__ import annotations
 
 import logging
-import re
-import shlex
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Protocol
+from typing import Any, Callable
 
 from spark_pulse import tools
+from spark_pulse.agent import checks as node_checks
 from spark_pulse.tools import backends, discovery
-from spark_pulse.tools.backends import runtime_checks
-
-# The runtime's commands and parsers live with its checks (#168); these names
-# stay importable from here for the callers and tests that already use them.
-from spark_pulse.tools.backends.runtime_checks import (  # noqa: F401
-    DOCKER_COMMAND,
-    DOCKER_ROOT,
-    TOOLKIT_COMMAND,
-    parse_runtimes,
-    parse_toolkit,
-)
+from spark_pulse.tools.backends import runtime_report
 from spark_pulse.tools import memory_shape, vram
 
 logger = logging.getLogger(__name__)
@@ -107,6 +97,7 @@ CHECK_DISK = "disk"
 CHECK_VRAM = "vram"
 CHECK_MEMORY = "memory"
 CHECK_MEMORY_SHAPE = "memory_shape"
+CHECK_AGENT = "agent"
 
 CHECK_ORDER = (
     CHECK_REACHABILITY,
@@ -122,14 +113,12 @@ CHECK_ORDER = (
     CHECK_MEMORY,
     CHECK_VRAM,
     CHECK_MEMORY_SHAPE,
+    CHECK_AGENT,
 )
 
 #: Headroom demanded beyond the bytes that must actually land, as a multiplier.
 #: A pull unpacks as well as downloads, so "exactly enough" is not enough.
 DISK_HEADROOM = 1.25
-
-#: What a probe command is given before it is considered hung.
-PROBE_TIMEOUT = 20
 
 _GIB = 1024**3
 
@@ -236,89 +225,74 @@ def _check(
     )
 
 
-# ── The host probe ───────────────────────────────────────────────────────────
+# ── The node checker ─────────────────────────────────────────────────────────
 
 
-@dataclass(frozen=True, slots=True)
-class ProbeResult:
-    """One shell command's outcome on one node.
+class AgentNodeChecker:
+    """One node's own agent, asked for its node-local checks.
 
-    ``reachable`` is the distinction phase A made structural: ``False`` means
-    we never got to run anything, and the return code is meaningless. Anything
-    else is the remote command's own verdict.
-    """
-
-    reachable: bool
-    returncode: int = 0
-    stdout: str = ""
-    stderr: str = ""
-    error: str = ""
-
-    @property
-    def ok(self) -> bool:
-        return self.reachable and self.returncode == 0
-
-    @property
-    def message(self) -> str:
-        """The most useful line of output, for an observation string."""
-        text = (self.stderr or self.stdout or self.error or "").strip()
-        return text.splitlines()[0][:200] if text else ""
-
-
-class HostProbe(Protocol):
-    """Runs a shell command on exactly one node."""
-
-    def run(self, command: str, timeout: int = PROBE_TIMEOUT) -> ProbeResult:
-        """Run ``command`` and report what happened."""
-        ...
-
-
-class AgentHostProbe:
-    """Shell commands on a node, run by its own agent.
-
-    The one transport the pre-flight uses. Each command travels as a
-    ``RunHostProbe`` operation to the node service the resolver binds to a node,
+    The one transport the pre-flight uses for host facts. The request travels as
+    a ``CheckNode`` operation to the node service the resolver binds to a node,
     so no call can ask the wrong machine — the control node included, over
-    loopback. The service is resolved lazily, inside :meth:`run`, so a runtime
+    loopback. The service is resolved lazily, inside :meth:`check`, so a runtime
     that is not up yet reads as unreachable rather than raising out of a whole
-    node's gather. A result that arrives means the node answered and its
-    ``exit_code`` is the command's own; a transport failure (no agent, a dropped
-    connection) or an agent too old to know the operation comes back
-    unreachable, with the reason in words, never mixed with a command's verdict.
+    node's gather. A transport failure (no agent, a dropped connection) is
+    :class:`~spark_pulse.agent.checks.NodeChecksUnavailable`; an agent too old
+    to know the operation is the same exception with ``outdated`` set, because
+    what the operator does about it is update the agent.
     """
 
-    def __init__(self, resolve: Callable[[Any], Any], node: Any, label: str = ""):
+    def __init__(
+        self,
+        resolve: Callable[[Any], Any],
+        node: Any,
+        label: str = "",
+        target: NodeTarget | None = None,
+    ):
         self._resolve = resolve
         self._node = node
         self.label = label
+        self._target = target
 
-    def run(self, command: str, timeout: int = PROBE_TIMEOUT) -> ProbeResult:
+    def check(self, request: node_checks.CheckRequest) -> node_checks.NodeChecks:
         from spark_pulse.agent.errors import NodeOperationError, NodeUnreachable
 
         try:
             service = self._resolve(self._node)
-            result = service.run_host_probe(command, timeout_seconds=int(timeout))
+            reply = service.check_node(request.to_pb())
         except NodeUnreachable as exc:
-            return ProbeResult(reachable=False, error=str(exc))
+            raise node_checks.NodeChecksUnavailable(
+                str(exc) or type(exc).__name__
+            ) from exc
         except NodeOperationError as exc:
-            # An agent too old to know the probe op answers "command carries no
-            # op"; either way the node cannot be probed, so it reads unreachable
-            # with the reason said plainly.
-            return ProbeResult(reachable=False, error=exc.error_message or str(exc))
+            reason = exc.error_message or str(exc) or type(exc).__name__
+            raise node_checks.NodeChecksUnavailable(
+                reason, outdated="carries no op" in reason
+            ) from exc
         except Exception as exc:  # noqa: BLE001 — every transport failure alike
-            return ProbeResult(reachable=False, error=str(exc))
-        return ProbeResult(
-            reachable=True,
-            returncode=int(getattr(result, "exit_code", 1)),
-            stdout=getattr(result, "stdout", "") or "",
-            stderr=getattr(result, "stderr", "") or "",
-        )
+            raise node_checks.NodeChecksUnavailable(
+                str(exc) or type(exc).__name__
+            ) from exc
+        return node_checks.NodeChecks.from_pb(reply)
+
+    def fabric(self, node_count: int = 1) -> Any | None:
+        if self._target is None:
+            return None
+        from_heartbeat = _fabric_from_agent(self._target, node_count)
+        if from_heartbeat is not None:
+            return from_heartbeat
+        # A heartbeat with no RoCE links: ask for the same read directly.
+        try:
+            reply = self.check(node_checks.CheckRequest(checks=[node_checks.FABRIC]))
+        except node_checks.NodeChecksUnavailable:
+            return None
+        return discovery.fabric_from_facts(reply, node_count=node_count)
 
 
-def probe_for(
+def checker_for(
     target: NodeTarget, services: Callable[[Any], Any] | None = None
-) -> HostProbe:
-    """The host probe bound to ``target`` — its own agent.
+) -> node_checks.Checker:
+    """The node checker bound to ``target`` — its own agent.
 
     Uses the same node-service resolver as the container-fact checks, so both
     halves of the pre-flight reach a node exactly one way. The control node is
@@ -334,159 +308,76 @@ def probe_for(
         is_self=target.is_control_plane,
         ssh_user=target.ssh_user,
     )
-    return AgentHostProbe(resolve, node, label=target.label)
+    return AgentNodeChecker(resolve, node, label=target.label, target=target)
 
 
-# ── Parsing the probe output ─────────────────────────────────────────────────
+# ── What this deploy needs on a node ─────────────────────────────────────────
 
-_LISTENING_PORT_RE = re.compile(r"[:.](\d{1,5})\s")
+#: Words for the three ports a run can bind, in the operator's report.
+_PORT_LABELS = {"api": "API port", "rendezvous": "rendezvous port", "rpc": "RPC port"}
 
 
-def parse_listening_ports(text: str) -> set[int]:
-    """Every TCP port in ``ss -ltn`` or ``netstat -an`` output.
+def _wanted_ports(
+    target: NodeTarget, plan: dict[str, Any], node_count: int
+) -> list[tuple[int, str, bool]]:
+    """Every port this deployment binds on *this* node, and nothing else.
 
-    Both spell the local address differently (``0.0.0.0:8000`` and
-    ``*.8000``), and both pad it with whitespace, which is what the pattern
-    keys on. A port we cannot parse is simply not reported as busy — this
-    check exists to name a conflict, not to invent one.
+    Checked on peers too, not only the control plane: a rank binds its API port
+    on its own machine, and the port that is free here is a statement about
+    here. Which ports those are differs by role, and reporting one on the wrong
+    machine is how a pre-flight comes to block a deploy over a port it never
+    touches there:
+
+    * the **API port** is rank zero's, but it is checked everywhere — a rank
+      that lands on a node whose API port is taken is a rank that cannot
+      serve, and the plan can still be re-pointed;
+    * the **rendezvous port** is nuanced on purpose. Above one node the launch
+      binds it and a conflict is fatal; at one node vLLM derives a file-based
+      store and never binds it at all, so a busy port there is worth saying and
+      not worth failing over;
+    * the **RPC port** is the mirror image. llama.cpp's RPC style has no
+      rendezvous: the *workers* are the servers, so the port is checked on
+      every rank above zero and not on the head, which binds nothing and is
+      merely the client that connects out.
     """
-    ports: set[int] = set()
-    for line in (text or "").splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.lower().startswith(("state", "proto", "active")):
-            continue
-        fields = stripped.split()
-        # The local address is the fourth column in both tools' output, but a
-        # short ``ss`` line drops columns, so scan the whole line and take the
-        # first port-looking token after a colon or dot.
-        for token in fields:
-            match = _LISTENING_PORT_RE.search(token + " ")
-            if match:
-                port = int(match.group(1))
-                if 0 < port < 65536:
-                    ports.add(port)
-                break
-    return ports
+    wanted = [
+        (int(plan.get("port") or 0), "api", True),
+        (int(plan.get("rendezvous_port") or 0), "rendezvous", node_count > 1),
+    ]
+    if any(rank > 0 for rank in target.ranks):
+        wanted.append((int(plan.get("rpc_port") or 0), "rpc", True))
+    return [entry for entry in wanted if entry[0]]
 
 
-def parse_meminfo(text: str) -> dict[str, int]:
-    """``/proc/meminfo`` as bytes, keyed by its own field names."""
-    values: dict[str, int] = {}
-    for line in (text or "").splitlines():
-        key, _, rest = line.partition(":")
-        parts = rest.split()
-        if not key or not parts or not parts[0].isdigit():
-            continue
-        scale = 1024 if len(parts) > 1 and parts[1].lower() == "kb" else 1
-        values[key.strip()] = int(parts[0]) * scale
-    return values
+def _request_for(
+    target: NodeTarget, plan: dict[str, Any], node_count: int
+) -> node_checks.CheckRequest:
+    """The one request that asks a node everything about it that is node-local.
 
-
-def parse_memory_shape(text: str) -> dict[str, Any] | None:
-    """``getconf PAGESIZE`` then ``/proc/buddyinfo``, summarised.
-
-    ``None`` when either half is missing — a node without ``/proc`` (the
-    probe answered, but there is no buddy allocator to read) says nothing
-    about its shape rather than reporting an empty one.
+    The disk is asked separately, once the bytes each node has to receive are
+    known; the thresholds are product policy and travel with the request so the
+    agent carries no second copy of them.
     """
-    first, _, rest = text.strip().partition("\n")
-    try:
-        page_size = int(first.strip())
-    except ValueError:
-        return None
-    return memory_shape.summarize(page_size, memory_shape.parse_buddyinfo(rest))
-
-
-def parse_gpu_query(text: str) -> list[dict[str, Any]]:
-    """``nvidia-smi --query-gpu`` CSV rows, memory left ``None`` when absent.
-
-    ``[N/A]`` is the honest answer on this hardware and it is preserved as
-    ``None`` rather than coerced to zero, because zero would read as "no
-    memory" and that is a different, alarming claim.
-    """
-    gpus: list[dict[str, Any]] = []
-    for line in (text or "").strip().splitlines():
-        parts = [p.strip() for p in line.split(",")]
-        if len(parts) < 2 or not parts[0].lstrip("-").isdigit():
-            continue
-
-        def _num(raw: str) -> int | None:
-            value = raw.strip("[] ")
-            if not value or value in {"N/A", "NA", "Not Supported", "Unknown Error"}:
-                return None
-            try:
-                return int(float(value))
-            except ValueError:
-                return None
-
-        gpus.append(
-            {
-                "index": int(parts[0]),
-                "name": parts[1],
-                "memory_total_mib": _num(parts[2]) if len(parts) > 2 else None,
-                "memory_free_mib": _num(parts[3]) if len(parts) > 3 else None,
-            }
-        )
-    return gpus
-
-
-def parse_df(text: str) -> dict[str, dict[str, Any]]:
-    """The ``== <path>`` / ``df -Pk`` pairs :data:`_DISK_COMMAND` prints."""
-    found: dict[str, dict[str, Any]] = {}
-    path = ""
-    for line in (text or "").splitlines():
-        if line.startswith("== "):
-            path = line[3:].strip()
-            continue
-        if not path:
-            continue
-        fields = line.split()
-        if len(fields) < 6 or not fields[1].isdigit():
-            continue
-        found[path] = {
-            "filesystem": fields[0],
-            "total_bytes": int(fields[1]) * 1024,
-            "available_bytes": int(fields[3]) * 1024,
-            "mount": fields[5],
-        }
-        path = ""
-    return found
-
-
-# ── Probe commands ───────────────────────────────────────────────────────────
-
-GPU_COMMAND = (
-    "nvidia-smi --query-gpu=index,name,memory.total,memory.free "
-    "--format=csv,noheader,nounits 2>&1"
-)
-
-MEMINFO_COMMAND = "cat /proc/meminfo 2>/dev/null"
-
-#: The page size first, then the buddy allocator's free blocks per order.
-MEMORY_SHAPE_COMMAND = "getconf PAGESIZE 2>/dev/null; cat /proc/buddyinfo 2>/dev/null"
-
-PORTS_COMMAND = "ss -H -ltn 2>/dev/null || netstat -an 2>/dev/null | grep -i listen"
-
-INTERFACES_COMMAND = (
-    "ls -1 /sys/class/net 2>/dev/null; echo '== ib'; "
-    "ls -1 /sys/class/infiniband 2>/dev/null"
-)
-
-REACH_COMMAND = "echo spark-pulse-preflight"
-
-#: ``df`` refuses a path that does not exist yet, and a docker root or hub
-#: cache that has never been created is a perfectly ordinary state — so walk up
-#: to the nearest directory that does exist and measure that filesystem.
-_DISK_COMMAND = (
-    'for p in %s; do d="$p"; '
-    'while [ ! -d "$d" ] && [ "$d" != "/" ]; do d=`dirname "$d"`; done; '
-    'echo "== $p"; df -Pk "$d" 2>/dev/null | tail -n 1; done'
-)
-
-
-def disk_command(paths: Iterable[str]) -> str:
-    """The command that measures free space for ``paths``."""
-    return _DISK_COMMAND % " ".join(shlex.quote(str(p)) for p in paths)
+    request = node_checks.CheckRequest(
+        checks=[
+            node_checks.RUNTIME,
+            node_checks.GPU,
+            node_checks.MEMORY,
+            node_checks.MEMORY_SHAPE,
+            node_checks.PORTS,
+        ],
+        ports=_wanted_ports(target, plan, node_count),
+        shape_fragmented_below_percent=memory_shape.FRAGMENTED_BELOW_PERCENT,
+        shape_min_free_bytes=memory_shape.MIN_FREE_BYTES,
+        shape_huge_block_bytes=memory_shape.HUGE_BLOCK_BYTES,
+    )
+    if node_count >= 2:
+        net, ib = _pinned(target, plan)
+        if net or ib:
+            request.checks.append(node_checks.INTERFACES)
+            request.netdevs = sorted(net)
+            request.ibdevs = sorted(ib)
+    return request
 
 
 # ── Context ──────────────────────────────────────────────────────────────────
@@ -494,88 +385,106 @@ def disk_command(paths: Iterable[str]) -> str:
 
 @dataclass
 class _NodeFacts:
-    """Everything one node's probe told us, gathered once per run."""
+    """Everything one node's agent told us, gathered once per run."""
 
     reachable: bool = True
     unreachable_reason: str = ""
+    #: The agent answered "command carries no op": it predates ``CheckNode``.
+    agent_outdated: bool = False
     #: What the run backend found about the node's container runtime: the
     #: daemon, how a container reaches the GPU, and what rootless Podman
     #: needs (#168). ``None`` until it has been asked.
-    runtime: Any = None  # backends.runtime_checks.RuntimeReport | None
-    docker_root: str = DOCKER_ROOT
-    gpu: ProbeResult | None = None
-    gpus: list[dict[str, Any]] = field(default_factory=list)
-    meminfo: dict[str, int] = field(default_factory=dict)
-    #: :func:`memory_shape.summarize` of the node's buddyinfo; ``None`` unread.
-    memory_shape: dict[str, Any] | None = None
-    ports: ProbeResult | None = None
-    listening: set[int] = field(default_factory=set)
-    interfaces: ProbeResult | None = None
-    netdevs: set[str] = field(default_factory=set)
-    ibdevs: set[str] = field(default_factory=set)
-    fabric_probe: ProbeResult | None = None
+    runtime: Any = None  # backends.runtime_report.RuntimeReport | None
+    docker_root: str = ""
+    #: The agent's reply to the node-local request, or ``None``.
+    reply: node_checks.NodeChecks | None = None
+    #: The disk findings, asked once the bytes to land are known; ``None`` when
+    #: the node could not be asked.
+    disk: list[node_checks.Finding] | None = None
     fabric: Any = None  # discovery.FabricConfig | None
-    disk: dict[str, dict[str, Any]] = field(default_factory=dict)
-    disk_probe: ProbeResult | None = None
+
+    @property
+    def gpus(self) -> list[dict[str, Any]]:
+        return [g.to_dict() for g in self.reply.gpus] if self.reply else []
+
+    @property
+    def meminfo(self) -> dict[str, int]:
+        info: dict[str, int] = {}
+        if self.reply is not None:
+            if self.reply.mem_total_bytes is not None:
+                info["MemTotal"] = self.reply.mem_total_bytes
+            if self.reply.mem_available_bytes is not None:
+                info["MemAvailable"] = self.reply.mem_available_bytes
+        return info
+
+    def findings(self, check: str) -> list[node_checks.Finding]:
+        return self.reply.of_check(check) if self.reply else []
 
 
 def _gather(
-    target: NodeTarget, probe: HostProbe, hub_dir: str, node_count: int = 1
+    target: NodeTarget,
+    checker: node_checks.Checker,
+    plan: dict[str, Any],
+    node_count: int = 1,
 ) -> _NodeFacts:
-    """Run every host command for one node, once."""
+    """Ask one node everything node-local about it, once."""
     facts = _NodeFacts()
-
-    reach = probe.run(REACH_COMMAND, timeout=PROBE_TIMEOUT)
-    if not reach.reachable:
+    try:
+        reply = checker.check(_request_for(target, plan, node_count))
+    except node_checks.NodeChecksUnavailable as exc:
         facts.reachable = False
-        facts.unreachable_reason = reach.error or reach.message
+        facts.unreachable_reason = exc.reason
+        facts.agent_outdated = exc.outdated
         return facts
-    if not reach.ok:
-        facts.reachable = True
-        facts.unreachable_reason = reach.message or f"exit {reach.returncode}"
-        return facts
+    facts.reply = reply
 
-    # The run backend says what its runtime needs on this node and which
-    # commands answer it; the probe is only the transport (#168).
+    # The run backend words what the agent found about its runtime; the reply
+    # it is handed is the one already in hand (#168, #365).
     facts.runtime = backends.backend_for().diagnose(
-        _agent_node_id(target), target.label, run=probe.run
+        _agent_node_id(target), target.label, check=lambda _request: reply
     )
-    facts.docker_root = facts.runtime.storage_root or DOCKER_ROOT
-
-    facts.gpu = probe.run(GPU_COMMAND)
-    if facts.gpu.ok:
-        facts.gpus = parse_gpu_query(facts.gpu.stdout)
-    meminfo = probe.run(MEMINFO_COMMAND)
-    if meminfo.ok:
-        facts.meminfo = parse_meminfo(meminfo.stdout)
-    shape = probe.run(MEMORY_SHAPE_COMMAND)
-    if shape.ok:
-        facts.memory_shape = parse_memory_shape(shape.stdout)
-
-    facts.ports = probe.run(PORTS_COMMAND)
-    if facts.ports.ok:
-        facts.listening = parse_listening_ports(facts.ports.stdout)
-
-    facts.interfaces = probe.run(INTERFACES_COMMAND)
-    if facts.interfaces.ok:
-        head, _, tail = facts.interfaces.stdout.partition("== ib")
-        facts.netdevs = {line.strip() for line in head.splitlines() if line.strip()}
-        facts.ibdevs = {line.strip() for line in tail.splitlines() if line.strip()}
-
-    facts.fabric = _fabric_from_agent(target, node_count)
-    if facts.fabric is None:
-        # An agent too old to report its ports, or a node with none: ask.
-        facts.fabric_probe = probe.run(discovery.FABRIC_COMMAND)
-        if facts.fabric_probe.ok:
-            facts.fabric = discovery.fabric_from_output(
-                facts.fabric_probe.stdout, node_count=node_count
-            )
-
-    facts.disk_probe = probe.run(disk_command([facts.docker_root, hub_dir]))
-    if facts.disk_probe.ok:
-        facts.disk = parse_df(facts.disk_probe.stdout)
-
+    facts.docker_root = reply.storage_root
+    facts.fabric = checker.fabric(node_count)
     return facts
+
+
+def _measure_disk(
+    target: NodeTarget,
+    checker: node_checks.Checker,
+    facts: _NodeFacts,
+    image_needed: int,
+    model_needed: int,
+    hub_dir: str,
+) -> None:
+    """Ask the node whether its filesystems hold what has to land on them."""
+    request = node_checks.CheckRequest(
+        checks=[node_checks.DISK],
+        paths=[
+            # The root the first reply named; empty when the runtime did not
+            # say, which the agent reports as unmeasured rather than guessing.
+            (facts.docker_root, node_checks.IMAGE_STORE, image_needed),
+            (_for_the_node(hub_dir), "weights", model_needed),
+        ],
+        disk_headroom=DISK_HEADROOM,
+    )
+    try:
+        facts.disk = checker.check(request).of_check("disk")
+    except node_checks.NodeChecksUnavailable:
+        facts.disk = None
+
+
+def _for_the_node(path: str) -> str:
+    """A path of this machine's home, as each node's own agent will expand it.
+
+    The control plane cannot know a peer's home, so a path under this
+    machine's own is sent as ``~/…`` and every agent resolves it against its
+    own (``HF_HOME`` outside the home is an explicit choice and goes as it is).
+    """
+    try:
+        relative = Path(path).relative_to(Path.home())
+    except ValueError:
+        return path
+    return f"~/{relative.as_posix()}"
 
 
 def _agent_node_id(target: NodeTarget) -> str:
@@ -642,42 +551,43 @@ class _Context:
 
 
 def _check_reachability(target: NodeTarget, ctx: _Context) -> Check:
-    """Can we reach the node at all, and is that different from a bad command?
+    """Can we reach the node's agent at all, and is that different from a bad answer?
 
     The two failures get different remedies because they are different
-    problems: a node that is off needs power and a route, a node that answers
-    with a broken shell needs a login fixed.
+    problems: a node that is off needs power and a route, an agent that is too
+    old to answer the pre-flight's questions needs updating — and must never
+    read as a node whose docker is missing.
     """
     facts = ctx.facts[target.id]
     title = "Reachable"
+    if facts.agent_outdated:
+        return _check(
+            CHECK_REACHABILITY,
+            title,
+            target,
+            STATUS_WARN,
+            f"the agent on {target.label} is too old to answer the "
+            f"pre-flight's checks ({facts.unreachable_reason}); what it would "
+            "say about the node is unknown",
+            f"Update the agent on {target.label} (Nodes, then Update agent), "
+            "then run the pre-flight again.",
+            reachable=True,
+            agent_outdated=True,
+            state="unknown",
+        )
     if not facts.reachable:
         return _check(
             CHECK_REACHABILITY,
             title,
             target,
             STATUS_FAIL,
-            f"could not open a connection to {target.label} "
+            f"could not reach the agent on {target.label} "
             f"({target.address or 'no address'}): "
             f"{facts.unreachable_reason or 'no route or no credentials'}",
-            f"Check that {target.label} is powered on and routable, then that "
-            f"passwordless SSH works: "
-            f"ssh {shlex.quote(target.ssh_user or 'USER')}@"
-            f"{target.address or 'ADDRESS'} true. A host key that changed "
-            "fails here too, and refusing it is the correct behaviour.",
+            f"Check that {target.label} is powered on and routable, and that "
+            "its agent is running and connected (Nodes shows its state). A "
+            "node that never enrolled needs onboarding first.",
             reachable=False,
-        )
-    if facts.unreachable_reason:
-        return _check(
-            CHECK_REACHABILITY,
-            title,
-            target,
-            STATUS_FAIL,
-            f"{target.label} answered, but the probe command failed: "
-            f"{facts.unreachable_reason}",
-            "The connection is fine, so this is the account's shell rather "
-            f"than the network. Log in to {target.label} and check that a "
-            "non-interactive shell runs commands and prints nothing extra.",
-            reachable=True,
         )
     return _check(
         CHECK_REACHABILITY,
@@ -687,7 +597,7 @@ def _check_reachability(target: NodeTarget, ctx: _Context) -> Check:
         (
             "this machine"
             if target.is_control_plane
-            else f"reached {target.address} over SSH"
+            else f"reached {target.address} through its agent"
         ),
         reachable=True,
     )
@@ -704,8 +614,8 @@ _RUNTIME_STATUS = {
 #: Where each kind of runtime finding sits in this report. The daemon and the
 #: GPU keep the ids they have always had, whatever the runtime.
 _RUNTIME_CHECK_ID = {
-    runtime_checks.KIND_DAEMON: CHECK_DOCKER,
-    runtime_checks.KIND_GPU: CHECK_TOOLKIT,
+    runtime_report.KIND_DAEMON: CHECK_DOCKER,
+    runtime_report.KIND_GPU: CHECK_TOOLKIT,
 }
 
 
@@ -750,12 +660,14 @@ def _check_gpu(target: NodeTarget, ctx: _Context) -> Check:
     On a DGX Spark ``nvidia-smi`` reports no GPU memory at all, because the GPU
     shares the host's unified pool. Believing the ``[N/A]`` as zero would fail
     a perfectly healthy node, so free memory comes from ``/proc/meminfo`` and a
-    node is never failed for a figure ``nvidia-smi`` declined to give.
+    node is never failed for a figure ``nvidia-smi`` declined to give. The agent
+    judges that (``gpu.reported`` · ``gpu.unified`` · ``gpu.unreported``);
+    this words it.
     """
     facts = ctx.facts[target.id]
     title = "GPU"
-    result = facts.gpu
-    if result is None or not result.reachable:
+    found = facts.findings("gpu")
+    if not found:
         return _check(
             CHECK_GPU,
             title,
@@ -764,14 +676,15 @@ def _check_gpu(target: NodeTarget, ctx: _Context) -> Check:
             f"could not ask {target.label} about its GPUs: node unreachable",
             "Fix reachability first.",
         )
-    if not result.ok or not facts.gpus:
+    finding = found[0]
+    if finding.reason == "gpu.none":
         return _check(
             CHECK_GPU,
             title,
             target,
             STATUS_FAIL,
             f"nvidia-smi reported no GPU on {target.label}: "
-            f"{result.message or 'no output'}",
+            f"{finding.get('message') or 'no output'}",
             "The deployment asks for every GPU on the node, so it cannot "
             f"start here. On {target.label} run nvidia-smi: if the driver is "
             "missing install it, and if it is loaded but lists nothing, "
@@ -780,33 +693,32 @@ def _check_gpu(target: NodeTarget, ctx: _Context) -> Check:
         )
 
     names = ", ".join(f"{g['index']}: {g['name']}" for g in facts.gpus)
-    reported = [g for g in facts.gpus if g.get("memory_free_mib") is not None]
-    available = facts.meminfo.get("MemAvailable")
-
-    if reported:
-        free_mib = sum(int(g["memory_free_mib"] or 0) for g in reported)
+    count = len(facts.gpus)
+    if finding.reason == "gpu.reported":
+        free_bytes = int(finding.get("free_bytes") or 0)
         return _check(
             CHECK_GPU,
             title,
             target,
             STATUS_PASS,
-            f"{len(facts.gpus)} GPU ({names}); {free_mib / 1024:.1f} GB free "
+            f"{count} GPU ({names}); {free_bytes / _GIB:.1f} GB free "
             "as reported by nvidia-smi",
             gpus=facts.gpus,
-            free_bytes=free_mib * 1024 * 1024,
+            free_bytes=free_bytes,
             memory_source="nvidia-smi",
         )
-    if available:
+    if finding.reason == "gpu.unified":
+        free_bytes = int(finding.get("free_bytes") or 0)
         return _check(
             CHECK_GPU,
             title,
             target,
             STATUS_PASS,
-            f"{len(facts.gpus)} GPU ({names}); nvidia-smi reports no GPU "
+            f"{count} GPU ({names}); nvidia-smi reports no GPU "
             "memory on this hardware because the pool is unified, so "
-            f"{available / _GIB:.1f} GB is the free figure from /proc/meminfo",
+            f"{free_bytes / _GIB:.1f} GB is the free figure from /proc/meminfo",
             gpus=facts.gpus,
-            free_bytes=int(available),
+            free_bytes=free_bytes,
             memory_source="meminfo",
         )
     return _check(
@@ -814,7 +726,7 @@ def _check_gpu(target: NodeTarget, ctx: _Context) -> Check:
         title,
         target,
         STATUS_WARN,
-        f"{len(facts.gpus)} GPU ({names}); free memory is unavailable — "
+        f"{count} GPU ({names}); free memory is unavailable — "
         "nvidia-smi does not report it on this hardware and /proc/meminfo "
         f"could not be read on {target.label}",
         "Nothing is broken and the deploy can proceed. The figure stays "
@@ -875,15 +787,37 @@ def _check_image(target: NodeTarget, ctx: _Context) -> Check:
             f"{row.get('digest') or row.get('image_id') or 'an unknown digest'}"
             f", but the plan pins {ctx.wanted_digest or 'a different digest'}; "
             f"{_transfer(target, ctx)}",
-            f"Digest drift, not a broken node. Refresh it: seed the control "
-            f"node's registry and have {target.label} pull from it with "
-            "POST /api/images/sync, which keeps the registry credential on "
-            "this machine.",
+            (
+                f"Digest drift, not a broken node; {target.label} pulls the "
+                "pinned image from upstream on deploy."
+                if _no_registry()
+                else f"Digest drift, not a broken node. Refresh it: seed the control "
+                f"node's registry and have {target.label} pull from it with "
+                "POST /api/images/sync, which keeps the registry credential on "
+                "this machine."
+            ),
             delay_bytes=_image_bytes(target, ctx),
             costs_time=True,
             ref=ref,
             pull_required=True,
             digest=row.get("digest", ""),
+        )
+    unreachable = _upstream_unreachable(target, ref)
+    if unreachable:
+        # No registry keeps a copy and the node cannot reach the one upstream
+        # is on: the pull is not slow, it cannot happen (#288).
+        return _check(
+            CHECK_IMAGE,
+            title,
+            target,
+            STATUS_FAIL,
+            f"{ref} is not on {target.label}, no image registry is kept, and "
+            f"{target.label} cannot reach {unreachable}",
+            "Give the node outbound access to that registry, or host an image "
+            "registry (Settings, Containers) and seed it from a machine that "
+            "can reach upstream.",
+            ref=ref,
+            pull_required=True,
         )
     return _check(
         CHECK_IMAGE,
@@ -892,10 +826,15 @@ def _check_image(target: NodeTarget, ctx: _Context) -> Check:
         STATUS_WARN,
         f"{ref} is not on {target.label}; {_transfer(target, ctx)} "
         "before the container starts",
-        f"Not a failure — a wait. Pre-seed it so the deploy does not pay for "
-        f"it: POST /api/images/sync copies the image into this machine's "
-        f"registry once and has {target.label} pull from there over the fast "
-        "link, with no registry credential leaving the control node.",
+        (
+            f"Not a failure, a wait: {target.label} pulls it from upstream "
+            "before the container starts."
+            if _no_registry()
+            else f"Not a failure — a wait. Pre-seed it so the deploy does not pay for "
+            f"it: POST /api/images/sync copies the image into this machine's "
+            f"registry once and has {target.label} pull from there over the fast "
+            "link, with no registry credential leaving the control node."
+        ),
         delay_bytes=_image_bytes(target, ctx),
         costs_time=True,
         ref=ref,
@@ -996,63 +935,36 @@ def _check_model(target: NodeTarget, ctx: _Context) -> Check:
 
 
 def _check_ports(target: NodeTarget, ctx: _Context) -> list[Check]:
-    """Every port this deployment binds on *this* node, and nothing else.
+    """Every port this deployment binds on *this* node, judged by its agent.
 
-    Checked on peers too, not only the control plane: a rank binds its API port
-    on its own machine, and the port that is free here is a statement about
-    here.
-
-    Which ports those are differs by role, and reporting one on the wrong
-    machine is how a pre-flight comes to block a deploy over a port it never
-    touches there:
-
-    * the **API port** is rank zero's, but it is checked everywhere — a rank
-      that lands on a node whose API port is taken is a rank that cannot
-      serve, and the plan can still be re-pointed;
-    * the **rendezvous port** is nuanced on purpose. Above one node the launch
-      binds it and a conflict is fatal; at one node vLLM derives a file-based
-      store and never binds it at all, so a busy port there is worth saying and
-      not worth failing over;
-    * the **RPC port** is the mirror image. llama.cpp's RPC style has no
-      rendezvous: the *workers* are the servers, so the port is checked on
-      every rank above zero and not on the head, which binds nothing and is
-      merely the client that connects out.
+    Which ports those are, and which of them are fatal when taken, is
+    :func:`_wanted_ports`; the agent reads the listening sockets and says
+    ``ports.free`` · ``ports.bound`` · ``ports.bound_nonfatal``. This words it.
     """
     facts = ctx.facts[target.id]
-    checks: list[Check] = []
     api_port = int(ctx.plan.get("port") or 0)
-    rendezvous = ctx.plan.get("rendezvous_port")
-    rpc = int(ctx.plan.get("rpc_port") or 0)
-    runs_a_worker = any(rank > 0 for rank in target.ranks)
-
-    if facts.ports is None or not facts.ports.ok:
-        return [
-            _check(
-                CHECK_PORTS,
-                "Ports",
-                target,
-                STATUS_WARN,
-                f"could not list listening ports on {target.label}: "
-                f"{(facts.ports.message if facts.ports else '') or 'no output'}",
-                "Neither ss nor netstat answered, so a conflict would only "
-                "surface at start. Install iproute2 on the node to get this "
-                "check back.",
-                api_port=api_port,
-            )
-        ]
-
-    wanted: list[tuple[int, str, bool]] = [
-        (api_port, "API port", True),
-        (int(rendezvous or 0), "rendezvous port", ctx.node_count > 1),
-    ]
-    if runs_a_worker:
-        wanted.append((rpc, "RPC port", True))
-
-    for port, label, fatal in wanted:
-        if not port:
-            continue
+    if not _wanted_ports(target, ctx.plan, ctx.node_count):
+        return []
+    checks: list[Check] = []
+    for finding in facts.findings("ports"):
+        if finding.reason == "ports.unreadable":
+            return [
+                _check(
+                    CHECK_PORTS,
+                    "Ports",
+                    target,
+                    STATUS_WARN,
+                    f"could not list listening ports on {target.label}: the "
+                    "agent could not read /proc/net/tcp",
+                    "Nothing answered for the node's listening sockets, so a "
+                    "conflict would only surface at start.",
+                    api_port=api_port,
+                )
+            ]
+        port = int(finding.get("port") or 0)
+        label = _PORT_LABELS.get(str(finding.get("role")), str(finding.get("role")))
         title = f"{label} {port}"
-        if port not in facts.listening:
+        if finding.reason == "ports.free":
             checks.append(
                 _check(
                     CHECK_PORTS,
@@ -1064,8 +976,7 @@ def _check_ports(target: NodeTarget, ctx: _Context) -> list[Check]:
                     role=label,
                 )
             )
-            continue
-        if fatal:
+        elif finding.reason == "ports.bound":
             # Where the number comes from is where it can be changed: the API
             # port is a plan parameter, the other two are the engine spec's.
             instead = (
@@ -1104,6 +1015,20 @@ def _check_ports(target: NodeTarget, ctx: _Context) -> list[Check]:
                     role=label,
                 )
             )
+    if not checks:
+        return [
+            _check(
+                CHECK_PORTS,
+                "Ports",
+                target,
+                STATUS_WARN,
+                f"could not list listening ports on {target.label}: the agent "
+                "returned no reading for them",
+                "Nothing answered for the node's listening sockets, so a "
+                "conflict would only surface at start.",
+                api_port=api_port,
+            )
+        ]
     return checks
 
 
@@ -1125,12 +1050,14 @@ def _check_interfaces(target: NodeTarget, ctx: _Context) -> list[Check]:
     ``NCCL_DEBUG=INFO`` was set. That is precisely the failure a pre-flight is
     for.
 
-    Only above one node, which is exactly the gate the engines apply.
+    Only above one node, which is exactly the gate the engines apply. Which
+    names are pinned is the control plane's to know (:func:`_pinned`); whether
+    the devices exist, by prefix as NCCL matches them, is the agent's.
     """
     if ctx.node_count < 2:
         return []
     facts = ctx.facts[target.id]
-    wanted_net, wanted_ib = _pinned_interfaces(target, ctx)
+    wanted_net, wanted_ib = _pinned(target, ctx.plan)
     if not wanted_net and not wanted_ib:
         return [
             _check(
@@ -1146,28 +1073,24 @@ def _check_interfaces(target: NodeTarget, ctx: _Context) -> list[Check]:
                 "plan can pin the fabric.",
             )
         ]
-    if facts.interfaces is None or not facts.interfaces.ok:
-        return [
-            _check(
-                CHECK_INTERFACES,
-                "Interfaces",
-                target,
-                STATUS_WARN,
-                f"could not list interfaces on {target.label}",
-                "The names cannot be confirmed, and a wrong one aborts the "
-                "collective at launch. Check /sys/class/net is readable by "
-                "the SSH login.",
-            )
-        ]
 
     checks: list[Check] = []
-    for name, present, where in [
-        (n, _resolves(n, facts.netdevs), "/sys/class/net") for n in sorted(wanted_net)
-    ] + [
-        (n, _resolves(n, facts.ibdevs), "/sys/class/infiniband")
-        for n in sorted(wanted_ib)
-    ]:
-        if present:
+    for finding in facts.findings("interfaces"):
+        if finding.reason == "interfaces.unreadable":
+            return [
+                _check(
+                    CHECK_INTERFACES,
+                    "Interfaces",
+                    target,
+                    STATUS_WARN,
+                    f"could not list interfaces on {target.label}",
+                    "The names cannot be confirmed, and a wrong one aborts the "
+                    "collective at launch. Check /sys/class/net is readable by "
+                    "the agent's user.",
+                )
+            ]
+        name = str(finding.get("interface"))
+        if finding.reason == "interface.present":
             checks.append(
                 _check(
                     CHECK_INTERFACES,
@@ -1186,8 +1109,8 @@ def _check_interfaces(target: NodeTarget, ctx: _Context) -> list[Check]:
                 target,
                 STATUS_FAIL,
                 f"the plan pins {name} but {target.label} has no such device "
-                f"in {where} (it has "
-                f"{', '.join(sorted(facts.netdevs | facts.ibdevs)) or 'none'})",
+                f"in {finding.get('where')} (it has "
+                f"{', '.join(finding.get('present', [])) or 'none'})",
                 "A socket interface NCCL cannot find aborts the collective on "
                 f"{target.label} rather than picking another link, and a RoCE "
                 "device it cannot find is worse: NCCL disables its IB plugin "
@@ -1200,18 +1123,20 @@ def _check_interfaces(target: NodeTarget, ctx: _Context) -> list[Check]:
                 interface=name,
             )
         )
+    if not facts.findings("interfaces"):
+        return [
+            _check(
+                CHECK_INTERFACES,
+                "Interfaces",
+                target,
+                STATUS_WARN,
+                f"could not list interfaces on {target.label}: the agent "
+                "returned no reading for them",
+                "The names cannot be confirmed, and a wrong one aborts the "
+                "collective at launch.",
+            )
+        ]
     return checks
-
-
-def _resolves(name: str, devices: set[str]) -> bool:
-    """Whether a selector entry names at least one device on the node.
-
-    Both ``NCCL_IB_HCA`` and ``NCCL_SOCKET_IFNAME`` match by **prefix** unless
-    the list is introduced by ``=``, and the docs warn that ``mlx5_1`` also
-    matches ``mlx5_10``. So an exact hit is not the only hit, and demanding
-    one would fail a legitimate ``mlx5`` meaning "every mlx5 device".
-    """
-    return name in devices or any(device.startswith(name) for device in devices)
 
 
 def selector_names(value: str) -> set[str]:
@@ -1246,7 +1171,7 @@ def selector_names(value: str) -> set[str]:
     return names
 
 
-def _pinned_interfaces(target: NodeTarget, ctx: _Context) -> tuple[set[str], set[str]]:
+def _pinned(target: NodeTarget, plan: dict[str, Any]) -> tuple[set[str], set[str]]:
     """The netdev and InfiniBand names this node's rank will be pinned to.
 
     The rendered rank is the authority when it carries them; the registry
@@ -1255,7 +1180,7 @@ def _pinned_interfaces(target: NodeTarget, ctx: _Context) -> tuple[set[str], set
     """
     netdevs: set[str] = set()
     ibdevs: set[str] = set()
-    for rank in ctx.plan.get("ranks") or []:
+    for rank in plan.get("ranks") or []:
         if int(rank.get("node_rank", -1)) not in target.ranks:
             continue
         env = rank.get("env") or {}
@@ -1269,6 +1194,11 @@ def _pinned_interfaces(target: NodeTarget, ctx: _Context) -> tuple[set[str], set
     if not ibdevs:
         ibdevs.update(target.infiniband_interfaces)
     return netdevs, ibdevs
+
+
+def _pinned_interfaces(target: NodeTarget, ctx: _Context) -> tuple[set[str], set[str]]:
+    """:func:`_pinned` for the plan this run is judging."""
+    return _pinned(target, ctx.plan)
 
 
 def _check_fabric(target: NodeTarget, ctx: _Context) -> list[Check]:
@@ -1462,7 +1392,10 @@ def _check_disk(target: NodeTarget, ctx: _Context) -> list[Check]:
 
     Grouped by mount point, because a node with one big filesystem needs room
     for both at once and a node with two needs each separately — and reporting
-    the wrong one of those is how a deploy dies at 94%.
+    the wrong one of those is how a deploy dies at 94%. The agent measures and
+    judges (``disk.fits`` · ``disk.short`` · ``disk.nothing_to_write`` ·
+    ``disk.unmeasured``) from the bytes this run has to land and the headroom
+    sent with them; the unsized-model case needs no reading and stays here.
     """
     facts = ctx.facts[target.id]
     image_needed = _needed_image_bytes(target, ctx)
@@ -1487,7 +1420,8 @@ def _check_disk(target: NodeTarget, ctx: _Context) -> list[Check]:
             )
         ]
 
-    if not facts.disk:
+    found = facts.disk or []
+    if not found:
         if not image_needed and not model_needed:
             return [
                 _check(
@@ -1506,46 +1440,54 @@ def _check_disk(target: NodeTarget, ctx: _Context) -> list[Check]:
                 STATUS_WARN,
                 f"could not measure free space on {target.label}, and "
                 f"{_bytes(image_needed + model_needed)} has to land there",
-                "df did not answer. Check free space by hand before "
-                "deploying: a transfer that fills the disk leaves a partial "
-                "copy behind that has to be cleaned up.",
-            )
-        ]
-
-    docker_root = facts.docker_root
-    wanted: dict[str, dict[str, Any]] = {}
-    for path, need, what in (
-        (docker_root, image_needed, "the engine image"),
-        (ctx.hub_dir, model_needed, "the weights"),
-    ):
-        entry = facts.disk.get(path)
-        if entry is None or not need:
-            continue
-        slot = wanted.setdefault(
-            entry["mount"],
-            {"need": 0, "for": [], "available": entry["available_bytes"]},
-        )
-        slot["need"] += need
-        slot["for"].append(what)
-
-    if not wanted:
-        return [
-            _check(
-                CHECK_DISK,
-                "Disk",
-                target,
-                STATUS_PASS,
-                f"nothing has to be written on {target.label}",
+                "The agent could not read the filesystem. Check free space by "
+                "hand before deploying: a transfer that fills the disk leaves "
+                "a partial copy behind that has to be cleaned up.",
             )
         ]
 
     checks: list[Check] = []
-    for mount, slot in sorted(wanted.items()):
-        need = int(slot["need"] * DISK_HEADROOM)
-        available = int(slot["available"])
-        what = " and ".join(slot["for"])
+    for finding in found:
+        if finding.reason == "disk.unmeasured":
+            role = str(finding.get("role"))
+            checks.append(
+                _check(
+                    CHECK_DISK,
+                    "Disk",
+                    target,
+                    STATUS_WARN,
+                    f"could not measure free space for {_DISK_WHAT.get(role, role)} "
+                    f"on {target.label}"
+                    + (f" ({finding.subject})" if finding.subject else "")
+                    + f", and {_bytes(int(finding.get('need_bytes') or 0))} "
+                    "has to land there",
+                    "The agent could not read the filesystem, or does not know "
+                    "where the runtime keeps images. Check free space by hand "
+                    "before deploying: a transfer that fills the disk leaves a "
+                    "partial copy behind that has to be cleaned up.",
+                    role=role,
+                )
+            )
+            continue
+        if finding.reason == "disk.nothing_to_write":
+            checks.append(
+                _check(
+                    CHECK_DISK,
+                    "Disk",
+                    target,
+                    STATUS_PASS,
+                    f"nothing has to be written on {target.label}",
+                )
+            )
+            continue
+        mount = str(finding.get("mount"))
+        available = int(finding.get("available_bytes") or 0)
+        need = int(finding.get("needed_bytes") or 0)
+        what = " and ".join(
+            _DISK_WHAT.get(role, role) for role in finding.get("for", [])
+        )
         title = f"Disk on {mount}"
-        if available >= need:
+        if finding.reason == "disk.fits":
             checks.append(
                 _check(
                     CHECK_DISK,
@@ -1568,8 +1510,8 @@ def _check_disk(target: NodeTarget, ctx: _Context) -> list[Check]:
                 STATUS_FAIL,
                 f"{mount} on {target.label} has {_bytes(available)} free but "
                 f"{what} needs about {_bytes(need)} "
-                f"({int(DISK_HEADROOM * 100 - 100)}% over the payload, because "
-                "an image unpacks as well as downloads)",
+                f"({int(finding.get('headroom_percent') or 0)}% over the "
+                "payload, because an image unpacks as well as downloads)",
                 f"Free space on {target.label} before deploying: "
                 "docker image prune -a removes engine images nothing runs, "
                 "and DELETE /api/models/{id} removes weights this control "
@@ -1580,6 +1522,10 @@ def _check_disk(target: NodeTarget, ctx: _Context) -> list[Check]:
             )
         )
     return checks
+
+
+#: What each byte-landing role is called in a sentence.
+_DISK_WHAT = {"image": "the engine image", "weights": "the weights"}
 
 
 def _needed_image_bytes(target: NodeTarget, ctx: _Context) -> int:
@@ -1598,10 +1544,71 @@ def _transfer(target: NodeTarget, ctx: _Context) -> str:
     The pre-flight once printed an assumed 25 GB here for every image it
     could not size, which read as an estimate and was off by an order of
     magnitude for the lab's llama.cpp image (#210)."""
+    if _no_registry():
+        return f"{target.label} pulls it from upstream"
     size = _image_bytes(target, ctx)
     if size:
         return f"about {_bytes(size)} will transfer"
     return "a pull of unknown size is needed"
+
+
+#: Hosts that are Docker Hub: an image with no host (`vllm/vllm-openai`) is
+#: pulled from there, and the daemon talks to `registry-1.docker.io`.
+_DOCKER_HUB_ALIASES = (
+    "",
+    "docker.io",
+    "index.docker.io",
+    "registry-1.docker.io",
+    "registry.hub.docker.com",
+    "hub.docker.com",
+)
+
+
+def _canonical_registry(host: str) -> str:
+    host = (host or "").strip().lower()
+    return "docker.io" if host in _DOCKER_HUB_ALIASES else host
+
+
+def _upstream_unreachable(target: NodeTarget, ref: str) -> str:
+    """The registry host this node reports it cannot reach (as the node names
+    it), when none is kept. Display only: its one caller puts it in a message,
+    so the node's spelling is returned and the canonical form just compares.
+
+    Only with no registry (``image_registry.host: off``, or a control-only
+    plane): then every pull is the node's own, from upstream. "" when a
+    registry exists, the node reports the registry reachable, or it has not
+    said, because unknown is not a block.
+    """
+    if not _no_registry():
+        return ""
+    try:
+        payload = tools.outbound.reach_payload(
+            tools.node_facts.facts_for(target.id),
+            received_age=tools.node_facts.facts_age(target.id),
+        )
+    except Exception as exc:  # noqa: BLE001 - a node's facts are best effort
+        logger.debug("no outbound facts for %s: %s", target.id, exc)
+        return ""
+    # Only the registry this image comes from matters: a node that cannot
+    # reach docker.io pulls from ghcr.io perfectly well.
+    wanted = _canonical_registry(
+        tools.registry.registry_host(tools.registry.split_ref(ref)[0])
+    )
+    for entry in payload.get("registries") or []:
+        host = str(entry.get("host") or "")
+        bare = host.split("//", 1)[-1].rstrip("/").lower()
+        if not bare:
+            continue  # an entry with no host is not Docker Hub
+        if entry.get("state") == "unreachable" and _canonical_registry(bare) == wanted:
+            # The canonical form only decides the match; the node's own name
+            # for the host is what the operator reads.
+            return bare
+    return ""
+
+
+def _no_registry() -> bool:
+    """Control-only keeps no image registry: nodes pull from upstream (#279)."""
+    return bool(tools.registry.unavailable_reason())
 
 
 def _needed_model_bytes(target: NodeTarget, ctx: _Context) -> int:
@@ -1928,6 +1935,29 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
         claim = int(entry.get("claim_bytes") or 0)
         left = int(entry.get("left_bytes") or 0)
         outside = _held_text(entry) or "no run of ours is on it"
+        if entry.get("claim_fraction") is None:
+            # An engine that maps no fraction (an image or video server, among
+            # others) has nothing to lower: its claim is what a run of the
+            # same thing was seen holding, and the way down is another model.
+            return [
+                _check(
+                    CHECK_MEMORY,
+                    title,
+                    target,
+                    STATUS_FAIL,
+                    f"{outside}; {_gib(left)} is free and "
+                    + (
+                        f"the recipe says a run of this takes {_gib(claim)}"
+                        if entry.get("claim_source") == "recipe"
+                        else f"a run of this was seen holding {_gib(claim)}"
+                    ),
+                    "Free the memory on the node — a download, a container "
+                    "started by hand, the desktop — or run a smaller or more "
+                    "tightly quantised build of the model. This engine takes "
+                    "no memory fraction to lower.",
+                    **detail,
+                )
+            ]
         return [
             _check(
                 CHECK_MEMORY,
@@ -1971,6 +2001,11 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
             claim = int(estimate.total_bytes)
             estimated = True
 
+    # Where a no-fraction run's figure came from, so a refusal can be checked.
+    said = {
+        "recipe": " (what its recipe says it takes)",
+        "observed": " (what a run of it was seen holding)",
+    }.get(str(entry.get("claim_source") or ""), "")
     if claim is not None and claim > left:
         if claim_fraction is not None:
             observed = (
@@ -1984,9 +2019,17 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
         else:
             observed = (
                 f"{held}; {_gib(left)} is left and this run needs about "
-                f"{_gib(claim)}"
+                f"{_gib(claim)}{said}"
             )
-            remedy = "Lower max_model_len or max_num_seqs, or stop a run on this node."
+            # A context length and a batch are a language model's knobs; a
+            # run that serves pictures or video has neither.
+            remedy = (
+                "Lower max_model_len or max_num_seqs, or stop a run on this node."
+                if str(ctx.plan.get("serves") or "chat")
+                in ("chat", "embedding", "transcription", "decision")
+                else "Stop a run on this node, or run a smaller or more tightly "
+                "quantised build of the model."
+            )
         return [
             _check(CHECK_MEMORY, title, target, STATUS_FAIL, observed, remedy, **detail)
         ]
@@ -2005,9 +2048,18 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
                 target,
                 STATUS_WARN,
                 f"{held}; {_gib(left)} is left on the known claims, but {missing}",
-                "The budget is incomplete, so the engine's own startup check "
-                "decides. Check the node's agent, or keep "
-                "gpu_memory_utilization well under the known room.",
+                (
+                    "The budget is incomplete, so the engine's own startup check "
+                    "decides. Check the node's agent, or keep "
+                    "gpu_memory_utilization well under the known room."
+                    if unknown or claim_fraction is not None
+                    # Every co-tenant is sized and only this run is not: its
+                    # engine maps no fraction and nothing could estimate it.
+                    else "No run of this has been measured yet and its engine "
+                    "takes no memory fraction, so there is nothing to judge it "
+                    "by: the first run is the measurement, and the next plan "
+                    "of it is held to what that run was seen holding."
+                ),
                 **detail,
             )
         ]
@@ -2015,7 +2067,7 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
     asks = (
         f"{float(claim_fraction):.2f} ({_gib(claim)})"
         if claim_fraction is not None
-        else f"about {_gib(claim)}{' (estimated)' if estimated else ''}"
+        else f"about {_gib(claim)}{' (estimated)' if estimated else said}"
     )
     # Whether the model fits *inside* the fraction is the GPU memory line's
     # question (``_check_inside_fraction``), asked whether or not anybody else
@@ -2097,44 +2149,44 @@ def _check_memory_shape(target: NodeTarget, ctx: _Context) -> list[Check]:
     pool and the shape of that pool is the shape the weights land in; a card
     with memory of its own is not affected by how the host's RAM is cut up.
     A node that did not report its buddyinfo gets no line: this is advice,
-    and a line saying "could not tell" on every node teaches skimming.
+    and a line saying "could not tell" on every node teaches skimming. The
+    agent applies both rules and the thresholds this control plane sent; here
+    the finding is worded.
 
     It warns and never blocks: a fragmented node still loads the model, only
     over smaller blocks, and the remedy — dropping caches and compacting with
     the engine stopped — is the operator's call on a node that may be serving.
     """
     facts = ctx.facts[target.id]
-    if any(g.get("memory_free_mib") is not None for g in facts.gpus):
+    found = facts.findings("memory_shape")
+    if not found:
         return []
-    shape = facts.memory_shape
-    if shape is None:
-        return []
+    finding = found[0]
 
     title = "Memory shape"
-    free = shape["free_bytes"]
-    contiguous = shape["contiguous_bytes"]
+    free = int(finding.get("free_bytes") or 0)
+    contiguous = int(finding.get("contiguous_bytes") or 0)
+    percent = float(finding.get("contiguous_percent") or 0.0)
+    largest = int(finding.get("largest_block_bytes") or 0)
     available = int(facts.meminfo.get("MemAvailable") or 0)
     reclaimable = max(0, available - free)
     observed = (
         f"{_gib(contiguous)} of {_gib(free)} free on {target.label} is in "
-        f"blocks of 2 MiB or more ({shape['contiguous_percent']:.0f}%), "
-        f"largest {_mib(shape['largest_block_bytes'])}"
+        f"blocks of 2 MiB or more ({percent:.0f}%), "
+        f"largest {_mib(largest)}"
     )
     if reclaimable:
         observed += f"; {_gib(reclaimable)} more is cache the kernel can drop"
     detail = {
-        key: shape[key]
-        for key in (
-            "page_size_bytes",
-            "free_bytes",
-            "contiguous_bytes",
-            "contiguous_percent",
-            "largest_block_bytes",
-        )
+        "page_size_bytes": int(finding.get("page_size_bytes") or 0),
+        "free_bytes": free,
+        "contiguous_bytes": contiguous,
+        "contiguous_percent": percent,
+        "largest_block_bytes": largest,
+        "reclaimable_bytes": reclaimable,
     }
-    detail["reclaimable_bytes"] = reclaimable
 
-    if not shape["fragmented"]:
+    if finding.reason != "memory_shape.fragmented":
         return [
             _check(CHECK_MEMORY_SHAPE, title, target, STATUS_PASS, observed, **detail)
         ]
@@ -2155,6 +2207,32 @@ def _check_memory_shape(target: NodeTarget, ctx: _Context) -> list[Check]:
     ]
 
 
+def _check_agent(target: NodeTarget, ctx: _Context) -> list[Check]:
+    """Can the node's agent say whether the engine is still alive? (#354)
+
+    A run is watched after readiness by asking the agent for the container's
+    process table. An agent older than that operation cannot answer, and the
+    control plane never falls back to a shell on the node, so the run would
+    sit unverified: say so before it is started. A warning only; the run
+    still launches. Silent when the agent is current or says nothing.
+    """
+    from spark_pulse import tools
+
+    if not tools.agent_update.lacks_liveness_probe(target.id):
+        return []
+    return [
+        _check(
+            CHECK_AGENT,
+            "Node agent",
+            target,
+            STATUS_WARN,
+            f"the agent on {target.label} is too old to say whether the engine "
+            "is still alive after it is ready",
+            f"Update the agent on {target.label} (Nodes → Update agent).",
+        )
+    ]
+
+
 _CHECKS: tuple[tuple[str, Callable[[NodeTarget, _Context], Any]], ...] = (
     (CHECK_REACHABILITY, _check_reachability),
     (CHECK_DOCKER, _check_runtime),
@@ -2168,7 +2246,22 @@ _CHECKS: tuple[tuple[str, Callable[[NodeTarget, _Context], Any]], ...] = (
     (CHECK_MEMORY, _check_memory_budget),
     (CHECK_VRAM, _check_vram),
     (CHECK_MEMORY_SHAPE, _check_memory_shape),
+    (CHECK_AGENT, _check_agent),
 )
+
+
+#: What only a node's agent can answer, as an agent too old for ``CheckNode``
+#: leaves it: unknown, in report order.
+_NODE_CHECK_TITLES = (
+    (CHECK_DOCKER, "Container runtime"),
+    (CHECK_GPU, "GPU"),
+    (CHECK_PORTS, "Ports"),
+    (CHECK_DISK, "Disk"),
+)
+
+#: The checks that ask the container service and the model catalogue, which an
+#: old agent still answers.
+_WITHOUT_THE_NODE = (CHECK_IMAGE, CHECK_MODEL)
 
 
 def checks_for_node(target: NodeTarget, ctx: _Context) -> list[Check]:
@@ -2181,6 +2274,29 @@ def checks_for_node(target: NodeTarget, ctx: _Context) -> list[Check]:
     if reach.failed:
         return [reach]
     results: list[Check] = [reach]
+    if ctx.facts[target.id].agent_outdated:
+        # An agent that predates ``CheckNode`` is a node to update, not a node
+        # that is broken: it does not block. What only the agent could say is
+        # reported unknown, and the checks that rest on it are left out.
+        for check_id, title in _NODE_CHECK_TITLES:
+            results.append(
+                _check(
+                    check_id,
+                    title,
+                    target,
+                    STATUS_WARN,
+                    f"not checked: the agent on {target.label} is too old to "
+                    "answer it",
+                    f"Update the agent on {target.label}, then run the "
+                    "pre-flight again.",
+                    state="unknown",
+                )
+            )
+        for check_id, fn in _CHECKS:
+            if check_id in _WITHOUT_THE_NODE:
+                produced = fn(target, ctx)
+                results.extend([produced] if isinstance(produced, Check) else produced)
+        return results
     for _check_id, fn in _CHECKS[1:]:
         produced = fn(target, ctx)
         if isinstance(produced, Check):
@@ -2267,6 +2383,7 @@ def targets_for(plan: dict[str, Any]) -> list[NodeTarget]:
 
 def _registry_records() -> dict[str, Any]:
     try:
+        # registry-all: names a target by address; targets come from the plan.
         return {node.address: node for node in tools.node_registry.list_nodes()}
     except Exception as exc:  # pragma: no cover — an unreadable registry
         logger.debug("could not read the node registry: %s", exc)
@@ -2346,7 +2463,7 @@ def _image_rows(
         try:
             info = resolve(node).image_info(ref)
         except Exception as exc:  # noqa: BLE001 — every transport failure alike
-            return {"present": False, "error": str(exc)[:300]}
+            return {"present": False, "error": str(exc)[:300] or type(exc).__name__}
         if info is None:
             return {"present": False, "error": None}
         digests = [
@@ -2414,7 +2531,7 @@ def _registry_sizes(
     registry that does not answer, is left out: unknown, not a guess.
     """
     needing = [t for t in targets if not (rows.get(t.id) or {}).get("matches")]
-    if not ref or not needing:
+    if not ref or not needing or _no_registry():
         return {}
     platforms = {n.id: n.platform for n in tools.recipe_fit.fleet() or [] if n.platform}
     sizes: dict[str, int] = {}
@@ -2447,7 +2564,8 @@ def _model_rows(
         report = ask(model, [t.address for t in peers])
     except Exception as exc:  # noqa: BLE001 — report it rather than raise
         logger.debug("model presence failed for %s: %s", model, exc)
-        return {t.id: {"error": str(exc)[:300]} for t in targets}, 0
+        error = str(exc)[:300] or type(exc).__name__
+        return {t.id: {"error": error} for t in targets}, 0
 
     local = report.get("local_report") or {}
     local_state = str(report.get("local_state") or local.get("state") or "absent")
@@ -2497,7 +2615,7 @@ def run(
     allow_missing_model: bool = True,
     plan: dict[str, Any] | None = None,
     targets: list[NodeTarget] | None = None,
-    probe_factory: Callable[..., HostProbe] | None = None,
+    checker_factory: Callable[..., node_checks.Checker] | None = None,
     services: Callable[[Any], Any] | None = None,
     model_presence: Callable[..., dict[str, Any]] | None = None,
     model_config: Callable[[str], dict[str, Any] | None] | None = None,
@@ -2514,8 +2632,9 @@ def run(
             The plan's own knobs, passed through unchanged.
         plan: An already-resolved plan, to avoid planning twice.
         targets: Override the node set (tests).
-        probe_factory: Builds the host probe for a node (simulation, tests).
-        services: Node-service resolver, shared by the host probes and the
+        checker_factory: Builds the node checker for a node (simulation,
+            tests).
+        services: Node-service resolver, shared by the node checkers and the
             container-fact checks (simulation, tests).
         model_presence: The model verifier seam (simulation, tests).
         model_config: The model-config reader seam (tests).
@@ -2539,25 +2658,31 @@ def run(
     node_targets = targets if targets is not None else targets_for(plan)
     hub_dir = _hub_dir()
     node_count = max(1, int(plan.get("node_count") or 1))
-    build_probe = probe_factory or (lambda target: probe_for(target, services=services))
+    build_checker = checker_factory or (
+        lambda target: checker_for(target, services=services)
+    )
+    checkers = {t.id: build_checker(t) for t in node_targets}
 
     with ThreadPoolExecutor(max_workers=max(1, len(node_targets))) as pool:
         gathered = list(
             pool.map(
-                lambda target: _gather(
-                    target, build_probe(target), hub_dir, node_count
-                ),
+                lambda target: _gather(target, checkers[target.id], plan, node_count),
                 node_targets,
             )
         )
     facts = {t.id: f for t, f in zip(node_targets, gathered)}
 
+    # An agent that only predates ``CheckNode`` still answers the container
+    # service and the model catalogue, so it is asked for them.
+    answering = [
+        t for t in node_targets if facts[t.id].reachable or facts[t.id].agent_outdated
+    ]
     reachable = [t for t in node_targets if facts[t.id].reachable]
-    image_rows, wanted_digest, image_bytes = _image_rows(reachable, plan, services)
+    image_rows, wanted_digest, image_bytes = _image_rows(answering, plan, services)
     image_bytes_by_node = _registry_sizes(
-        reachable, str(plan.get("image_ref") or ""), image_rows
+        answering, str(plan.get("image_ref") or ""), image_rows
     )
-    model_rows, model_bytes = _model_rows(reachable, plan, model_presence)
+    model_rows, model_bytes = _model_rows(answering, plan, model_presence)
     read_config = model_config or _model_config
 
     ctx = _Context(
@@ -2573,6 +2698,23 @@ def run(
         wanted_digest=wanted_digest,
         model_config=read_config(str(plan.get("model") or "")),
     )
+
+    # The disk is asked last: how many bytes land where is only known once
+    # the images and the weights have been looked for on each node.
+    with ThreadPoolExecutor(max_workers=max(1, len(reachable))) as pool:
+        list(
+            pool.map(
+                lambda target: _measure_disk(
+                    target,
+                    checkers[target.id],
+                    facts[target.id],
+                    _needed_image_bytes(target, ctx),
+                    _needed_model_bytes(target, ctx),
+                    hub_dir,
+                ),
+                reachable,
+            )
+        )
 
     checks: list[Check] = []
     for target in node_targets:
@@ -2627,6 +2769,7 @@ __all__ = [
     "CHECK_GPU",
     "CHECK_IMAGE",
     "CHECK_INTERFACES",
+    "CHECK_AGENT",
     "CHECK_MEMORY_SHAPE",
     "CHECK_MODEL",
     "CHECK_ORDER",
@@ -2635,14 +2778,6 @@ __all__ = [
     "CHECK_TOOLKIT",
     "CHECK_VRAM",
     "DISK_HEADROOM",
-    "DOCKER_COMMAND",
-    "GPU_COMMAND",
-    "INTERFACES_COMMAND",
-    "MEMINFO_COMMAND",
-    "MEMORY_SHAPE_COMMAND",
-    "PORTS_COMMAND",
-    "PROBE_TIMEOUT",
-    "REACH_COMMAND",
     "STATUSES",
     "STATUS_FAIL",
     "STATUS_PASS",
@@ -2651,21 +2786,11 @@ __all__ = [
     "VERDICT_BLOCKED",
     "VERDICT_READY",
     "VERDICT_SLOW",
-    "AgentHostProbe",
+    "AgentNodeChecker",
     "Check",
-    "HostProbe",
     "NodeTarget",
-    "ProbeResult",
+    "checker_for",
     "checks_for_node",
-    "disk_command",
-    "parse_df",
-    "parse_gpu_query",
-    "parse_listening_ports",
-    "parse_meminfo",
-    "parse_memory_shape",
-    "parse_runtimes",
-    "parse_toolkit",
-    "probe_for",
     "run",
     "targets_for",
     "verdict_for",

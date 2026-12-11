@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import os
+import threading
+import time
 from pathlib import Path
+from typing import Any
 
 import yaml
+
+from spark_pulse import cluster as cluster_mod
+from spark_pulse import config_store
 
 _CONFIG_PATH = Path(__file__).resolve().parent / "config.yaml"
 _SECRETS_PATH = Path.home() / ".config" / "spark-pulse" / "secrets.json"
@@ -16,6 +23,18 @@ _SETTINGS_PATH = Path.home() / ".config" / "spark-pulse" / "settings.json"
 #: The one deployment runtime. Kept as a named constant because deployment
 #: records carry the string, and because a second runtime would be added here.
 RUNTIME_NATIVE = "native"
+
+#: ``memory.stall_event_ms`` (#256): the default and the range the settings
+#: page and the validation share.
+STALL_EVENT_MS_DEFAULT = 500
+STALL_EVENT_MS_MIN = 100
+STALL_EVENT_MS_MAX = 60_000
+
+#: The health sweep's interval (#271): seconds, 0 is off. A sweep is one probe
+#: per node, so under a minute is never useful and over a day is not a sweep.
+SWEEP_INTERVAL_DEFAULT = 600
+SWEEP_INTERVAL_MIN = 60
+SWEEP_INTERVAL_MAX = 86_400
 
 # Fields that can be overridden by environment variables.
 # key = settings field name, value = env var name
@@ -62,32 +81,175 @@ def _save_user_settings(data: dict) -> None:
     write_json_atomic(_SETTINGS_PATH, data, mode=0o600, indent=2)
 
 
+_UNREAD = object()
+
+
+#: Never swallowed as a transient database error.
+_FATAL = (
+    cluster_mod.ClusterKeyError,
+    config_store.ConfigImportError,
+)
+
+
+def _is_db_store(store: Any) -> bool:
+    return isinstance(store, config_store.DbConfigStore)
+
+
+class ControlAgentError(ValueError):
+    """``control_plane.agent`` holds a spelling that is neither auto nor off."""
+
+
+def parse_control_agent(raw: Any) -> str:
+    """``auto`` or ``off`` from a raw env or settings value: the one parser.
+
+    Missing or blank is ``auto``; YAML 1.1 reads a bare ``off`` as the boolean
+    false, so a bool is a bool. Anything else fails closed with
+    :class:`ControlAgentError`: a typo for ``off`` silently reading as ``auto``
+    would start an agent and a control row on a machine meant to have none.
+    """
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return "auto"
+    if isinstance(raw, bool):
+        return "auto" if raw else "off"
+    value = str(raw).strip().lower()
+    if value in ("off", "false", "0", "no", "disabled", "control-only"):
+        return "off"
+    if value in ("auto", "on", "true", "yes", "1"):
+        return "auto"
+    raise ControlAgentError(
+        f"control_plane.agent / SPARK_PULSE_CONTROL_AGENT is {raw!r}, which is "
+        "not recognised; use auto (on, true, yes, 1) or off (false, no, 0, "
+        "disabled, control-only)"
+    )
+
+
+class HaConfigError(ValueError):
+    """The configuration cannot run as one of several control planes (#284)."""
+
+
 class _Config:
     """Loads settings from config.yaml with .env overrides."""
 
     def __init__(self):
-        self._data: dict = {}
+        self._raw: dict = {}
         self._env_managed: set[str] = set()
-        self._load()
+        self._stored_version: object = _UNREAD
+        self._checked_at = 0.0
+        self._loading = False
+        self._key_fault_logged = False
+        self._lock = threading.RLock()
+        # The files first, always: the database URL itself may be written in
+        # settings.json, so the shared row can only be read after this.
+        self._load(shared=False)
 
-    def _load(self):
+    @property
+    def _data(self) -> dict:
+        """The merged settings, refreshed when another replica changed them.
+
+        Outside HA mode this is the dict loaded at start, as ever. In HA mode
+        the shared settings row carries a version (#292); it is looked at most
+        once a second, and a change reloads the layers, so a replica sees what
+        the leader (or any replica) wrote on its next read.
+        """
+        now = time.monotonic()
+        if not self._loading and now - self._checked_at >= config_store.REFRESH_SECONDS:
+            self._checked_at = now
+            self._refresh()
+        return self._raw
+
+    @_data.setter
+    def _data(self, value: dict) -> None:
+        self._previous = self._raw
+        self._raw = value
+
+    @_data.deleter
+    def _data(self) -> None:
+        # What `patch.object(config, "_data", ...)` calls on exit: put back
+        # what the assignment replaced.
+        self._raw = getattr(self, "_previous", self._raw)
+
+    def _refresh(self) -> None:
+        self._loading = True  # the HA check reads the database URL, i.e. us
+        try:
+            try:
+                store = config_store.store()
+                if store is config_store.FILES:
+                    return
+                version = store.version()
+            except (cluster_mod.SealError, config_store.ConfigImportError):
+                # A wrong key or a bad import never serves stale settings.
+                raise
+            except cluster_mod.ClusterKeyError as exc:
+                # The key *file* is missing, unreadable or malformed. This runs
+                # on every config read, so raising here would take the whole
+                # control plane down for a fault that is not in the settings
+                # themselves. Keep serving what is loaded and say so once; the
+                # startup check (assert_ha_config) and every sealed write still
+                # refuse, which is where a vanished key has to stop a replica.
+                if not self._key_fault_logged:
+                    self._key_fault_logged = True
+                    logging.getLogger(__name__).error(
+                        "the cluster key is unusable; serving the settings "
+                        "already loaded: %s",
+                        exc,
+                    )
+                return
+            except Exception:  # an unreachable database keeps what is loaded
+                return
+        finally:
+            self._loading = False
+        self._key_fault_logged = False
+        if version != self._stored_version:
+            self._load()
+
+    def _load(self, shared: bool = True):
         # 1. Package defaults (config.yaml — overwritten on each deploy)
         if _CONFIG_PATH.exists():
             with open(_CONFIG_PATH) as f:
-                self._data = yaml.safe_load(f) or {}
+                data = yaml.safe_load(f) or {}
         else:
-            self._data = {}
+            data = {}
 
-        # 2. User overrides (persistent across deploys)
-        self._data.update(_load_user_settings())
+        # 2. User overrides (persistent across deploys): the files, or the
+        # shared database row in HA mode. Built locally, swapped in below.
+        version: object = self._stored_version
+        self._loading = True
+        try:
+            store = config_store.store() if shared else config_store.FILES
+            try:
+                # One snapshot gives both, so the version can never be newer
+                # than the settings it is recorded beside.
+                version, loaded = store.load_versioned()
+                data.update(loaded)
+                if _is_db_store(store):
+                    # What is per replica stays in this replica's own file.
+                    local = config_store.FILES.load_settings()
+                    data.update(
+                        {k: local[k] for k in config_store.LOCAL_KEYS if k in local}
+                    )
+            except _FATAL:
+                raise
+            except Exception:
+                if not _is_db_store(store):
+                    raise
+                # The database is unreachable at this read: keep what we had.
+                logging.getLogger(__name__).exception("could not read shared settings")
+                if self._raw:
+                    return
+        finally:
+            self._loading = False
 
         # 3. Env var overrides (highest priority — mark as externally managed)
-        self._env_managed = set()
+        env_managed: set[str] = set()
         for field, env_var in _ENV_MAP.items():
             val = os.getenv(env_var)
             if val is not None:
-                self._data[field] = int(val) if field == "webui_port" else val
-                self._env_managed.add(field)
+                data[field] = int(val) if field == "webui_port" else val
+                env_managed.add(field)
+        with self._lock:
+            self._raw = data
+            self._env_managed = env_managed
+            self._stored_version = version
 
     @property
     def env_managed(self) -> list[str]:
@@ -195,6 +357,47 @@ class _Config:
         return bool(self._data.get("agent_auto_update", True))
 
     @property
+    def control_agent(self) -> str:
+        """``auto`` or ``off``: whether this process runs an agent for its own machine.
+
+        ``auto`` (the default) starts one and registers a control node, as it
+        always has. ``off`` is a control-only deployment: the listeners come
+        up, no local agent runs and no control row is created, so the machine
+        needs no GPU, Docker or NVIDIA stack and every node is an agent-only
+        peer. Env ``SPARK_PULSE_CONTROL_AGENT`` overrides settings.json
+        (``control_plane.agent``). ``off``/``false``/``0``/``no``/``disabled``/
+        ``control-only`` (and the boolean false) read as ``off``, an empty value as
+        unset; ``auto``/``on``/``true``/``yes``/``1`` as ``auto``; anything
+        else fails closed (``ControlAgentError``) at startup and install.
+        Reported by ``/api/settings``, never editable there.
+        """
+        raw: Any = os.environ.get("SPARK_PULSE_CONTROL_AGENT")
+        if raw is None or not raw.strip():  # empty is unset
+            block = self._data.get("control_plane")
+            raw = block.get("agent") if isinstance(block, dict) else None
+        return parse_control_agent(raw)
+
+    @property
+    def advertise_url(self) -> str:
+        """The address other replicas and agents reach this process at (#284).
+
+        ``control_plane.advertise_url`` / ``SPARK_PULSE_ADVERTISE_URL`` (the
+        environment wins). It is written into the leader lease, which is what
+        a standby proxies to (#285). In HA mode it must be ``https://``: the
+        operator terminates TLS, and a replica-to-replica hop is never plain.
+        """
+        raw: Any = os.environ.get("SPARK_PULSE_ADVERTISE_URL")
+        if raw is None or not raw.strip():
+            block = self._data.get("control_plane")
+            raw = block.get("advertise_url") if isinstance(block, dict) else None
+        return str(raw or "").strip().rstrip("/")
+
+    @property
+    def control_agent_enabled(self) -> bool:
+        """Whether this machine runs an agent of its own (``control_agent`` is not ``off``)."""
+        return self.control_agent != "off"
+
+    @property
     def cluster_enabled(self) -> bool:
         """Force cluster-only recipes on, below two nodes.
 
@@ -289,7 +492,7 @@ class _Config:
         """OIDC client secret — checks settings.json first, then secrets.json."""
         if self._data.get("oidc_client_secret"):
             return str(self._data["oidc_client_secret"])
-        secrets = _load_secrets()
+        secrets = config_store.store().load_secrets()
         return str(secrets.get("oidc_client_secret", ""))
 
     @property
@@ -438,38 +641,53 @@ class _Config:
         return True
 
     def update(self, **kwargs):
-        user = _load_user_settings()
-        for k, v in kwargs.items():
-            if v is None:  # skip None values
-                continue
-            if k not in self._env_managed:  # env vars take priority; don't overwrite
-                user[k] = v
-                self._data[k] = v
-        _save_user_settings(user)
+        changes = {
+            k: v
+            for k, v in kwargs.items()
+            # None values are skipped; env vars take priority and are not
+            # overwritten.
+            if v is not None and k not in self._env_managed
+        }
+        applied = dict(changes)
+        store = config_store.store()
+        if _is_db_store(store):
+            # What is per replica (database_url) goes to this replica's file.
+            local = {k: changes.pop(k) for k in config_store.LOCAL_KEYS if k in changes}
+            if local:
+                config_store.FILES.modify_settings(lambda user: user.update(local))
+        # In HA mode the store seals every secret-bearing setting itself.
+        store.modify_settings(lambda user: user.update(changes))
+        self._raw.update(applied)
 
     # ── Secrets ──────────────────────────────────────────────────────────────
 
     @property
     def hf_token(self) -> str:
         """HuggingFace token — env var takes priority over secrets file."""
-        return os.environ.get("HF_TOKEN", "") or _load_secrets().get("hf_token", "")
+        return os.environ.get(
+            "HF_TOKEN", ""
+        ) or config_store.store().load_secrets().get("hf_token", "")
 
     def save_secret(self, key: str, value: str) -> None:
         """Persist a secret to the secrets file with restricted permissions."""
-        secrets = _load_secrets()
-        secrets[key] = value
-        _save_secrets(secrets)
+        store = config_store.store()
+        store.modify_secrets(lambda data: data.__setitem__(key, value))
+        if _is_db_store(store):
+            config_store.drop_local_secret(key)
 
     def delete_secret(self, key: str) -> None:
         """Remove a secret from the secrets file."""
-        secrets = _load_secrets()
-        secrets.pop(key, None)
-        _save_secrets(secrets)
+        store = config_store.store()
+        store.modify_secrets(lambda data: data.pop(key, None))
+        if _is_db_store(store):
+            config_store.drop_local_secret(key)
 
     def get_secret(self, key: str) -> str:
         """Return an arbitrary stored secret (env var takes priority)."""
         env_name = key.upper()
-        return os.environ.get(env_name, "") or str(_load_secrets().get(key, ""))
+        return os.environ.get(env_name, "") or str(
+            config_store.store().load_secrets().get(key, "")
+        )
 
     def hf_token_masked(self) -> str:
         """Return a masked representation safe to send to the UI."""
@@ -554,6 +772,16 @@ class _Config:
             return 90
 
     @property
+    def memory_stall_event_ms(self) -> int:
+        """A single reclaim or compaction stall at least this long is an event
+        of its own (#256); shorter ones are only counted in the histogram."""
+        raw = self._data.get("memory", {}).get("stall_event_ms", STALL_EVENT_MS_DEFAULT)
+        try:
+            return max(STALL_EVENT_MS_MIN, min(int(raw), STALL_EVENT_MS_MAX))
+        except (TypeError, ValueError):
+            return STALL_EVENT_MS_DEFAULT
+
+    @property
     def memory_lazy_nccl_communicators(self) -> bool:
         """Hand multi-node ranks ``TORCH_DIST_USE_NCCL2=0`` (torch 2.16+)."""
         return bool(self._data.get("memory", {}).get("lazy_nccl_communicators", False))
@@ -574,6 +802,66 @@ class _Config:
         if not isinstance(raw, list):
             return []
         return [i for i in TUNING_IDS if i in raw]
+
+    # ── Doctor ─────────────────────────────────────────────────────────────
+
+    @property
+    def doctor_sweep_interval_seconds(self) -> int:
+        """How often the health sweep asks every node for its light checks;
+        0 is off. A value outside the bounds reads as the default."""
+        block = self._data.get("doctor")
+        raw = block.get("sweep_interval_seconds") if isinstance(block, dict) else None
+        if raw is None:
+            return SWEEP_INTERVAL_DEFAULT
+        try:
+            every = int(raw)
+        except (TypeError, ValueError):
+            return SWEEP_INTERVAL_DEFAULT
+        if every == 0 or SWEEP_INTERVAL_MIN <= every <= SWEEP_INTERVAL_MAX:
+            return every
+        return SWEEP_INTERVAL_DEFAULT
+
+    # ── Model Settings ─────────────────────────────────────────────────────
+
+    @property
+    def models_download_on(self) -> str:
+        """Where a model download runs: ``control``, ``auto`` or ``node:<id>``.
+
+        ``control`` is the default, so a control plane that never chose reads
+        no node's reachability (``outbound._in_use``). ``auto`` is the control
+        node when it has an agent and room; failing that, for a run across
+        several nodes, each node that lacks the model downloads its own copy,
+        and for a single node the deploy's rank-0 node, else the node with the
+        most free disk that reaches the Hub (``tools/download_target.py``). A
+        pinned ``node:<id>`` is a default, not a cage: nodes of the run it is
+        not among, and that lack the model, download for themselves. A value that
+        is none of the three reads as ``control``, the default, so a settings
+        file written by hand cannot make a download refuse to start.
+        """
+        from spark_pulse.tools.download_target import parse_mode
+
+        block = self._data.get("models")
+        raw = block.get("download_on") if isinstance(block, dict) else None
+        try:
+            parse_mode(raw if raw is not None else "control")
+        except ValueError:
+            return "control"
+        return str(raw if raw is not None else "control").strip()
+
+    @property
+    def models_replicate_via(self) -> str:
+        """How a model reaches a node from another: ``auto``, ``rsync`` or ``pull``.
+
+        ``auto`` (the default) pulls through the two agents when both have the
+        ``peer_pull`` capability and falls back to rsync over SSH, saying so,
+        when one does not; ``rsync`` is always SSH; ``pull`` is always the
+        agents and reports its failure rather than falling back. A value that
+        is none of them reads as ``auto``.
+        """
+        block = self._data.get("models")
+        raw = block.get("replicate_via") if isinstance(block, dict) else None
+        text = str(raw if raw is not None else "auto").strip().lower()
+        return text if text in ("auto", "rsync", "pull") else "auto"
 
     # ── Mod Settings ───────────────────────────────────────────────────────
 
@@ -708,7 +996,63 @@ def assert_bind_is_safe(host: str | None = None) -> None:
     )
 
 
+def assert_ha_config() -> None:
+    """Refuse what two replicas cannot do (#284). A no-op outside HA mode."""
+    from spark_pulse import cluster
+
+    try:
+        config_store.check_ready()
+    except (config_store.ConfigImportError, cluster.ClusterKeyError) as exc:
+        raise HaConfigError(str(exc)) from exc
+    if not cluster.ha_mode():
+        return
+    if config.control_agent != "off":
+        raise HaConfigError(
+            "control_plane.agent is auto, and this control plane runs in HA "
+            "mode (PostgreSQL and a cluster key): every replica would start a "
+            "loopback agent and fight over the one control node row. Set "
+            "control_plane.agent to off (SPARK_PULSE_CONTROL_AGENT=off, or "
+            "`spark-pulse start --control-only`) on every replica."
+        )
+    try:
+        # After a rotation or a restore, name any sealed row this key cannot
+        # open now rather than at its first use (#442).
+        from spark_pulse import key_rotation
+
+        unreadable = key_rotation.sweep(cluster.cluster_key())
+        if unreadable:
+            logging.getLogger(__name__).error(
+                "these sealed rows do not open with the cluster key in use: %s",
+                "; ".join(unreadable[:10]),
+            )
+    except Exception as exc:  # noqa: BLE001 - a report, never a reason not to start
+        logging.getLogger(__name__).warning("could not check the sealed rows: %s", exc)
+    import time
+
+    if not hasattr(time, "CLOCK_BOOTTIME"):
+        raise HaConfigError(
+            "HA mode self-fences on CLOCK_BOOTTIME, which counts suspend and "
+            "VM freezes; this platform has none, so a replica cannot run here."
+        )
+    url = config.advertise_url
+    if not url:
+        raise HaConfigError(
+            "control_plane.advertise_url is empty: in HA mode every replica "
+            "must say the https:// address the others and the agents reach it "
+            "at (SPARK_PULSE_ADVERTISE_URL), because it is what the lease "
+            "carries and what a standby proxies to."
+        )
+    if not url.lower().startswith("https://"):
+        raise HaConfigError(
+            f"control_plane.advertise_url is {url!r}: in HA mode it must be "
+            "https://, because standbys and agents reach the leader through "
+            "it and the operator terminates TLS in front of every replica."
+        )
+
+
 def assert_safe_startup(host: str | None = None) -> None:
     """Run the startup guards. Auth config first, so its message wins."""
     assert_auth_config_complete()
     assert_bind_is_safe(host)
+    config.control_agent  # noqa: B018 — raises ControlAgentError on a typo
+    assert_ha_config()

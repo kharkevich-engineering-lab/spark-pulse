@@ -253,6 +253,7 @@ def _fabric_addresses_for(address: str) -> tuple[str, ...]:
     try:
         from spark_pulse import tools
 
+        # registry-all: an address lookup; a stale row has no fabric addresses to act on.
         for node in tools.node_registry.list_nodes():
             if node.address == address:
                 return tuple(node.fabric_addresses)
@@ -495,8 +496,12 @@ class NodeService(Protocol):
         """Update this node's agent over its stream (no SSH)."""
         ...
 
-    def run_host_probe(self, command_line: str, timeout_seconds: int = 0) -> Any:
-        """Run one read-only host diagnostic on the node (for the pre-flight)."""
+    def diagnose(self, request: Any) -> Any:
+        """The doctor's node-local reads, taken by the node's agent."""
+        ...
+
+    def check_node(self, request: Any) -> Any:
+        """The node-local checks, read and judged by the node's agent."""
         ...
 
     def scan_cache(self, paths: list[str]) -> Any:
@@ -529,6 +534,16 @@ class NodeService(Protocol):
 
     def get_helper_status(self) -> Any:
         """A ``Hello`` to each of the node's helper units (#249)."""
+        ...
+
+    def get_host_events(
+        self, after_seq: int = 0, max_events: int = 0, boot_epoch: int = 0
+    ) -> Any:
+        """Host events after a cursor, from the node agent's ring (#254)."""
+        ...
+
+    def probe_serve_process(self, container: str, patterns: list[str]) -> Any:
+        """Whether a run's serve process is still in ``container`` (#354)."""
         ...
 
 
@@ -567,16 +582,22 @@ NODE_MACHINE_METHODS: tuple[str, ...] = (
     "get_node_stats",
     "list_snapshot",
     "remove_snapshot",
+    "download_snapshot",
+    "serve_snapshot",
+    "stop_serve",
     "scan_cache",
     "clean_cache",
     "compact_memory",
     "terminate_process",
     "configure_fabric",
     "install_bundle",
-    "run_host_probe",
+    "diagnose",
+    "check_node",
     "probe_outbound",
     "invoke_helper",
     "get_helper_status",
+    "get_host_events",
+    "probe_serve_process",
 )
 
 

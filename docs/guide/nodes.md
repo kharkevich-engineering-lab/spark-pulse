@@ -10,6 +10,12 @@ The id is **minted by the server** and never derived from a hostname or `/etc/ma
 
 Adding a node takes an address. Discovery *offers* peers it found over mDNS (`_spark-pulse._tcp`, `_ssh._tcp`), and typing an address always works — nothing requires discovery to have seen anything.
 
+For how the machines are arranged, see [Topologies](topologies.md); for what each way in needs, [Joining a node](joining.md).
+
+## Schedulable
+
+A node is **schedulable** unless you say otherwise. Set it off on the node's page (or `PATCH /api/nodes/{id}` with `{"schedulable": false}`) to keep new runs, the planner and recipe fit off it, the way a dedicated control machine is kept clear. A run already there is left alone, and the change is refused (409) if it would leave no schedulable node. A node that is awaiting approval, or not yet enrolled, is never schedulable.
+
 ## Bootstrap: SSH once, then never
 
 ```mermaid
@@ -36,11 +42,38 @@ Adding a node registers an address. The install that follows — offered as soon
 2. **Host key.** Before anything is sent, the dialog asks the node for its SSH host key and shows the fingerprint, the same `SHA256:…` that `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` prints on the node. The install carries the fingerprint you saw, and refuses if the node offers a different one in between. A successful install then records that key in the control plane's own `known_hosts` (`~/.config/spark-pulse/ssh/known_hosts`), which is what every later `ssh`, `scp` and `rsync` verifies against under strict checking — so a model replication to a node you just onboarded works without `ssh-keyscan`, which would have trusted whatever answered rather than what you confirmed. A fabric apply adds the same key under the node's fabric addresses. A node onboarded before this existed is recorded the next time its agent is *installed* through this dialog — with the control plane's own key, since the node already holds it. The stream update (*Update agent*) does not record it: only the SSH install sees the host key, and the agent does not report one.
 3. **Report.** Whether the agent dialled home, which unit scope was chosen and why, every step, every privileged call, and anything the install went ahead without.
 
+The same trip installs the privileged helper's root services where the node allows root (the report's `helper` entry says `installed`, `unchanged`, `skipped` with the reason, or `failed`; none of them fails the onboarding). To reinstall it over a newer one, send `"force_helper": true` in the install request (the `install_node_agent` MCP tool takes it too): no signature or version check of the old helper is made.
+
 None of the secrets is kept. The registry keeps the SSH user; the node keeps the control plane's public key, which is what every later SSH — a model rsync, a reinstall — presents. A key you supplied is unlocked on the control plane and used to log in from there; it is not sent to the node.
 
 The API is the same two calls: `GET /api/nodes/{id}/host-key`, then `POST /api/nodes/{id}/install`.
 
 The node dials the control plane by the control node's registry address (or the `control_host` in the request), and checks that name against the control plane's listener certificate before it trusts anything. That certificate is issued at every start, for every name this machine could be dialled by at that moment: its hostname, bare and `.local`, every interface address, the registry's address for it, and loopback. An address that is not covered — one the machine acquired after startup, say — is refused by the install *before* anything is put on the node, naming the addresses that would work; a restart of the control plane picks the new one up.
+
+### Joining without SSH
+
+A node can also be added by running one command on it, with no SSH login from the control plane. **Join a node** (Nodes, or `spark-pulse node join-token --name <name> [--ttl S] [--preapproved]`) mints a single-use **join token** and prints the command, with the token on its own line beside it:
+
+```sh
+sh -c 'case "$(uname -m)" in aarch64|arm64) T=aarch64-unknown-linux-musl H=<sha256>;; … *) echo "no agent is shipped for $(uname -m)" >&2; false;; esac \
+  && <work in a fresh mktemp -d that runs files, removed on exit: $TMPDIR, else $XDG_RUNTIME_DIR, else ~/.cache> \
+  && curl -fsSL --retry 5 --retry-delay 2 "http://<control>:8100/agent/bin?platform=$T" -o spark-pulse-agent \
+  && echo "$H  spark-pulse-agent" | sha256sum -c - && chmod +x spark-pulse-agent \
+  && ./spark-pulse-agent install --join http://<control>:8100 --control … --enroll-target … \
+       --pin <ca pin> --bundle-sha256 <target>=<sha256>,… --token-stdin'
+```
+
+(It is one line, run from a throwaway directory that a `trap` removes; the wrapper is one `sh -c`, so it also pastes into fish or csh.) The agent then asks `Join token:` and reads it from the terminal with no echo; paste the token printed beside the command. Piped, it reads the first line of stdin. Everything that needs `sudo` (the drop-ins, the helper's root-owned copy) is done before the token is spent, and the helper's last steps ask sudo again first; `SPARK_PULSE_JOIN_TOKEN` (checked first) and `--token-file <0600 file>` also work.
+
+Run it as the user the agent should run as. What makes this safe over plain HTTP:
+
+- The agent binary and the agent bundle are public (`GET /agent/bin?platform=<target>`, `GET /agent/bundle?platform=<target>`) and trusted **only** by the SHA-256 the command carries. A tampered binary fails `sha256sum -c` and is never run; a tampered bundle is refused before it is unpacked; a platform the command has no hash for is refused. There is no script: the binary installs itself (`spark-pulse-agent install --dry-run --json` shows every file and command first).
+- The **token is never in the printed command or on any command line** (an argument is readable by every user through `ps` and `/proc`, and `--token` is refused by name). It is typed at the prompt (no echo), or comes from the environment or a 0600 file, and is presented only on the enrolment listener, over TLS, after the agent has fetched the CA bundle from that listener (`Enrollment.GetTrustBundle`, which carries no token) and checked it against the pin. The token string itself is `sp-join-v1.<ca pin>.<secret>`, so it cannot be separated from its pin, and there is no flag to skip the check. A wrong pin aborts before the token is sent. The token is never on the web port, in a URL, a header or a body.
+- The control plane stores only the token's hash. It is single use, lasts 15 minutes by default (60 seconds to an hour), and is shown once.
+
+Redeeming a token issues the node its identity but does not admit it: it lands **awaiting approval** (`state: awaiting_approval`), with the address its enrolment came from, its short hardware fingerprint and its facts. Its session is refused with that reason (the agent retries on its normal backoff), `Renew` does not extend its certificate, and it is never schedulable or offered a run. **Admit** (`POST /api/nodes/{id}/admit`) lets it connect; **Deny** (`/deny`) marks its identity denied and removes its row. A token minted `--preapproved` skips the wait: the operator who minted it already decided. It is refused unless `auth_enabled` is on: with sign-in off, **anyone who can reach the API counts as the operator** (the browser is the only boundary), so a pre-approved token would let any host on the LAN enrol itself in one step; the dialog disables the option then. With sign-in off, approval is not a security control either: whoever can reach the API can mint a token *and* admit the node. That is the same boundary as everything else with sign-in off: such a caller can already deploy any image onto the nodes you have, which is more power than enrolling one more machine. Turn sign-in on before joining nodes you do not control. The fingerprint rules are unchanged, so a reimaged node is still denied. These routes are not MCP tools: a client must not mint a credential or approve its own join.
+
+The command names the control node's own address, never loopback: with none set, minting is refused (400) and says where to set one. IPv6 addresses are bracketed. The listener the token is spent on is open while a join token is live (also after a control-plane restart, on its fixed port) and closes after it expires. `--helper` also installs the privileged helper (it uses `sudo` on the node), `--sudoers` the doctor's sudo rules; `--sudoers` degrades to a warning where sudo is unusable (`--helper` stops before enrolling); a join also takes over the row of an accepted node whose certificate has expired; running the command again on a node that is already enrolled to the same control plane finishes the install without enrolling twice, and refuses one enrolled to another. The installer asks the control plane whether the identity it finds still stands: one that is accepted or awaiting is kept, one that was denied, removed or expired (its own certificate lapsed) is moved aside (`agent-identity.<time>.bak`) and the new token enrols the node again (deny, then rejoin with a new command), no identity at all (`none`) simply enrols, and a control plane that cannot be reached leaves everything as it was. A node whose old identity was denied (a reimage) joins again with a new command: the join takes over the old row, keeping its settings, and puts it back if the join fails. A node awaiting approval is refused by every other action (install, update, doctor, edit) until it is admitted or denied. In simulation, a token whose name starts with `sim-` makes a simulated node redeem it a moment later, so the dialog and Admit can be tried with nothing installed.
 
 ### The hardware fingerprint
 
@@ -58,17 +91,7 @@ Each node's card names the container runtime its agent reports — `docker 29.2.
 
 ## The doctor
 
-Opening a node's row runs the doctor and shows what it found under that row, beside what the machine's ConnectX ports are doing. A diagnosis changes nothing, so it needs no second button, and it no longer covers the list of machines it is about.
-
-The doctor asks why a node is not working. It reads only — the hub already knows the agent's liveness, version and what its Docker daemon answered, and the host checks (the unit, lingering, the docker socket, disk, clock) are read through the node's own agent, so they need no SSH login and work on the control node too. Only the checks that need a login (identity files, reachability from the node) use the control plane's key over SSH, and the whole set falls back to SSH when the agent is down. Every finding says which of three kinds it is: fixable from here, needs a decision (re-enrolment destroys identity, so a program never does it), or needs someone on that machine (a dead disk, a daemon that will not start, a wrong clock).
-
-**Repair what is fixable** acts only on the first kind and checks again afterward. It is the one button that changes anything, and each repair says what it did — a docker-group add now restarts the user's service manager so the group is in effect, rather than sending you to log in again. The control node is diagnosed the same way over its own agent, but not repaired over SSH: upgrade and restart the control plane instead.
-
-One check is about the upgrade rather than the machine: **engine cache ownership**. Engines ran as root until 1.28.2 and run as the operator now, so a node that deployed before then has root-owned files under `~/.cache/vllm`, `~/.cache/flashinfer`, `~/.triton`, `~/.tilelang` and `~/.cache/huggingface`, and the next deploy fails with `Permission denied` on a temp file inside one of them. The doctor names the directories and the counts, repairs a peer with `chown -R`, and on the control node — which it reads over that node's own agent and never repairs over SSH — hands you the `sudo chown -R $USER …` line to run there.
-
-The doctor also looks at **node clean-up**: the desktop, Bluetooth, printing, snapd, the DGX dashboard, the firmware refresh timer, the kernel's watermark boost and the boot splash (advice only), all memory a model could have. It looks only at the items selected in Settings → Memory, and changes one only when you click Apply on that node's row. [The monitoring guide](monitoring.md#memory-the-operating-system-holds) has each item, what it costs and how to undo it.
-
-The API is `GET /api/nodes/{id}/doctor` (diagnose) and `POST /api/nodes/{id}/doctor` (treat). A treat names the clean-ups to change in `apply` and `restore`; without them it never touches one.
+**Run checks** on a node's page asks why it is not working, and groups what it finds by category with who can fix each. A diagnosis changes nothing; **Repair what is fixable** acts only on what a transport can do here, through the node's helper, over SSH with sudo, or as a line for you to run. [The doctor](doctor.md) lists every check, its privilege and verdicts, how a repair chooses its way in, and the sweep and history behind it. Node clean-ups are in [monitoring](monitoring.md#memory-the-operating-system-holds).
 
 ## Diagnostics
 

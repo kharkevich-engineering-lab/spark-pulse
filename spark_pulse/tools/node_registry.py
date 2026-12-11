@@ -35,10 +35,11 @@ operator has typed is never replaced by a discovered one.
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import sys
 import threading
 import uuid
-from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -59,11 +60,14 @@ __all__ = [
     "Finding",
     "NodeRecord",
     "add_node",
+    "admitted_nodes",
+    "admitted_of",
     "diagnose",
     "get_node",
     "list_nodes",
     "mint_node_id",
     "read_machine_id",
+    "register_joined",
     "register_self",
     "registry_path",
     "remove_node",
@@ -78,7 +82,10 @@ _REGISTRY_PATH = Path.home() / ".config" / "spark-pulse" / "nodes.json"
 #: The three states section 8 insists are shown as three states. ``unknown`` is
 #: the one that matters: a node we cannot reach while its rank is still serving
 #: is unverified, not failed.
-NODE_STATES = ("healthy", "unknown", "dead")
+NODE_STATES = ("healthy", "unknown", "dead", "awaiting_approval")
+
+#: A joined node an operator has not admitted (#282). It is never schedulable.
+AWAITING = "awaiting_approval"
 
 #: Files systemd and dbus keep the machine-id in. Read for diagnostics only.
 _MACHINE_ID_FILES = (
@@ -317,9 +324,34 @@ def _row_of(node: NodeRecord) -> _NodeRow:
 _MUTATION_LOCK = threading.RLock()
 
 
-def _transaction() -> AbstractContextManager[None]:
-    """Serialise a look-then-write. See :data:`_MUTATION_LOCK`."""
+def _mutation_lock() -> threading.RLock:
+    """The lock every registry write holds from its look to its commit and
+    leaves after forgetting the registry host's node memory (see
+    :func:`_transaction`). Readers of that memory take no lock: a generation
+    counter bumped by the forget keeps a read from before a commit from being
+    remembered after it."""
     return _MUTATION_LOCK
+
+
+@contextlib.contextmanager
+def _transaction():
+    """Serialise a look-then-write. See :data:`_MUTATION_LOCK`.
+
+    Every write (add, update, deny, revoke, remove, address change) runs in one,
+    so leaving it is where the registry's host-node memory is dropped: a node
+    that was just denied or removed stops being the registry host at once.
+    """
+    with _MUTATION_LOCK:
+        try:
+            yield
+        finally:
+            forget = getattr(
+                sys.modules.get("spark_pulse.tools.registry"),
+                "_forget_host_nodes",
+                None,
+            )
+            if forget is not None:
+                forget()
 
 
 def _get(db: Session, node_id: str) -> NodeRecord | None:
@@ -543,6 +575,48 @@ def add_node(
     return node
 
 
+def register_joined(
+    *, node_id: str, name: str, address: str, state: str = AWAITING
+) -> NodeRecord:
+    """Register a node that enrolled with a join token (#282).
+
+    The one exception to "the caller does not choose the id": the enrolment
+    ledger minted it at redemption, and the registry row must carry the same
+    string (one machine, one identity). ``address`` is where the enrolment
+    connection came from. Raises :class:`ValueError` for a taken address or id.
+    """
+    address = address.strip()
+    if not address:
+        raise ValueError("a joined node needs the address it connected from")
+    node = NodeRecord(
+        id=node_id,
+        name=name.strip() or address,
+        address=address,
+        state=state,
+    )
+    with _transaction():
+        _migrate_from_json()
+        with session_scope() as db:
+            if _get(db, node_id) is not None:
+                raise ValueError(f"node {node_id} is already registered")
+            _refuse_duplicate_address(db, address)
+            _upsert(db, node)
+    return node
+
+
+def restore_node(node: NodeRecord) -> NodeRecord:
+    """Put back a record exactly as it was (the rollback of a join that took
+    the row over). Refuses a taken id or address like any other write."""
+    with _transaction():
+        _migrate_from_json()
+        with session_scope() as db:
+            if _get(db, node.id) is not None:
+                raise ValueError(f"node {node.id} is already registered")
+            _refuse_duplicate_address(db, node.address)
+            _upsert(db, node)
+    return node
+
+
 #: Fields :func:`update_node` will change, ``schedulable`` (a boolean: the taint
 #: of a dedicated control node) among them. ``id`` and ``is_control_plane`` are
 #: absent on purpose: identity does not move, and which machine we are running
@@ -571,18 +645,54 @@ def _check_schedulable(changes: dict[str, Any]) -> None:
         raise ValueError("schedulable must be true or false")
 
 
+def is_inert_control(node: Any) -> bool:
+    """A control row with no agent behind it: this deployment is control-only.
+
+    The one predicate every site asks (#279). Such a row, left by an earlier
+    ``auto`` run, is kept but is no node: nothing is asked of it, nothing is
+    placed on it and it is reported as neither schedulable nor connected.
+    """
+    from spark_pulse.config import config
+
+    return bool(getattr(node, "is_control_plane", False)) and not (
+        config.control_agent_enabled
+    )
+
+
+def admitted_of(records: Iterable[NodeRecord]) -> list[NodeRecord]:
+    """The records that are real, admitted nodes. Pure: one snapshot, one rule.
+
+    Not an inert control row (#279) and not a node still awaiting approval
+    (#282): neither is asked anything, counted, sized or offered. Whether a run
+    may land on a node is the narrower :func:`schedulable_of`. A reader of the
+    registry either goes through one of the two or says why it may see every
+    row (``# registry-all: <why>``; ``tests/test_no_stale_control_consumers.py``).
+    """
+    return [n for n in records if n.state != AWAITING and not is_inert_control(n)]
+
+
+def admitted_nodes() -> list[NodeRecord]:
+    """The registered nodes that are admitted and real (:func:`admitted_of`)."""
+    return admitted_of(list_nodes())
+
+
 def schedulable_of(records: Iterable[NodeRecord]) -> list[NodeRecord]:
     """The records a run may be placed on. Pure: one snapshot, one rule.
 
     A node is schedulable unless it is marked not so or is ``dead``; the
     control row counts unless ``schedulable`` is false, its state not consulted,
-    because this process is running on it. Callers that already hold a listing
-    derive from it rather than reading the registry a second time.
+    because this process is running on it. With ``control_plane.agent: off`` the
+    control row (a stale one from an earlier run) is never schedulable: nothing
+    runs on this machine. Callers that already hold a listing derive from it
+    rather than reading the registry a second time.
     """
     return [
         n
         for n in records
-        if n.schedulable and (n.is_control_plane or n.state != "dead")
+        if n.schedulable
+        and n.state != AWAITING
+        and not is_inert_control(n)
+        and (n.is_control_plane or n.state != "dead")
     ]
 
 
@@ -648,7 +758,9 @@ def remove_node(node_id: str) -> NodeRecord:
             node = _get(db, node_id)
             if node is None:
                 raise KeyError(node_id)
-            if node.is_control_plane:
+            # A control row left by an earlier run is inert in control-only
+            # mode (no agent, nothing runs on it); that one may be forgotten.
+            if node.is_control_plane and not is_inert_control(node):
                 raise ValueError(
                     "the control plane cannot be removed from the registry"
                 )

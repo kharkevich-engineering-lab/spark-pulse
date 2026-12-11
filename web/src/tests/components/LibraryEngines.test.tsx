@@ -278,6 +278,16 @@ describe("Library — engines", () => {
     vi.mocked(fetchImagePresence).mockRejectedValue(new Error("no route"));
   });
 
+  it("offers no image copy and says why when the control plane keeps no registry", async () => {
+    vi.mocked(fetchSettings).mockResolvedValue({
+      ...SETTINGS,
+      environment: { ...(SETTINGS as { environment?: object }).environment, image_registry: { available: false, reason: "control_only" } },
+    } as never);
+    renderPage();
+    expect(await screen.findByTestId("engines-registry-unavailable")).toHaveTextContent(/keeps no image registry/i);
+    expect(screen.queryByLabelText(/^Copy /)).not.toBeInTheDocument();
+  });
+
   it("opens a row in place, acts from the row, and closes it again", async () => {
     const user = userEvent.setup();
     vi.mocked(fetchImagePresence).mockResolvedValue({ ref: DRIFTED, local: true, image_id: "x", nodes: [] });
@@ -367,6 +377,19 @@ describe("Library — engines", () => {
     expect(await screen.findByText("vLLM built from source for DGX Spark.")).toBeInTheDocument();
     expect(screen.getByText(/mods, solo, cluster/)).toBeInTheDocument();
     expect(screen.getByText(/never verified on hardware/)).toBeInTheDocument();
+  });
+
+  /** `serves` is a list of kinds; a truthy test listed it among the switches,
+   *  for every engine, the moment the API carried it. */
+  it("lists the switches as capabilities, not the kinds a spec claims", async () => {
+    const user = userEvent.setup();
+    const claimed = { mods: true, pr_mods: false, solo: true, cluster: false, mesh: false, serves: [] };
+    vi.mocked(fetchEngines).mockResolvedValue({ default_engine: "vllm", engines: [engine({ capabilities: claimed })] });
+    renderPage();
+
+    await user.click(await screen.findByRole("button", { name: `Details for ${PRESENT}` }));
+
+    expect(await screen.findByText("mods, solo")).toBeInTheDocument();
   });
 
   it("asks the nodes what they hold, once, when a row is opened", async () => {

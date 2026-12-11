@@ -353,3 +353,193 @@ class TestTheLoop:
         rc.stop_reconciler()
 
         rc.nudge()  # must not raise
+
+
+# ── After readiness (#354) ───────────────────────────────────────────────────
+
+
+class TestLiveness:
+    def test_a_dead_engine_is_the_backends_to_report(self, records):
+        _record()
+
+        with patch.object(
+            tools.deploy_dispatch,
+            "check_liveness",
+            return_value={"verdict": "dead", "reason": "gone"},
+        ):
+            touched = rc.Reconciler().check_liveness()
+
+        assert touched == [{"id": "d1", "error": True}]
+
+    def test_a_node_that_cannot_be_asked_leaves_the_phase_and_says_why(self, records):
+        _record()
+
+        with patch.object(
+            tools.deploy_dispatch,
+            "check_liveness",
+            return_value={"verdict": "unknown", "reason": "rank 1 could not be asked"},
+        ):
+            rc.Reconciler().check_liveness()
+
+        record = tools.deployment_records.get("d1")
+        assert record["status"] == "running"
+        fields = tools.run_state.phase_fields(record)
+        assert fields["phase"] == "running"
+        assert fields["phase_verified"] is False
+        assert fields["phase_reason"] == "liveness: rank 1 could not be asked"
+
+    def test_the_next_answer_settles_it_again(self, records):
+        _record()
+        rc.mark("d1", rc.SYNC_UNKNOWN, "liveness: rank 1 could not be asked")
+
+        with patch.object(
+            tools.deploy_dispatch,
+            "check_liveness",
+            return_value={"verdict": "alive", "reason": ""},
+        ):
+            rc.Reconciler().check_liveness()
+
+        assert tools.deployment_records.get("d1")["sync"] == rc.SYNC_OK
+
+    def test_only_running_runs_are_asked(self, records):
+        _record(status="stopped")
+
+        with patch.object(tools.deploy_dispatch, "check_liveness") as asked:
+            rc.Reconciler().check_liveness()
+
+        asked.assert_not_called()
+
+    def test_a_slow_node_does_not_hold_up_a_stop(self, records):
+        """The pass has a thread of its own: a delete is converged while a
+        probe is still waiting on a node."""
+        import time
+
+        _record()
+        _record(id="d2", status="running")
+        rc.mark("d2", rc.SYNC_DELETING)
+        entered = threading.Event()
+        release = threading.Event()
+
+        def _slow(_id):
+            entered.set()
+            release.wait(10)
+            return {"verdict": "alive", "reason": ""}
+
+        reconciler = rc.Reconciler()
+        with patch.object(rc, "LIVENESS_INTERVAL_SECONDS", 0.05):
+            with patch.object(tools.deploy_dispatch, "check_liveness", _slow):
+                reconciler.start()
+                try:
+                    assert entered.wait(5), "the liveness pass never started"
+                    started = time.monotonic()
+                    reconciler.sweep()
+                    assert time.monotonic() - started < 2
+                    assert tools.deployment_records.get("d2") is None
+                finally:
+                    release.set()
+                    reconciler.stop()
+
+    def test_a_stop_recorded_during_the_pass_is_not_written_over(self, records):
+        _record()
+
+        def _meanwhile(_id):
+            rc.mark("d1", rc.SYNC_IN_PROGRESS, "stopping", rc.INTENT_STOP)
+            return {"verdict": "unknown", "reason": "rank 1 could not be asked"}
+
+        with patch.object(tools.deploy_dispatch, "check_liveness", _meanwhile):
+            rc.Reconciler().check_liveness()
+
+        record = tools.deployment_records.get("d1")
+        assert record["sync"] == rc.SYNC_IN_PROGRESS
+        assert record["sync_intent"] == rc.INTENT_STOP
+
+    def test_a_silent_node_costs_one_write_not_one_per_pass(self, records):
+        _record()
+        reconciler = rc.Reconciler()
+
+        with patch.object(
+            tools.deploy_dispatch,
+            "check_liveness",
+            return_value={"verdict": "unknown", "reason": "rank 1 could not be asked"},
+        ):
+            with patch.object(rc, "mark", wraps=rc.mark) as marked:
+                for _ in range(10):
+                    reconciler.check_liveness()
+
+        assert marked.call_count == 1
+
+    def test_a_healthy_pass_does_not_clear_the_sweepers_unknown(self, records):
+        _record()
+        rc.mark("d1", rc.SYNC_UNKNOWN, "a node could not be asked: boom")
+
+        with patch.object(
+            tools.deploy_dispatch,
+            "check_liveness",
+            return_value={"verdict": "alive", "reason": ""},
+        ):
+            rc.Reconciler().check_liveness()
+
+        assert tools.deployment_records.get("d1")["sync"] == rc.SYNC_UNKNOWN
+
+    def test_a_restart_never_revives_a_loop_that_was_stopped(self, records):
+        reconciler = rc.Reconciler()
+        reconciler.start()
+        first = reconciler._stop
+        reconciler.stop()
+        reconciler.start()
+        try:
+            assert first.is_set()
+            assert reconciler._stop is not first
+            assert not reconciler._stop.is_set()
+        finally:
+            reconciler.stop()
+
+    def test_one_slow_run_does_not_delay_the_rest(self, records):
+        import time
+
+        _record()
+        _record(id="d2")
+        release = threading.Event()
+        seen = []
+
+        def _ask(deployment_id):
+            seen.append(deployment_id)
+            if deployment_id == "d1":
+                release.wait(10)
+            return {"verdict": "alive", "reason": ""}
+
+        try:
+            with patch.object(rc, "LIVENESS_PASS_SECONDS", 0.5):
+                with patch.object(tools.deploy_dispatch, "check_liveness", _ask):
+                    started = time.monotonic()
+                    rc.Reconciler().check_liveness()
+                    elapsed = time.monotonic() - started
+        finally:
+            release.set()
+
+        assert "d2" in seen
+        assert elapsed < 3
+
+
+def test_only_an_agent_that_says_it_lacks_the_op_is_called_old():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from spark_pulse.agent import runtime as agent_runtime
+
+    def _hub(capabilities):
+        connection = SimpleNamespace(
+            facts=SimpleNamespace(capabilities=capabilities, binary_sha256="stale")
+        )
+        hub = SimpleNamespace(get=lambda _n: connection)
+        return SimpleNamespace(hub=hub)
+
+    ask = tools.agent_update.lacks_liveness_probe
+    with patch.object(agent_runtime, "current", return_value=_hub([])):
+        assert ask("n1") is False  # no list: can't tell, whatever the digest
+    with patch.object(agent_runtime, "current", return_value=_hub(["other"])):
+        assert ask("n1") is True
+    with patch.object(
+        agent_runtime, "current", return_value=_hub(["probe_serve_process"])
+    ):
+        assert ask("n1") is False

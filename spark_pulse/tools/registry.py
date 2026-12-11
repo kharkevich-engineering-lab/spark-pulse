@@ -57,10 +57,14 @@ compare by the digest substring after ``@``, never by the registry host.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
+import shutil
 import subprocess
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
@@ -69,6 +73,24 @@ from spark_pulse.config import config
 from spark_pulse.tools.docker import split_ref
 
 logger = logging.getLogger(__name__)
+
+#: One lock for everything that starts, stops or moves the registry container:
+#: a host change, the keep-alive and a seed must not race on
+#: ``docker run --name spark-pulse-registry``. Reentrant, since ``converge``
+#: and ``ensure_running`` call ``stop`` and ``start`` themselves.
+_LIFECYCLE = threading.RLock()
+
+
+def _serialised(fn: Any) -> Any:
+    """Run ``fn`` holding :data:`_LIFECYCLE`."""
+
+    @functools.wraps(fn)
+    def locked(*args: Any, **kwargs: Any) -> Any:
+        with _LIFECYCLE:
+            return fn(*args, **kwargs)
+
+    return locked
+
 
 # ── Modes ────────────────────────────────────────────────────────────────────
 
@@ -81,6 +103,16 @@ MODES = (MODE_LOCAL, MODE_PROXY)
 #: Explicit fetch-once beats a cache whose blob expiry has a sharp edge, and a
 #: fixed cluster wants determinism, so a full registry is what we default to.
 DEFAULT_MODE = MODE_LOCAL
+
+#: Where the registry runs (#288). ``control`` is this machine, ``off`` keeps
+#: none (every node pulls from upstream), and any other value is a node id: the
+#: registry then runs on that node, started and seeded through its agent.
+HOST_CONTROL = "control"
+HOST_OFF = "off"
+
+#: A node-hosted registry keeps its blobs in a named volume unless ``data_dir``
+#: is set: the control plane cannot know a peer's ``$HOME``.
+NODE_DATA_VOLUME = "spark-pulse-registry-data"
 
 REGISTRY_IMAGE = "registry:3"
 CONTAINER_NAME = "spark-pulse-registry"
@@ -210,6 +242,15 @@ class RegistrySettings:
     data_dir: str = ""
     upstream: str = DEFAULT_UPSTREAM
     ttl: str = PROXY_TTL_NEVER
+    #: ``control``, ``off`` or a node id (#288).
+    host: str = HOST_CONTROL
+    #: The registered address of the hosting node, when ``host`` is a node.
+    host_address: str = ""
+
+    @property
+    def on_node(self) -> bool:
+        """Whether the registry runs on a node rather than on the control node."""
+        return self.host not in (HOST_CONTROL, HOST_OFF)
 
     @property
     def base(self) -> str:
@@ -236,7 +277,17 @@ class RegistrySettings:
         loopback (``127.0.0.0/8``, Docker's own insecure-registry default).
         The push always happens on this machine, so it always targets
         loopback, which :attr:`publish_binds` guarantees is listening.
+
+        A node-hosted registry is pushed to by *that node's* skopeo, which
+        does not care about TLS on any address (``--dest-tls-verify=false``)
+        and which the registry, bound to the node's address only, answers
+        there and nowhere else.
         """
+        return self.base if self.on_node else self.loopback_base
+
+    @property
+    def loopback_base(self) -> str:
+        """The name every node pulls under: loopback, through the relay."""
         return f"{LOOPBACK}:{self.port}"
 
     @property
@@ -250,6 +301,10 @@ class RegistrySettings:
         nothing broader.
         """
         binds = [self.publish]
+        if self.on_node:
+            # Host networking on the node (RunContainer publishes no ports), so
+            # the registry binds exactly this address itself.
+            return binds
         loopback = f"{LOOPBACK}:{self.port}:{INTERNAL_PORT}"
         if loopback not in binds:
             binds.append(loopback)
@@ -276,6 +331,120 @@ def cluster_address() -> str:
     return str(found or "127.0.0.1")
 
 
+def default_host() -> str:
+    """Where the registry runs when nothing says (#288).
+
+    ``control`` when this machine has an agent of its own, ``off`` when it has
+    none (#279) and in HA mode (#283), where ``control`` would mean whichever
+    replica leads now, a machine that moves.
+    """
+    from spark_pulse import cluster
+
+    if not config.control_agent_enabled or cluster.ha_configured():
+        return HOST_OFF
+    return HOST_CONTROL
+
+
+#: host id -> (monotonic time, record): an admitted node record read a moment
+#: ago. ``load_settings`` runs on hot paths (every status and pre-flight call)
+#: and each read of the node registry is a database round trip; a node that
+#: changes is seen within :data:`_HOST_NODE_TTL`. Only a record that was found
+#: is kept, so a node registered a moment after a miss is seen at once.
+_host_nodes: dict[str, tuple[float, Any]] = {}
+_HOST_NODE_TTL = 2.0
+
+
+#: Bumped (under :data:`_host_nodes_lock`) whenever the memory is dropped. A read
+#: remembers its answer only if the generation it started under is still
+#: current, so a read taken before a commit cannot be remembered after the
+#: write's drop. This is a counter rather than the registry's mutation lock:
+#: holding that lock across a database read stalled every registry write behind
+#: a slow read (#442).
+_host_nodes_generation = 0
+_host_nodes_lock = threading.Lock()
+
+
+def _forget_host_nodes() -> None:
+    """Drop the remembered node records (tests, and a change that must show now)."""
+    global _host_nodes_generation
+    with _host_nodes_lock:
+        _host_nodes_generation += 1
+        _host_nodes.clear()
+
+
+def _host_node(host: str) -> Any:
+    """The registered node record ``host`` names, or None."""
+    from spark_pulse import tools
+
+    now = time.monotonic()
+    kept = _host_nodes.get(host)
+    if kept is not None and now - kept[0] < _HOST_NODE_TTL:
+        return kept[1]
+    # The read takes no lock. A registry write drops this memory on leaving its
+    # transaction (after its commit) and bumps the generation, so an answer read
+    # before that drop is never remembered after it. In HA a deny on another
+    # replica is still seen up to _HOST_NODE_TTL late; that is accepted.
+    with _host_nodes_lock:
+        generation = _host_nodes_generation
+    try:
+        record = tools.node_registry.get_node(host)
+    except Exception as exc:  # pragma: no cover - the registry is best effort
+        logger.debug("could not read node %s: %s", host, exc)
+        return None
+    if record is None:
+        return None
+    # A node awaiting approval, or an inert control row, hosts nothing.
+    if not tools.node_registry.admitted_of([record]):
+        return None
+    with _host_nodes_lock:
+        if generation == _host_nodes_generation:
+            _host_nodes[host] = (time.monotonic(), record)
+    return record
+
+
+def resolve_host(raw: Any = None) -> str:
+    """``control``, ``off`` or a node id, from the setting or its default.
+
+    The id of the control plane's own node record is ``control``: one machine,
+    one name for it.
+    """
+    value = raw if raw is not None else config.image_registry.get("host")
+    value = str(value or "").strip()
+    if not value:
+        return default_host()
+    if value in (HOST_CONTROL, HOST_OFF):
+        return value
+    record = _host_node(value)
+    if record is not None and getattr(record, "is_control_plane", False):
+        return HOST_CONTROL
+    return value
+
+
+def host_problem(host: str) -> str:
+    """Why ``host`` cannot hold a registry, or "" when it can."""
+    if host in (HOST_CONTROL, HOST_OFF):
+        return ""
+    record = _host_node(host)
+    if record is None:
+        return f"{host!r} is not a registered node"
+    if not getattr(record, "address", ""):
+        return f"node {host!r} has no address yet, so it has no agent to ask"
+    return ""
+
+
+def host_warning(host: str | None = None) -> str:
+    """The note to show beside ``control`` under HA, where it follows the leader."""
+    from spark_pulse import cluster
+
+    host = host or resolve_host()
+    if host == HOST_CONTROL and cluster.ha_configured():
+        return (
+            "the registry runs on whichever replica leads, so it moves with a "
+            "failover and is re-seeded there; off or a named node stays put"
+        )
+    return ""
+
+
 def load_settings(overrides: dict[str, Any] | None = None) -> RegistrySettings:
     """Registry settings from ``config.yaml``/``settings.json``, plus overrides."""
     data: dict[str, Any] = {}
@@ -289,8 +458,30 @@ def load_settings(overrides: dict[str, Any] | None = None) -> RegistrySettings:
     if mode not in MODES:
         logger.warning("unknown registry mode %r; using %s", mode, DEFAULT_MODE)
         mode = DEFAULT_MODE
-    address = str(data.get("address") or "").strip() or cluster_address()
-    data_dir = str(data.get("data_dir") or "").strip() or str(_default_data_dir())
+    host = resolve_host(data.get("host"))
+    on_node = host not in (HOST_CONTROL, HOST_OFF)
+    host_address = ""
+    if on_node:
+        host_address = str(getattr(_host_node(host), "address", "") or "")
+    configured = str(data.get("address") or "").strip()
+    if on_node:
+        # The container binds the hosting node's own address, so an address
+        # worked out on the control side (the override, or the control node's
+        # own) could only disagree with it.
+        if configured and configured != host_address:
+            logger.warning(
+                "image_registry.address %s is ignored: the registry runs on node "
+                "%s and binds %s",
+                configured,
+                host,
+                host_address,
+            )
+        address = host_address or cluster_address()
+    else:
+        address = configured or cluster_address()
+    data_dir = str(data.get("data_dir") or "").strip()
+    if not data_dir:
+        data_dir = NODE_DATA_VOLUME if on_node else str(_default_data_dir())
     return RegistrySettings(
         mode=mode,
         address=address,
@@ -300,6 +491,8 @@ def load_settings(overrides: dict[str, Any] | None = None) -> RegistrySettings:
         data_dir=data_dir,
         upstream=str(data.get("upstream") or DEFAULT_UPSTREAM),
         ttl=str(data.get("ttl") or PROXY_TTL_NEVER),
+        host=host,
+        host_address=host_address,
     )
 
 
@@ -416,6 +609,222 @@ def seed_tag(digest: str, reference: str = "") -> str:
     return f"{algo}-{hexpart}" if hexpart else "seeded"
 
 
+# ── Running Docker on a node, through its agent ─────────────────────────────
+
+
+#: The runner's answer to ``docker start`` on a node (see :func:`start`).
+NO_START_ON_A_NODE = "docker start is not offered on a node"
+
+
+class AgentRunner:
+    """A :class:`CommandRunner` that carries out the registry's Docker verbs
+    on a node, through that node's agent (#288).
+
+    The registry code speaks argv, and on the control node an argv is a local
+    process. On a node nothing is run locally and nothing is sent as a shell
+    line: each of the few verbs this module issues is mapped onto the agent's
+    typed container operations, and anything else is refused. The mapping is
+    deliberately small:
+
+    * ``docker ps`` is the container's status, with the ``Ports`` column
+      stood in for by the expected binds while the agent says it is running,
+      since a container on host networking publishes nothing for Docker to
+      list.
+    * ``docker start`` removes a stopped container, so the caller's next step
+      recreates it; the blobs are in a volume and survive. The agent has no
+      "start a stopped container" operation, and recreating is what ``start``
+      already does when a container is not serving.
+    * ``docker rm -f`` is a stop-and-remove.
+    * ``docker run`` of the registry image starts it on host networking, bound
+      to the node's address by ``REGISTRY_HTTP_ADDR``; ``docker run`` of the
+      skopeo image runs one copy to completion and returns its exit and log.
+    * ``skopeo`` itself is not on the node, and ``docker pull``/``tag``/``push``
+      are not offered: the copy is skopeo's, as a container, or nothing.
+
+    The upstream credential is never sent: a ``--src-creds`` argument is
+    refused here, because it would put the credential in a command line on a
+    machine that is not this one.
+    """
+
+    def __init__(self, settings: RegistrySettings, service: Any | None = None):
+        self.settings = settings
+        self._service = service
+
+    @property
+    def service(self) -> Any:
+        if self._service is None:
+            from spark_pulse.tools import node_service
+
+            node = node_service.node_for(self.settings.host_address)
+            self._service = node_service.service_for(node)
+        return self._service
+
+    def __call__(self, argv: list[str], timeout: int = 120) -> CommandResult:
+        try:
+            return self._dispatch(list(argv), timeout)
+        except (OSError, RuntimeError, LookupError) as exc:
+            return CommandResult(1, "", str(exc))
+
+    def _dispatch(self, argv: list[str], timeout: int) -> CommandResult:
+        if not argv or argv[0] != "docker":
+            return CommandResult(127, "", f"{argv[0] if argv else ''}: not on a node")
+        verb = argv[1] if len(argv) > 1 else ""
+        if verb == "ps":
+            return self._ps(argv)
+        if verb == "start":
+            # A node's agent has no start verb. Answer so, distinctly: removing
+            # the container is not what a start means, so it is not done here;
+            # `start()` replaces the container itself on a node.
+            return CommandResult(1, "", NO_START_ON_A_NODE)
+        if verb == "rm":
+            self.service.stop_container(argv[-1])
+            return CommandResult(0, argv[-1] + "\n", "")
+        if verb == "run" and SKOPEO_IMAGE in argv:
+            return self._skopeo(argv, timeout)
+        if verb == "run":
+            return self._run_registry(argv)
+        return CommandResult(
+            1, "", f"docker {verb} is not offered on a node; skopeo copies the image"
+        )
+
+    def _ps(self, argv: list[str]) -> CommandResult:
+        flt = next((a for a in argv if a.startswith("name=^")), "")
+        name = flt[len("name=^") :].rstrip("$")
+        status = self.service.get_container_status(name)
+        state = str(status.get("status") or "")
+        if state == "missing":
+            return CommandResult(0, "", "")
+        if state == "unknown":
+            return CommandResult(
+                1, "", str(status.get("error") or "the node's daemon did not answer")
+            )
+        # What the node's own agent says is the truth: running is serving.
+        # With host networking there are no published ports to read, and a
+        # failed connect from here (a blip, a firewall on the control plane's
+        # side) is no reason to recreate a container the node reports up. The
+        # keep-alive probes the address separately and acts only on repeated
+        # failures (:func:`keep_running`).
+        running = state == "running"
+        ports = ""
+        if running:
+            ports = ", ".join(
+                f"{bind.rsplit(':', 1)[0]}->{INTERNAL_PORT}/tcp"
+                for bind in self.settings.publish_binds
+            )
+        record = {"Names": name, "State": state, "Status": state, "Ports": ports}
+        return CommandResult(0, json.dumps(record) + "\n", "")
+
+    def _run_registry(self, argv: list[str]) -> CommandResult:
+        from spark_pulse.tools.docker import ContainerMetadata
+
+        name = argv[argv.index("--name") + 1]
+        env: dict[str, str] = {}
+        mounts: dict[str, str] = {}
+        for i, arg in enumerate(argv):
+            if arg == "-e":
+                key, _, value = argv[i + 1].partition("=")
+                env[key] = value
+            elif arg == "-v":
+                host, _, inner = argv[i + 1].partition(":")
+                mounts[host] = inner
+        self.service.run_container(
+            argv[-1],
+            name,
+            env,
+            ContainerMetadata(mode="registry", privileged=False),
+            privileged=False,
+            mounts=mounts,
+            network_host=True,
+            entrypoint_clear=False,
+            auto_remove=False,
+            shm_size_gb=0.064,
+        )
+        return CommandResult(0, name + "\n", "")
+
+    def _skopeo(self, argv: list[str], timeout: int) -> CommandResult:
+        import time
+        import uuid
+
+        from spark_pulse.tools.docker import ContainerMetadata
+
+        tail = argv[argv.index(SKOPEO_IMAGE) + 1 :]
+        # The stored upstream credential stays on the control plane: it would
+        # sit in a command line on another machine. Public images need none,
+        # so the copy is tried without it and a failure says why it may be
+        # one a private image causes.
+        withheld = "--src-creds" in tail
+        if withheld:
+            at = tail.index("--src-creds")
+            tail = tail[:at] + tail[at + 2 :]
+        name = f"spark-pulse-skopeo-{uuid.uuid4().hex[:8]}"
+        self.service.run_container(
+            SKOPEO_IMAGE,
+            name,
+            {},
+            ContainerMetadata(mode="registry-seed", privileged=False),
+            privileged=False,
+            network_host=True,
+            entrypoint_clear=False,
+            auto_remove=False,
+            command=tail,
+            shm_size_gb=0.064,
+        )
+        deadline = time.monotonic() + timeout
+        state: dict[str, Any] = {}
+        phase = ""
+
+        def _logs() -> str:
+            try:
+                return self.service.get_logs(name, tail=40) or ""
+            except (OSError, RuntimeError):
+                return ""
+
+        try:
+            while time.monotonic() < deadline:
+                status = self.service.get_container_status(name)
+                state = status.get("state") or {}
+                phase = str(status.get("status") or "")
+                if phase in ("exited", "dead", "missing"):
+                    break
+                time.sleep(2)
+            else:
+                return CommandResult(
+                    124, "", f"skopeo did not finish in {timeout}s\n{_logs()}".strip()
+                )
+            logs = _logs()
+        finally:
+            self.service.stop_container(name)
+        code = state.get("ExitCode")
+        if phase == "missing" or code is None:
+            # No exit code is not success: the container vanished or the node
+            # did not say how it ended.
+            return CommandResult(
+                1,
+                "",
+                f"skopeo's container {phase or 'ended'} without an exit code\n{logs}".strip(),
+            )
+        code = int(code)
+        if code == 0:
+            return CommandResult(0, logs, "")
+        note = (
+            "\n(tried without the stored upstream credential, which stays on the "
+            "control plane; an image that needs one cannot be seeded onto a node)"
+            if withheld
+            else ""
+        )
+        return CommandResult(code, "", logs + note)
+
+
+def _runner(
+    settings: RegistrySettings, runner: CommandRunner | None
+) -> CommandRunner | None:
+    """The runner a call uses: the caller's, else the node's agent for a
+    node-hosted registry, else None (the local default)."""
+    if runner is not None or not settings.on_node:
+        return runner
+    return AgentRunner(settings)
+
+
 # ── Container lifecycle ──────────────────────────────────────────────────────
 
 
@@ -491,9 +900,16 @@ def _serving(record: dict[str, Any] | None, settings: RegistrySettings) -> bool:
 
 def _env_args(settings: RegistrySettings) -> list[str]:
     """Registry environment: proxying, TTL and deletion."""
+    # Published ports reach the registry inside its own network namespace; on
+    # a node it shares the host's, so the address it listens on is the bind.
+    listen = (
+        f"{settings.address}:{settings.port}"
+        if settings.on_node
+        else f"0.0.0.0:{INTERNAL_PORT}"
+    )
     env = [
         "-e",
-        f"REGISTRY_HTTP_ADDR=0.0.0.0:{INTERNAL_PORT}",
+        f"REGISTRY_HTTP_ADDR={listen}",
         "-e",
         "REGISTRY_STORAGE_DELETE_ENABLED=true",
     ]
@@ -515,17 +931,67 @@ def _env_args(settings: RegistrySettings) -> list[str]:
     return env
 
 
+#: Why the registry and image sync are off in a control-only deployment.
+CONTROL_ONLY_REASON = (
+    "control-only: this control plane runs no Docker of its own, so it keeps no "
+    "image registry; nodes pull images from upstream"
+)
+
+
+#: Why no registry is kept when ``image_registry.host`` is ``off`` (#288).
+OFF_REASON = (
+    "registry placement is off: no image registry is kept, and every node pulls "
+    "images from upstream"
+)
+
+
+def unavailable_reason() -> str:
+    """Why the registry cannot run, or "" when it can (#279, #288).
+
+    A registry on a node needs nothing of this machine, so a control-only plane
+    can still have one; ``off`` keeps none, and so does the default of a plane
+    with no Docker of its own.
+    """
+    host = resolve_host()
+    if host == HOST_OFF:
+        return CONTROL_ONLY_REASON if not config.control_agent_enabled else OFF_REASON
+    if host == HOST_CONTROL:
+        return "" if config.control_agent_enabled else CONTROL_ONLY_REASON
+    problem = host_problem(host)
+    return f"registry host: {problem}" if problem else ""
+
+
+def reason_code(reason: str) -> str:
+    if reason == OFF_REASON:
+        return "off"
+    if reason == CONTROL_ONLY_REASON:
+        return "control_only"
+    return "host_unavailable"
+
+
 def status(
     settings: RegistrySettings | None = None,
     runner: CommandRunner | None = None,
+    inspect: bool | None = None,
 ) -> dict[str, Any]:
-    """What the registry is, where it listens, and whether it is up."""
+    """What the registry is, where it listens, and whether it is up.
+
+    ``inspect`` says whether to ask Docker about the container. By default it
+    does, except in control-only, where there is no Docker to ask; ``stop``
+    asks anyway, to remove a container an earlier run left.
+    """
     settings = settings or load_settings()
-    try:
-        record = _inspect_container(settings, runner)
-        error: str | None = None
-    except RegistryError as exc:
-        record, error = None, str(exc)
+    runner = _runner(settings, runner)
+    reason = unavailable_reason()
+    if reason and not inspect:
+        # Control-only has no Docker to ask unless the caller says so.
+        record, error = None, None
+    else:
+        try:
+            record = _inspect_container(settings, runner)
+            error = None
+        except RegistryError as exc:
+            record, error = None, str(exc)
     user, password = upstream_credentials()
     serving = _serving(record, settings)
     if error is None and _is_running(record) and not serving:
@@ -534,7 +1000,10 @@ def status(
             f"{', '.join(sorted(_expected(settings) - _published(record)))}; "
             "starting it again recreates it with the right bindings"
         )
-    return {
+    out = {
+        "host": settings.host,
+        "host_address": settings.host_address,
+        "host_warning": host_warning(settings.host),
         "mode": settings.mode,
         "default_mode": DEFAULT_MODE,
         # Reachable, not merely up: see `_serving`.
@@ -556,8 +1025,27 @@ def status(
         "credentials_on_control_node": bool(user or password),
         "error": error,
     }
+    if reason:
+        # Control-only: nothing here serves, whatever a leftover container
+        # says. The container is still inspected (`exists`, `container_running`)
+        # so it can be seen and stopped; what cannot apply is null.
+        out.update(
+            available=False,
+            reason_code=reason_code(reason),
+            reason=reason,
+            running=False,
+            error=None,  # reason_code says it; this is not a failure
+            address=None,
+            port=None,
+            base=None,
+            url=None,
+            upstream="",
+            proxy_ttl="",
+        )
+    return out
 
 
+@_serialised
 def start(
     settings: RegistrySettings | None = None,
     runner: CommandRunner | None = None,
@@ -570,16 +1058,22 @@ def start(
     and a ``docker start`` cannot change what a container is published on.
     """
     settings = settings or load_settings()
+    runner = _runner(settings, runner)
     run = _run(runner)
     record = _inspect_container(settings, runner)
     if _serving(record, settings):
         return status(settings, runner)
     if record is not None and not _is_running(record):
         result = run(["docker", "start", settings.container_name], 60)
-        if not result.ok:
+        if not result.ok and not settings.on_node:
             raise RegistryError(
                 f"could not start the registry container: {result.message}"
             )
+        # The status is read again and anything not serving is recreated
+        # below, never assumed started. On a node any failed start (no start
+        # verb, an agent that did not answer) is "look again": the stopped
+        # container is removed there and created afresh, and only a registry
+        # that still does not serve after that is an error.
         record = _inspect_container(settings, runner)
         if _serving(record, settings):
             return status(settings, runner)
@@ -592,14 +1086,24 @@ def start(
         )
         result = run(["docker", "rm", "-f", settings.container_name], 120)
         if not result.ok:
-            raise RegistryError(
-                f"could not replace the registry container: {result.message}"
-            )
+            # An agent that flapped, or a container already gone: look again.
+            # Only one still there is a failure.
+            if not settings.on_node or _inspect_container(settings, runner):
+                raise RegistryError(
+                    f"could not replace the registry container: {result.message}"
+                )
 
-    Path(settings.data_dir).expanduser().mkdir(parents=True, exist_ok=True)
-    publish_args: list[str] = []
-    for bind in settings.publish_binds:
-        publish_args += ["-p", bind]
+    if settings.on_node:
+        # On a node the data is a named volume (or a path the operator chose)
+        # that the node's Docker makes; there is nothing to create here.
+        publish_args = ["--network", "host"]
+        data_source = settings.data_dir
+    else:
+        Path(settings.data_dir).expanduser().mkdir(parents=True, exist_ok=True)
+        publish_args = []
+        for bind in settings.publish_binds:
+            publish_args += ["-p", bind]
+        data_source = str(Path(settings.data_dir).expanduser())
     argv = [
         "docker",
         "run",
@@ -613,7 +1117,7 @@ def start(
         # anything that can reach any other interface.
         *publish_args,
         "-v",
-        f"{Path(settings.data_dir).expanduser()}:/var/lib/registry",
+        f"{data_source}:/var/lib/registry",
         *_env_args(settings),
         settings.image,
     ]
@@ -623,27 +1127,40 @@ def start(
     return status(settings, runner)
 
 
+@_serialised
 def stop(
     settings: RegistrySettings | None = None,
     runner: CommandRunner | None = None,
 ) -> dict[str, Any]:
     """Stop and remove the registry container, idempotently."""
     settings = settings or load_settings()
-    record = _inspect_container(settings, runner)
-    if record is None:
+    runner = _runner(settings, runner)
+    if unavailable_reason() and runner is None and not shutil.which("docker"):
+        # Control-only with no Docker CLI: there is no container to remove.
         return status(settings, runner)
+    try:
+        record = _inspect_container(settings, runner)
+    except RegistryError:
+        if unavailable_reason():
+            # Control-only: a daemon that is down or closed to us is no container.
+            return status(settings, runner)
+        raise
+    if record is None:
+        return status(settings, runner, inspect=True)
     result = _run(runner)(["docker", "rm", "-f", settings.container_name], 120)
     if not result.ok:
         raise RegistryError(f"could not stop the registry: {result.message}")
-    return status(settings, runner)
+    return status(settings, runner, inspect=True)
 
 
+@_serialised
 def ensure_running(
     settings: RegistrySettings | None = None,
     runner: CommandRunner | None = None,
 ) -> dict[str, Any]:
     """Start the registry unless it is already up."""
     settings = settings or load_settings()
+    runner = _runner(settings, runner)
     state = status(settings, runner)
     if state.get("running"):
         return state
@@ -786,6 +1303,10 @@ def seed(
     if not ref:
         raise ValueError("ref is required")
     settings = settings or load_settings()
+    reason = unavailable_reason() if runner is None else ""
+    if reason:
+        raise SeedError(reason)
+    runner = _runner(settings, runner)
     ensure_running(settings, runner)
 
     repository, reference = split_ref(ref)
@@ -816,6 +1337,10 @@ def seed(
             tool = "skopeo-container"
             _copy_with_skopeo(ref, destination, runner, timeout, SKOPEO_CONTAINER)
         except SeedError as exc:
+            if settings.on_node:
+                # A node offers no docker push; its skopeo's own reason is
+                # the one worth reading.
+                raise
             logger.warning(
                 "skopeo in a container could not copy %s (%s); trying docker push",
                 ref,
@@ -923,17 +1448,24 @@ def loopback_reference(
     if not location.repository or not location.digest:
         return ""
     return ImageLocation(
-        settings.push_base, location.repository, location.digest
+        settings.loopback_base, location.repository, location.digest
     ).reference()
 
 
 def relay_target(settings: RegistrySettings | None = None) -> str:
-    """Where a peer's relay forwards to — this registry as the LAN sees it.
+    """Where a node's relay forwards to: this registry as the LAN sees it.
 
     Empty when the registry is only on loopback (a single-node install): a
     peer relaying to ``127.0.0.1`` would reach its own relay, not this one.
+    A node-hosted registry answers on that node's address for everyone,
+    the node itself and the control node included: only the relay's loopback
+    name reaches it. Every node is given the one address the registry binds; a
+    per-node route (a fabric address sharing a subnet with the puller, #313)
+    needs the registry bound there too and is not built.
     """
     settings = settings or load_settings()
+    if settings.host == HOST_OFF:
+        return ""
     if settings.address.startswith("127.") or settings.address in ("", "localhost"):
         return ""
     return settings.base
@@ -959,6 +1491,134 @@ def describe(
     }
 
 
+@_serialised
+def converge(previous: str) -> None:
+    """Move the registry after ``image_registry.host`` changed from ``previous``.
+
+    Stops the old host's registry (the control node's frees ``127.0.0.1:<port>``
+    that its relay needs; ``off`` stops whatever was there) and starts the new
+    one, if there is one. Goes through the package so simulation's twin is the
+    one used. Never raises: a failure is logged and the keeper tries again.
+    """
+    from spark_pulse import tools
+
+    current = resolve_host()
+    if previous and previous != current and previous != HOST_OFF:
+        try:
+            tools.registry.stop(load_settings({"host": previous}))
+        except Exception as exc:  # noqa: BLE001 - the old host may be gone
+            logger.warning("could not stop the registry on %s: %s", previous, exc)
+    keep_running(force=True)
+
+
+#: Consecutive keeper passes on which the node says the registry is up and the
+#: control plane cannot connect to it, before the container is recreated.
+PROBE_FAILURES_BEFORE_RECREATE = 3
+
+_probe_failures = 0
+
+
+def _answers(settings: RegistrySettings) -> bool:
+    """Whether the registry accepts a TCP connection at its address."""
+    import socket
+
+    try:
+        with socket.create_connection((settings.address, settings.port), timeout=3):
+            return True
+    except OSError:
+        return False
+
+
+@_serialised
+def keep_running(force: bool = False) -> None:
+    """Bring the configured registry back if it is down (#288).
+
+    A registry on a node has no restart policy (the agent's ``RunContainer``
+    sets none), so after a reboot nothing would bring it back. Never starts a
+    registry nobody asked for: only one that already exists, or one the
+    operator named with ``image_registry.host`` (``force`` is a host change
+    just made, which is the same thing). A default install with no registry
+    stays free of containers and pulls.
+
+    The node's own agent decides whether it is up. A failed connect from here
+    on a registry the agent reports running is counted, and the container is
+    recreated only after :data:`PROBE_FAILURES_BEFORE_RECREATE` passes in a row.
+    """
+    global _probe_failures
+    from spark_pulse import tools
+
+    if tools.registry.unavailable_reason():
+        _probe_failures = 0
+        return
+    explicit = force or bool(str(config.image_registry.get("host") or "").strip())
+    try:
+        settings = tools.registry.load_settings()
+        state = tools.registry.status(settings)
+        if not explicit and not state.get("exists"):
+            return
+        if not state.get("running"):
+            _probe_failures = 0
+            tools.registry.ensure_running(settings)
+            return
+        if not settings.on_node or _answers(settings):
+            _probe_failures = 0
+            return
+        _probe_failures += 1
+        if _probe_failures < PROBE_FAILURES_BEFORE_RECREATE:
+            logger.info(
+                "the registry on %s is up but %s did not answer (%d of %d)",
+                settings.host,
+                settings.base,
+                _probe_failures,
+                PROBE_FAILURES_BEFORE_RECREATE,
+            )
+            return
+        logger.warning(
+            "the registry on %s is up but %s has not answered %d times in a row; "
+            "recreating it",
+            settings.host,
+            settings.base,
+            _probe_failures,
+        )
+        _probe_failures = 0
+        tools.registry.stop(settings)
+        tools.registry.ensure_running(settings)
+    except Exception as exc:  # noqa: BLE001 - reported again on the next pass
+        logger.warning("could not keep the image registry running: %s", exc)
+
+
+#: Seconds between keeper passes.
+KEEPER_INTERVAL_SECONDS = 60.0
+
+_keeper: tuple[threading.Thread, threading.Event] | None = None
+
+
+def start_keeper() -> None:
+    """Start the keep-alive on a thread of its own, never inside a sweep."""
+    global _keeper
+    if _keeper is not None and _keeper[0].is_alive():
+        return
+    stop_event = threading.Event()
+
+    def loop() -> None:
+        # Wait first: a control plane that has only just started is still
+        # settling, and a registry that is up should not be disturbed by it.
+        while not stop_event.wait(KEEPER_INTERVAL_SECONDS):
+            keep_running()
+
+    thread = threading.Thread(target=loop, name="registry-keeper", daemon=True)
+    _keeper = (thread, stop_event)
+    thread.start()
+
+
+def stop_keeper() -> None:
+    """Stop the keep-alive thread."""
+    global _keeper
+    if _keeper is not None:
+        _keeper[1].set()
+        _keeper = None
+
+
 __all__ = [
     "ACCEPT_MANIFESTS",
     "CONTAINER_NAME",
@@ -979,9 +1639,25 @@ __all__ = [
     "RegistryError",
     "RegistrySettings",
     "SeedError",
+    "CONTROL_ONLY_REASON",
+    "HOST_CONTROL",
+    "HOST_OFF",
+    "NODE_DATA_VOLUME",
+    "OFF_REASON",
+    "AgentRunner",
+    "default_host",
+    "host_problem",
+    "host_warning",
+    "reason_code",
+    "resolve_host",
     "SKOPEO_CONTAINER",
     "SKOPEO_IMAGE",
     "cluster_address",
+    "converge",
+    "keep_running",
+    "start_keeper",
+    "stop_keeper",
+    "PROBE_FAILURES_BEFORE_RECREATE",
     "describe",
     "ensure_running",
     "httpx_head",
@@ -1001,5 +1677,6 @@ __all__ = [
     "status",
     "stop",
     "subprocess_runner",
+    "unavailable_reason",
     "upstream_credentials",
 ]

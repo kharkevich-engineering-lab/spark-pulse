@@ -17,8 +17,8 @@
       "throughput": 43.64,
       "latency_ms": 11.87,
       "decode_latency_ms": 6.85,
-      "gpu_memory_gb": 65.1,
-      "gpu_utilization": 90.9,
+      "node_memory_peak_gb": 65.1,
+      "gpu_utilization_mean": 90.9,
       "prefill_speed": 309.4
     }
   },
@@ -40,8 +40,8 @@
       "throughput": 45.36,
       "latency_ms": 12.34,
       "decode_latency_ms": 7.13,
-      "gpu_memory_gb": 67.6,
-      "gpu_utilization": 94.5,
+      "node_memory_peak_gb": 67.6,
+      "gpu_utilization_mean": 94.5,
       "prefill_speed": 321.7
     }
   },
@@ -63,8 +63,8 @@
       "throughput": 44.35,
       "latency_ms": 12.07,
       "decode_latency_ms": 6.97,
-      "gpu_memory_gb": 66.1,
-      "gpu_utilization": 92.4,
+      "node_memory_peak_gb": 66.1,
+      "gpu_utilization_mean": 92.4,
       "prefill_speed": 314.5
     }
   },
@@ -86,8 +86,8 @@
       "throughput": 45.11,
       "latency_ms": 12.28,
       "decode_latency_ms": 7.09,
-      "gpu_memory_gb": 67.3,
-      "gpu_utilization": 94.0,
+      "node_memory_peak_gb": 67.3,
+      "gpu_utilization_mean": 94.0,
       "prefill_speed": 319.9
     }
   },

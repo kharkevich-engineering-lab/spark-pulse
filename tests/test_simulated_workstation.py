@@ -15,7 +15,7 @@ from spark_pulse.mock import node_registry as mock_registry
 from spark_pulse.mock import node_service as mock_node_service
 from spark_pulse.mock import profiles
 from spark_pulse.tools import node_stats, recipe_fit
-from spark_pulse.tools.backends import runtime_checks
+from spark_pulse.agent import checks as node_checks
 from spark_pulse.tools.node_service import Node
 
 GiB = 1024**3
@@ -105,22 +105,25 @@ class TestTheWorkstation:
     def test_its_runtime_is_checked_as_rootless_podman(self):
         from spark_pulse.tools.backends import DockerBackend
 
-        probe = tools.preflight.probe_for(
-            tools.node_service.node_for(PEER), services=None
-        )
-        report = DockerBackend().diagnose(peer_id(), "spark-02", probe.run)
+        checker = tools.preflight.checker_for(tools.node_service.node_for(PEER))
+        report = DockerBackend().diagnose(peer_id(), "spark-02", checker.check)
         assert report.runtime == "podman"
         assert report.storage_root == profiles.WORKSTATION.store_root
         statuses = {f.check: f.status for f in report.findings}
-        assert statuses[runtime_checks.GPU_ACCESS] == "ok", report.findings
+        assert statuses["gpu-access"] == "ok", report.findings
         assert "broken" not in statuses.values(), report.findings
 
-    def test_the_probe_reads_the_cards_memory_not_n_a(self):
-        probe = tools.preflight.probe_for(
-            tools.node_service.node_for(PEER), services=None
-        )
-        row = probe.run("nvidia-smi --query-gpu=index,name").stdout
-        assert row == "0, NVIDIA GeForce RTX 3060, 12288, 960"
+    def test_the_card_is_read_for_its_memory_not_n_a(self):
+        checker = tools.preflight.checker_for(tools.node_service.node_for(PEER))
+        reply = checker.check(node_checks.CheckRequest(checks=[node_checks.GPU]))
+        assert [g.to_dict() for g in reply.gpus] == [
+            {
+                "index": 0,
+                "name": "NVIDIA GeForce RTX 3060",
+                "memory_total_mib": 12288,
+                "memory_free_mib": 960,
+            }
+        ]
 
 
 class TestChoosingTheMachine:
@@ -129,8 +132,13 @@ class TestChoosingTheMachine:
         assert profiles.profile_for(PEER) is profiles.WORKSTATION
         assert profiles.profile_for(CONTROL) is profiles.WORKSTATION
 
-    def test_an_unknown_name_is_a_spark(self, monkeypatch):
+    def test_an_unknown_name_is_refused_naming_the_profiles(self, monkeypatch):
         monkeypatch.setenv("SPARK_PULSE_SIM_PROFILE", "mainframe")
+        with pytest.raises(ValueError, match="spark-with-helper"):
+            profiles.profile_for(PEER)
+
+    def test_an_empty_name_is_a_spark(self, monkeypatch):
+        monkeypatch.setenv("SPARK_PULSE_SIM_PROFILE", " ")
         assert profiles.profile_for(PEER) is profiles.SPARK
 
     def test_the_control_node_is_profiled_by_its_registered_address(self):

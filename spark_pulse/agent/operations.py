@@ -40,12 +40,22 @@ from spark_pulse.tools.docker import ContainerInfo, ContainerMetadata, ExecResul
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["NodeOperations", "NODE_OPERATIONS", "CANCEL_POLL_INTERVAL"]
+__all__ = [
+    "NodeOperations",
+    "NODE_OPERATIONS",
+    "CANCEL_POLL_INTERVAL",
+    "DOWNLOAD_TIMEOUT",
+]
 
 #: How often a ``cancel`` callback is polled while a pull is in flight. A
 #: teardown wants the pull to stop promptly; the callback is cheap, and the
 #: node stops on the first Cancel it sees.
 CANCEL_POLL_INTERVAL = 0.5
+
+#: How long a model download may run before the control plane stops waiting.
+#: The node reports progress while it works and the result is what ends it; a
+#: hundred gigabytes over a slow link is hours, not minutes.
+DOWNLOAD_TIMEOUT = 12 * 60 * 60.0
 
 #: Every operation the protocol carries, in the order they appear below. The
 #: fifteen ``NodeService`` methods plus ``copy_dir_to_container`` and
@@ -388,20 +398,27 @@ class NodeOperations:
         command = self.hub.new_command(get_facts=pb.GetFacts())
         return await self._call(command, "facts")
 
-    async def get_node_stats(self, include: Sequence[str] = ()) -> pb.NodeStats:
+    async def get_node_stats(
+        self, include: Sequence[str] = (), stall_event_ms: int = 0
+    ) -> pb.NodeStats:
         """What the node is doing: utilisation, memory, disks, GPU processes.
 
         ``include`` names the sections to read (``gpus``, ``memory``,
-        ``buddy``, ``disks``, ``load``, ``proc_pressure``); empty is everything.
-        A sampler that wants ``proc_pressure`` alone makes the agent start no
-        process.
+        ``buddy``, ``disks``, ``load``, ``proc_pressure``, ``stalls``); empty is
+        everything but the last two. A sampler that wants ``proc_pressure``
+        alone makes the agent start no process. ``stalls`` asks the helper's
+        eBPF probe for the last minute of reclaim and compaction stalls (#256);
+        ``stall_event_ms`` is the length of a single stall that becomes a node
+        event (0 keeps the helper's own).
 
         The live half of ``get_facts``. Every node answers the same question,
         including the one this process runs on — the monitoring page asks all
         of them the same way.
         """
         command = self.hub.new_command(
-            get_node_stats=pb.GetNodeStats(include=list(include))
+            get_node_stats=pb.GetNodeStats(
+                include=list(include), stall_event_ms=stall_event_ms
+            )
         )
         return await self._call(command, "stats")
 
@@ -432,6 +449,128 @@ class NodeOperations:
             remove_snapshot=pb.RemoveSnapshot(repo_path=repo_path, revision=revision)
         )
         return await self._call(command, "removal")
+
+    async def download_snapshot(
+        self,
+        repo_path: str,
+        model_id: str,
+        revision: str,
+        files: Sequence[dict[str, Any]],
+        *,
+        ref: str = "main",
+        endpoint: str = "",
+        token: str = "",
+        trees_json: str = "",
+        marker_json: str = "",
+        parallel_files: int = 2,
+        progress: Callable[[dict[str, Any]], None] | None = None,
+        timeout: float | None = None,
+        cancel: Callable[[], bool] | None = None,
+        peer: dict[str, Any] | None = None,
+        force: bool = False,
+    ) -> pb.SnapshotTransfer:
+        """Download a model snapshot onto the node, from the Hub (#287).
+
+        With ``peer`` (``source_node_id``, ``addresses``, ``port``, ``ticket``)
+        the files are read from that node's snapshot listener instead (#313):
+        the same plan, the same hashes, the same layout, and no Hub token sent.
+
+        ``files`` is the control plane's plan, already narrowed by
+        ``allow_patterns``: ``{path, size, sha256, git_sha1}`` each. The node
+        fetches exactly those, refuses a file whose hash is not the manifest's
+        and writes the layout the verifier reads. ``token`` goes to this node
+        only and is never logged; ``repo_path`` may be ``~/...`` and the answer
+        says where the bytes are. ``cancel`` is polled here and a ``Cancel``
+        sent to the node when it fires, and then the result is awaited: the
+        node answers a cancelled download with ``DownloadCancelled``.
+        """
+        if cancel is not None and cancel():
+            raise NodeOperationError(
+                self.node_id, "DownloadCancelled", "the download was cancelled"
+            )
+        message = pb.DownloadSnapshot(
+            repo_path=repo_path,
+            model_id=model_id,
+            revision=revision,
+            ref=ref,
+            endpoint=endpoint,
+            token=token,
+            trees_json=trees_json,
+            marker_json=marker_json,
+            parallel_files=parallel_files,
+            want_progress=progress is not None,
+            force=force,
+            peer=(
+                None
+                if peer is None
+                else pb.PeerSource(
+                    source_node_id=str(peer["source_node_id"]),
+                    addresses=[str(a) for a in peer["addresses"]],
+                    port=int(peer["port"]),
+                    ticket=str(peer["ticket"]),
+                )
+            ),
+            files=[
+                pb.SnapshotEntry(
+                    path=str(entry["path"]),
+                    size_bytes=int(entry.get("size") or 0),
+                    sha256=str(entry.get("sha256") or ""),
+                    git_sha1=str(entry.get("git_sha1") or ""),
+                )
+                for entry in files
+            ],
+        )
+        command = self.hub.new_command(download_snapshot=message)
+        call = asyncio.ensure_future(
+            self._call(
+                command,
+                "snapshot_transfer",
+                timeout=timeout if timeout is not None else DOWNLOAD_TIMEOUT,
+                progress=progress,
+            )
+        )
+        watcher = (
+            None
+            if cancel is None
+            else asyncio.ensure_future(
+                self._watch_for_cancel(command.command_id, cancel, 1.0)
+            )
+        )
+        try:
+            return await call
+        finally:
+            if watcher is not None:
+                watcher.cancel()
+
+    async def serve_snapshot(
+        self,
+        repo_path: str,
+        revision: str,
+        bind_addresses: Sequence[str],
+        ticket_verifier: bytes,
+        ttl_seconds: int,
+    ) -> pb.SnapshotServed:
+        """Open one listener on the node to serve a snapshot to one peer (#294).
+
+        The first inbound surface an agent opens for a peer, so the node
+        refuses an empty or unspecified address list and a ttl over 900.
+        ``ticket_verifier`` is the key the control plane minted for this serve.
+        """
+        command = self.hub.new_command(
+            serve_snapshot=pb.ServeSnapshot(
+                repo_path=repo_path,
+                revision=revision,
+                bind_addresses=list(bind_addresses),
+                ticket_verifier=bytes(ticket_verifier),
+                ttl_seconds=int(ttl_seconds),
+            )
+        )
+        return await self._call(command, "snapshot_served")
+
+    async def stop_serve(self, serve_id: str) -> bool:
+        """Close a serve. False when it had already expired or finished."""
+        command = self.hub.new_command(stop_serve=pb.StopServe(serve_id=serve_id))
+        return (await self._call(command, "boolean")).value
 
     # ── Caches ───────────────────────────────────────────────────────────
 
@@ -531,6 +670,40 @@ class NodeOperations:
         command = self.hub.new_command(get_helper_status=pb.GetHelperStatus())
         return await self._call(command, "helper_status")
 
+    async def get_host_events(
+        self, after_seq: int = 0, max_events: int = 0, boot_epoch: int = 0
+    ) -> pb.HostEvents:
+        """Host events after ``after_seq``, oldest first (#254).
+
+        The agent's ring stamps one ``seq`` and one ``boot_epoch`` on every
+        event whatever its source. ``boot_epoch`` is the epoch the cursor was
+        taken under: a cursor from another epoch is answered from the oldest
+        event the ring holds.
+        """
+        command = self.hub.new_command(
+            get_host_events=pb.GetHostEvents(
+                after_seq=int(after_seq),
+                max=int(max_events),
+                boot_epoch=int(boot_epoch),
+            )
+        )
+        return await self._call(command, "host_events")
+
+    async def probe_serve_process(
+        self, container: str, patterns: Sequence[str]
+    ) -> pb.ServeProcessProbe:
+        """Whether a run's serve process is still in ``container``.
+
+        The agent reads the daemon's process table; nothing is executed in the
+        container. ``answered`` false means it could not tell.
+        """
+        command = self.hub.new_command(
+            probe_serve_process=pb.ProbeServeProcess(
+                container=container, patterns=list(patterns)
+            )
+        )
+        return await self._call(command, "serve_probe")
+
     # ── Processes ────────────────────────────────────────────────────────
 
     async def install_bundle(
@@ -553,6 +726,7 @@ class NodeOperations:
         self,
         interfaces: list[tuple[str, str, str, int]],
         peers: list[tuple[str, str]],
+        timeout: float | None = None,
     ) -> pb.FabricResult:
         """Configure this node's ConnectX fabric through its agent.
 
@@ -577,26 +751,31 @@ class NodeOperations:
                 ],
             )
         )
-        return await self._call(command, "fabric")
+        return await self._call(command, "fabric", timeout=timeout)
 
-    async def run_host_probe(
-        self, command_line: str, timeout_seconds: int = 0
-    ) -> pb.HostProbeResult:
-        """Run one read-only host diagnostic on the node through its agent.
+    async def diagnose(
+        self, request: pb.Diagnose, *, timeout: float | None = None
+    ) -> pb.Diagnosis:
+        """The doctor's node-local reads, taken by the node's agent (#366).
 
-        This is how the pre-flight reads a node's host facts — the docker
-        version, the GPU, free memory, listening ports, interfaces, free disk —
-        now that it no longer logs in over SSH. The agent runs ``command_line``
-        as its own unprivileged user with a hard timeout and returns the exit
-        code, stdout and stderr verbatim; a non-zero exit is a fact to read, not
-        an error to raise.
+        The agent reads ``/proc``, ``/sys`` and ``statvfs`` and execs the few
+        programs it needs by argv, and answers typed findings: nothing sent here
+        is ever run as a command line. An agent older than the operation answers
+        "command carries no op", which the caller reads as "update the agent".
         """
-        command = self.hub.new_command(
-            run_host_probe=pb.RunHostProbe(
-                command=command_line, timeout_seconds=int(timeout_seconds)
-            )
-        )
-        return await self._call(command, "host_probe")
+        command = self.hub.new_command(diagnose=request)
+        return await self._call(command, "diagnosis", timeout=timeout)
+
+    async def check_node(self, request: pb.CheckNode) -> pb.NodeChecks:
+        """The node-local checks, read and judged by the agent (#364, #365).
+
+        The pre-flight and the runtime checks ask this instead of sending shell:
+        the agent reads ``/proc``, ``/sys``, ``statvfs`` and its own daemon and
+        answers with typed findings. An agent older than the operation answers
+        "command carries no op", which the caller reads as "update the agent".
+        """
+        command = self.hub.new_command(check_node=request)
+        return await self._call(command, "node_checks")
 
     async def terminate_process(
         self, pid: int, force: bool = False

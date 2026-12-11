@@ -93,6 +93,30 @@ pub fn spki_pin(bundle_pem: &[u8]) -> Result<String> {
     Ok(B64.encode(digest.finalize()))
 }
 
+/// The cluster's id: the first 16 bytes of the SHA-256 over the SPKI DER of
+/// the **first** certificate in the bundle (the CA the control plane signs
+/// with), formatted as a UUID; the rest of a bundle does not change it. **Must equal
+/// `spark_pulse.agent.identity.cluster_id_of`**; a test holds both to the same
+/// fixture.
+pub fn cluster_id_of(bundle_pem: &[u8]) -> Result<String> {
+    let certs = certificates_in(bundle_pem)?;
+    let Some(der) = certs.first() else {
+        bail!("trust bundle contains no certificates");
+    };
+    let (_, cert) = x509_parser::parse_x509_certificate(der)
+        .map_err(|e| anyhow::anyhow!("parsing a certificate in the trust bundle: {e}"))?;
+    let bytes = Sha256::digest(cert.tbs_certificate.subject_pki.raw);
+    let hex: String = bytes[..16].iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
+}
+
 /// Every certificate in a PEM bundle, as DER, in file order.
 fn certificates_in(bundle_pem: &[u8]) -> Result<Vec<Vec<u8>>> {
     let mut reader = std::io::BufReader::new(bundle_pem);
@@ -101,6 +125,18 @@ fn certificates_in(bundle_pem: &[u8]) -> Result<Vec<Vec<u8>>> {
         out.push(item.context("reading the trust bundle")?.to_vec());
     }
     Ok(out)
+}
+
+/// When the first certificate in `cert_pem` ends, as unix seconds. Read from
+/// the certificate itself, not from what was recorded about it.
+pub fn certificate_not_after(cert_pem: &[u8]) -> Result<i64> {
+    let certs = certificates_in(cert_pem)?;
+    let Some(der) = certs.first() else {
+        bail!("no certificate to read");
+    };
+    let (_, cert) = x509_parser::parse_x509_certificate(der)
+        .map_err(|e| anyhow::anyhow!("parsing the node certificate: {e}"))?;
+    Ok(cert.validity().not_after.timestamp())
 }
 
 /// The SPIFFE URI SAN a certificate carries, if it has one.
@@ -144,6 +180,13 @@ pub struct IdentityMeta {
     pub trust_bundle_pin: String,
     #[serde(default)]
     pub cluster_id: String,
+    /// Whether `cluster_id` was learned from a `Welcome` (or an enrolment
+    /// that came after the control plane persisted its cluster id) rather
+    /// than invented per start by an older control plane. Only a confirmed id
+    /// is held against a later `Welcome`; an unconfirmed one is replaced by
+    /// the first, once.
+    #[serde(default)]
+    pub cluster_confirmed: bool,
     #[serde(default)]
     pub spiffe_id: String,
     #[serde(default)]
@@ -152,6 +195,52 @@ pub struct IdentityMeta {
     pub not_before: f64,
     #[serde(default)]
     pub not_after: f64,
+    /// Every control-plane agent address (`host:port`) this node may dial,
+    /// migrated from the single `--control` target and grown only from an
+    /// mTLS-verified `Welcome` (#281). Empty in an identity written before
+    /// the field.
+    #[serde(default)]
+    pub control_endpoints: Vec<String>,
+}
+
+/// What an agent does with the cluster id a `Welcome` carries.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClusterDecision {
+    /// Nothing to compare, or it matches and is already confirmed.
+    Accept,
+    /// Record this id as the cluster's, and mark it confirmed.
+    Adopt(String),
+    /// This identity belongs to another cluster: refuse the session.
+    Refuse,
+}
+
+/// Compare a `Welcome`'s cluster id with the one this identity holds.
+///
+/// `ca_cluster` is the id this identity's own pinned trust bundle derives
+/// (`cluster_id_of`). Only an id equal to it is ever confirmed: an older
+/// control plane's per-start uuid is accepted for the session and never
+/// pinned. A confirmed id is a promise: a control plane answering with another
+/// one is a different cluster (a restored or forked database) and is refused.
+pub fn decide_cluster(
+    meta: &IdentityMeta,
+    welcome_cluster: &str,
+    ca_cluster: &str,
+) -> ClusterDecision {
+    if welcome_cluster.is_empty() {
+        return ClusterDecision::Accept;
+    }
+    if !meta.cluster_confirmed {
+        return if welcome_cluster == ca_cluster {
+            ClusterDecision::Adopt(welcome_cluster.to_string())
+        } else {
+            ClusterDecision::Accept
+        };
+    }
+    if meta.cluster_id == welcome_cluster {
+        ClusterDecision::Accept
+    } else {
+        ClusterDecision::Refuse
+    }
 }
 
 /// The four files, and the operations on them.

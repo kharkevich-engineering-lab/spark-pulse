@@ -27,6 +27,7 @@ prompts, and it is deliberately small so the rules are all in one place:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -91,6 +92,9 @@ class OnboardRequest:
     port: int = 22
     scope: str = "auto"
     control_host: str = ""
+    #: Reinstall the privileged helper even over a newer one, with no checks of
+    #: the old one (the compromise-recovery path, #250).
+    force_helper: bool = False
 
 
 def parse_request(body: dict[str, Any]) -> OnboardRequest:
@@ -121,8 +125,8 @@ def parse_request(body: dict[str, Any]) -> OnboardRequest:
     if not 0 < port < 65536:
         raise ValueError("port must be between 1 and 65535")
     scope = str(body.get("scope") or "auto")
-    if scope not in ("auto", "user", "system"):
-        raise ValueError("scope must be auto, user or system")
+    if scope not in ("auto", "user"):
+        raise ValueError("scope must be auto or user")
     return OnboardRequest(
         username=username,
         auth=auth,
@@ -136,6 +140,7 @@ def parse_request(body: dict[str, Any]) -> OnboardRequest:
         port=port,
         scope=scope,
         control_host=str(body.get("control_host") or "").strip(),
+        force_helper=body.get("force_helper") is True,
     )
 
 
@@ -188,7 +193,8 @@ async def onboard(
             request.private_key, passphrase=request.passphrase
         ).private_openssh
     elif request.auth == "control_plane_key":
-        private_key = control_plane_keypair(server).private_openssh
+        keypair = await asyncio.to_thread(control_plane_keypair, server)
+        private_key = keypair.private_openssh
 
     report = await install_agent(
         server,
@@ -208,5 +214,8 @@ async def onboard(
         # Grant the agent passwordless nmcli so the fabric can be configured
         # over it afterwards, without a second trip for the sudo password.
         offer_sudoers=True,
+        # The helper's root units go in the same trip, where root is available.
+        install_helper=True,
+        force_helper=request.force_helper,
     )
     return report.to_dict()

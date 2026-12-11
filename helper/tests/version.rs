@@ -44,11 +44,19 @@ fn the_baked_version_is_the_override_or_pyproject_never_the_crates_own() {
 }
 
 #[test]
-fn the_gpu_sensor_stub_refuses_for_now() {
-    for sub in ["serve", "actions", "gpu-sensor"] {
+fn the_root_services_refuse_without_a_socket_or_config() {
+    for sub in ["serve", "actions"] {
         let out = helper().arg(sub).output().unwrap();
         assert!(!out.status.success(), "{sub}");
     }
+}
+
+#[test]
+fn the_gpu_sensor_exits_cleanly_when_its_input_closes() {
+    // `output()` gives it no stdin: a clean end of stream, nothing to answer.
+    let out = helper().arg("gpu-sensor").output().unwrap();
+    assert!(out.status.success());
+    assert!(out.stdout.is_empty());
 }
 
 #[test]

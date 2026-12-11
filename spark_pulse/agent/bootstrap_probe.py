@@ -43,6 +43,7 @@ dropped by :meth:`PrivilegedRunner.drop` when the caller is finished.
 from __future__ import annotations
 
 import logging
+import posixpath
 import re
 import shlex
 from dataclasses import dataclass, field, replace
@@ -104,6 +105,111 @@ _PASSWORD_REQUIRED = ("a password is required", "a terminal is required")
 _BAD_PASSWORD = ("sorry, try again", "incorrect password")
 
 
+def _class_end(pattern: str, start: int) -> int:
+    """The index of the ``]`` closing a class whose body starts at ``start``
+    (after any ``!``/``^``), or -1. A ``]`` first in the body is a member, and a
+    backslash escapes the character after it."""
+    i = start + 2 if pattern[start : start + 1] == "\\" else start + 1
+    while i < len(pattern):
+        if pattern[i] == "\\":
+            i += 2
+            continue
+        if pattern[i] == "]":
+            return i
+        i += 1
+    return -1
+
+
+def _split_rule(rule: str) -> tuple[str, str | None]:
+    """A ``sudo -l`` entry as (command, arguments): the command ends at the
+    first whitespace that is not backslash-escaped."""
+    rule = rule.strip()
+    i = 0
+    while i < len(rule):
+        if rule[i] == "\\":
+            i += 2
+            continue
+        if rule[i].isspace():
+            return rule[:i], rule[i:].strip() or None
+        i += 1
+    return rule, None
+
+
+def _class_member(body: str, j: int) -> tuple[str, int]:
+    char = body[j]
+    if char == "\\" and j + 1 < len(body):
+        return re.escape(body[j + 1]), j + 2
+    if char in "\\[":
+        return "\\" + char, j + 1
+    return char, j + 1
+
+
+def _glob_to_regex(pattern: str, *, slash: bool) -> str:
+    """An fnmatch pattern as a regex; with ``slash`` false no wildcard matches ``/``.
+
+    A backslash escapes the next character, as in sudoers (``\\,``, ``\\ ``)."""
+    any_char = "." if slash else "[^/]"
+    out: list[str] = []
+    i = 0
+    while i < len(pattern):
+        char = pattern[i]
+        i += 1
+        if char == "\\" and i < len(pattern):
+            out.append(re.escape(pattern[i]))
+            i += 1
+        elif char == "*":
+            out.append(f"{any_char}*")
+        elif char == "?":
+            out.append(any_char)
+        elif char == "[":
+            negate = pattern[i : i + 1] in ("!", "^")
+            start = i + 1 if negate else i
+            end = _class_end(pattern, start)
+            if end == -1:
+                out.append(re.escape(char))
+                continue
+            body = pattern[start:end]
+            i = end + 1
+            members = ""
+            j = 0
+            while j < len(body):
+                piece, j = _class_member(body, j)
+                # A ``]`` first in the body is a member.
+                members += "\\]" if piece == "]" else piece
+            out.append(
+                f"[{'^' if negate else ''}{members}{'' if slash or not negate else '/'}]"
+            )
+        else:
+            out.append(re.escape(char))
+    return "".join(out)
+
+
+def _sudoers_path_matches(pattern: str, path: str) -> bool:
+    """A command path against a sudoers one: wildcards never match ``/``."""
+    try:
+        return re.fullmatch(_glob_to_regex(pattern, slash=False), path) is not None
+    except re.error:  # a pattern sudo accepts and Python cannot read, e.g. [z-a]
+        return False
+
+
+def _sudoers_args_match(pattern: str, args: str) -> bool:
+    """The arguments, joined by spaces, against a sudoers argument pattern.
+
+    As sudoers(5) does, with fnmatch over the whole string: ``*`` matches
+    spaces and slashes, ``?`` and ``[...]`` are wildcards. No pattern allows any
+    arguments, and ``""`` allows none.
+    """
+    if pattern == '""':
+        return args == ""
+    try:
+        return (
+            re.fullmatch(_glob_to_regex(pattern, slash=True), args, re.DOTALL)
+            is not None
+        )
+    except re.error:  # see _sudoers_path_matches
+        return False
+
+
 @dataclass(frozen=True)
 class SudoCapability:
     """What ``sudo`` on this node will do for this user, without guessing."""
@@ -149,14 +255,35 @@ class SudoCapability:
             return False
         if self.passwordless_all:
             return True
-        command = command.strip()
-        if command in self.passwordless_commands:
-            return True
         try:
-            argv0 = shlex.split(command)[0]
-        except (ValueError, IndexError):
+            argv = shlex.split(command.strip())
+        except ValueError:
             return False
-        return argv0 in self.passwordless_commands
+        if not argv:
+            return False
+        # sudo compares the argv the command runs with (the shell's quoting
+        # already removed) joined by single spaces, which is what this is; a
+        # rule spells a space inside one argument ``\ ``.
+        arg_string = " ".join(argv[1:])
+        for rule in self.passwordless_commands:
+            rule_path, rule_args = _split_rule(rule)
+            if not rule_path:
+                continue
+            asked = argv[0]
+            # ``sudo -l`` spells a program by its absolute path, and the
+            # installer asks about the bare name it runs (``install -m ...``):
+            # the same program, so the name is read as the rule spells it.
+            if (
+                rule_path.startswith("/")
+                and not asked.startswith("/")
+                and _sudoers_path_matches(posixpath.basename(rule_path), asked)
+            ):
+                asked = posixpath.dirname(rule_path) + "/" + asked
+            if not _sudoers_path_matches(rule_path, asked):
+                continue
+            if rule_args is None or _sudoers_args_match(rule_args, arg_string):
+                return True
+        return False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -454,6 +581,18 @@ class PrivilegedRunner:
     def drop(self) -> None:
         """Forget the password. Called when the operation ends, always."""
         self._password = None
+
+    def stdin_for_agent(self) -> str | None:
+        """The password as the line the agent's installer reads on stdin
+        (``--sudo-password-stdin``), or ``None`` when sudo here needs none.
+
+        The installer runs the privileged steps itself, so it is handed what
+        :meth:`run` would have typed — on stdin, where ``ps`` cannot see it,
+        and only when this login is not root.
+        """
+        if self._password is None or self._caps.sudo.is_root:
+            return None
+        return f"{self._password}\n"
 
     def can(self, command: str) -> bool:
         """Whether :meth:`run` would be able to run ``command`` at all."""

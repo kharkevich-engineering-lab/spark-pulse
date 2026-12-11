@@ -20,18 +20,23 @@
 
 pub mod bounded;
 pub mod cache;
+pub mod checks;
 pub mod containers;
 pub mod copy;
+pub mod download;
 pub mod fabric;
+pub mod gpu_sensor;
 pub mod helper;
+pub mod host_events;
 pub mod images;
 pub mod labels;
 pub mod libpod;
 pub mod memory;
 pub mod outbound;
-pub mod probe;
+pub mod peer;
 pub mod processes;
 pub mod selfupdate;
+pub mod serve;
 pub mod snapshots;
 pub mod socket;
 pub mod stats;
@@ -136,11 +141,26 @@ impl ProgressSink {
     /// percentage has lost nothing — the result is what says the pull
     /// finished.
     fn send(&self, pull: PullProgress) {
+        self.deliver(Progress {
+            command_id: self.command_id.clone(),
+            pull: Some(pull),
+            snapshot: None,
+        });
+    }
+
+    /// A snapshot download's progress, on the same stream and under the same
+    /// rule: dropped rather than waited for.
+    fn send_snapshot(&self, snapshot: crate::proto::SnapshotProgress) {
+        self.deliver(Progress {
+            command_id: self.command_id.clone(),
+            pull: None,
+            snapshot: Some(snapshot),
+        });
+    }
+
+    fn deliver(&self, progress: Progress) {
         let message = AgentMessage {
-            body: Some(agent_message::Body::Progress(Progress {
-                command_id: self.command_id.clone(),
-                pull: Some(pull),
-            })),
+            body: Some(agent_message::Body::Progress(progress)),
         };
         if self.outbox.try_send(message).is_err() {
             tracing::trace!(command = %self.command_id, "dropped a progress event");
@@ -194,6 +214,13 @@ pub struct Executor {
     period: std::time::Duration,
     /// The privileged helper's units: what the agent last found them to be (#249).
     helper: helper::Cache,
+    /// The ring of host events the control plane polls (#254).
+    host_events: Arc<host_events::Hub>,
+    /// The snapshot serves open for peers (#294); empty is the normal state.
+    serves: serve::Serves,
+    /// Where a serve takes this node's certificate from, when not the
+    /// identity directory (tests).
+    serve_identity: Option<serve::Identity>,
 }
 
 impl Executor {
@@ -220,11 +247,70 @@ impl Executor {
             loops_alive: Arc::new(AtomicUsize::new(0)),
             period: outbound::PERIOD,
             helper: helper::Cache::new(helper::Paths::default()),
+            host_events: Arc::new(host_events::Hub::new(helper::Paths::default())),
+            serves: serve::Serves::default(),
+            serve_identity: None,
         }
+    }
+
+    /// Serve snapshots as this identity rather than the one in the identity
+    /// directory, for tests.
+    pub fn with_serve_identity(mut self, identity: serve::Identity) -> Self {
+        self.serve_identity = Some(identity);
+        self
+    }
+
+    /// How many snapshot serves are open.
+    pub fn serve_count(&self) -> usize {
+        self.serves.count()
+    }
+
+    /// The identity a serve presents: its certificate, key, trust bundle and id.
+    fn serving_identity(&self) -> DockerResult<serve::Identity> {
+        if let Some(identity) = &self.serve_identity {
+            return Ok(identity.clone());
+        }
+        let directory = self.epoch_dir.as_deref().ok_or_else(|| {
+            OpError::new(
+                "RuntimeError",
+                "this agent has no identity directory to serve with",
+            )
+        })?;
+        let identity = crate::identity::AgentIdentity::load(directory)
+            .map_err(|e| OpError::new("RuntimeError", format!("reading the identity: {e:#}")))?
+            .ok_or_else(|| OpError::new("RuntimeError", "this node has no identity yet"))?;
+        Ok(serve::Identity {
+            node_id: identity.meta.node_id.clone(),
+            certificate_pem: identity.certificate_pem.clone(),
+            key_pem: identity.key_pem.clone(),
+            trust_bundle_pem: identity.trust_bundle_pem.clone(),
+        })
+    }
+
+    /// Download a snapshot from the Hub (#287).
+    async fn download_snapshot(
+        &self,
+        req: crate::proto::DownloadSnapshot,
+        context: CommandContext,
+    ) -> DockerResult<crate::proto::SnapshotTransfer> {
+        let progress: Option<download::ProgressFn> = req
+            .want_progress
+            .then_some(context.progress)
+            .flatten()
+            .map(|sink| {
+                let sink = Arc::new(sink);
+                Arc::new(move |p| sink.send_snapshot(p)) as download::ProgressFn
+            });
+        let identity = match req.peer {
+            Some(_) => Some(self.serving_identity()?),
+            None => None,
+        };
+        download::run(req, context.cancel, progress, identity).await
     }
 
     /// Look for the helper's sockets somewhere else, for tests.
     pub fn with_helper_paths(mut self, paths: helper::Paths) -> Self {
+        self.host_events = Arc::new(host_events::Hub::new(paths.clone()));
         self.helper = helper::Cache::new(paths);
         self
     }
@@ -554,6 +640,44 @@ impl Executor {
         }
     }
 
+    /// What the node-local runtime checks need from the daemon client: which
+    /// runtime answered, and for Docker what `info` says (the data root and
+    /// the registered runtimes). Podman is never asked `/info` (#211).
+    async fn observe_runtime(&self, wanted: bool) -> checks::runtime::Observed {
+        let cdi_devices = facts::cdi_devices();
+        let daemon = async {
+            let runtime = self.container_runtime().await;
+            let docker = match (&self.docker, runtime.name.as_str()) {
+                (Some(docker), "docker") => docker.info().await.ok().map(|info| {
+                    let mut runtimes: Vec<String> =
+                        info.runtimes.unwrap_or_default().into_keys().collect();
+                    runtimes.sort();
+                    checks::runtime::DockerInfo {
+                        server_version: info.server_version.unwrap_or_default(),
+                        root_dir: info.docker_root_dir.unwrap_or_default(),
+                        runtimes,
+                    }
+                }),
+                _ => None,
+            };
+            checks::runtime::Observed {
+                name: runtime.name,
+                version: runtime.version,
+                rootless: runtime.rootless,
+                cdi_devices: cdi_devices.clone(),
+                docker,
+                timed_out: false,
+            }
+        };
+        checks::runtime::observe(
+            wanted,
+            daemon,
+            cdi_devices.clone(),
+            checks::runtime::DAEMON_TIMEOUT,
+        )
+        .await
+    }
+
     /// Describe this machine, including whatever its daemon says about itself.
     pub async fn collect_facts(&self) -> NodeFacts {
         // Read before awaiting runtime detection, which can take seconds: the
@@ -688,8 +812,22 @@ impl Executor {
                     // node whose Docker is down is exactly when an operator
                     // wants to see its GPU and its free space.
                     Op::GetNodeStats(req) => {
-                        let stats = blocking!(stats::collect(&req.include));
+                        let paths = self.helper.paths().clone();
+                        let stats = blocking!(stats::collect_with_stalls(&req, &paths));
                         return ok!(Outcome::Stats(stats));
+                    }
+                    Op::DownloadSnapshot(req) => {
+                        let done = attempt!(self.download_snapshot(req, context).await);
+                        return ok!(Outcome::SnapshotTransfer(done));
+                    }
+                    Op::ServeSnapshot(req) => {
+                        let identity = attempt!(self.serving_identity());
+                        let served = attempt!(self.serves.start(&req, identity).await);
+                        return ok!(Outcome::SnapshotServed(served));
+                    }
+                    Op::StopServe(req) => {
+                        let stopped = self.serves.stop(&req.serve_id).await;
+                        return ok!(Outcome::Boolean(crate::proto::BoolValue { value: stopped }));
                     }
                     Op::ListSnapshot(req) => {
                         let listing = attempt!(blocking!(snapshots::list(&req)));
@@ -704,16 +842,28 @@ impl Executor {
                         return ok!(Outcome::Termination(termination));
                     }
                     Op::ConfigureFabric(req) => {
-                        let result = attempt!(blocking!(fabric::configure(&req)));
+                        let paths = self.helper.paths().clone();
+                        let result = attempt!(blocking!(fabric::configure(&req, &paths)));
                         return ok!(Outcome::Fabric(result));
                     }
                     Op::InstallBundle(req) => {
                         let installed = attempt!(blocking!(selfupdate::install(&req)));
                         return ok!(Outcome::BundleInstalled(installed));
                     }
-                    Op::RunHostProbe(req) => {
-                        let probe = blocking!(probe::run(&req));
-                        return ok!(Outcome::HostProbe(probe));
+                    Op::Diagnose(req) => {
+                        let diagnosis = blocking!(checks::diagnose_node(&req));
+                        return ok!(Outcome::Diagnosis(diagnosis));
+                    }
+                    // The node-local checks read files and exec by argv; none of
+                    // them needs the daemon, and a node whose daemon is down is
+                    // exactly when an operator asks what is wrong with it.
+                    Op::CheckNode(req) => {
+                        let observed = self
+                            .observe_runtime(req.checks.iter().any(|c| c == "runtime"))
+                            .await;
+                        let checked =
+                            blocking!(checks::run(&req, &observed, &checks::host::Host::real()));
+                        return ok!(Outcome::NodeChecks(checked));
                     }
                     Op::ScanCache(req) => {
                         let scan = blocking!(cache::scan(&req));
@@ -723,8 +873,14 @@ impl Executor {
                         let cleaned = blocking!(cache::clean(&req));
                         return ok!(Outcome::CacheClean(cleaned));
                     }
+                    Op::GetHostEvents(req) => {
+                        let hub = self.host_events.clone();
+                        let events = blocking!(hub.poll(&req));
+                        return ok!(Outcome::HostEvents(events));
+                    }
                     Op::CompactMemory(req) => {
-                        let compaction = blocking!(memory::compact(&req));
+                        let paths = self.helper.paths().clone();
+                        let compaction = blocking!(memory::compact(&req, &paths));
                         return ok!(Outcome::MemoryCompaction(compaction));
                     }
                     Op::InvokeHelper(req) => {
@@ -764,8 +920,22 @@ impl Executor {
             // present, which is the wrong gate for them — see the `docker`
             // binding, which lets `GetFacts` through for exactly this reason.
             Op::GetNodeStats(req) => {
-                let stats = blocking!(stats::collect(&req.include));
+                let paths = self.helper.paths().clone();
+                let stats = blocking!(stats::collect_with_stalls(&req, &paths));
                 ok!(Outcome::Stats(stats))
+            }
+            Op::DownloadSnapshot(req) => {
+                let done = attempt!(self.download_snapshot(req, context).await);
+                ok!(Outcome::SnapshotTransfer(done))
+            }
+            Op::ServeSnapshot(req) => {
+                let identity = attempt!(self.serving_identity());
+                let served = attempt!(self.serves.start(&req, identity).await);
+                ok!(Outcome::SnapshotServed(served))
+            }
+            Op::StopServe(req) => {
+                let stopped = self.serves.stop(&req.serve_id).await;
+                ok!(Outcome::Boolean(crate::proto::BoolValue { value: stopped }))
             }
             Op::ListSnapshot(req) => {
                 let listing = attempt!(blocking!(snapshots::list(&req)));
@@ -780,16 +950,24 @@ impl Executor {
                 ok!(Outcome::Termination(termination))
             }
             Op::ConfigureFabric(req) => {
-                let result = attempt!(blocking!(fabric::configure(&req)));
+                let paths = self.helper.paths().clone();
+                let result = attempt!(blocking!(fabric::configure(&req, &paths)));
                 ok!(Outcome::Fabric(result))
             }
             Op::InstallBundle(req) => {
                 let installed = attempt!(blocking!(selfupdate::install(&req)));
                 ok!(Outcome::BundleInstalled(installed))
             }
-            Op::RunHostProbe(req) => {
-                let probe = blocking!(probe::run(&req));
-                ok!(Outcome::HostProbe(probe))
+            Op::Diagnose(req) => {
+                let diagnosis = blocking!(checks::diagnose_node(&req));
+                ok!(Outcome::Diagnosis(diagnosis))
+            }
+            Op::CheckNode(req) => {
+                let observed = self
+                    .observe_runtime(req.checks.iter().any(|c| c == "runtime"))
+                    .await;
+                let checked = blocking!(checks::run(&req, &observed, &checks::host::Host::real()));
+                ok!(Outcome::NodeChecks(checked))
             }
             Op::ScanCache(req) => {
                 let scan = blocking!(cache::scan(&req));
@@ -799,8 +977,14 @@ impl Executor {
                 let cleaned = blocking!(cache::clean(&req));
                 ok!(Outcome::CacheClean(cleaned))
             }
+            Op::GetHostEvents(req) => {
+                let hub = self.host_events.clone();
+                let events = blocking!(hub.poll(&req));
+                ok!(Outcome::HostEvents(events))
+            }
             Op::CompactMemory(req) => {
-                let compaction = blocking!(memory::compact(&req));
+                let paths = self.helper.paths().clone();
+                let compaction = blocking!(memory::compact(&req, &paths));
                 ok!(Outcome::MemoryCompaction(compaction))
             }
             Op::InvokeHelper(req) => {
@@ -847,6 +1031,9 @@ impl Executor {
                     containers::get_container_status(docker, &req.name).await
                 ))
             }
+            Op::ProbeServeProcess(req) => ok!(Outcome::ServeProbe(
+                containers::probe_serve_process(docker, &req.container, &req.patterns).await
+            )),
             Op::ExecInContainer(req) => {
                 let command = req
                     .command

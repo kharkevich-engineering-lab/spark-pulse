@@ -12,6 +12,8 @@ import importlib
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from spark_pulse import tools
 from spark_pulse.service import _SYSTEM_SERVICE_TEMPLATE, _USER_SERVICE_TEMPLATE
 from spark_pulse.tools import footprints, vram
@@ -170,6 +172,27 @@ def test_a_footprint_seen_before_is_the_claim_of_a_run_with_no_fraction():
         Node([10 * GIB]), _plan(None, intent_hash="h"), timeout=0
     )
     assert "it asks 30.0 GiB (what it held last time)" in result
+
+
+def test_a_recipes_figure_is_the_claim_of_a_first_run_with_no_fraction():
+    plan = _plan(None)
+    plan.memory_budget = [
+        {"key": "", "claim_bytes": 30 * GIB, "claim_source": "recipe"}
+    ]
+    result, _events, _clock = _run(Node([10 * GIB]), plan, timeout=0)
+    assert "it asks 30.0 GiB (what its recipe says it takes)" in result
+
+
+def test_a_small_footprint_does_not_lower_a_recipes_figure():
+    """SGLang Diffusion holds a Wan 14B's weights in host memory: the GPU
+    process was seen at 12 GiB while the node lost 90."""
+    footprints.observe("h", TOTAL, 12 * GIB, "earlier")
+    plan = _plan(None, intent_hash="h")
+    plan.memory_budget = [
+        {"key": "", "claim_bytes": 90 * GIB, "claim_source": "recipe"}
+    ]
+    result, _events, _clock = _run(Node([40 * GIB]), plan, timeout=0)
+    assert "it asks 90.0 GiB (what its recipe says it takes)" in result
 
 
 def test_a_teardown_ends_the_wait():
@@ -333,3 +356,190 @@ def test_a_sandboxed_agent_is_told_to_reinstall_the_service():
     )
     message, _meta = compaction.describe("spark-01", result)
     assert "spark-pulse install" in message
+
+
+# ── Compaction through the helper, with the sudo path kept (#259) ────────────
+
+
+def _compaction(via, dropped=True, compacted=True, detail=""):
+    from spark_pulse.agent import agent_pb2 as pb
+
+    return pb.MemoryCompaction(
+        via=via, dropped_caches=dropped, compacted=compacted, detail=detail
+    )
+
+
+class HelperNode(Node):
+    """A node whose compaction answers as the agent would, naming its path."""
+
+    def __init__(self, *args, result=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.result = result
+
+    def compact_memory(self, drop_caches=True, compact=True):
+        self.compactions.append((drop_caches, compact))
+        return self.result
+
+
+def test_the_gate_says_which_path_dropped_the_cache():
+    node = HelperNode([40 * GIB, 40 * GIB, 70 * GIB], result=_compaction("helper"))
+    _result, events, _clock = _run(node, _plan(0.5))
+    assert any(
+        "dropped the page cache and compacted (via the helper)" in e for e in events
+    )
+
+    node = HelperNode(
+        [40 * GIB, 40 * GIB, 70 * GIB], result=_compaction("sudo", compacted=False)
+    )
+    _result, events, _clock = _run(node, _plan(0.5))
+    assert any("(via the sudo rule)" in e for e in events)
+
+
+def test_with_neither_path_the_gate_proceeds_and_says_it_could_not_drop_the_cache():
+    node = HelperNode(
+        [40 * GIB, 40 * GIB, 40 * GIB, 70 * GIB],
+        result=_compaction(
+            "none",
+            dropped=False,
+            compacted=False,
+            detail="drop_caches: sudo rule missing; reinstall the agent to add it",
+        ),
+    )
+    result, events, _clock = _run(node, _plan(0.5))
+    # It waited for memory as before and the launch went on once it came.
+    assert result is None
+    assert node.compactions == [(True, True)]
+    said = [e for e in events if "could not drop the page cache" in e]
+    assert said and "helper" in said[0] and "doctor" in said[0]
+    assert any("waiting up to 30s" in e for e in events)
+
+
+def test_an_older_agent_names_no_path_and_reads_as_sudo():
+    assert compaction.via_of(_compaction("")) == "sudo"
+    meta = compaction.describe("n", _compaction(""))[1]
+    assert meta["via"] == "sudo"
+
+
+def test_the_deploy_event_names_the_path_and_the_old_numbers_still_show():
+    from spark_pulse.agent import agent_pb2 as pb
+
+    result = pb.MemoryCompaction(via="helper", dropped_caches=True, compacted=True)
+    result.before.page_size_bytes = 4096
+    result.before.free_blocks.extend([100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])
+    result.after.page_size_bytes = 4096
+    result.after.free_blocks.extend([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 90])
+    message, meta = compaction.describe("spark-01", result)
+    assert "free in blocks of 2 MiB or more (via the helper)" in message
+    assert meta["via"] == "helper"
+    assert "after_contiguous_bytes" in meta
+
+
+@pytest.mark.parametrize(
+    "profile_name, via",
+    [("SPARK", "sudo"), ("SPARK_WITH_HELPER", "helper")],
+)
+def test_simulation_names_the_path_each_profile_takes(profile_name, via):
+    """`SPARK` has no helper and the sudo policy as today; the other has the
+    helper. Both compact, and each says so."""
+    from spark_pulse.mock import profiles
+    from spark_pulse.mock.docker import MockDockerService
+
+    service = MockDockerService()
+    service.address = "10.7.7.7"
+    profiles.use("10.7.7.7", getattr(profiles, profile_name))
+    try:
+        result = service.compact_memory(True, True)
+    finally:
+        profiles.reset()
+    assert result.via == via
+    assert result.dropped_caches and result.compacted
+    if via == "helper":
+        assert ("ACTIONS", "write_kernel_knobs") in service.helper_calls
+    else:
+        assert service.helper_calls == []
+
+
+def test_simulation_with_neither_path_drops_and_compacts_nothing():
+    from dataclasses import replace
+
+    from spark_pulse.mock import profiles
+    from spark_pulse.mock.docker import MockDockerService
+
+    service = MockDockerService()
+    service.address = "10.7.7.8"
+    profiles.use("10.7.7.8", replace(profiles.SPARK, memory_sudo=False))
+    try:
+        result = service.compact_memory(True, True)
+    finally:
+        profiles.reset()
+    assert result.via == "none"
+    assert not result.dropped_caches and not result.compacted
+    assert "sudo rule missing" in result.detail
+    message, _meta = compaction.describe("spark-01", result)
+    assert "helper" in message and "doctor" in message
+
+
+def test_a_stopped_helper_falls_back_to_sudo_in_simulation():
+    from spark_pulse.mock import profiles
+    from spark_pulse.mock.docker import MockDockerService
+
+    service = MockDockerService()
+    service.address = "10.7.7.9"
+    profiles.use("10.7.7.9", profiles.SPARK_WITH_HELPER)
+    service.set_helper_unit("ACTIONS", "STOPPED")
+    try:
+        result = service.compact_memory(True, True)
+    finally:
+        profiles.reset()
+    assert result.via == "sudo"
+
+
+def test_the_removable_pieces_are_still_here_until_the_fallback_goes():
+    """#259 deletes nothing: the sudo path stays until #301."""
+    from spark_pulse.agent import bootstrap
+
+    # The drop-in texts are the agent's (#360); the table still names all three.
+    assert callable(bootstrap.SUDOERS_DROPINS[0].text)
+    assert callable(bootstrap.install_sudoers_dropins)
+    assert "memory" in {d.name for d in bootstrap.SUDOERS_DROPINS}
+
+
+def test_a_helper_that_never_answered_is_unknown_not_a_failure_or_a_success():
+    result = _compaction(
+        "unknown",
+        dropped=False,
+        compacted=False,
+        detail="helper: no reply in 60s; the write may have happened",
+    )
+    message, meta = compaction.describe("spark-01", result)
+    assert meta["via"] == "unknown"
+    assert "not confirmed" in message and "may have happened" in message
+    assert "not compacted" not in message
+    assert "may or may not" in compaction.could_not_drop_caches(result)
+
+
+def test_an_empty_via_is_sudo_only_when_something_was_written():
+    old_wrote = SimpleNamespace(dropped_caches=True, compacted=False, via="")
+    old_nothing = SimpleNamespace(dropped_caches=False, compacted=False, via="")
+    assert compaction.via_of(old_wrote) == "sudo"
+    assert compaction.via_of(old_nothing) == "none"
+
+
+def test_the_gate_sentence_says_what_was_written_and_through_what():
+    one_of_two = SimpleNamespace(
+        dropped_caches=True, compacted=False, via="sudo", detail=""
+    )
+    assert compaction.what_was_done(one_of_two, True) == "dropped the page cache"
+    both = SimpleNamespace(dropped_caches=True, compacted=True, via="helper", detail="")
+    assert (
+        compaction.what_was_done(both, True) == "dropped the page cache and compacted"
+    )
+    assert compaction.what_was_done(both, False) == "dropped the page cache"
+    assert compaction.path_name(one_of_two) == "the sudo rule"
+    assert compaction.path_name(both) == "the helper"
+
+
+def test_one_default_for_an_answer_that_does_not_say_the_cache_was_dropped():
+    silent = SimpleNamespace(via="sudo", detail="")
+    assert compaction.could_not_drop_caches(silent) is not None
+    assert compaction.what_was_done(silent, True) == ""

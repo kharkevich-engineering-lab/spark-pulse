@@ -7,10 +7,19 @@ spark-pulse --help
 ## Running it
 
 ```bash
-spark-pulse start [--host 127.0.0.1] [--port 8100] [--workers 1] [--env-file FILE] [--dry-run]
+spark-pulse start [--host 127.0.0.1] [--port 8100] [--workers 1] [--env-file FILE] [--control-only] [--dry-run]
 ```
 
 Starts the web app. `--dry-run` prints the command it would run and exits.
+`--control-only` runs a control plane with no agent of its own — no GPU, Docker
+or NVIDIA stack needed on this machine, every GPU node an agent-only peer. It is
+the same as `SPARK_PULSE_CONTROL_AGENT=off`. The persistent route is
+`control_plane: {agent: off}` in `settings.json`, or `spark-pulse install
+--control-only`, which writes `Environment=SPARK_PULSE_CONTROL_AGENT=off` into
+the unit and drops its dependency on Docker. The install also writes that
+setting to the service user's `settings.json` before the unit starts (a file it
+cannot parse stops the install), so a plain reinstall keeps it. `install
+--with-agent` undoes it; `uninstall` leaves `settings.json` alone.
 
 `--host` defaults to loopback. With `auth_enabled` off (the default) the API
 answers unauthenticated callers, so a non-loopback bind exposes every mutating
@@ -23,7 +32,8 @@ client id or client secret unset is likewise refused rather than served open.
 ## As a service
 
 ```bash
-spark-pulse install [--host …] [--port …] [--service-user …] [--user] [--no-start]
+spark-pulse install [--host …] [--port …] [--service-user …] [--user] [--no-start] [--role control|agent|both | --control-only | --with-agent]
+                      [--database-url URL --cluster-key-file FILE --advertise-url https://… [--replica]]
 spark-pulse status  [--user]
 spark-pulse start-service [--user]
 spark-pulse stop-service  [--user]
@@ -31,6 +41,49 @@ spark-pulse uninstall [--user]
 ```
 
 `--user` installs a user-scoped systemd unit instead of a system-wide one.
+
+### Install roles
+
+`--role` says what this machine is. Without it, `both` is the install that has always been (a reinstall keeps a persisted control-only setting).
+
+- `both`: the control plane and this machine's own agent. The unit and env file are unchanged.
+- `control`: the control plane alone (`--control-only` is the same thing). The unit sets `SPARK_PULSE_CONTROL_AGENT=off` and has no `docker.service` dependency, so it starts on a machine with no Docker. The env file records `SPARK_PULSE_ROLE=control`. `--database-url`, `--cluster-key-file` and `--advertise-url` (https) are written to the env file (the env file is mode 0600 whenever `--database-url` is given, even over an older 0644 file; a system env file without one is 0644, and a user-scope one is always 0600), and a plain reinstall without `--role` keeps the role and these settings, an explicit `--role` replaces them. Values with spaces, quotes or backslashes are quoted for systemd. `--replica` requires all three: one of several control planes on one database (see the [HA runbook](../guide/ha-runbook.md)).
+- `agent`: an agent-only node. There is no second installer: the package's own agent binary runs `spark-pulse-agent install --join`, which enrols, lays out the release and starts the agent's user unit. Pass the values the printed join command carries (`--join`, `--control`, `--enroll-target`, `--pin`, `--bundle-sha256`, optionally `--sudoers`, `--helper`, `--name`) and the token by `--token-file`, `--token-stdin` or `SPARK_PULSE_JOIN_TOKEN`; a token argument is refused because `ps` shows it, and the command refuses without a token (mint one with `spark-pulse node join-token`). The service options (`--host`, `--port`, `--service-user`, `--user`, `--no-start`) are refused with this role. Run it as the agent's user, not as root. A node with the join command's one-liner needs no Python at all.
+
+`spark-pulse status` prints `role: control` or `role: agent` for those roles, and for `agent` reports the agent's unit.
+
+## Joining nodes
+
+```bash
+spark-pulse node join-token --name NAME [--ttl 900] [--preapproved] [--sudoers | --no-sudoers] [--helper] [--url URL]
+```
+
+Mints a single-use join token and prints the command to run on the new node. The token is shown once and is a credential: anyone holding it can enrol a machine until it expires (`--ttl`, 60 to 3600 seconds) or is used. `--preapproved` lets the node in without waiting for you to admit it. `--url` names the control plane (default: this machine). See [Joining a node](../guide/joining.md).
+
+## Several control planes
+
+```bash
+spark-pulse cluster key generate [--file PATH] [--force]
+spark-pulse cluster key rotate --new FILE [--offline] [--accept-unreadable]
+spark-pulse cluster adopt-ca [--directory DIR]
+spark-pulse cluster adopt-settings [--settings FILE] [--secrets FILE] [--force]
+```
+
+`key generate` writes the 32-byte [cluster key](../guide/ha-runbook.md#the-cluster-key), mode 0600, to `--file` (default `$SPARK_PULSE_CLUSTER_KEY_FILE`, else `~/.config/spark-pulse/cluster.key`). It refuses to overwrite one: `--force` does, and makes every sealed row unreadable. `key rotate` re-seals every sealed value under the key in `--new` (created, mode 0600, when the file does not exist), on the leader's machine only; see [Rotating the key](../guide/ha-runbook.md#rotating-the-key). `adopt-ca` imports this machine's file CA, SSH bootstrap key and known hosts into the shared database, once. `adopt-settings` imports `settings.json` and `secrets.json`; the first HA start does it by itself, so use it to take another replica's files (`--force` needs both `--settings` and `--secrets`). The two `adopt` commands need the PostgreSQL database and the key configured, and refuse otherwise.
+
+```bash
+spark-pulse db copy --to postgresql+psycopg://USER:PASSWORD@HOST/DB
+```
+
+`db copy` copies every table of the configured database into an empty one of the same schema version, for moving a single control plane to PostgreSQL ([how](../guide/ha-runbook.md#moving-from-a-single-control-plane)). The URL can come from `--to`, from `SPARK_PULSE_COPY_TO`, or from stdin with `--to -`, so a password need not be on the command line. It refuses a target that holds any row (a schema a failed copy left behind is reused), a schema version that differs, and the same database on both sides; it prints the rows per table and checks, before it commits, both the counts and a digest of each table's contents (a SQL NULL stays NULL, a JSON null stays JSON null). Stop the control plane first. Sealed values are copied as they are, so the cluster key is the same on both sides.
+
+## The privileged helper
+
+```bash
+spark-pulse install-helper [--apply] [--force] [--agent-user NAME] [--binary PATH] [--sudo-password-stdin]
+```
+
+Installs the helper's root services on **this** machine (the control node is never reached over SSH; peers get the helper during onboarding). `--agent-user` names the one account the helper will answer. It defaults to the account the control node's agent unit runs as, and warns when you name another; the plan and the apply always use the same account, the one you named. Without `--apply` it reads what is installed, makes the same decision `--apply` would make and prints what would change together with the one command to run (`spark-pulse install-helper --apply --agent-user <you>`); with `--apply` it does it: the command runs the agent's `install-helper` as you, which re-runs itself under `sudo` for the root part (you are asked for your password there), naming the account the plan named. Where sudo needs a password and no terminal is attached, pipe it in with `--sudo-password-stdin`: the first line of stdin (asked without echo on a terminal) is handed to the agent on its stdin, never as an argument or in a file. A password sudo refuses is reported as refused. After the files are in place it restarts the helper through its sockets and checks that each unit answers. The command is the package's own agent binary, unpacked into a private directory with its bundle and removed afterwards; nothing is a shell script. The helper binary goes to a root-owned directory, with `/etc/spark-pulse/helper.toml` and six systemd units (three sockets and the three services they start on demand); running it twice changes nothing, and an installed helper that is not healthy (a disabled socket, a missing binary) is repaired. The shipped version is read from a `.version` file the build leaves beside the helper and recorded in `/etc/spark-pulse/helper.version`; no helper binary is ever run to learn it. A helper newer than the one this package ships is not replaced unless `--force`, which installs with no signature check and is the recovery path after a suspected compromise.
 
 ## MCP over stdio
 
@@ -78,7 +131,7 @@ Not part of the installed CLI, but in the repository:
 ./scripts/run-dev-oidc-full.sh   # + a mock OIDC provider on :9400
 ./scripts/run-e2e-tests.sh       # Playwright against a simulation backend
 ./scripts/check-agent-only.sh    # the "nothing runs locally" ratchet, and what is excused
-./scripts/generate-proto.sh      # regenerate the agent protocol stubs
+./scripts/generate-proto.sh      # regenerate the agent protocol stubs (with grpcio-tools pinned to the grpcio floor)
 ./scripts/build-agent.sh         # build the node agent binary
 ./scripts/build-helper.sh        # build the glibc helper that ships beside it
 ```

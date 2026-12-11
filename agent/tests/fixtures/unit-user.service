@@ -1,0 +1,21 @@
+[Unit]
+Description=spark-pulse node agent
+Documentation=https://github.com/kharkevich-engineering-lab/spark-pulse
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=SPARK_PULSE_AGENT_DIR=/home/spark/.local/share/spark-pulse/agent-identity
+ExecStart=/home/spark/.local/share/spark-pulse/agent/current/bin/spark-pulse-agent --control 10.0.0.1:8110
+# A backstop, not the reconnection mechanism: the agent redials on its own.
+Restart=on-failure
+RestartSec=5
+# Exit 2 is a configuration error the agent has already explained. Looping on
+# it would replace that explanation with a unit stuck in 'activating'.
+RestartPreventExitStatus=2
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

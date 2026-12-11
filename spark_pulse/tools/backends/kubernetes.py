@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from spark_pulse.tools.runtime_errors import NativeRuntimeError
 
 if TYPE_CHECKING:
-    from spark_pulse.tools.backends.runtime_checks import RuntimeReport
+    from spark_pulse.tools.backends.runtime_report import RuntimeReport
     from spark_pulse.tools.intent import RunIntent
 
 __all__ = [
@@ -603,6 +603,9 @@ class KubernetesBackend:
     def status(self, run_id: str):
         return self._refuse("read a run's status")
 
+    def check_liveness(self, run_id: str):
+        return self._refuse("check a run's engine")
+
     def stop(self, run_id: str):
         return self._refuse("stop a run")
 
@@ -619,10 +622,9 @@ class KubernetesBackend:
         self,
         node_id: str,
         label: str = "",
-        run: Callable[[str], Any] | None = None,
-        facts: Any = None,
+        check: Callable[[Any], Any] | None = None,
     ) -> RuntimeReport:
         """Nothing to check: a dry run needs no cluster (#164)."""
-        from spark_pulse.tools.backends.runtime_checks import RuntimeReport
+        from spark_pulse.tools.backends.runtime_report import RuntimeReport
 
         return RuntimeReport("kubernetes", [], "")

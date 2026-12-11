@@ -24,7 +24,12 @@ import os
 # same code and the same table in both modes, only a different database file;
 # ``footprints``, the peak each run was seen holding, a table and a sampler
 # that reaches every node through the switch, for the same reason;
-# ``host_signals``, the pressure sampler, likewise;
+# ``host_signals``, the pressure sampler, likewise; ``node_events``, the
+# durable timeline of what each node's host reported, a table and a poller
+# that reaches every node through the switch, for the same reason;
+# ``node_health``, the doctor's light checks swept over every node and kept in a
+# table, likewise; ``doctor_history``, the doctor's runs and repairs kept per
+# node, a table and nothing reached, likewise;
 # ``helper``, typed Python over the privileged helper's protocol, reaching a node
 # only through its node service, so the same code in both modes;
 # ``outbound``, whether each node reaches the Hub and the registries, asked of
@@ -38,7 +43,8 @@ import os
 # from) and reaching every node through the switch, so the same code in both
 # modes; ``intent``, a run's backend-neutral description, likewise;
 # ``run_state``, the pure derivation of a run's one phase; and
-# ``backends``, which simulation does not mock either — it swaps at
+# ``leadership``, the leader lease, imported by name and listed in neither import
+# block; ``backends``, which simulation does not mock either — it swaps at
 # the agent transport underneath, so the backend that runs is the real one.  Everything else must exist in both packages.
 from spark_pulse.tools import agent_update as agent_update
 from spark_pulse.tools import atomic_json as atomic_json
@@ -47,12 +53,16 @@ from spark_pulse.tools import custom_files as custom_files
 from spark_pulse.tools import custom_recipes as custom_recipes
 from spark_pulse.tools import deployment_records as deployment_records
 from spark_pulse.tools import event_log as event_log
+from spark_pulse.tools import doctor_history as doctor_history
+from spark_pulse.tools import download_target as download_target
 from spark_pulse.tools import footprints as footprints
 from spark_pulse.tools import helper as helper
 from spark_pulse.tools import host_signals as host_signals
 from spark_pulse.tools import hub_cache as hub_cache
 from spark_pulse.tools import intent as intent
 from spark_pulse.tools import labels as labels
+from spark_pulse.tools import node_events as node_events
+from spark_pulse.tools import node_health as node_health
 from spark_pulse.tools import node_stats as node_stats
 from spark_pulse.tools import outbound as outbound
 from spark_pulse.tools import placement as placement
@@ -65,6 +75,7 @@ from spark_pulse.tools import redaction as redaction
 from spark_pulse.tools import run_state as run_state
 from spark_pulse.tools import runtime_errors as runtime_errors
 from spark_pulse.tools import scheduled_deploys as scheduled_deploys
+from spark_pulse.tools import snapshot_ticket as snapshot_ticket
 
 _sim_mode = os.environ.get("SIMULATION_MODE", "0") == "1"
 

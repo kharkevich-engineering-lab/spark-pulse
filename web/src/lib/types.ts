@@ -1,3 +1,9 @@
+export interface RecipeDownloadPart {
+  role: "model" | "draft" | "mmproj";
+  repo: string;
+  bytes: number | null;
+}
+
 export interface RecipeSummary {
   id: string;
   name: string;
@@ -24,7 +30,12 @@ export interface RecipeSummary {
   source: string;
   /** Whether each known engine can run this recipe, and why not when it cannot. */
   engine_support: RecipeEngineSupport[];
-  /** What the recipe serves: chat, embedding, image, video or speech. Absent
+  /** What a run downloads, in bytes: the model's weight files as its engine
+   *  narrows them, plus a draft model and a vision projector the arguments
+   *  name. Null until the hub's file list has been read for every part. */
+  download_bytes?: number | null;
+  download_parts?: RecipeDownloadPart[];
+  /** What the recipe serves: chat, embedding, image, video, speech, transcription, music or decision. Absent
    *  from an older backend, which means chat. */
   serves?: string;
   /** Whether it runs on this fleet (#172). Absent from an older backend,
@@ -176,7 +187,7 @@ export interface Deployment {
   image_ref?: string;
   model?: string;
   /** What the run was started to serve, kept from its recipe. Chat when
-   *  absent; only a chat run can be benchmarked. */
+   *  absent; a chat, image or video run can be benchmarked. */
   serves?: string;
   container_name?: string;
   node_count?: number;
@@ -208,6 +219,9 @@ export interface EngineMetricSample {
   prompt_tokens_total: number | null;
   generation_tokens_total: number | null;
   preemptions_total: number | null;
+  /** Requests finished since the engine started. An image engine publishes
+   *  this in place of token counters; absent from an older server. */
+  completed_total?: number | null;
   prompt_tokens_per_second: number | null;
   generation_tokens_per_second: number | null;
   preemptions_per_second: number | null;
@@ -244,6 +258,9 @@ export interface NodeSignalSample {
   swap_in_per_second: number | null;
   swap_out_per_second: number | null;
   oom_kills_total: number | null;
+  /** Milliseconds in direct reclaim / compaction over the last minute, from the helper's probe; null when it is not attached. */
+  reclaim_stall_ms_per_min?: number | null;
+  compaction_stall_ms_per_min?: number | null;
   /** A counter went backwards (a reboot): the rates across it are null. */
   counter_reset: boolean;
   /** More than three intervals since the previous reading: no rates across it. */
@@ -262,7 +279,67 @@ export interface NodeSignalsWindow {
   volatile: boolean;
   /** Epoch seconds when this window began; it moves when the control plane restarts. */
   started_at: number;
+  /** The helper's stall probe, which has its own availability. */
+  stalls?: {
+    available: boolean;
+    reason: string | null;
+    /** Why compaction is not measured though reclaim is; null when it is. */
+    compaction?: string | null;
+    /** Set when the probe is attached but struggling. */
+    degraded?: string | null;
+  };
   series: NodeSignalSample[];
+}
+
+/** One thing a node's host reported, or a marker that some were missed. */
+export interface NodeEvent {
+  id: number;
+  node_id: string;
+  boot_epoch: number;
+  seq: number | null;
+  /** The reporter's short stable identifier: `gpu.xid`, `mem.oom_kill`… */
+  kind: string;
+  source: string;
+  severity: number;
+  pid: number;
+  comm: string;
+  container_id: string;
+  /** The run that container belongs to, when this control plane started it. */
+  run_id: string;
+  detail: Record<string, string>;
+  time_unix_ms: number;
+  timestamp: string;
+  /** Events were missed here. */
+  gap: boolean;
+}
+
+/** A node's stored events. `reachable: false` is a node that could not be
+ *  asked, which is not the same as having nothing to report. */
+export interface NodeEventsWindow {
+  node_id: string;
+  events: NodeEvent[];
+  total: number;
+  limit: number;
+  /** The oldest id the server still holds; a list kept by a reader drops
+   *  anything older, because retention removed it. */
+  oldest_id: number | null;
+  /** Send as `before_id` for the next (older) page; `null` on the last. */
+  next_before_id: number | null;
+  /** `null` until the control plane has asked once. */
+  reachable: boolean | null;
+  reason: string | null;
+  detail: string | null;
+  /** Whether each source that can say is watching (#317): the GPU sensor's
+   *  Xid watcher is `sensor`. `available: null` is not known yet. Absent from
+   *  a server older than the field. */
+  sources?: NodeEventSource[];
+}
+
+export interface NodeEventSource {
+  source: string;
+  available: boolean | null;
+  /** The agent's own words; `null` while watching. */
+  reason: string | null;
 }
 
 export interface GPUStats {
@@ -278,7 +355,34 @@ export interface GPUStats {
   utilization: number | null;
   power_draw: number | null;
   power_limit: number | null;
+  /** What only the NVML sensor reads. Each is `null` where the device does not
+   *  support it or nvidia-smi answered instead — never a zero — and absent
+   *  from a server older than the fields. Clocks in MHz. */
+  graphics_clock_mhz?: number | null;
+  graphics_clock_max_mhz?: number | null;
+  sm_clock_mhz?: number | null;
+  sm_clock_max_mhz?: number | null;
+  video_clock_mhz?: number | null;
+  video_clock_max_mhz?: number | null;
+  mem_clock_mhz?: number | null;
+  mem_clock_max_mhz?: number | null;
+  /** `P0` to `P15`. */
+  performance_state?: string | null;
+  /** `null`: not measured. `[]`: measured, none active. Includes `idle`. */
+  throttle_reasons?: string[] | null;
+  /** The reasons that are faults, by kind; `idle` is never one. */
+  throttle_faults?: GpuThrottleFault[] | null;
+  ecc_corrected?: number | null;
+  ecc_uncorrected?: number | null;
+  /** Cumulative since the driver loaded. */
+  energy_millijoules?: number | null;
+  pcie_gen?: number | null;
+  pcie_width?: number | null;
+  driver_version?: string | null;
+  cuda_driver_version?: string | null;
 }
+
+export type GpuThrottleFault = "power_cap" | "thermal" | "power_brake" | "hw_slowdown";
 
 export interface GPUProcess {
   gpu_uuid: string;
@@ -324,6 +428,11 @@ export interface NodeStats {
   /** What the node could not read, in its own words. Empty means nothing. */
   unavailable: string[];
   gpu: GPUStats[];
+  /** Which reader answered for `gpu`: the helper's NVML sensor or the
+   * `nvidia-smi` fallback. Absent from an older agent. */
+  gpu_source?: "nvml" | "nvidia-smi" | "none" | null;
+  /** Why the sensor did not answer when `nvidia-smi` did. Not a warning. */
+  gpu_source_detail?: string | null;
   cpu: CPUStats;
   disk: DiskStats[];
   processes: GPUProcess[];
@@ -471,6 +580,12 @@ export interface Settings {
   docker?: DockerSettings;
   /** The `memory:` block: switches for how free memory is prepared. */
   memory?: MemorySettings;
+  /** The `doctor:` block: the health sweep's interval. */
+  doctor?: DoctorSettings;
+  /** The `models:` block: where a model download runs. */
+  models?: { download_on?: string; replicate_via?: string };
+  /** The `image_registry:` block: where the registry runs (`control`, `off`, a node id; empty is the default). */
+  image_registry?: { host?: string };
   /** The `mod:` block. */
   mod?: { network_policy?: "allow" | "warn" | "deny" };
   /** Fields the environment owns; the form shows them but cannot write them. */
@@ -494,6 +609,11 @@ export interface ClusterReport {
   forced: boolean;
 }
 
+/** The `doctor:` block: how often the health sweep runs, in seconds. 0 is off. */
+export interface DoctorSettings {
+  sweep_interval_seconds?: number;
+}
+
 /** The `memory:` block: switches for how free memory is prepared. */
 export interface MemorySettings {
   compact_before_launch?: boolean;
@@ -502,6 +622,8 @@ export interface MemorySettings {
   check_before_launch?: boolean;
   /** How long the launch waits for memory, 0 to 3600. */
   launch_wait_seconds?: number;
+  /** A single reclaim or compaction stall at least this long (ms) becomes a node event. */
+  stall_event_ms?: number;
   /** Which node clean-ups the doctor checks. Checking changes nothing. */
   node_tuning?: NodeTuningId[];
 }
@@ -558,11 +680,13 @@ export interface EnvironmentReport {
   oidc_provider_url: string;
   mcp_enabled: boolean;
   mcp_path: string;
+  /** `auto` runs an agent for this machine; `off` is a control-only deployment. */
+  control_agent?: "auto" | "off";
   thread_pool_size: number;
   /** The control node's own image registry: how a worker node gets an engine
    *  image without every node pulling from the internet. Empty when it could
    *  not be resolved. */
-  image_registry?: { mode?: string; address?: string; port?: number; upstream?: string };
+  image_registry?: { available?: boolean; reason?: string; host?: string; host_default?: string; host_warning?: string; mode?: string; address?: string; port?: number; upstream?: string };
 }
 
 export interface BenchmarkResult {
@@ -727,6 +851,9 @@ export interface EngineCapabilities {
   solo?: boolean;
   cluster?: boolean;
   mesh?: boolean;
+  /** The kinds the engine serves: its spec's claim when it makes one, its
+   *  renderer's otherwise. Absent from an older server. */
+  serves?: string[];
 }
 
 export interface EngineVerification {
@@ -986,7 +1113,8 @@ export interface MemoryBudget {
   claim_fraction: number | null;
   claim_bytes: number | null;
   /** Where the claim came from; empty when there is none. */
-  claim_source?: "fraction" | "observed" | "estimate" | "";
+  /** `recipe`: what the recipe says a run on its engine takes (`memory_gib`). */
+  claim_source?: "fraction" | "observed" | "recipe" | "";
   /** Memory in use on a unified node that no run accounts for. */
   unattributed_bytes?: number | null;
   fits: boolean | null;
@@ -1187,7 +1315,14 @@ export interface ModelDeleteResult {
   path: string;
   freed_bytes: number;
   /** One row per node asked: the control node first, then those named. */
-  nodes?: { node: string; removed: boolean; freed_bytes: number; error: string | null }[];
+  nodes?: {
+    node: string;
+    removed: boolean;
+    freed_bytes: number;
+    /** A linked model: only the link went, and this is where its data stays. */
+    left_behind?: string;
+    error: string | null;
+  }[];
 }
 
 // ── Engine images ──────────────────────────────────────────────────
@@ -1283,7 +1418,7 @@ export interface ImageDeleteResult {
  * `unknown` is the one that matters: a node we cannot reach while its rank is
  * still serving is unverified, not failed.
  */
-export type NodeState = "healthy" | "unknown" | "dead";
+export type NodeState = "healthy" | "unknown" | "dead" | "awaiting_approval";
 
 /** Whether a node reaches the Hugging Face Hub and the image registries, as its
  * agent last reported. `unknown` is an older agent or a node never asked. */
@@ -1328,6 +1463,58 @@ export interface ClusterNode {
    * all, and whether it is on the wire now. Absent when the transport is not
    * running. */
   agent?: NodeAgentState;
+  /** The health sweep's verdict: a broken light finding is `broken` here and
+   * still a warning on the list, never offline. Absent from an older server. */
+  health?: NodeHealthStatus;
+  /** `current` | `pending` | `unavailable: <reason>`; absent until a look. */
+  helper_update?: string | null;
+  /** With `pending`: the helper units still on an older build. */
+  helper_units_behind?: string[];
+  /** Present only on a node that enrolled with a join token and waits for an
+   * operator to admit or deny it. */
+  awaiting?: AwaitingNode;
+}
+
+/** What an operator needs to decide on a node waiting at the door. */
+export interface AwaitingNode {
+  /** The short form of the hardware fingerprint. */
+  fingerprint: string;
+  facts: {
+    hostname?: string;
+    platform?: string;
+    kernel?: string;
+    cpu_count?: number;
+    memory_bytes?: number;
+    agent_version?: string;
+  };
+  /** Unix seconds. */
+  enrolled_at: number;
+}
+
+export interface JoinTokenRequest {
+  name: string;
+  ttl_seconds: number;
+  preapproved: boolean;
+  /** Add `--sudoers` to the command, as the SSH onboarding offers. */
+  sudoers: boolean;
+  /** Add `--helper`: install the privileged helper (needs sudo on the node). */
+  helper: boolean;
+}
+
+/** A join token and the command that carries it. The token is in `command`
+ * and appears nowhere else in the UI; nothing keeps it. */
+export interface JoinToken {
+  /** Names the token to revoke it; opens nothing. */
+  id: string;
+  token: string;
+  ca_pin: string;
+  /** ISO 8601, UTC. */
+  expires_at: string;
+  preapproved: boolean;
+  name: string;
+  command: string;
+  bundles: Record<string, string>;
+  warning: string | null;
 }
 
 /** The result of updating a node's agent over its stream. */
@@ -1377,6 +1564,17 @@ export interface DoctorFinding {
   remedy: string;
   /** Set only on a node clean-up (`tuning-*`). */
   tuning?: DoctorTuning | null;
+  /** Set only on a helper finding: a treat that names `helper` can install it here. */
+  install?: boolean;
+  /** A typed marker a check sets for a page to key on, never a sentence. For a
+   *  known kernel problem: `kernel_fix:kho-off` (a decision is offered),
+   *  `kernel_fix_pending:kho-off` (written, waiting for a reboot) or
+   *  `kernel_fix_applied:kho-off` (in effect). */
+  reading?: string;
+  /** The catalogue's group: `agent`, `runtime`, `gpu`, `fabric`, `host`,
+   *  `kernel` or `identity`. Empty on a check the catalogue does not hold. */
+  category?: string;
+  tier?: string;
 }
 
 /** What one node clean-up reads as on one node. */
@@ -1405,6 +1603,28 @@ export interface DoctorRepair {
   action: string;
   applied: boolean;
   detail: string;
+  /** How it was carried out: `helper`, `ssh` or `human`; empty for a re-check. */
+  via?: "helper" | "ssh" | "human" | "";
+  /** It waits on the operator's decision: naming `check` in a treat's
+   *  `force` is that decision. Absent from an older control plane. */
+  decision?: boolean;
+}
+
+/** How a treat would carry out one actionable finding, known before the click. */
+export interface DoctorRepairPlan {
+  check: string;
+  repair: string;
+  transport: "helper" | "ssh" | "human";
+  needs_ssh: boolean;
+  /** An SSH step that needs the operator's sudo password. */
+  needs_password: boolean;
+  disruptive: boolean;
+  reversible: boolean;
+  needs_reboot: boolean;
+  /** The line to run on the node, when the transport is `human`. */
+  line: string;
+  /** Set on a helper clean-up whose SSH fallback would need a sudo password. */
+  fallback_needs_password?: boolean;
 }
 
 export interface DoctorReport {
@@ -1413,6 +1633,11 @@ export interface DoctorReport {
   channels: string[];
   findings: DoctorFinding[];
   repairs: DoctorRepair[];
+  /** Absent from a control plane older than the plan. */
+  repairs_plan?: DoctorRepairPlan[];
+  /** When the node booted, unix seconds good to a few seconds; null when no
+   *  read carried an uptime. */
+  booted_at?: number | null;
   healthy: boolean;
 }
 
@@ -1443,7 +1668,7 @@ export interface InstallAgentRequest {
   passphrase?: string;
   sudo_password?: string;
   port?: number;
-  scope?: "auto" | "user" | "system";
+  scope?: "auto" | "user";
   control_host?: string;
 }
 
@@ -1498,6 +1723,55 @@ export interface DiscoverNodesResult {
   mdns_available: boolean;
   peers: DiscoveredPeer[];
 }
+
+/** The health sweep's last result for one node (`GET /api/nodes/{id}/health`). */
+export interface NodeHealth {
+  node_id: string;
+  findings: DoctorFinding[];
+  /** Unix seconds of the last answer; null before the node has ever answered. */
+  checked_at: number | string | null;
+  stale: boolean;
+  /** Why the node could not be asked, when `stale`. */
+  reason: string;
+  /** False for a node the sweep has not reached yet. */
+  swept: boolean;
+  /** The sweep is switched off, so what is stored is not current. */
+  off?: boolean;
+}
+
+/** One row of a node's kept doctor history. */
+export interface DoctorHistoryEvent {
+  /** Insertion order: what rows are sorted and paged on. */
+  seq: number;
+  event_id: string;
+  node_id: string;
+  timestamp: string;
+  kind: "diagnose" | "treat" | "repair" | "transition";
+  trigger: "manual" | "mcp" | "sweep";
+  principal: string;
+  check: string;
+  status_from: string;
+  status_to: string;
+  via: "" | "helper" | "ssh" | "human";
+  action: string;
+  applied: boolean | null;
+  detail: string;
+  report: Record<string, unknown> | null;
+}
+
+/** `GET /api/nodes/{id}/doctor/history`: newest first, with the server's limits. */
+export interface DoctorHistoryWindow {
+  node_id: string;
+  events: DoctorHistoryEvent[];
+  total: number;
+  limit: number;
+  next_before_seq: number | null;
+  max_per_node: number;
+  retention_days: number;
+}
+
+/** The sweep's one word for a node: empty before the first sweep. */
+export type NodeHealthStatus = "" | "ok" | "warn" | "broken" | "unknown";
 
 /** One diagnostic: what was seen, and what to do about it — never an error. */
 export interface NodeFinding {
@@ -1646,3 +1920,30 @@ export interface FabricApplyResponse {
   pinned?: Record<string, { ethernet_interface: string; infiniband_interfaces: string[]; fabric_addresses?: string[]; fabric_mode: string }>;
 }
 
+
+/** A helper unit's state, as the node's agent reports it. `UNKNOWN` is an
+ *  agent too old to ask, or a node that could not be asked: never absent. */
+export type HelperUnitState = "RUNNING" | "STOPPED" | "ABSENT" | "INCOMPATIBLE" | "REFUSED" | "UNKNOWN";
+
+export interface HelperUnit {
+  unit: "SERVE" | "ACTIONS" | "CACHES";
+  state: HelperUnitState;
+  version: string;
+  binary_sha256: string;
+  protocol_version: number;
+  capabilities: string[];
+  unavailable: { capability: string; reason: string }[];
+  detail: string;
+  /** How a running unit stands against the helper this control plane ships:
+   *  `current`, `out_of_date`, `newer`, `unreported`, or empty. Absent from an older control plane. */
+  currency?: "current" | "out_of_date" | "newer" | "unreported" | "";
+}
+
+/** `GET /api/nodes/{id}/helper`: both units, each on its own. */
+export interface NodeHelper {
+  units: HelperUnit[];
+  /** Why the units read UNKNOWN, when they do. */
+  reason: string;
+  /** The command to run on the node itself (the control node only), else empty. */
+  install_command: string;
+}

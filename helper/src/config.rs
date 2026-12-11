@@ -18,6 +18,10 @@ pub fn overrides_allowed() -> bool {
 pub struct Config {
     /// The only uid whose connections are answered.
     pub agent_uid: u32,
+    /// `allow_unsigned_updates = true`: until release signing lands a helper
+    /// has no trust roots, and root may let it install an unsigned bundle
+    /// anyway (#356). Absent means off; only root can write this file.
+    pub allow_unsigned_updates: bool,
 }
 
 pub fn config_path() -> PathBuf {
@@ -27,10 +31,12 @@ pub fn config_path() -> PathBuf {
     }
 }
 
-/// Parse `agent_uid = <n>`; comments and blank lines are skipped and any other
-/// key is an error, so a typo cannot silently leave the helper unconfigured.
+/// Parse `agent_uid = <n>` and `allow_unsigned_updates = true|false`; comments
+/// and blank lines are skipped. An unknown key is logged and ignored, except
+/// one starting `allow_` or `agent_`, which is an error.
 pub fn parse(text: &str) -> Result<Config, String> {
     let mut agent_uid = None;
+    let mut allow_unsigned_updates = false;
     for raw in text.lines() {
         let line = raw.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -47,11 +53,39 @@ pub fn parse(text: &str) -> Result<Config, String> {
                     .map_err(|_| format!("agent_uid is not a uid: {:?}", value.trim()))?;
                 agent_uid = Some(n);
             }
-            other => return Err(format!("unknown key {other:?}")),
+            "allow_unsigned_updates" => {
+                allow_unsigned_updates = match value.trim() {
+                    "true" => true,
+                    "false" => false,
+                    other => {
+                        return Err(format!(
+                            "allow_unsigned_updates is not true or false: {other:?}"
+                        ))
+                    }
+                };
+            }
+            // A key this helper does not know is logged and ignored, so a newer
+            // installer's key cannot stop an older helper from starting (#356
+            // made `allow_unsigned_updates` one that did) - unless its name
+            // starts like a security-relevant one (`allow_`, `agent_`): a
+            // mistyped switch must not pass silently.
+            other => {
+                if other.starts_with("allow_") || other.starts_with("agent_") {
+                    return Err(format!(
+                        "unknown key {other:?} (keys starting allow_ or agent_ are checked)"
+                    ));
+                }
+                eprintln!(
+                    "spark-pulse-helper: warning: ignoring unknown key {other:?} in helper.toml"
+                );
+            }
         }
     }
     agent_uid
-        .map(|agent_uid| Config { agent_uid })
+        .map(|agent_uid| Config {
+            agent_uid,
+            allow_unsigned_updates,
+        })
         .ok_or_else(|| "agent_uid is not set".to_string())
 }
 
@@ -122,6 +156,22 @@ mod tests {
     }
 
     #[test]
+    fn the_unsigned_update_switch_is_off_unless_root_turns_it_on() {
+        assert!(!parse("agent_uid = 1\n").unwrap().allow_unsigned_updates);
+        assert!(
+            parse("agent_uid = 1\nallow_unsigned_updates = true # for now\n")
+                .unwrap()
+                .allow_unsigned_updates
+        );
+        assert!(
+            !parse("agent_uid = 1\nallow_unsigned_updates = false\n")
+                .unwrap()
+                .allow_unsigned_updates
+        );
+        assert!(parse("agent_uid = 1\nallow_unsigned_updates = yes").is_err());
+    }
+
+    #[test]
     fn root_trusts_only_root_owned_unwritable_non_symlinks() {
         assert!(judge("f", 0, 0o100644, false, 0).is_ok());
         assert!(judge("f", 1000, 0o100644, false, 0).is_err(), "not root's");
@@ -147,6 +197,11 @@ mod tests {
         assert!(parse("").is_err());
         assert!(parse("agent_uid = -1").is_err());
         assert!(parse("agent_uid = root").is_err());
+        // An unknown key is ignored (logged), unless it starts `allow_` or
+        // `agent_`, the prefixes of the keys that matter.
+        assert_eq!(parse("agent_uid = 1\nfuture_key = 2").unwrap().agent_uid, 1);
+        assert!(parse("agent_uid = 1\nallow_unsigned_update = false").is_err());
+        assert!(parse("agent_uid = 1\nallow_anything = false").is_err());
         assert!(parse("agent_uid = 1\nagent_gid = 2").is_err());
         assert!(parse("garbage").is_err());
     }

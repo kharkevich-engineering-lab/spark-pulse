@@ -24,6 +24,7 @@ import type { ModelSource, Settings } from "@/lib/types";
 
 vi.mock("@/lib/api", () => ({
   fetchSettings: vi.fn(),
+  fetchNodes: vi.fn(),
   updateSettings: vi.fn(),
   fetchSecrets: vi.fn(),
   saveSecrets: vi.fn(),
@@ -49,6 +50,7 @@ import {
   deleteSecret,
   fetchMcpTools,
   fetchModelSources,
+  fetchNodes,
   fetchOciAutoUpdateSettings,
   fetchOciRegistries,
   fetchSecrets,
@@ -94,6 +96,7 @@ const SETTINGS: Settings = {
     oidc_provider_url: "https://id.acme.test",
     mcp_enabled: true,
     mcp_path: "/mcp",
+    control_agent: "off",
     thread_pool_size: 40,
     image_registry: { mode: "proxy", address: "10.0.0.1", port: 5000, upstream: "https://ghcr.io" },
   },
@@ -129,6 +132,7 @@ function seedApi() {
   vi.clearAllMocks();
   localStorage.clear();
   vi.mocked(fetchSettings).mockResolvedValue(SETTINGS);
+  vi.mocked(fetchNodes).mockResolvedValue([]);
   vi.mocked(fetchSecrets).mockResolvedValue({ hf_token: "" });
   vi.mocked(updateSettings).mockResolvedValue(SETTINGS);
   vi.mocked(fetchModelSources).mockResolvedValue(SOURCES);
@@ -333,6 +337,41 @@ describe("SettingsPage features tab", () => {
     );
   });
 
+  it("edits the health sweep interval, 0 for off, and holds a half-typed value back", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openTab(/features/i);
+
+    const field = await screen.findByLabelText("Health sweep");
+    expect(field).toHaveValue(600);
+    await user.clear(field);
+    await user.type(field, "5");
+    // Mid-typing nothing reached the form.
+    expect(screen.queryByRole("button", { name: /save settings/i })).toBeNull();
+    // Leaving the field clamps it to the 60 s floor.
+    await user.tab();
+    expect(screen.getByLabelText("Health sweep")).toHaveValue(60);
+
+    await user.clear(screen.getByLabelText("Health sweep"));
+    await user.type(screen.getByLabelText("Health sweep"), "0");
+    await user.click(saveButton());
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ doctor: expect.objectContaining({ sweep_interval_seconds: 0 }) }),
+      ),
+    );
+  });
+
+  it("puts a health sweep interval left empty back to what it was", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openTab(/features/i);
+    const field = await screen.findByLabelText("Health sweep");
+    await user.clear(field);
+    await user.tab();
+    expect(screen.getByLabelText("Health sweep")).toHaveValue(600);
+  });
+
   it("carries the agent auto-update switch into the saved form", async () => {
     const user = userEvent.setup();
     renderPage();
@@ -353,6 +392,49 @@ describe("SettingsPage features tab", () => {
 
 describe("SettingsPage memory tab", () => {
   beforeEach(seedApi);
+
+  it("lets the stall threshold be emptied while typing and clamps it when the field is left", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openTab(/memory/i);
+
+    const field = await screen.findByLabelText("Stall event threshold");
+    expect(field).toHaveValue(500);
+    await user.clear(field);
+    expect(field).toHaveValue(null);
+    await user.type(field, "5");
+    expect(field).toHaveValue(5);
+    // Mid-typing nothing reached the form: there is nothing to save yet.
+    noSaveBar();
+    // Leaving the field clamps it to the 100 ms floor and shows that.
+    await user.tab();
+    expect(screen.getByLabelText("Stall event threshold")).toHaveValue(100);
+  });
+
+  it("takes a complete in-range threshold at once", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openTab(/memory/i);
+    const field = await screen.findByLabelText("Stall event threshold");
+    await user.clear(field);
+    await user.type(field, "750");
+    await user.click(saveButton());
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ memory: expect.objectContaining({ stall_event_ms: 750 }) }),
+      ),
+    );
+  });
+
+  it("puts a threshold left empty back to what it was", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openTab(/memory/i);
+    const field = await screen.findByLabelText("Stall event threshold");
+    await user.clear(field);
+    await user.tab();
+    expect(screen.getByLabelText("Stall event threshold")).toHaveValue(500);
+  });
 
   it("saves the launch memory check and its wait, the wait disabled with the check off", async () => {
     const user = userEvent.setup();
@@ -470,6 +552,36 @@ describe("SettingsPage memory tab", () => {
 
 describe("SettingsPage containers tab", () => {
   beforeEach(seedApi);
+
+  it("offers the registry host: default, this machine, off and each peer, and saves the choice", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([
+      { id: "ctl", name: "spark-01", address: "10.0.0.1", is_control_plane: true },
+      { id: "n2", name: "spark-02", address: "10.0.0.2", is_control_plane: false },
+      { id: "n3", name: "spark-03", address: "10.0.0.3", is_control_plane: false, state: "awaiting_approval" },
+    ] as Awaited<ReturnType<typeof fetchNodes>>);
+    renderPage();
+    await openTab(/containers/i);
+
+    const select = await screen.findByRole("combobox", { name: "Registry host" });
+    const labels = Array.from(select.querySelectorAll("option")).map((o) => o.textContent);
+    expect(labels).toEqual(["Default (control)", "This control plane", "Off, pull from upstream", "spark-02"]);
+
+    fireEvent.change(select, { target: { value: "n2" } });
+    fireEvent.click(saveButton());
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ image_registry: { host: "n2" } })),
+    );
+  });
+
+  it("keeps a saved node that is no longer registered selectable, as what it is", async () => {
+    vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, image_registry: { host: "gone" } });
+    renderPage();
+    await openTab(/containers/i);
+
+    const select = await screen.findByRole("combobox", { name: "Registry host" });
+    expect(select).toHaveValue("gone");
+    expect(screen.getByRole("option", { name: "gone (not a registered node)" })).toBeInTheDocument();
+  });
 
   /** The card used to render its defaults from literals in the JSX, so it
    *  showed 110 GB and 64 GB whatever the machine was actually configured
@@ -832,6 +944,17 @@ describe("SettingsPage environment tab", () => {
     expect(screen.getByText("http://localhost:8100")).toBeInTheDocument();
     expect(screen.getByText("enabled")).toBeInTheDocument();
     expect(screen.getByText("/mcp")).toBeInTheDocument();
+    expect(screen.getByText("Control agent")).toBeInTheDocument();
+    expect(screen.getByText("off")).toBeInTheDocument();
+  });
+
+  it("says why the image registry is unavailable in a control-only deployment", async () => {
+    const base = structuredClone(SETTINGS);
+    base.environment!.image_registry = { available: false, reason: "control_only" };
+    vi.mocked(fetchSettings).mockResolvedValue(base);
+    renderPage();
+    await openTab(/environment/i);
+    expect(await screen.findByText(/Control-only: this control plane runs no Docker/)).toBeInTheDocument();
   });
 
   /** Everything on this tab is exactly what a browser must not be able to

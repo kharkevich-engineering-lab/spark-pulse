@@ -83,8 +83,29 @@ class TestListEngines:
         assert vllm["verified"][0]["model"] == "Qwen/Qwen2.5-0.5B-Instruct"
         assert vllm["source"] == "simulation"
 
+    def test_list_says_what_each_engine_serves_whoever_made_the_claim(self, client):
+        """The spec's kinds when it lists any, the renderer's otherwise: an
+        engine whose spec says nothing serves chat, and saying so with an
+        empty list read as "serves nothing"."""
+        engines = client.get("/api/engines").json()["engines"]
+        serves = {e["key"]: e["capabilities"]["serves"] for e in engines}
+        assert serves["vllm/default"] == ["chat", "embedding", "transcription"]
+        assert serves["sglang/default"] == ["chat"]
+        assert serves["atlas/default"] == ["chat"]
+        assert serves["vllm-omni/default"] == ["image", "music", "speech", "video"]
+        assert serves["ace-step/default"] == ["music"]
+        assert serves["sglang/clef"] == ["decision"]
+        assert serves["laya/default"] == ["decision"]
+        assert all(serves.values())
+
 
 class TestGetEngine:
+    def test_one_engine_says_what_it_serves_too(self, client):
+        vllm = client.get("/api/engines/vllm/default").json()
+        assert vllm["capabilities"]["serves"] == ["chat", "embedding", "transcription"]
+        omni = client.get("/api/engines/vllm-omni/default").json()
+        assert omni["capabilities"]["serves"] == ["image", "music", "speech", "video"]
+
     def test_get_by_engine_and_variant(self, client):
         response = client.get("/api/engines/sglang/default")
         assert response.status_code == 200

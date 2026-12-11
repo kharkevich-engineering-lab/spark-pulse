@@ -50,7 +50,7 @@ jobs:
           pip install -e ".[dev]"
       - name: Run Python tests
         run: |
-          pytest --tb=short -v tests/
+          pytest --tb=short -v --basetemp="$RUNNER_TEMP/pytest-base" tests/
         env:
           SPARK_PULSE_REQUIRE_RUST: "1"
           # The helper's registry is compared with the Python one on every run.
@@ -59,6 +59,18 @@ jobs:
           # it proves the huggingface_hub this build resolves still behaves
           # the way tools/models.py expects. Retried once inside the test.
           SPARK_PULSE_NETWORK_TESTS: "1"
+      # The acceptance number for #339: a full run used to leave ~9 GB here.
+      # Printed, then held to 2 GB so a regression fails instead of drifting.
+      - name: Report pytest temp size
+        if: always()
+        run: |
+          [ -d "$RUNNER_TEMP/pytest-base" ] || exit 0
+          du -sh "$RUNNER_TEMP/pytest-base"
+          kb=$(du -sk "$RUNNER_TEMP/pytest-base" | cut -f1)
+          if [ "$kb" -gt 2097152 ]; then
+            echo "::error::pytest temp is over 2 GB (#339)"
+            exit 1
+          fi
 
   # The same suite, a second time, against a real PostgreSQL.
   #
@@ -304,9 +316,82 @@ jobs:
       - name: Run Playwright e2e tests
         working-directory: web
         run: npm run test:e2e
+      - name: Start a control-only backend (#279)
+        # The same simulation with no agent of its own, on its own port: the
+        # control-only spec skips itself against the backend above.
+        if: matrix.backend == 'sqlite'
+        run: |
+          # Its own HOME (settings, secrets, CA, caches) and database, so it
+          # shares nothing with the backend above.
+          mkdir -p /tmp/control-only-home
+          HOME=/tmp/control-only-home SIMULATION_MODE=1 SPARK_PULSE_CONTROL_AGENT=off \
+            SPARK_PULSE_DATABASE_URL=sqlite:////tmp/control-only-home/spark-pulse.db \
+            uvicorn spark_pulse.app:app --host 127.0.0.1 --port 8177 --workers 1 \
+            > /tmp/backend-control-only.log 2>&1 &
+          # A `for …; done || {}` never fails (the loop's status is its last
+          # `sleep`'s), so the outcome is recorded and checked after it.
+          healthy=no
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8177/health >/dev/null; then healthy=yes; break; fi
+            sleep 1
+          done
+          if [ "$healthy" != yes ]; then
+            echo "::error::the control-only backend never became healthy"
+            cat /tmp/backend-control-only.log
+            exit 1
+          fi
+      - name: Run the control-only Playwright spec
+        if: matrix.backend == 'sqlite'
+        working-directory: web
+        env:
+          E2E_BASE_URL: http://127.0.0.1:8177
+        run: npx playwright test --config=tests/e2e/playwright.config.ts control-only.spec.ts
+      - name: Run the helper-present and helper-absent specs (#260)
+        # Each against its own backend on the simulation profile it needs;
+        # both specs skip themselves against any other.
+        if: matrix.backend == 'sqlite'
+        working-directory: web
+        run: |
+          run_profile() {
+            profile=$1 port=$2 spec=$3
+            home=/tmp/$profile-home
+            mkdir -p "$home"
+            (cd .. && HOME=$home SIMULATION_MODE=1 SPARK_PULSE_SIM_PROFILE=$profile \
+              SPARK_PULSE_DATABASE_URL=sqlite:///$home/spark-pulse.db \
+              uvicorn spark_pulse.app:app --host 127.0.0.1 --port "$port" --workers 1 \
+              > "/tmp/backend-$profile.log" 2>&1 &)
+            healthy=no
+            for i in $(seq 1 30); do
+              if curl -sf "http://127.0.0.1:$port/health" >/dev/null; then healthy=yes; break; fi
+              sleep 1
+            done
+            if [ "$healthy" != yes ]; then
+              echo "::error::the $profile backend never became healthy"
+              cat "/tmp/backend-$profile.log"
+              return 1
+            fi
+            # E2E_SIM_PROFILE makes the spec fail, not skip, on a backend that
+            # is not this profile, and the counts below make sure it ran rather
+            # than skipped (the step's bash is -e, so a failure ends it).
+            out=$(E2E_BASE_URL=http://127.0.0.1:$port E2E_SIM_PROFILE=$profile \
+              npx playwright test --config=tests/e2e/playwright.config.ts --reporter=list "$spec" 2>&1) || {
+              echo "$out"; return 1; }
+            echo "$out"
+            if echo "$out" | grep -qE '[0-9]+ skipped'; then
+              echo "::error::$spec skipped tests against the $profile backend"
+              return 1
+            fi
+            echo "$out" | grep -qE '[1-9][0-9]* passed' || {
+              echo "::error::$spec passed nothing against the $profile backend"; return 1; }
+          }
+          run_profile spark-with-helper 8178 helper-present.spec.ts
+          run_profile spark-without-helper 8179 helper-absent.spec.ts
       - name: Backend log
         if: failure()
-        run: cat /tmp/backend.log
+        run: |
+          cat /tmp/backend.log
+          cat /tmp/backend-control-only.log 2>/dev/null || true
+          cat /tmp/backend-spark-with-helper.log /tmp/backend-spark-without-helper.log 2>/dev/null || true
   rust-agent:
     name: Run node agent tests
     runs-on: ubuntu-latest
@@ -338,6 +423,11 @@ jobs:
         working-directory: agent
       - name: Run Rust tests
         run: cargo test
+        working-directory: agent
+      - name: Run the tests that need root, as root
+        # The helper installer's probe must become the agent user (uid, gid and
+        # groups); that is only observable from a root process (#361).
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" cargo test --lib as_root_
         working-directory: agent
 
   agent-release-build:
@@ -394,8 +484,54 @@ jobs:
           path: spark_pulse/agent/bin/spark-pulse-agent-${{ matrix.target }}
           if-no-files-found: error
 
-  rust-helper:
-    name: Run node helper tests
+  # The helper's BPF programs (#255), compiled once here (the object is the
+  # same for every architecture) and handed to the jobs that build the helper.
+  helper-ebpf:
+    name: Build the helper's BPF object
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+      - name: Install Rust (pinned nightly, for the BPF programs only)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-07
+          components: rust-src
+      # A prebuilt, static binary, pinned by digest: `cargo install bpf-linker`
+      # needs a matching LLVM on the runner, which the runners do not have.
+      - name: Install bpf-linker
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64) sha=0e9b2b30f68898177f1cb6f0ecbfa909a82479473a49a0ef66529fd088e3e410 ;;
+            aarch64) sha=248e25f5c6a7242b054bd8f705470abb7a5a79b2b7c07df347c5d7049b783452 ;;
+            *) echo "no bpf-linker for $(uname -m)" >&2; exit 1 ;;
+          esac
+          curl -fsSL -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
+            "https://github.com/aya-rs/bpf-linker/releases/download/v0.13.0/bpf-linker-$(uname -m)-unknown-linux-musl.tar.zst"
+          echo "$sha  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
+          mkdir -p "$HOME/.cargo/bin"
+          tar --zstd -xf "$RUNNER_TEMP/bpf-linker.tar.zst" -C "$HOME/.cargo/bin"
+          bpf-linker --version
+      - name: Build the BPF object
+        run: ./scripts/build-helper-ebpf.sh
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: helper-ebpf-object
+          path: helper/ebpf/prebuilt/*.bpf.o
+          if-no-files-found: error
+
+  # Loads and attaches the object on a real kernel, as root with the
+  # capabilities the unit holds. Its own job: the jobs that build the helper
+  # need the object, not this test.
+  helper-ebpf-attach:
+    name: Attach the helper's BPF object
+    needs: helper-ebpf
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -407,10 +543,49 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: 1.100.1
+      - name: Fetch the BPF object
+        uses: actions/download-artifact@v4
+        with:
+          name: helper-ebpf-object
+          path: helper/ebpf/prebuilt
+      - name: Attach the object on this kernel
+        working-directory: helper
+        run: |
+          set -euo pipefail
+          bin=$(cargo +1.100.1 test --test ebpf --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "ebpf") | .executable')
+          sudo SPARK_PULSE_BPF_TESTS=1 "$bin" --nocapture
+
+  rust-helper:
+    name: Run node helper tests
+    runs-on: ubuntu-latest
+    needs: helper-ebpf
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Fetch the BPF object
+        uses: actions/download-artifact@v4
+        with:
+          name: helper-ebpf-object
+          path: helper/ebpf/prebuilt
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
           toolchain: 1.100.1  # the same version scripts/build-helper.sh pins
           components: rustfmt, clippy
       - name: Check formatting
         run: cargo fmt --all --check
+        working-directory: helper
+      - name: Check the BPF crates' formatting
+        # helper/ebpf is outside the workspace (it builds for bpfel-unknown-none
+        # on nightly), so `cargo fmt --all` above never reached it. rustfmt
+        # only parses, so no target or dependency is needed.
+        run: rustfmt --edition 2021 --check ebpf/src/*.rs ebpf-common/src/lib.rs
         working-directory: helper
       - name: Lint
         run: cargo clippy --all-targets -- -D warnings
@@ -418,6 +593,10 @@ jobs:
       - name: Run Rust tests
         run: cargo test
         working-directory: helper
+      # A release build must never trust the test roots (#299); with
+      # helper/trust/roots.pub absent its update path must say so.
+      - name: Check the release helper holds no test trust root
+        run: ./scripts/check-helper-no-test-roots.sh
 
   helper-sandbox:
     name: Run the helper's actions under their units' sandbox
@@ -445,6 +624,7 @@ jobs:
 
   helper-release-build:
     name: Build the node helper (${{ matrix.target }})
+    needs: helper-ebpf
     # Native per architecture, like the agent's job: the build, `--version`
     # and the glibc 2.35 floor / NEEDED check all run here on every change,
     # so a break surfaces before a release rather than at one.
@@ -461,6 +641,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+      - name: Fetch the BPF object
+        uses: actions/download-artifact@v4
+        with:
+          name: helper-ebpf-object
+          path: helper/ebpf/prebuilt
       - name: Cache the helper build
         uses: actions/cache@v4
         with:
@@ -481,7 +666,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: spark-pulse-helper-${{ matrix.target }}
-          path: spark_pulse/agent/bin/spark-pulse-helper-${{ matrix.target }}
+          path: |
+            spark_pulse/agent/bin/spark-pulse-helper-${{ matrix.target }}
+            spark_pulse/agent/bin/spark-pulse-helper-${{ matrix.target }}.version
           if-no-files-found: error
 
   pre-commit:
@@ -530,3 +717,71 @@ jobs:
         # projects — app, node and the Playwright specs.
         run: |
           cd web && npx tsc -b && cd ..
+
+  # The topology scenarios that need a real agent or a pooler between the
+  # control plane and PostgreSQL (#444): an agent restarting beside a zombie
+  # leader, a failover in the middle of a deploy, a NotLeader redirect, and the
+  # lease and a single-use code through PgBouncer in transaction mode.
+  topology-integration:
+    name: Run topology scenarios (real agent, PostgreSQL, PgBouncer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pulse
+          POSTGRES_PASSWORD: pulse
+          POSTGRES_DB: spark_pulse
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pulse -d spark_pulse"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      SPARK_PULSE_DATABASE_URL: postgresql+psycopg://pulse:pulse@127.0.0.1:5432/spark_pulse
+      SPARK_PULSE_REQUIRE_RUST: "1"
+      SPARK_PULSE_REQUIRE_PGBOUNCER: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            agent/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('agent/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,postgres]"
+      - name: Build the agent
+        timeout-minutes: 15
+        run: cargo build --quiet
+        working-directory: agent
+      # The script is bounded (docker run 120s, 30s of probes) and prints
+      # nothing when the pooler never answers; REQUIRE_PGBOUNCER then fails
+      # the tests that need it instead of skipping them.
+      - name: Start PgBouncer
+        timeout-minutes: 5
+        run: |
+          url=$(./scripts/start-pgbouncer-ci.sh)
+          if [ -n "$url" ]; then echo "SPARK_PULSE_PGBOUNCER_URL=$url" >> "$GITHUB_ENV"; fi
+      - name: Run the topology scenarios
+        run: pytest --tb=short -v tests/integration/test_topology_agent.py tests/integration/test_topology.py
+        timeout-minutes: 15

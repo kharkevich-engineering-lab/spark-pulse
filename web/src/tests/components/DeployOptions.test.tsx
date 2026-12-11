@@ -23,6 +23,7 @@ import DeployOptions, {
   recipeFraction,
   recipePort,
   sharedNodes,
+  takesLlmParams,
   type DeployOptionsValue,
 } from "@/components/DeployOptions";
 import type { ClusterNode, EngineSummary, MemoryBudget, RecipeDetail } from "@/lib/types";
@@ -42,6 +43,16 @@ vi.mock("@/lib/api", () => ({
 }));
 
 import { fetchEngines, fetchModels, fetchNodes, planDeployment, runPreflight } from "@/lib/api";
+
+// What /api/config says about the control agent; auto until a test says off.
+let controlAgent: "auto" | "off" = "auto";
+beforeEach(() => {
+  controlAgent = "auto";
+});
+vi.mock("@/lib/config", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/config")>();
+  return { ...real, getConfig: () => ({ ...real.getConfig(), control_agent: controlAgent }) };
+});
 
 const node = (name: string, address: string, extra: Partial<ClusterNode> = {}): ClusterNode => ({
   id: `node-${address}`,
@@ -488,6 +499,7 @@ describe("describeModelPresence", () => {
 describe("DeployOptions model presence", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    controlAgent = "auto";
     vi.mocked(fetchEngines).mockResolvedValue({ engines: [engine("vllm")] } as never);
     vi.mocked(fetchModels).mockResolvedValue([] as never);
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE]);
@@ -1112,6 +1124,87 @@ describe("DeployOptions node selection", () => {
     expect(onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ nodes: [PEER_NODE.address, PEER_NODE_2.address] }),
     );
+  });
+
+  it("keeps the old reading for a missing control row when the deployment is not control-only", async () => {
+    controlAgent = "auto";
+    vi.mocked(fetchNodes).mockResolvedValue([PEER_NODE, PEER_NODE_2]);
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    // This machine counts as a node, so a solo run is one node and no peer is ticked.
+    expect(screen.getByLabelText(/spark-02/)).not.toBeChecked();
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0");
+  });
+
+  it("counts only the peers when there is no control node at all", async () => {
+    controlAgent = "off";
+    vi.mocked(fetchNodes).mockResolvedValue([PEER_NODE]);
+    const { unmount } = render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.getByLabelText(/spark-02/)).toBeChecked();
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0");
+    expect(screen.getByTestId("deploy-occupancy")).toHaveTextContent("occupies 1 node");
+    unmount();
+
+    vi.mocked(fetchNodes).mockResolvedValue([PEER_NODE, PEER_NODE_2]);
+    render(<ControlledDeployOptions recipe={TP2_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.getByLabelText(/spark-02/)).toBeChecked();
+    expect(screen.getByLabelText(/spark-03/)).toBeChecked();
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("2 nodes, ranks 0-1");
+    expect(screen.getByTestId("deploy-occupancy")).toHaveTextContent("occupies 2 nodes");
+  });
+
+  it("never offers a stale control row in a control-only deployment", async () => {
+    controlAgent = "off";
+    // /api/nodes reports the stale row as not schedulable.
+    vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL_NODE, schedulable: false }, PEER_NODE]);
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.queryByLabelText(/spark-01/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/spark-02/)).toBeChecked();
+  });
+
+  it("lists no stale control row as switched off in a control-only deployment", async () => {
+    controlAgent = "off";
+    vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL_NODE, schedulable: false }, PEER_NODE, PEER_NODE_2]);
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.queryByTestId("deploy-hidden-nodes")).not.toBeInTheDocument();
+  });
+
+  it("does not re-seed over the operator's choice when the config says control-only late", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE, PEER_NODE_2]);
+    const user = userEvent.setup();
+    const { rerender } = render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    await user.click(screen.getByLabelText(/spark-03/));
+    expect(screen.getByLabelText(/spark-03/)).toBeChecked();
+    controlAgent = "off";
+    rerender(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.getByLabelText(/spark-03/)).toBeChecked();
+  });
+
+  it("treats an emptied selection as the operator's edit when the config lands late", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE, PEER_NODE_2]);
+    const user = userEvent.setup();
+    const { rerender } = render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    // Tick a peer and untick it again: nothing is selected, and that is a choice.
+    await user.click(screen.getByLabelText(/spark-02/));
+    await user.click(screen.getByLabelText(/spark-02/));
+    controlAgent = "off";
+    rerender(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.getByLabelText(/spark-02/)).not.toBeChecked();
   });
 
   it("says so when no node takes runs", async () => {
@@ -1862,5 +1955,61 @@ describe("DeployOptions memory bar and fit values", () => {
     expect(screen.getByTestId("preflight-vram-fit")).toHaveTextContent("Longest context that fits: 131,072 tokens.");
     await user.click(screen.getByTestId("preflight-use-min"));
     expect(screen.getByLabelText(/GPU memory/i)).toHaveValue("0.34");
+  });
+});
+
+describe("a recipe that serves pictures or video", () => {
+  const IMAGE_RECIPE = { ...V1_RECIPE, id: "flux", serves: "image" } as RecipeDetail;
+  const VIDEO_RECIPE = { ...V1_RECIPE, id: "wan", serves: "video" } as RecipeDetail;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(fetchEngines).mockResolvedValue({ engines: [engine("vllm")] } as never);
+    vi.mocked(fetchModels).mockResolvedValue([] as never);
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE]);
+    vi.mocked(planDeployment).mockResolvedValue(PLAN as never);
+    vi.mocked(runPreflight).mockResolvedValue(REPORT as never);
+  });
+
+  it("reads the language-model knobs only for chat and embedding", () => {
+    expect(takesLlmParams({})).toBe(true);
+    expect(takesLlmParams({ serves: "chat" })).toBe(true);
+    expect(takesLlmParams({ serves: "embedding" })).toBe(true);
+    expect(takesLlmParams({ serves: "image" })).toBe(false);
+    expect(takesLlmParams({ serves: "video" })).toBe(false);
+    expect(takesLlmParams({ serves: "speech" })).toBe(false);
+    expect(takesLlmParams({ serves: "music" })).toBe(false);
+    // A recogniser runs on vLLM, which takes a fraction and a context length.
+    expect(takesLlmParams({ serves: "transcription" })).toBe(true);
+    // A decision model runs on SGLang (Clef), which takes them too.
+    expect(takesLlmParams({ serves: "decision" })).toBe(true);
+  });
+
+  it("sends no parallelism and no fraction, only a typed port", () => {
+    expect(deployParams(IMAGE_RECIPE, {})).toEqual({});
+    expect(
+      deployParams(VIDEO_RECIPE, { tensor_parallel: 2, pipeline_parallel: 1, gpu_memory_utilization: 0.5, port: 8123 }),
+    ).toEqual({ port: 8123 });
+  });
+
+  it("shows the port and the extra arguments, and neither parallelism nor a memory fraction", async () => {
+    render(<ControlledDeployOptions recipe={IMAGE_RECIPE} />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-port")).toBeInTheDocument());
+
+    expect(screen.getByTestId("deploy-extra-args")).toBeInTheDocument();
+    expect(screen.queryByTestId("deploy-parallelism")).toBeNull();
+    expect(screen.queryByTestId("deploy-gpu-memory")).toBeNull();
+  });
+
+  it("previews with the params it shows", async () => {
+    render(<ControlledDeployOptions recipe={VIDEO_RECIPE} />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    await user.click(await screen.findByRole("button", { name: /preview/i }));
+
+    await waitFor(() => expect(planDeployment).toHaveBeenCalled());
+    expect(vi.mocked(planDeployment).mock.calls[0][0]).toMatchObject({ recipe_id: "wan", params: {} });
   });
 });

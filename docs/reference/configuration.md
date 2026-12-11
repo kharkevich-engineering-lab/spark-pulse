@@ -32,6 +32,28 @@ Later wins. Secrets live apart, in `~/.config/spark-pulse/secrets.json` (mode `0
 | `cluster_enabled` | `false` | Forces recipes marked `cluster_only` on the Recipes page. They are offered anyway once a second node is enrolled, so this is an override for a cluster still being built. |
 | `benchmarking_enabled` | `false` | Shows the Benchmarks tab of Runs, and the Benchmark action on a live run. |
 
+## Control plane
+
+| Key | Default | What it does |
+|---|---|---|
+| `control_plane.agent` | `auto` | `auto` runs an agent for this machine and registers it as the control node. `off` is control-only: no local agent, no control node row, no image registry on this machine. Env `SPARK_PULSE_CONTROL_AGENT`; `spark-pulse start --control-only`; `spark-pulse install --role control`. A spelling that is neither stops startup naming it. Must be `off` on every HA replica. |
+| `control_plane.advertise_url` | *(empty)* | The `https://` address other replicas and agents reach this process at; it goes into the leader lease and is what a standby proxies to. Required in HA mode. Env `SPARK_PULSE_ADVERTISE_URL`; `spark-pulse install --advertise-url`. |
+| `SPARK_PULSE_CLUSTER_KEY_FILE` | *(unset)* | Absolute path of the [cluster key](../guide/ha-runbook.md#the-cluster-key). With a PostgreSQL `database_url` it turns on HA mode. |
+
+Both `control_plane` keys, and the lease holder and term, are reported by `GET /api/settings` under `environment`, not editable there. A node's `schedulable` flag is per node: see [Nodes](../guide/nodes.md#schedulable).
+
+## Models
+
+```yaml
+models:
+  download_on: control   # control, auto, or node:<id>
+  replicate_via: auto    # auto, rsync, or pull
+```
+
+`download_on` says where a download runs. `control` (the default) downloads on the control node. `auto` picks the control node when it has an agent and room, else a node that lacks the model downloads for itself. `node:<id>` pins one node, and a node of the run that lacks the model still downloads for itself. A value that is none of them reads as `control`. Anything but `control` makes the agents check, every ten minutes, that they can reach the Hub.
+
+`replicate_via` says how a model reaches a node from another. `auto` (the default) pulls through the two agents when both can, and falls back to rsync over SSH, saying so. `rsync` is always SSH. `pull` is always the agents and reports its failure. See [Models and replication](../guide/models.md).
+
 ## Engines
 
 | Key | Default | What it does |
@@ -60,13 +82,16 @@ docker:
 
 ```yaml
 image_registry:
+  host: ""             # control, off, or a node id; empty is control (off without a control agent, or under HA)
   mode: local          # or "proxy" for a pull-through cache
   port: 5000
   address: ""          # empty means detect; never bound to every interface
   upstream: https://ghcr.io
   ttl: "0"             # blob TTL in proxy mode; "0" never expires
-  data_dir: ""         # empty means ~/.local/share/spark-pulse/registry
+  data_dir: ""         # empty means ~/.local/share/spark-pulse/registry (a named volume on a node)
 ```
+
+`host` is the only editable key (Settings, Containers). `off` keeps no registry: every node pulls from upstream, and the pre-flight blocks a node that reports upstream unreachable. A node id runs the registry on that node through its agent (host networking, bound to the node's address) and seeds it there with a containerised `skopeo`; every node, that one included, pulls through its agent's loopback relay.
 
 ## OCI recipe collections
 
@@ -98,6 +123,9 @@ image_registry:
 | `SPARK_PULSE_AUTH_ENABLED` | `auth_enabled` |
 | `SPARK_PULSE_MCP_ENABLED` | `mcp_enabled` |
 | `SPARK_PULSE_BENCHMARKING_ENABLED` | `benchmarking_enabled` |
+| `SPARK_PULSE_CONTROL_AGENT` | `control_plane.agent`, see [Control plane](#control-plane). A value that is neither `auto` nor `off` stops startup, naming it. |
+| `SPARK_PULSE_CLUSTER_KEY_FILE` | Absolute path of the [cluster key](../guide/ha-runbook.md#the-cluster-key). With a PostgreSQL `database_url` it turns on HA mode, and a path that cannot be read then stops startup. `spark-pulse cluster key rotate` [points it at a new key](../guide/ha-runbook.md#rotating-the-key). |
+| `SPARK_PULSE_ADVERTISE_URL` | `control_plane.advertise_url`, see [Control plane](#control-plane). `spark-pulse start --workers` above 1 is refused in every mode: replicas are separate processes, never workers. |
 | `SIMULATION_MODE` | Runs everything against the simulated cluster. |
 
 ## What the API will and will not change

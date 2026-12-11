@@ -12,6 +12,10 @@ use spark_pulse_helper::proto::{
 use spark_pulse_helper::server::{peer_allowed, Server, MAX_FRAME};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use spark_pulse_helper::ebpf::cgroup::Resolver;
+use spark_pulse_helper::ebpf::{oom, wall_clock, Loader, ProbeEnv, ProbeSet, RingSource};
 
 struct Running {
     socket: PathBuf,
@@ -24,6 +28,10 @@ fn me() -> u32 {
 }
 
 fn start(unit: Unit, agent_uid: u32) -> Running {
+    start_with(unit, agent_uid, None)
+}
+
+fn start_with(unit: Unit, agent_uid: u32, probes: Option<Arc<ProbeSet>>) -> Running {
     let gid = if agent_uid == me() {
         spark_pulse_helper::server::primary_gid(agent_uid).unwrap()
     } else {
@@ -36,8 +44,12 @@ fn start(unit: Unit, agent_uid: u32) -> Running {
     }
     let env = Env {
         vm_dir: vm.path().to_path_buf(),
+        ..Env::default()
     };
-    let server = Server::bind_with_group(unit, dir.path(), agent_uid, gid, env).unwrap();
+    let mut server = Server::bind_with_group(unit, dir.path(), agent_uid, gid, env).unwrap();
+    if let Some(probes) = probes {
+        server = server.with_probes(probes);
+    }
     let socket = server.socket_path().unwrap().to_path_buf();
     std::thread::spawn(move || server.run());
     Running {
@@ -77,12 +89,12 @@ fn serve_answers_hello_and_ping() {
             assert_eq!(h.unit, Unit::Serve as i32);
             assert_eq!(h.protocol_version, spark_pulse_helper::PROTOCOL_VERSION);
             assert_eq!(h.helper_version, spark_pulse_helper::VERSION);
-            // Answered, but reported unavailable until a probe registers.
-            assert!(!h.capabilities.contains(&"events.poll".to_string()));
-            assert!(h
+            // Always answered; a server with no probes reports none of them.
+            assert!(h.capabilities.contains(&"events.poll".to_string()));
+            assert!(!h
                 .unavailable
                 .iter()
-                .any(|u| u.capability == "events.poll" && u.reason == "no probes registered"));
+                .any(|u| u.capability.starts_with("ebpf.")));
             assert!(h.capabilities.contains(&"protocol.ping".to_string()));
             assert!(!h
                 .capabilities
@@ -345,6 +357,7 @@ fn a_failure_after_drop_caches_says_it_was_written() {
     std::fs::create_dir(vm.path().join("compact_memory")).unwrap();
     let env = Env {
         vm_dir: vm.path().to_path_buf(),
+        ..Env::default()
     };
     let gid = spark_pulse_helper::server::primary_gid(me()).unwrap();
     let server = Server::bind_with_group(Unit::Actions, dir.path(), me(), gid, env).unwrap();
@@ -420,4 +433,316 @@ fn a_server_that_closes_before_reading_is_closed_without_a_reply_not_an_error() 
     for _ in 0..20 {
         assert!(call_raw(&path, &big).unwrap().is_none());
     }
+}
+
+// ── eBPF (#255) ──────────────────────────────────────────────────────────────
+
+/// A host with BTF, both capabilities and the tracepoint, in a scratch tree.
+fn ebpf_host(btf: bool) -> (tempfile::TempDir, ProbeEnv) {
+    let dir = tempfile::tempdir().unwrap();
+    if btf {
+        std::fs::write(dir.path().join("vmlinux"), b"BTF").unwrap();
+    }
+    let caps: u64 = (1 << 38) | (1 << 39);
+    std::fs::write(dir.path().join("status"), format!("CapEff:\t{caps:016x}\n")).unwrap();
+    let tp = dir.path().join("tracing/events/oom/mark_victim");
+    std::fs::create_dir_all(&tp).unwrap();
+    std::fs::write(
+        tp.join("format"),
+        "\tfield:int pid;\toffset:8;\tsize:4;\tsigned:1;\n\tfield:char comm[16];\toffset:12;\tsize:16;\tsigned:1;\n",
+    )
+    .unwrap();
+    let env = ProbeEnv {
+        btf: dir.path().join("vmlinux"),
+        tracefs: vec![dir.path().join("tracing")],
+        proc_status: dir.path().join("status"),
+        infiniband: dir.path().join("infiniband"),
+        page_size: 4096,
+    };
+    (dir, env)
+}
+
+struct OneKill(Vec<Vec<u8>>);
+
+impl RingSource for OneKill {
+    fn next_record(&mut self) -> Option<Vec<u8>> {
+        self.0.pop()
+    }
+}
+
+struct Scripted(Vec<Vec<u8>>);
+
+impl Loader for Scripted {
+    fn load_oom(
+        &self,
+        _: Option<&spark_pulse_helper::ebpf::btf::VictimOffsets>,
+    ) -> Result<Box<dyn RingSource>, String> {
+        Ok(Box::new(OneKill(self.0.clone())))
+    }
+}
+
+fn kill_record(trigger: u32, victim: i32, comm: &str) -> Vec<u8> {
+    let mut record = spark_pulse_ebpf_common::OomRecord::zeroed();
+    record.kind = spark_pulse_ebpf_common::KIND_RECORD;
+    record.ktime_ns = 1;
+    record.tgid = trigger;
+    record.tid = trigger;
+    record.data[8..12].copy_from_slice(&victim.to_le_bytes());
+    record.data[12..12 + comm.len()].copy_from_slice(comm.as_bytes());
+    record.as_bytes().to_vec()
+}
+
+fn probes_for(btf: bool, records: Vec<Vec<u8>>) -> (tempfile::TempDir, Arc<ProbeSet>) {
+    let (dir, env) = ebpf_host(btf);
+    let set = ProbeSet::attach(&[Box::new(oom::OomProbe)], &env, &Scripted(records), 200);
+    (dir, set)
+}
+
+#[test]
+fn a_kernel_without_btf_is_reported_unavailable_and_nothing_else_changes() {
+    let (_dir, set) = probes_for(false, vec![]);
+    let s = start_with(Unit::Serve, me(), Some(set));
+    let hello = call(&s.socket, &request(Action::Hello(Hello {})))
+        .unwrap()
+        .unwrap();
+    let Some(Outcome::Hello(h)) = hello.outcome else {
+        panic!("{hello:?}")
+    };
+    let reason = h
+        .unavailable
+        .iter()
+        .find(|u| u.capability == "ebpf.oom")
+        .map(|u| u.reason.clone())
+        .expect("ebpf.oom is reported");
+    assert!(reason.contains("no BTF"), "{reason}");
+    assert!(!h.capabilities.contains(&"ebpf.oom".to_string()));
+    // The rest of the unit answers as before.
+    assert!(h.capabilities.contains(&"events.poll".to_string()));
+    assert!(h.capabilities.contains(&"protocol.ping".to_string()));
+    let events = call(
+        &s.socket,
+        &request(Action::PollEvents(PollEvents::default())),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(matches!(events.outcome, Some(Outcome::Events(e)) if e.events.is_empty()));
+}
+
+#[test]
+fn an_attached_probe_is_a_capability_and_its_kill_is_served_by_poll_events() {
+    let (dir, set) = probes_for(true, vec![kill_record(777, 4242, "python3")]);
+    let s = start_with(Unit::Serve, me(), Some(set.clone()));
+    let hello = call(&s.socket, &request(Action::Hello(Hello {})))
+        .unwrap()
+        .unwrap();
+    let Some(Outcome::Hello(h)) = hello.outcome else {
+        panic!("{hello:?}")
+    };
+    assert!(h.capabilities.contains(&"ebpf.oom".to_string()));
+    assert!(!h.unavailable.iter().any(|u| u.capability == "ebpf.oom"));
+    // The drain thread is not running in a test: drive one pass.
+    let mut resolver = Resolver::new(dir.path().join("cg"), dir.path().join("proc"));
+    set.drain_once(&mut resolver, wall_clock());
+    let events = call(
+        &s.socket,
+        &request(Action::PollEvents(PollEvents {
+            after_cursor: 0,
+            max: 10,
+        })),
+    )
+    .unwrap()
+    .unwrap();
+    let Some(Outcome::Events(e)) = events.outcome else {
+        panic!("{events:?}")
+    };
+    assert_eq!(e.events.len(), 1);
+    let kill = &e.events[0];
+    assert_eq!((kill.kind.as_str(), kill.pid), ("mem.oom_kill", 4242));
+    assert_eq!(kill.comm, "python3");
+    assert_eq!(kill.seq, 1);
+    assert_eq!(e.next_cursor, 1);
+    assert!(e.epoch > 0);
+}
+
+// ── Reclaim and compaction stalls (#256) ─────────────────────────────────────
+
+use spark_pulse_helper::ebpf::reclaim::{self, HistCell, StallSource};
+use spark_pulse_helper::proto::ReadStallSummaries;
+
+/// A host that also has the vmscan and compaction tracepoints.
+fn stall_host() -> (tempfile::TempDir, ProbeEnv) {
+    let (dir, env) = ebpf_host(true);
+    for (category, name) in [reclaim::RECLAIM_BEGIN, reclaim::RECLAIM_END] {
+        let d = dir.path().join("tracing/events").join(category).join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("format"),
+            "\tfield:int order;\toffset:8;\tsize:4;\tsigned:1;\n",
+        )
+        .unwrap();
+    }
+    (dir, env)
+}
+
+struct Stalls(Vec<HistCell>);
+
+impl RingSource for Stalls {
+    fn next_record(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+impl StallSource for Stalls {
+    fn set_threshold_ns(&mut self, _: u64) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn take_histograms(&mut self) -> Vec<HistCell> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+struct StallLoader(Vec<HistCell>);
+
+impl Loader for StallLoader {
+    fn load_oom(
+        &self,
+        _: Option<&spark_pulse_helper::ebpf::btf::VictimOffsets>,
+    ) -> Result<Box<dyn RingSource>, String> {
+        Err("not under test".to_string())
+    }
+
+    fn load_reclaim(&self, _: &reclaim::Plan) -> Result<Box<dyn StallSource>, String> {
+        Ok(Box::new(Stalls(self.0.clone())))
+    }
+}
+
+fn read_stalls(s: &Running, stall_event_ms: u32) -> spark_pulse_helper::proto::StallSummaries {
+    let reply = call(
+        &s.socket,
+        &request(Action::ReadStallSummaries(ReadStallSummaries {
+            stall_event_ms,
+        })),
+    )
+    .unwrap()
+    .unwrap();
+    match reply.outcome {
+        Some(Outcome::Stalls(stalls)) => stalls,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn reclaim_set(env: &ProbeEnv, cells: Vec<HistCell>) -> Arc<ProbeSet> {
+    let probes: Vec<Box<dyn spark_pulse_helper::ebpf::Probe>> =
+        vec![Box::new(reclaim::ReclaimProbe {
+            shared: reclaim::StallShared::new(),
+        })];
+    ProbeSet::attach(&probes, env, &StallLoader(cells), 200)
+}
+
+#[test]
+fn a_helper_without_the_reclaim_probe_answers_no_summaries_and_the_reason() {
+    // The probe is not attached: no BTF.
+    let (_dir, env) = ebpf_host(false);
+    let s = start_with(Unit::Serve, me(), Some(reclaim_set(&env, vec![])));
+    let answer = read_stalls(&s, 0);
+    assert!(answer.summaries.is_empty());
+    assert!(
+        answer.unavailable.contains("no BTF"),
+        "{}",
+        answer.unavailable
+    );
+    assert_eq!(answer.window_seconds, 0);
+    // A set that has no such probe says so rather than answering zero.
+    let none = start_with(Unit::Serve, me(), None);
+    assert!(read_stalls(&none, 0).unavailable.contains("ebpf.reclaim"));
+}
+
+#[test]
+fn an_attached_probe_answers_its_summaries_per_container_and_an_idle_node_none() {
+    let (dir, env) = stall_host();
+    let id = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2";
+    let scope = dir
+        .path()
+        .join("cg/system.slice")
+        .join(format!("docker-{id}.scope"));
+    std::fs::create_dir_all(&scope).unwrap();
+    let cgroup = std::fs::metadata(&scope).unwrap().ino();
+    let cells = vec![
+        HistCell {
+            cgroup_id: cgroup,
+            kind: spark_pulse_ebpf_common::STALL_RECLAIM,
+            bucket: 12,
+            value: 3,
+        },
+        HistCell {
+            cgroup_id: cgroup,
+            kind: spark_pulse_ebpf_common::STALL_RECLAIM,
+            bucket: spark_pulse_ebpf_common::BUCKET_TOTAL_NS,
+            value: 9_000_000,
+        },
+    ];
+    let set = reclaim_set(&env, cells);
+    let s = start_with(Unit::Serve, me(), Some(set.clone()));
+    // Attached, nothing read yet: an empty answer that is not an unavailable one.
+    let before = read_stalls(&s, 0);
+    assert!(before.summaries.is_empty() && before.unavailable.is_empty());
+    let mut resolver = Resolver::new(dir.path().join("cg"), dir.path().join("proc"));
+    set.drain_once(&mut resolver, wall_clock());
+    let after = read_stalls(&s, 250);
+    assert!(after.unavailable.is_empty());
+    assert_eq!(after.window_seconds, 60);
+    assert_eq!(after.summaries.len(), 1);
+    let one = &after.summaries[0];
+    assert_eq!(
+        (one.container_id.as_str(), one.kind.as_str()),
+        (id, "reclaim")
+    );
+    assert_eq!((one.count, one.total_ns), (3, 9_000_000));
+    assert_eq!(one.buckets[12], 3);
+    assert_eq!(one.buckets.len(), 32);
+    // The action is the serve unit's: the one that writes refuses it.
+    let actions = start(Unit::Actions, me());
+    let refused = call(
+        &actions.socket,
+        &request(Action::ReadStallSummaries(ReadStallSummaries::default())),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(
+        matches!(refused.outcome, Some(Outcome::Failure(f)) if f.kind == FailureKind::Unsupported as i32)
+    );
+}
+
+#[test]
+fn a_probe_that_does_not_apply_is_absent_from_hello_not_listed_as_a_fault() {
+    use spark_pulse_helper::ebpf::rdma::RdmaProbe;
+    // Capabilities and BTF are there, the node has no RoCE links.
+    let (_dir, env) = ebpf_host(true);
+    let probes: Vec<Box<dyn spark_pulse_helper::ebpf::Probe>> = vec![Box::new(RdmaProbe)];
+    let set = ProbeSet::attach(&probes, &env, &StallLoader(vec![]), 200);
+    assert!(set.report()[0]
+        .1
+        .clone()
+        .unwrap_err()
+        .starts_with("not applicable:"));
+    let s = start_with(Unit::Serve, me(), Some(set));
+    let hello = call(&s.socket, &request(Action::Hello(Hello {})))
+        .unwrap()
+        .unwrap();
+    let Some(Outcome::Hello(h)) = hello.outcome else {
+        panic!("{hello:?}")
+    };
+    assert!(!h.unavailable.iter().any(|u| u.capability == "ebpf.rdma"));
+    assert!(!h.capabilities.contains(&"ebpf.rdma".to_string()));
+    // A fault still is one: without BTF the oom probe says why.
+    let (_dir2, set2) = probes_for(false, vec![]);
+    let s2 = start_with(Unit::Serve, me(), Some(set2));
+    let hello = call(&s2.socket, &request(Action::Hello(Hello {})))
+        .unwrap()
+        .unwrap();
+    let Some(Outcome::Hello(h)) = hello.outcome else {
+        panic!("{hello:?}")
+    };
+    assert!(h.unavailable.iter().any(|u| u.capability == "ebpf.oom"));
 }

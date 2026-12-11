@@ -119,7 +119,9 @@ class TestThePlanRefusal:
             for r in client.get("/api/recipes").json()
             if r.get("engine") == "vllm" and not r.get("cluster_only")
         )
-        with patch.object(recipe_fit, "platforms_of", lambda _nodes: [UNSERVED]):
+        with patch.object(
+            recipe_fit, "platforms_of", lambda _nodes, _needed=1: [UNSERVED]
+        ):
             response = client.post(
                 "/api/deployments/plan", json={"recipe_id": recipe_id}
             )
@@ -234,3 +236,189 @@ class TestTheMemoryIsGatheredInTheBackground:
         assert any(
             r["fit"]["reason"] == "needs ~900 GB, 13 GB on spark-small" for r in listed
         )
+
+
+class TestARecipeThatSaysWhatItTakes:
+    """`engines.<name>.memory_gib` wins over the sum of the repository's weights.
+
+    The lab: FLUX.2 dev, LTX-2.5 and both Wan 2.2 A14B recipes were listed
+    "won't run" on a GB10 by the size of their repositories' weight files —
+    text encoders, a VAE, and the transformer more than once — while two of
+    them were running on it.
+    """
+
+    def _no_hub(self, monkeypatch):
+        from spark_pulse import tools
+
+        asked: list[str] = []
+        monkeypatch.setattr(
+            tools.models,
+            "estimate_size",
+            lambda model, *_a, **_k: asked.append(model) or 0,
+        )
+        return asked
+
+    def _stated(self, **over) -> dict:
+        return {
+            "id": "oci-flux.2-dev",
+            "model": "black-forest-labs/FLUX.2-dev",
+            "engine": "vllm",
+            "engine_specs": {"vllm": {"memory_gib": 96}},
+            **over,
+        }
+
+    def test_the_stated_figure_is_the_need_and_the_hub_is_not_asked(self, monkeypatch):
+        recipe_fit._cache.clear()
+        asked = self._no_hub(monkeypatch)
+
+        need = recipe_fit.recipe_need(self._stated())
+
+        # Nothing added: the figure is the whole of what a node loses.
+        assert need == 96 * 2**30
+        assert asked == [] and not recipe_fit._cache
+
+    def test_a_listing_entry_carries_the_figure_without_the_engine_blocks(
+        self, monkeypatch, tmp_path
+    ):
+        from spark_pulse.tools import recipe_sources
+
+        recipe_fit._cache.clear()
+        asked = self._no_hub(monkeypatch)
+        path = tmp_path / "x.yaml"
+        path.write_text(
+            "recipe_version: '2'\nname: X\nmodel: org/x\nengine: vllm\n"
+            "engines:\n  vllm:\n    memory_gib: 96\n"
+        )
+        parsed = recipe_sources.parse_file(path, "oci-x")
+        assert parsed is not None
+        entry = recipe_sources.summarize(
+            recipe_sources.to_payload(parsed, "oci-x", "x"), False
+        )
+
+        assert "engine_specs" not in entry
+        assert recipe_fit.recipe_need(entry) == 96 * 2**30
+        assert asked == []
+
+    def test_it_runs_where_the_weights_estimate_said_it_would_not(self):
+        need = recipe_fit.recipe_need(self._stated())
+        spark = FleetNode("n-a", "spark-a", "linux/arm64", 113 * 2**30)
+
+        assert fit(recipe("vllm"), [spark], [ARM_ONLY], need).verdict == RUNS
+        # The repository's weight files summed past the node.
+        assert fit(recipe("vllm"), [spark], [ARM_ONLY], 180 * GB).verdict == WONT_RUN
+
+    def test_a_stated_figure_that_cannot_fit_still_will_not_run(self):
+        need = recipe_fit.recipe_need(
+            self._stated(engine_specs={"vllm": {"memory_gib": 150}})
+        )
+        spark = FleetNode("n-a", "spark-a", "linux/arm64", 113 * 2**30)
+
+        found = fit(recipe("vllm"), [spark], [ARM_ONLY], need)
+
+        assert found.verdict == WONT_RUN
+        assert found.reason == "needs ~161 GB, 121 GB on spark-a"
+
+    def test_the_figure_is_a_nodes_worth_on_a_recipe_that_spans_two(self):
+        two = self._stated(min_nodes=2, cluster_only=True)
+
+        assert recipe_fit.recipe_need(two) == 2 * 96 * 2**30
+
+    def test_another_engines_figure_is_not_this_engines(self, monkeypatch):
+        recipe_fit._cache.clear()
+        asked = self._no_hub(monkeypatch)
+        other = self._stated(engine_specs={"sglang": {"memory_gib": 96}})
+
+        # No figure for the engine it would run on: estimated, as before, and
+        # the first listing waits on nothing.
+        assert recipe_fit.recipe_need(other) is None
+        for thread in __import__("threading").enumerate():
+            if thread.name.startswith("recipe-fit-weights"):
+                thread.join(2)
+        assert asked and set(asked) == {"black-forest-labs/FLUX.2-dev"}
+        recipe_fit._cache.clear()
+
+
+class TestTheDiskSizeIsWhatARunDownloads:
+    """`download_bytes`: the model's weight files, a draft model and a projector."""
+
+    HUB = {
+        ("org/model", ("*.safetensors",)): 16 * GB,
+        ("org/model", ("*.bin",)): 30 * GB,  # the same weights twice: never added
+        ("org/draft", ("*.safetensors",)): GB,
+        ("org/model-GGUF", ("mmproj-f16.gguf", "*/mmproj-f16.gguf")): GB // 2,
+        ("org/model-GGUF", ("*.gguf",)): 40 * GB,
+    }
+
+    def _hub(self, monkeypatch, hub=None):
+        from spark_pulse import tools
+
+        table = self.HUB if hub is None else hub
+        monkeypatch.setattr(recipe_fit, "_cached", lambda _key, gather: gather())
+        monkeypatch.setattr(
+            tools.models,
+            "estimate_size",
+            lambda repo, _source, _rev=None, patterns=None: table.get(
+                (repo, tuple(patterns or ())), 0
+            ),
+        )
+
+    def test_a_draft_model_named_in_the_speculative_config_is_added(self, monkeypatch):
+        self._hub(monkeypatch)
+        recipe = {
+            "model": "org/model",
+            "args": """--speculative-config '{{"method":"mtp","model":"org/draft"}}' --port {port}""",
+        }
+        found = recipe_fit.download_fields(recipe)
+        assert found["download_bytes"] == 17 * GB
+        assert [
+            (p["role"], p["repo"], p["bytes"]) for p in found["download_parts"]
+        ] == [
+            ("model", "org/model", 16 * GB),
+            ("draft", "org/draft", GB),
+        ]
+
+    def test_a_speculative_method_without_a_model_adds_nothing(self, monkeypatch):
+        self._hub(monkeypatch)
+        recipe = {
+            "model": "org/model",
+            "args": '--speculative-config \'{"method":"mtp","num_speculative_tokens":2}\'',
+        }
+        assert recipe_fit.download_fields(recipe)["download_bytes"] == 16 * GB
+
+    def test_a_projector_is_a_file_of_the_models_repository(self, monkeypatch):
+        self._hub(monkeypatch)
+        recipe = {"model": "org/model-GGUF", "args": "--mmproj-file mmproj-f16.gguf"}
+        found = recipe_fit.download_fields(recipe)
+        assert found["download_bytes"] == 40 * GB + GB // 2
+        assert found["download_parts"][-1] == {
+            "role": "mmproj",
+            "repo": "org/model-GGUF",
+            "bytes": GB // 2,
+        }
+
+    def test_a_part_nobody_could_size_leaves_the_total_unknown(self, monkeypatch):
+        self._hub(monkeypatch, {("org/model", ("*.safetensors",)): 16 * GB})
+        recipe = {"model": "org/model", "args": "--speculative-model org/gated-draft"}
+        found = recipe_fit.download_fields(recipe)
+        assert found["download_bytes"] is None
+        assert found["download_parts"][1] == {
+            "role": "draft",
+            "repo": "org/gated-draft",
+            "bytes": None,
+        }
+
+    def test_the_listing_carries_the_size_and_not_the_plan(self, monkeypatch):
+        self._hub(monkeypatch)
+        listed = recipe_fit.annotate(
+            [
+                {
+                    "id": "x",
+                    "model": "org/model",
+                    "download_plan": [
+                        {"role": "model", "repo": "org/model", "patterns": []}
+                    ],
+                }
+            ]
+        )[0]
+        assert "download_plan" not in listed
+        assert listed["download_bytes"] == 16 * GB

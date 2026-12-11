@@ -2,13 +2,14 @@ import { useMemo, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import {
   deleteSecret,
+  fetchNodes,
   fetchSecrets,
   fetchSettings,
   saveSecrets,
   updateSettings,
 } from "@/lib/api";
 import { NODE_TUNING_IDS } from "@/lib/types";
-import type { DockerSettings, MemorySettings, NodeTuningId } from "@/lib/types";
+import type { DockerSettings, DoctorSettings, MemorySettings, NodeTuningId } from "@/lib/types";
 import { useQuery } from "@/hooks/useQuery";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import {
@@ -240,15 +241,31 @@ function EnvBadge() {
   );
 }
 
+/** A single stall long enough to be recorded: 100 ms to a minute. */
+function clampStallMs(n: number): number {
+  return Math.min(60000, Math.max(100, n));
+}
+
+/** The health sweep's interval: 0 is off, otherwise a minute to a day. */
+function clampSweepSeconds(n: number): number {
+  return n <= 0 ? 0 : Math.min(86400, Math.max(60, n));
+}
+
 export default function SettingsPage() {
   const { t } = useI18n();
   const location = useLocation();
   const navigate = useNavigate();
   const { data: settings, loading, error, refetch } = useQuery(fetchSettings);
   const { data: secrets, refetch: refetchSecrets } = useQuery(fetchSecrets);
+  const { data: nodes } = useQuery(fetchNodes);
   const [form, setForm] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  // The stall threshold as typed: empty while the operator retypes it, clamped
+  // when they leave the field. `null` shows what the form holds.
+  const [stallText, setStallText] = useState<string | null>(null);
+  // The same for the health sweep's interval.
+  const [sweepText, setSweepText] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   /** The tab, deep-linked by hash so `/settings#mcp` — and the redirect from
@@ -287,6 +304,8 @@ export default function SettingsPage() {
 
   const memoryCfg = (form.memory ?? {}) as MemorySettings;
   const setMemory = (patch: MemorySettings) => setForm({ ...form, memory: { ...memoryCfg, ...patch } });
+  const doctorCfg = (form.doctor ?? {}) as DoctorSettings;
+  const setSweep = (seconds: number) => setForm({ ...form, doctor: { ...doctorCfg, sweep_interval_seconds: seconds } });
   const tuningOn = memoryCfg.node_tuning ?? [];
   const toggleTuning = (id: NodeTuningId) =>
     setMemory({
@@ -294,6 +313,21 @@ export default function SettingsPage() {
     });
 
   const modCfg = (form.mod ?? {}) as { network_policy?: string };
+  const registryHost = ((form.image_registry ?? {}) as { host?: string }).host ?? "";
+  // Admitted nodes only, as the server accepts: one awaiting approval hosts nothing.
+  const registryPeers = (nodes ?? []).filter((n) => !n.is_control_plane && n.state !== "awaiting_approval");
+  // A saved node that has since been removed stays selectable, as what it is,
+  // rather than the select silently showing another value.
+  // Not judged until the nodes have loaded: before that every saved node would
+  // read as unregistered.
+  const registryHostUnknown =
+    nodes &&
+    registryHost &&
+    registryHost !== "control" &&
+    registryHost !== "off" &&
+    !registryPeers.some((n) => n.id === registryHost)
+      ? registryHost
+      : null;
   const environment = settings?.environment;
 
   // MCP is mounted by `app.py` only when `config.mcp_enabled`, which is what
@@ -694,6 +728,35 @@ export default function SettingsPage() {
             />
           </SettingsSection>
 
+          <SettingsSection title={t("settings.registrySection")} hint={<Brief text={t("settings.registrySectionHelp")} />}>
+            <SettingRow label={t("settings.registryHost")} hint={<Brief text={t("settings.registryHostHelp")} />}>
+              <Select
+                aria-label={t("settings.registryHost")}
+                value={registryHost}
+                onChange={(e) => setForm({ ...form, image_registry: { host: e.target.value } })}
+              >
+                <option value="">
+                  {t("settings.registryHostDefault", {
+                    host: settings?.environment?.image_registry?.host_default ?? "control",
+                  })}
+                </option>
+                <option value="control">{t("settings.registryHostControl")}</option>
+                <option value="off">{t("settings.registryHostOff")}</option>
+                {registryPeers.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.name || n.address}
+                  </option>
+                ))}
+                {registryHostUnknown && (
+                  <option value={registryHost}>{t("settings.registryHostUnknown", { id: registryHostUnknown })}</option>
+                )}
+              </Select>
+            </SettingRow>
+            {settings?.environment?.image_registry?.host_warning && (
+              <Brief text={t("settings.registryHaWarning")} />
+            )}
+          </SettingsSection>
+
           <SettingsSection title={t("settings.mods")}>
             <SettingRow label={t("settings.modPolicy")} hint={<Brief text={t("settings.modPolicyHelp")} />}>
               <Select
@@ -773,6 +836,38 @@ export default function SettingsPage() {
                 </div>
               )}
             </SettingRow>
+            <SettingRow label={t("memorySettings.stallEvent")} hint={<Brief text={t("memorySettings.stallEventHelp")} />}>
+              {(control) => (
+                <div className="flex items-center gap-2">
+                  <div className="w-28 shrink-0">
+                    <Input
+                      {...control}
+                      mono
+                      type="number"
+                      min="100"
+                      max="60000"
+                      value={stallText ?? String(memoryCfg.stall_event_ms ?? 500)}
+                      onChange={(e) => {
+                        setStallText(e.target.value);
+                        // The form takes only a complete, in-range value; anything else
+                        // (empty, "5" on the way to "500") waits for the field to be left.
+                        const text = e.target.value.trim();
+                        const n = parseInt(text, 10);
+                        if (String(n) === text && n >= 100 && n <= 60000) setMemory({ stall_event_ms: n });
+                      }}
+                      onBlur={() => {
+                        const n = parseInt(stallText ?? "", 10);
+                        if (stallText !== null) {
+                          setMemory({ stall_event_ms: Number.isNaN(n) ? (memoryCfg.stall_event_ms ?? 500) : clampStallMs(n) });
+                        }
+                        setStallText(null);
+                      }}
+                    />
+                  </div>
+                  <span className="shrink-0 text-[14px] text-muted">{t("common.milliseconds")}</span>
+                </div>
+              )}
+            </SettingRow>
           </SettingsSection>
           <SettingsSection title={t("nodeCleanup.title")} hint={<Brief text={t("nodeCleanup.settingsHint")} />}>
             {NODE_TUNING_IDS.map((id) => (
@@ -820,6 +915,38 @@ export default function SettingsPage() {
                 setForm({ ...form, agent_auto_update: !(form.agent_auto_update !== false) })
               }
             />
+
+            <SettingRow label={t("settings.healthSweep")} hint={<Brief text={t("settings.healthSweepHelp")} />}>
+              {(control) => (
+                <div className="flex items-center gap-2">
+                  <div className="w-28 shrink-0">
+                    <Input
+                      {...control}
+                      mono
+                      type="number"
+                      min="0"
+                      max="86400"
+                      value={sweepText ?? String(doctorCfg.sweep_interval_seconds ?? 600)}
+                      onChange={(e) => {
+                        setSweepText(e.target.value);
+                        // Only a complete, valid value reaches the form: 0, or 60 to 86400.
+                        const text = e.target.value.trim();
+                        const n = parseInt(text, 10);
+                        if (String(n) === text && (n === 0 || (n >= 60 && n <= 86400))) setSweep(n);
+                      }}
+                      onBlur={() => {
+                        const n = parseInt(sweepText ?? "", 10);
+                        if (sweepText !== null) {
+                          setSweep(Number.isNaN(n) ? (doctorCfg.sweep_interval_seconds ?? 600) : clampSweepSeconds(n));
+                        }
+                        setSweepText(null);
+                      }}
+                    />
+                  </div>
+                  <span className="shrink-0 text-[14px] text-muted">{t("common.seconds")}</span>
+                </div>
+              )}
+            </SettingRow>
 
             {/* MCP is env-managed, so it is reported rather than switched. What
                 it is *for* now has a tab of its own. */}
@@ -978,6 +1105,30 @@ export default function SettingsPage() {
                 hint={<Brief text={t("settings.workerThreadsHelp")} />}
                 value={<Code>{environment.thread_pool_size}</Code>}
               />
+              {environment.control_agent && (
+                <Fact
+                  label={t("settings.controlAgent")}
+                  hint={<Brief text={t("settings.controlAgentHelp")} />}
+                  value={<Code>{environment.control_agent}</Code>}
+                />
+              )}
+              {environment.image_registry?.available === false && (
+                <Fact
+                  label={t("settings.imageRegistry")}
+                  hint={
+                    <Brief
+                      text={
+                        environment.image_registry.reason === "control_only"
+                          ? t("settings.registryControlOnly")
+                          : environment.image_registry.reason === "off"
+                            ? t("settings.registryOff")
+                            : t("settings.registryHostUnavailable", { reason: environment.image_registry.reason ?? "" })
+                      }
+                    />
+                  }
+                  value={<Code>{t("common.disabled")}</Code>}
+                />
+              )}
               {environment.image_registry?.mode && (
                 <Fact
                   label={t("settings.imageRegistry")}

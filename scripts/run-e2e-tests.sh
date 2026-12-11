@@ -14,15 +14,35 @@
 #   --file FILE     Run one spec (e.g. --file tests/e2e/jobs.spec.ts)
 #   --project NAME  Run one project: chromium (1280x900) or mobile (390x844)
 #   --port N        Backend port (default 8100, or $E2E_PORT)
+#   --control-only  Start the backend with SPARK_PULSE_CONTROL_AGENT=off (no control node)
+#   --profile NAME  Start the backend with SPARK_PULSE_SIM_PROFILE=NAME (e.g. spark-with-helper)
 #   --help, -h      Show this help
 
 set -l repo_root (path resolve (dirname (status filename))/..)
 cd $repo_root
 
+# The interpreter the backend runs under: the repo's venv, else a python3 that
+# has uvicorn. Empty when there is neither.
+set -g e2e_python ""
+# Not `path resolve`: that follows the symlink out of the venv and loses it.
+if test -x .venv/bin/python
+  set e2e_python $repo_root/.venv/bin/python
+else if python3 -c "import uvicorn" 2>/dev/null
+  set e2e_python python3
+end
+
+function __e2e_python
+  test -n "$e2e_python"; or return 1
+  $e2e_python $argv
+end
+
 # Extra arguments for `playwright test`, collected as a list: an empty string
 # passed positionally would read as a filter that matches every spec.
 set -l pw_args
 set -l port (test -n "$E2E_PORT"; and echo $E2E_PORT; or echo 8100)
+
+set -l control_agent auto
+set -l sim_profile ""
 
 set -l i 1
 while test $i -le (count $argv)
@@ -42,6 +62,22 @@ while test $i -le (count $argv)
     case --port
       set i (math $i + 1)
       set port $argv[$i]
+    case --control-only
+      set control_agent off
+    case --profile
+      set i (math $i + 1)
+      set sim_profile (string trim -- "$argv[$i]")
+      # The names profiles.py accepts, asked of it; a typo would otherwise run
+      # a Spark.
+      set -l known (__e2e_python -c 'from spark_pulse.mock.profiles import PROFILES; print("\n".join(PROFILES))')
+      if test -z "$known"
+        echo "Could not read the simulation profiles from spark_pulse.mock.profiles" >&2
+        exit 2
+      end
+      if not contains -- "$sim_profile" $known
+        echo "Unknown or empty --profile '$sim_profile': use "(string join ', ' $known) >&2
+        exit 2
+      end
     case --help -h
       sed -n '/^# Usage:/,/^# *--help/p' (status filename) | string replace -r '^# ?' ''
       exit 0
@@ -90,15 +126,15 @@ function __e2e_stop_backend --argument-names pid
 end
 
 if curl -sf $base_url/health >/dev/null 2>&1
+  if test "$control_agent" = off; or test -n "$sim_profile"
+    echo "❌ A backend is already running at $base_url, so --control-only or --profile would not apply to it."
+    echo "   Stop it or pick another --port."
+    exit 1
+  end
   echo "✅ Reusing the backend already running at $base_url"
 else
-  set -l python ""
-  # Not `path resolve`: that follows the symlink out of the venv and loses it.
-  if test -x .venv/bin/python
-    set python $repo_root/.venv/bin/python
-  else if python3 -c "import uvicorn" 2>/dev/null
-    set python python3
-  else
+  set -l python $e2e_python
+  if test -z "$python"
     echo "❌ No environment to run the backend from."
     echo "   Create one with: python3 -m venv .venv; and .venv/bin/pip install -e \".[dev]\""
     exit 1
@@ -122,6 +158,8 @@ else
     -u HF_HOME -u HF_HUB_CACHE -u HUGGINGFACE_HUB_CACHE -u HF_TOKEN \
     HOME=$e2e_home SIMULATION_MODE=1 SPARK_PULSE_AUTH_ENABLED=false \
     SPARK_PULSE_BENCHMARKING_ENABLED=true \
+    SPARK_PULSE_CONTROL_AGENT=$control_agent \
+    SPARK_PULSE_SIM_PROFILE=$sim_profile \
     $python -m uvicorn spark_pulse.app:app --host 127.0.0.1 --port $port --workers 1 \
     >/tmp/spark-pulse-e2e-backend.log 2>&1 &
   set backend_pid $last_pid
@@ -153,7 +191,8 @@ pushd web
 if not test -d node_modules
   npm ci
 end
-env E2E_BASE_URL=$base_url \
+# A spec that needs a profile fails, rather than skips, when it was asked for.
+env E2E_BASE_URL=$base_url E2E_SIM_PROFILE=$sim_profile \
   npx playwright test $pw_args --config=tests/e2e/playwright.config.ts
 set -l exit_code $status
 popd

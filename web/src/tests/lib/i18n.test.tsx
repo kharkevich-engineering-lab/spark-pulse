@@ -49,12 +49,23 @@ describe("the dictionaries", () => {
    *  French borrowed unchanged. */
   const IDENTICAL_ON_PURPOSE = new Set([
     "common.ok",
+    // Protocol names, written the same in French.
+    "doctorHistory.vias.ssh",
+    "doctorHistory.triggers.mcp",
     // The accelerator, written the same in French.
     "nodeRole.gpu",
     // A product's name.
     "mcp.claudeCode",
     // The Library's two sections and a held item's state: Catalogue, Sources
     // and Local are the same words in French.
+    // "Questions / min" is written the same in French.
+    "benchmarking.colQuestionsPerMinute",
+    // A recipe's kind: "Transcription" is the same word in French.
+    "serves.transcription",
+    "benchmarking.kind.transcription",
+    "benchmarking.transcriptions",
+    "benchmarking.phrases",
+    "benchmarking.api",
     "library.catalogue",
     "library.sources",
     "library.state.local",
@@ -89,6 +100,8 @@ describe("the dictionaries", () => {
     "fleet.labelMtu",
     "fleet.peerSparkPulse",
     "nodes.doctor.applied",
+    "nodes.doctor.category.agent",
+    "nodes.doctor.category.gpu",
     "fabric.showPlan",
     "nodes.agentVersion",
     "nodes.runtime",
@@ -135,8 +148,18 @@ describe("the dictionaries", () => {
     // Names of a protocol and of a kernel setting, the same in French.
     "nodeCleanup.items.bluetooth.name",
     "nodeCleanup.items.watermark_boost.name",
+    // A literal example, and "15 minutes", which French spells the same.
+    "nodes.join.namePlaceholder",
+    "nodes.join.expiry15",
     // "Action" is the same word in French.
     "nodeCleanup.doctor.colAction",
+    // The node page's GPU section: an initialism, units, and a driver line
+    // that is only its two versions.
+    "nodeGpu.heading",
+    "nodeGpu.clock",
+    "nodeGpu.clockOf",
+    "nodeGpu.kwh",
+    "nodeGpu.driverCuda",
   ]);
 
   /** A French dictionary that is a copy of the English one is not a

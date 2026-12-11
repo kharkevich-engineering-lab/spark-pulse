@@ -89,6 +89,16 @@ SIMULATED = {
     "trtllm/default",
     "modular-max/default",
     "atlas/default",
+    # An engine with no class of its own whose spec claims its kinds.
+    "vllm-omni/default",
+    # Music only, over an API of its own: the simulated stand-in for the
+    # engine the index publishes for ACE-Step.
+    "ace-step/default",
+    # Decisions only, over a Jev-shaped POST /v1/systemone: a second variant of
+    # a class-backed engine (sglang) whose spec narrows what it serves, and an
+    # engine of its own.
+    "sglang/clef",
+    "laya/default",
 }
 
 
@@ -412,7 +422,7 @@ def test_outside_simulation_the_indexes_are_the_only_engines(tmp_path, monkeypat
     from spark_pulse.engines import registry as registry_module
 
     monkeypatch.setattr(registry_module, "_is_simulation", lambda: False)
-    monkeypatch.setattr(registry_module.config, "_data", {"engine_indexes": []})
+    monkeypatch.setattr(registry_module.config, "_raw", {"engine_indexes": []})
     empty = EngineRegistry(cache_dir=tmp_path / "cache")
     assert empty.list() == []
     with pytest.raises(EngineNotFound, match="no engine index has been fetched"):

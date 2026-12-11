@@ -213,7 +213,7 @@ def _configure_sqlite(engine: Engine) -> None:
             cursor.close()
 
 
-def _create_engine(url: str) -> Engine:
+def _create_engine(url: str, **engine_kwargs: Any) -> Engine:
     if _is_memory(url):
         # One shared connection, or every session gets its own empty database.
         return create_engine(
@@ -249,7 +249,7 @@ def _create_engine(url: str) -> Engine:
             except OSError:  # pragma: no cover
                 pass
         return created
-    return create_engine(url, pool_pre_ping=True)
+    return create_engine(url, pool_pre_ping=True, **engine_kwargs)
 
 
 #: Every module that declares a table. Imported before ``create_all`` so the
@@ -260,15 +260,25 @@ def _create_engine(url: str) -> Engine:
 _MODEL_MODULES = (
     "spark_pulse.sessions",
     "spark_pulse.oauth_store",
+    "spark_pulse.mcp_tasks",
     "spark_pulse.blobs",
     "spark_pulse.tools.deployment_records",
     "spark_pulse.tools.event_log",
+    "spark_pulse.tools.node_events",
+    "spark_pulse.tools.node_health",
+    "spark_pulse.tools.doctor_history",
     "spark_pulse.tools.footprints",
     "spark_pulse.tools.node_registry",
     "spark_pulse.tools.benchmarking",
     "spark_pulse.tools.custom_recipes",
     "spark_pulse.tools.scheduled_deploys",
+    "spark_pulse.tools.leadership",
     "spark_pulse.agent.enrollment",
+    "spark_pulse.agent.ca_store",
+    "spark_pulse.config_store",
+    "spark_pulse.agent.ssh_store",
+    "spark_pulse.library_store",
+    "spark_pulse.mcp_confirm",
 )
 
 
@@ -597,6 +607,26 @@ def _step_transaction(engine: Engine) -> Iterator[Connection]:
             raise
 
 
+@contextmanager
+def write_transaction() -> Iterator[Connection]:
+    """One transaction with writers kept out, on a connection of its own.
+
+    SQLite takes the write lock up front (``BEGIN IMMEDIATE``), so it works
+    whatever a caller's session has already read; PostgreSQL holds an advisory
+    lock. Bind a ``Session`` to it with ``join_transaction_mode="rollback_only"``
+    and ``flush()``: this context commits, or rolls back on an error.
+
+    The caller must hold no uncommitted writes of its own: a ``session_scope()``
+    that has written and is still open holds SQLite's write lock (and on
+    PostgreSQL the row locks), so this connection waits out ``busy_timeout``
+    and fails with ``database is locked``. Commit first, or do the writes here.
+    Reads are fine. A ``session_scope()`` opened *inside* this one is the same
+    mistake the other way round: write through the bound session instead.
+    """
+    with _step_transaction(engine()) as conn:
+        yield conn
+
+
 def _run_steps(engine: Engine) -> int:
     """Apply the steps above the stored version, in order, once each.
 
@@ -644,6 +674,13 @@ def _run_steps(engine: Engine) -> int:
                 ) from None
 
 
+def _migration_deferred() -> bool:
+    """Whether this process leaves migrating to the lease holder (HA mode)."""
+    from spark_pulse import cluster
+
+    return cluster.ha_mode()
+
+
 def _startup(engine: Engine) -> None:
     """The one startup sequence: check, create or migrate, then the safety net.
 
@@ -662,6 +699,19 @@ def _startup(engine: Engine) -> None:
         if stored is None and not _tables_present(engine):
             _create_schema(engine)
             _first_stamp(engine, SCHEMA_VERSION)
+            return
+        if stored is not None and stored < SCHEMA_VERSION and _migration_deferred():
+            # HA: only the lease holder migrates (#284), on acquiring. A
+            # replica on newer code than the database waits for it.
+            logger.info(
+                "database schema is version %s, this build needs %s; the "
+                "leader migrates it",
+                stored,
+                SCHEMA_VERSION,
+            )
+            # Missing tables are not a migration: the lease itself lives in one,
+            # and it must exist before the first replica can be elected leader.
+            _create_schema(engine)
             return
         if stored is None:
             Meta.__table__.create(engine, checkfirst=True)

@@ -6,6 +6,7 @@ different working tree.
 """
 
 import atexit
+import importlib
 import shutil
 import sys
 import tempfile
@@ -107,8 +108,11 @@ def isolate_the_database(tmp_path, monkeypatch, _external_database_once):
     is what makes a CI run against PostgreSQL exercise the same tables,
     indexes and constraints the product will actually have.
     """
-    from spark_pulse import db
+    from spark_pulse import cluster, db
 
+    # The seal guard caches the rotation marker per database URL, and a server
+    # backend keeps one URL for every test.
+    cluster.forget_rotation_marker()
     if _EXTERNAL_DATABASE:
         monkeypatch.setenv("SPARK_PULSE_DATABASE_URL", _BASE_DATABASE_URL)
         _empty_every_table(db)
@@ -138,6 +142,75 @@ def _empty_every_table(db) -> None:
     with db.session_scope() as session:
         for table in reversed(db.Base.metadata.sorted_tables):
             session.execute(sa_delete(table))
+
+
+@pytest.fixture(autouse=True)
+def fresh_rate_limits():
+    """The per-address limiters of /auth/login and /oauth/authorize start empty."""
+    from spark_pulse import auth, oauth
+
+    auth.login_limiter.clear()
+    oauth.authorize_limiter.clear()
+    yield
+
+
+@pytest.fixture(autouse=True)
+def fresh_oidc_discovery():
+    """No provider's discovery document outlives the test that fetched it.
+
+    ``auth`` caches a document by provider URL, and tests start providers on
+    ephemeral ports, which the OS hands out again: a later test whose provider
+    got a port an earlier one used read that one's document, whose endpoints
+    pointed at a server already shut down (``Connection refused``).
+    """
+    from spark_pulse import auth
+
+    def clear():
+        auth._discovery_cache.clear()
+
+    clear()
+    yield
+    clear()
+
+
+@pytest.fixture(autouse=True)
+def isolate_the_leader_lease():
+    """No lease and no registered loop leaks from one test into the next.
+
+    ``app.lifespan`` registers the leader-only loops by name and installs its
+    lease; a later test that acquires a lease of its own must not start the
+    reconciler a previous app registered.
+    """
+    from spark_pulse.tools import leadership
+
+    leadership._loops.clear()
+    leadership.install(None)
+    yield
+    leadership.install(None)
+    leadership._loops.clear()
+
+
+@pytest.fixture
+def held_lease():
+    """A held HA lease, installed, for a test of what is fenced by it (#315).
+
+    Built with ``ha=True`` on the test's own database and no renew thread:
+    the test drives ``tick()``. Without this fixture no lease is installed and
+    record writes are exactly the single-replica ones.
+    """
+    from spark_pulse.tools import leadership
+
+    lease = leadership.Leadership(
+        holder="host-a:1:aaaa",
+        url="https://a.example",
+        ha=True,
+        background_gain=False,
+    )
+    lease.tick()
+    assert lease.is_leader()
+    leadership.install(lease)
+    yield lease
+    lease.stop()
 
 
 @pytest.fixture(autouse=True)
@@ -196,6 +269,11 @@ def isolate_the_legacy_import_sources(tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.setattr(
         mock_benchmarking, "_BENCHMARKS_LOCK", FileLock(f"{mock_file}.lock")
     )
+    yield
+    # ~20 KB of canned history per test added up to ~70 MB of directories (#339).
+    import shutil
+
+    shutil.rmtree(mock_file.parent, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
@@ -214,6 +292,10 @@ def isolate_managed_recipe_dirs(tmp_path, monkeypatch):
     monkeypatch.setattr(custom, "_CUSTOM_RECIPES_DIR", tmp_path / "_custom-recipes")
     monkeypatch.setattr(custom, "_CUSTOM_MODS_DIR", tmp_path / "_custom-mods")
     monkeypatch.setattr(oci, "RECIPES_DIR", tmp_path / "_oci-recipes")
+    # The manifests a node download leaves for the verifier (#287).
+    real_models = importlib.import_module("spark_pulse.tools.models")
+
+    monkeypatch.setattr(real_models, "_MANIFEST_STORE", tmp_path / "_model-manifests")
 
 
 @pytest.fixture(autouse=True)
@@ -317,20 +399,27 @@ def isolate_the_control_planes_agent_state(tmp_path, monkeypatch):
 @pytest.fixture
 async def agent_server(tmp_path):
     """A control plane on ephemeral loopback ports, with its own CA."""
+    from spark_pulse.agent import identity as ident
     from spark_pulse.agent.hub import AgentHub
     from spark_pulse.agent.server import ControlPlaneServer
 
+    ca = ident.CertificateAuthority.load_or_create(tmp_path / "control" / "ca")
     control = ControlPlaneServer(
+        ca=ca,
         directory=tmp_path / "control",
         host="127.0.0.1",
         session_port=0,
         enrollment_port=0,
-        hub=AgentHub(cluster_id="bootstrap-tests", epoch=3),
+        hub=AgentHub(cluster_id=ca.cluster_id, epoch=3),
     )
     await control.start()
+    from spark_pulse.mock import agent_node
+
+    agent_node.offer_trust_bundle(control)
     try:
         yield control
     finally:
+        agent_node.TRUST_BUNDLES.pop(control.trust_bundle_pin, None)
         await control.stop(grace=0)
 
 
@@ -403,10 +492,11 @@ def a_runnable_agent_binary():
     """Skip unless this machine has an agent binary it can execute.
 
     ``host_binary`` finds a packaged binary for this triple or a local cargo
-    build, and on a runner with neither it raises. Tests that only need the
-    *bundle* already skip through ``agent_bundle``; these are the ones that
-    reach for the binary directly, and without this they reported "no agent
-    binary" as a failure of the code under test rather than of the machine.
+    build, and on a runner with neither it raises. Only tests that need the
+    *real* binary (to run it, or to bundle its bytes) take this fixture; the
+    bundle and installer suites use ``agent_bundle``, built around a stand-in
+    that never skips. Without this a missing binary was reported as a failure
+    of the code under test rather than of the machine.
     """
     from spark_pulse.agent.bundle import MissingAgentBinary, host_binary
 
@@ -417,32 +507,155 @@ def a_runnable_agent_binary():
 
 
 @pytest.fixture(scope="session")
-def agent_bundle():
+def stand_in_agent_binary(tmp_path_factory):
+    """A few KB standing for *an* agent binary where a test needs one to move
+    and digest, not to run (#339).
+
+    The real binary is 55-65 MB, and the install path unpacks it into every
+    simulated node's home: a suite that did that per test wrote ~9 GB. The
+    stand-in is a fixed, executable script, so its sha256 is stable and the
+    bundle's digest, layout and permissions are asserted over real bytes. The
+    tests that must *execute* the agent take ``a_runnable_agent_binary``.
+    """
+    path = tmp_path_factory.mktemp("stand-in-agent") / "spark-pulse-agent"
+    path.write_bytes(b"#!/bin/sh\n# spark-pulse stand-in agent (tests)\nexit 0\n")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture(scope="session")
+def agent_bundle(stand_in_agent_binary):
     """The bundle the installer ships: one static binary.
 
-    Built for *this* machine's target, from this machine's binary, rather than
-    for the node's. Nothing here executes the payload — the bundle suite
-    asserts layout, digest and permissions, and the installer suite ships it to
-    a simulated node — so what a real cross-built binary would add is a
-    fifteen-minute emulated compile on every run. That the *default* target is
-    the node's platform is asserted separately, in
+    Built for *this* machine's target around a small stand-in binary
+    (``stand_in_agent_binary``) rather than the 55-65 MB real one: nothing here
+    executes the payload — the bundle suite asserts layout, digest and
+    permissions, and the installer suite ships it to a simulated node — and
+    the installer unpacks it into a node directory per test, so the real
+    binary made the suite write ~9 GB of temp (#339). That the *default* target
+    is the node's platform is asserted separately, in
     ``test_the_target_is_the_nodes_platform_not_the_control_planes``, and
     ``scripts/build-agent.sh`` is exercised by its own CI job.
 
     Session-scoped because it is content-addressed and therefore identical
-    every time. Skipped, loudly, when no binary has been built here: the
-    alternative is a suite that passes while the thing it ships does not exist.
+    every time.
     """
-    import pytest as _pytest
+    from spark_pulse.agent.bundle import build_bundle, host_target
 
-    from spark_pulse.agent.bundle import (
-        MissingAgentBinary,
-        build_bundle,
-        host_binary,
-        host_target,
-    )
+    return build_bundle(target=host_target(), binary=stand_in_agent_binary)
 
-    try:
-        return build_bundle(target=host_target(), binary=host_binary())
-    except MissingAgentBinary as exc:
-        _pytest.skip(str(exc))
+
+@pytest.fixture(autouse=True)
+def reset_agent_update_state():
+    """The control plane's remembered helper state is module-level: clear it
+    around every test so one case's verdict never decides another's."""
+    import spark_pulse.tools.agent_update as agent_update
+
+    agent_update.reset()
+    yield
+    agent_update.reset()
+
+
+@pytest.fixture(autouse=True)
+def agent_rendering_from_goldens(monkeypatch):
+    """The agent's drop-in texts on a machine with no agent binary.
+
+    Production reads them only from ``spark-pulse-agent render``. Where there is
+    no binary to run (the PostgreSQL job has no Rust), the doctor tests are fed
+    the committed golden texts instead — the files ``agent/src/render.rs`` is
+    held to byte for byte by ``cargo test`` (``agent/tests/fixtures``), so the
+    two cannot drift. The goldens are rendered for the user ``spark``.
+    """
+    import re
+    from pathlib import Path
+
+    from spark_pulse.agent import agent_render
+
+    real = agent_render.sudoers
+    fixtures = Path(__file__).resolve().parent.parent / "agent" / "tests" / "fixtures"
+
+    def sudoers(kind: str, user: str):
+        rendered = real(kind, user)
+        if rendered is not None:
+            return rendered
+        golden = fixtures / f"sudoers-{kind}"
+        if not golden.is_file():
+            return None
+        return re.sub(r"(?m)^spark ", f"{user} ", golden.read_text())
+
+    monkeypatch.setattr(agent_render, "sudoers", sudoers)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cluster_key_cache():
+    """The cluster key cache is process-wide; no test inherits another's reads."""
+    from spark_pulse import cluster
+
+    cluster._cache.clear()
+    cluster._warned.clear()
+    import sys
+
+    _real_registry = sys.modules.get("spark_pulse.tools.registry")
+    if _real_registry is not None and hasattr(_real_registry, "_forget_host_nodes"):
+        _real_registry._forget_host_nodes()
+    yield
+    cluster._cache.clear()
+    cluster._warned.clear()
+
+
+@pytest.fixture(scope="session")
+def rust_agent() -> Path:
+    """The agent binary, built from source (see ``tests/agent_fixtures.py``)."""
+    from tests.agent_fixtures import build_rust_agent
+
+    return build_rust_agent()
+
+
+@pytest.fixture
+def helper_fleet(monkeypatch):
+    """The node's helper, as its agent would relay it: the simulated table.
+
+    Both ops are patched on ``NodeOperations`` (what the doctor reaches a node
+    through), so a repair travels exactly the path a real one does. Shared by
+    every module that drives a repair through it; the profile and the simulated
+    handlers are put back afterwards.
+    """
+    from types import SimpleNamespace
+
+    from spark_pulse.agent.operations import NodeOperations
+    from spark_pulse.mock import helper_sim, profiles
+    from spark_pulse.mock.docker import MockDockerService
+    from tests.agent_bootstrap_fixtures import HELPER_ADDRESS as address
+
+    state = SimpleNamespace(profile=profiles.SPARK_WITH_HELPER, node=None, service=None)
+
+    def service():
+        profiles.use(address, state.profile)
+        if state.node is not None:
+            helper_sim.bind_node(address, state.node)
+        if state.service is None:
+            state.service = MockDockerService()
+            state.service.address = address
+        return state.service
+
+    async def get_helper_status(self):
+        return service().get_helper_status()
+
+    async def invoke_helper(self, unit, request, timeout=None):
+        return service().invoke_helper(unit, request, timeout)
+
+    monkeypatch.setattr(NodeOperations, "get_helper_status", get_helper_status)
+    monkeypatch.setattr(NodeOperations, "invoke_helper", invoke_helper)
+    state.service_of = service
+    # A repair driven through it never really waits: the simulated agent does
+    # not drop when its user manager restarts, and no poll needs wall time.
+    from spark_pulse.agent import doctor
+
+    async def instantly(_seconds):
+        return None
+
+    monkeypatch.setattr(doctor, "AGENT_DROP_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(doctor, "_sleep", instantly)
+    yield state
+    profiles.reset()
+    helper_sim.reset()

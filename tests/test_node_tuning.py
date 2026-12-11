@@ -15,18 +15,14 @@ from __future__ import annotations
 
 import pytest
 
-from spark_pulse.agent import node_tuning
-from spark_pulse.agent.bootstrap import (
-    BootstrapError,
-    NodeAccess,
-    render_tuning_sudoers,
-)
+from spark_pulse.agent import agent_render, node_tuning
+from spark_pulse.agent.bootstrap import NodeAccess
 from spark_pulse.agent.doctor import FIXABLE, NEEDS_HUMAN, diagnose, treat
 from spark_pulse.mock import profiles
 from spark_pulse.mock.bootstrap_node import (
     SudoPolicy,
     _split_operators,
-    host_probe_handler,
+    agent_stub_handler,
     spark_like_node,
 )
 from tests.agent_bootstrap_fixtures import (
@@ -162,8 +158,16 @@ def test_snap_names_come_from_the_list_without_its_header():
 # ── The sudoers rule ────────────────────────────────────────────────────────
 
 
+def _tuning_rule(user: str = "spark") -> str:
+    """The drop-in as the shipped agent renders it: the only copy there is."""
+    rule = agent_render.sudoers("tuning", user)
+    if rule is None:
+        pytest.skip("no agent binary on this machine to render the rule with")
+    return rule
+
+
 def test_the_sudoers_rule_is_one_literal_command_per_line_and_no_wildcard():
-    rule = render_tuning_sudoers("spark")
+    rule = _tuning_rule()
     grants = [line for line in rule.splitlines() if not line.startswith("#")]
     assert grants
     assert all(line.startswith("spark ALL=(root) NOPASSWD: /usr/") for line in grants)
@@ -193,10 +197,63 @@ def test_every_command_the_doctor_can_run_is_in_the_rule():
     assert not any(c.endswith(("systemctl", "disable", "enable")) for c in allowed)
 
 
-def test_the_sudoers_rule_refuses_a_hostile_username():
-    for hostile in ("alex\nroot ALL=(ALL) NOPASSWD: ALL", "a b", "%wheel", "a,b"):
-        with pytest.raises(BootstrapError):
-            render_tuning_sudoers(hostile)
+def test_the_committed_helper_catalogue_equals_a_fresh_export():
+    """The helper embeds ``helper/catalogue/tunings.json`` (#308) and holds no
+    second copy of a command: a stale file fails here, with the fix."""
+    from pathlib import Path
+
+    committed = Path(node_tuning.__file__).parents[2] / node_tuning.CATALOGUE_JSON_PATH
+    assert committed.read_text() == node_tuning.catalogue_json(), (
+        "helper/catalogue/tunings.json is stale: "
+        "run python scripts/export-tuning-catalogue.py"
+    )
+
+
+def test_the_export_script_check_passes_on_the_committed_file():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = (
+        Path(node_tuning.__file__).parents[2] / "scripts/export-tuning-catalogue.py"
+    )
+    done = subprocess.run(
+        [sys.executable, str(script), "--check"], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_the_export_carries_every_command_with_its_unit_and_class():
+    import json
+
+    document = json.loads(node_tuning.catalogue_json())
+    by_id = {t["id"]: t for t in document["tunings"]}
+    assert list(by_id) == list(node_tuning.TUNING_IDS)
+    assert {i for i, t in by_id.items() if t["consequential"]} == {"desktop", "snapd"}
+    assert by_id["splash"]["advisory"] and not by_id["splash"]["apply"]
+    for tuning in node_tuning.TUNINGS:
+        entry = by_id[tuning.id]
+        for direction, commands in (
+            ("apply", node_tuning.apply_commands(tuning)),
+            ("restore", node_tuning.restore_commands(tuning)),
+        ):
+            assert [" ".join(s["argv"]) for s in entry[direction]] == commands
+    steps = by_id["watermark_boost"]["apply"]
+    assert steps[0]["stdin"] == node_tuning.WATERMARK_BOOST_CONF
+    assert by_id["printing"]["apply"][0]["unit"] == "cups.socket"
+    assert by_id["desktop"]["apply"][0]["unit"] is None  # set-default names a target
+    assert by_id["fwupd_refresh"]["apply"][-1]["unit"] == "fwupd.service"
+
+
+def test_the_agents_rule_grants_exactly_the_catalogue():
+    """``agent/src/render.rs`` carries the commands; this holds them to
+    ``node_tuning`` so a command added to one and not the other fails here."""
+    granted = {
+        line.split("NOPASSWD: ", 1)[1]
+        for line in _tuning_rule().splitlines()
+        if "NOPASSWD: " in line
+    }
+    assert granted == set(node_tuning.sudoers_commands())
 
 
 async def test_an_install_that_offers_sudoers_writes_and_validates_the_rule(
@@ -208,7 +265,10 @@ async def test_an_install_that_offers_sudoers_writes_and_validates_the_rule(
     )
 
     written = node.read("/etc/sudoers.d/spark-pulse-agent-tuning").decode()
-    assert written == render_tuning_sudoers(USER)
+    assert written == (
+        agent_render.sudoers("tuning", USER)
+        or f"# simulated tuning drop-in\n{USER} ALL=(root) NOPASSWD: /usr/bin/true\n"
+    )
     assert not any(c.capability == "tuning-sudoers" for c in report.concessions)
     # Staged and parsed before it was installed.
     assert any(
@@ -253,6 +313,7 @@ def changed(node, since: int) -> list[str]:
 async def enrolled(agent_server, agent_fleet, agent_bundle, tmp_path, **kwargs):
     kwargs.setdefault("profile", profiles.SPARK)
     node = make_node(tmp_path, **kwargs)
+    node.answers_diagnose = True
     report = await do_install(agent_server, agent_fleet, node, agent_bundle)
     return node, report.node_id
 
@@ -288,7 +349,7 @@ async def test_selected_clean_ups_are_read_and_nothing_is_changed(
         assert finding.verdict == (
             NEEDS_HUMAN if finding.tuning["id"] == "splash" else FIXABLE
         )
-        assert finding.channel == "ssh"
+        assert finding.channel == "agent"
         assert finding.tuning["present"] and not finding.tuning["applied"]
         assert "sudo " in finding.remedy and finding.remedy.startswith(
             ("run: ", "do: ")
@@ -645,7 +706,7 @@ async def test_a_wrong_sudo_password_leaves_the_node_as_it_was(
 async def test_the_rule_the_installer_writes_makes_every_command_passwordless(
     agent_server, agent_fleet, agent_bundle, tmp_path
 ):
-    """What ``render_tuning_sudoers`` grants is what ``free_for`` matches."""
+    """What the agent's tuning rule grants is what ``free_for`` matches."""
     node, node_id = await enrolled(
         agent_server,
         agent_fleet,
@@ -699,7 +760,7 @@ async def test_the_control_node_is_read_over_its_own_agent_and_given_the_command
 ):
     node, node_id = await enrolled(agent_server, agent_fleet, agent_bundle, tmp_path)
     stub = node.agent_runner.agent_for(node.host)
-    stub.handler = host_probe_handler(node, USER)
+    stub.handler = agent_stub_handler(node, USER)
 
     found = await diagnose(agent_server, node_id, tunings=ALL)
 
@@ -720,7 +781,9 @@ async def test_the_control_node_is_read_over_its_own_agent_and_given_the_command
 async def test_an_agent_that_cannot_run_the_probe_leaves_each_item_unknown(
     agent_server, agent_fleet, agent_bundle, tmp_path
 ):
-    node, node_id = await enrolled(agent_server, agent_fleet, agent_bundle, tmp_path)
+    node = make_node(tmp_path, profile=profiles.SPARK)
+    node.answers_diagnose = False
+    node_id = (await do_install(agent_server, agent_fleet, node, agent_bundle)).node_id
 
     found = await diagnose(agent_server, node_id, tunings=["desktop", "snapd"])
 
@@ -808,3 +871,68 @@ async def test_a_command_line_without_splash_reads_as_applied(
 
     assert found.get("tuning-splash").status == "ok"
     assert found.get("tuning-splash").tuning["applied"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("was_applied,restored", [(False, True), (True, True)])
+async def test_a_skipped_restore_of_a_setting_never_applied_is_settled_as_nothing_to_restore(
+    monkeypatch, was_applied, restored
+):
+    from spark_pulse.agent import doctor
+    from spark_pulse.agent.doctor import DoctorReport, Finding
+
+    def finding(applied):
+        return Finding("tuning-x", "ok", "d", tuning={"id": "x", "applied": applied})
+
+    async def fake_diagnose(*_a, **_k):
+        report = DoctorReport(node_id="n")
+        report.add(finding(False))
+        return report, None
+
+    monkeypatch.setattr(doctor, "_diagnose", fake_diagnose)
+    report = DoctorReport(node_id="n")
+    retry = await doctor._settle_skipped(
+        None,
+        "n",
+        [(finding(was_applied), "restore", "shown", 1)],
+        report,
+        access=None,
+        connector=None,
+        auth_enabled=False,
+    )
+    assert bool(report.repairs) is restored
+    assert retry == []
+    (done,) = report.repairs
+    assert done.applied
+    assert ("restored" in done.detail) is was_applied
+    assert ("nothing to restore" in done.detail) is (not was_applied)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tuning,status",
+    [({"id": "x"}, "ok"), ({"id": "x", "applied": False}, "unknown")],
+)
+async def test_a_skipped_restore_without_a_real_reading_goes_on_to_ssh(
+    monkeypatch, tuning, status
+):
+    from spark_pulse.agent import doctor
+    from spark_pulse.agent.doctor import DoctorReport, Finding
+
+    async def fake_diagnose(*_a, **_k):
+        return DoctorReport(node_id="n"), None
+
+    monkeypatch.setattr(doctor, "_diagnose", fake_diagnose)
+    report = DoctorReport(node_id="n")
+    finding = Finding("tuning-x", status, "d", tuning=tuning)
+    retry = await doctor._settle_skipped(
+        None,
+        "n",
+        [(finding, "restore", "shown", 1)],
+        report,
+        access=None,
+        connector=None,
+        auth_enabled=False,
+    )
+    assert report.repairs == []
+    assert retry == [(finding, "restore")]

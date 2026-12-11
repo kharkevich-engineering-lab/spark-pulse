@@ -230,6 +230,25 @@ _BACKGROUND: set[asyncio.Task] = set()
 HEARTBEAT_SECONDS = 5.0
 
 
+async def _confirm_state(fn: Any, *args: Any, what: str, **kwargs: Any) -> Any:
+    """Run a confirmation-state call off the event loop (the table is in the database).
+
+    A refused state is the caller's mistake (-32602); anything else is the
+    store failing, answered as a structured -32603 that names no database detail
+    (it is logged here), ``what`` saying whether the state was read or recorded.
+    """
+    try:
+        return await asyncio.to_thread(fn, *args, **kwargs)
+    except mcp_confirm.StateError as exc:
+        raise McpError(INVALID_PARAMS, f"Invalid requestState: {exc}")
+    except Exception:
+        logger.exception("MCP confirmation state could not be %s", what)
+        raise McpError(
+            INTERNAL_ERROR,
+            f"The confirmation state could not be {what}; try again",
+        )
+
+
 async def _rest(
     app: Any, tool: Tool, args: dict[str, Any], principal: dict[str, Any] | None = None
 ) -> httpx.Response:
@@ -362,18 +381,17 @@ async def call_tool(
     if mcp_confirm.applies(tool, call.capabilities, modern=call.modern):
         verdict = mcp_confirm.answer(params)
         if "requestState" in params or verdict is not None:
-            try:
-                state = mcp_confirm.read_state(
-                    params.get("requestState"),
-                    tool=tool,
-                    args=args,
-                    subject=call.subject,
-                )
-            except mcp_confirm.StateError as exc:
-                raise McpError(INVALID_PARAMS, f"Invalid requestState: {exc}")
+            state = await _confirm_state(
+                mcp_confirm.read_state,
+                params.get("requestState"),
+                what="read",
+                tool=tool,
+                args=args,
+                subject=call.subject,
+            )
             if verdict is None:
                 return mcp_confirm.ask(tool, args, subject=call.subject)
-            mcp_confirm.consume(state)
+            await _confirm_state(mcp_confirm.consume, state, what="recorded")
             if verdict != "yes":
                 reason = verdict.split(": ", 1)[1]
                 return result(
@@ -411,7 +429,7 @@ async def call_tool(
                 )
             return result(followed, is_error=failed)
 
-        record = mcp_tasks.start(call.subject, work, message=f"{name} started")
+        record = await mcp_tasks.start(call.subject, work, message=f"{name} started")
         return {"resultType": "task", **record.wire()}
 
     task = await _start(call, tool, args)
@@ -561,14 +579,14 @@ async def complete(call: Call, params: dict[str, Any]) -> dict[str, Any]:
 # ── Tasks ────────────────────────────────────────────────────────────────────
 
 
-def _task_for(call: Call, params: dict[str, Any]) -> mcp_tasks.TaskRecord:
+async def _task_for(call: Call, params: dict[str, Any]) -> mcp_tasks.TaskRecord:
     if not call.has_tasks:
         raise McpError(
             MISSING_CLIENT_CAPABILITY,
             "Missing required client capability",
             {"requiredCapabilities": {"extensions": {mcp_tasks.EXTENSION: {}}}},
         )
-    record = mcp_tasks.get(params.get("taskId"), call.subject)
+    record = await mcp_tasks.get(params.get("taskId"), call.subject)
     if record is None:
         raise McpError(INVALID_PARAMS, "Unknown task", {"taskId": params.get("taskId")})
     return record
@@ -748,15 +766,15 @@ async def _dispatch(call: Call, method: str, params: dict) -> dict[str, Any]:
     if method == "completion/complete":
         return await complete(call, params)
     if method == "tasks/get":
-        return _task_for(call, params).wire()
+        return (await _task_for(call, params)).wire()
     if method == "tasks/update":
-        _task_for(call, params)
+        await _task_for(call, params)
         # No task here ever asks for input — a destructive call is confirmed
         # before its task exists — so any response is to a key not
         # outstanding, which the extension says to ignore.
         return {}
     if method == "tasks/cancel":
-        mcp_tasks.cancel(_task_for(call, params))
+        await mcp_tasks.cancel(await _task_for(call, params))
         return {}
     raise McpError(METHOD_NOT_FOUND, f"Method not found: {method}")
 
@@ -898,7 +916,7 @@ async def handle_message(
                     "Accept: text/event-stream",
                 )
             try:
-                accepted = mcp_listen.accepted_filter(
+                accepted = await mcp_listen.accepted_filter(
                     params, subject=call.subject, has_tasks=call.has_tasks
                 )
             except mcp_listen.ListenError as exc:

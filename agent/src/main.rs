@@ -5,8 +5,11 @@
 //! *Already enrolled* — the identity directory holds a complete identity and
 //! the agent simply runs. No token is needed and none may be given.
 //!
-//! *Not yet enrolled* — a token, a trust bundle and its pin are required; the
-//! agent enrols once, writes the identity out, and then runs.
+//! *Not yet enrolled* — a token and the bundle's pin are required (the pin may
+//! be the one a `sp-join-v1.<pin>.<secret>` token embeds). With
+//! `--trust-bundle` the bundle is read from disk; without it the agent fetches
+//! it from the enrolment listener, checks it against the pin and only then
+//! sends the token. It enrols once, writes the identity out, and then runs.
 //!
 //! **An existing identity plus a token is refused, loudly.** Converging is not
 //! possible: a second enrolment mints a second uuid and orphans the first, so
@@ -36,7 +39,7 @@ use clap::Parser;
 
 use tokio::signal::unix::{signal, SignalKind};
 
-use spark_pulse_agent::{enroll, executor, identity, session};
+use spark_pulse_agent::{enroll, executor, identity, install, session};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -46,7 +49,9 @@ use spark_pulse_agent::{enroll, executor, identity, session};
     version = spark_pulse_agent::facts::AGENT_VERSION
 )]
 struct Args {
-    /// The control plane's session listener (mTLS).
+    /// The control plane's session listener (mTLS). A comma-separated list
+    /// names every control plane the agent may dial; it keeps the list in its
+    /// identity and learns more from the server.
     #[arg(
         long,
         value_name = "HOST:PORT",
@@ -54,7 +59,8 @@ struct Args {
     )]
     control: Option<String>,
 
-    /// The control plane's enrolment listener; required to enrol.
+    /// The control plane's enrolment listener; required to enrol. A
+    /// comma-separated list is tried in order, a standby being skipped.
     #[arg(long, value_name = "HOST:PORT", default_value = "")]
     enroll_target: String,
 
@@ -100,6 +106,12 @@ struct Args {
     #[arg(long)]
     enroll_only: bool,
 
+    /// Ask the control plane where the identity on disk stands and print one
+    /// word: accepted, awaiting, unknown, denied, expired or unreachable. What the join
+    /// installer asks before it reuses an identity (it needs --control).
+    #[arg(long)]
+    check_identity: bool,
+
     /// Log at DEBUG rather than INFO.
     #[arg(long)]
     verbose: bool,
@@ -119,15 +131,81 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// `spark-pulse-agent install` and `render` are subcommands with flags of their
+/// own; every other invocation is the agent itself, whose flags a unit and an
+/// installer already depend on, so they are told apart by the first word.
+#[derive(Parser, Debug)]
+#[command(name = "spark-pulse-agent")]
+struct InstallCli {
+    #[command(subcommand)]
+    command: InstallCommand,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum InstallCommand {
+    /// Install this agent for the current user: release, unit, sudoers
+    /// drop-ins, enrolment. `--dry-run --json` reports what it would do.
+    Install(Box<install::InstallArgs>),
+    /// Install the privileged helper's root services from an agent bundle.
+    /// Re-runs itself under sudo when it is not root.
+    InstallHelper(spark_pulse_agent::helper_install::InstallHelperArgs),
+    /// Stop and remove the agent this user installed; the identity is kept
+    /// unless `--remove-identity`.
+    Uninstall(install::UninstallArgs),
+    /// Print the text the installer would write, for the doctor to compare.
+    Render {
+        #[command(subcommand)]
+        what: install::RenderWhat,
+    },
+}
+
+fn run_subcommand(cli: InstallCli) -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("could not start the async runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = match cli.command {
+        InstallCommand::Install(args) => {
+            if rustls::crypto::ring::default_provider()
+                .install_default()
+                .is_err()
+            {
+                eprintln!("a rustls crypto provider was already installed");
+            }
+            runtime.block_on(install::run_install(*args))
+        }
+        InstallCommand::InstallHelper(args) => {
+            spark_pulse_agent::helper_install::run_install_helper(args)
+        }
+        InstallCommand::Uninstall(args) => install::run_uninstall(args),
+        InstallCommand::Render { what } => install::run_render(what),
+    };
+    ExitCode::from(code as u8)
+}
+
 fn main() -> ExitCode {
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("install") | Some("install-helper") | Some("uninstall") | Some("render")
+    ) {
+        return run_subcommand(InstallCli::parse());
+    }
     let args = Args::parse();
-    tracing_subscriber::fmt()
+    let builder = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| if args.verbose { "debug" } else { "info" }.into()),
         )
-        .with_target(false)
-        .init();
+        .with_target(false);
+    if args.enroll_only || args.check_identity {
+        // stdout is the node id the installer reads; logs must not mix into it.
+        builder.with_writer(std::io::stderr).init();
+    } else {
+        builder.init();
+    }
 
     // rustls 0.23 wants one process-wide provider chosen explicitly. Doing it
     // here rather than lazily means a build that somehow linked two providers
@@ -138,6 +216,16 @@ fn main() -> ExitCode {
     {
         tracing::debug!("a rustls crypto provider was already installed");
     }
+
+    // An agent unpacked by one too old to stage its helper does it itself.
+    std::thread::spawn(|| {
+        if let Ok(exe) = std::env::current_exe() {
+            executor::selfupdate::stage_own_bundle(
+                &exe,
+                std::path::Path::new(spark_pulse_agent::facts::HELPER_STAGE_DIR),
+            );
+        }
+    });
 
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
@@ -175,6 +263,19 @@ fn read_token(args: &Args) -> Result<String> {
     Ok(args.token.trim().to_string())
 }
 
+/// `--check-identity`: print where the identity in `directory` stands.
+async fn check_identity(args: &Args, directory: &std::path::Path) -> Result<()> {
+    let Some(control) = args.control.clone() else {
+        return Err(ConfigError("--control is required to check an identity".into()).into());
+    };
+    let (word, reason) = install::check_standing(&control, directory).await?;
+    if !reason.is_empty() {
+        eprintln!("{reason}");
+    }
+    println!("{word}");
+    Ok(())
+}
+
 async fn run(args: Args) -> Result<()> {
     let directory = args
         .dir
@@ -185,7 +286,19 @@ async fn run(args: Args) -> Result<()> {
         println!("epoch reset in {}", directory.display());
         return Ok(());
     }
+    if args.check_identity {
+        return check_identity(&args, &directory).await;
+    }
     let token = read_token(&args)?;
+    if let Some(control) = &args.control {
+        if spark_pulse_agent::endpoints::parse_list(control).is_empty() {
+            return Err(ConfigError(format!(
+                "--control {control:?} holds no usable host:port address \
+                 (a comma-separated list of host:port; an IPv6 host is bracketed)"
+            ))
+            .into());
+        }
+    }
 
     if args.rotate {
         if identity::AgentIdentity::load(&directory)?.is_some() {
@@ -233,20 +346,38 @@ async fn run(args: Args) -> Result<()> {
         (None, false) => {
             let target = if args.enroll_target.is_empty() {
                 bail!("--enroll-target is required to enrol")
+            } else if spark_pulse_agent::endpoints::parse_list(&args.enroll_target).is_empty() {
+                return Err(ConfigError(format!(
+                    "--enroll-target {:?} holds no usable host:port address",
+                    args.enroll_target
+                ))
+                .into());
             } else {
                 args.enroll_target.clone()
             };
-            let bundle_path = args
-                .trust_bundle
-                .clone()
-                .context("--trust-bundle is required to enrol")?;
-            let bundle = std::fs::read(&bundle_path)
-                .with_context(|| format!("reading {}", bundle_path.display()))?;
+            let pin = enroll::resolve_pin(&args.pin, &token)
+                .map_err(|message| anyhow::Error::new(ConfigError(message)))?;
+            let bundle = match (&args.trust_bundle, &pin) {
+                (Some(path), _) => {
+                    std::fs::read(path).with_context(|| format!("reading {}", path.display()))?
+                }
+                // No bundle on disk: fetch it from the enrolment listener and
+                // hold it to the pin before anything is sent.
+                (None, Some(pin)) => enroll::fetch_trust_bundle(&target, pin).await?,
+                (None, None) => {
+                    return Err(ConfigError(
+                        "--pin is required to enrol without --trust-bundle (or a \
+                         join token that embeds it)"
+                            .into(),
+                    )
+                    .into())
+                }
+            };
             enroll::enroll(enroll::Enrolment {
                 target: &target,
                 token: &token,
                 trust_bundle_pem: &bundle,
-                trust_bundle_pin: &args.pin,
+                trust_bundle_pin: pin.as_deref().unwrap_or(""),
                 directory: &directory,
                 requested_name: &args.name,
                 docker_version: String::new(),
@@ -306,4 +437,20 @@ async fn run(args: Args) -> Result<()> {
 
     agent.run_forever(rx).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enrolment_flags_parse_with_and_without_a_trust_bundle() {
+        let base = ["agent", "--control", "a:1", "--enroll-target", "a:2,b:2"];
+        let without = Args::try_parse_from(base).expect("no --trust-bundle");
+        assert!(without.trust_bundle.is_none());
+        let with = Args::try_parse_from(base.iter().copied().chain(["--trust-bundle", "ca.pem"]))
+            .expect("--trust-bundle");
+        assert_eq!(with.trust_bundle, Some(PathBuf::from("ca.pem")));
+        assert_eq!(with.enroll_target, "a:2,b:2");
+    }
 }

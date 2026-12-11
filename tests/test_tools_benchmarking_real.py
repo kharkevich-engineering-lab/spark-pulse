@@ -203,10 +203,11 @@ class _FakeBenchyRun:
     the real tool does, and answers with the exit code it was given.
     """
 
-    def __init__(self, report=None, returncode=0, stderr="", exc=None):
+    def __init__(self, report=None, returncode=0, stderr="", exc=None, stdout=""):
         self.report = report if report is not None else _benchy_report()
         self.returncode = returncode
         self.stderr = stderr
+        self.stdout = stdout
         self.exc = exc
         self.calls: list[list[str]] = []
 
@@ -222,7 +223,7 @@ class _FakeBenchyRun:
             with open(out, "w", encoding="utf-8") as fh:
                 _json.dump(self.report, fh)
         return _subprocess.CompletedProcess(
-            cmd, self.returncode, stdout="", stderr=self.stderr
+            cmd, self.returncode, stdout=self.stdout, stderr=self.stderr
         )
 
 
@@ -388,6 +389,96 @@ class TestExecuteBenchmark:
         assert _argv_value(cmd, "--runs") == "3"
         assert _argv_list(cmd, "--concurrency") == ["1", "4"]
 
+    def test_a_run_on_a_peer_is_driven_at_the_peers_address(
+        self, store, benchy_run, monkeypatch
+    ):
+        """Rank zero serves the API on its own node. Driven on loopback, a run
+        on a peer measured whatever held the same port on the control node."""
+        fake = benchy_run()
+        monkeypatch.setattr(
+            tools_pkg.deploy_dispatch,
+            "get_deployment",
+            lambda _id: {
+                "id": "dep-1",
+                "port": 8001,
+                "model": "Qwen/Qwen3-30B",
+                "nodes": ["10.0.0.11"],
+                "ranks": [{"rank": 0, "node": "10.0.0.11", "is_head": True}],
+            },
+        )
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        (cmd,) = fake.calls
+        assert _argv_value(cmd, "--base-url") == "http://10.0.0.11:8001/v1"
+
+    def test_the_request_names_the_run_as_its_server_answers_to_it(
+        self, store, benchy_run, monkeypatch
+    ):
+        """A recipe that sets `--served-model-name` is served under that name
+        only: asked for the repository id, vLLM answers 404 and nothing runs."""
+        fake = benchy_run()
+        monkeypatch.setattr(
+            tools_pkg.deploy_dispatch,
+            "get_deployment",
+            lambda _id: {
+                "id": "dep-1",
+                "port": 8001,
+                "model": "Qwen/Qwen3-30B",
+                "served_model": "qwen3-30b-fast",
+            },
+        )
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        (cmd,) = fake.calls
+        assert _argv_value(cmd, "--model") == "Qwen/Qwen3-30B"
+        assert _argv_value(cmd, "--served-model-name") == "qwen3-30b-fast"
+
+    def test_a_run_served_under_its_repository_id_names_it_once(
+        self, store, benchy_run, monkeypatch
+    ):
+        fake = benchy_run()
+        monkeypatch.setattr(
+            tools_pkg.deploy_dispatch,
+            "get_deployment",
+            lambda _id: {
+                "id": "dep-1",
+                "port": 8001,
+                "model": "Qwen/Qwen3-30B",
+                "served_model": "Qwen/Qwen3-30B",
+            },
+        )
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        (cmd,) = fake.calls
+        assert "--served-model-name" not in cmd
+
+    def test_a_run_on_this_machine_is_still_driven_on_loopback(
+        self, store, benchy_run, monkeypatch
+    ):
+        fake = benchy_run()
+        monkeypatch.setattr(
+            tools_pkg.deploy_dispatch,
+            "get_deployment",
+            lambda _id: {
+                "id": "dep-1",
+                "port": 8001,
+                "nodes": None,
+                "ranks": [{"rank": 0, "node": "", "is_head": True}],
+            },
+        )
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        (cmd,) = fake.calls
+        assert _argv_value(cmd, "--base-url") == "http://127.0.0.1:8001/v1"
+
     def test_the_summary_excludes_context_prefill_phases(self, store, benchy_run):
         prefill = {
             "concurrency": 1,
@@ -438,6 +529,56 @@ class TestExecuteBenchmark:
         assert stored["status"] == "error"
         assert "exited 2" in stored["results"]["error"]
         assert "connection refused" in stored["results"]["error"]
+
+    def test_the_reason_the_tool_printed_on_stdout_is_in_the_error(
+        self, store, benchy_run
+    ):
+        """vLLM answered 404 for a model name it does not serve; the tool said
+        so on stdout and its libraries warned on stderr. With the end of
+        stderr alone, every failed benchmark on the cluster read as a
+        deprecation warning."""
+        benchy_run(
+            returncode=1,
+            stdout="Testing model\nError: 404 The model `org/repo` does not exist.\n",
+            stderr="DeprecationWarning: pkg_resources is deprecated\n",
+        )
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        error = _on_disk(store)[0]["results"]["error"]
+        assert "exited 1" in error
+        assert "404 The model `org/repo` does not exist." in error
+        # Both streams, the tool's own words first.
+        assert error.index("404") < error.index("DeprecationWarning")
+
+    def test_a_tool_that_printed_nothing_still_says_how_it_ended(
+        self, store, benchy_run
+    ):
+        benchy_run(returncode=137)
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        stored = _on_disk(store)[0]
+        assert stored["status"] == "error"
+        assert "exited 137" in stored["results"]["error"]
+
+    def test_a_tool_that_outlives_its_timeout_is_an_error_that_says_how_long(
+        self, store, benchy_run
+    ):
+        import subprocess
+
+        fake = benchy_run(exc=subprocess.TimeoutExpired(cmd="llama_benchy", timeout=90))
+        record = benchmarking.create_benchmark("dep-1", params={"timeout": 90})
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        stored = _on_disk(store)[0]
+        assert len(fake.calls) == 1
+        assert stored["status"] == "error"
+        assert stored["results"]["error"] == "llama-benchy did not finish within 90s"
+        assert stored["completed_at"] is not None
 
     def test_propagates_keyboard_interrupt_and_leaves_the_record_running(
         self, store, benchy_run

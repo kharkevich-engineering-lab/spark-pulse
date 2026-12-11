@@ -656,7 +656,13 @@ class TestDoctor:
         captured = {}
 
         async def fake_diagnose(
-            server, node_id, *, access=None, connector=None, tunings=()
+            server,
+            node_id,
+            *,
+            access=None,
+            connector=None,
+            tunings=(),
+            auth_enabled=False,
         ):
             captured["node_id"] = node_id
             captured["access"] = access
@@ -695,7 +701,13 @@ class TestDoctor:
         seen = {}
 
         async def fake_diagnose(
-            server, node_id, *, access=None, connector=None, tunings=()
+            server,
+            node_id,
+            *,
+            access=None,
+            connector=None,
+            tunings=(),
+            auth_enabled=False,
         ):
             seen["access"] = access
             return node_doctor.DoctorReport(node_id=node_id)
@@ -711,7 +723,13 @@ class TestDoctor:
         from spark_pulse.agent import doctor as node_doctor
 
         async def fake_diagnose(
-            server, node_id, *, access=None, connector=None, tunings=()
+            server,
+            node_id,
+            *,
+            access=None,
+            connector=None,
+            tunings=(),
+            auth_enabled=False,
         ):
             # The report carries the internal target id, which for the control
             # node is not the registry id the caller clicked.
@@ -744,6 +762,12 @@ class TestDoctor:
             tunings=(),
             apply=(),
             restore=(),
+            fixes=(),
+            unfixes=(),
+            install_helper=False,
+            auth_enabled=False,
+            force=(),
+            progress=None,
         ):
             seen["node_id"] = node_id
             seen["named"] = (list(apply), list(restore))
@@ -793,6 +817,36 @@ class TestDoctor:
         assert seen["restore"] == ["bluetooth"]
         assert seen["tunings"] == ["desktop"]
 
+    async def test_treat_installs_the_helper_only_when_apply_names_it(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.agent import doctor as node_doctor
+
+        seen = {}
+
+        async def fake_treat(server, node_id, *, access, **kwargs):
+            seen.update(kwargs)
+            return node_doctor.DoctorReport(node_id=node_id)
+
+        monkeypatch.setattr(node_doctor, "treat", fake_treat)
+        await client.post(f"/api/nodes/{PEER_ID}/doctor", json={})
+        assert seen["install_helper"] is False
+        # `force` names the checks the operator decides about, none by default.
+        assert seen["force"] == []
+        await client.post(
+            f"/api/nodes/{PEER_ID}/doctor", json={"force": ["docker-socket"]}
+        )
+        assert seen["force"] == ["docker-socket"]
+        bad = await client.post(f"/api/nodes/{PEER_ID}/doctor", json={"force": True})
+        assert bad.status_code == 400
+        response = await client.post(
+            f"/api/nodes/{PEER_ID}/doctor", json={"apply": ["helper"]}
+        )
+        assert response.status_code == 200, response.text
+        assert seen["install_helper"] is True
+        # It is the helper, not a clean-up: no tuning is applied by naming it.
+        assert seen["apply"] == []
+
     async def test_treat_refuses_a_clean_up_it_does_not_know(self, client, running):
         response = await client.post(
             f"/api/nodes/{PEER_ID}/doctor", json={"apply": ["avahi"]}
@@ -825,13 +879,466 @@ class TestDoctor:
         await client.get(f"/api/nodes/{PEER_ID}/doctor")
         assert seen["tunings"] == ["desktop", "snapd"]
 
-    async def test_treat_a_node_without_an_ssh_user_is_a_400(self, client, running):
+    async def test_treat_a_node_without_an_ssh_user_is_not_refused(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.agent import doctor as node_doctor
+
+        seen = {}
+
+        async def fake_treat(server, node_id, *, access, **kwargs):
+            seen["access"] = access
+            return node_doctor.DoctorReport(node_id=node_id)
+
+        monkeypatch.setattr(node_doctor, "treat", fake_treat)
         mock_registry.update_node(PEER_ID, ssh_user="")
         response = await client.post(f"/api/nodes/{PEER_ID}/doctor", json={})
-        assert response.status_code == 400
-        assert "no SSH user" in response.json()["detail"]
+        assert response.status_code == 200, response.text
+        assert seen["access"] is None, "the helper needs no SSH user"
 
-    async def test_the_control_node_is_not_treated_over_ssh(self, client, running):
+    async def test_the_control_node_is_treated_like_a_peer(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.agent import doctor as node_doctor
+
+        seen = {}
+
+        async def fake_treat(server, node_id, *, access, **kwargs):
+            seen["node_id"] = node_id
+            seen["access"] = access
+            return node_doctor.DoctorReport(node_id=node_id)
+
+        monkeypatch.setattr(node_doctor, "treat", fake_treat)
         response = await client.post(f"/api/nodes/{CONTROL_ID}/doctor", json={})
-        assert response.status_code == 400
-        assert "control plane" in response.json()["detail"]
+        assert response.status_code == 200, response.text
+        assert seen["access"] is None
+
+
+# ── The helper rides along with the browser onboarding (#250) ───────────────
+
+
+async def _install_body(client):
+    return {
+        "username": USER,
+        "auth": "password",
+        "password": PASSWORD,
+        "sudo_password": SUDO_PASSWORD,
+        "host_key_fingerprint": await host_key(client),
+        "control_host": "127.0.0.1",
+    }
+
+
+async def test_the_browser_onboarding_installs_the_helper_when_one_is_shipped(
+    client, running, fleet_hooks, tmp_path, monkeypatch
+):
+    from spark_pulse.agent import bootstrap
+
+    built = tmp_path / "helper"
+    built.write_bytes(b"fake helper")
+    monkeypatch.setattr(bootstrap, "helper_binary", lambda _target: built)
+    # The bundle is what carries the helper to the node now (#361).
+    from spark_pulse.agent.bundle import build_bundle, host_target
+
+    stand_in = tmp_path / "agent"
+    stand_in.write_bytes(b"#!/bin/sh\nexit 0\n")
+    shipped = build_bundle(target=host_target(), binary=stand_in, helper=built)
+    monkeypatch.setattr(onboarding, "bundle_factory", lambda: shipped)
+    node = fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+
+    response = await client.post(
+        f"/api/nodes/{PEER_ID}/install", json=await _install_body(client)
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["helper"]["status"] == "installed"
+    assert node.exists("/etc/systemd/system/spark-pulse-helper.socket")
+    assert node.exists("/etc/systemd/system/spark-pulse-actions.socket")
+
+
+async def test_the_browser_onboarding_reports_a_skipped_helper_with_its_reason(
+    client, running, fleet_hooks, tmp_path, monkeypatch
+):
+    from spark_pulse.agent import bootstrap
+
+    monkeypatch.setattr(bootstrap, "helper_binary", lambda _target: None)
+    fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+
+    response = await client.post(
+        f"/api/nodes/{PEER_ID}/install", json=await _install_body(client)
+    )
+    assert response.status_code == 200, response.text
+    helper = response.json()["helper"]
+    assert helper["status"] == "skipped" and helper["reason"]
+
+
+async def test_force_helper_is_read_from_the_request_and_passed_to_the_installer(
+    client, running, fleet_hooks, tmp_path, monkeypatch
+):
+    seen = {}
+
+    async def fake_install(server, **kwargs):
+        seen.update(kwargs)
+        from spark_pulse.agent.bootstrap import InstallReport
+
+        return InstallReport(host=kwargs["host"], username=kwargs["username"])
+
+    monkeypatch.setattr(onboarding, "install_agent", fake_install)
+    fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+    body = await _install_body(client)
+
+    await client.post(f"/api/nodes/{PEER_ID}/install", json=body)
+    assert seen["force_helper"] is False and seen["install_helper"] is True
+
+    await client.post(
+        f"/api/nodes/{PEER_ID}/install", json={**body, "force_helper": True}
+    )
+    assert seen["force_helper"] is True
+
+
+async def test_a_control_only_install_dials_the_advertised_address(
+    client, agent_server, fleet_hooks, tmp_path, monkeypatch
+):
+    """With no control row (#279) the node dials the address this machine advertises."""
+    from spark_pulse import tools
+
+    monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+    mock_registry.reset()
+    assert mock_registry.self_node() is None
+    monkeypatch.setattr(tools.discovery, "detect_local_ip", lambda: "127.0.0.1")
+
+    seen = {}
+    real = onboarding.onboard
+
+    async def spy(*args, **kwargs):
+        seen["control_host"] = kwargs.get("control_host")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(onboarding, "onboard", spy)
+    runtime = ControlPlaneRuntime(agent_server, asyncio.get_running_loop())
+    with agent_runtime.use(runtime):
+        fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+        fingerprint = await host_key(client)
+        response = await client.post(
+            f"/api/nodes/{PEER_ID}/install",
+            json={
+                "username": USER,
+                "auth": "password",
+                "password": PASSWORD,
+                "sudo_password": SUDO_PASSWORD,
+                "host_key_fingerprint": fingerprint,
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert seen["control_host"] == "127.0.0.1"
+
+
+async def test_a_control_only_install_with_no_address_at_all_is_a_400(
+    client, agent_server, fleet_hooks, tmp_path, monkeypatch
+):
+    from spark_pulse import tools
+
+    monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+    mock_registry.reset()
+    monkeypatch.setattr(tools.discovery, "detect_local_ip", lambda: None)
+    runtime = ControlPlaneRuntime(agent_server, asyncio.get_running_loop())
+    with agent_runtime.use(runtime):
+        fleet_hooks.add(peer_node(tmp_path))
+        fingerprint = await host_key(client)
+        response = await client.post(
+            f"/api/nodes/{PEER_ID}/install",
+            json={
+                "username": USER,
+                "auth": "password",
+                "password": PASSWORD,
+                "host_key_fingerprint": fingerprint,
+            },
+        )
+    assert response.status_code == 400
+    assert "no address" in response.json()["detail"]
+
+
+# ── The doctor's history (#272) ──────────────────────────────────────────────
+
+
+def _fake_report(node_id, status="broken"):
+    from spark_pulse.agent import doctor as node_doctor
+
+    report = node_doctor.DoctorReport(node_id=node_id)
+    report.add(node_doctor.Finding("linger", status, "linger is " + status, "ssh"))
+    return report
+
+
+async def test_a_treat_and_a_read_leave_history_that_the_route_serves(
+    client, running, monkeypatch
+):
+    from spark_pulse.agent import doctor as node_doctor
+
+    async def fake_diagnose(server, node_id, **kwargs):
+        return _fake_report(node_id)
+
+    async def fake_treat(server, node_id, *, sudo_password_prompt=None, **kwargs):
+        password = await sudo_password_prompt("?")
+        report = _fake_report(node_id, "ok")
+        report.repairs.append(
+            node_doctor.Repair(
+                "linger", "enable-linger", True, f"via {password}", "helper"
+            )
+        )
+        return report
+
+    monkeypatch.setattr(node_doctor, "diagnose", fake_diagnose)
+    monkeypatch.setattr(node_doctor, "treat", fake_treat)
+    await client.get(f"/api/nodes/{PEER_ID}/doctor")
+    await client.post(f"/api/nodes/{PEER_ID}/doctor", json={"sudo_password": "s3cret"})
+
+    response = await client.get(f"/api/nodes/{PEER_ID}/doctor/history")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [e["kind"] for e in body["events"]] == ["repair", "treat", "diagnose"]
+    repair = body["events"][0]
+    assert (repair["via"], repair["applied"], repair["trigger"]) == (
+        "helper",
+        True,
+        "manual",
+    )
+    assert "s3cret" not in response.text
+    assert body["max_per_node"] == 500 and body["retention_days"] == 90
+
+    limited = (await client.get(f"/api/nodes/{PEER_ID}/doctor/history?limit=1")).json()
+    assert len(limited["events"]) == 1 and limited["total"] == 3
+    assert (await client.get("/api/nodes/nope/doctor/history")).status_code == 404
+
+
+async def test_a_failing_history_write_does_not_fail_the_doctor(
+    client, running, monkeypatch
+):
+    from spark_pulse.agent import doctor as node_doctor
+    from spark_pulse.tools import doctor_history
+
+    async def fake_diagnose(server, node_id, **kwargs):
+        return _fake_report(node_id)
+
+    def boom(*a, **k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(node_doctor, "diagnose", fake_diagnose)
+    monkeypatch.setattr(doctor_history, "session_scope", boom)
+    assert (await client.get(f"/api/nodes/{PEER_ID}/doctor")).status_code == 200
+
+
+async def test_removing_a_node_removes_its_doctor_history(client, running):
+    from spark_pulse.tools import doctor_history
+
+    doctor_history.record_transition(PEER_ID, "c", "ok", "broken")
+    assert doctor_history.history(PEER_ID)["total"] == 1
+    assert (await client.delete(f"/api/nodes/{PEER_ID}")).status_code == 200
+    assert doctor_history.history(PEER_ID)["total"] == 0
+
+
+async def test_a_treat_that_raises_is_still_recorded(client, running, monkeypatch):
+    from spark_pulse.agent import doctor as node_doctor
+    from spark_pulse.agent.bootstrap import BootstrapError
+    from spark_pulse.tools import doctor_history
+
+    async def fake_treat(server, node_id, **kwargs):
+        raise BootstrapError("the node dropped mid-repair")
+
+    monkeypatch.setattr(node_doctor, "treat", fake_treat)
+    response = await client.post(f"/api/nodes/{PEER_ID}/doctor", json={})
+    assert response.status_code == 502
+    row = doctor_history.history(PEER_ID)["events"][0]
+    assert row["kind"] == "treat" and "dropped mid-repair" in row["detail"]
+
+
+def test_an_mcp_call_is_attributed_to_the_principal_it_carries(monkeypatch):
+    from types import SimpleNamespace
+
+    from spark_pulse import mcp_auth
+    from spark_pulse.routers.nodes import _caller
+
+    monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
+    principal = {"sub": "op-1", "email": "op-1@example.test"}
+    request = SimpleNamespace(
+        state=SimpleNamespace(user=principal),
+        headers=mcp_auth.internal_headers(principal),
+    )
+    assert _caller(request) == {"trigger": "mcp", "principal": "op-1@example.test"}
+    monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "false")
+    assert _caller(request)["principal"] == ""
+
+
+async def test_a_treat_that_never_reached_the_node_says_nothing_was_changed(
+    client, running, monkeypatch
+):
+    from spark_pulse.agent import doctor as node_doctor
+    from spark_pulse.agent.bootstrap_transport import Unreachable
+    from spark_pulse.tools import doctor_history
+
+    async def fake_treat(server, node_id, *, progress=None, **kwargs):
+        progress["steps_started"] = False  # only reads had run
+        raise Unreachable("connection refused")
+
+    monkeypatch.setattr(node_doctor, "treat", fake_treat)
+    assert (
+        await client.post(f"/api/nodes/{PEER_ID}/doctor", json={})
+    ).status_code == 502
+    row = doctor_history.history(PEER_ID)["events"][0]
+    assert "nothing was changed" in row["detail"]
+
+
+async def test_a_stalled_history_write_does_not_hold_the_dialog(
+    client, running, monkeypatch
+):
+    import threading
+
+    from spark_pulse.agent import doctor as node_doctor
+    from spark_pulse.routers import nodes as nodes_router
+    from spark_pulse.tools import doctor_history
+
+    async def fake_diagnose(server, node_id, **kwargs):
+        return node_doctor.DoctorReport(node_id=node_id)
+
+    release = threading.Event()
+
+    def stuck(*args, **kwargs):
+        release.wait(5)
+        return False
+
+    monkeypatch.setattr(node_doctor, "diagnose", fake_diagnose)
+    monkeypatch.setattr(doctor_history, "record_diagnose", stuck)
+    monkeypatch.setattr(nodes_router, "HISTORY_WRITE_SECONDS", 0.05)
+    try:
+        response = await asyncio.wait_for(
+            client.get(f"/api/nodes/{PEER_ID}/doctor"), timeout=3
+        )
+        assert response.status_code == 200
+    finally:
+        release.set()
+
+
+async def test_a_doctor_call_over_mcp_with_auth_on_is_attributed(
+    client, running, monkeypatch
+):
+    from spark_pulse import oauth_store
+    from spark_pulse.agent import doctor as node_doctor
+    from spark_pulse.tools import doctor_history
+
+    async def fake_diagnose(server, node_id, **kwargs):
+        report = node_doctor.DoctorReport(node_id=node_id)
+        report.add(node_doctor.Finding("unit", "broken", "down", channel="agent"))
+        return report
+
+    monkeypatch.setattr(node_doctor, "diagnose", fake_diagnose)
+    monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
+    token = oauth_store.issue_tokens(
+        client_id="sp-test",
+        scope="mcp",
+        resource="http://test/mcp",
+        user={"sub": "op-1", "email": "op-1@example.test"},
+    )["access_token"]
+    modern = "2026-07-28"
+    response = await client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "diagnose_node",
+                "arguments": {"node_id": PEER_ID},
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": modern,
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "1"},
+                },
+            },
+        },
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": modern,
+            "Mcp-Method": "tools/call",
+            "Mcp-Name": "diagnose_node",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["result"]["isError"] is False
+    row = doctor_history.history(PEER_ID)["events"][0]
+    assert row["trigger"] == "mcp" and row["principal"] == "op-1@example.test"
+
+
+async def test_a_treat_that_never_said_how_far_it_got_may_have_changed_the_node(
+    client, running, monkeypatch
+):
+    from spark_pulse.agent import doctor as node_doctor
+    from spark_pulse.agent.bootstrap_transport import Unreachable
+    from spark_pulse.tools import doctor_history
+
+    async def fake_treat(server, node_id, **kwargs):
+        raise Unreachable("connection dropped")
+
+    monkeypatch.setattr(node_doctor, "treat", fake_treat)
+    assert (
+        await client.post(f"/api/nodes/{PEER_ID}/doctor", json={})
+    ).status_code == 502
+    row = doctor_history.history(PEER_ID)["events"][0]
+    assert "may have been changed" in row["detail"]
+
+
+async def test_a_treat_dropped_after_its_first_step_may_have_changed_the_node(
+    client, running, monkeypatch
+):
+    from spark_pulse.agent import doctor as node_doctor
+    from spark_pulse.agent.bootstrap_transport import Unreachable
+    from spark_pulse.tools import doctor_history
+
+    async def fake_treat(server, node_id, *, progress=None, **kwargs):
+        progress["steps_started"] = True
+        raise Unreachable("connection dropped")
+
+    monkeypatch.setattr(node_doctor, "treat", fake_treat)
+    assert (
+        await client.post(f"/api/nodes/{PEER_ID}/doctor", json={})
+    ).status_code == 502
+    row = doctor_history.history(PEER_ID)["events"][0]
+    assert "may have been changed" in row["detail"]
+    assert "nothing was changed" not in row["detail"]
+
+
+async def test_a_reading_arriving_during_a_pending_write_is_written_after_it(
+    client, running, monkeypatch
+):
+    import threading
+
+    from spark_pulse.agent import doctor as node_doctor
+    from spark_pulse.routers import nodes as nodes_router
+    from spark_pulse.tools import doctor_history
+
+    readings = iter(["first", "second"])
+
+    async def fake_diagnose(server, node_id, **kwargs):
+        report = node_doctor.DoctorReport(node_id=node_id)
+        report.host = next(readings)
+        return report
+
+    written: list[str] = []
+    release = threading.Event()
+
+    def record(node_id, payload, **kwargs):
+        if not written:
+            release.wait(5)
+        written.append(payload["host"])
+        return True
+
+    monkeypatch.setattr(node_doctor, "diagnose", fake_diagnose)
+    monkeypatch.setattr(doctor_history, "record_diagnose", record)
+    monkeypatch.setattr(nodes_router, "HISTORY_WRITE_SECONDS", 0.05)
+    try:
+        assert (await client.get(f"/api/nodes/{PEER_ID}/doctor")).status_code == 200
+        assert (await client.get(f"/api/nodes/{PEER_ID}/doctor")).status_code == 200
+    finally:
+        release.set()
+    for _ in range(100):
+        if len(written) == 2:
+            break
+        await asyncio.sleep(0.05)
+    assert written == ["first", "second"]

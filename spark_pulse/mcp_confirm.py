@@ -9,7 +9,9 @@ Round-Trip Requests).
 
 The ``requestState`` is what makes the retry trustworthy, since the spec
 makes it attacker-controlled input. It is signed with a key that never leaves
-this process, and it binds:
+the control plane (a per-process random one, or in HA mode the cluster key's
+``confirmation`` subkey, so any replica can verify what another minted), and it
+binds:
 
 * **who** — the caller's subject, so one client's approval cannot be replayed
   by another;
@@ -17,7 +19,11 @@ this process, and it binds:
   ``delete_model`` for one model does not delete another;
 * **when** — five minutes, after which it is refused;
 * **once** — a nonce consumed on use, because deleting is the kind of thing
-  the spec says must be enforced single-use server-side.
+  the spec says must be enforced single-use server-side. The spent nonces are
+  rows (``mcp_confirm_used``), inserted under a primary key, so two replicas
+  cannot both spend one confirmation (#316). Outside HA mode there is one
+  process, so the spent nonces are a dict in memory and the table is never
+  touched.
 
 A client that declares no elicitation (and every 2025 client, whose
 elicitation was a server-initiated request this server does not make) gets the
@@ -32,18 +38,61 @@ import hashlib
 import hmac
 import json
 import secrets
+import threading
 import time
+from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy import Float, String, delete
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Mapped, mapped_column
+
+from spark_pulse import cluster, db
 from spark_pulse.mcp_tools import Tool
 
-#: Signs every requestState. Restart and outstanding confirmations lapse.
+#: Signs every requestState outside HA mode. Restart and outstanding
+#: confirmations lapse. (``mcp_auth._INTERNAL_TOKEN`` stays per process on
+#: purpose: it authenticates only the in-process call, and deriving it would
+#: turn a per-process secret into a permanent bearer credential for /api/*.)
 _KEY = secrets.token_bytes(32)
 STATE_SECONDS = 300
 INPUT_KEY = "confirm"
 
-#: Nonces already used, with when they expire.
-_used: dict[str, float] = {}
+
+class UsedNonce(db.Base):
+    """A confirmation already spent: the digest of its nonce and its expiry."""
+
+    __tablename__ = "mcp_confirm_used"
+
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[float] = mapped_column(Float, index=True, default=0.0)
+
+
+def _signing_key(cluster_key: bytes | None) -> bytes:
+    """The signing key: the cluster's subkey in HA mode, else this process's.
+
+    ``cluster_key`` is what ``cluster.ha_key()`` answered, read once by the
+    caller, which uses the same answer for everything else it does in HA mode.
+    """
+    if cluster_key is None:
+        return _KEY
+    return cluster.subkey("confirmation", key=cluster_key)
+
+
+def _nonce_digest(nonce: Any) -> str:
+    return hashlib.sha256(str(nonce).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Verified:
+    """A state :func:`read_state` accepted, with the HA decision it made.
+
+    Not a payload dict, so nothing can re-sign it: it exists only to be handed
+    to :func:`consume`, which spends the nonce in the store this checked.
+    """
+
+    payload: dict[str, Any]
+    ha: bool
 
 
 class StateError(ValueError):
@@ -84,18 +133,28 @@ def _unb64(text: str) -> bytes:
 
 def sign_state(payload: dict[str, Any]) -> str:
     body = _b64(json.dumps(payload, sort_keys=True).encode())
-    mac = _b64(hmac.new(_KEY, body.encode(), hashlib.sha256).digest())
+    mac = _b64(
+        hmac.new(_signing_key(cluster.ha_key()), body.encode(), hashlib.sha256).digest()
+    )
     return f"{body}.{mac}"
 
 
 def read_state(
     state: Any, *, tool: Tool, args: dict[str, Any], subject: str
-) -> dict[str, Any]:
-    """The verified payload of ``state`` for this call. Raises StateError."""
+) -> Verified:
+    """The verified state for this call. Raises StateError.
+
+    HA is decided here, once, and :func:`consume` spends the nonce in the same
+    store (#416); the key file changing between the two cannot check it in one
+    place and spend it in the other.
+    """
     if not isinstance(state, str) or state.count(".") != 1:
         raise StateError("requestState is not one this server issued")
     body, mac = state.split(".")
-    expected = _b64(hmac.new(_KEY, body.encode(), hashlib.sha256).digest())
+    ha_key = cluster.ha_key()
+    expected = _b64(
+        hmac.new(_signing_key(ha_key), body.encode(), hashlib.sha256).digest()
+    )
     if not hmac.compare_digest(mac, expected):
         raise StateError("requestState is not one this server issued")
     try:
@@ -108,21 +167,71 @@ def read_state(
         raise StateError("requestState was issued for a different call")
     if float(payload.get("exp", 0)) < time.time():
         raise StateError("requestState expired; call the tool again")
-    _sweep()
-    if payload.get("nonce") in _used:
+    ha = ha_key is not None
+    if _is_spent(_nonce_digest(payload.get("nonce")), ha=ha):
         raise StateError("requestState was already used; call the tool again")
-    return payload
+    return Verified(payload, ha)
 
 
-def _sweep(now: float | None = None) -> None:
+#: Expired rows are swept at most this often (a write path, so cheap enough).
+SWEEP_SECONDS = 60.0
+_last_sweep = 0.0
+
+
+#: Spent nonces outside HA mode: digest -> expiry. One process, so no table.
+_spent: dict[str, float] = {}
+_spent_lock = threading.Lock()
+
+
+def _is_ha() -> bool:
+    return cluster.ha_key() is not None
+
+
+def _is_spent(digest: str, *, ha: bool | None = None) -> bool:
+    if not (_is_ha() if ha is None else ha):
+        with _spent_lock:
+            return digest in _spent
+    with db.session_scope() as session:
+        return session.get(UsedNonce, digest) is not None
+
+
+def _sweep(
+    now: float | None = None, *, force: bool = False, ha: bool | None = None
+) -> None:
+    global _last_sweep
     now = time.time() if now is None else now
-    for nonce, expires in list(_used.items()):
-        if expires < now:
-            _used.pop(nonce, None)
+    if not force and now - _last_sweep < SWEEP_SECONDS:
+        return
+    _last_sweep = now
+    with _spent_lock:
+        for digest in [d for d, exp in _spent.items() if exp < now]:
+            del _spent[digest]
+    if _is_ha() if ha is None else ha:
+        with db.session_scope() as session:
+            session.execute(delete(UsedNonce).where(UsedNonce.expires_at < now))
 
 
-def consume(payload: dict[str, Any]) -> None:
-    _used[str(payload["nonce"])] = float(payload["exp"])
+def consume(verified: Verified) -> None:
+    """Spend the confirmation. The primary key makes it once across replicas:
+    the insert that loses the race raises, and nothing runs. The store is the
+    one :func:`read_state` checked (``verified.ha``)."""
+    payload, ha = verified.payload, verified.ha
+    _sweep(ha=ha)
+    digest = _nonce_digest(payload["nonce"])
+    # Kept past the state's own expiry by one more window, so clock skew
+    # between replicas cannot make a spent nonce look new.
+    expires = float(payload["exp"]) + STATE_SECONDS
+    if not ha:
+        with _spent_lock:
+            if digest in _spent:
+                raise StateError("requestState was already used; call the tool again")
+            _spent[digest] = expires
+        return
+    try:
+        with db.session_scope() as session:
+            session.add(UsedNonce(digest=digest, expires_at=expires))
+    except IntegrityError:
+        raise StateError("requestState was already used; call the tool again") from None
 
 
 def describe(tool: Tool, args: dict[str, Any]) -> str:

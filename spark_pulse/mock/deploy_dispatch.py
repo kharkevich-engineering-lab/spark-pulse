@@ -7,6 +7,7 @@ complete and ``tools.deploy_dispatch`` resolves in both modes.
 """
 
 from spark_pulse.tools.deploy_dispatch import (
+    check_liveness as check_liveness,
     create_deployment as create_deployment,
     delete_deployment as delete_deployment,
     get_deployment as get_deployment,

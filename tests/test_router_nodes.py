@@ -45,12 +45,22 @@ class TestList:
             "last_seen",
         ):
             assert key in node
-        assert node["infiniband_interfaces"] == ["ib0", "ib1"]
+        assert node["infiniband_interfaces"] == ["rocep1s0f0", "rocep1s0f1"]
         assert node["state"] in ("healthy", "unknown", "dead")
 
     def test_one_node_by_id(self, client):
         node = client.get("/api/nodes").json()[0]
-        assert client.get(f"/api/nodes/{node['id']}").json() == node
+        one = client.get(f"/api/nodes/{node['id']}").json()
+        # Every response that carried the sweep's verdict still does.
+        assert one == node and "health" in one
+
+    def test_an_update_response_carries_the_health_verdict(self, client):
+        node = client.get("/api/nodes").json()[0]
+        updated = client.patch(
+            f"/api/nodes/{node['id']}", json={"schedulable": node["schedulable"]}
+        )
+        assert updated.status_code == 200
+        assert "health" in updated.json()
 
     def test_an_unknown_id_is_a_404(self, client):
         assert client.get("/api/nodes/nope").status_code == 404
@@ -198,3 +208,21 @@ class TestDiagnostics:
         finding = next(f for f in findings if f["code"] == "interface_no_link_local")
         assert "ib0" in finding["summary"]
         assert "netplan" in finding["remedy"]
+
+
+class TestControlOnly:
+    """`control_plane.agent: off`: a registry with no control row (#279)."""
+
+    @pytest.fixture(autouse=True)
+    def off(self, monkeypatch):
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        mock_registry.reset()
+
+    def test_the_list_holds_peers_and_no_control_node(self, client):
+        nodes = client.get("/api/nodes").json()
+        assert nodes and not any(n["is_control_plane"] for n in nodes)
+
+    def test_the_doctor_reads_a_peer(self):
+        with TestClient(create_app()) as live:
+            peer = live.get("/api/nodes").json()[0]["id"]
+            assert live.get(f"/api/nodes/{peer}/doctor").status_code == 200

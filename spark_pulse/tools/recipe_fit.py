@@ -20,7 +20,8 @@ The verdict is one of three:
   platforms.
 
 * ``tight`` — it runs, but its weights and the engine's overhead come within
-  10% of a node's memory (#173).
+  10% of a node's memory (#173). A recipe that states what a run takes
+  (``memory_gib``) is held to that figure instead of the estimate.
 
 Memory is the last input (#173): a recipe that runs by platform is held
 against each node's memory — VRAM on a discrete card, the unified pool less
@@ -35,8 +36,11 @@ heartbeat; :func:`fit` takes both as arguments so it is tested with neither.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
+import re
+import shlex
 import threading
 import time
 from dataclasses import dataclass, field
@@ -231,7 +235,9 @@ def fleet(with_memory: bool = False) -> list[FleetNode] | None:
     from spark_pulse import tools
 
     try:
-        registered = list(tools.node_registry.list_nodes())
+        # An inert control row (control-only) is no node: not counted, not
+        # sized, whatever schedulable_of is later asked.
+        registered = tools.node_registry.admitted_nodes()
         schedulable = tools.node_registry.schedulable_of(registered)
     except Exception:  # noqa: BLE001 — a listing must not fail on the registry
         logger.debug("node registry unreadable; the fleet is unknown")
@@ -252,14 +258,16 @@ def fleet(with_memory: bool = False) -> list[FleetNode] | None:
                 ),
             )
         )
-    if not any(n.is_control_plane for n in registered):
+    from spark_pulse.config import config
+
+    if config.control_agent_enabled and not any(n.is_control_plane for n in registered):
         # The machine this runs on is always one node, whether or not the
         # registry has caught up with saying so (settings counts it the same).
         out.append(FleetNode("control", "this machine", ""))
     return out
 
 
-def platforms_of(addresses: list[str]) -> list[FleetNode]:
+def platforms_of(addresses: list[str], needed: int = 1) -> list[FleetNode]:
     """The nodes a plan targets, with their platforms; none named is this one.
 
     An empty list is a solo run on the machine this process runs on, the
@@ -271,10 +279,24 @@ def platforms_of(addresses: list[str]) -> list[FleetNode]:
 
     nodes = fleet() or []
     try:
-        records = list(tools.node_registry.list_nodes())
+        records = tools.node_registry.admitted_nodes()
     except Exception:  # noqa: BLE001
         return []
     if not addresses:
+        from spark_pulse.config import config
+
+        if not config.control_agent_enabled:
+            # Nothing runs on this machine: the planner's own default, the
+            # lowest-id schedulable peers the recipe needs.
+            from spark_pulse.tools import node_choice
+
+            # The planner's own rule over the planner's own input: the
+            # registry's schedulable records, never the fleet's list.
+            chosen = node_choice.default_placement(
+                tools.node_registry.schedulable_of(records), needed
+            )
+            ids = {n.id for n in chosen}
+            return [n for n in nodes if n.id in ids]
         control = next((n for n in records if n.is_control_plane), None)
         if control is None:
             return [n for n in nodes if n.id == "control"]
@@ -332,10 +354,11 @@ def annotate(recipes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     nodes = fleet(with_memory=True)
     if nodes is None:
         unknown = Fit(UNKNOWN, "the node registry could not be read").to_dict()
-        return [{**r, "fit": unknown} for r in recipes]
+        return [{**_with_download(r), "fit": unknown} for r in recipes]
     specs = variants()
     return [
-        {**r, "fit": fit(r, nodes, specs, recipe_need(r)).to_dict()} for r in recipes
+        {**_with_download(r), "fit": fit(r, nodes, specs, recipe_need(r)).to_dict()}
+        for r in recipes
     ]
 
 
@@ -407,35 +430,190 @@ def recipe_need(recipe: dict[str, Any]) -> int | None:
     own :meth:`model_patterns`, as a download does since #208); any other
     counts one format of weight files in the repository. The hub's file list
     is the source, so a model that is not downloaded yet is sized too.
+
+    A recipe that says what a run takes (``engines.<name>.memory_gib``, for
+    the engine the recipe defaults to) is believed over the estimate, and
+    nothing is added to it: the figure is the whole of what a node loses,
+    and it is the claim the plan and the pre-flight hold the same run to. A
+    repository of a picture or clip model carries text encoders, a VAE and
+    often the same transformer twice (one file and a diffusers folder), so
+    the sum of its weight files said "won't run" of models that were
+    running. Without the figure the estimate stands, as it did.
     """
+    stated = _stated_need(recipe)
+    if stated:
+        # A node's worth, as the plan's budget reads it; `memory_fit` splits a
+        # total over the nodes a cluster recipe spans.
+        return stated * nodes_needed(recipe)
     model = str(recipe.get("model") or "")
     if not model:
         return None
-    patterns = _engine_patterns(recipe)
+    weights = _weights(model, _engine_patterns(recipe))
+    return weights + RUNTIME_OVERHEAD_BYTES if weights else None
+
+
+def _weights(repo: str, patterns: list[str]) -> int | None:
+    """The bytes of a repository's weight files the hub lists; None until known.
+
+    ``patterns`` narrows the repository to the files a run takes (an engine's
+    :meth:`model_patterns`, a projector's name); none counts one format of
+    weight files. Cached under one key per repository and patterns, so the
+    memory estimate and the disk size of the same model ask the hub once.
+    """
 
     def gather() -> int | None:
         from spark_pulse import tools
 
         source = tools.models.get_source(None)
         for candidate in [patterns] if patterns else _WEIGHT_PATTERNS:
-            size = tools.models.estimate_size(model, source, None, candidate)
+            size = tools.models.estimate_size(repo, source, None, candidate)
             if size:
                 return int(size)
         return None
 
-    weights = _cached(("weights", model, *patterns), gather)
-    return weights + RUNTIME_OVERHEAD_BYTES if weights else None
+    return _cached(("weights", repo, *patterns), gather)
+
+
+# ── Disk size: what a run downloads ─────────────────────────────────────────
+
+#: Flags that name a second repository a run downloads beside its model: a
+#: draft model for speculative decoding, in vLLM's, SGLang's and llama.cpp's
+#: spelling. ``--speculative-config`` carries it inside a JSON value.
+_DRAFT_FLAGS = (
+    "--speculative-model",
+    "--speculative-draft-model-path",
+    "--hf-repo-draft",
+    "-hfd",
+)
+_SPEC_CONFIG_FLAG = "--speculative-config"
+#: llama.cpp's vision projector, a file of the model's own repository.
+_MMPROJ_FLAGS = ("--mmproj", "--mmproj-file")
+_REPO = re.compile(r"^[A-Za-z0-9][\w.-]*/[\w.-]+$")
+
+
+def _flag_values(tokens: list[str], flags: tuple[str, ...]) -> list[str]:
+    """The values ``flags`` take in an argument list, ``--flag v`` or ``--flag=v``."""
+    out: list[str] = []
+    for i, token in enumerate(tokens):
+        for flag in flags:
+            if token == flag and i + 1 < len(tokens):
+                out.append(tokens[i + 1])
+            elif token.startswith(flag + "="):
+                out.append(token[len(flag) + 1 :])
+    return out
+
+
+def _args_tokens(recipe: dict[str, Any]) -> list[str]:
+    """The default engine's argument tail as tokens; braces a template doubles undone."""
+    try:
+        args = _engine_of(recipe)._block_args(recipe)
+    except Exception:  # noqa: BLE001 — no engine, read the payload's own
+        raw = recipe.get("args")
+        args = (
+            " ".join(map(str, raw))
+            if isinstance(raw, (list, tuple))
+            else str(raw or "")
+        )
+    args = args.replace("{{", "{").replace("}}", "}")
+    try:
+        return shlex.split(args)
+    except ValueError:
+        return args.split()
+
+
+def download_plan(recipe: dict[str, Any]) -> list[dict[str, Any]]:
+    """What a run of ``recipe`` downloads, without asking the hub. Pure.
+
+    The model's weight files as its engine narrows them (one GGUF, or one
+    format of weights); a draft model named by the arguments, when it is a
+    repository other than the model; and a vision projector the arguments
+    name, as a file of the model's repository. Each entry is
+    ``{role, repo, patterns}``.
+    """
+    model = str(recipe.get("model") or "")
+    if not model:
+        return []
+    plan = [{"role": "model", "repo": model, "patterns": _engine_patterns(recipe)}]
+    tokens = _args_tokens(recipe)
+    drafts = _flag_values(tokens, _DRAFT_FLAGS)
+    for value in _flag_values(tokens, (_SPEC_CONFIG_FLAG,)):
+        try:
+            config = json.loads(value)
+        except ValueError:
+            continue
+        if isinstance(config, dict) and isinstance(config.get("model"), str):
+            drafts.append(config["model"])
+    seen = {model}
+    for draft in drafts:
+        if _REPO.match(draft) and draft not in seen:
+            seen.add(draft)
+            plan.append({"role": "draft", "repo": draft, "patterns": []})
+    for projector in _flag_values(tokens, _MMPROJ_FLAGS):
+        name = projector.rsplit("/", 1)[-1]
+        if name:
+            plan.append(
+                {"role": "mmproj", "repo": model, "patterns": [name, f"*/{name}"]}
+            )
+    return plan
+
+
+def download_fields(
+    recipe: dict[str, Any], plan: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """``download_bytes`` and ``download_parts`` for the listing.
+
+    The total is None until every part is known: a draft that could not be
+    sized would make a smaller number look like the whole.
+    """
+    plan = download_plan(recipe) if plan is None else plan
+    parts = [
+        {
+            "role": p["role"],
+            "repo": p["repo"],
+            "bytes": _weights(p["repo"], list(p["patterns"])),
+        }
+        for p in plan
+    ]
+    known = bool(parts) and all(part["bytes"] for part in parts)
+    total = sum(int(part["bytes"]) for part in parts) if known else None
+    return {"download_bytes": total, "download_parts": parts}
+
+
+def _with_download(recipe: dict[str, Any]) -> dict[str, Any]:
+    """The listing entry without its plan, with what the plan downloads."""
+    plan = recipe.get("download_plan")
+    entry = {k: v for k, v in recipe.items() if k != "download_plan"}
+    return {**entry, **download_fields(entry, plan if isinstance(plan, list) else None)}
+
+
+def _engine_of(recipe: dict[str, Any]) -> Any:
+    """The engine the recipe defaults to, as the registry builds it."""
+    from spark_pulse.engines import get_registry
+
+    registry = get_registry()
+    name = str(recipe.get("engine") or "")
+    return registry.engine(name, registry.variant_for(name, recipe.get("variant")))
 
 
 def _engine_patterns(recipe: dict[str, Any]) -> list[str]:
-    from spark_pulse.engines import get_registry
-
     try:
-        registry = get_registry()
-        name = str(recipe.get("engine") or "")
-        engine = registry.engine(
-            name, registry.variant_for(name, recipe.get("variant"))
-        )
-        return list(engine.model_patterns(recipe))
+        return list(_engine_of(recipe).model_patterns(recipe))
     except Exception:  # noqa: BLE001 — no patterns is "the whole repository"
         return []
+
+
+def _stated_need(recipe: dict[str, Any]) -> int | None:
+    """What the recipe says a run on its engine takes from a node, in bytes."""
+    try:
+        stated = _engine_of(recipe).block_memory_bytes(recipe)
+    except Exception:  # noqa: BLE001 — no figure is "estimate it"
+        stated = None
+    if stated:
+        return stated
+    # A listing entry has no engine blocks; it carries the default engine's
+    # figure at the top (`recipe_sources.summarize`).
+    try:
+        gib = float(recipe.get("memory_gib"))
+    except (TypeError, ValueError):
+        return None
+    return int(gib * 2**30) if gib > 0 else None

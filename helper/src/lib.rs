@@ -4,13 +4,25 @@
 //! glibc-linked `libnvidia-ml.so.1`, so NVML and the root services live here.
 //! `serve` and `actions` are the two root services (#248): a typed protocol over
 //! a unix socket, a closed catalogue of actions, and nothing a caller can use to
-//! name a path or a command. `gpu-sensor` is still a stub.
+//! name a path or a command. `gpu-sensor` is the unprivileged NVML reader the
+//! agent supervises (#251).
 
 pub mod catalogue;
 pub mod client;
 pub mod config;
+pub mod ebpf;
+pub mod gpu;
+pub mod gpu_events;
+pub mod kernel;
 pub mod proto;
+pub mod repairs;
+pub mod sensor;
 pub mod server;
+pub mod services;
+pub mod trust;
+pub mod tunings;
+pub mod units;
+pub mod update;
 
 use proto::Unit;
 
@@ -32,7 +44,7 @@ pub fn version_line() -> String {
     format!("spark-pulse-helper {VERSION}")
 }
 
-const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | list-actions --json | dry-run <name> | hello <socket> | gpu-sensor";
+const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | caches | list-actions --json | dry-run <name> [--infiniband-dir D] [--nmcli P] | hello <socket> | trust-status | gpu-sensor";
 
 /// Run one invocation; returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
@@ -43,19 +55,32 @@ pub fn run(args: &[String]) -> i32 {
         }
         Some("serve") => serve(Unit::Serve),
         Some("actions") => serve(Unit::Actions),
+        Some("caches") => serve(Unit::Caches),
         Some("list-actions") => list_actions(args.get(1).map(String::as_str) == Some("--json")),
         Some("dry-run") => match args.get(1) {
-            Some(name) => dry_run(name, &catalogue::registry(), &catalogue::Env::default()),
+            Some(name) => match dry_run_env(&args[2..]) {
+                Ok(env) => dry_run(name, &catalogue::registry(), &env),
+                Err(e) => {
+                    eprintln!("spark-pulse-helper: {e}");
+                    usage()
+                }
+            },
             None => usage(),
         },
+        Some("trust-status") => {
+            let roots = trust::compiled_roots();
+            if roots.is_empty() {
+                println!("{}", trust::Reason::NoRoots.message());
+            } else {
+                println!("{} trust roots compiled in", roots.len());
+            }
+            0
+        }
         Some("hello") => match args.get(1) {
             Some(socket) => hello(socket),
             None => usage(),
         },
-        Some(sub @ "gpu-sensor") => {
-            eprintln!("spark-pulse-helper: `{sub}` is not implemented yet");
-            2
-        }
+        Some("gpu-sensor") => sensor::run_sensor(),
         Some(other) => {
             eprintln!("spark-pulse-helper: unknown argument {other:?}");
             usage()
@@ -82,13 +107,17 @@ fn serve(unit: Unit) -> i32 {
         return match server::Server::from_activation(
             unit,
             config.agent_uid,
-            catalogue::Env::default(),
+            catalogue::Env::for_config(&config),
         ) {
             Ok(s) => {
+                let s = with_probes(s, unit);
                 eprintln!(
                     "spark-pulse-helper: {} serving the activated socket",
                     unit.as_str_name()
                 );
+                if units::def(unit).publishes_digest {
+                    server::publish_digest(unit, &server::default_runtime_dir(unit));
+                }
                 s.run();
                 0
             }
@@ -102,8 +131,21 @@ fn serve(unit: Unit) -> i32 {
         Some(d) if !d.is_empty() && config::overrides_allowed() => std::path::PathBuf::from(d),
         _ => server::default_runtime_dir(unit),
     };
-    match server::Server::bind(unit, &dir, config.agent_uid, catalogue::Env::default()) {
+    if started_without_socket(unit, &dir) {
+        eprintln!("{}", missing_socket_message(unit));
+        return 1;
+    }
+    match server::Server::bind(
+        unit,
+        &dir,
+        config.agent_uid,
+        catalogue::Env::for_config(&config),
+    ) {
         Ok(s) => {
+            let s = with_probes(s, unit);
+            if units::def(unit).publishes_digest {
+                server::publish_digest(unit, &dir);
+            }
             eprintln!(
                 "spark-pulse-helper: {} listening on {}",
                 unit.as_str_name(),
@@ -119,6 +161,38 @@ fn serve(unit: Unit) -> i32 {
             1
         }
     }
+}
+
+/// The `serve` unit's probes (#255); the other units have none.
+fn with_probes(server: server::Server, unit: Unit) -> server::Server {
+    if unit == Unit::Serve {
+        server.with_probes(ebpf::ProbeSet::host())
+    } else {
+        server
+    }
+}
+
+/// Whether this is a systemd service about to bind the system socket path
+/// itself: it carries an invocation id (which every child of a unit inherits,
+/// so its parent being pid 1 is the part that says it is the unit's own
+/// process) and the runtime directory is the system one. Only reached with no
+/// `LISTEN_FDS`, so the `.socket` unit did not hand it a socket, and the
+/// sandbox refuses the bind. A run with an overridden runtime directory binds
+/// its own path and is not this.
+fn started_without_socket(unit: Unit, dir: &std::path::Path) -> bool {
+    std::env::var_os("INVOCATION_ID").is_some()
+        && unsafe { libc::getppid() } == 1
+        && dir == server::default_runtime_dir(unit)
+}
+
+/// What a unit says when systemd started it without its socket.
+pub fn missing_socket_message(unit: Unit) -> String {
+    let name = units::def(unit).service;
+    format!(
+        "spark-pulse-helper: {name}.service started without its socket; \
+         stop it and start it through {name}.socket (systemctl stop {name}.service; \
+         systemctl restart {name}.socket)"
+    )
 }
 
 /// `s` as a JSON string literal: `"`, `\\` and control characters escaped, and
@@ -189,6 +263,35 @@ fn list_actions(json: bool) -> i32 {
     0
 }
 
+/// The host a `dry-run` looks at: the agent the config names when it can be
+/// read (the sandbox harness runs under the unit's own properties), else the
+/// bare defaults, which leaves the actions that need an agent unavailable.
+///
+/// The host a dry run looks at. `--infiniband-dir` and `--nmcli` point it at
+/// stand-ins, which is how the sandbox harness exercises an action on a runner
+/// with no ConnectX port or NetworkManager. Only `dry-run` reads them: `serve`
+/// and `actions` never take a path from their command line or environment.
+pub fn dry_run_env(flags: &[String]) -> Result<catalogue::Env, String> {
+    // The agent's user comes from the config, as `serve` reads it, so a repair
+    // action that acts on that user can be dry-run.
+    let mut env = match config::load(&config::config_path()) {
+        Ok(c) => catalogue::Env::for_config(&c),
+        Err(_) => catalogue::Env::default(),
+    };
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        let value = flags
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value"))?;
+        match flag.as_str() {
+            "--infiniband-dir" => env.infiniband_dir = value.into(),
+            "--nmcli" => env.nmcli = value.into(),
+            other => return Err(format!("unknown dry-run flag {other:?}")),
+        }
+    }
+    Ok(env)
+}
+
 /// Run `validate` on the action's sample and then its `dry_run`. The sandbox
 /// harness runs this under the action's own unit properties, so an action that
 /// needs something its unit does not grant fails here.
@@ -201,6 +304,13 @@ pub fn dry_run(name: &str, registry: &[catalogue::Registered], env: &catalogue::
         Ok(()) => {
             println!("{name}: dry run ok");
             0
+        }
+        // The host cannot run this action at all (no RDMA device, no
+        // NetworkManager): nothing about the sandbox was learned. Say so apart
+        // from a real failure; the harness skips it.
+        Err(e) if e.starts_with(catalogue::UNAVAILABLE_HERE) => {
+            eprintln!("{name}: dry run skipped: {e}");
+            3
         }
         Err(e) => {
             eprintln!("{name}: dry run failed: {e}");
@@ -241,5 +351,83 @@ fn hello(socket: &str) -> i32 {
             eprintln!("spark-pulse-helper: {e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod testutil {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Path;
+
+    /// Write an executable script a test is about to run.
+    ///
+    /// Tests run on parallel threads, and another thread's `fork` holds every
+    /// descriptor open until its child `exec`s: a script this thread has just
+    /// written can still be open for writing in that child, and executing it
+    /// fails with ETXTBSY ("Text file busy"). The file is written under a temp
+    /// name, closed and renamed, and then run once with the probe variable set
+    /// (the script's first line exits when it is) until the exec is accepted,
+    /// so by the time the test runs it, no writer is left.
+    pub(crate) fn write_executable(path: &Path, script: impl AsRef<str>) {
+        let script = script.as_ref();
+        assert!(
+            script.starts_with("#!"),
+            "a fixture script starts with its interpreter, so the probe never runs its body"
+        );
+        // Appended to the whole file name: `a.sh` and `a.py` must not share one.
+        let mut temp_name = path.file_name().expect("a file name").to_os_string();
+        temp_name.push(".tmp-write");
+        let temp = path.with_file_name(temp_name);
+        let body = match script.split_once('\n') {
+            Some((shebang, rest)) if shebang.starts_with("#!") => {
+                format!("{shebang}\n[ -z \"$SPARK_FIXTURE_PROBE\" ] || exit 0\n{rest}")
+            }
+            _ => script.to_string(),
+        };
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&temp)
+            .unwrap();
+        file.write_all(body.as_bytes()).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        std::fs::rename(&temp, path).unwrap();
+        // Bounded: a descriptor that never closes is a failure, not a hang.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match std::process::Command::new(path)
+                .env("SPARK_FIXTURE_PROBE", "1")
+                .output()
+            {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "{} is still busy after 10s",
+                        path.display()
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5))
+                }
+                _ => break,
+            }
+        }
+    }
+
+    #[test]
+    fn scripts_sharing_a_stem_do_not_share_a_temp_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sh, py) = (dir.path().join("a.sh"), dir.path().join("a.py"));
+        std::thread::scope(|s| {
+            s.spawn(|| write_executable(&sh, "#!/bin/sh\necho sh\n"));
+            s.spawn(|| write_executable(&py, "#!/bin/sh\necho py\n"));
+        });
+        assert!(sh.exists() && py.exists());
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left.len(), 2, "no temp file is left: {left:?}");
     }
 }

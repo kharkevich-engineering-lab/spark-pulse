@@ -22,8 +22,8 @@ shelled out to `nvidia-smi` and `/proc` for the monitoring panels, and the
 page was single-node as a result. That is gone — `GetNodeStats` is a command
 now, so every node answers for itself and the control node is not a special
 case. The pre-flight's host probes followed: `tools.preflight` sends each one
-as a `RunHostProbe` command through the node's own agent, the control node over
-loopback, so it no longer shells out or logs in. So did the caches: `tools.cache`
+as a typed `CheckNode` request to the node's own agent, the control node over
+loopback, so it no longer shells out, sends shell or logs in. So did the caches: `tools.cache`
 walked and emptied `~/.cache` in this process, which made the Library's Caches
 section answer for the control node and call it the cluster, and it is now
 `ScanCache`/`CleanCache` on every node's own agent. What remains outside is
@@ -60,6 +60,10 @@ MAY_TOUCH_THE_FILESYSTEM = {
     "benchmarking.py": (
         "the temp file llama-benchy writes its JSON report to on this machine, "
         "read back and deleted here"
+    ),
+    "models.py": (
+        "the model manifests the control plane keeps under ~/.config/spark-pulse "
+        "(its own state: what the verifier checks a node's listing against)"
     ),
     "docker.py": "the executor itself — it runs *on* the node, as the agent",
     "launch_script.py": "a temp directory it owns, copied into containers",
@@ -99,7 +103,11 @@ MAY_USE_SUBPROCESS = {
     "docker.py": "the Docker client itself",
     "registry.py": "the local registry container",
     "ssh.py": "the SSH transport, used for bootstrap only",
-    "models.py": "the hub-cache verifier it still ships to peers over SSH",
+    "models.py": (
+        "rsync and the hub-cache verifier it ships over SSH, now only for an "
+        "agent without the peer_pull capability (or models.replicate_via: rsync); "
+        "with it a node pulls a snapshot from another through the agents"
+    ),
 }
 
 
@@ -322,12 +330,12 @@ def test_nothing_asks_this_machine_about_its_own_gpu():
     invisible and the visible one was unlabelled. The reading lives in the
     agent now, so no module here may name the tool.
     """
-    # The pre-flight *names* nvidia-smi in a probe command, but it ships that
-    # command to the node's agent (`RunHostProbe`) rather than running it here
-    # — the string is data on the wire, not a local read. It is safe to exempt
-    # from this string match because `test_only_the_named_modules_shell_out`
-    # already forbids it any `subprocess`/`os.system` of its own, so it cannot
-    # run the tool locally even if it holds its name.
+    # The pre-flight *names* nvidia-smi in the sentences it words from the
+    # agent's findings (the agent runs it, directly, on the node) — the string
+    # is prose, not a local read. It is safe to exempt from this string match
+    # because `test_only_the_named_modules_shell_out` already forbids it any
+    # `subprocess`/`os.system` of its own, so it cannot run the tool locally
+    # even if it holds its name.
     ships_to_the_agent = {"preflight.py"}
     offenders = []
     for module in _tool_modules():

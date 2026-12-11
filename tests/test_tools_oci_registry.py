@@ -429,8 +429,16 @@ class TestApplyUpdates:
 
         mod.RECIPES_DIR = tmp_path / "recipes"
 
-        with patch("spark_pulse.tools.oci_registry.install_collection") as mock_install:
-            mock_install.return_value = ["recipe1.yaml"]
+        with (
+            patch(
+                "spark_pulse.tools.oci_registry._fetch_collection",
+                return_value=({"name": "test"}, []),
+            ),
+            patch(
+                "spark_pulse.tools.oci_registry._write_collection",
+                return_value=["recipe1.yaml"],
+            ),
+        ):
             results = apply_updates(
                 [
                     {
@@ -446,8 +454,10 @@ class TestApplyUpdates:
 
     def test_apply_updates_failure(self, sample_registry):
         """Failed updates return error info."""
-        with patch("spark_pulse.tools.oci_registry.install_collection") as mock_install:
-            mock_install.side_effect = ValueError("Collection not found")
+        with patch(
+            "spark_pulse.tools.oci_registry._fetch_collection",
+            side_effect=ValueError("Collection not found"),
+        ):
             results = apply_updates(
                 [
                     {

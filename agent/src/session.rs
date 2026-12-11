@@ -28,6 +28,7 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity as TlsIdentity};
 
+use crate::endpoints::{self, EndpointBook, Hint};
 use crate::executor::{CommandContext, Executor, ProgressSink};
 use crate::identity::AgentIdentity;
 use crate::proto::agent_message::Body as AgentBody;
@@ -69,6 +70,38 @@ impl std::fmt::Display for EpochRefused {
 
 impl std::error::Error for EpochRefused {}
 
+/// The `Welcome` names a cluster other than the one this node's identity was
+/// confirmed for. Not a flapping network either: the slowest backoff holds.
+#[derive(Debug)]
+pub struct ClusterRefused(pub String);
+
+impl std::fmt::Display for ClusterRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ClusterRefused {}
+
+/// The control plane that answered is not the leader. Carries the hint; the
+/// dial loop decides what to do with it (`EndpointBook::hint`).
+#[derive(Debug)]
+pub struct NotLeaderRefused {
+    pub hint: Hint,
+}
+
+impl std::fmt::Display for NotLeaderRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "not the leader (leader {:?}, term {})",
+            self.hint.leader, self.hint.term
+        )
+    }
+}
+
+impl std::error::Error for NotLeaderRefused {}
+
 fn is_epoch_refusal(status: &tonic::Status) -> bool {
     status.code() == tonic::Code::FailedPrecondition && status.message().contains("epoch")
 }
@@ -82,6 +115,78 @@ fn refusal(status: &tonic::Status) -> anyhow::Error {
         "the control plane refused the session: {}",
         status.message()
     )
+}
+
+/// Where an identity stands on a control plane, as its session answer says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// Welcomed (or named a leader): the ledger accepts it.
+    Accepted,
+    /// Enrolled, not yet admitted by an operator.
+    Awaiting,
+    /// The control plane has no record of it (removed).
+    Unknown,
+    /// Refused, with the reason (denied).
+    Denied(String),
+    /// The certificate is expired or the TLS handshake rejected it: the
+    /// identity cannot be used, which is not a network failure.
+    Expired(String),
+    /// Could not be asked; not a verdict.
+    Unreachable(String),
+}
+
+impl Standing {
+    /// The one word the installer reads.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Standing::Accepted => "accepted",
+            Standing::Awaiting => "awaiting",
+            Standing::Unknown => "unknown",
+            Standing::Denied(_) => "denied",
+            Standing::Expired(_) => "expired",
+            Standing::Unreachable(_) => "unreachable",
+        }
+    }
+
+    fn of_status(status: &tonic::Status) -> Self {
+        if is_epoch_refusal(status) {
+            // The identity was authorized; only the term is behind.
+            return Standing::Accepted;
+        }
+        if status.code() == tonic::Code::PermissionDenied {
+            // The ledger's own verdict travels as a stable code; a refusal
+            // without one (a claimed id that is not the certificate's, a
+            // control plane that predates the code) is not a standing.
+            let code = status
+                .metadata()
+                .get("x-spark-pulse-standing")
+                .and_then(|value| value.to_str().ok());
+            return match code {
+                Some("awaiting") => Standing::Awaiting,
+                Some("not-enrolled") => Standing::Unknown,
+                Some("denied") => Standing::Denied(status.message().to_string()),
+                _ => Standing::Unreachable(status.to_string()),
+            };
+        }
+        // A TLS alert arrives as the *source* of the status (hyper, then
+        // rustls), not in its message: walk the whole chain.
+        Standing::of_failure(error_chain(status))
+    }
+
+    /// A transport failure: a certificate the TLS layer refused is `Expired`,
+    /// anything else could not be asked.
+    fn of_failure(text: String) -> Self {
+        // Only the node's *own* certificate having expired is a verdict: the
+        // rustls alert, or the words. A server certificate that is not valid
+        // for the name, an unknown issuer and every connect error say nothing
+        // about this identity, and the installer keeps it then.
+        let lower = text.to_lowercase();
+        if lower.contains("certificateexpired") || lower.contains("certificate expired") {
+            Standing::Expired(text)
+        } else {
+            Standing::Unreachable(text)
+        }
+    }
 }
 
 /// Outbound queue depth. Deep enough that a burst of pull-progress events
@@ -130,8 +235,12 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 pub struct Agent {
-    identity: Mutex<AgentIdentity>,
-    target: String,
+    /// One identity for the session and the renewal task, so every save writes
+    /// the whole current state (cluster fields and renewed key and certificate
+    /// together) and none can overwrite another's.
+    identity: Arc<Mutex<AgentIdentity>>,
+    /// Where to dial, and in what order (#281).
+    endpoints: Mutex<EndpointBook>,
     executor: Arc<Executor>,
     heartbeat_interval: Duration,
     running: Arc<Mutex<HashMap<String, CancelFlag>>>,
@@ -139,11 +248,17 @@ pub struct Agent {
 }
 
 impl Agent {
-    pub fn new(identity: AgentIdentity, target: String, executor: Arc<Executor>) -> Self {
+    /// `control` is `--control`: one address or a comma-separated list. It is
+    /// merged with the list the identity already holds.
+    pub fn new(identity: AgentIdentity, control: String, executor: Arc<Executor>) -> Self {
+        let book = EndpointBook::new(
+            &identity.meta.control_endpoints,
+            endpoints::parse_list(&control),
+        );
         Self {
             node_id: identity.meta.node_id.clone(),
-            identity: Mutex::new(identity),
-            target,
+            endpoints: Mutex::new(book),
+            identity: Arc::new(Mutex::new(identity)),
             executor,
             heartbeat_interval: HEARTBEAT_INTERVAL,
             running: Arc::new(Mutex::new(HashMap::new())),
@@ -159,6 +274,72 @@ impl Agent {
         &self.node_id
     }
 
+    /// Ask the control plane where this identity stands, with one Hello and
+    /// the first answer (the installer's question when a node that already
+    /// holds an identity is given a new join command). Dials each target in
+    /// order; only a target that could not be asked moves on to the next.
+    pub async fn standing(&self, targets: &[String]) -> Standing {
+        // The certificate's own end date, read locally: a TLS 1.3 alert for
+        // an expired client certificate comes after the handshake and is not
+        // always surfaced, and an identity that has lapsed cannot connect
+        // whatever the control plane thinks of it.
+        let (recorded, pem) = {
+            let held = lock(&self.identity);
+            (held.meta.not_after, held.certificate_pem.clone())
+        };
+        let own = crate::identity::certificate_not_after(&pem).ok();
+        let ended = [own.map(|t| t as f64), (recorded > 0.0).then_some(recorded)]
+            .into_iter()
+            .flatten()
+            .fold(f64::INFINITY, f64::min);
+        if ended.is_finite() && (now_unix() as f64) > ended {
+            return Standing::Expired(format!(
+                "this node's certificate expired at unix time {}",
+                ended as i64
+            ));
+        }
+        let mut last = Standing::Unreachable("no control address was given".into());
+        for target in targets {
+            match self.standing_at(target).await {
+                Standing::Unreachable(why) => last = Standing::Unreachable(why),
+                answered => return answered,
+            }
+        }
+        last
+    }
+
+    async fn standing_at(&self, target: &str) -> Standing {
+        let channel = match self.connect(target).await {
+            Ok(channel) => channel,
+            Err(error) => return Standing::of_failure(format!("{error:#}")),
+        };
+        let (outbox, rx) = mpsc::channel::<AgentMessage>(2);
+        let hello = AgentMessage {
+            body: Some(AgentBody::Hello(Hello {
+                node_id: self.node_id.clone(),
+                agent_version: crate::facts::AGENT_VERSION.to_string(),
+                facts: Some(self.executor.collect_facts().await),
+                known_epoch: self.executor.epoch(),
+                // Read-only: never attaches, so a connected node stays so.
+                probe: true,
+            })),
+        };
+        if outbox.send(hello).await.is_err() {
+            return Standing::Unreachable("could not queue the Hello".into());
+        }
+        let mut client = NodeSessionClient::new(channel);
+        let mut inbound = match client.session(ReceiverStream::new(rx)).await {
+            Ok(response) => response.into_inner(),
+            Err(status) => return Standing::of_status(&status),
+        };
+        match tokio::time::timeout(Duration::from_secs(15), inbound.message()).await {
+            Ok(Ok(Some(_))) => Standing::Accepted,
+            Ok(Ok(None)) => Standing::Unreachable("the control plane closed the stream".into()),
+            Ok(Err(status)) => Standing::of_status(&status),
+            Err(_) => Standing::Unreachable("the control plane did not answer".into()),
+        }
+    }
+
     /// Dial, hold, redial. Returns only when `stop` is signalled.
     pub async fn run_forever(&self, mut stop: tokio::sync::watch::Receiver<bool>) {
         let max = reconnect_max();
@@ -168,14 +349,43 @@ impl Agent {
             if *stop.borrow() {
                 return;
             }
-            match self.run_once(&mut stop).await {
+            let target = lock(&self.endpoints).attempt();
+            match self.run_once(&target, &mut stop).await {
                 Ok(()) => {
                     tracing::info!("session ended cleanly");
                     delay = min;
+                    // One that was welcomed restarts from the last good
+                    // address; one that never was moves on to the next.
+                    lock(&self.endpoints).failed();
                 }
                 Err(error) => {
-                    tracing::warn!(target = %self.target, "session ended: {error:#}");
-                    if error.downcast_ref::<EpochRefused>().is_some() {
+                    tracing::warn!(target = %target, "session ended: {error:#}");
+                    if let Some(refused) = error.downcast_ref::<NotLeaderRefused>() {
+                        // A standby: go where it points, promptly, and keep
+                        // the backoff where it was. A hint that is old, or
+                        // names nothing new to dial, is a failed dial: the
+                        // cursor moves on and the backoff applies.
+                        let held = self.executor.epoch();
+                        let mut book = lock(&self.endpoints);
+                        if book.not_leader(&refused.hint, &target, held) {
+                            // Followed promptly, but two replicas naming each
+                            // other must not become a dial storm.
+                            if book.hint_is_prompt() {
+                                delay = min;
+                            }
+                        } else {
+                            tracing::warn!(
+                                hint_term = refused.hint.term,
+                                held_term = held,
+                                "no leader to dial from {target}"
+                            );
+                        }
+                    } else {
+                        lock(&self.endpoints).failed();
+                    }
+                    if error.downcast_ref::<EpochRefused>().is_some()
+                        || error.downcast_ref::<ClusterRefused>().is_some()
+                    {
                         // Not a flapping network: a superseded or restored
                         // control plane. Hold the slowest backoff.
                         delay = max;
@@ -204,7 +414,7 @@ impl Agent {
     /// certificate take effect: renewal writes the new one to disk and the
     /// next dial picks it up. The window is weeks wide, so that is never
     /// urgent.
-    async fn connect(&self) -> Result<Channel> {
+    async fn connect(&self, target: &str) -> Result<Channel> {
         let (bundle, certificate, key) = {
             let identity = lock(&self.identity);
             (
@@ -216,8 +426,8 @@ impl Agent {
         let tls = ClientTlsConfig::new()
             .ca_certificate(Certificate::from_pem(&bundle))
             .identity(TlsIdentity::from_pem(&certificate, &key));
-        Channel::from_shared(format!("https://{}", self.target))
-            .with_context(|| format!("{} is not a usable target", self.target))?
+        Channel::from_shared(format!("https://{target}"))
+            .with_context(|| format!("{target} is not a usable target"))?
             .tls_config(tls)
             .context("configuring mTLS for the session")?
             .connect_timeout(Duration::from_secs(10))
@@ -233,12 +443,16 @@ impl Agent {
             .keep_alive_while_idle(true)
             .connect()
             .await
-            .with_context(|| format!("dialling {}", self.target))
+            .with_context(|| format!("dialling {target}"))
     }
 
     /// Hold exactly one session, and return when it ends.
-    async fn run_once(&self, stop: &mut tokio::sync::watch::Receiver<bool>) -> Result<()> {
-        let channel = self.connect().await?;
+    async fn run_once(
+        &self,
+        target: &str,
+        stop: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<()> {
+        let channel = self.connect(target).await?;
         let (outbox, rx) = mpsc::channel::<AgentMessage>(OUTBOX_DEPTH);
 
         // A `--reset-epoch` run against this agent's directory takes effect
@@ -256,6 +470,7 @@ impl Agent {
                     agent_version: crate::facts::AGENT_VERSION.to_string(),
                     facts: Some(self.executor.collect_facts().await),
                     known_epoch: self.executor.epoch(),
+                    probe: false,
                 })),
             })
             .await
@@ -277,7 +492,7 @@ impl Agent {
         ));
         let renew = tokio::spawn(renewal_loop(channel, self.renewal_state()));
 
-        let result = self.read_loop(&mut inbound, &outbox, stop).await;
+        let result = self.read_loop(target, &mut inbound, &outbox, stop).await;
 
         // Everything in flight is abandoned deliberately. A command whose
         // result cannot be delivered must not be reported as anything.
@@ -290,8 +505,78 @@ impl Agent {
         result
     }
 
+    /// Take a `Welcome`: hold its cluster id against this identity's, then its
+    /// epoch against the stored mark. A cluster mismatch or a stale epoch ends
+    /// the session before anything is acted on, and is logged. A cluster id is
+    /// recorded only once the epoch was accepted, so a `Welcome` that is
+    /// refused for being stale never confirms anything.
+    async fn take_welcome(&self, cluster_id: &str, epoch: u64) -> Result<()> {
+        let decision = {
+            let identity = lock(&self.identity);
+            let ca_cluster =
+                crate::identity::cluster_id_of(&identity.trust_bundle_pem).unwrap_or_default();
+            let decision = crate::identity::decide_cluster(&identity.meta, cluster_id, &ca_cluster);
+            if decision == crate::identity::ClusterDecision::Refuse {
+                let reason = format!(
+                    "the control plane belongs to cluster {cluster_id}, but this node \
+                     was enrolled in cluster {}; refusing it (re-enrol the node to move it)",
+                    identity.meta.cluster_id
+                );
+                tracing::error!(node = %self.node_id, "{reason}");
+                return Err(ClusterRefused(reason).into());
+            }
+            decision
+        };
+        let mut accepted = false;
+        match self.executor.accept_welcome(epoch).await {
+            Ok(()) => accepted = true,
+            Err(reason) if reason.starts_with(crate::executor::STALE_EPOCH) => {
+                let stored = self.executor.epoch();
+                tracing::warn!(
+                    node = %self.node_id,
+                    welcome_epoch = epoch,
+                    stored_epoch = stored,
+                    "refusing the control plane: welcome epoch {epoch} older than stored {stored}"
+                );
+                return Err(EpochRefused(reason).into());
+            }
+            Err(reason) => {
+                // This node cannot write down what it was told. The
+                // session is kept, so the node stays visible and its
+                // heartbeats flow; a command carrying the new epoch is
+                // refused with `EpochPersistError`, and each one tries
+                // the write again, so it recovers when the disk does.
+                tracing::error!(
+                    directory = ?self.executor.epoch_dir(),
+                    "{reason}; keeping the session, commands carrying the \
+                     new epoch are refused until it can be written"
+                );
+            }
+        }
+        if let (true, crate::identity::ClusterDecision::Adopt(id)) = (accepted, decision) {
+            // The update is under the lock; the write runs on a blocking
+            // thread, not an async worker.
+            {
+                let mut identity = lock(&self.identity);
+                identity.meta.cluster_id = id;
+                identity.meta.cluster_confirmed = true;
+            }
+            let shared = Arc::clone(&self.identity);
+            // Whatever the identity is *now* is what gets written, under the
+            // lock every save takes, so a renewal in between is not undone.
+            match tokio::task::spawn_blocking(move || lock(&shared).save()).await {
+                Ok(Ok(())) => {}
+                // Not fatal: the next Welcome confirms it again.
+                Ok(Err(error)) => tracing::warn!("recording the cluster id: {error:#}"),
+                Err(error) => tracing::warn!("recording the cluster id did not finish: {error}"),
+            }
+        }
+        Ok(())
+    }
+
     async fn read_loop(
         &self,
+        target: &str,
         inbound: &mut tonic::Streaming<crate::proto::ControlMessage>,
         outbox: &mpsc::Sender<AgentMessage>,
         stop: &mut tokio::sync::watch::Receiver<bool>,
@@ -316,33 +601,9 @@ impl Agent {
             };
             match message.body {
                 Some(ControlBody::Welcome(welcome)) => {
-                    match self.executor.accept_welcome(welcome.epoch).await {
-                        Ok(()) => {}
-                        Err(reason) if reason.starts_with(crate::executor::STALE_EPOCH) => {
-                            let stored = self.executor.epoch();
-                            tracing::warn!(
-                                node = %self.node_id,
-                                welcome_epoch = welcome.epoch,
-                                stored_epoch = stored,
-                                "refusing the control plane: welcome epoch {} older than stored {}",
-                                welcome.epoch,
-                                stored
-                            );
-                            return Err(EpochRefused(reason).into());
-                        }
-                        Err(reason) => {
-                            // This node cannot write down what it was told. The
-                            // session is kept, so the node stays visible and its
-                            // heartbeats flow; a command carrying the new epoch is
-                            // refused with `EpochPersistError`, and each one tries
-                            // the write again, so it recovers when the disk does.
-                            tracing::error!(
-                                directory = ?self.executor.epoch_dir(),
-                                "{reason}; keeping the session, commands carrying the \
-                                 new epoch are refused until it can be written"
-                            );
-                        }
-                    }
+                    self.take_welcome(&welcome.cluster_id, welcome.epoch)
+                        .await?;
+                    self.take_endpoints(target, &welcome.endpoints).await;
                     tracing::info!(
                         cluster = %welcome.cluster_id,
                         epoch = welcome.epoch,
@@ -357,8 +618,45 @@ impl Agent {
                 Some(ControlBody::Cancel(cancel)) => {
                     apply_cancel(&self.executor, &self.running, &cancel);
                 }
+                Some(ControlBody::NotLeader(hint)) => {
+                    return Err(NotLeaderRefused {
+                        hint: Hint {
+                            leader: hint.leader,
+                            endpoints: hint.endpoints,
+                            term: hint.term,
+                        },
+                    }
+                    .into());
+                }
                 None => {}
             }
+        }
+    }
+
+    /// A `Welcome` came over mTLS from `target`: it is the leader, so it is
+    /// the last good endpoint, and it and the endpoints it lists join the
+    /// list. Only the learned part is persisted (the operator's targets come
+    /// from `--control` at each start), and only when it differs from what the
+    /// identity holds.
+    async fn take_endpoints(&self, target: &str, advertised: &[String]) {
+        let list = {
+            let mut book = lock(&self.endpoints);
+            book.welcomed(target, advertised);
+            book.learned().to_vec()
+        };
+        {
+            let mut identity = lock(&self.identity);
+            if identity.meta.control_endpoints == list {
+                return;
+            }
+            identity.meta.control_endpoints = list;
+        }
+        let shared = Arc::clone(&self.identity);
+        match tokio::task::spawn_blocking(move || lock(&shared).save()).await {
+            Ok(Ok(())) => {}
+            // Not fatal: the next Welcome writes it again.
+            Ok(Err(error)) => tracing::warn!("recording the control endpoints: {error:#}"),
+            Err(error) => tracing::warn!("recording the control endpoints did not finish: {error}"),
         }
     }
 
@@ -456,6 +754,18 @@ async fn heartbeat_loop(
     }
 }
 
+/// An error and everything it was caused by, ``: ``-joined.
+fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
 fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -487,7 +797,7 @@ impl Agent {
         // identity with no window recorded is one written before expiry was
         // tracked; renewing on a guess would be worse than leaving it.
         let identity = lock(&self.identity);
-        (identity.meta.not_after > 0.0).then(|| Arc::new(Mutex::new(identity.clone())))
+        (identity.meta.not_after > 0.0).then(|| Arc::clone(&self.identity))
     }
 }
 
@@ -535,6 +845,16 @@ async fn renew_once(channel: &Channel, state: &Shared) -> Result<String> {
         .map_err(|status| anyhow::anyhow!("the control plane refused: {}", status.message()))?
         .into_inner();
 
+    apply_renewed(state, pair.key_pem.into_bytes(), issued)
+}
+
+/// Fold an issued certificate into the *current* identity and save the whole
+/// of it, under the one lock every save takes.
+fn apply_renewed(
+    state: &Shared,
+    key_pem: Vec<u8>,
+    issued: crate::proto::Identity,
+) -> Result<String> {
     let mut identity = lock(state);
     // The pin is *checked*, not replaced. A renewal that arrives carrying a
     // different trust bundle is the one thing a pin exists to catch, and
@@ -546,7 +866,7 @@ async fn renew_once(channel: &Channel, state: &Shared) -> Result<String> {
              at enrolment; refusing it"
         );
     }
-    identity.key_pem = pair.key_pem.into_bytes();
+    identity.key_pem = key_pem;
     identity.certificate_pem = issued.certificate_pem;
     identity.trust_bundle_pem = issued.trust_bundle_pem;
     identity.meta.not_before = issued.not_before_unix as f64;
@@ -599,6 +919,71 @@ fn apply_cancel(
 
 #[cfg(test)]
 mod tests {
+    use super::Standing;
+
+    #[test]
+    fn a_refused_certificate_is_its_own_standing_and_a_network_failure_is_not() {
+        for text in [
+            "received fatal alert: CertificateExpired",
+            "tls: certificate expired",
+        ] {
+            assert_eq!(
+                Standing::of_failure(text.into()).word(),
+                "expired",
+                "{text}"
+            );
+        }
+        for text in [
+            "invalid peer certificate: Expired",
+            "invalid peer certificate: NotValidForName",
+            "invalid peer certificate: UnknownIssuer",
+            "received fatal alert: UnknownCA",
+            "dialling 10.0.0.1:8110: connection refused",
+            "dialling 10.0.0.1:8110: deadline has elapsed",
+        ] {
+            assert_eq!(
+                Standing::of_failure(text.into()).word(),
+                "unreachable",
+                "{text}"
+            );
+        }
+    }
+
+    fn refusal(code: Option<&str>) -> tonic::Status {
+        let mut status = tonic::Status::permission_denied("refused");
+        if let Some(code) = code {
+            status
+                .metadata_mut()
+                .insert("x-spark-pulse-standing", code.parse().unwrap());
+        }
+        status
+    }
+
+    #[test]
+    fn only_the_ledgers_own_code_makes_a_refusal_a_standing() {
+        for (code, word) in [
+            (Some("awaiting"), "awaiting"),
+            (Some("not-enrolled"), "unknown"),
+            (Some("denied"), "denied"),
+            // A refusal that is no verdict (a claimed id that is not the
+            // certificate's, an older control plane) is never "denied".
+            (None, "unreachable"),
+            (Some("something-new"), "unreachable"),
+        ] {
+            assert_eq!(Standing::of_status(&refusal(code)).word(), word, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn an_alert_in_the_sources_of_a_status_is_read_not_only_its_message() {
+        let alert = std::io::Error::other("received fatal alert: CertificateExpired");
+        let status = tonic::Status::from_error(Box::new(alert));
+        assert_eq!(Standing::of_status(&status).word(), "expired");
+        let other =
+            tonic::Status::from_error(Box::new(std::io::Error::other("connection refused")));
+        assert_eq!(Standing::of_status(&other).word(), "unreachable");
+    }
+
     use super::*;
 
     #[tokio::test]
@@ -641,5 +1026,216 @@ mod tests {
     fn an_overdue_certificate_renews_now_rather_than_never() {
         let long_ago = 1_000_000.0;
         assert_eq!(renewal_delay(long_ago, long_ago + 10.0), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_confirmed_cluster_is_held_and_an_unconfirmed_one_is_learned_once() {
+        use crate::identity::{decide_cluster, ClusterDecision, IdentityMeta};
+        let meta = |id: &str, confirmed| IdentityMeta {
+            cluster_id: id.into(),
+            cluster_confirmed: confirmed,
+            ..Default::default()
+        };
+        let decide = |m: IdentityMeta, welcome: &str, ca: &str| decide_cluster(&m, welcome, ca);
+        assert_eq!(decide(meta("x", true), "x", "x"), ClusterDecision::Accept);
+        assert_eq!(decide(meta("x", true), "y", "x"), ClusterDecision::Refuse);
+        assert_eq!(decide(meta("x", true), "", "x"), ClusterDecision::Accept);
+        // The CA's own id is adopted and confirmed, once.
+        assert_eq!(
+            decide(meta("old", false), "ca", "ca"),
+            ClusterDecision::Adopt("ca".into())
+        );
+        // What an older control plane invented per start is never pinned.
+        assert_eq!(
+            decide(meta("x", false), "uuid4", "ca"),
+            ClusterDecision::Accept
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_welcome_never_confirms_a_cluster_id() {
+        let dir = std::env::temp_dir().join(format!("sp-cluster-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let identity = AgentIdentity {
+            directory: dir.clone(),
+            meta: crate::identity::IdentityMeta {
+                node_id: "n".into(),
+                cluster_id: "old".into(),
+                ..Default::default()
+            },
+            key_pem: vec![],
+            certificate_pem: vec![],
+            trust_bundle_pem: CA_PEM.as_bytes().to_vec(),
+        };
+        let executor = Arc::new(Executor::connect().await);
+        executor.note_epoch(9).await.unwrap();
+        let agent = Agent::new(identity, "127.0.0.1:1".into(), executor);
+
+        assert!(agent.take_welcome(ca_id(), 3).await.is_err());
+        {
+            let held = lock(&agent.identity);
+            assert_eq!(held.meta.cluster_id, "old");
+            assert!(!held.meta.cluster_confirmed);
+        }
+        // An id that is not the CA's digest (an older control plane's uuid4)
+        // is accepted for the session and never pinned.
+        agent.take_welcome("not-the-ca-digest", 10).await.unwrap();
+        {
+            let held = lock(&agent.identity);
+            assert_eq!(held.meta.cluster_id, "old");
+            assert!(!held.meta.cluster_confirmed);
+        }
+        agent.take_welcome(ca_id(), 11).await.unwrap();
+        let held = lock(&agent.identity);
+        assert_eq!(held.meta.cluster_id, ca_id());
+        assert!(held.meta.cluster_confirmed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_added_certificate_does_not_change_the_cluster_id() {
+        const BUNDLE: &str = include_str!("../../tests/fixtures/cluster_ca_bundle.pem");
+        assert_eq!(
+            crate::identity::cluster_id_of(BUNDLE.as_bytes()).unwrap(),
+            ca_id()
+        );
+    }
+
+    #[test]
+    fn rust_and_python_derive_the_same_cluster_id_from_the_same_ca() {
+        assert_eq!(
+            crate::identity::cluster_id_of(CA_PEM.as_bytes()).unwrap(),
+            ca_id()
+        );
+    }
+
+    const CA_PEM: &str = include_str!("../../tests/fixtures/cluster_ca.pem");
+    const CA_ID: &str = include_str!("../../tests/fixtures/cluster_ca.id");
+
+    fn ca_id() -> &'static str {
+        CA_ID.trim()
+    }
+
+    fn test_identity(dir: &std::path::Path) -> AgentIdentity {
+        AgentIdentity {
+            directory: dir.to_path_buf(),
+            meta: crate::identity::IdentityMeta {
+                node_id: "n".into(),
+                cluster_id: "old".into(),
+                not_before: 1.0,
+                not_after: 2.0,
+                ..Default::default()
+            },
+            key_pem: b"key-1".to_vec(),
+            certificate_pem: b"cert-1".to_vec(),
+            trust_bundle_pem: CA_PEM.as_bytes().to_vec(),
+        }
+    }
+
+    fn issued(cert: &str) -> crate::proto::Identity {
+        crate::proto::Identity {
+            certificate_pem: cert.as_bytes().to_vec(),
+            trust_bundle_pem: CA_PEM.as_bytes().to_vec(),
+            not_before_unix: 10,
+            not_after_unix: 20,
+            epoch: 4,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn renewal_after_adoption_keeps_the_cluster_and_a_welcome_save_keeps_the_renewal() {
+        let dir = std::env::temp_dir().join(format!("sp-share-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let executor = Arc::new(Executor::connect().await);
+        let agent = Agent::new(test_identity(&dir), "127.0.0.1:1".into(), executor);
+        let shared = agent.renewal_state().expect("a window is recorded");
+
+        // Adoption, then a renewal: the renewal keeps the id and confirmation.
+        agent.take_welcome(ca_id(), 1).await.unwrap();
+        apply_renewed(&shared, b"key-2".to_vec(), issued("cert-2")).unwrap();
+        {
+            let held = lock(&agent.identity);
+            assert_eq!(held.meta.cluster_id, ca_id());
+            assert!(held.meta.cluster_confirmed);
+            assert_eq!(held.certificate_pem, b"cert-2");
+        }
+
+        // A later Welcome save keeps the renewed certificate and key.
+        agent.take_welcome(ca_id(), 2).await.unwrap();
+        let on_disk = AgentIdentity::load(&dir).unwrap().unwrap();
+        assert_eq!(on_disk.certificate_pem, b"cert-2");
+        assert_eq!(on_disk.key_pem, b"key-2");
+        assert_eq!(on_disk.meta.cluster_id, ca_id());
+        assert!(on_disk.meta.cluster_confirmed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_identity_refuses_another_clusters_welcome() {
+        let dir = std::env::temp_dir().join(format!("sp-refuse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut identity = test_identity(&dir);
+        identity.meta.cluster_confirmed = true;
+        let executor = Arc::new(Executor::connect().await);
+        let agent = Agent::new(identity, "127.0.0.1:1".into(), executor);
+        let error = agent.take_welcome("other", 5).await.unwrap_err();
+        assert!(error.downcast_ref::<ClusterRefused>().is_some());
+        assert_eq!(lock(&agent.identity).meta.cluster_id, "old");
+        assert_eq!(
+            agent.executor.epoch(),
+            0,
+            "a refused cluster raises no mark"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[tokio::test]
+    async fn the_list_is_written_only_after_a_welcome_and_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("sp-endpoints-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let executor = Arc::new(Executor::connect().await);
+        let agent = Agent::new(test_identity(&dir), "a:1,b:1".into(), executor);
+
+        // Nothing is persisted by dialling, nor by a hint.
+        let hint = Hint {
+            leader: "leader:1".into(),
+            ..Default::default()
+        };
+        assert!(lock(&agent.endpoints).not_leader(&hint, "a:1", 0));
+        assert_eq!(
+            lock(&agent.identity).meta.control_endpoints,
+            Vec::<String>::new()
+        );
+
+        // A Welcome from the hinted address learns it, with what it
+        // advertised; the operator's own a and b are not written.
+        agent.take_endpoints("leader:1", &["c:1".to_string()]).await;
+        let on_disk = AgentIdentity::load(&dir).unwrap().unwrap();
+        assert_eq!(on_disk.meta.control_endpoints, vec!["leader:1", "c:1"]);
+
+        // A restart naming one target: it first, then what was learned.
+        let executor = Arc::new(Executor::connect().await);
+        let again = Agent::new(on_disk.clone(), "a:1".into(), executor);
+        assert_eq!(
+            lock(&again.endpoints).order(),
+            vec!["a:1", "leader:1", "c:1"]
+        );
+
+        // --control moved to z: it is dialled first and a is gone.
+        let executor = Arc::new(Executor::connect().await);
+        let moved = Agent::new(on_disk, "z:1".into(), executor);
+        assert_eq!(lock(&moved.endpoints).attempt(), "z:1");
+        assert!(!lock(&moved.endpoints).order().contains(&"a:1".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_single_endpoint_install_dials_that_endpoint() {
+        let dir = std::env::temp_dir().join(format!("sp-single-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let executor = Arc::new(Executor::connect().await);
+        let agent = Agent::new(test_identity(&dir), "only:8110".into(), executor);
+        assert_eq!(lock(&agent.endpoints).attempt(), "only:8110");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

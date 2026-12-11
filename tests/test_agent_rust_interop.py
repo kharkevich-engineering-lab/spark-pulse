@@ -22,8 +22,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shutil
-import subprocess
 import time
 from pathlib import Path
 
@@ -33,110 +31,13 @@ from spark_pulse.agent import identity as ident
 
 pytestmark = pytest.mark.asyncio
 
-REPO = Path(__file__).resolve().parent.parent
-CRATE = REPO / "agent"
-
-
-def _cargo() -> str | None:
-    return shutil.which("cargo")
-
-
-@pytest.fixture(scope="session")
-def rust_agent() -> Path:
-    """The agent binary, built from source.
-
-    Built rather than located, so a stale binary cannot pass a test the
-    current source would fail. Skipped only when there is no Rust toolchain at
-    all — never when the build fails, because a build failure is the finding.
-    """
-    cargo = _cargo()
-    # protoc as well as cargo: build.rs regenerates the protocol types, so a
-    # machine with cargo and no protoc cannot build this crate at all. That is
-    # "no toolchain here", not "the agent is broken" — and the difference
-    # matters, because GitHub's ubuntu runner ships cargo and not protoc, so
-    # every job that did not install protoc reported 27 build failures as
-    # findings about the agent.
-    missing = [
-        name
-        for name, found in (("cargo", cargo), ("protoc", shutil.which("protoc")))
-        if not found
-    ]
-    if missing:
-        # A skip here is how a cross-language suite quietly stops running. The
-        # CI job that *does* have a toolchain sets this, so a missing tool
-        # there is a broken job rather than a machine without Rust.
-        if os.environ.get("SPARK_PULSE_REQUIRE_RUST"):
-            pytest.fail(
-                "SPARK_PULSE_REQUIRE_RUST is set but "
-                f"{' and '.join(missing)} is not on PATH"
-            )
-        pytest.skip(
-            f"no {' or '.join(missing)} on PATH; the Rust agent cannot be built here"
-        )
-    build = subprocess.run(
-        [cargo, "build", "--quiet"],
-        cwd=CRATE,
-        capture_output=True,
-        text=True,
-    )
-    if build.returncode != 0:
-        pytest.fail(f"the Rust agent does not build:\n{build.stderr[-4000:]}")
-    binary = CRATE / "target" / "debug" / "spark-pulse-agent"
-    assert binary.is_file(), f"{binary} was not produced by the build"
-    return binary
-
-
-async def run_agent(
-    binary: Path, *args: str, timeout: int = 30
-) -> subprocess.CompletedProcess:
-    """Run the agent binary without blocking the control plane.
-
-    ``asyncio.to_thread``, and it matters: the control plane under test is a
-    ``grpc.aio`` server on *this* event loop, so a synchronous
-    ``subprocess.run`` here blocks the loop that has to answer the child's
-    enrolment request. The child then waits for a server that cannot run and
-    the test waits for the child — a deadlock that looks exactly like a broken
-    agent, and is not one.
-    """
-    return await asyncio.to_thread(
-        subprocess.run,
-        [str(binary), *args],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
-
-
-async def enroll_with_rust(
-    binary: Path, server, tmp_path: Path, *, name: str = "spark-rust", **overrides
-) -> subprocess.CompletedProcess:
-    """Enrol one node using the Rust binary, as the installer would."""
-    directory = overrides.pop("directory", tmp_path / "identity")
-    bundle = tmp_path / "ca.pem"
-    bundle.write_bytes(server.trust_bundle_pem)
-    token_file = tmp_path / "token"
-    token_file.write_text(overrides.pop("token", server.mint_token(name)) + "\n")
-    args = [
-        "--control",
-        server.session_target(),
-        "--enroll-target",
-        server.enrollment_target(),
-        "--token-file",
-        str(token_file),
-        "--trust-bundle",
-        str(overrides.pop("bundle_path", bundle)),
-        "--pin",
-        overrides.pop("pin", server.trust_bundle_pin),
-        "--dir",
-        str(directory),
-        "--name",
-        name,
-        "--enroll-only",
-    ]
-    args.extend(overrides.pop("extra", []))
-    assert not overrides, f"unused overrides: {overrides}"
-    return await run_agent(binary, *args)
-
+from tests.agent_fixtures import (  # noqa: E402
+    _endpoints_on_disk,
+    _run_listed,
+    _wait_for,
+    enroll_with_rust,
+    run_agent,
+)
 
 # ── The binary itself ───────────────────────────────────────────────────────
 
@@ -462,6 +363,37 @@ async def test_the_control_plane_can_ask_it_to_describe_itself(
         # The fingerprint is what reimage detection compares on every beat, so
         # an agent that could not compute one would make every node look new.
         assert facts.hardware_fingerprint
+    finally:
+        await agent.stop()
+
+
+async def test_the_ring_of_host_events_has_one_epoch_and_an_empty_cursor(
+    rust_agent, agent_server, tmp_path
+):
+    """`GetHostEvents` reaches the real agent's ring (#254).
+
+    On a machine with no helper the ring is empty, which is an answer and not
+    a silence: it carries the epoch the control plane's cursor is taken under,
+    and asking again under that epoch names the same ring and moves nothing.
+    """
+    from spark_pulse.agent import agent_pb2 as pb
+    from spark_pulse.agent.operations import NodeOperations
+
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    try:
+        ops = NodeOperations(agent_server.hub, agent.node_id, timeout=20)
+        first = await ops.get_host_events()
+        assert first.boot_epoch > 0
+        assert list(first.events) == [] and first.next_seq == 0 and not first.gap
+        # The GPU sensor says whether it is watching (#317): with no sensor
+        # here it is not, and says why, rather than reading as no errors.
+        sensor = [s for s in first.sources if s.source == "sensor"]
+        assert len(sensor) == 1
+        assert sensor[0].state == pb.HostEventSource.WATCHING or sensor[0].reason
+
+        second = await ops.get_host_events(0, 10, first.boot_epoch)
+        assert second.boot_epoch == first.boot_epoch
+        assert list(second.events) == [] and not second.gap
     finally:
         await agent.stop()
 
@@ -1111,15 +1043,24 @@ async def test_the_agent_renews_its_certificate_before_it_expires(
     )
     agent = RunningAgent(process, enrolled.stdout.strip())
     try:
-        for _ in range(200):
-            if (directory / "node.crt").read_bytes() != before:
-                break
+        # A renewal commits four files by renaming them in turn, identity.json
+        # last, so the certificate changing is not the renewal finishing: the
+        # key and the metadata may still be the old ones. Wait for the last
+        # rename, and give a slow runner a deadline rather than a guess.
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                if json.loads(meta_path.read_text())["not_after"] > meta["not_after"]:
+                    break
+            except (ValueError, KeyError):
+                pass  # identity.json is mid-rename; look again
             if process.returncode is not None:
                 _, err = await process.communicate()
                 pytest.fail(f"the agent exited early:\n{err.decode()[-2000:]}")
+            if time.monotonic() > deadline:
+                pytest.fail("the certificate was not renewed within a minute")
             await asyncio.sleep(0.05)
-        else:
-            pytest.fail("the certificate was not renewed within ten seconds")
+        assert (directory / "node.crt").read_bytes() != before
 
         # A new key as well as a new certificate: renewal is a fresh CSR, so a
         # key that leaked before is not still in use after.
@@ -1137,9 +1078,8 @@ async def test_the_fencing_epoch_survives_an_agent_restart(
     """The high-water mark is on disk, so a restart does not forget it.
 
     Restart against a hub whose epoch is older than the stored one: the hub
-    refuses the node before it attaches and the file is untouched. Against the
-    current hub the node returns, and older commands, epoch 0 included, are
-    refused. `--reset-epoch` then clears the mark and nothing else.
+    raises its term above the node's and the node attaches. Against that hub
+    older commands, epoch 0 included, are refused. `--reset-epoch` then clears the mark and nothing else.
     """
     from spark_pulse.agent import agent_pb2 as pb
 
@@ -1167,20 +1107,28 @@ async def test_the_fencing_epoch_survives_an_agent_restart(
             stderr=asyncio.subprocess.DEVNULL,
         )
 
-    # A superseded control plane: the node knows a newer epoch than it has.
+    # A control plane behind the node (a fresh or restored database): the node
+    # knows a newer epoch than it has, so the term is raised above the node's
+    # and the session is established on it.
     agent_server.hub.epoch = epoch - 1
     process = await start_process()
     try:
-        for _ in range(200):  # the hub records the refusal when it makes it
-            if agent.node_id in agent_server.hub.epoch_refusals:
+        for _ in range(400):
+            if agent_server.hub.is_connected(agent.node_id):
                 break
             await asyncio.sleep(0.05)
-        assert agent.node_id in agent_server.hub.epoch_refusals
-        assert not agent_server.hub.is_connected(agent.node_id)
-        assert epoch_file.read_text().strip() == str(epoch)
+        assert agent_server.hub.is_connected(agent.node_id)
+        assert agent_server.hub.epoch == epoch + 1
+        assert agent.node_id not in agent_server.hub.epoch_refusals
+        for _ in range(100):  # the agent writes it as it takes the Welcome
+            if epoch_file.read_text().strip() == str(epoch + 1):
+                break
+            await asyncio.sleep(0.05)
+        assert epoch_file.read_text().strip() == str(epoch + 1)
     finally:
         process.terminate()
         await process.wait()
+    epoch += 1
 
     # The current control plane is welcome again, and an older command is not.
     agent_server.hub.epoch = epoch
@@ -1275,8 +1223,11 @@ async def test_a_missing_control_address_exits_with_the_usage_status(
 
 
 async def test_reset_epoch_reaches_a_running_agent(rust_agent, agent_server, tmp_path):
-    """Refused, then reset on disk while the agent runs: it attaches on its
-    next attempt, without a restart."""
+    """Refused (its epoch is further above the control plane's term than one
+    jump may move it), then reset on disk while the agent runs: it attaches on
+    its next attempt, without a restart."""
+    from spark_pulse.agent import control_state
+
     agent = await start_agent(rust_agent, agent_server, tmp_path)
     epoch = agent_server.hub.epoch
     await agent.stop()
@@ -1286,7 +1237,7 @@ async def test_reset_epoch_reaches_a_running_agent(rust_agent, agent_server, tmp
         await asyncio.sleep(0.05)
     directory = tmp_path / "identity"
 
-    agent_server.hub.epoch = epoch - 1
+    (directory / "epoch").write_text(str(epoch + control_state.MAX_TERM_JUMP + 5))
     process = await asyncio.create_subprocess_exec(
         str(rust_agent),
         "--control",
@@ -1318,3 +1269,456 @@ async def test_reset_epoch_reaches_a_running_agent(rust_agent, agent_server, tmp
     finally:
         process.terminate()
         await process.wait()
+
+
+async def test_an_agent_refuses_a_welcome_for_another_cluster(
+    rust_agent, agent_server, tmp_path
+):
+    """The first Welcome confirms the cluster id; a different one is refused."""
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    directory = tmp_path / "identity"
+    for _ in range(200):  # confirmed as the agent takes its first Welcome
+        meta = json.loads((directory / "identity.json").read_text())
+        if meta.get("cluster_confirmed"):
+            break
+        await asyncio.sleep(0.05)
+    await agent.stop()
+    for _ in range(200):
+        if not agent_server.hub.is_connected(agent.node_id):
+            break
+        await asyncio.sleep(0.05)
+    assert meta["cluster_confirmed"] is True
+    assert meta["cluster_id"] == agent_server.hub.cluster_id
+
+    agent_server.hub.cluster_id = "a-different-cluster"
+    changes: list[bool] = []
+    agent_server.hub.on_change(
+        lambda node, connected: (
+            changes.append(connected) if node == agent.node_id else None
+        )
+    )
+    process = await asyncio.create_subprocess_exec(
+        str(rust_agent),
+        "--control",
+        agent_server.session_target(),
+        "--dir",
+        str(directory),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+        env={**os.environ, "SPARK_PULSE_AGENT_RECONNECT_MAX_MS": "60000"},
+    )
+    try:
+        # A positive signal: the agent attached (the Welcome is what carries
+        # the id), refused it and dropped the session, rather than never
+        # having dialled at all.
+        for _ in range(300):
+            if changes[:2] == [True, False]:
+                break
+            await asyncio.sleep(0.05)
+        assert changes[:2] == [True, False], changes
+        assert not agent_server.hub.is_connected(agent.node_id)
+        meta = json.loads((directory / "identity.json").read_text())
+        assert meta["cluster_id"] != "a-different-cluster"
+    finally:
+        process.terminate()
+        await process.wait()
+
+
+async def test_enrolment_records_the_cluster_as_confirmed(
+    rust_agent, agent_server, tmp_path
+):
+    enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
+    assert enrolled.returncode == 0, enrolled.stderr
+    meta = json.loads((tmp_path / "identity" / "identity.json").read_text())
+    assert meta["cluster_id"] == agent_server.hub.cluster_id
+    assert meta["cluster_confirmed"] is True
+
+
+# ── A list of control endpoints (#281) ──────────────────────────────────────
+
+
+async def _second_control_plane(server, tmp_path, leader_check=None):
+    """Another control plane under the same CA and ledger, on its own ports."""
+    from spark_pulse.agent.hub import AgentHub
+    from spark_pulse.agent.server import ControlPlaneServer
+
+    second = ControlPlaneServer(
+        ca=server.ca,
+        ledger=server.ledger,
+        directory=tmp_path / "second",
+        host="127.0.0.1",
+        session_port=0,
+        enrollment_port=0,
+        hub=AgentHub(cluster_id=server.ca.cluster_id, epoch=3),
+        leader_check=leader_check,
+    )
+    await second.start()
+    return second
+
+
+async def test_an_agent_skips_a_dead_endpoint_and_persists_only_what_it_learned(
+    rust_agent, agent_server, tmp_path
+):
+    enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
+    assert enrolled.returncode == 0, enrolled.stderr
+    node_id = enrolled.stdout.strip()
+    directory = tmp_path / "identity"
+    live = agent_server.session_target()
+    agent_server.endpoints = lambda: ["127.0.0.1:2"]
+
+    process = await _run_listed(rust_agent, f"127.0.0.1:1,{live}", directory)
+    try:
+        assert await _wait_for(lambda: agent_server.hub.is_connected(node_id))
+        # What the Welcome advertised is learned and written; the operator's
+        # own two targets are not.
+        learned = await _endpoints_on_disk(directory, "127.0.0.1:2")
+        assert learned == ["127.0.0.1:2"]
+    finally:
+        process.terminate()
+        await process.wait()
+
+    # --control moves to the live one alone: the dead name is gone, and the
+    # learned list survives the restart.
+    process = await _run_listed(rust_agent, live, directory)
+    try:
+        assert await _wait_for(lambda: agent_server.hub.is_connected(node_id))
+        assert await _endpoints_on_disk(directory, "127.0.0.1:2") == ["127.0.0.1:2"]
+    finally:
+        process.terminate()
+        await process.wait()
+
+
+async def test_an_agent_reconnects_to_another_endpoint_in_its_list(
+    rust_agent, agent_server, tmp_path
+):
+    """Kill the control plane it was talking to and start it elsewhere."""
+    second = await _second_control_plane(agent_server, tmp_path)
+    enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
+    assert enrolled.returncode == 0, enrolled.stderr
+    node_id = enrolled.stdout.strip()
+    control = f"{agent_server.session_target()},{second.session_target()}"
+    process = await _run_listed(rust_agent, control, tmp_path / "identity")
+    try:
+        assert await _wait_for(lambda: agent_server.hub.is_connected(node_id))
+        await agent_server.stop(grace=0)
+        assert await _wait_for(lambda: second.hub.is_connected(node_id))
+    finally:
+        process.terminate()
+        await process.wait()
+        await second.stop(grace=0)
+
+
+async def test_an_agent_follows_a_not_leader_hint_and_lists_only_what_welcomed(
+    rust_agent, agent_server, tmp_path
+):
+    from spark_pulse.agent.leadership import NotLeaderInfo
+
+    standby = await _second_control_plane(
+        agent_server,
+        tmp_path,
+        leader_check=lambda: NotLeaderInfo(
+            leader=agent_server.session_target(), term=1
+        ),
+    )
+    enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
+    assert enrolled.returncode == 0, enrolled.stderr
+    node_id = enrolled.stdout.strip()
+    directory = tmp_path / "identity"
+    process = await _run_listed(rust_agent, standby.session_target(), directory)
+    try:
+        assert await _wait_for(lambda: agent_server.hub.is_connected(node_id))
+        assert not standby.hub.is_connected(node_id)
+        # The leader came from the hint and was listed only once it had
+        # welcomed the node.
+        leader = agent_server.session_target()
+        assert leader in await _endpoints_on_disk(directory, leader)
+    finally:
+        process.terminate()
+        await process.wait()
+        await standby.stop(grace=0)
+
+
+async def test_a_control_value_with_nothing_usable_exits_with_the_usage_status(
+    rust_agent, tmp_path
+):
+    for value in ("not-an-address", "::1:8110", " , "):
+        result = await run_agent(
+            rust_agent, "--control", value, "--dir", str(tmp_path / "identity")
+        )
+        assert result.returncode == 2, (value, result.stderr)
+        assert "--control" in result.stderr
+
+
+# ── Joining without SSH (#282, #311) ────────────────────────────────────────
+
+
+async def join_with_rust(binary, server, tmp_path, token: str, *extra: str):
+    """Enrol with a join token and no trust bundle: the agent fetches it."""
+    token_file = tmp_path / "join-token"
+    token_file.write_text(token + "\n")
+    return await run_agent(
+        binary,
+        "--enroll-only",
+        "--control",
+        server.session_target(),
+        "--enroll-target",
+        server.enrollment_target(),
+        "--token-file",
+        str(token_file),
+        "--dir",
+        str(tmp_path / "identity"),
+        *extra,
+    )
+
+
+async def test_a_join_without_a_trust_bundle_is_refused_until_admitted(
+    rust_agent, agent_server, tmp_path
+):
+    """The whole join, with the real agent: it fetches the bundle (taking the
+    pin from the token), enrols and lands awaiting approval; its session is
+    refused with a reason until an operator admits it, and then it connects."""
+    from spark_pulse.agent import join
+    from spark_pulse.agent.enrollment import NodeState
+
+    secret = agent_server.mint_token("lab", join=True)
+    token = join.format_token(agent_server.trust_bundle_pin, secret)
+    enrolled = await join_with_rust(rust_agent, agent_server, tmp_path, token)
+    assert enrolled.returncode == 0, enrolled.stderr
+    node_id = enrolled.stdout.strip()
+    assert agent_server.ledger.get(node_id).state == NodeState.AWAITING_APPROVAL.value
+
+    process = await asyncio.create_subprocess_exec(
+        str(rust_agent),
+        "--control",
+        agent_server.session_target(),
+        "--dir",
+        str(tmp_path / "identity"),
+        env={**os.environ, "SPARK_PULSE_AGENT_RECONNECT_MAX_MS": "300"},
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    agent = RunningAgent(process, node_id)
+    try:
+        # Several redials, every one refused: awaiting is not connected.
+        await asyncio.sleep(2)
+        assert not agent_server.hub.is_connected(node_id)
+        assert process.returncode is None, "the agent should keep retrying"
+
+        agent_server.ledger.admit(node_id)
+        for _ in range(200):
+            if agent_server.hub.is_connected(node_id):
+                break
+            await asyncio.sleep(0.05)
+        assert agent_server.hub.is_connected(node_id)
+    finally:
+        await agent.stop()
+
+
+async def test_a_wrong_pin_aborts_before_the_token_is_sent(
+    rust_agent, agent_server, tmp_path
+):
+    """The agent checks the bundle against the pin first; the token is not
+    presented to a control plane it could not verify, so it is still live."""
+    secret = agent_server.mint_token("lab", join=True)
+    before = agent_server.ledger.live_tokens()
+    result = await join_with_rust(
+        rust_agent,
+        agent_server,
+        tmp_path,
+        secret,  # a plain secret: the pin comes only from --pin
+        "--pin",
+        "d3Jvbmctd3Jvbmctd3Jvbmc=",
+    )
+    assert result.returncode != 0
+    assert "does not match" in result.stderr
+    assert "no token was sent" in result.stderr
+    assert agent_server.ledger.live_tokens() == before
+    assert agent_server.ledger.nodes() == []
+    assert not (tmp_path / "identity" / "node.crt").exists()
+
+
+async def test_a_pin_that_disagrees_with_the_token_is_a_configuration_error(
+    rust_agent, agent_server, tmp_path
+):
+    from spark_pulse.agent import join
+
+    secret = agent_server.mint_token("lab", join=True)
+    token = join.format_token(agent_server.trust_bundle_pin, secret)
+    result = await join_with_rust(
+        rust_agent, agent_server, tmp_path, token, "--pin", "b3RoZXI="
+    )
+    assert result.returncode == 2
+    assert agent_server.ledger.live_tokens() == 1
+
+
+async def test_the_agent_says_where_its_identity_stands(
+    rust_agent, agent_server, tmp_path
+):
+    """``--check-identity``: awaiting, accepted, denied, unknown, each as one word
+    (what the join installer asks before it keeps or replaces an identity)."""
+    from spark_pulse.agent import join
+
+    secret = agent_server.mint_token("lab", join=True)
+    token = join.format_token(agent_server.trust_bundle_pin, secret)
+    result = await enroll_with_rust(rust_agent, agent_server, tmp_path, token=token)
+    assert result.returncode == 0, result.stderr
+    node_id = result.stdout.strip()
+    directory = tmp_path / "identity"
+
+    async def standing() -> str:
+        probe = await run_agent(
+            rust_agent,
+            "--check-identity",
+            "--control",
+            agent_server.session_target(),
+            "--dir",
+            str(directory),
+        )
+        assert probe.returncode == 0, probe.stderr
+        return probe.stdout.strip()
+
+    assert await standing() == "awaiting"
+    agent_server.ledger.admit(node_id)
+    assert await standing() == "accepted"
+    agent_server.ledger.deny(node_id, "no longer wanted")
+    assert await standing() == "denied"
+    agent_server.ledger.remove(node_id)
+    assert await standing() == "unknown"
+
+
+async def test_asking_the_standing_leaves_a_live_session_alone(
+    rust_agent, agent_server, tmp_path
+):
+    """``--check-identity`` is a read: it must not displace the node's own
+    connected session, so the hub keeps the same connection throughout."""
+    from spark_pulse.agent import join
+
+    secret = agent_server.mint_token("lab", join=True)
+    token = join.format_token(agent_server.trust_bundle_pin, secret)
+    result = await enroll_with_rust(rust_agent, agent_server, tmp_path, token=token)
+    assert result.returncode == 0, result.stderr
+    node_id = result.stdout.strip()
+    agent_server.ledger.admit(node_id)
+
+    process = await asyncio.create_subprocess_exec(
+        str(rust_agent),
+        "--control",
+        agent_server.session_target(),
+        "--dir",
+        str(tmp_path / "identity"),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    agent = RunningAgent(process, node_id)
+    try:
+        for _ in range(200):
+            if agent_server.hub.is_connected(node_id):
+                break
+            await asyncio.sleep(0.05)
+        if process.returncode is not None or not agent_server.hub.is_connected(node_id):
+            process.terminate()
+            _, err = await process.communicate()
+            pytest.fail(f"the agent never connected:\n{err.decode()[-3000:]}")
+        held = agent_server.hub.get(node_id)
+        probe = await run_agent(
+            rust_agent,
+            "--check-identity",
+            "--control",
+            agent_server.session_target(),
+            "--dir",
+            str(tmp_path / "identity"),
+        )
+        assert probe.returncode == 0, probe.stderr
+        assert probe.stdout.strip() == "accepted"
+        assert agent_server.hub.is_connected(node_id)
+        assert agent_server.hub.get(node_id) is held
+    finally:
+        await agent.stop()
+
+
+async def _enrolled_identity(rust_agent, agent_server, tmp_path):
+    from spark_pulse.agent import join
+
+    secret = agent_server.mint_token("lab", join=True)
+    token = join.format_token(agent_server.trust_bundle_pin, secret)
+    result = await enroll_with_rust(rust_agent, agent_server, tmp_path, token=token)
+    assert result.returncode == 0, result.stderr
+    node_id = result.stdout.strip()
+    agent_server.ledger.admit(node_id)
+    return node_id, tmp_path / "identity"
+
+
+async def _standing(rust_agent, agent_server, directory) -> str:
+    probe = await run_agent(
+        rust_agent,
+        "--check-identity",
+        "--control",
+        agent_server.session_target(),
+        "--dir",
+        str(directory),
+    )
+    assert probe.returncode == 0, probe.stderr
+    return probe.stdout.strip()
+
+
+async def test_a_certificate_past_its_end_date_is_expired_without_asking(
+    rust_agent, agent_server, tmp_path
+):
+    import json
+
+    _node_id, directory = await _enrolled_identity(rust_agent, agent_server, tmp_path)
+    meta = directory / "identity.json"
+    data = json.loads(meta.read_text())
+    data["not_after"] = 1.0
+    meta.write_text(json.dumps(data))
+    assert await _standing(rust_agent, agent_server, directory) == "expired"
+
+
+async def test_a_listener_refusing_an_expired_client_certificate_gives_expired(
+    rust_agent, agent_server, tmp_path
+):
+    """The real thing: the node's certificate really is past its end date, the
+    identity file still claims it is good, and the control plane's TLS layer
+    refuses the handshake."""
+    import datetime as dt
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+
+    from spark_pulse.agent import identity as ident
+
+    node_id, directory = await _enrolled_identity(rust_agent, agent_server, tmp_path)
+    key = serialization.load_pem_private_key(
+        (directory / "node.key").read_bytes(), None
+    )
+    csr = (
+        x509.CertificateSigningRequestBuilder()
+        .subject_name(x509.Name([]))
+        .sign(key, hashes.SHA256())
+    )
+    now = dt.datetime.now(dt.timezone.utc)
+    ca = agent_server.ca
+    expired = (
+        x509.CertificateBuilder()
+        .subject_name(csr.subject)
+        .issuer_name(ca._cert.subject)
+        .public_key(csr.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=3))
+        .not_valid_after(now - dt.timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [x509.UniformResourceIdentifier(ident.node_spiffe_id(node_id))]
+            ),
+            critical=False,
+        )
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False
+        )
+        .sign(ca._key, hashes.SHA256())
+    )
+    (directory / "node.crt").write_bytes(
+        expired.public_bytes(serialization.Encoding.PEM)
+    )
+    assert await _standing(rust_agent, agent_server, directory) == "expired"

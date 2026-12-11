@@ -16,8 +16,9 @@ import importlib
 from typing import TYPE_CHECKING, Any, Callable
 
 from spark_pulse import tools
-from spark_pulse.tools.backends import runtime_checks
-from spark_pulse.tools.backends.runtime_checks import RuntimeReport
+from spark_pulse.agent import checks as node_checks
+from spark_pulse.tools.backends import runtime_report
+from spark_pulse.tools.backends.runtime_report import RuntimeReport
 
 if TYPE_CHECKING:
     from spark_pulse.tools.intent import RunIntent
@@ -108,6 +109,9 @@ class DockerBackend:
     def status(self, run_id: str) -> dict[str, Any] | None:
         return tools.native_runtime.status(run_id)
 
+    def check_liveness(self, run_id: str) -> dict[str, Any]:
+        return tools.native_runtime.check_liveness(run_id)
+
     def stop(self, run_id: str) -> dict[str, Any] | None:
         return tools.native_runtime.stop_deployment(run_id)
 
@@ -124,29 +128,19 @@ class DockerBackend:
         self,
         node_id: str,
         label: str = "",
-        run: Callable[[str], Any] | None = None,
-        facts: Any = None,
+        check: Callable[[Any], Any] | None = None,
     ) -> RuntimeReport:
-        """The node's runtime, checked by the runtime its agent reports.
+        """The node's runtime, judged by its own agent (#365).
 
         Docker and Podman are one backend — the same lifecycle, with Podman
         differing only at create, which the agent decides (#165, #167) — so
-        the choice of checks is per node, from ``container_runtime``.
+        the choice of checks is the agent's, from the runtime it reached.
         """
-        reported = (
-            runtime_checks.RuntimeFacts.from_node_facts(facts)
-            if facts is not None
-            else _reported_facts(node_id)
-        )
-        checks = runtime_checks.checks_for(reported)
-        return runtime_checks.run_checks(checks, label or node_id, reported, run)
-
-
-def _reported_facts(node_id: str) -> runtime_checks.RuntimeFacts:
-    """What the node's agent last reported, or that nothing is connected."""
-    from spark_pulse import tools
-
-    facts = tools.node_facts.facts_for(node_id)
-    if facts is None:
-        return runtime_checks.RuntimeFacts()
-    return runtime_checks.RuntimeFacts.from_node_facts(facts)
+        name = label or node_id
+        if check is None:
+            return runtime_report.unasked(name, "no connection to ask")
+        try:
+            reply = check(node_checks.CheckRequest(checks=[node_checks.RUNTIME]))
+        except node_checks.NodeChecksUnavailable as exc:
+            return runtime_report.unasked(name, exc.reason, outdated=exc.outdated)
+        return runtime_report.report_from(reply, name)

@@ -53,6 +53,25 @@ pub use spark_pulse_helper::INSTALLED_BINARY;
 /// The `CommandFailure.type` names: interop surface with
 /// `spark_pulse/tools/helper.py`.
 pub const UNAVAILABLE: &str = "HelperUnavailable";
+
+/// The request was never delivered: the connect (or the write of the frame)
+/// failed, so the helper cannot have acted on it. It is the one kind a caller
+/// may answer by doing the work another way; everything else (`HelperTimeout`,
+/// a close with no reply, an answer that is not one) leaves open that it did.
+pub const NOT_DELIVERED: &str = "HelperNotDelivered";
+
+/// Did this `invoke` error prove the request never reached the helper?
+pub fn never_reached(error: &OpError) -> bool {
+    error.kind == NOT_DELIVERED
+}
+
+/// Is the helper unavailable, by this error kind: either it could not be
+/// connected to (`HelperNotDelivered`) or it closed without a reply
+/// (`HelperUnavailable`)? The one predicate for "use another way, or say so";
+/// a timeout or a protocol error is not it (the outcome is unknown).
+pub fn is_unavailable(kind: &str) -> bool {
+    kind == UNAVAILABLE || kind == NOT_DELIVERED
+}
 pub const TIMEOUT: &str = "HelperTimeout";
 pub const PROTOCOL: &str = "HelperProtocolError";
 
@@ -62,6 +81,7 @@ pub const PROTOCOL: &str = "HelperProtocolError";
 pub struct Paths {
     pub serve: PathBuf,
     pub actions: PathBuf,
+    pub caches: PathBuf,
     pub binary: PathBuf,
 }
 
@@ -72,6 +92,8 @@ impl Default for Paths {
                 .join(server::socket_name(hp::Unit::Serve)),
             actions: server::default_runtime_dir(hp::Unit::Actions)
                 .join(server::socket_name(hp::Unit::Actions)),
+            caches: server::default_runtime_dir(hp::Unit::Caches)
+                .join(server::socket_name(hp::Unit::Caches)),
             binary: PathBuf::from(INSTALLED_BINARY),
         }
     }
@@ -84,6 +106,7 @@ impl Paths {
         match unit {
             hp::Unit::Serve => Some(&self.serve),
             hp::Unit::Actions => Some(&self.actions),
+            hp::Unit::Caches => Some(&self.caches),
             hp::Unit::Unspecified => None,
         }
     }
@@ -243,6 +266,7 @@ pub fn probe(paths: &Paths, unit: hp::Unit) -> UnitStatus {
             status.protocol_version = hello.protocol_version;
             status.capabilities = hello.capabilities;
             status.unavailable = hello.unavailable;
+            status.update_mode = hello.update_mode;
             if hello.protocol_version != PROTOCOL_VERSION {
                 let detail = format!(
                     "the helper speaks protocol {}, this agent speaks {PROTOCOL_VERSION}",
@@ -279,7 +303,7 @@ pub fn probe(paths: &Paths, unit: hp::Unit) -> UnitStatus {
 /// Both units, each probed and classified on its own.
 pub fn status(paths: &Paths) -> HelperStatus {
     HelperStatus {
-        units: [hp::Unit::Serve, hp::Unit::Actions]
+        units: [hp::Unit::Serve, hp::Unit::Actions, hp::Unit::Caches]
             .into_iter()
             .map(|unit| probe(paths, unit))
             .collect(),
@@ -292,7 +316,7 @@ pub fn invoke(paths: &Paths, req: &InvokeHelper) -> Result<HelperAnswer, OpError
     let Some(socket) = paths.socket(unit) else {
         return Err(OpError::new(
             "ValueError",
-            "invoke_helper names no unit: it is SERVE or ACTIONS",
+            "invoke_helper names no unit: it is SERVE, ACTIONS or CACHES",
         ));
     };
     if req.request.len() > server::MAX_FRAME {
@@ -309,7 +333,7 @@ pub fn invoke(paths: &Paths, req: &InvokeHelper) -> Result<HelperAnswer, OpError
     let unavailable = |e: &std::io::Error| {
         let why = classify(e, socket, &paths.binary);
         OpError::new(
-            UNAVAILABLE,
+            NOT_DELIVERED,
             format!("{}: {}", why.state.as_str_name(), why.detail),
         )
     };
@@ -333,6 +357,47 @@ pub fn invoke(paths: &Paths, req: &InvokeHelper) -> Result<HelperAnswer, OpError
                 read.as_secs()
             ),
         )),
+    }
+}
+
+/// One `ReadStallSummaries` to the `serve` unit (#256): the reclaim and
+/// compaction stalls of the last minute, or **why there are none**. The reason
+/// is the helper's own when its probe is not attached, and the transport's when
+/// there is no helper to ask; either way the caller reports it rather than a
+/// zero.
+pub fn read_stalls(paths: &Paths, stall_event_ms: u32) -> Result<hp::StallSummaries, String> {
+    let request = hp::HelperRequest {
+        id: 1,
+        action: Some(hp::helper_request::Action::ReadStallSummaries(
+            hp::ReadStallSummaries { stall_event_ms },
+        )),
+    }
+    .encode_to_vec();
+    let invoke = InvokeHelper {
+        unit: hp::Unit::Serve as i32,
+        request,
+    };
+    let answer = self::invoke(paths, &invoke).map_err(|e| e.message)?;
+    match hp::HelperReply::decode(answer.reply.as_slice()) {
+        Ok(hp::HelperReply {
+            outcome: Some(hp::helper_reply::Outcome::Stalls(stalls)),
+            ..
+        }) => {
+            if stalls.unavailable.is_empty() {
+                Ok(stalls)
+            } else {
+                Err(stalls.unavailable)
+            }
+        }
+        Ok(hp::HelperReply {
+            outcome: Some(hp::helper_reply::Outcome::Failure(failure)),
+            ..
+        }) => Err(format!(
+            "the helper refused ReadStallSummaries: {}",
+            failure.detail
+        )),
+        Ok(_) => Err("the helper answered ReadStallSummaries with something else".to_string()),
+        Err(e) => Err(format!("the helper's reply does not decode: {e}")),
     }
 }
 
@@ -365,7 +430,7 @@ impl Cache {
     }
 
     /// The cached units, reduced to what a heartbeat carries (unit, state,
-    /// version). Empty until the first refresh lands: unknown, never absent.
+    /// version, the digest of the binary running). Empty until the first refresh lands: unknown, never absent.
     /// A stale cache starts one refresh and answers with what it has.
     pub fn units_for_facts(&self) -> Vec<UnitStatus> {
         let (fresh, units) = {
@@ -384,6 +449,8 @@ impl Cache {
                 unit: u.unit,
                 state: u.state,
                 version: u.version,
+                binary_sha256: u.binary_sha256,
+                update_mode: u.update_mode,
                 ..Default::default()
             })
             .collect()
@@ -478,6 +545,7 @@ mod tests {
                     capability: "x".into(),
                     reason: "y".into(),
                 }],
+                update_mode: "unsigned".into(),
             })),
         }
         .encode_to_vec()
@@ -494,6 +562,7 @@ mod tests {
         let paths = Paths {
             serve: dir.path().join("helper.sock"),
             actions: dir.path().join("actions.sock"),
+            caches: dir.path().join("caches.sock"),
             binary: dir.path().join("spark-pulse-helper"),
         };
         Fixture {
@@ -535,6 +604,7 @@ mod tests {
         assert_eq!(status.binary_sha256, "abc");
         assert_eq!(status.capabilities, vec!["protocol.hello"]);
         assert_eq!(status.unavailable.len(), 1);
+        assert_eq!(status.update_mode, "unsigned");
     }
 
     #[test]
@@ -577,6 +647,28 @@ mod tests {
     }
 
     #[test]
+    fn only_a_failed_connect_is_proof_the_request_never_reached_the_helper() {
+        // Nobody listens: the real error `invoke` builds for it.
+        let f = fixture();
+        let error = invoke(&f.paths, &invoke_of(hp::Unit::Actions, hello_bytes())).unwrap_err();
+        assert_eq!(error.kind, NOT_DELIVERED);
+        assert!(never_reached(&error), "{error:?}");
+        // A socket nobody accepts on (bound, then dropped) is a failed connect too.
+        drop(UnixListener::bind(&f.paths.serve).unwrap());
+        let stale = invoke(&f.paths, &invoke_of(hp::Unit::Serve, hello_bytes())).unwrap_err();
+        assert!(never_reached(&stale), "{stale:?}");
+        // The unit took the connection and hung up: it may have been mid-request.
+        f.listen(hp::Unit::Actions, Behaviour::Close);
+        let closed = invoke(&f.paths, &invoke_of(hp::Unit::Actions, hello_bytes())).unwrap_err();
+        assert_eq!(closed.kind, UNAVAILABLE);
+        assert!(!never_reached(&closed), "{closed:?}");
+        // The kinds that say the outcome is unknown are never proof.
+        for kind in [TIMEOUT, PROTOCOL, UNAVAILABLE, "ValueError"] {
+            assert!(!never_reached(&OpError::new(kind, "x")));
+        }
+    }
+
+    #[test]
     fn a_helper_that_hangs_up_has_refused_us() {
         let f = fixture();
         f.listen(hp::Unit::Serve, Behaviour::Close);
@@ -608,11 +700,13 @@ mod tests {
         );
         // `actions` has nothing: the two states differ and nothing merges them.
         let both = status(&f.paths);
-        assert_eq!(both.units.len(), 2);
+        assert_eq!(both.units.len(), 3);
         assert_eq!(both.units[0].unit, hp::Unit::Serve as i32);
         assert_eq!(state_of(&both.units[0]), State::Running);
         assert_eq!(both.units[1].unit, hp::Unit::Actions as i32);
         assert_eq!(state_of(&both.units[1]), State::Absent);
+        assert_eq!(both.units[2].unit, hp::Unit::Caches as i32);
+        assert_eq!(state_of(&both.units[2]), State::Absent);
     }
 
     #[test]
@@ -645,7 +739,7 @@ mod tests {
         f.listen(hp::Unit::Serve, Behaviour::Reply(pong));
         // The actions socket does not exist: naming it must not fall back to serve.
         let error = invoke(&f.paths, &invoke_of(hp::Unit::Actions, hello_bytes())).unwrap_err();
-        assert_eq!(error.kind, UNAVAILABLE);
+        assert_eq!(error.kind, NOT_DELIVERED);
         assert!(error.message.starts_with("ABSENT: "), "{}", error.message);
         assert!(f.requests.lock().unwrap().is_empty());
     }
@@ -717,10 +811,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert_eq!(units.len(), 2);
+        assert_eq!(units.len(), 3);
         assert_eq!(state_of(&units[0]), State::Running);
         assert_eq!(units[0].version, "1.2.3");
-        assert!(units[0].capabilities.is_empty() && units[0].binary_sha256.is_empty());
+        assert!(units[0].capabilities.is_empty());
     }
 
     #[test]
@@ -773,6 +867,61 @@ mod tests {
     fn a_connect_that_fails_is_unavailable_and_nothing_was_sent() {
         let f = fixture();
         let error = invoke(&f.paths, &invoke_of(hp::Unit::Serve, hello_bytes())).unwrap_err();
-        assert_eq!(error.kind, UNAVAILABLE);
+        assert_eq!(error.kind, NOT_DELIVERED);
+    }
+
+    fn stalls_reply(unavailable: &str) -> Vec<u8> {
+        hp::HelperReply {
+            id: 1,
+            outcome: Some(hp::helper_reply::Outcome::Stalls(hp::StallSummaries {
+                summaries: if unavailable.is_empty() {
+                    vec![hp::StallSummary {
+                        container_id: "abc123abc123".into(),
+                        kind: "reclaim".into(),
+                        count: 2,
+                        total_ns: 5_000_000,
+                        buckets: vec![0, 2],
+                    }]
+                } else {
+                    vec![]
+                },
+                window_seconds: 60,
+                unavailable: unavailable.into(),
+                ..Default::default()
+            })),
+        }
+        .encode_to_vec()
+    }
+
+    #[test]
+    fn stall_summaries_are_read_from_the_serve_unit_with_the_threshold() {
+        let f = fixture();
+        f.listen(hp::Unit::Serve, Behaviour::Reply(stalls_reply("")));
+        let got = read_stalls(&f.paths, 250).unwrap();
+        assert_eq!(got.summaries.len(), 1);
+        assert_eq!(got.summaries[0].container_id, "abc123abc123");
+        let sent = f.requests.lock().unwrap().clone();
+        let request = hp::HelperRequest::decode(sent[0].as_slice()).unwrap();
+        assert!(matches!(
+            request.action,
+            Some(hp::helper_request::Action::ReadStallSummaries(r)) if r.stall_event_ms == 250
+        ));
+    }
+
+    #[test]
+    fn a_probe_that_is_not_attached_is_its_reason_and_an_absent_helper_is_its_own() {
+        let f = fixture();
+        f.listen(
+            hp::Unit::Serve,
+            Behaviour::Reply(stalls_reply("this kernel has no BTF")),
+        );
+        assert_eq!(
+            read_stalls(&f.paths, 0).unwrap_err(),
+            "this kernel has no BTF"
+        );
+        // No helper at all: the transport says so.
+        let none = fixture();
+        let reason = read_stalls(&none.paths, 0).unwrap_err();
+        assert!(reason.contains("ABSENT"), "{reason}");
     }
 }
