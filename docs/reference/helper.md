@@ -53,7 +53,7 @@ The install runs from:
 - **The browser's SSH onboarding.** It installs the helper wherever the node allows root. The report's `helper` entry says `installed`, `unchanged`, `skipped` or `failed`, and none of them fails the onboarding.
 - **The join command with `--helper`.** It uses `sudo` on the node.
 - **The doctor's *Install the helper* button.** This is an explicit treat (`apply: ["helper"]`). The generic repair never installs it.
-- **`spark-pulse install-helper` on the control node.** The control node's helper moves with the package and is never updated over the stream.
+- **`spark-pulse install-helper` on the control node.** The control node's helper moves with the package and is never updated over the stream. Where sudo asks for a password with no terminal attached, add `--sudo-password-stdin` and pipe the password in.
 
 A downgrade is refused unless forced (`force_helper`, or `install-helper --force`).
 

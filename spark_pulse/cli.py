@@ -619,6 +619,16 @@ def _install_agent_role(
     click.echo("Installed this machine as an agent-only node.")
 
 
+def _read_sudo_password() -> str:
+    """The sudo password from stdin: asked without echo on a terminal, else
+    the first line of the pipe."""
+    if sys.stdin.isatty():
+        import getpass
+
+        return getpass.getpass("sudo password: ")
+    return sys.stdin.readline().rstrip("\r\n")
+
+
 @main.command("install-helper")
 @click.option(
     "--apply",
@@ -646,7 +656,16 @@ def _install_agent_role(
     default=None,
     help="A helper binary to install (default: the one this package ships)",
 )
-def install_helper(apply_, force, agent_user, binary):
+@click.option(
+    "--sudo-password-stdin",
+    "sudo_password_stdin",
+    is_flag=True,
+    help=(
+        "Read the sudo password from the first line of stdin, for a machine "
+        "whose sudo asks for one and no terminal is attached"
+    ),
+)
+def install_helper(apply_, force, agent_user, binary, sudo_password_stdin):
     """Install the privileged helper's root units on this machine.
 
     The control node is never reached over SSH. This runs the agent binary this
@@ -655,7 +674,9 @@ def install_helper(apply_, force, agent_user, binary):
     --apply would make (current and healthy, a downgrade, a repair) and prints
     what would change with the one command to run. With --apply the agent does
     it, under sudo. Safe to run twice: an installed, healthy, current helper is
-    left alone, and a newer helper is never replaced without --force.
+    left alone, and a newer helper is never replaced without --force. With
+    --sudo-password-stdin the sudo password is read from stdin and handed to
+    the agent on its stdin, never as an argument or in a file.
     """
     import hashlib
     import platform
@@ -724,6 +745,13 @@ def install_helper(apply_, force, agent_user, binary):
     if bundle.helper_error:
         click.echo(f"Error: the helper is not shipped: {bundle.helper_error}", err=True)
         sys.exit(1)
+    # Only --apply goes through sudo; a print-mode run needs no password.
+    password = None
+    if sudo_password_stdin and apply_:
+        password = _read_sudo_password()
+        if not password:
+            click.echo("Error: no sudo password was given on stdin.", err=True)
+            sys.exit(1)
 
     # A private directory under the operator's own cache (not /tmp, which may be
     # mounted noexec): the agent binary and the bundle it reads, removed after.
@@ -744,11 +772,15 @@ def install_helper(apply_, force, agent_user, binary):
             bundle_sha256=hashlib.sha256(bundle.data).hexdigest(),
             force=force,
             dry_run=not apply_,
+            sudo_password_stdin=password is not None,
         )
+        # The password travels on the agent's stdin and nowhere else; without
+        # the flag stdin is inherited, so sudo can still ask on a terminal.
+        piped = {"input": password + "\n"} if password is not None else {}
         try:
             done = subprocess.run(
                 argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                timeout=900,
+                timeout=900, **piped,
             )  # fmt: skip
         except (OSError, subprocess.SubprocessError) as exc:
             click.echo(f"Error: the install stopped: {exc}", err=True)
@@ -788,6 +820,8 @@ def install_helper(apply_, force, agent_user, binary):
             again.append("--force")
         if binary is not None:
             again += ["--binary", str(binary)]
+        if sudo_password_stdin:
+            again.append("--sudo-password-stdin")
         click.echo("Run:")
         click.echo("  " + shlex.join(again))
         return
@@ -800,6 +834,8 @@ def install_helper(apply_, force, agent_user, binary):
         )
         return
     reason = outcome["reason"] or "the helper installer said nothing"
+    if "no terminal to ask on" in reason and password is None:
+        reason += "; pass --sudo-password-stdin and pipe the password in"
     click.echo(
         (
             f"Error: {reason}"
