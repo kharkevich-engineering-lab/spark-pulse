@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 use prost::Message;
 use serde_json::Value;
 use spark_pulse_helper::gpu_events::{
-    event_of, fault_reasons, register_all, watch, EventDriver, EventType, Ring, State, Waited,
-    KIND_THROTTLE, KIND_XID, RING_CAPACITY, SOURCE, STARTING,
+    event_of, fault_reasons, register_all, watch, EventDriver, EventType, RawSets, Ring,
+    SetBuilder, State, Waited, KIND_THROTTLE, KIND_XID, RING_CAPACITY, SOURCE, STARTING,
 };
 use spark_pulse_helper::proto::{
     sensor_reply, sensor_request, FailureKind, HostEvent, ReadGpuEvents, SensorReply, SensorRequest,
@@ -73,7 +73,7 @@ fn recorded_wait(f: &Value) -> Waited {
         EventType::Clock
     };
     Waited::Event {
-        gpu: 0,
+        gpu: Some(0),
         kind,
         xid: None,
     }
@@ -152,7 +152,7 @@ fn shared() -> Arc<Mutex<State>> {
 /// Fixture-shaped: an Xid 79 (fell off the bus) on GPU 0.
 fn xid(code: u64) -> Waited {
     Waited::Event {
-        gpu: 0,
+        gpu: Some(0),
         kind: EventType::Xid,
         xid: Some(code),
     }
@@ -301,7 +301,7 @@ fn an_xid_is_always_an_event_with_its_code() {
     assert_eq!(e.detail["gpu"], "0");
     assert_eq!(e.time_unix_ms, 5);
     let unknown = Waited::Event {
-        gpu: 0,
+        gpu: Some(0),
         kind: EventType::Xid,
         xid: None,
     };
@@ -357,6 +357,157 @@ fn a_wait_that_never_returns_is_not_watching() {
     );
     state.alive_at = Some(std::time::Instant::now());
     assert_eq!(state.read(0, 0).unavailable, "");
+}
+
+#[test]
+fn a_hung_wait_is_said_even_beside_a_refused_registration() {
+    let mut state = State::new(RING_CAPACITY, 1);
+    state.unavailable = "GPU 1 refused the Xid registration (not supported)".into();
+    state.alive_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
+    let page = state.read(0, 0);
+    assert!(page
+        .unavailable
+        .starts_with("the GPU event wait has not returned"));
+    assert!(page.unavailable.contains("GPU 1 refused"));
+    assert!(!page.starting);
+}
+
+#[test]
+fn a_restarted_watch_is_starting_not_hung() {
+    let s = shared();
+    // What a previous run left: a wait that went out long ago.
+    s.lock().unwrap().alive_at =
+        Some(std::time::Instant::now() - std::time::Duration::from_secs(60));
+    let mut d = Recorded::new(FIXTURES[0]);
+    // Stop before the first wait: the watch is registered, nothing waited on.
+    let stopped = std::cell::Cell::new(false);
+    struct Peek<'a>(&'a Arc<Mutex<State>>, &'a std::cell::Cell<bool>);
+    let peek = Peek(&s, &stopped);
+    let why = watch(&mut d, &s, &|| {
+        let page = peek.0.lock().unwrap().read(0, 0);
+        assert!(
+            !page.unavailable.contains("has not returned"),
+            "{}",
+            page.unavailable
+        );
+        peek.1.set(true);
+        true
+    });
+    assert!(stopped.get());
+    assert_eq!(why, "the watcher was stopped");
+}
+
+#[test]
+fn a_watcher_starting_says_so_as_starting() {
+    let state = State::new(RING_CAPACITY, 1);
+    let page = state.read(0, 0);
+    assert!(page.starting);
+    let mut done = State::new(RING_CAPACITY, 1);
+    done.unavailable = "NVML did not start".into();
+    assert!(!done.read(0, 0).starting);
+}
+
+#[test]
+fn an_xid_on_a_gpu_that_cannot_be_named_is_kept_without_a_gpu() {
+    let d = Recorded::new(FIXTURES[0]);
+    let unnamed = Waited::Event {
+        gpu: None,
+        kind: EventType::Xid,
+        xid: Some(79),
+    };
+    let e = event_of(&d, &unnamed, &mut HashMap::new(), 1).unwrap();
+    assert_eq!(e.detail["xid"], "79");
+    assert!(!e.detail.contains_key("gpu"), "not attributed to GPU 0");
+    // A throttle change on an unnamed GPU has no mask to read.
+    let clock = Waited::Event {
+        gpu: None,
+        kind: EventType::Clock,
+        xid: None,
+    };
+    assert_eq!(event_of(&d, &clock, &mut HashMap::new(), 1), None);
+}
+
+/// Fake event sets: a set is the list of `(gpu, type)` on it; `refuse_real`
+/// types pass the scratch probe (a fresh set) and fail on a set that already
+/// holds something, which consumes it, as NVML's wrapper does.
+struct FakeSets {
+    refuse_real: Vec<EventType>,
+    created: std::cell::Cell<usize>,
+}
+
+impl RawSets for FakeSets {
+    type Set = Vec<(u32, EventType)>;
+    fn create(&self) -> Read1<Self::Set> {
+        self.created.set(self.created.get() + 1);
+        Ok(Vec::new())
+    }
+    fn add(&self, mut set: Self::Set, gpu: u32, kind: EventType) -> Read1<Self::Set> {
+        if !set.is_empty() && self.refuse_real.contains(&kind) {
+            drop(set);
+            return Err(ReadError::Other("Unknown".into()));
+        }
+        set.push((gpu, kind));
+        Ok(set)
+    }
+    fn release(&self, _set: Self::Set) {}
+}
+
+#[test]
+fn a_real_registration_that_fails_after_its_probe_keeps_the_others() {
+    let raw = FakeSets {
+        refuse_real: vec![EventType::PState],
+        created: std::cell::Cell::new(0),
+    };
+    let mut b = SetBuilder::new(raw).unwrap();
+    assert!(b.register(0, EventType::Xid).is_ok());
+    // Passes its probe, fails on the real set: that set is gone.
+    assert!(b.register(0, EventType::PState).is_err());
+    // The set was rebuilt with Xid on it, and Clock still registers.
+    assert_eq!(b.set().unwrap(), &vec![(0, EventType::Xid)]);
+    assert!(b.register(0, EventType::Clock).is_ok());
+    assert_eq!(
+        b.set().unwrap(),
+        &vec![(0, EventType::Xid), (0, EventType::Clock)]
+    );
+    assert_eq!(b.held(), &[(0, EventType::Xid), (0, EventType::Clock)]);
+}
+
+#[test]
+fn only_the_failed_type_is_refused_in_the_registrations() {
+    /// A driver over the builder, with the GB10's recorded types.
+    struct Built(SetBuilder<FakeSets>);
+    impl EventDriver for Built {
+        fn count(&self) -> Read1<u32> {
+            Ok(1)
+        }
+        fn register(&mut self, gpu: u32, kind: EventType) -> Read1<()> {
+            self.0.register(gpu, kind)
+        }
+        fn wait(&mut self, _: u32) -> Waited {
+            Waited::Failed("end".into())
+        }
+        fn clocks_event_reasons(&self, _: u32) -> Read1<u64> {
+            Ok(0)
+        }
+        fn performance_state(&self, _: u32) -> Read1<u32> {
+            Ok(0)
+        }
+    }
+    let mut d = Built(
+        SetBuilder::new(FakeSets {
+            refuse_real: vec![EventType::PState],
+            created: std::cell::Cell::new(0),
+        })
+        .unwrap(),
+    );
+    let (regs, refused) = register_all(&mut d);
+    let got: Vec<(&str, bool)> = regs
+        .iter()
+        .map(|r| (r.r#type.as_str(), r.registered))
+        .collect();
+    assert_eq!(got, vec![("xid", true), ("pstate", false), ("clock", true)]);
+    assert_eq!(refused, "", "Xid is still watched");
+    assert_eq!(d.0.held(), &[(0, EventType::Xid), (0, EventType::Clock)]);
 }
 
 #[test]

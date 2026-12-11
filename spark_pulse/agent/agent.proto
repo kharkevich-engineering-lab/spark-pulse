@@ -1489,8 +1489,15 @@ message HostEvents {
 
 message HostEventSource {
   string source = 1;
-  bool available = 2;
-  // Why not, when not.
+  // Unknown is its own answer: not asked yet, or still starting. It is never
+  // read as watching, and never as not watching either.
+  enum State {
+    STATE_UNKNOWN = 0;
+    WATCHING = 1;
+    NOT_WATCHING = 2;
+  }
+  State state = 2;
+  // Why not, or what it is waiting on; empty while watching.
   string reason = 3;
 }
 

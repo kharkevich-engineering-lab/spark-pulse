@@ -535,20 +535,22 @@ class ReadGpuEvents(_message.Message):
     def __init__(self, since: _Optional[int] = ..., max: _Optional[int] = ...) -> None: ...
 
 class GpuEvents(_message.Message):
-    __slots__ = ("events", "next_cursor", "epoch", "gap", "registrations", "unavailable")
+    __slots__ = ("events", "next_cursor", "epoch", "gap", "registrations", "unavailable", "starting")
     EVENTS_FIELD_NUMBER: _ClassVar[int]
     NEXT_CURSOR_FIELD_NUMBER: _ClassVar[int]
     EPOCH_FIELD_NUMBER: _ClassVar[int]
     GAP_FIELD_NUMBER: _ClassVar[int]
     REGISTRATIONS_FIELD_NUMBER: _ClassVar[int]
     UNAVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    STARTING_FIELD_NUMBER: _ClassVar[int]
     events: _containers.RepeatedCompositeFieldContainer[HostEvent]
     next_cursor: int
     epoch: int
     gap: bool
     registrations: _containers.RepeatedCompositeFieldContainer[GpuEventRegistration]
     unavailable: str
-    def __init__(self, events: _Optional[_Iterable[_Union[HostEvent, _Mapping]]] = ..., next_cursor: _Optional[int] = ..., epoch: _Optional[int] = ..., gap: _Optional[bool] = ..., registrations: _Optional[_Iterable[_Union[GpuEventRegistration, _Mapping]]] = ..., unavailable: _Optional[str] = ...) -> None: ...
+    starting: bool
+    def __init__(self, events: _Optional[_Iterable[_Union[HostEvent, _Mapping]]] = ..., next_cursor: _Optional[int] = ..., epoch: _Optional[int] = ..., gap: _Optional[bool] = ..., registrations: _Optional[_Iterable[_Union[GpuEventRegistration, _Mapping]]] = ..., unavailable: _Optional[str] = ..., starting: _Optional[bool] = ...) -> None: ...
 
 class GpuEventRegistration(_message.Message):
     __slots__ = ("gpu_index", "type", "registered", "detail")

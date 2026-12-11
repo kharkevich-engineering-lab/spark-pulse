@@ -1264,8 +1264,13 @@ class EventSampler:
                     with self._lock:
                         self._backoff[node_id] = _now() + OLD_AGENT_BACKOFF_SECONDS
                 return total
+            sources = sources_of(answer)
             with self._lock:
-                self._sources[node_id] = sources_of(answer)
+                # An agent that has reported its sources before and answers
+                # with none this time (a concurrent poll on its side) has not
+                # said they changed: keep what it said last.
+                if sources or node_id not in self._sources:
+                    self._sources[node_id] = sources
             owners = _owners_for(service, answer)
             written = record(node_id, answer, owners)
             if written == FORGOTTEN:
@@ -1341,16 +1346,27 @@ class EventSampler:
 
 def sources_of(answer: Any) -> list[dict[str, Any]]:
     """What one ``HostEvents`` answer says about each source that can say:
-    ``[{source, available, reason}]``, ``reason`` ``None`` while watching.
-    Empty from an agent older than the field."""
-    return [
-        {
-            "source": str(s.source),
-            "available": bool(s.available),
-            "reason": (str(s.reason) or None) if not s.available else None,
-        }
-        for s in getattr(answer, "sources", ())
-    ]
+    ``[{source, available, reason}]``. ``available`` is ``True`` (watching),
+    ``False`` (not watching) or ``None`` (unknown: not asked yet, or still
+    starting), and ``reason`` is ``None`` while watching. Empty from an agent
+    older than the field."""
+    from spark_pulse.agent import agent_pb2 as pb
+
+    available_of = {
+        pb.HostEventSource.WATCHING: True,
+        pb.HostEventSource.NOT_WATCHING: False,
+    }
+    out = []
+    for s in getattr(answer, "sources", ()):
+        available = available_of.get(s.state)
+        out.append(
+            {
+                "source": str(s.source),
+                "available": available,
+                "reason": None if available else (str(s.reason) or None),
+            }
+        )
+    return out
 
 
 STORE_FAILED_DETAIL = (

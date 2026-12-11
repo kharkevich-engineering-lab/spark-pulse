@@ -208,6 +208,9 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
   // "Nothing reported" is an answer only a node that was actually read can
   // give: one not read yet, or whose agent cannot report, says so instead.
   const notRead = win.reachable === null || win.reason === "agent_old";
+  // Whether Xid errors are being watched: an empty list is only "no errors"
+  // when the sensor says it is watching.
+  const sensor = win.sources?.find((s) => s.source === "sensor");
 
   const loadOlder = () => {
     if (cursor === null) return;
@@ -251,6 +254,19 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
         >
           {t("nodeEvents.storeFailed")}
         </p>
+      )}
+      {win.reachable === true && sensor && sensor.available !== true && (
+        <div
+          data-testid="node-events-sensor"
+          className="rounded-md border border-dashed border-border p-3 text-xs text-text-muted"
+        >
+          <p className="font-medium text-text">
+            {sensor.available === false
+              ? t("nodeEventSources.notWatching")
+              : t("nodeEventSources.unknown")}
+          </p>
+          {sensor.reason && <p>{sensor.reason}</p>}
+        </div>
       )}
       {win.reachable !== false && !failed && notRead && (
         <p data-testid="node-events-note" className="text-[12.5px] text-muted">

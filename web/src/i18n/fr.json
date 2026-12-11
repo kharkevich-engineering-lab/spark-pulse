@@ -1886,5 +1886,9 @@
       "powerBrake": "Frein de puissance",
       "hwSlowdown": "Ralentissement matériel"
     }
+  },
+  "nodeEventSources": {
+    "notWatching": "Les erreurs GPU ne sont pas surveillées sur ce nœud.",
+    "unknown": "On ne sait pas encore si les erreurs GPU sont surveillées."
   }
 }

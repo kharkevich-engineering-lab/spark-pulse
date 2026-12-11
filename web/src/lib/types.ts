@@ -318,6 +318,17 @@ export interface NodeEventsWindow {
   reachable: boolean | null;
   reason: string | null;
   detail: string | null;
+  /** Whether each source that can say is watching (#317): the GPU sensor's
+   *  Xid watcher is `sensor`. `available: null` is not known yet. Absent from
+   *  a server older than the field. */
+  sources?: NodeEventSource[];
+}
+
+export interface NodeEventSource {
+  source: string;
+  available: boolean | null;
+  /** The agent's own words; `null` while watching. */
+  reason: string | null;
 }
 
 export interface GPUStats {

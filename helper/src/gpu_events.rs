@@ -87,9 +87,11 @@ impl EventType {
 /// What one wait came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Waited {
-    /// `xid` is the code for an Xid event; `None` when the driver could not say.
+    /// `xid` is the code for an Xid event; `None` when the driver could not
+    /// say. `gpu` is `None` when the event's device could not name its index:
+    /// such an event is kept, attributed to no GPU rather than to GPU 0.
     Event {
-        gpu: u32,
+        gpu: Option<u32>,
         kind: EventType,
         xid: Option<u64>,
     },
@@ -98,6 +100,100 @@ pub enum Waited {
     Timeout,
     /// The wait itself failed (the GPU fell off the bus, the driver went).
     Failed(String),
+}
+
+/// The raw event-set calls a [`SetBuilder`] is made of: what NVML offers,
+/// where adding a type to a set *consumes it on failure* (the wrapper releases
+/// it), which is why a set is rebuilt rather than reused.
+pub trait RawSets {
+    type Set;
+    fn create(&self) -> Read1<Self::Set>;
+    /// Add `kind` on `gpu` to `set`; on failure the set is gone.
+    fn add(&self, set: Self::Set, gpu: u32, kind: EventType) -> Read1<Self::Set>;
+    fn release(&self, set: Self::Set);
+}
+
+/// One event set over every GPU, built one registration at a time, and
+/// **rebuilt** when a registration that passed its scratch probe still fails
+/// on the real set: that failure released the set and every type already on
+/// it, so the builder makes a fresh one and adds back everything that had
+/// succeeded. Only the type that failed is refused; the others keep watching.
+pub struct SetBuilder<R: RawSets> {
+    raw: R,
+    set: Option<R::Set>,
+    /// What is on `set` now, in the order it was added.
+    held: Vec<(u32, EventType)>,
+}
+
+impl<R: RawSets> SetBuilder<R> {
+    pub fn new(raw: R) -> Read1<Self> {
+        let set = Some(raw.create()?);
+        Ok(SetBuilder {
+            raw,
+            set,
+            held: Vec::new(),
+        })
+    }
+
+    pub fn raw(&self) -> &R {
+        &self.raw
+    }
+
+    pub fn set(&self) -> Option<&R::Set> {
+        self.set.as_ref()
+    }
+
+    /// What is registered on the set now.
+    pub fn held(&self) -> &[(u32, EventType)] {
+        &self.held
+    }
+
+    /// Register `kind` on `gpu`. A scratch set is tried first (a refusal
+    /// there costs nothing); then the real set.
+    pub fn register(&mut self, gpu: u32, kind: EventType) -> Read1<()> {
+        let scratch = self.raw.create()?;
+        let probed = self.raw.add(scratch, gpu, kind)?;
+        self.raw.release(probed);
+        let set = match self.set.take() {
+            Some(set) => set,
+            None => self.rebuild()?,
+        };
+        match self.raw.add(set, gpu, kind) {
+            Ok(set) => {
+                self.set = Some(set);
+                self.held.push((gpu, kind));
+                Ok(())
+            }
+            Err(e) => {
+                // The set went with the failure: build it again with what it
+                // held, and refuse only this type.
+                self.set = self.rebuild().ok();
+                Err(e)
+            }
+        }
+    }
+
+    /// A fresh set holding what `held` says. A type that no longer adds is
+    /// dropped and the set started again without it (its failure took the
+    /// set and what was on it), so this ends: every retry holds one fewer.
+    fn rebuild(&mut self) -> Read1<R::Set> {
+        let mut wanted = std::mem::take(&mut self.held);
+        'again: loop {
+            let mut set = self.raw.create()?;
+            for i in 0..wanted.len() {
+                let (gpu, kind) = wanted[i];
+                match self.raw.add(set, gpu, kind) {
+                    Ok(s) => set = s,
+                    Err(_) => {
+                        wanted.remove(i);
+                        continue 'again;
+                    }
+                }
+            }
+            self.held = wanted;
+            return Ok(set);
+        }
+    }
 }
 
 /// What the watcher asks of the driver.
@@ -202,18 +298,26 @@ impl State {
     }
 
     /// One `ReadGpuEvents` answer. A watcher whose wait has been out for
-    /// longer than [`STALE`] is not watching, and says so.
+    /// longer than [`STALE`] is not watching and says so, whatever else it
+    /// last said (a refused Xid registration on one GPU included): a hung
+    /// wait means no GPU is being watched.
     pub fn read(&self, since: u64, max: u32) -> GpuEvents {
-        let unavailable = match self.alive_at {
-            Some(at) if self.unavailable.is_empty() && at.elapsed() > STALE => format!(
+        let hung = self.alive_at.filter(|at| at.elapsed() > STALE).map(|at| {
+            format!(
                 "the GPU event wait has not returned in {}s; the driver may be hung",
                 at.elapsed().as_secs()
-            ),
-            _ => self.unavailable.clone(),
+            )
+        });
+        let starting = hung.is_none() && self.unavailable == STARTING;
+        let unavailable = match (hung, self.unavailable.is_empty()) {
+            (Some(h), true) => h,
+            (Some(h), false) => format!("{h}; {}", self.unavailable),
+            (None, _) => self.unavailable.clone(),
         };
         GpuEvents {
             registrations: self.registrations.clone(),
             unavailable,
+            starting,
             ..self.ring.page(since, max)
         }
     }
@@ -285,7 +389,9 @@ pub fn event_of(
         source: SOURCE.into(),
         ..HostEvent::default()
     };
-    event.detail.insert("gpu".into(), gpu.to_string());
+    if let Some(gpu) = gpu {
+        event.detail.insert("gpu".into(), gpu.to_string());
+    }
     match kind {
         EventType::Xid => {
             event.kind = KIND_XID.into();
@@ -298,22 +404,25 @@ pub fn event_of(
             Some(event)
         }
         EventType::PState | EventType::Clock => {
-            // A mask that cannot be read says nothing about a fault.
-            let mask = driver.clocks_event_reasons(*gpu).ok()?;
+            // A change on a GPU we cannot name says nothing we can read the
+            // throttle mask of; a mask that cannot be read says nothing about
+            // a fault.
+            let gpu = (*gpu)?;
+            let mask = driver.clocks_event_reasons(gpu).ok()?;
             let now = fault_reasons(mask);
             if now.is_empty() {
-                faults.remove(gpu);
+                faults.remove(&gpu);
                 return None;
             }
-            if faults.get(gpu) == Some(&now) {
+            if faults.get(&gpu) == Some(&now) {
                 return None;
             }
-            faults.insert(*gpu, now.clone());
+            faults.insert(gpu, now.clone());
             event.kind = KIND_THROTTLE.into();
             event.severity = 2;
             event.detail.insert("change".into(), kind.name().into());
             event.detail.insert("reasons".into(), now.join(","));
-            if let Ok(p) = driver.performance_state(*gpu) {
+            if let Ok(p) = driver.performance_state(gpu) {
                 event.detail.insert("pstate".into(), format!("P{p}"));
             }
             Some(event)
@@ -325,6 +434,13 @@ pub fn event_of(
 /// registrations go into `shared`; the lock is never held across a driver
 /// call. Returns why it stopped watching.
 pub fn watch(driver: &mut dyn EventDriver, shared: &Shared, stop: &dyn Fn() -> bool) -> String {
+    {
+        // A (re)start is not a hung wait from the last run: nothing is being
+        // waited on until registration is done.
+        let mut state = lock(shared);
+        state.alive_at = None;
+        state.unavailable = STARTING.to_string();
+    }
     let (registrations, refused) = register_all(driver);
     let any = registrations.iter().any(|r| r.registered);
     {
@@ -343,7 +459,10 @@ pub fn watch(driver: &mut dyn EventDriver, shared: &Shared, stop: &dyn Fn() -> b
     lock(shared).alive_at = Some(Instant::now());
     while !stop() {
         match driver.wait(WAIT_MS) {
-            Waited::Failed(reason) => return format!("waiting for GPU events failed: {reason}"),
+            Waited::Failed(reason) => {
+                lock(shared).alive_at = None;
+                return format!("waiting for GPU events failed: {reason}");
+            }
             waited => {
                 let event = event_of(driver, &waited, &mut faults, now_ms());
                 let mut state = lock(shared);
@@ -364,7 +483,11 @@ pub fn start() -> Shared {
     let filled = shared.clone();
     std::thread::spawn(move || loop {
         let reason = nvml_watch(&filled);
-        lock(&filled).unavailable = reason;
+        {
+            let mut state = lock(&filled);
+            state.unavailable = reason;
+            state.alive_at = None;
+        }
         std::thread::sleep(RETRY);
     });
     shared
@@ -419,17 +542,34 @@ mod nvml_impl {
         }
     }
 
+    /// NVML's event-set calls, for [`SetBuilder`].
+    pub struct NvmlSets<'a>(&'a Nvml);
+
+    impl<'a> RawSets for NvmlSets<'a> {
+        type Set = EventSet<'a>;
+        fn create(&self) -> Read1<EventSet<'a>> {
+            map(self.0.create_event_set())
+        }
+        fn add(&self, set: EventSet<'a>, gpu: u32, kind: EventType) -> Read1<EventSet<'a>> {
+            let device = map(self.0.device_by_index(gpu))?;
+            map(device.register_events(bits(kind), set).map_err(|e| e.error))
+        }
+        fn release(&self, set: EventSet<'a>) {
+            let _ = set.release_events();
+        }
+    }
+
     /// One event set over every GPU, built one registration at a time.
     pub struct NvmlEvents<'a> {
         nvml: &'a Nvml,
-        set: Option<EventSet<'a>>,
+        sets: SetBuilder<NvmlSets<'a>>,
     }
 
     impl<'a> NvmlEvents<'a> {
-        pub fn new(nvml: &'a Nvml) -> Result<Self, NvmlError> {
+        pub fn new(nvml: &'a Nvml) -> Result<Self, String> {
             Ok(NvmlEvents {
                 nvml,
-                set: Some(nvml.create_event_set()?),
+                sets: SetBuilder::new(NvmlSets(nvml)).map_err(|e| detail_of(&e))?,
             })
         }
     }
@@ -440,42 +580,16 @@ mod nvml_impl {
         }
 
         fn register(&mut self, gpu: u32, kind: EventType) -> Read1<()> {
-            let device = map(self.nvml.device_by_index(gpu))?;
-            // A refused registration releases the set it was made on, so the
-            // type is tried on a scratch set first (as #245's dump did).
-            let scratch = map(self.nvml.create_event_set())?;
-            let probed = device
-                .register_events(bits(kind), scratch)
-                .map_err(|e| e.error);
-            let _ = map(probed)?.release_events();
-            let set = self
-                .set
-                .take()
-                .ok_or_else(|| ReadError::Other("the event set was lost".into()))?;
-            match device.register_events(bits(kind), set) {
-                Ok(set) => {
-                    self.set = Some(set);
-                    Ok(())
-                }
-                Err(e) => {
-                    // The wrapper released the set with the failure, and every
-                    // type already on it went too: leave none, so the wait
-                    // fails, the watcher says why and registers again later.
-                    Err(ReadError::Other(format!(
-                        "{} (the event set was released)",
-                        e.error
-                    )))
-                }
-            }
+            self.sets.register(gpu, kind)
         }
 
         fn wait(&mut self, timeout_ms: u32) -> Waited {
-            let Some(set) = self.set.as_ref() else {
-                return Waited::Failed("a failed registration released the event set".into());
+            let Some(set) = self.sets.set() else {
+                return Waited::Failed("the event set could not be rebuilt".into());
             };
             match set.wait(timeout_ms) {
                 Ok(data) => {
-                    let gpu = data.device.index().unwrap_or(0);
+                    let gpu = data.device.index().ok();
                     let kind = if data.event_type.contains(EventTypes::CRITICAL_XID_ERROR) {
                         EventType::Xid
                     } else if data.event_type.contains(EventTypes::PSTATE_CHANGE) {

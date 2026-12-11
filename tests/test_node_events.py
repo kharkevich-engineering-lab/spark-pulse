@@ -1502,6 +1502,50 @@ def test_an_agent_that_does_not_say_is_unknown_not_watching():
     assert sampler.source("n1", "sensor") == {"available": None, "reason": None}
 
 
+def test_an_empty_sources_list_after_a_real_one_keeps_the_last_verdict():
+    """A concurrent poll on the agent's side once answered with no sources:
+    a real "not watching" must not vanish with it."""
+    service, sampler = _service(), node_events.EventSampler()
+    service.set_sensor_down("NVML did not start")
+    _poll(sampler, service)
+
+    class Busy:
+        def get_host_events(self, *_a):
+            return pb.HostEvents(next_seq=0, boot_epoch=service.host_ring_epoch)
+
+        def list_managed_containers(self, labels=None):
+            return []
+
+    _poll(sampler, Busy())
+    assert sampler.source("n1", "sensor") == {
+        "available": False,
+        "reason": "NVML did not start",
+    }
+
+
+def test_a_sensor_still_starting_is_unknown_with_its_reason():
+    answer = pb.HostEvents(next_seq=0, boot_epoch=7)
+    answer.sources.add(
+        source="sensor",
+        state=pb.HostEventSource.STATE_UNKNOWN,
+        reason="the GPU event watcher is starting",
+    )
+
+    class Starting:
+        def get_host_events(self, *_a):
+            return answer
+
+        def list_managed_containers(self, labels=None):
+            return []
+
+    sampler = node_events.EventSampler()
+    _poll(sampler, Starting())
+    assert sampler.source("n1", "sensor") == {
+        "available": None,
+        "reason": "the GPU event watcher is starting",
+    }
+
+
 def test_an_unreachable_node_forgets_what_its_sensor_said():
     service, sampler = _service(), node_events.EventSampler()
     _poll(sampler, service)

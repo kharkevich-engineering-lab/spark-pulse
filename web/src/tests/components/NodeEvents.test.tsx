@@ -125,6 +125,48 @@ describe("NodeEvents", () => {
     expect(screen.queryByText("No events reported.")).not.toBeInTheDocument();
   });
 
+  it("says GPU errors are not watched, with the reason, when the sensor is down", async () => {
+    vi.mocked(fetchNodeEvents).mockResolvedValue(
+      win([], {
+        sources: [
+          { source: "sensor", available: false, reason: "NVML did not start" },
+        ],
+      }),
+    );
+    renderList();
+    const note = await screen.findByTestId("node-events-sensor");
+    expect(note).toHaveTextContent("GPU errors are not being watched");
+    expect(note).toHaveTextContent("NVML did not start");
+  });
+
+  it("says it is not known yet while the sensor is starting", async () => {
+    vi.mocked(fetchNodeEvents).mockResolvedValue(
+      win([], {
+        sources: [{ source: "sensor", available: null, reason: null }],
+      }),
+    );
+    renderList();
+    expect(await screen.findByTestId("node-events-sensor")).toHaveTextContent(
+      "not known yet",
+    );
+  });
+
+  it("says nothing extra while the sensor is watching or the server does not say", async () => {
+    vi.mocked(fetchNodeEvents).mockResolvedValue(
+      win([], {
+        sources: [{ source: "sensor", available: true, reason: null }],
+      }),
+    );
+    const { unmount } = renderList();
+    expect(await screen.findByText("No events reported.")).toBeInTheDocument();
+    expect(screen.queryByTestId("node-events-sensor")).not.toBeInTheDocument();
+    unmount();
+    vi.mocked(fetchNodeEvents).mockResolvedValue(win([]));
+    renderList();
+    expect(await screen.findByText("No events reported.")).toBeInTheDocument();
+    expect(screen.queryByTestId("node-events-sensor")).not.toBeInTheDocument();
+  });
+
   it("keeps what was stored when the node goes quiet", async () => {
     vi.mocked(fetchNodeEvents).mockResolvedValue(
       win([event(1)], {

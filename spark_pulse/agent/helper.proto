@@ -711,6 +711,9 @@ message GpuEvents {
   // the registration, the wait failed); empty while they are. An empty ring
   // with a reason here is not "no errors".
   string unavailable = 6;
+  // The watcher has not finished registering yet: not watching, but not a
+  // fault either. `unavailable` then says it is starting.
+  bool starting = 7;
 }
 
 message GpuEventRegistration {

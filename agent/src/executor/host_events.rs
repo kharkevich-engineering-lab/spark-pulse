@@ -98,8 +98,38 @@ pub trait Source: Send {
     fn poll(&mut self) -> Batch;
     /// Whether the source is watching, and why not, for a source that can
     /// say. `None` says nothing (the helper's units report themselves).
-    fn availability(&self) -> Option<(bool, String)> {
+    fn availability(&self) -> Option<Availability> {
         None
+    }
+}
+
+/// What a source says about itself: its state and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Availability {
+    pub state: SourceState,
+    pub reason: String,
+}
+
+pub use crate::proto::host_event_source::State as SourceState;
+
+impl Availability {
+    pub fn watching() -> Self {
+        Self {
+            state: SourceState::Watching,
+            reason: String::new(),
+        }
+    }
+    pub fn not_watching(reason: impl Into<String>) -> Self {
+        Self {
+            state: SourceState::NotWatching,
+            reason: reason.into(),
+        }
+    }
+    pub fn unknown(reason: impl Into<String>) -> Self {
+        Self {
+            state: SourceState::Unknown,
+            reason: reason.into(),
+        }
     }
 }
 
@@ -217,6 +247,9 @@ impl Ring {
 pub struct Hub {
     ring: Ring,
     sources: Mutex<Vec<Box<dyn Source>>>,
+    /// What the last poll of the sources said about each, kept outside the
+    /// sources' lock so a caller that did not poll still answers with it.
+    availability: Mutex<Vec<HostEventSource>>,
 }
 
 impl Hub {
@@ -232,9 +265,13 @@ impl Hub {
     }
 
     pub fn with_sources(ring: Ring, sources: Vec<Box<dyn Source>>) -> Self {
+        // Before the first poll every source that can say is unknown, with
+        // the sources' own initial reason.
+        let availability = Mutex::new(Self::availability_of(&sources));
         Self {
             ring,
             sources: Mutex::new(sources),
+            availability,
         }
     }
 
@@ -249,22 +286,31 @@ impl Hub {
             for source in sources.iter_mut() {
                 self.ring.push(source.name(), source.poll());
             }
+            *self.availability.lock().unwrap_or_else(|e| e.into_inner()) =
+                Self::availability_of(&sources);
         }
         let mut answer = self.ring.read(request);
-        // A concurrent caller reads the availability the last poll left.
-        if let Ok(sources) = self.sources.try_lock() {
-            answer.sources = sources
-                .iter()
-                .filter_map(|s| {
-                    s.availability().map(|(available, reason)| HostEventSource {
-                        source: s.name().to_string(),
-                        available,
-                        reason,
-                    })
-                })
-                .collect();
-        }
+        // Whoever polled, the answer says what the last poll left: a caller
+        // that found the sources busy never answers "nothing to say".
+        answer.sources = self
+            .availability
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         answer
+    }
+
+    fn availability_of(sources: &[Box<dyn Source>]) -> Vec<HostEventSource> {
+        sources
+            .iter()
+            .filter_map(|s| {
+                s.availability().map(|a| HostEventSource {
+                    source: s.name().to_string(),
+                    state: a.state as i32,
+                    reason: a.reason,
+                })
+            })
+            .collect()
     }
 }
 
@@ -429,12 +475,13 @@ impl Source for HelperSource {
 /// Its events are `source: sensor` (`gpu.xid`, and `gpu.throttle` for a
 /// pstate or clock change with a fault). A sensor that cannot be asked, an
 /// older one that does not watch, or a watcher that says it is not watching
-/// is `available: false` with the reason; an answer while a sample holds the
-/// sensor keeps the last verdict.
+/// is `NOT_WATCHING` with the reason; before the first answer, and while the
+/// watcher is still registering, it is unknown. An answer while a sample
+/// holds the sensor keeps the last verdict.
 pub struct SensorSource {
     sensor: &'static Sensor,
     pager: Pager,
-    available: (bool, String),
+    available: Availability,
 }
 
 /// What the sensor source says before it has been asked.
@@ -445,7 +492,7 @@ impl SensorSource {
         Self {
             sensor,
             pager: Pager::default(),
-            available: (false, SENSOR_NOT_ASKED.to_string()),
+            available: Availability::unknown(SENSOR_NOT_ASKED),
         }
     }
 }
@@ -457,15 +504,17 @@ impl Source for SensorSource {
 
     fn poll(&mut self) -> Batch {
         let sensor = self.sensor;
-        let mut verdict: Option<(bool, String)> = None;
+        let mut verdict: Option<Availability> = None;
         let batch = self
             .pager
             .drain(|cursor| match sensor.events(cursor, DEFAULT_PAGE) {
                 Ok(page) => {
-                    verdict = Some(if page.unavailable.is_empty() {
-                        (true, String::new())
+                    verdict = Some(if page.starting {
+                        Availability::unknown(page.unavailable.clone())
+                    } else if page.unavailable.is_empty() {
+                        Availability::watching()
                     } else {
-                        (false, page.unavailable.clone())
+                        Availability::not_watching(page.unavailable.clone())
                     });
                     Some(hp::HelperEvents {
                         events: page.events,
@@ -476,7 +525,7 @@ impl Source for SensorSource {
                 }
                 Err(EventsFault::Busy) => None,
                 Err(EventsFault::Down(fault)) => {
-                    verdict = Some((false, fault.reason));
+                    verdict = Some(Availability::not_watching(fault.reason));
                     None
                 }
             });
@@ -486,7 +535,7 @@ impl Source for SensorSource {
         batch
     }
 
-    fn availability(&self) -> Option<(bool, String)> {
+    fn availability(&self) -> Option<Availability> {
         Some(self.available.clone())
     }
 }
@@ -1068,13 +1117,13 @@ mod tests {
         )
     }
 
-    fn sensor_line(got: &HostEvents) -> (bool, String) {
+    fn sensor_line(got: &HostEvents) -> (SourceState, String) {
         let s = got
             .sources
             .iter()
             .find(|s| s.source == "sensor")
             .expect("the sensor reports itself");
-        (s.available, s.reason.clone())
+        (s.state(), s.reason.clone())
     }
 
     #[test]
@@ -1094,7 +1143,7 @@ mod tests {
         assert_eq!(e.source, "sensor");
         assert_eq!((e.source_epoch, e.source_seq), (3, 1));
         assert_eq!(e.event.as_ref().unwrap().detail["xid"], "79");
-        assert_eq!(sensor_line(&first), (true, String::new()));
+        assert_eq!(sensor_line(&first), (SourceState::Watching, String::new()));
         let second = hub.poll(&ask(first.next_seq, 7));
         assert!(second.events.is_empty(), "polling again does not repeat it");
     }
@@ -1104,8 +1153,8 @@ mod tests {
         let sensor: &'static Sensor = Box::leak(Box::new(Sensor::new(None)));
         let got = sensor_hub(sensor).poll(&ask(0, 7));
         assert!(got.events.is_empty());
-        let (available, reason) = sensor_line(&got);
-        assert!(!available);
+        let (state, reason) = sensor_line(&got);
+        assert_eq!(state, SourceState::NotWatching);
         assert!(reason.contains("not beside the agent"), "{reason}");
     }
 
@@ -1120,7 +1169,10 @@ mod tests {
         assert!(got.events.is_empty());
         assert_eq!(
             sensor_line(&got),
-            (false, "NVML did not start: no driver".to_string())
+            (
+                SourceState::NotWatching,
+                "NVML did not start: no driver".to_string()
+            )
         );
     }
 
@@ -1138,8 +1190,8 @@ mod tests {
         };
         let sensor = fake_sensor(dir.path(), &[refusal, sample]);
         let got = sensor_hub(sensor).poll(&ask(0, 7));
-        let (available, reason) = sensor_line(&got);
-        assert!(!available);
+        let (state, reason) = sensor_line(&got);
+        assert_eq!(state, SourceState::NotWatching);
         assert!(reason.contains("does not watch"), "{reason}");
         // The refusal is not remembered against the next sample.
         assert!(sensor.sample().is_ok());
@@ -1164,6 +1216,68 @@ mod tests {
         assert_eq!(kinds_of(&second), vec!["gap", "gpu.xid"]);
         assert_eq!(second.events[0].source, "sensor:gap");
         assert_eq!(reason_of(&second.events[0]), "source_restart");
+    }
+
+    #[test]
+    fn a_watcher_still_registering_and_a_source_never_asked_are_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut starting = sensor_page(3, 0, &[], "the GPU event watcher is starting");
+        if let Some(hp::sensor_reply::Outcome::Events(e)) = starting.outcome.as_mut() {
+            e.starting = true;
+        }
+        let sensor = fake_sensor(dir.path(), &[starting]);
+        let hub = sensor_hub(sensor);
+        // Before any poll the hub already says unknown, not "not watching".
+        let before = hub.ring.read(&ask(0, 7));
+        assert!(before.sources.is_empty(), "the ring alone says nothing");
+        let unasked = hub.availability.lock().unwrap().clone();
+        assert_eq!(unasked[0].state(), SourceState::Unknown);
+        let got = hub.poll(&ask(0, 7));
+        assert_eq!(sensor_line(&got).0, SourceState::Unknown);
+    }
+
+    #[test]
+    fn a_caller_that_finds_the_sources_busy_still_reports_the_last_verdict() {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        struct Held(std::sync::mpsc::Receiver<()>, Arc<Mutex<bool>>);
+        impl Source for Held {
+            fn name(&self) -> &'static str {
+                "sensor"
+            }
+            fn poll(&mut self) -> Batch {
+                *self.1.lock().unwrap() = true;
+                let _ = self.0.recv_timeout(std::time::Duration::from_secs(5));
+                Batch::default()
+            }
+            fn availability(&self) -> Option<Availability> {
+                Some(Availability::not_watching("NVML did not start"))
+            }
+        }
+        let inside = Arc::new(Mutex::new(false));
+        let hub = Arc::new(Hub::with_sources(
+            Ring::with_epoch(10, 7),
+            vec![Box::new(Held(wait, inside.clone()))],
+        ));
+        // A first poll lets the hub record the verdict.
+        release.send(()).unwrap();
+        hub.poll(&ask(0, 7));
+        // A second one holds the sources ...
+        let first = {
+            let hub = hub.clone();
+            std::thread::spawn(move || hub.poll(&ask(0, 7)))
+        };
+        *inside.lock().unwrap() = false;
+        while !*inside.lock().unwrap() {
+            std::thread::yield_now();
+        }
+        // ... and a concurrent caller still says the sensor is not watching.
+        let busy = hub.poll(&ask(0, 7));
+        assert_eq!(
+            sensor_line(&busy),
+            (SourceState::NotWatching, "NVML did not start".to_string())
+        );
+        release.send(()).unwrap();
+        first.join().unwrap();
     }
 
     #[test]

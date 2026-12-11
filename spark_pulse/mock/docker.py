@@ -1031,7 +1031,13 @@ class MockDockerService(DockerService):
             gap=dropped,
         )
         down = self._sensor_unavailable()
-        answer.sources.add(source="sensor", available=not down, reason=down)
+        answer.sources.add(
+            source="sensor",
+            state=(
+                pb.HostEventSource.NOT_WATCHING if down else pb.HostEventSource.WATCHING
+            ),
+            reason=down,
+        )
         for seq, event, source, source_epoch, source_seq in picked:
             answer.events.add(
                 seq=seq,
