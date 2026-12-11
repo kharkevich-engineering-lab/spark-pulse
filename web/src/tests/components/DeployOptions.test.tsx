@@ -1981,6 +1981,8 @@ describe("a recipe that serves pictures or video", () => {
     expect(takesLlmParams({ serves: "music" })).toBe(false);
     // A recogniser runs on vLLM, which takes a fraction and a context length.
     expect(takesLlmParams({ serves: "transcription" })).toBe(true);
+    // A decision model runs on SGLang (Clef), which takes them too.
+    expect(takesLlmParams({ serves: "decision" })).toBe(true);
   });
 
   it("sends no parallelism and no fraction, only a typed port", () => {

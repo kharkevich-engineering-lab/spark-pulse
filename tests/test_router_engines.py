@@ -94,6 +94,8 @@ class TestListEngines:
         assert serves["atlas/default"] == ["chat"]
         assert serves["vllm-omni/default"] == ["image", "music", "speech", "video"]
         assert serves["ace-step/default"] == ["music"]
+        assert serves["sglang/clef"] == ["decision"]
+        assert serves["laya/default"] == ["decision"]
         assert all(serves.values())
 
 

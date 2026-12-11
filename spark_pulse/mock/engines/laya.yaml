@@ -1,0 +1,38 @@
+schema_version: "1"
+engine: laya
+variant: default
+description: Laya, a small encoder with a decision head, served by its own laya-serve over a Jev-shaped POST /v1/systemone. Serves decisions only.
+# Simulation's stand-in for the engine the index publishes. Not a language
+# model: no context window, no KV cache and no memory fraction to set.
+image: ghcr.io/kharkevich-engineering-lab/spark-pulse-engine/laya
+version: 0.1.0
+arch: [linux/arm64]
+gpu_arch: ["12.1a"]
+
+sources:
+  laya: {image: "ghcr.io/kharkevich-engineering-lab/spark-pulse-engine/laya:0.1.0"}
+
+runtime:
+  workdir: /app
+  serve: laya-serve
+  model_arg: --model
+  readiness: /health
+  models_endpoint: /v1/models
+  # No Prometheus endpoint.
+  metrics: null
+  ports: {api: 8000}
+  cache_mounts: [~/.cache/huggingface]
+  env:
+    HF_HUB_OFFLINE: "1"
+  container:
+    privileged: false
+    ipc_host: true
+    network_host: true
+    keepalive: sleep infinity
+  multi_node:
+    style: none
+  param_flags:
+    port: --port
+    host: --host
+
+capabilities: {mods: false, pr_mods: false, solo: true, cluster: false, mesh: false, serves: [decision]}

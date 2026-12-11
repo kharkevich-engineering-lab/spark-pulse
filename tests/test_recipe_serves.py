@@ -188,6 +188,38 @@ class TestPayload:
         support = {e["engine"]: e for e in payload["engine_support"]}
         assert support[engine]["supported"] is True
 
+    def test_a_decision_recipe_is_offered_on_laya_and_on_sglangs_clef_variant(self):
+        laya = recipe_sources.to_payload(
+            parse_recipe({**V2_DOC, "serves": "decision", "engines": {"laya": {}}}),
+            "custom-laya",
+            "laya",
+        )
+        assert {e["engine"]: e for e in laya["engine_support"]}["laya"]["supported"]
+        clef = recipe_sources.to_payload(
+            parse_recipe(
+                {
+                    **V2_DOC,
+                    "serves": "decision",
+                    "engine": "sglang/clef",
+                    "engines": {"sglang": {}},
+                }
+            ),
+            "custom-clef",
+            "clef",
+        )
+        assert {e["engine"]: e for e in clef["engine_support"]}["sglang"]["supported"]
+
+    def test_a_decision_recipe_is_refused_by_sglangs_default_variant(self):
+        payload = recipe_sources.to_payload(
+            parse_recipe({**V2_DOC, "serves": "decision", "engines": {"sglang": {}}}),
+            "custom-decide",
+            "decide",
+        )
+        support = {e["engine"]: e for e in payload["engine_support"]}
+        assert support["sglang"]["reason"] == (
+            "recipe serves decision, and sglang here serves only chat"
+        )
+
     def test_a_voice_recipe_is_refused_by_an_engine_that_does_not_claim_it(self):
         payload = recipe_sources.to_payload(
             parse_recipe({**V2_DOC, "serves": "speech", "engines": {"sglang": {}}}),
@@ -211,7 +243,10 @@ class TestPayload:
 
 
 def _engine(cls, name):
-    return cls(next(s for s in load_spec_dir() if s.engine == name))
+    # The default variant: sglang also has a clef variant that serves only
+    # decisions, and the files sort it first.
+    specs = [s for s in load_spec_dir() if s.engine == name]
+    return cls(next((s for s in specs if s.variant == "default"), specs[0]))
 
 
 EMBED = {

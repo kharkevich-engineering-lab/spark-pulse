@@ -36,7 +36,7 @@
     },
     "serves": {
       "description": "What the recipe serves: the kind of endpoint its engine exposes. Absent means chat. vLLM renders `--runner pooling` for embedding; an engine that cannot serve the kind refuses the recipe at plan time. image, video, speech (text to speech) and music run on an engine whose spec claims them (`capabilities.serves`, as vllm-omni and ace-step do); transcription (speech to text) runs on vLLM, answering `/v1/audio/transcriptions`. A benchmark runs against the kinds it has a driver for, and refuses the rest.",
-      "enum": ["chat", "embedding", "image", "video", "speech", "transcription", "music"],
+      "enum": ["chat", "embedding", "image", "video", "speech", "transcription", "music", "decision"],
       "default": "chat"
     },
     "constraints": {

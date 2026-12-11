@@ -1,0 +1,41 @@
+schema_version: "1"
+engine: sglang
+variant: clef
+description: SGLang's dev-clef build, which serves Cloudflare's Clef System 1 models over a Jev-shaped POST /v1/systemone. Serves decisions only.
+# Simulation's stand-in for the variant the index publishes. A decision model
+# takes a state and typed questions (choice, noul, score) and answers with
+# probabilities in one forward pass; it writes no text.
+image: docker.io/lmsysorg/sglang
+version: 0.1.0
+arch: [linux/arm64]
+gpu_arch: ["12.1a"]
+
+sources:
+  sglang: {image: "lmsysorg/sglang:dev-clef"}
+
+runtime:
+  workdir: /sgl-workspace
+  serve: python3 -m sglang.launch_server
+  model_arg: --model-path
+  readiness: /health
+  models_endpoint: /v1/models
+  metrics: /metrics
+  ports: {api: 30000}
+  cache_mounts: [~/.cache/huggingface]
+  env:
+    HF_HUB_OFFLINE: "1"
+  container:
+    privileged: false
+    ipc_host: true
+    network_host: true
+    shm_size_gb: 32
+    keepalive: sleep infinity
+  multi_node:
+    style: none
+  param_flags:
+    port: --port
+    host: --host
+    gpu_memory_utilization: --mem-fraction-static
+    max_model_len: --context-length
+
+capabilities: {mods: false, pr_mods: false, solo: true, cluster: false, mesh: false, serves: [decision]}

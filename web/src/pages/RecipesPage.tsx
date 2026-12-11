@@ -114,8 +114,9 @@ const SERVES_LABEL: Record<string, string> = {
   speech: "serves.speech",
   transcription: "serves.transcription",
   music: "serves.music",
+  decision: "serves.decision",
 };
-const KIND_ORDER = ["chat", "embedding", "image", "video", "speech", "transcription", "music"];
+const KIND_ORDER = ["chat", "embedding", "decision", "image", "video", "speech", "transcription", "music"];
 
 /** One line of the catalogue: a recipe held here, or one a collection offers.
  *  `oci` is what the collection says of it — absent for a bundled or custom

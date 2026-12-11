@@ -1552,6 +1552,7 @@
     "speech": "Speech",
     "transcription": "Transcription",
     "music": "Music",
+    "decision": "Decisions",
     "hint": "What this serves.",
     "benchmarkChatOnly": "No benchmark exists yet for what this run serves, so it cannot be benchmarked."
   },

@@ -43,7 +43,9 @@ def line(tp: int, nnodes: int, rank: int, addr: str) -> str:
 
 @pytest.fixture
 def engine():
-    spec = next(s for s in load_spec_dir() if s.engine == "sglang")
+    spec = next(
+        s for s in load_spec_dir() if s.engine == "sglang" and s.variant == "default"
+    )
     return SglangEngine(spec)
 
 
