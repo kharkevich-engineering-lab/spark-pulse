@@ -21,15 +21,15 @@ On **Nodes**, add the address, then **Install agent**. Enter the SSH user and a 
 On the control plane, **Join a node** on Nodes, or:
 
 ```bash
-spark-pulse node join-token --name spark-02 [--ttl 900] [--preapproved] [--sudoers | --no-sudoers] [--helper] [--url http://control:8100]
+spark-pulse node join-token --name spark-b [--ttl 900] [--preapproved] [--sudoers | --no-sudoers] [--helper] [--url http://control:8100]
 ```
 
 It prints the command, with the token on its own line beside it. Run the command on the node as the user the agent should run as, and paste the token at the `Join token:` prompt. The token is single use, shown once, and valid for `--ttl` seconds (60 to 3600, default 900).
 
-The node then shows **awaiting approval**, with its address and hardware fingerprint. **Admit** lets it connect; **Deny** removes it. A token minted with `--preapproved` skips that step: keep it short-lived. Minting a token and admitting a node are not MCP tools, so a client cannot approve its own join.
+The node then shows under **Awaiting approval**, with its address and hardware fingerprint. **Admit** lets it connect; **Deny** removes it. A token minted with `--preapproved` skips that step: keep it short-lived. Minting a token and admitting a node are not MCP tools, so a client cannot approve its own join.
 
-`--helper` also installs the [privileged helper](../reference/releases.md#updating-the-helper); `--sudoers` (the default) installs the doctor's sudo rules. Both need `sudo` on the node.
+`--helper` (**Install the helper** in the dialog) also installs the [privileged helper](nodes.md#the-privileged-helper); `--sudoers` (the default; **Allow node tuning** in the dialog) installs the doctor's sudo rules. Both need `sudo` on the node. Sudo asks for its password on the terminal. Where no terminal is attached, add `--sudo-password-stdin` to the `spark-pulse-agent install` line and pipe the password in; the token then comes from `--token-file` or `SPARK_PULSE_JOIN_TOKEN`, because stdin carries the password.
 
 On a node that has the package, `spark-pulse install --role agent --join …` runs the same install. See [the CLI](../reference/cli.md#install-roles).
 
-A node you do not want runs placed on can be set not [schedulable](nodes.md#schedulable).
+A node you do not want runs placed on can be set not [schedulable](nodes.md#schedulable). A node that joined has no SSH login, so its models arrive by the agents' own copy ([replication](models.md#replicating-to-other-nodes)) and the doctor repairs it through its helper or hands you the lines to run.

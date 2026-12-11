@@ -15,6 +15,8 @@ Each entry carries what the config file says — precision, quantization method,
 
 Downloads are tracked jobs: queued, running with progress and current file, then completed, failed or cancelled. A download started because a deploy needed the model says which deployment is waiting on it, so a progress bar on a page you navigated away from is not an orphan.
 
+**Where it runs** is **Download on** (`models.download_on`, in Sources). *Control plane* (the default) downloads on the control node and replicates outwards. *Automatic* uses the control node when it has an agent and room for the model; otherwise a run's rank-zero node, or the schedulable node with the most free disk that reaches the Hub, downloads for itself, and on a multi-node run every node that lacks the model does. A node id pins one node. A node download goes through that node's agent, file by file, each hashed against the manifest as it lands and resumed where a killed download stopped, and the control plane judges the result from the node's own listing.
+
 ## Presence: verified, partial, absent
 
 "Is the model on that node" has three answers, and the middle one is the point.
@@ -37,15 +39,17 @@ Now the node lists its snapshot through its agent and the verdict is reached on 
 
 ## Replicating to other nodes
 
-Replication goes through the agents when both support it: the node's agent pulls the snapshot from the control node's over mutual TLS, on the fabric address the two share when there is one, checking every file against the manifest as it lands and resuming a partial file. The node's own listing is then verified here, and the result says `transfer_via: pull` with the address it used. `models.replicate_via` (Models, Sources) chooses: `auto` (the default) uses the agents and falls back to rsync, with a warning on the result, for an agent that predates the capability; `pull` never falls back; `rsync` always uses SSH.
+Replication goes through the agents when both support it. The control plane mints a ticket naming the two nodes, the revision and the files, and the control node's agent serves exactly those files on one short-lived port, fabric addresses first. The node's agent dials it over mutual TLS (the certificate must chain to the cluster CA and name the source node), pulls eight files at a time, checks every file against the manifest as it lands and resumes a partial file. A transfer cut short by a network blip carries on from what already landed. The node's own listing is then verified here, and the result says `transfer_via: pull` with the address it used. No SSH is involved, so this works for a node that joined without it.
+
+**Copy between nodes** (`models.replicate_via`, in Sources) chooses: *Automatic* (the default) uses the agents and falls back to rsync over SSH, with a warning on the result, for an agent that predates the capability; *Agents only* never falls back; *SSH (rsync)* always uses SSH.
 
 The rsync route copies the whole cache entry — blobs, snapshots, refs and trees — with symlinks intact, resumable, uncompressed. All four directories travel together or none of them do: copy the snapshot without the blobs and every link dangles; copy the blobs without the manifest and nothing can ever prove the copy is complete.
 
-**The bytes take the fabric, not the management NIC.** A node is reached at the address it is registered at, and on a Spark that is very often Wi-Fi: measured on a real pair, 20 MB/s there against 428–660 MB/s over the ConnectX fabric — fifteen minutes for a 22 GB model, or under one. So once a fabric apply has come back verified, the node's fabric addresses are on its registry record, and each transfer prefers whichever of them answers on the SSH port right now, falling back to the registered address when none does. Slow beats failed, and the result says which address was used and why, so a transfer that crawls tells you it is on the management link rather than leaving you to infer it from the rate. Nothing else moves: the agent stream, every command, and every event still name the node's registered address.
+**The bytes take the fabric, not the management NIC.** A node is reached at the address it is registered at, and on a Spark that is very often Wi-Fi: measured on a real pair, 20 MB/s there against 428–660 MB/s over the ConnectX fabric — fifteen minutes for a 22 GB model, or under one. So once a fabric apply has come back verified, the node's fabric addresses are on its registry record. The agents' pull dials them first; an rsync transfer prefers whichever of them answers on the SSH port right now, falling back to the registered address when none does. Slow beats failed, and the result says which address was used and why, so a transfer that crawls tells you it is on the management link rather than leaving you to infer it from the rate. Nothing else moves: the agent stream, every command, and every event still name the node's registered address.
 
 After the transfer the node's copy is verified against the manifest, and only then renamed into place. A verified replica gets a completion marker recording the revision, the byte count and when it was proven.
 
-Your Hugging Face token never leaves the control plane. Worker containers are handed `HF_HUB_OFFLINE=1`, so a worker missing a file fails loudly instead of quietly re-downloading it over the uplink from every node at once.
+Your Hugging Face token never leaves the control plane, except to a node told to download from the Hub, which is handed it for that job and keeps it out of every log line, progress frame and error. Worker containers are handed `HF_HUB_OFFLINE=1`, so a worker missing a file fails loudly instead of quietly re-downloading it over the uplink from every node at once.
 
 ## Where a model is, on the row
 
@@ -54,8 +58,8 @@ The table answers "can I delete this" before the dialog is opened. One column, f
 | the row says | it means |
 |---|---|
 | **2 of 2 nodes** | every machine holds a verified copy |
-| **gx10-ced2 only** | one machine holds it; the others do not |
-| **partial on gx10-ced2** | a machine holds part of a snapshot — worse than none, because it deploys and then fails on a shard nobody notices |
+| **spark-b only** | one machine holds it; the others do not |
+| **partial on spark-b** | a machine holds part of a snapshot — worse than none, because it deploys and then fails on a shard nobody notices |
 | **not checked** | nobody answered, or nobody was asked; the node's own error is on hover |
 
 A node that could not be reached is never counted as a node without a copy. On a single-machine install the catalogue *is* the answer, and the column says so rather than leaving you to wonder whether it was asked.
@@ -78,4 +82,4 @@ Emptying is per node, and never removes a directory — only what is in it, beca
 
 ## Sources
 
-Where a model id is resolved from — the hub, a mirror, a `local_path` directory — is configuration, and is edited in Settings. The download row here offers the list; it does not own it.
+`/models#sources` holds where a model id is resolved from (the Hub, a mirror, a `local_path` directory, each with an optional token), **Download on** and **Copy between nodes**. It saves on its own. The download form offers the list of sources; it does not own it.
