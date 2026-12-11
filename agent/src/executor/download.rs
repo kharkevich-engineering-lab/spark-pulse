@@ -46,7 +46,7 @@ use super::{cache, OpError};
 pub const DEFAULT_ENDPOINT: &str = "https://huggingface.co";
 
 /// Most files in flight at once, whatever the request asks for.
-const MAX_PARALLEL: usize = 8;
+pub(crate) const MAX_PARALLEL: usize = 8;
 
 /// How long a connection may take to open.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);

@@ -1373,10 +1373,10 @@ def _run_download(
 #: GB10's link is wider than one stream; more than a few is rate-limit risk.
 NODE_PARALLEL_FILES = 2
 
-#: Files a node takes from a peer at once. Provisional: the fabric is wider
-#: than a Hub uplink and the destination's disk is the limit, but one run per
-#: cell could not tell 4 from 8; see docs/architecture/model-transfer.md.
-PEER_PARALLEL_FILES = 4
+#: Files a node takes from a peer at once: the agent's own cap. Settled by
+#: three landed pulls per cell (#475): 8 beat 4 and 2 in every run; see
+#: docs/architecture/model-transfer.md.
+PEER_PARALLEL_FILES = 8
 
 
 def _node_record(node_id: str) -> Any:
