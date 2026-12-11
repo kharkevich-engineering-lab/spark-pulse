@@ -10,8 +10,8 @@ Spark Pulse offers everything its REST API does as [Model Context Protocol](http
 
 ```bash
 spark-pulse mcp                                    # the control plane on this machine
-spark-pulse mcp --url http://spark-01:8100
-SPARK_PULSE_URL=http://spark-01:8100 spark-pulse mcp
+spark-pulse mcp --url http://spark-a:8100
+SPARK_PULSE_URL=http://spark-a:8100 spark-pulse mcp
 ```
 
 With sign-in on, the bridge signs in the way any native OAuth client does: the first call opens your browser (the URL is also printed to stderr), you approve it, and the code comes back to a loopback port. It keeps its tokens in `~/.config/spark-pulse/mcp-bridge.json` (0600) and refreshes them as they expire, so the browser opens once. Streams are relayed message by message, so progress and `subscriptions/listen` work through it, and a `notifications/cancelled` closes the request.
@@ -144,7 +144,7 @@ Registration is open to anybody who can reach the port, as the spec expects. It 
 **Claude Code**
 
 ```bash
-claude mcp add --transport http spark-pulse http://spark-01:8100/mcp
+claude mcp add --transport http spark-pulse http://spark-a:8100/mcp
 ```
 
 With sign-in on, the first use opens your browser to sign in and approve it (`/mcp` in Claude Code shows the state).
@@ -155,7 +155,7 @@ With sign-in on, the first use opens your browser to sign in and approve it (`/m
 {
   "mcpServers": {
     "spark-pulse": {
-      "url": "http://spark-01:8100/mcp"
+      "url": "http://spark-a:8100/mcp"
     }
   }
 }
@@ -170,7 +170,7 @@ With sign-in on, the first use opens your browser to sign in and approve it (`/m
       "command": "spark-pulse",
       "args": ["mcp"],
       "env": {
-        "SPARK_PULSE_URL": "http://spark-01:8100"
+        "SPARK_PULSE_URL": "http://spark-a:8100"
       }
     }
   }
