@@ -96,9 +96,13 @@ pub fn sample(gpus: &dyn Gpus) -> Result<GpuSample, String> {
         driver_version: gpus.driver_version().unwrap_or_default(),
         ..GpuSample::default()
     };
+    let mut opened = 0;
     for index in 0..count {
         let device = match gpus.device(index) {
-            Ok(d) => d,
+            Ok(d) => {
+                opened += 1;
+                d
+            }
             Err(e) => {
                 let detail = match e {
                     ReadError::NotSupported => "not supported".to_string(),
@@ -135,7 +139,33 @@ pub fn sample(gpus: &dyn Gpus) -> Result<GpuSample, String> {
             });
         }
     }
+    // A driver that counts devices and opens none has not answered, and a
+    // partial list passed off as the node's GPUs would read as the others being
+    // gone. A whole-sample failure makes the agent fall back.
+    if count > 0 && opened == 0 {
+        return Err(format!(
+            "no GPU could be opened ({})",
+            out.problems.join("; ")
+        ));
+    }
+    if let Some(p) = out.problems.iter().find(|p| is_driver_down(p)) {
+        return Err(format!("the driver is not answering: {p}"));
+    }
     Ok(out)
+}
+
+/// Problems that mean NVML itself is gone (`Uninitialized`, `DriverNotLoaded`)
+/// rather than one call failing.
+fn is_driver_down(problem: &str) -> bool {
+    let lower = problem.to_lowercase();
+    [
+        "uninitialized",
+        "not initialized",
+        "driver not loaded",
+        "driver is not loaded",
+    ]
+    .iter()
+    .any(|m| lower.contains(m))
 }
 
 // ── NVML ─────────────────────────────────────────────────────────────────────
@@ -311,6 +341,10 @@ fn set_started(at: Option<Instant>) {
 }
 
 /// `spark-pulse-helper gpu-sensor`: serve stdin to stdout until it closes.
+///
+/// The watchdog is armed around the NVML reads only, not around the reply's
+/// write to stdout. A write that blocks (the agent not reading) is the agent's
+/// to notice: it kills a sensor that is silent past its own 8 s bound.
 pub fn run_sensor() -> i32 {
     std::thread::spawn(|| loop {
         std::thread::sleep(Duration::from_millis(250));

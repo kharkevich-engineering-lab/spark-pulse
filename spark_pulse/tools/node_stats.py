@@ -313,6 +313,7 @@ def _empty_block(**fields: Any) -> dict[str, Any]:
     block = {
         "gpu": [],
         "gpu_source": None,
+        "gpu_source_detail": None,
         "cpu": {"total": 0, "used": 0, "free": 0, "available": 0, "usage_percent": 0},
         "memory_shape": None,
         "disk": [],
@@ -345,6 +346,7 @@ def for_node(node: Any, services: Any | None = None) -> dict[str, Any]:
         # Which reader answered (`nvml` · `nvidia-smi` · `none`); `None` from an
         # agent older than the field, or a call that did not ask for GPUs.
         gpu_source=stats.gpu_source or None,
+        gpu_source_detail=stats.gpu_source_detail or None,
         cpu=_cpu(stats),
         memory_shape=_memory_shape(stats),
         disk=_disks(stats),

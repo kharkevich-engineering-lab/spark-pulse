@@ -136,10 +136,10 @@ pub fn apply_stalls(stats: &mut NodeStats, answer: Result<StallSummaries, String
 pub fn collect(include: &[String]) -> NodeStats {
     let mut unavailable = Vec::new();
 
-    let (gpus, processes, gpu_source) = if wants(include, "gpus") {
+    let (gpus, processes, gpu_source, gpu_source_detail) = if wants(include, "gpus") {
         read_gpus(&mut unavailable, || super::gpu_sensor::global().sample())
     } else {
-        (Vec::new(), Vec::new(), String::new())
+        (Vec::new(), Vec::new(), String::new(), String::new())
     };
 
     let memory = if wants(include, "memory") {
@@ -217,6 +217,7 @@ pub fn collect(include: &[String]) -> NodeStats {
 
     NodeStats {
         gpu_source,
+        gpu_source_detail,
         gpus,
         memory,
         buddy,
@@ -247,24 +248,32 @@ pub fn collect(include: &[String]) -> NodeStats {
 /// no GPUs, one more line, source `none`, never a panic.
 fn read_gpus(
     unavailable: &mut Vec<String>,
-    sensor: impl FnOnce() -> Result<GpuSample, String>,
-) -> (Vec<GpuStat>, Vec<GpuProcess>, String) {
+    sensor: impl FnOnce() -> Result<GpuSample, super::gpu_sensor::Fault>,
+) -> (Vec<GpuStat>, Vec<GpuProcess>, String, String) {
     match sensor() {
         Ok(sample) => {
             // A call that failed (not one the device does not support) leaves
             // its field absent and is said here.
             unavailable.extend(sample.problems.iter().map(|p| format!("GPUs: {p}")));
             let (gpus, processes) = from_sample(sample);
-            (gpus, processes, "nvml".to_string())
+            (gpus, processes, "nvml".to_string(), String::new())
         }
-        Err(reason) => {
-            unavailable.push(format!("GPUs: NVML sensor: {reason}"));
+        // A driver that stopped answering would block `nvidia-smi` for its own
+        // timeout too: report it and ask nobody else this poll.
+        Err(fault) if fault.hung => {
+            unavailable.push(format!("GPUs: NVML sensor: {}", fault.reason));
+            (Vec::new(), Vec::new(), "none".to_string(), fault.reason)
+        }
+        Err(fault) => {
             let (gpus, processes, answered) = read_gpus_smi(unavailable);
-            (
-                gpus,
-                processes,
-                if answered { "nvidia-smi" } else { "none" }.to_string(),
-            )
+            if answered {
+                // The fallback works, so this is not a warning: a node
+                // without the helper would show one forever.
+                (gpus, processes, "nvidia-smi".to_string(), fault.reason)
+            } else {
+                unavailable.push(format!("GPUs: NVML sensor: {}", fault.reason));
+                (gpus, processes, "none".to_string(), fault.reason)
+            }
         }
     }
 }
@@ -854,12 +863,15 @@ mod tests {
         }
     }
 
+    use super::super::gpu_sensor::Fault;
+
     #[test]
     fn a_sensor_answer_is_nvml_and_keeps_absent_fields_absent() {
         let mut unavailable = Vec::new();
-        let (gpus, processes, source) =
+        let (gpus, processes, source, detail) =
             read_gpus(&mut unavailable, || Ok(sample_of("NVIDIA GB10")));
         assert_eq!(source, "nvml");
+        assert_eq!(detail, "");
         assert_eq!(gpus[0].name, "NVIDIA GB10");
         assert_eq!(gpus[0].memory_total_bytes, None);
         assert_eq!(gpus[0].power_limit_watts, None);
@@ -870,16 +882,38 @@ mod tests {
     }
 
     #[test]
-    fn a_sensor_that_cannot_answer_falls_back_and_says_why() {
+    fn a_missing_sensor_is_a_detail_not_a_warning_while_nvidia_smi_answers() {
         let mut unavailable = Vec::new();
-        let (_gpus, _processes, source) =
-            read_gpus(&mut unavailable, || Err("the GPU sensor hung".into()));
-        assert!(source == "nvidia-smi" || source == "none", "{source}");
-        assert_eq!(unavailable[0], "GPUs: NVML sensor: the GPU sensor hung");
-        if source == "none" {
-            // No nvidia-smi here either: an empty list and one more line.
-            assert!(unavailable.len() > 1, "{unavailable:?}");
+        let (_g, _p, source, detail) = read_gpus(&mut unavailable, || {
+            Err(Fault {
+                reason: "not beside the agent".into(),
+                hung: false,
+            })
+        });
+        assert_eq!(detail, "not beside the agent");
+        if source == "nvidia-smi" {
+            assert!(unavailable.is_empty(), "{unavailable:?}");
+        } else {
+            // No nvidia-smi on this machine: neither reader works, so it is said.
+            assert_eq!(source, "none");
+            assert!(unavailable
+                .iter()
+                .any(|u| u == "GPUs: NVML sensor: not beside the agent"));
         }
+    }
+
+    #[test]
+    fn a_hung_sensor_skips_the_fallback_and_says_so() {
+        let mut unavailable = Vec::new();
+        let (gpus, _p, source, _d) = read_gpus(&mut unavailable, || {
+            Err(Fault {
+                reason: "hung".into(),
+                hung: true,
+            })
+        });
+        assert!(gpus.is_empty());
+        assert_eq!(source, "none");
+        assert_eq!(unavailable, vec!["GPUs: NVML sensor: hung"]);
     }
 
     #[test]

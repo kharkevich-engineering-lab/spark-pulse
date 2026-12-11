@@ -787,6 +787,10 @@ message NodeStats {
   // (neither answered). Empty when `gpus` was not asked for, and from an agent
   // older than the field.
   string gpu_source = 14;
+  // Why the NVML sensor did not answer when `nvidia-smi` did (the helper is
+  // not beside the agent, the library is missing): information, not a warning,
+  // so it is not in `unavailable`. Empty when `gpu_source` is `nvml`.
+  string gpu_source_detail = 15;
 }
 
 message HubSpace {

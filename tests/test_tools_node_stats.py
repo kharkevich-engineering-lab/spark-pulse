@@ -112,6 +112,31 @@ class TestOneNode:
         )
         assert block["gpu_source"] == "nvml"
 
+    def test_why_the_sensor_did_not_answer_is_a_detail_not_a_warning(self):
+        stats = spark_stats()
+        stats.gpu_source = "nvidia-smi"
+        stats.gpu_source_detail = "the GPU sensor is not beside the agent"
+        block = node_stats.for_node(
+            tools.node_service.control_node(), services_for(FakeService(stats))
+        )
+        assert block["gpu_source_detail"] == "the GPU sensor is not beside the agent"
+        assert block["unavailable"] == []
+
+    def test_a_simulated_gpu_with_a_power_limit_reports_it(self):
+        from spark_pulse.mock import profiles
+
+        from spark_pulse.mock.docker import MockDockerClient, MockDockerService
+
+        service = MockDockerService(MockDockerClient())
+        profiles.use(service.address, profiles.WORKSTATION)
+        try:
+            gpu = service.get_node_stats().gpus[0]
+        finally:
+            profiles.reset()
+        assert gpu.HasField("power_limit_watts")
+        assert gpu.power_limit_watts == 170.0
+        assert gpu.HasField("power_watts")
+
     def test_no_source_is_none_not_a_guess(self):
         block = node_stats.for_node(
             tools.node_service.control_node(), services_for(FakeService(spark_stats()))

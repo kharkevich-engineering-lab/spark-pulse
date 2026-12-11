@@ -71,10 +71,36 @@ impl Running {
     }
 }
 
+/// Why a read gave nothing. `hung` is a driver that stopped answering: the
+/// caller must not then ask `nvidia-smi`, which would block on the same driver
+/// for its own 8 s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fault {
+    pub reason: String,
+    pub hung: bool,
+}
+
+impl Fault {
+    fn new(reason: impl Into<String>) -> Self {
+        Fault {
+            reason: reason.into(),
+            hung: false,
+        }
+    }
+}
+
+/// How long a failure is remembered instead of asked again: NVML failing to
+/// start does not mend in a second, and a hung driver is not asked by every
+/// poll queued behind the first.
+const REMEMBER_FAILURE: Duration = Duration::from_secs(60);
+const REMEMBER_HANG: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 struct State {
     running: Option<Running>,
     starts: VecDeque<Instant>,
+    /// The last failure and when it stops being believed.
+    failed: Option<(Fault, Instant)>,
 }
 
 /// The supervisor. One per agent; see [`global`].
@@ -129,13 +155,27 @@ impl Sensor {
     }
 
     /// One reading. `Err` says why there is none, in a form for `unavailable`.
-    pub fn sample(&self) -> Result<GpuSample, String> {
+    ///
+    /// Only a broken conversation ends the child: a timeout, an end of file, an
+    /// undecodable reply or a failed write. A clean `Failure` reply (NVML did
+    /// not start, no driver) leaves a healthy child running and is remembered
+    /// for [`REMEMBER_FAILURE`], so a node without NVML does not respawn the
+    /// sensor on every poll and trip the start cap.
+    pub fn sample(&self) -> Result<GpuSample, Fault> {
         let Some(binary) = self.binary.as_deref() else {
-            return Err("the GPU sensor (spark-pulse-helper) is not beside the agent".to_string());
+            return Err(Fault::new(
+                "the GPU sensor (spark-pulse-helper) is not beside the agent",
+            ));
         };
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if let Some((fault, until)) = &state.failed {
+            if now < *until {
+                return Err(fault.clone());
+            }
+            state.failed = None;
+        }
         if state.running.is_none() {
-            let now = Instant::now();
             while state
                 .starts
                 .front()
@@ -144,31 +184,41 @@ impl Sensor {
                 state.starts.pop_front();
             }
             if state.starts.len() >= MAX_STARTS_PER_MINUTE {
-                return Err(format!(
+                return Err(Fault::new(format!(
                     "the GPU sensor stopped {MAX_STARTS_PER_MINUTE} times in a minute; \
                      not restarting it yet"
-                ));
+                )));
             }
             state.starts.push_back(now);
-            state.running = Some(self.spawn(binary)?);
+            state.running = Some(self.spawn(binary).map_err(Fault::new)?);
         }
         let outcome = self.ask(state.running.as_mut().expect("started above"));
-        // A failure reply leaves the child fine, but it comes back as an `Err`
-        // too, and a fresh child costs one start: only the starts are capped.
-        if outcome.is_err() {
-            if let Some(running) = state.running.take() {
-                running.kill();
+        match &outcome {
+            Ok(_) => {}
+            Err(Answer::Broken(fault)) => {
+                if let Some(running) = state.running.take() {
+                    running.kill();
+                }
+                if fault.hung {
+                    state.failed = Some((fault.clone(), Instant::now() + REMEMBER_HANG));
+                }
+            }
+            Err(Answer::Failed(fault)) => {
+                state.failed = Some((fault.clone(), Instant::now() + REMEMBER_FAILURE));
             }
         }
-        outcome
+        outcome.map_err(|a| match a {
+            Answer::Broken(f) | Answer::Failed(f) => f,
+        })
     }
 
-    fn ask(&self, running: &mut Running) -> Result<GpuSample, String> {
+    fn ask(&self, running: &mut Running) -> Result<GpuSample, Answer> {
+        let broken = |reason: String| Answer::Broken(Fault::new(reason));
         let request = SensorRequest {
             request: Some(sensor_request::Request::Sample(SampleGpus {})),
         };
         write_frame(&mut running.stdin, &request.encode_to_vec())
-            .map_err(|e| format!("the GPU sensor is not taking requests ({e})"))?;
+            .map_err(|e| broken(format!("the GPU sensor is not taking requests ({e})")))?;
         let _ = running.stdin.flush();
         match running.frames.recv_timeout(self.silence) {
             Ok(Ok(Some(body))) => match SensorReply::decode(body.as_slice()) {
@@ -177,19 +227,33 @@ impl Sensor {
                 }) => Ok(s),
                 Ok(SensorReply {
                     outcome: Some(sensor_reply::Outcome::Failure(f)),
-                }) => Err(f.detail),
-                Ok(_) => Err("the GPU sensor sent an empty reply".to_string()),
-                Err(e) => Err(format!("the GPU sensor sent an undecodable reply ({e})")),
+                }) => Err(Answer::Failed(Fault::new(f.detail))),
+                Ok(_) => Err(broken("the GPU sensor sent an empty reply".to_string())),
+                Err(e) => Err(broken(format!(
+                    "the GPU sensor sent an undecodable reply ({e})"
+                ))),
             },
-            Ok(Ok(None)) => Err("the GPU sensor exited".to_string()),
-            Ok(Err(e)) => Err(format!("the GPU sensor's reply was unreadable ({e})")),
-            Err(RecvTimeoutError::Timeout) => Err(format!(
-                "the GPU sensor hung (no answer in {}s); it was killed",
-                self.silence.as_secs().max(1)
-            )),
-            Err(RecvTimeoutError::Disconnected) => Err("the GPU sensor exited".to_string()),
+            Ok(Ok(None)) => Err(broken("the GPU sensor exited".to_string())),
+            Ok(Err(e)) => Err(broken(format!(
+                "the GPU sensor's reply was unreadable ({e})"
+            ))),
+            Err(RecvTimeoutError::Timeout) => Err(Answer::Broken(Fault {
+                reason: format!(
+                    "the GPU sensor hung (no answer in {}s); it was killed",
+                    self.silence.as_secs().max(1)
+                ),
+                hung: true,
+            })),
+            Err(RecvTimeoutError::Disconnected) => Err(broken("the GPU sensor exited".to_string())),
         }
     }
+}
+
+/// What one request came to: the child is unusable (`Broken`) or answered that
+/// it could not read (`Failed`), which leaves it running.
+enum Answer {
+    Broken(Fault),
+    Failed(Fault),
 }
 
 /// The agent's one supervisor, over the helper beside the running binary.
@@ -253,7 +317,7 @@ mod tests {
     #[test]
     fn a_missing_binary_is_a_reason_not_a_panic() {
         let sensor = Sensor::new(None);
-        let err = sensor.sample().unwrap_err();
+        let err = sensor.sample().unwrap_err().reason;
         assert!(err.contains("not beside the agent"), "{err}");
     }
 
@@ -275,7 +339,9 @@ mod tests {
         let hang = script(dir.path(), "hang", "sleep 30");
         let sensor = Sensor::with(Some(hang), vec![], Duration::from_millis(300));
         let began = Instant::now();
-        let err = sensor.sample().unwrap_err();
+        let fault = sensor.sample().unwrap_err();
+        assert!(fault.hung);
+        let err = fault.reason;
         assert!(err.contains("hung"), "{err}");
         assert!(began.elapsed() < Duration::from_secs(5));
         assert!(sensor.state.lock().unwrap().running.is_none());
@@ -287,13 +353,13 @@ mod tests {
         let crash = script(dir.path(), "crash", "exit 3");
         let sensor = Sensor::with(Some(crash), vec![], Duration::from_secs(2));
         for _ in 0..MAX_STARTS_PER_MINUTE {
-            let err = sensor.sample().unwrap_err();
+            let err = sensor.sample().unwrap_err().reason;
             assert!(
                 err.contains("exited") || err.contains("not taking requests"),
                 "{err}"
             );
         }
-        let err = sensor.sample().unwrap_err();
+        let err = sensor.sample().unwrap_err().reason;
         assert!(err.contains("not restarting it yet"), "{err}");
     }
 
@@ -316,6 +382,56 @@ mod tests {
         assert!(sensor.sample().is_err());
         // ... and the next one is served by a fresh child.
         assert!(sensor.sample().is_ok());
+    }
+
+    #[test]
+    fn a_hung_read_is_remembered_so_the_next_poll_does_not_wait_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let hang = script(dir.path(), "hang", "sleep 30");
+        let sensor = Sensor::with(Some(hang), vec![], Duration::from_millis(300));
+        assert!(sensor.sample().unwrap_err().hung);
+        let again = Instant::now();
+        assert!(sensor.sample().unwrap_err().hung);
+        assert!(again.elapsed() < Duration::from_millis(100));
+        assert_eq!(sensor.state.lock().unwrap().starts.len(), 1);
+    }
+
+    #[test]
+    fn a_failure_reply_keeps_the_child_and_is_not_asked_again_for_a_while() {
+        use spark_pulse_helper::proto::{Failure, FailureKind};
+        let dir = tempfile::tempdir().unwrap();
+        let reply = SensorReply {
+            outcome: Some(sensor_reply::Outcome::Failure(Failure::new(
+                FailureKind::Failed,
+                "NVML did not start: no driver",
+            ))),
+        };
+        let body = reply.encode_to_vec();
+        let mut framed = (body.len() as u32).to_be_bytes().to_vec();
+        framed.extend(body);
+        let bytes = dir.path().join("failure.bin");
+        std::fs::write(&bytes, framed).unwrap();
+        let sensor = Sensor::with(
+            Some(script(
+                dir.path(),
+                "nonvml",
+                &format!(
+                    "while [ \"$(dd bs=1 count=6 2>/dev/null | wc -c)\" -eq 6 ]; do cat {}; done",
+                    bytes.display()
+                ),
+            )),
+            vec![],
+            Duration::from_secs(5),
+        );
+        // Many polls: one start, never the "stopped 5 times" message.
+        for _ in 0..20 {
+            let fault = sensor.sample().unwrap_err();
+            assert!(!fault.hung);
+            assert_eq!(fault.reason, "NVML did not start: no driver");
+        }
+        let state = sensor.state.lock().unwrap();
+        assert_eq!(state.starts.len(), 1);
+        assert!(state.running.is_some(), "a clean failure leaves the child");
     }
 
     #[test]
