@@ -38,7 +38,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from sqlalchemy import (
     JSON,
@@ -277,6 +277,7 @@ def record_diagnose(
     trigger: str = "manual",
     principal: str = "",
     scrub: Iterable[str] = (),
+    still_current: Callable[[], bool] | None = None,
 ) -> str | None:
     """Keep a read, but only one that says something new.
 
@@ -285,6 +286,11 @@ def record_diagnose(
     not, writes nothing, so a dashboard polling the doctor leaves no trace.
     Returns the written row's ``event_id`` (what :func:`forget_event` takes),
     or ``None`` when nothing was written.
+
+    ``still_current`` is asked after the write with the node's lock still
+    held; false (the node was removed meanwhile) deletes the row before the
+    lock is released, so a node enrolled again under the id never compares
+    its first read with a row about to vanish.
     """
     try:
         current = statuses_of(report)
@@ -305,6 +311,9 @@ def record_diagnose(
             if last_statuses(node_id) == current:
                 return None
             keys = _write(node_id, [row])
+            if keys and still_current is not None and not still_current():
+                forget_event(keys[0])
+                return None
             return keys[0] if keys else None
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not record a doctor read of %s: %s", node_id, exc)

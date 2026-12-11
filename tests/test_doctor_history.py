@@ -471,17 +471,14 @@ def test_a_removal_never_waits_on_a_stuck_history_write(monkeypatch):
     entered, release = threading.Event(), threading.Event()
     forgotten = []
 
-    def record(node_id, payload, **_c):
+    def record(node_id, payload, *, still_current, **_c):
         entered.set()
         release.wait(5)
-        return "row-1"
+        if not still_current():
+            forgotten.append(node_id)
+        return None
 
     monkeypatch.setattr(nodes_router.tools.doctor_history, "record_diagnose", record)
-    monkeypatch.setattr(
-        nodes_router.tools.doctor_history,
-        "forget_event",
-        lambda key: forgotten.append(key),
-    )
     gen = nodes_router._history_generation("n5")
     writer = threading.Thread(
         target=nodes_router._write_history, args=("n5", {"n": 1}, {}, 1, gen)
@@ -495,7 +492,7 @@ def test_a_removal_never_waits_on_a_stuck_history_write(monkeypatch):
     release.set()
     writer.join(5)
     # The row that landed after the removal is removed by the writer itself.
-    assert forgotten == ["row-1"]
+    assert forgotten == ["n5"]
     assert "n5" not in nodes_router._HISTORY_WRITTEN
 
 
@@ -537,6 +534,53 @@ def test_a_stale_write_leaves_a_re_enrolled_nodes_history_intact(monkeypatch):
     assert not old.is_alive()
     rows = dh.history("n4")["events"]
     assert [r["status_to"] for r in rows] == ["ok"]
+
+
+def test_a_re_enrolled_nodes_first_read_never_compares_with_a_stale_row(
+    monkeypatch,
+):
+    import threading
+    import time as _time
+
+    from spark_pulse.routers import nodes as nodes_router
+
+    real_write = dh._write
+    entered, release = threading.Event(), threading.Event()
+    calls = {"n": 0}
+
+    def stalled_write(node_id, rows, now=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            # The old read, holding the node's lock, stalls before committing.
+            entered.set()
+            release.wait(5)
+        return real_write(node_id, rows, now)
+
+    monkeypatch.setattr(dh, "_write", stalled_write)
+    same = report(("a", "broken"))
+    old_gen = nodes_router._history_generation("n2")
+    old = threading.Thread(
+        target=nodes_router._write_history, args=("n2", same, {}, 1, old_gen)
+    )
+    old.start()
+    assert entered.wait(5)
+    # Removed before the old row commits, enrolled again, read with the same
+    # statuses: the new read waits on the lock behind the old one.
+    nodes_router._forget_history_writes("n2")
+    dh.forget("n2")
+    new_gen = nodes_router._history_generation("n2")
+    new = threading.Thread(
+        target=nodes_router._write_history, args=("n2", same, {}, 1, new_gen)
+    )
+    new.start()
+    _time.sleep(0.2)
+    release.set()
+    old.join(5)
+    new.join(5)
+    assert not old.is_alive() and not new.is_alive()
+    # The old row is gone and the new read, not a repeat of it, was kept.
+    assert [r["status_to"] for r in dh.history("n2")["events"]] == ["broken"]
+    assert calls["n"] == 2
 
 
 def test_forget_event_drops_one_row_only():
