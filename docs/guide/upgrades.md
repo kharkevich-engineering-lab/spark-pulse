@@ -12,17 +12,17 @@ spark-pulse stop-service
 spark-pulse start-service
 ```
 
-Add `--user` to both service commands for a user unit. `spark-pulse install` again rewrites the unit and keeps the role. On a startup the database is checked first: a newer schema is refused, and an older one is migrated at start (with several replicas, by the process that holds the leader lease). The agent of a colocated control plane is the packaged binary, so it moves with the package; the control node's helper moves with `spark-pulse install-helper`, never over the stream.
+Add `--user` to both service commands for a user unit. `spark-pulse install` again rewrites the unit and keeps the role. On a startup the database is checked first: a newer schema is refused, and an older one is migrated at start (with several replicas, by the process that holds the leader lease). The agent of a colocated control plane is the packaged binary, so it moves with the package; the control node's helper moves with `spark-pulse install-helper --apply` (add `--sudo-password-stdin` where sudo asks for a password and no terminal is attached), never over the stream.
 
 ## Agents
 
-Peers update themselves. With `agent_auto_update` on (the default; Settings, or `SPARK_PULSE_AGENT_AUTO_UPDATE`) the control plane pushes the bundle it ships to every connected peer whose binary differs, over the agent's own stream. **Update agent** on a node's row, or `POST /api/nodes/{id}/update`, does it by hand; turn the setting off to pin versions. A node is judged by its binary's SHA-256, not its version string, and the node list says **update available** until it matches. SSH is not involved. See [the agent's version](nodes.md#the-agents-version).
+Peers update themselves. With `agent_auto_update` on (the default; Settings → Features, or `SPARK_PULSE_AGENT_AUTO_UPDATE`) the control plane pushes the bundle it ships to every connected peer whose binary differs, over the agent's own stream. **Update** on a node (its tooltip reads *Update agent*), or `POST /api/nodes/{id}/update`, does it by hand (and runs the helper's update after it); turn the setting off to pin versions. A node is judged by its binary's SHA-256, not its version string, and the node list says **update available** until it matches. SSH is not involved. See [the agent's version](nodes.md#the-agents-version).
 
 A node that is down when you upgrade updates when it reconnects.
 
 ## The helper
 
-The helper updates itself from a bundle its agent stages, after the agent update. Until release signing lands the update is unsigned and allowed by `allow_unsigned_updates` in `/etc/spark-pulse/helper.toml`; [Releases](../reference/releases.md#updating-the-helper) has the trade-off and how to turn it off. A node reports `helper_update` as `current`, `pending` or `unavailable: <reason>`. When a release changes the helper protocol the node reads `unavailable: needs a reinstall`, and you run `spark-pulse install-helper --force` on it.
+The helper updates itself from a bundle its agent stages, after the agent update. Until release signing lands the update is unsigned and allowed by `allow_unsigned_updates` in `/etc/spark-pulse/helper.toml`; [Releases](../reference/releases.md#updating-the-helper) has the trade-off and how to turn it off. A node reports `helper_update` on `/api/nodes` as `current` (every unit runs the shipped build), `pending` or `unavailable: <reason>`. When a release changes the helper protocol the node reads `unavailable: needs a reinstall (protocol N→M)`: on the control node run `spark-pulse install-helper --apply --force`, and on a peer reinstall the agent with `force_helper` in the install request.
 
 ## HA: a rolling upgrade
 

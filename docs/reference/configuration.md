@@ -11,6 +11,8 @@ flowchart LR
 
 Later wins. Secrets live apart, in `~/.config/spark-pulse/secrets.json` (mode `0600`), and are never returned unmasked by the API.
 
+In HA mode (PostgreSQL plus a cluster key) settings and secrets are shared state instead: one settings row and one sealed secrets row in the database (`spark_pulse/config_store.py`), imported from the files once on the first HA start. `database_url` is the exception: it is how a replica finds the database, so it stays in that replica's own `settings.json`. Environment variables are still per process and still win. See the [HA runbook](../guide/ha-runbook.md).
+
 ## Core
 
 | Key | Default | What it does |
@@ -23,7 +25,9 @@ Later wins. Secrets live apart, in `~/.config/spark-pulse/secrets.json` (mode `0
 | `thread_pool_size` | `40` | Worker threads for synchronous request handlers. |
 | `default_port_range_start` / `_end` | `9000` / `9100` | Port range a run takes when its recipe names no port, or when a node already holds the one it names. |
 | `database_url` | *(empty)* | Empty means SQLite under `~/.config/spark-pulse`. A SQLAlchemy URL otherwise. |
-| `cors_allowed_origins` | `[]` | Browser origins allowed to call this API. Empty means the sensible defaults. **Never `*`** — see the [browser boundary](../architecture/overview.md). |
+| `cors_allowed_origins` | `[]` | Browser origins allowed to call this API. Empty means this port on `localhost`/`127.0.0.1` and the Vite dev server. **Never `*`** — see the [browser boundary](../architecture/overview.md). |
+| `external_url` | *(empty)* | The address browsers reach this control plane at. Empty works it out from the request; set it behind a proxy so the OIDC `redirect_uri` does not come from the `Host` header. |
+| `agent_auto_update` | `true` | Keeps every connected peer's agent on the shipped binary. Env `SPARK_PULSE_AGENT_AUTO_UPDATE`. |
 
 ## Cluster and features
 
@@ -48,11 +52,18 @@ Both `control_plane` keys, and the lease holder and term, are reported by `GET /
 models:
   download_on: control   # control, auto, or node:<id>
   replicate_via: auto    # auto, rsync, or pull
+model_sources:
+  - name: hf
+    type: hf_hub          # or local_path
+    endpoint: https://huggingface.co
+    token_secret: hf_token
 ```
 
 `download_on` says where a download runs. `control` (the default) downloads on the control node. `auto` picks the control node when it has an agent and room, else a node that lacks the model downloads for itself. `node:<id>` pins one node, and a node of the run that lacks the model still downloads for itself. A value that is none of them reads as `control`. Anything but `control` makes the agents check, every ten minutes, that they can reach the Hub.
 
-`replicate_via` says how a model reaches a node from another. `auto` (the default) pulls through the two agents when both can, and falls back to rsync over SSH, saying so. `rsync` is always SSH. `pull` is always the agents and reports its failure. See [Models and replication](../guide/models.md).
+`replicate_via` says how a model reaches a node from another. `auto` (the default) pulls through the two agents when both can, and falls back to rsync over SSH, saying so. `rsync` is always SSH. `pull` is always the agents and reports its failure. A value that is none of them reads as `auto`. See [Models and replication](../guide/models.md) and [Model transfer](../architecture/model-transfer.md).
+
+`model_sources` is edited on the Models page's Sources section, not through `PUT /api/settings`. Every distinct `hf_hub` endpoint is one the agents check when a setting reads reachability.
 
 ## Engines
 
@@ -63,6 +74,8 @@ models:
 | `engine_index_cache_ttl_seconds` | `3600` | How long an index is cached. |
 | `engines.<name>.enabled` | `true` | Whether an engine is offered at all. Availability of its image is a separate gate. |
 
+`default_engine`, `engine_indexes` and `engine_index_cache_ttl_seconds` are also read from `SPARK_PULSE_DEFAULT_ENGINE`, `SPARK_PULSE_ENGINE_INDEXES` (comma-separated; set, it makes the indexes read-only in the UI) and `SPARK_PULSE_ENGINE_INDEX_CACHE_TTL_SECONDS`.
+
 ## Containers
 
 The `docker:` block is the profile every deployment container is created with:
@@ -71,12 +84,55 @@ The `docker:` block is the profile every deployment container is created with:
 docker:
   privileged: true
   memory_limit_gb: 110
+  memory_swap_limit_gb: null
   shm_size_gb: 64
   pids_limit: 4096
   nofile_limit: 1048576
   cache_dirs: [~/.cache/vllm, ~/.cache/flashinfer, ~/.triton]
   keep_entrypoint: false
 ```
+
+The block also takes `ipc_host`, `network_host`, `devices`, `cap_add` and `ulimits`, which override the engine's own container profile when set. Anything else is refused.
+
+## Memory
+
+```yaml
+memory:
+  compact_before_launch: false
+  check_before_launch: true
+  launch_wait_seconds: 90       # 0 to 3600
+  lazy_nccl_communicators: false
+  stall_event_ms: 500           # 100 to 60000
+  node_tuning: []
+```
+
+| Key | What it does |
+|---|---|
+| `compact_before_launch` | Drops the page cache and compacts memory on each node of a run just before its first rank starts, skipping a node another run is on. Never fails the deploy. |
+| `check_before_launch` | After the pull, asks each node again whether the memory the run claims is free; short, it drops the page cache and waits up to `launch_wait_seconds` before failing with the numbers and the holders. |
+| `lazy_nccl_communicators` | Experimental. Ranks of a multi-node run get `TORCH_DIST_USE_NCCL2=0`. |
+| `stall_event_ms` | A single reclaim or compaction stall at least this long is a node event of its own; shorter ones are only counted. Needs the helper's eBPF probe. |
+| `node_tuning` | Which node clean-ups the doctor checks: `desktop`, `bluetooth`, `printing`, `snapd`, `dgx_dashboard`, `fwupd_refresh`, `watermark_boost`, `splash`. Checking is all it does; a node changes only when an operator applies one from its doctor. |
+
+See [Monitoring](../guide/monitoring.md) and [the doctor](../guide/doctor.md).
+
+## Doctor
+
+```yaml
+doctor:
+  sweep_interval_seconds: 600   # 0 is off; else 60 to 86400
+```
+
+How often the health sweep asks every node for the doctor's light checks: one read per node through its agent, never SSH, never a repair.
+
+## Mods
+
+```yaml
+mod:
+  network_policy: warn   # allow, warn or deny
+```
+
+What a mod that reaches the network is met with when it is checked.
 
 ## Image registry
 
@@ -89,19 +145,36 @@ image_registry:
   upstream: https://ghcr.io
   ttl: "0"             # blob TTL in proxy mode; "0" never expires
   data_dir: ""         # empty means ~/.local/share/spark-pulse/registry (a named volume on a node)
+  container_name: spark-pulse-registry
+  image: registry:3
 ```
 
 `host` is the only editable key (Settings, Containers). `off` keeps no registry: every node pulls from upstream, and the pre-flight blocks a node that reports upstream unreachable. A node id runs the registry on that node through its agent (host networking, bound to the node's address) and seeds it there with a containerised `skopeo`; every node, that one included, pulls through its agent's loopback relay.
 
 ## OCI recipe collections
 
-| Key | Default |
-|---|---|
-| `oci_auto_update_enabled` | `false` |
-| `oci_auto_update_schedule` | `0 2 * * *` |
-| `oci_auto_update_overwrite_local` | `false` |
-| `oci_cache_ttl_seconds` | `300` |
-| `oci_background_check_interval_seconds` | `900` |
+| Key | Default | Environment |
+|---|---|---|
+| `oci_auto_update_enabled` | `false` | `OCI_AUTO_UPDATE_ENABLED` |
+| `oci_auto_update_schedule` | `0 2 * * *` | |
+| `oci_auto_update_overwrite_local` | `false` | `OCI_AUTO_UPDATE_OVERWRITE_LOCAL` |
+| `oci_cache_ttl_seconds` | `300` | `OCI_CACHE_TTL_SECONDS` |
+| `oci_background_check_interval_seconds` | `900` | `OCI_BACKGROUND_CHECK_INTERVAL_SECONDS` |
+
+The auto-update switch and schedule are edited through `PUT /api/oci/auto-update/settings` (Recipes → Sources), not `PUT /api/settings`. That change is held in memory only, and nothing runs on the schedule; the background check runs every `oci_background_check_interval_seconds` and only logs what it finds ([#541](https://github.com/kharkevich-engineering-lab/spark-pulse/issues/541)).
+
+## Kubernetes
+
+```yaml
+kubernetes:
+  namespace: spark-pulse
+  hf_cache: pvc                      # or hostPath
+  hf_cache_claim: spark-pulse-hf-cache
+  hf_cache_path: /var/lib/spark-pulse/huggingface
+  hf_token_secret: spark-pulse-hf-token
+```
+
+Read only by the Kubernetes backend, which renders manifests and runs nothing (`POST /api/deployments/plan/kubernetes`). Not editable from Settings.
 
 ## MCP and authentication
 
@@ -112,7 +185,7 @@ image_registry:
 | `auth_enabled` | `false` | Turns on OIDC login and session cookies. |
 | `oidc_provider_url`, `oidc_client_id` | *(empty)* | Your provider. |
 | `oidc_client_secret` | *(empty)* | Stored in `secrets.json`, never returned by the API. |
-| `hf_token` | *(secret)* | Hugging Face token. Only ever returned masked, and never sent to a worker node. |
+| `hf_token` | *(secret)* | Hugging Face token. Only ever returned masked. A run hands it to rank zero only; a download on a node hands it to that node only. `HF_TOKEN` in the environment wins. |
 
 ## Environment variables
 
@@ -126,7 +199,15 @@ image_registry:
 | `SPARK_PULSE_CONTROL_AGENT` | `control_plane.agent`, see [Control plane](#control-plane). A value that is neither `auto` nor `off` stops startup, naming it. |
 | `SPARK_PULSE_CLUSTER_KEY_FILE` | Absolute path of the [cluster key](../guide/ha-runbook.md#the-cluster-key). With a PostgreSQL `database_url` it turns on HA mode, and a path that cannot be read then stops startup. `spark-pulse cluster key rotate` [points it at a new key](../guide/ha-runbook.md#rotating-the-key). |
 | `SPARK_PULSE_ADVERTISE_URL` | `control_plane.advertise_url`, see [Control plane](#control-plane). `spark-pulse start --workers` above 1 is refused in every mode: replicas are separate processes, never workers. |
+| `SPARK_PULSE_AGENT_AUTO_UPDATE` | `agent_auto_update`. |
+| `SPARK_PULSE_DEFAULT_ENGINE`, `SPARK_PULSE_ENGINE_INDEXES`, `SPARK_PULSE_ENGINE_INDEX_CACHE_TTL_SECONDS` | The engine keys, see [Engines](#engines). |
+| `OCI_AUTO_UPDATE_ENABLED`, `OCI_AUTO_UPDATE_OVERWRITE_LOCAL`, `OCI_CACHE_TTL_SECONDS`, `OCI_BACKGROUND_CHECK_INTERVAL_SECONDS` | The OCI keys of the same name. |
+| `HF_TOKEN` | `hf_token`. |
+| `SPARK_PULSE_BIND_HOST` | The address uvicorn was told to bind, set by the CLI and the systemd unit from `--host`. A non-loopback bind with auth off stops startup. |
+| `SPARK_PULSE_ALLOW_INSECURE_BIND` | `1` accepts a non-loopback bind with auth off. |
+| `HF_HUB_DISABLE_SHARED_BLOBS` | Set to `1` unless you set it, so each repository in the Hub cache stays self-contained. A value of yours wins; startup warns once if it ends up off. |
 | `SIMULATION_MODE` | Runs everything against the simulated cluster. |
+| `SPARK_PULSE_SIM_PROFILE`, `SPARK_PULSE_SIM_FLEET` | Simulation only: the hardware every node reports (`workstation`) and the fleet it seeds (`control-only`). |
 
 ## What the API will and will not change
 
@@ -134,6 +215,6 @@ image_registry:
 
 Three kinds, kept apart:
 
-- **Editable** — the allowlist above, plus the `docker:` and `mod:` blocks, which have their own key allowlists.
-- **Reported, not editable** — the `environment` block: database, CORS origins, auth, MCP, image registry. So you can see how the process is configured without a browser being able to change it. A `database_url` comes back with any password stripped.
+- **Editable** — the allowlist: `webui_port`, the port range, `cluster_enabled`, `agent_auto_update`, `job_retention_days`, `deploy_ready_timeout_seconds`, `docker_pull_stall_timeout_seconds`, `benchmarking_enabled`, the engine keys and `engines`, plus the nested `docker:`, `mod:`, `models:`, `memory:`, `doctor:` and `image_registry:` blocks, each with its own key allowlist (`image_registry` takes `host` only). An unknown key is a 400, not ignored.
+- **Reported, not editable** — `runtime`, the `cluster` block (`available`, `node_count`, `forced`), and the `environment` block: database (its `database_url` with any password stripped), `external_url`, CORS origins, auth, `control_agent`, `advertise_url`, the leader lease, where settings are stored (`config_store`: `files` or `database`), which fields this process's environment pins (`env_overrides`), MCP, `thread_pool_size` and the image registry. So you can see how the process is configured without a browser being able to change it.
 - **Secret** — `hf_token`, only ever masked.

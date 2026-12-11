@@ -32,16 +32,16 @@ flowchart LR
   subgraph CP["Control machine, no agent"]
     API["Control plane"] --> DB[("SQLite or PostgreSQL")]
   end
-  A["Node A agent"] -->|"dials 8110"| CP
-  C["Node B agent"] -->|"dials 8110"| CP
+  A["spark-a agent"] -->|"dials 8110"| CP
+  C["spark-b agent"] -->|"dials 8110"| CP
 ```
 
 ```bash
 spark-pulse install --role control             # on the control machine
-spark-pulse node join-token --name spark-02    # then run the printed command on each node
+spark-pulse node join-token --name spark-b     # then run the printed command on each node
 ```
 
-This machine needs no Docker or NVIDIA stack and keeps no image registry: nodes pull from upstream, or one of them [hosts the registry](../reference/configuration.md#image-registry). To keep a GPU machine out of placement without removing its agent, set it not [schedulable](nodes.md#schedulable).
+This machine needs no Docker or NVIDIA stack and keeps no image registry: nodes pull from upstream, or one of them [hosts the registry](../reference/configuration.md#image-registry). To keep a GPU machine out of placement without removing its agent, set it not [schedulable](nodes.md#schedulable). A single box can do the same with its own node: turn **Schedulable** off on the control node and runs go to the peers, while it keeps its agent.
 
 Pick it when you have more than two nodes, or want the control plane on a VM or a small server.
 

@@ -1,6 +1,6 @@
 """Pre-flight — what is missing, on which node, and what to do about it.
 
-Section 8 of ``docs/cluster-agent-plan.md`` asks for *diagnostics rather than
+Section 8 of ``docs/design/cluster-agent-plan.md`` asks for *diagnostics rather than
 mysteries*, and the deploy path is where the mysteries are most expensive: an
 image that is not there costs twenty minutes, a model that is half-copied costs
 an hour and then fails, and a pinned interface that does not exist kills the

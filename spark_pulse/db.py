@@ -1,6 +1,6 @@
 """The one database, and the one place that decides which database it is.
 
-``docs/cluster-agent-plan.md`` §3.3 chose this: *"SQLite in WAL mode replaces
+``docs/design/cluster-agent-plan.md`` §3.3 chose this: *"SQLite in WAL mode replaces
 the JSON file as the source of truth for desired state, with a single writer
 thread and all access off the event loop. k3s backs a Kubernetes API server
 with SQLite, so it is ample here."* This module is that, plus the seam that

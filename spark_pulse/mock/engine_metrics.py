@@ -8,10 +8,10 @@ not a negative rate) under a single set of tests.
 
 The simulated engine is deliberately not uniformly healthy. A vLLM deployment
 publishes a growing set of counters, and an **SGLang deployment publishes
-nothing at all**, with the reason attached — because that is what a real SGLang
-deployment does today: the engine spec does not pass ``--enable-metrics``, so
-the endpoint is not mounted. A simulator that showed SGLang serving metrics
-would hide the one thing about this feature an operator most needs to know.
+nothing at all**, with the reason attached: simulation's generic ``sglang``
+spec does not pass ``--enable-metrics``, so the endpoint is not mounted. The
+engine index's specs pass it, but an older index, an override or a fork's spec
+without it does exactly this, and the simulator keeps that path exercised.
 """
 
 from __future__ import annotations

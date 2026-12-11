@@ -1,7 +1,7 @@
 """Crash-safe JSON state files.
 
 Every persisted state file in Spark Pulse goes through here. Two rules, both
-learned the expensive way (see ``docs/cluster-agent-plan.md`` sections 2.2 and
+learned the expensive way (see ``docs/design/cluster-agent-plan.md`` sections 2.2 and
 3.3):
 
 1. **Writes are atomic and durable.** A write that truncates the target in

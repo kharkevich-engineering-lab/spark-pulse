@@ -10,8 +10,8 @@ Spark Pulse offers everything its REST API does as [Model Context Protocol](http
 
 ```bash
 spark-pulse mcp                                    # the control plane on this machine
-spark-pulse mcp --url http://spark-01:8100
-SPARK_PULSE_URL=http://spark-01:8100 spark-pulse mcp
+spark-pulse mcp --url http://spark-a:8100
+SPARK_PULSE_URL=http://spark-a:8100 spark-pulse mcp
 ```
 
 With sign-in on, the bridge signs in the way any native OAuth client does: the first call opens your browser (the URL is also printed to stderr), you approve it, and the code comes back to a loopback port. It keeps its tokens in `~/.config/spark-pulse/mcp-bridge.json` (0600) and refreshes them as they expire, so the browser opens once. Streams are relayed message by message, so progress and `subscriptions/listen` work through it, and a `notifications/cancelled` closes the request.
@@ -39,7 +39,7 @@ flowchart LR
   R --> T["tools/*"]
 ```
 
-Every tool is one request against the app's own REST API, made in-process. A path argument cannot leave its route: a slash in a one-segment placeholder, a `.` or `..` segment and an encoded separator are refused before any request is made. So MCP behaviour *is* REST behaviour. There is no second implementation to drift, and a fix to an endpoint is a fix to the tool. `spark_pulse/mcp_tools.py` holds the catalogue, one row per tool naming its route, and `tests/test_mcp.py` holds that catalogue to the router. Every REST route must have a tool or a stated reason not to. The exclusions are few: the two multipart uploads, whose tools take the content directly; the OCI updater's start/stop, which `set_oci_auto_update` governs; managing OAuth grants, which is the operator's; and the Settings page's copy of the catalogue.
+Every tool is one request against the app's own REST API, made in-process. A path argument cannot leave its route: a slash in a one-segment placeholder, a `.` or `..` segment and an encoded separator are refused before any request is made. So MCP behaviour *is* REST behaviour. There is no second implementation to drift, and a fix to an endpoint is a fix to the tool. `spark_pulse/mcp_tools.py` holds the catalogue, one row per tool naming its route, and `tests/test_mcp.py` holds that catalogue to the router. Every REST route must have a tool or a stated reason not to. The exclusions are few: the two multipart uploads, whose tools take the content directly; the OCI updater's start/stop, which `set_oci_auto_update` governs; minting and revoking join tokens and admitting or denying a joined node, which are the operator's approval; managing OAuth grants, which is the operator's too; and the Settings page's copy of the catalogue.
 
 **Errors the model can act on.** A refusal from the REST API comes back as a tool result with `isError: true`, carrying the endpoint's own status and `detail`, for example a blocked pre-flight with every failed check, or `missing_model` with the model to fetch. Bad arguments come back the same way, naming the argument. Only an unknown tool or a malformed request is a JSON-RPC error.
 
@@ -60,7 +60,8 @@ Every tool is one request against the app's own REST API, made in-process. A pat
 | Benchmarks | `list_benchmarks`, `get_benchmark`, `latest_benchmarks_by_recipe`, `list_recipe_benchmarks`, `run_benchmark`, `compare_benchmarks`, `delete_benchmark` |
 | Models | `list_models`, `get_model`, `get_model_presence`, `verify_model`, `download_model`, `model_download_status`, `cancel_model_download`, `sync_model`, `delete_model`, `list_model_sources`, `set_model_sources` |
 | Images | `list_images`, `pull_image`, `image_pull_status`, `cancel_image_pull`, `get_image_presence`, `sync_image`, `delete_image`, `get_image_registry`, `start_image_registry`, `stop_image_registry`, `seed_image_registry` |
-| Nodes | `list_nodes`, `get_node`, `discover_nodes`, `get_node_diagnostics`, `add_node`, `update_node`, `remove_node`, `get_node_host_key`, `install_node_agent`, `update_node_agent`, `diagnose_node`, `treat_node`, `get_fabric`, `apply_fabric`, `run_discovery`, `get_discovery_validation` |
+| Nodes | `list_nodes`, `get_node`, `discover_nodes`, `get_node_diagnostics`, `add_node`, `update_node`, `remove_node`, `get_node_host_key`, `install_node_agent`, `update_node_agent`, `probe_node_outbound`, `get_fabric`, `apply_fabric`, `run_discovery`, `get_discovery_validation` |
+| Node health | `get_node_signals`, `get_node_events`, `get_node_helper`, `get_node_health`, `diagnose_node`, `treat_node`, `get_node_doctor_history` |
 | Memory and caches | `get_memory`, `kill_gpu_process`, `list_cache`, `clean_cache`, `clean_all_caches` |
 
 `create_deployment` takes everything a deploy does: `recipe_id`, `name`, `engine`, `variant`, `model`, `params`, `extra_args`, `nodes` (node addresses, head first) and `allow_missing_model`, plus `skip_preflight`. `plan_deployment`, `run_preflight` and `schedule_deployment` take the same knobs. `tools/list` gives each tool's full schema, and `server/discover`'s `instructions` give the model the usual sequence: plan, pre-flight, create, then poll `get_deployment`.
@@ -143,7 +144,7 @@ Registration is open to anybody who can reach the port, as the spec expects. It 
 **Claude Code**
 
 ```bash
-claude mcp add --transport http spark-pulse http://spark-01:8100/mcp
+claude mcp add --transport http spark-pulse http://spark-a:8100/mcp
 ```
 
 With sign-in on, the first use opens your browser to sign in and approve it (`/mcp` in Claude Code shows the state).
@@ -154,7 +155,7 @@ With sign-in on, the first use opens your browser to sign in and approve it (`/m
 {
   "mcpServers": {
     "spark-pulse": {
-      "url": "http://spark-01:8100/mcp"
+      "url": "http://spark-a:8100/mcp"
     }
   }
 }
@@ -169,7 +170,7 @@ With sign-in on, the first use opens your browser to sign in and approve it (`/m
       "command": "spark-pulse",
       "args": ["mcp"],
       "env": {
-        "SPARK_PULSE_URL": "http://spark-01:8100"
+        "SPARK_PULSE_URL": "http://spark-a:8100"
       }
     }
   }

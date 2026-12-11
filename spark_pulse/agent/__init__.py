@@ -9,7 +9,7 @@ being Python. What lives here is everything the *control plane* needs: the
 protocol, the certificate authority, the listeners, the hub, and the installer
 that puts the binary on a node.
 
-``docs/transport-reexamined.md`` measured what the alternative costs: thirty
+``docs/design/transport-reexamined.md`` measured what the alternative costs: thirty
 semantic divergences across fifteen methods between the two ``NodeService``
 implementations, three of them live bugs, because ``service_for()`` chose a
 *different implementation* per node. Anything that reintroduces a per-node

@@ -16,7 +16,7 @@ flowchart TD
 
 **Kubernetes** is a second reading of the same plan, offered under the preview and never applied. *Render manifests* turns the run into what a cluster would be given: a `Deployment` for one rank, a `LeaderWorkerSet` for a vLLM or SGLang run across several, a `Service` in front of the API port, and the Hugging Face cache as a `PersistentVolumeClaim` or a host path (the choice beside the button, or `kubernetes.hf_cache` in `settings.json`; `hf_cache_claim`, `hf_cache_path`, `hf_token_secret` and `namespace` sit beside it). The token is a reference to a Secret, never its value. Under the YAML are the **findings**: what the manifests needed that the run's description does not carry — how many GPUs a rank uses, where the model file is, the engine's user, ulimits, mods — each said rather than guessed. The same call is `POST /api/deployments/plan/kubernetes`. A run that spans nodes over llama.cpp's RPC backend is refused there: the head needs each worker's address, and nothing in the plan names one a pod would have.
 
-**Pre-flight** then asks each node the questions a deploy would otherwise discover the hard way: is Docker there, is the image there, is the port free, is there disk, is there memory. A *blocked* verdict refuses the create — every condition it blocks on is one the deploy would hit anyway, minutes later, with a container already pulled and a worse error. `skip_preflight` is there for when you have judged the report wrong.
+**Pre-flight** then asks each node the questions a deploy would otherwise discover the hard way: is Docker there, is the image there, is the port free, is there disk, is there memory. A *blocked* verdict refuses the create — every condition it blocks on is one the deploy would hit anyway, minutes later, with a container already pulled and a worse error. **Deploy anyway** (`skip_preflight` in the API) is there for when you have judged the report wrong.
 
 A pre-flight is honest about the difference between a wait and a failure: an image that is not on a node yet is a **delay**, not a block, and the report says how many bytes have to move first.
 
@@ -41,7 +41,7 @@ So the plan does the arithmetic first. For each node the run occupies, it lists 
 
 What is left is the total, less those claims, less 4 GiB for the host itself (the kernel, Docker, the agent: memory no run's fraction may count on) — and never more than what the node says is free right now, less 2 GiB when somebody else is on it, because that figure moves by a couple of gigabytes from one minute to the next. The free figure is what catches memory no run of ours holds: a download, a container somebody started by hand, the desktop. A run that asks for more is **blocked** — *run qwen holds 0.80 (96.9 GiB); at most 0.16 is left and this run asks 0.50* — and an unknown co-tenant turns the check into a warning instead, since the budget has a hole in it. Alone on its node, a run is blocked only when the node's free memory is short of its claim, which is the engine's own check run early.
 
-**GPU memory** in Deploy options sets the fraction (empty takes the recipe's). A recipe that serves pictures, video, speech or music has no such field, and no parallelism fields either: those engines map no fraction and have no rank layout, so the form shows the port and the extra arguments and sends nothing else. After a preview, every node gets a bar — each run on it, the host reserve, memory held outside any run, this run's claim and what is free — and a node somebody else is on gets one line — *Shares spark-01 with qwen (0.80). Up to 0.16 fits.* — with a button that takes that value when the run does not fit. The plan carries the same figures as `memory_budget`, one entry per node.
+**GPU memory** in Deploy options sets the fraction (empty takes the recipe's). A recipe that serves pictures, video, speech or music has no such field, and no parallelism fields either: those engines map no fraction and have no rank layout, so the form shows the port and the extra arguments and sends nothing else. After a preview, every node gets a bar — each run on it, the host reserve, memory held outside any run, this run's claim and what is free — and a node somebody else is on gets one line — *Shares spark-a with qwen (0.80). Up to 0.16 fits.* — with a button that takes that value when the run does not fit. The plan carries the same figures as `memory_budget`, one entry per node.
 
 ### Does the model fit inside its fraction?
 
@@ -64,7 +64,7 @@ Fitting beside the others is half the question; the model then has to fit in the
 
 The plan is judged before the image pull, and on a Spark the pull fills the unified pool with page cache. So after the pull, before any container is made, each node is asked again whether this run's claim is free — less whatever runs still starting there have claimed and not yet mapped. Short of it, the page cache is dropped (on a node another run is serving on, only that: compaction would stall it), and the launch waits up to `memory.launch_wait_seconds` (90 by default) for the memory to come — a run beside one that is stopping gets it a moment later. If it does not, the run fails before anything was started, with the numbers and who holds them:
 
-> not enough free memory on spark-01 to start the engine: it asks 0.12 of 121.6 GiB (14.6 GiB) and 11.2 GiB is free after waiting 90s (run inkling holds 85.6 GiB; 21.4 GiB is held outside any run). To start it, lower gpu_memory_utilization to 0.09 or less, or stop a run on this node
+> not enough free memory on spark-a to start the engine: it asks 0.12 of 121.6 GiB (14.6 GiB) and 11.2 GiB is free after waiting 90s (run inkling holds 85.6 GiB; 21.4 GiB is held outside any run). To start it, lower gpu_memory_utilization to 0.09 or less, or stop a run on this node
 
 A node that cannot be asked is let through with an event saying so — the engine's own check is still there. Settings → Memory turns the check off (`memory.check_before_launch`) or changes the wait. The control node can drop its caches only when the `spark-pulse` service unit lets its agent use sudo; a unit written before this release carried `NoNewPrivileges`, and an event says to reinstall it (`spark-pulse install`, `--user` for a user service).
 
@@ -76,7 +76,7 @@ When an engine fails before it is ready, its error keeps the exception lines fro
 
 ## Deploying a model that is not downloaded
 
-The create is not refused. It comes back with a structured `detail.missing_model`, which the UI turns into an offer:
+The create is not refused. It comes back with a structured `detail.missing_model`, which the UI turns into an offer, **Download and deploy**:
 
 ```mermaid
 sequenceDiagram
@@ -91,11 +91,11 @@ sequenceDiagram
   CP->>CP: start the deployment that was waiting
 ```
 
-The waiting deployment is recorded, so a restart in the middle of a 26 GB download does not lose it: reconciliation at startup settles anything the completion hook could not.
+The waiting deployment is recorded, so a restart in the middle of a 26 GB download does not lose it: reconciliation at startup settles anything the completion hook could not. Where the download runs follows **Download on** ([models](models.md#downloading)); with it on *Automatic*, a multi-node run the control node cannot serve downloads on each of its nodes that lacks the model.
 
 ## One machine or several
 
-The same form. A recipe declares what it needs; if you name several nodes, the deployment is a gang of ranks — one container per rank, each started through its own node's agent, all carrying the same generation so a half-started attempt can be told from a running one.
+The same form. A recipe declares what it needs, and **Deploy options** lists the nodes that take runs: a node set not [schedulable](nodes.md#schedulable) is not offered, and when the control node is one of those the lowest-id peers are picked for you. If you name several nodes, the deployment is a gang of ranks — one container per rank, each started through its own node's agent, all carrying the same generation so a half-started attempt can be told from a running one.
 
 ## What a recipe serves
 
@@ -147,7 +147,7 @@ Both are the same button in different states, and they are different operations:
 - **Stop** ends the containers and keeps the record. A finished run is history you read: which ports it held, which ranks came up, why it ended.
 - **Remove** clears the record. That is a second, separate decision.
 
-Either way the request returns as soon as the intent is recorded — the row shows *in progress* or *deleting* while the reconciler makes it true. See [reconciliation](../architecture/reconciliation.md) for why it works that way.
+Either way the request returns as soon as the intent is recorded: the badge reads *Stopping…* or *Deleting* while the reconciler makes it true, and the actions stay shut until it has. See [reconciliation](../architecture/reconciliation.md) for why it works that way.
 
 ## Mods
 

@@ -14,7 +14,7 @@ there, where it runs against the implementation that actually ships instead of
 against a Python one that did not.
 
 The distinction is worth stating because it is exactly the one
-`docs/transport-reexamined.md` §5.1 was written about. A second *agent* would
+`docs/design/transport-reexamined.md` §5.1 was written about. A second *agent* would
 be a second implementation of the thing we install, and the two would drift.
 A stub counterparty is not that: it is a fake for the far side of a protocol,
 used to test the near side, and it is never installed anywhere. It also does

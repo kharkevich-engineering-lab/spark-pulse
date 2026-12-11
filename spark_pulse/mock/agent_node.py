@@ -12,7 +12,7 @@ command and never answers, one that vanishes mid-operation.
 The real agent cannot do any of those, which is the point. A test that needs a
 node to drop a connection halfway through a pull cannot ask a correct agent to
 do it, and keeping a second *real* agent alive so tests have something
-controllable is the arrangement ``docs/transport-reexamined.md`` §5.1 measured
+controllable is the arrangement ``docs/design/transport-reexamined.md`` §5.1 measured
 the cost of. A fake counterparty is the ordinary way to test a client, and it
 is never installed on anything.
 

@@ -4,29 +4,35 @@ Every screenshot here comes out of simulation mode, captured by `web/scripts/cap
 
 ## The shell
 
-One sticky header carries everything: the brand and the running version on the left, five groups in the middle, and the language, theme and — when auth is on — who you are and the way out on the right. The groups are **Deploy**, **Runs**, **Fleet**, **Library** and **Settings**; the routes are unchanged, and a group is marked for any page it covers, so `/monitoring` lights up Fleet rather than nothing.
+A sidebar on the left, in three sections: **Operate** (Overview, Runs, Benchmarks when `benchmarking_enabled` is on, Nodes), **Library** (Recipes, Models, Engines, Mods) and **System** (Settings). An entry is marked for every route it covers, so `/monitoring` marks Nodes. From 900px to 1199px the sidebar is a 64px rail of icons, each keeping its name as a tooltip. Who is signed in, and the way out, sit at its foot when auth is on.
 
-Under 900px the groups fold into a menu button. The menu opens beneath the header — it never covers the page — closes on Escape or on a choice, and carries the same language, theme and sign-out controls, which is why signing out now works on a phone.
+The page header is the top bar: the title, a short description, the search box and the page's own actions. The search box is the command palette (⌘K on a Mac, Ctrl K elsewhere): it deploys a recipe, finds a run, a node or a model, and jumps to a page. Theme and language are in Settings → Preferences.
+
+Under 900px the sidebar folds into a menu button. The menu opens beneath the bar, closes on Escape or on a choice, and the page header stays in the page.
 
 ![Runs at phone width](../assets/screenshots/mobile-runs.png)
 
-## Recipes and mods
+## Overview
 
-![Recipes and mods](../assets/screenshots/recipes.png)
+`/` is what the fleet is doing now, on one screen: a card per node with its memory cut by run, the live runs, the recently finished ones and the latest activity. A fleet-level problem is shown once at the top. Everything links to the page that acts on it; the one action of its own is **Deploy**, which opens the command palette.
 
-A recipe is a model, an engine and its arguments in one file. The card says which engines can serve it, where it came from (bundled, `custom-`, or installed from an OCI collection), and whether it fits on one node or wants several. A recipe already running is marked, so you do not deploy a second copy of the same thing by accident.
+## Recipes
 
-**Custom mode** switches the page to what you wrote yourself: your own recipes and mods, with an editor and a delete on each card rather than buried inside a drawer.
+![Recipes](../assets/screenshots/recipes.png)
+
+A recipe is a model, an engine and its arguments in one file. The row says which engines can serve it, where it came from, whether it runs on this fleet, and whether it fits on one node or wants several. A recipe already running is marked, so you do not deploy a second copy by accident.
+
+The **Source** filter picks All, Bundled, Collections or Custom. **Custom** adds **Your recipe files**: the YAML in `~/.config/spark-pulse/custom-recipes`, each opened in an editor with a delete beside it. **New recipe** writes one. Mods are a page of their own, under Library.
 
 ## Runs
 
 ![A run's page](../assets/screenshots/jobs.png)
 
-One list of runs, under three pills: **Live** is what is still serving, **Finished** is the history a stopped run becomes, and **Benchmarks** is what has been measured. There used to be three lists of the same endpoint — this page, a table on Fleet and a page of its own for benchmarks — on three different polls.
+One list of runs, under three pills: **Live** is what is still serving, **Finished** is the history a stopped run becomes, and **Benchmarks** is what has been measured. The page opens on Finished when nothing is live.
 
-A row is two lines and a column. The name and *one* status badge; then the engine, the model, where its ranks landed and the port; then, on the right, the throughput and first-token time from its latest benchmark, how long it has been serving (or when it ended and how long it lasted), and the actions, spelled out rather than drawn as icons. While a change is being applied the badge carries a second chip saying *in progress* or *deleting*, because a run being torn down is still running until a node says otherwise.
+A row is the name and *one* status badge; then the engine, the model, where its ranks landed and the port; then the throughput and first-token time from its latest benchmark, how long it has been serving (or when it ended and how long it lasted), and the actions as labelled buttons. While a change is being applied the badge says *Stopping…* or *Deleting*, because a run being torn down is still running until a node says otherwise.
 
-**Logs** opens the row: the resolved engine and image, the container name, the per-rank state for a multi-node run, and the engine's own metrics — requests running, queue depth, KV-cache use, preemptions. That window is read from the engine's `/metrics` and held in memory only: an hour of five-second samples, gone on restart. Retention is Prometheus's job, and the page says so rather than implying otherwise. Below that, the log, streamed.
+A run's name opens its page (`/jobs/:id`), with the actions in its header and three tabs. **Overview** has the figures, the resolved engine, image and container, the ranks when there are several or one is unhealthy, the engine's own metrics (requests running, queue depth, KV-cache use, preemptions) and the latest events. **Logs** is the log, streamed. **Events** is the run's stored timeline, so a run that finished before the page was opened still shows what happened. The metrics window is an hour of five-second samples, held in memory and gone on restart; retention is Prometheus's job.
 
 ## Benchmarks
 
@@ -38,49 +44,56 @@ A tab of Runs rather than a page of its own, because a benchmark is something yo
 
 The tab is there when `benchmarking_enabled` is on, and absent when it is not.
 
-## Fleet
+## Nodes
 
-The nodes, in two tabs over the same hardware. **Nodes** is what you have; **Monitoring** is what they are doing. `/cluster` opens on the first, `/monitoring` on the second, and switching tabs rewrites the address so a tab is a link you can send.
-
-### Nodes
+`/cluster` is every node in one table; `/monitoring` opens the same page.
 
 ![Nodes: the registry](../assets/screenshots/fleet.png)
 
-A node is two lines: its name and whether it is answering, then its address, its role, the interfaces we derived rather than guessed, and its agent's version with *current* or *update available* beside it. Anything the fleet diagnostic says about that node — a duplicate machine-id, say — is a warn line under its name rather than a box at the top of a list it may not be about.
+A row is the node's name and state, its address, its **Role**, its memory cut by run, its GPU and temperature, and its agent's version with *update available* when the binary is not the one this control plane ships. A dot marks a node the health sweep found something on. Anything the fleet diagnostic says about one node, a duplicate machine-id say, is a line under its name.
 
-The **Role** column says what each node is for: `gpu`, `control-only` (the control node, kept off the GPU work) or `control + gpu`. A node's own page has a **Schedulable** switch: off keeps new runs off it and leaves the ones already there alone, and the server refuses to switch off the last node that takes runs, with its reason shown beside the switch. The deploy dialog lists only nodes that take runs, and when the control node does not, you choose among the others rather than relying on the lowest-id default.
+The **Role** says what each node is for: `gpu`, `control-only` (the control node, kept off the GPU work), `control + gpu`, or `not schedulable`.
 
-Opening a row shows what that node's ConnectX ports are doing and what the doctor makes of it, inline. The doctor runs because the row was opened: a diagnosis changes nothing, so there is no second button to press, and the reading no longer covers the list it belongs to.
-
-Adding a node takes an address. Discovery *offers* what it found over mDNS and nothing is ever required to come from it — **Find nodes on this network**, collapsed at the foot of the page, is where you look when a node you expected is not in the list.
+**Add node** takes an address. **Join a node** prints a command to run on a node the control plane cannot log into. A node that joined that way waits under **Awaiting approval** until you **Admit** or **Deny** it. Discovery *offers* what it found over mDNS and nothing is required to come from it: **Find nodes on the network**, at the foot of the page, is where you look when a node you expected is not in the list. The **ConnectX fabric** section is there too.
 
 What is *running* on these nodes is on Runs; this page is about the nodes.
 
-### Monitoring
+### A node's page
 
-![Nodes: what one node is doing](../assets/screenshots/fleet-monitoring.png)
+![One node's page](../assets/screenshots/fleet-monitoring.png)
 
-Every registered node, asked for its own stats through its own agent — including the node the control plane runs on. Each section carries that node's GPUs, host memory and disks.
+A node's name opens its page (`/cluster/:id`), read top to bottom:
 
-Three things this page is careful about:
+- **The stat strip**: memory used of the total, cut by run; GPU utilization, temperature and power; the container runtime; and **Contiguous free**, how much free memory is in blocks of 2 MiB or more.
+- **Charts** of each GPU's utilization and temperature since the page was opened (up to an hour, kept in the browser only).
+- **GPU**: clocks against their maxima, the performance state, ECC, energy, the PCIe link and the driver, where NVML answers. A throttle fault is a chip here and a line in Findings.
+- **Pressure**: memory pressure and reclaim stalls over the last hour.
+- **Events**: what the host reported, GPU Xid errors and throttling, OOM kills, reclaim stalls, RDMA registration failures.
+- **Doctor history**, opened on request.
+- **GPU processes** beside the disks. A process names the run holding it; anything else is *untracked*.
+- **Fabric ports** beside **Findings**, what the health sweep and the fleet diagnostic say about this node.
+- **Helper**: each of the privileged helper's units and its state.
+- **Schedulable**: off keeps new runs off this node and leaves the ones already on it alone. The server refuses to switch off the last node that takes runs, and says why beside the switch.
+- **Internet**: whether the node reaches the Hugging Face Hub and the image registries, with **Check now**.
+- **Doctor**: **Run checks** logs into the node, so it runs only when asked.
 
-- **A GB10 reports no GPU memory.** `nvidia-smi` returns `[N/A]` because the pool is unified, so the card says *unified memory — usage not reported by nvidia-smi* instead of drawing an empty bar for a full node.
-- **A node that could not be asked keeps its section** and says why. A missing section and an idle node look identical, and only one of them is fine.
-- **A GPU process names the run holding it.** The node says which container the process is in; the control plane knows which containers it started. Anything else is marked *untracked*, which is the row an operator opens this page for.
+Three things the page is careful about:
 
-The **Kill** button stops the container when the process is in one of ours — killing the process inside would leave the container holding its ports — and otherwise signals the process on the node that has it.
+- **A GB10 reports no GPU memory.** `nvidia-smi` returns `[N/A]` because the pool is unified, so the page draws the node's memory, not an empty GPU bar.
+- **A node that could not be asked** says *Could not be asked*. A missing reading and an idle node look identical, and only one of them is fine.
+- **Kill** on a GPU process stops the container when the process is in one of ours (killing the process inside would leave the container holding its ports), and otherwise signals the process on the node that has it.
 
 ## Library
 
 ![Library — the models catalogue, with the caches under it](../assets/screenshots/library.png)
 
-Engines, models, recipes and mods are the same kind of thing — sources offer them, a catalogue lists what is offered, and some of it is held — so every Library page has the same two sections. **Catalogue** lists every item with one state (*On nodes* or *Installed*, *Partial*, *Getting*, *Available*, *Update*, *Local*, *Removed*, *Unknown*), the same filters in the same order (All · On nodes · Available · Updates), and one action per row. **Sources** is where that kind comes from, edited beside what it fills and saved on its own. The section is in the address (`/recipes#sources`), and the header's one button follows it: get one, or add a source. `/cache` opens Models at the caches; `/oci` opens Recipes' sources.
+Engines, models, recipes and mods are the same kind of thing — sources offer them, a catalogue lists what is offered, and some of it is held — so every Library page has the same two sections. **Catalogue** lists every item with one state (*On nodes* or *Installed*, *Partial*, *Getting*, *Available*, *Update*, *Local*, *Removed upstream*, *Unknown*), the same filters in the same order (All · On nodes or Installed · Available · Updates), and one action per row. **Sources** is where that kind comes from, edited beside what it fills and saved on its own. The section is in the address (`/recipes#sources`), and the header's one button follows it: get one, or add a source. `/cache` opens Models at the caches; `/oci` opens Recipes' sources.
 
 ### Models
 
 The Hugging Face cache as a catalogue: what is downloaded, how big, at which revision and in what precision. Downloads run with progress you can watch, and a download started because a deploy needed it says which run is waiting.
 
-**Where** is the column the page was missing. A model on one of four nodes and a model on all four are different answers to "can I delete this", and the row now gives one: *2 of 2 nodes*, *gx10-ced2 only*, *partial on gx10-ced2* — a snapshot copied without its blobs, which is worse than none because it deploys and then fails on a shard nobody notices — or *not checked*, for a node that could not be asked. Silence is never read as absence.
+**Where** is the column the page was missing. A model on one of four nodes and a model on all four are different answers to "can I delete this", and the row now gives one: *2 of 2 nodes*, *spark-b only*, *partial on spark-b* — a snapshot copied without its blobs, which is worse than none because it deploys and then fails on a shard nobody notices — or *not checked*, for a node that could not be asked. Silence is never read as absence.
 
 Replicate and Remove both name the nodes they touch before they touch them; the delete dialog preselects the nodes presence says hold a copy, because a node without one has no disk to reclaim.
 
@@ -90,13 +103,13 @@ Below the table, the caches an engine fills on a Spark's disk — Hugging Face, 
 
 ![Library — engines](../assets/screenshots/library-engines.png)
 
-An engine is a plugin plus a published image, and this tab is both: what each engine supports, whether this cluster has its image, at which digest, and whether the tag now resolves to a newer one. Expanding a row asks every node whether it holds that image — *unknown* for a node that could not be asked, never *absent*, because "we could not ask" is not a reason to pull 26 GB again.
+An engine is a plugin plus a published image, and this page is both: what each engine supports, whether this cluster has its image, at which digest, and whether the tag now resolves to a newer one. Expanding a row asks every node whether it holds that image — *unknown* for a node that could not be asked, never *absent*, because "we could not ask" is not a reason to pull 26 GB again.
 
 The switch beside a badge enables or disables the engine, next to the image it gates. Copying an image to other nodes asks which ones now, rather than sending 26 GB to every node behind a button whose label said *every*.
 
 ### Recipes and collections
 
-Recipe collections published as OCI artifacts are a **source** of recipes, beside the bundled set and your own directory. Their recipes sit in the one catalogue with the installed ones: *Available* (Install), *Update* (Update), *Local* for one edited here (updating asks first, because it overwrites the edits), *Removed* for one the newest version no longer ships. **Update all** leaves local edits alone and says how many it skipped. Uninstalling is a row action, with every other way a recipe leaves.
+Recipe collections published as OCI artifacts are a **source** of recipes, beside the bundled set and your own directory. Their recipes sit in the one catalogue with the installed ones: *Available* (Install), *Update* (Update), *Local* for one edited here (updating asks first, because it overwrites the edits), *Removed upstream* for one the newest version no longer ships. **Update all** leaves local edits alone and says how many it skipped. Uninstalling is a row action, with every other way a recipe leaves.
 
 Recipes ▸ Sources lists each registry with whether it answers — an unreachable registry is why a collection's recipes are missing, and the fix sits beside the symptom — its collection and version, Test, Enable, Edit and Remove, and the schedule auto-update runs on.
 
@@ -104,12 +117,13 @@ Recipes ▸ Sources lists each registry with whether it answers — an unreachab
 
 ![Settings](../assets/screenshots/settings.png)
 
-Every setting in the product, tabbed over one form, with **Save** on every tab — it writes the whole form, whichever tab an edit was made on.
+Every setting in the product, in eight sections over one form, the section in the address (`/settings#mcp`). A save bar appears on any section once the form has changed, and **Save settings** writes the whole form, whichever section an edit was made on.
 
-- **Runs** — port range, the readiness and pull timeouts, how long stopped runs are kept.
-- **Containers** — the profile every engine container is started with: privileged, memory and swap, `/dev/shm`, process and file limits, the cache directories mounted into each one, and the network policy a mod runs under.
-- **Features** — the switches that change what this control plane *offers* rather than how a run behaves: benchmarking, the cluster-mode override, agent auto-update.
-- **MCP** — the Model Context Protocol endpoint, its address and transport, and the snippets that point an assistant at it. The tool list is read from the endpoint itself (`tools/list`), so it is what a client would see. Each tool is implemented by calling this app's own REST API, so MCP behaviour is the REST behaviour by construction. The old `/mcp` route redirects here.
-- **Preferences** — theme and language, both remembered in the browser and never sent to the server.
-- **Secrets** — the Hugging Face token, written to a 0600 file and only ever shown as its last four characters.
-- **Environment** — how the process is configured: database, CORS origins, auth, MCP. Read-only, because a browser that could change these would be the way past every other check. Passwords in a database URL come back stripped.
+- **Runs**: port range, the readiness and pull timeouts, how long stopped runs are kept.
+- **Containers**: the profile every engine container is started with (privileged, memory and swap, `/dev/shm`, process and file limits), the cache directories mounted into each one, the registry host, and the network policy a mod runs under.
+- **Memory**: compact before launch, lazy NCCL communicators, the check before launch and its wait, the stall event threshold, and which node clean-ups the doctor checks. **Enable all** turns on compaction, lazy communicators and every clean-up.
+- **Features**: benchmarking, the cluster-mode override, agent auto-update and the health sweep interval.
+- **MCP**: the Model Context Protocol endpoint, its address, and the snippets that point an assistant at it. The tool list is read from the server, so it is what a client would see. `/mcp` redirects here.
+- **Preferences**: theme and language, both remembered in the browser and never sent to the server.
+- **Secrets**: the Hugging Face token, written to a 0600 file and only ever shown masked.
+- **Environment**: how the process is configured (database, CORS origins, auth, MCP, the image registry). Read-only, because a browser that could change these would be the way past every other check. Passwords in a database URL come back stripped.

@@ -11,7 +11,7 @@ The third is the one every previous transport lost. Over SSH, "the container
 is not there" and "the machine did not answer" both came back as a non-zero
 exit and a string, and telling them apart was a substring search that got it
 wrong three times in ways that reached production
-(``docs/transport-reexamined.md``). Here the distinction is structural:
+(``docs/design/transport-reexamined.md``). Here the distinction is structural:
 outcomes travel as protocol payload, so an outcome that arrives is definite by
 construction, and one that does not arrive cannot be mistaken for a failure
 because there is nothing to mistake.

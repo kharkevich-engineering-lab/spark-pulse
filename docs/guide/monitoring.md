@@ -8,10 +8,10 @@ Two different things are called monitoring here, and they come from different pl
 
 ```mermaid
 sequenceDiagram
-  participant P as Fleet · Monitoring
+  participant P as Nodes page
   participant CP as Control plane
-  participant N1 as Agent · spark-01
-  participant N2 as Agent · spark-02
+  participant N1 as Agent · spark-a
+  participant N2 as Agent · spark-b
   P->>CP: GET /api/memory
   par every node, in parallel
     CP->>N1: GetNodeStats
@@ -22,18 +22,18 @@ sequenceDiagram
   end
   CP->>N1: ListManagedContainers
   N1-->>CP: which containers are ours, and for which deployment
-  CP-->>P: nodes: [spark-01 …, spark-02 unreachable + why]
+  CP-->>P: nodes: [spark-a …, spark-b unreachable + why]
 ```
 
 Two halves decide whether a GPU process is *ours*: the node says which container the process is in — it can read that, the control plane cannot — and the control plane's managed-container list says which containers it started and for which deployment. So a held GPU names the deployment holding it, and anything else is *untracked*.
 
-**Absent measurements stay absent.** A GB10 reports `[N/A]` for GPU memory because host and device share one pool. Every measurement in the protocol is optional, and the page says *unified memory — usage not reported by nvidia-smi* rather than drawing an empty bar for a full machine.
+**Absent measurements stay absent.** A GB10 reports `[N/A]` for GPU memory because host and device share one pool. Every measurement in the protocol is optional, and the page draws the node's unified memory, cut by run, rather than an empty GPU bar for a full machine.
 
-**A node that could not be asked keeps its section** and says why. A missing section and an idle machine look identical on a page.
+**A node that could not be asked keeps its section** and says *Could not be asked*, with why. A missing section and an idle machine look identical on a page.
 
 ### Clocks, throttling and ECC
 
-Where the helper's NVML sensor answers, each GPU in `/api/memory` also carries its graphics, SM, video and memory clocks against their maxima (MHz), the performance state, `throttle_reasons`, ECC counters, the energy counter, the PCIe link and the driver and CUDA versions. Each node block says which reader answered in `gpu_source`: `nvml`, `nvidia-smi` (the fallback, which reads none of these) or `none`. A field the device does not support is `null`. A GB10 has no memory clock, no ECC and no meaningful PCIe link, so the node page's **GPU** section shows no row for them, and never "0 MHz".
+Where the NVML sensor answers (`spark-pulse-helper gpu-sensor`, run by the agent as its own user, so it needs the helper binary but not its root services), each GPU in `/api/memory` also carries its graphics, SM, video and memory clocks against their maxima (MHz), the performance state, `throttle_reasons`, ECC counters, the energy counter, the PCIe link and the driver and CUDA versions. Each node block says which reader answered in `gpu_source`: `nvml`, `nvidia-smi` (the fallback, which reads none of these) or `none`. A field the device does not support is `null`. A GB10 has no memory clock, no ECC and no meaningful PCIe link, so the node page's **GPU** section shows no row for them, and never "0 MHz".
 
 `throttle_reasons` is `null` when it was not measured and a list (possibly empty) when it was. `throttle_faults` lists the reasons that are faults, by kind: `power_cap` (`sw_power_cap`), `thermal` (`hw_thermal_slowdown`, `sw_thermal_slowdown`), `power_brake` and `hw_slowdown`. `idle`, `sync_boost` and the clock settings are not faults. A fault shows as a chip in the GPU section and in the node's **Findings**. A power cap alone is information, because a GPU under inference load holds at its cap. Thermal, power brake and hardware slowdown are warnings. Both are read off the live stats, so they go away on the poll that no longer reports the fault.
 
@@ -49,7 +49,7 @@ For reference, a DGX Spark runs 4 KiB pages with 14 orders, so its largest possi
 
 Settings → **Memory** has two switches and an **Enable all** button, saved with the rest of the form. Both are off by default.
 
-**Compact before launch** (`memory.compact_before_launch`). After the images and the model are ready and before the first rank starts, the control plane asks each node of the run, in parallel, to run what the remedy above runs: `sync`, then `3` into `/proc/sys/vm/drop_caches`, then `1` into `/proc/sys/vm/compact_memory`. It is the agent's `CompactMemory` operation. When the node runs the privileged helper, its `actions` unit does the two writes; on a node without one, the agent is rootless, so each write goes through `sudo -n /usr/bin/tee <path>` with the value on stdin. Each event says which path wrote (`via the helper` or `via the sudo`), and with neither the event points you at the node's doctor, where the helper is installed. The agent installer's sudoers drop-in, `/etc/sudoers.d/spark-pulse-agent-memory`, grants exactly those two argument vectors, with no wildcard:
+**Compact before launch** (`memory.compact_before_launch`). After the images and the model are ready and before the first rank starts, the control plane asks each node of the run, in parallel, to run what the remedy above runs: `sync`, then `3` into `/proc/sys/vm/drop_caches`, then `1` into `/proc/sys/vm/compact_memory`. It is the agent's `CompactMemory` operation. When the node runs the privileged helper, its `actions` unit does the two writes; on a node without one, the agent is rootless, so each write goes through `sudo -n /usr/bin/tee <path>` with the value on stdin. Each event says which path wrote (`via the helper` or `via the sudo rule`), and with neither the event points you at the node's doctor, where the helper is installed. The agent installer's sudoers drop-in, `/etc/sudoers.d/spark-pulse-agent-memory`, grants exactly those two argument vectors, with no wildcard:
 
 ```
 <user> ALL=(root) NOPASSWD: /usr/bin/tee /proc/sys/vm/drop_caches, /usr/bin/tee /proc/sys/vm/compact_memory
@@ -59,7 +59,7 @@ Because the rule names the whole command line, it cannot be used to write any ot
 
 - **A node another run is on is skipped.** Dropping caches and compacting stall everything on the node, so a serving engine is left alone. The test is the one the port choice and memory budget use (`placement._occupied_nodes`), less the run being started.
 - **It never fails the deploy.** A missing helper and sudoers rule, an agent too old for the operation, a timeout (60 s per write) or a node that cannot be asked each leave an event saying so, and the run goes on.
-- Each node leaves one event on the run, for example `spark-02: 25.1 GiB → 80.3 GiB free in blocks of 2 MiB or more`. The deploy preview says memory will be compacted when the switch is on.
+- Each node leaves one event on the run, for example `spark-b: 25.1 GiB → 80.3 GiB free in blocks of 2 MiB or more`. The deploy preview says memory will be compacted when the switch is on.
 
 **Lazy NCCL communicators** (`memory.lazy_nccl_communicators`, experimental). Sets `TORCH_DIST_USE_NCCL2=0` on every rank of a multi-node run, for any engine, so that torch builds NCCL communicators when first used rather than all at once. It applies to torch 2.16 and later; the claim that it returns memory on a head rank comes from one operator's three-node run and is not yet measured on our images. A recipe that sets the variable itself wins. It is part of how a run is deployed, not of what it is, so it does not change the run's `intent_hash`.
 
@@ -105,6 +105,10 @@ How it is applied follows how the doctor repairs anything ([how a repair picks i
 
 The file has the same pair of lines for every unit named above. A unit name is not data, so each is pinned, and the rule cannot disable a unit the catalogue does not name. Settings keeps the choice in `memory.node_tuning`, a list of ids that must come from the catalogue in `spark_pulse/agent/node_tuning.py`.
 
+### Pressure
+
+The node page's **Pressure** section charts the last hour of memory pressure: the kernel's PSI stall shares (`some` and `full`, ten-second averages) and reclaim stalls per minute, from `/proc/pressure/memory` and `/proc/vmstat`, read every five seconds. Where the helper's `serve` unit runs, it adds the time spent in direct reclaim and in compaction. The window is held in the control plane's memory only, and a restart empties it. A kernel without PSI says so rather than drawing zero. It is `GET /api/nodes/{id}/signals` and the `get_node_signals` tool.
+
 ### Node events
 
 The node page's **Events** list is what the host itself reported: GPU Xid errors, OOM kills, reclaim stalls, RDMA registration failures, with the process and, where there is one, the container and the run it belongs to. Counters tell you something happened; this says what, when and to which process, and it is kept, so a kill at 03:00 is still there at 09:00.
@@ -134,7 +138,7 @@ The same pid on two Sparks is two different processes, which is why the node is 
 
 A node's page has an **Internet** line: whether its agent can reach the Hugging Face Hub and the image registry the control plane pulls engines from. A check is one `HEAD` of a small public file on the Hub endpoint and one `GET /v2/` per registry host, with a short timeout and no credential; any HTTP answer, a 401 included, counts as reachable. *Check now* runs it at once (`POST /api/nodes/{id}/outbound-probe`).
 
-A node makes no such request on its own. The checks run in the background only while a setting reads the answer: `models.download_on` set to anything but `control`, or `image_registry.host: off`. Those two settings exist now, so the checks repeat every ten minutes while the agent stays connected, and start or stop when the setting (or the model source's endpoint) is saved, with no reconnect; the save itself never waits on the nodes. *Not checked yet* means unknown, which is never read as down. A reading from *Check now* is dropped by the agent after 15 minutes, and any reading older than twenty minutes is shown as unknown.
+A node makes no such request on its own. The checks run in the background only while a setting reads the answer: `models.download_on` set to anything but `control`, or `image_registry.host: off`. While one does, the checks repeat every ten minutes while the agent stays connected, and start or stop when the setting (or the model source's endpoint) is saved, with no reconnect; the save itself never waits on the nodes. *Not checked yet* means unknown, which is never read as down. A reading from *Check now* is dropped by the agent after 15 minutes, and any reading older than twenty minutes is shown as unknown.
 
 The agent honours `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from its own environment (a tunnel through `CONNECT` for https, an absolute-URL request for http). `NO_PROXY` takes names, `host:port`, addresses, CIDR ranges and `*`. Loopback is never proxied, and nothing else from the environment decides. When a proxy carried a request the line says so. A registry named with a scheme (`http://mirror:5000`) is asked over that scheme; a bare host over https. Every distinct Hugging Face source endpoint is checked and listed on its own line. A host whose certificate the node does not trust still counts as reachable, and the line says *certificate not trusted*: it answered, and a private CA is an operator's call.
 

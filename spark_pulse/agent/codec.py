@@ -2,7 +2,7 @@
 
 Both directions of every conversion live here, next to each other, because the
 failure this whole package exists to prevent is two halves of one contract
-drifting apart in different files. ``docs/transport-reexamined.md`` counted
+drifting apart in different files. ``docs/design/transport-reexamined.md`` counted
 thirty semantic divergences across fifteen methods between two implementations
 of ``NodeService``; the agent's answer is that there is now one implementation
 of every operation and one file that translates it.

@@ -8,6 +8,22 @@ binary is attested with GitHub artifact attestations
 right after it is built, so the attested bytes are the bytes that ship in the
 wheel.
 
+The order is fixed. A first job works out the next version with a
+semantic-release dry run, because the checked-in `pyproject.toml` version is
+stale by design; both binaries bake that version in. The agent matrix builds
+`aarch64-unknown-linux-musl` and `x86_64-unknown-linux-musl`; the helper
+matrix builds the BPF objects (`scripts/build-helper-ebpf.sh`, a pinned
+nightly and `bpf-linker`) and then the glibc helper for
+`aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu`. The release job
+collects them into `spark_pulse/agent/bin/` and runs semantic-release, whose
+`scripts/release.sh` builds the UI, writes the version and builds the wheel.
+
+Both agent binaries are required: `release.sh` stops when either is missing,
+because the wheel would install and then fail to enrol a node of that
+architecture. The helper is not, yet: a missing helper is a warning in the
+log and the wheel ships without it, until signing and its guard land (#299,
+#300).
+
 ## Verifying a binary by hand
 
 Extract the binary from the wheel (a wheel is a zip file) or from an agent
@@ -57,7 +73,7 @@ password-less agent could not do before), and the `.meta` digest only guards
 against corruption, not tampering, since the agent writes both; signing closes
 it. To turn it off, set `allow_unsigned_updates = false` in
 `/etc/spark-pulse/helper.toml` and restart the helper units
-(`sudo systemctl restart spark-pulse-helper.service spark-pulse-actions.service`);
+(`sudo systemctl restart spark-pulse-helper.service spark-pulse-actions.service spark-pulse-caches.service`);
 updates then read `unavailable: unsigned release; allow_unsigned_updates is off
 on the node` and the helper has to be reinstalled by hand. A helper built with
 trust roots ignores the switch and accepts only a signed bundle. Each unit
@@ -68,8 +84,9 @@ warning. A node reports one of `current`, `pending` or
 `unavailable: <reason>` as `helper_update` on `/api/nodes`. It is `current` only
 when every helper unit (`spark-pulse-helper`, `-actions`, `-caches`) runs the shipped build; while one is behind it reads `pending` and `helper_units_behind` names it. An update restarts every service but the one running it, then that one last, never a socket. If a release changes the helper
 protocol, the old helper cannot be updated in place: the node reads
-`unavailable: needs a reinstall (protocol N→M)` and stays that way until
-`spark-pulse install-helper --force` is run on it (root, over SSH or sudo).
+`unavailable: needs a reinstall (protocol N→M)` and stays that way until it
+is reinstalled: the SSH onboarding again with `force_helper` on a peer, or
+`spark-pulse install-helper --force` on the control node.
 
 The two trust roots are 1-of-N: a certificate signed by either one is
 accepted. There are two for rotation and recovery (lose one, keep releasing),

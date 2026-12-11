@@ -1,209 +1,146 @@
 # Spark Pulse
 
-Spark Pulse is a web control plane for deploying inference engines (vLLM, SGLang) on NVIDIA DGX Spark hardware. It drives Docker directly from Python through its own engine plugins. Recipes and mods stay format-compatible with [spark-vllm-docker](https://github.com/eugr/spark-vllm-docker); nothing else is shared, and no checkout of it is read.
+[![PyPI](https://img.shields.io/pypi/v/spark-pulse)](https://pypi.org/project/spark-pulse/)
+[![Python](https://img.shields.io/pypi/pyversions/spark-pulse)](https://pypi.org/project/spark-pulse/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Docs](https://img.shields.io/badge/docs-site-informational)](https://kharkevich-engineering-lab.github.io/spark-pulse/)
 
-It brings recipe discovery, deployment management, live monitoring, cache cleanup, and configuration into one interface. Multi-node deployment goes through the same deploy path and has run on two DGX Sparks — vLLM tensor-parallel and llama.cpp over its RPC backend, both benchmarked there. Three or more nodes, the fabric's full bandwidth and SGLang across machines have not been measured; `docs/upstream-cluster-parity.md` lists what is still open.
+**A control plane for running LLM inference on NVIDIA DGX Spark: one machine or a cluster.**
 
-**License:** [MIT](LICENSE) — Copyright © Kharkevich Engineering Lab
+Pick a recipe, press deploy, and Spark Pulse puts the engine on the nodes you chose. It checks the memory, the ports, the image and the model before anything starts, moves the bytes over the fastest link, and watches the run until you stop it. It works from a browser, from the command line, and from any MCP client.
 
-> **Disclaimer:** This project is not sponsored by, endorsed by, or affiliated with NVIDIA Corporation or any of its subsidiaries. NVIDIA, DGX, and related trademarks are property of their respective owners.
+Recipes, mods and engine images are format-compatible with [spark-vllm-docker](https://github.com/eugr/spark-vllm-docker), so what you already have keeps working. Running the cluster is Spark Pulse's own job: an agent on every node, with no SSH after the first install.
 
-## Features
+![A node's page: memory, GPU clocks and power, pressure, events, processes, the helper and the doctor](https://raw.githubusercontent.com/kharkevich-engineering-lab/spark-pulse/main/docs/assets/screenshots/fleet-monitoring.png)
 
-- **Recipe browsing** - Explore deployment recipes, model variants, and mod combinations in a clean catalog view.
-- **Deployment jobs** - Launch deployments, watch live logs, inspect status, and stop running jobs from the UI.
-- **Real-time monitoring** - Track GPU, CPU, RAM, and disk usage with streaming updates.
-- **Cache management** - Review and clean Hugging Face, wheel, ccache, Triton, and related caches.
-- **Settings and auth** - Configure the backend path, defaults, and OIDC authentication.
-- **MCP server** - Expose the same operations to Model Context Protocol clients and automation.
+## What it does
 
-## Documentation
+- **Deploys models.**
+  - Engines: vLLM, SGLang, llama.cpp, TensorRT-LLM, vllm-omni and others, all from an engine index. A new engine is an index entry, not a release.
+  - Runs span nodes in each engine's own way: tensor parallel for vLLM, `--dist-init-addr` for SGLang, the RPC backend for llama.cpp.
+  - Serves chat, embeddings, transcription, image, video, speech and music.
+- **Checks before it starts.** A pre-flight on every node answers *ready*, *slow* (bytes must move first) or *blocked*, and says why. It knows a run's memory claim beside the runs already on a node, so a second model is refused before the download, not after the pull.
+- **Moves models and images itself.**
+  - Downloads go straight to the node that needs them.
+  - Nodes pull from each other over mTLS with 8 parallel streams, on the ConnectX fabric when there is one. A 31 GB model takes about a minute between two Sparks.
+  - Images come from a registry on the control node.
+- **Monitors every node through its agent.**
+  - GPU readings come from NVML: clocks, power, energy, throttle reasons, ECC and Xid errors.
+  - Memory readings: pressure, reclaim stalls, and contiguous free memory.
+  - Each run's own engine metrics, and which run holds each GPU process.
+- **Diagnoses and repairs.** The doctor runs a catalogue of checks: the agent, Docker, the GPU stack, the fabric, kernels and drivers, disk and clock. It repairs what it can through a small root helper with a closed set of actions. What it can't repair, it prints as the line to run.
+- **Grows from one box to a cluster.**
+  - The default is one Spark that is both control plane and node.
+  - Add peers from the browser, or with a one-line join command and no SSH.
+  - Run the control plane on its own machine, or several of them behind a load balancer with a leader lease.
+  - Configures the ConnectX fabric and reads it back.
+- **Is automatable.** Everything in the UI is a REST call, and nearly every call is an MCP tool. The MCP endpoint supports every MCP revision from 2024-11-05 to 2026-07-28 and signs MCP clients in with OAuth when auth is on.
 
-**[kharkevich-engineering-lab.github.io/spark-pulse](https://kharkevich-engineering-lab.github.io/spark-pulse/)** — a tour of every page, how deploys and reconciliation work, the agent protocol, and the configuration, CLI, API and MCP reference.
+## Quick start
 
-## Screenshots
-
-### Inference
-
-![Inference](https://raw.githubusercontent.com/kharkevich-engineering-lab/spark-pulse/main/docs/assets/screenshots/jobs.png)
-
-What is running, with per-rank state, the engine's own metrics and the log.
-
-### Monitoring
-
-![Monitoring](https://raw.githubusercontent.com/kharkevich-engineering-lab/spark-pulse/main/docs/assets/screenshots/fleet-monitoring.png)
-
-Every node, asked through its own agent: GPUs, memory, disks, and which deployment holds each GPU process.
-
-### Recipes
-
-![Recipes](https://raw.githubusercontent.com/kharkevich-engineering-lab/spark-pulse/main/docs/assets/screenshots/recipes.png)
-
-A recipe is a model, an engine and its arguments in one file — bundled, your own, or installed from an OCI registry.
-
-## Installation
-
-Install the published package from PyPI:
+Try it with no hardware. Simulation mode runs the whole app against a simulated cluster:
 
 ```bash
 python3 -m pip install spark-pulse
+SIMULATION_MODE=1 spark-pulse start
 ```
 
-This installs the `spark-pulse` command-line interface. The latest stable
-release is the v2 line.
+Open `http://localhost:8100`.
 
-## Usage
-
-Start the web app after installation:
+On a DGX Spark, install it and run it as a service:
 
 ```bash
-spark-pulse start
-```
-
-Then open the UI in your browser. The default port is `8100` unless you changed it in configuration.
-
-Common runtime commands:
-
-```bash
-# Serve MCP on stdio for assistants, bridged to a control plane
-spark-pulse mcp --url http://spark-01:8100
-
-# Install and manage the app as a systemd service
-spark-pulse install
+python3 -m pip install spark-pulse
+spark-pulse install        # a systemd unit; add --user for a user unit
 spark-pulse status
-spark-pulse start-service
-spark-pulse stop-service
-spark-pulse uninstall
 ```
 
-Add `--user` to any of the service commands if you want a user-scoped systemd unit.
+The first start installs an agent for this machine, so the Spark is its own first node. To add another, open **Nodes → Join a node**, or mint a token:
 
-Authentication is optional. When enabled, Spark Pulse redirects users through your configured OIDC provider and protects the UI and API routes.
+```bash
+spark-pulse node join-token --name spark-b
+```
+
+That prints the command to run on the new node, which then waits for you to admit it. [Getting started](https://kharkevich-engineering-lab.github.io/spark-pulse/#/guide/getting-started) has the details. [Topologies](https://kharkevich-engineering-lab.github.io/spark-pulse/#/guide/topologies) covers a control plane with no GPU (`spark-pulse start --control-only`) and HA.
+
+## How it fits together
+
+```mermaid
+flowchart LR
+  UI[Browser] --> CP
+  MCP[MCP client] --> CP
+  CLI[CLI / REST] --> CP
+  CP[Control plane<br/>FastAPI + React] -- mTLS stream --> A1[Agent<br/>spark-a]
+  CP -- mTLS stream --> A2[Agent<br/>spark-b]
+  A1 --- H1[Helper<br/>root, closed actions]
+  A2 --- H2[Helper]
+  A1 -- Docker --> E1[Engine rank 0]
+  A2 -- Docker --> E2[Engine rank 1]
+  A1 <-. models over the fabric .-> A2
+```
+
+- **The control plane coordinates; agents execute.** Every container, image, GPU reading and model file is reached through the node's own Rust agent. That includes the machine the control plane runs on, which it reaches over loopback exactly as it reaches a peer. A test fails if any control-plane module shells out or touches a node directly.
+- **The agent** is one static binary per architecture (aarch64 and x86_64). It installs itself and updates itself over its stream.
+- **The helper** is an optional root service with a fixed list of actions, used for things like dropping caches, configuring the fabric and repairing ownership. It replaces sudo rules.
+- **State** lives in SQLite by default, or PostgreSQL for HA. Schema upgrades are versioned, and only the leader migrates.
+
+[Architecture](https://kharkevich-engineering-lab.github.io/spark-pulse/#/architecture/overview) has the full picture.
+
+## Screenshots
+
+| Runs | Recipes |
+|---|---|
+| ![A run's page](https://raw.githubusercontent.com/kharkevich-engineering-lab/spark-pulse/main/docs/assets/screenshots/jobs.png) | ![Recipes](https://raw.githubusercontent.com/kharkevich-engineering-lab/spark-pulse/main/docs/assets/screenshots/recipes.png) |
+| **Nodes** | **Engines** |
+| ![Nodes](https://raw.githubusercontent.com/kharkevich-engineering-lab/spark-pulse/main/docs/assets/screenshots/fleet.png) | ![Engines](https://raw.githubusercontent.com/kharkevich-engineering-lab/spark-pulse/main/docs/assets/screenshots/library-engines.png) |
+
+Every screenshot comes from simulation mode. [A tour of the UI](https://kharkevich-engineering-lab.github.io/spark-pulse/#/guide/tour) walks through each page.
+
+## Tested on hardware
+
+On two DGX Sparks over the ConnectX fabric:
+- vLLM tensor parallel and llama.cpp over RPC, both benchmarked;
+- peer model pulls;
+- NVML parity with `nvidia-smi`;
+- helper installs and updates.
+
+Three or more nodes and SGLang across machines have not been measured yet. [Upstream cluster parity](https://kharkevich-engineering-lab.github.io/spark-pulse/#/upstream-cluster-parity) lists what is open.
+
+**On the way:** Apple Silicon Macs as nodes, running engines natively on Metal ([#515](https://github.com/kharkevich-engineering-lab/spark-pulse/issues/515)).
 
 ## Configuration
 
-Spark Pulse reads settings from `config.yaml` (bundled with the package) and merges user overrides from `~/.config/spark-pulse/settings.json`. Environment variables take highest priority.
+Settings layer in this order, each overriding the one before:
+1. the bundled `config.yaml`;
+2. `~/.config/spark-pulse/settings.json`, written by the Settings page;
+3. environment variables.
 
-### config.yaml Reference
+Secrets live in `~/.config/spark-pulse/secrets.json` (mode 0600).
 
-The full table lives in the [configuration reference](https://kharkevich-engineering-lab.github.io/spark-pulse/#/reference/configuration). The keys most people touch:
-
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `webui_port` | int | `8100` | TCP port the web UI listens on. |
-| `runtime` | string | `native` | Deployment runtime. `native` — Spark Pulse drives Docker itself through the engine registry — is the only one. |
-| `default_port_range_start` | int | `9000` | Start of the port range deployments are allocated from. |
-| `default_port_range_end` | int | `9100` | End of that range. |
-| `job_retention_days` | int | `7` | Days to retain finished deployment records. |
-| `default_engine` | string | `vllm` | Engine used when a recipe does not name one. |
-| `cluster_enabled` | bool | `false` | Forces recipes marked `cluster_only` on. They are offered anyway once a second node is enrolled. |
-| `database_url` | string | *(empty)* | Empty means SQLite under `~/.config/spark-pulse`; any SQLAlchemy URL otherwise. |
-| `cors_allowed_origins` | list | `[]` | Browser origins allowed to call this API. Never `*`. |
-| `mcp_enabled` | bool | `true` | Enable the MCP endpoint. |
-| `mcp_path` | string | `/mcp` | Where it is mounted. |
-| `auth_enabled` | bool | `false` | Enable OIDC authentication. |
-| `oidc_provider_url` | string | *(empty)* | OIDC provider URL. |
-| `oidc_client_id` | string | *(empty)* | OIDC client ID. |
-| `oidc_client_secret` | string | *(empty)* | Stored in `~/.config/spark-pulse/secrets.json`, never returned by the API. |
-
-### Environment Variable Overrides
-
-The following environment variables override their corresponding config keys:
-
-| Environment Variable | Config Key | Description |
+| Common keys | Default | |
 |---|---|---|
-| `WEBUI_PORT` | `webui_port` | Override the web UI port. |
-| `SPARK_PULSE_DATABASE_URL` | `database_url` | Override the database URL. |
-| `SPARK_PULSE_AUTH_ENABLED` | `auth_enabled` | Turn OIDC on or off. |
-| `SPARK_PULSE_MCP_ENABLED` | `mcp_enabled` | Turn the MCP endpoint on or off. |
-| `SIMULATION_MODE` | — | Run everything against a simulated cluster: no Docker, no GPU. |
+| `webui_port` / `WEBUI_PORT` | `8100` | The UI and API port. |
+| `database_url` / `SPARK_PULSE_DATABASE_URL` | SQLite | Any SQLAlchemy URL. PostgreSQL for HA. |
+| `auth_enabled` / `SPARK_PULSE_AUTH_ENABLED` | `false` | OIDC sign-in for the UI, and OAuth for MCP. |
+| `mcp_enabled` / `SPARK_PULSE_MCP_ENABLED` | `true` | The `/mcp` endpoint. |
+| `cors_allowed_origins` | `[]` | Browser origins allowed to call the API. Never `*`. |
 
-### File Locations
-
-| File | Purpose |
-|---|---|
-| `config.yaml` | Bundled defaults (read-only, overwritten on package update). |
-| `~/.config/spark-pulse/settings.json` | Persistent user overrides (survives package updates). |
-| `~/.config/spark-pulse/secrets.json` | Securely stored secrets (mode `0600`). |
-
-### Example: Enabling OIDC Authentication
-
-```yaml
-# config.yaml or settings.json
-auth_enabled: true
-oidc_provider_url: https://keycloak.example.com/realms/myrealm
-oidc_client_id: spark-pulse
-```
-
-Then set the client secret via the UI Settings page or directly in `secrets.json`:
-
-```json
-{
-  "oidc_client_secret": "your-secret-here"
-}
-```
-
-### Development Mode with Mock OIDC Provider
-
-For local development, Spark Pulse ships with convenience scripts that start a [mock OIDC provider](https://github.com/geigerzaehler/oidc-provider-mock) alongside the dev server. This lets you test the full SSO login flow without a real identity provider.
-
-**Full stack (backend + frontend with hot-reload):**
-
-```bash
-./scripts/run-dev-oidc-full.sh
-```
-
-This script:
-1. Starts the mock OIDC provider on `http://localhost:9400`
-2. Creates `~/.config/spark-pulse/settings.json` and `secrets.json` with dev credentials
-3. Launches the backend with `--reload` (serves both API and built frontend)
-
-**Backend only (for API testing):**
-
-```bash
-./scripts/run-dev-oidc.sh
-```
-
-Dev credentials (both scripts):
-- **Provider URL:** `http://localhost:9400`
-- **Client ID:** `spark-pulse-dev`
-- **Client Secret:** `dev-secret`
-
-To stop, press `Ctrl+C` — the scripts clean up all background processes.
+With auth off, the API trusts the browser it is talking to. CORS takes an explicit origin list, and state-changing requests from a foreign origin are refused. The [configuration reference](https://kharkevich-engineering-lab.github.io/spark-pulse/#/reference/configuration) has every key. The [CLI](https://kharkevich-engineering-lab.github.io/spark-pulse/#/reference/cli), [HTTP API](https://kharkevich-engineering-lab.github.io/spark-pulse/#/reference/api) and [MCP](https://kharkevich-engineering-lab.github.io/spark-pulse/#/reference/mcp) references cover the rest.
 
 ## Development
 
-Clone the repository and install local development dependencies:
-
 ```bash
 python3 -m pip install -e ".[dev]"
+cd web && npm install && cd ..
+./scripts/run-dev-server.sh     # backend :8100 in simulation, Vite :3000
+pytest                          # backend
+cd web && npm run test:run      # frontend
 ```
 
-Build the frontend and run the app locally:
-
-```bash
-cd web && npm install && npm run build && cd ..
-./scripts/run-dev-server.sh
-```
-
-Useful development commands:
-
-```bash
-./scripts/run-backend.sh
-./scripts/run-production.sh
-./scripts/build-ui.sh
-pytest
-python -m build
-```
-
-## Architecture, in one paragraph
-
-One control plane coordinates; one agent per node executes — including on the machine the control plane itself runs on, which it reaches over loopback exactly as it reaches a peer. Nothing in the control plane touches a node's Docker daemon, GPU or model cache directly. See [the architecture](https://kharkevich-engineering-lab.github.io/spark-pulse/#/architecture/overview).
-
-## API
-
-REST under `/api/*`, with interactive docs at `/docs` and `/redoc` on the running app, plus `/auth/*` for OIDC login and `/mcp` for Model Context Protocol clients. The [API reference](https://kharkevich-engineering-lab.github.io/spark-pulse/#/reference/api) is the map.
+[Development](https://kharkevich-engineering-lab.github.io/spark-pulse/#/development) covers the agent and helper builds, the e2e suite, a mock OIDC provider and the release. Pull requests use conventional-commit titles.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[MIT](LICENSE). Copyright © Kharkevich Engineering Lab.
+
+> Not sponsored by, endorsed by or affiliated with NVIDIA Corporation. NVIDIA, DGX and related marks belong to their owners.

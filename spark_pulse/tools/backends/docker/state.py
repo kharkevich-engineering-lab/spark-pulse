@@ -114,7 +114,7 @@ CONFIRM_GONE_INTERVAL = 0.5
 #: full handshake and logs ``ControlSocket … already exists, disabling
 #: multiplexing``, after which *that connection* stops multiplexing for as
 #: long as it stays saturated. Measured on a GB10: 59 ms at ten concurrent
-#: inspects, 575 ms at twelve (``docs/rank-state-transport.md`` §1.2).
+#: inspects, 575 ms at twelve (``docs/design/rank-state-transport.md`` §1.2).
 #:
 #: Four is the bound that cannot cross it. It is charged against a single
 #: node, not against the fleet, so it holds even in the case this code does

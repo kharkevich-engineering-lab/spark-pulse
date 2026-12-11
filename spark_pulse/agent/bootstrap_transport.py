@@ -3,7 +3,7 @@
 The installer in :mod:`spark_pulse.agent.bootstrap` never imports ``asyncssh``
 and never builds an ``ssh`` argv. It talks to :class:`NodeSession`, which has
 three methods, and that is the whole surface a simulated node has to answer.
-Everything §3.1 of ``docs/cluster-agent-plan.md`` forbids is forbidden *here*,
+Everything §3.1 of ``docs/design/cluster-agent-plan.md`` forbids is forbidden *here*,
 once, rather than being remembered at each of the twenty places the installer
 runs a command:
 

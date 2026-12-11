@@ -2,7 +2,7 @@
 
 :class:`NodeOperations` is bound to one node at construction and takes no node
 argument on any method — the same shape as ``NodeService``, and for the same
-reason. ``docs/transport-reexamined.md`` recorded what the old shape cost: a
+reason. ``docs/design/transport-reexamined.md`` recorded what the old shape cost: a
 host argument with an empty-string default meaning "this node" was passed by
 thirteen call sites, and every one of them silently queried the control node
 while claiming to reach a worker. A node identity that can be omitted will be
