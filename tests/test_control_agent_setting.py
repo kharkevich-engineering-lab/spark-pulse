@@ -18,7 +18,6 @@ from spark_pulse.config import config
 from spark_pulse.mock import node_registry as mock_registry
 from spark_pulse.tools import node_stats, recipe_fit
 
-
 real_registry = sys.modules["spark_pulse.tools.node_registry"]
 cache = sys.modules["spark_pulse.tools.cache"]
 

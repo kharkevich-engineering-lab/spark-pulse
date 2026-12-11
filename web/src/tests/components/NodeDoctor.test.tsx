@@ -224,6 +224,16 @@ describe("NodeDoctor", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("transport is not running");
   });
 
+  it("drops a read that answers after the dialog is gone", async () => {
+    let answer: (r: DoctorReport) => void = () => {};
+    vi.mocked(fetchNodeDoctor).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const onDiagnosed = vi.fn();
+    const { unmount } = render(<NodeDoctor node={node()} onChanged={() => {}} onDiagnosed={onDiagnosed} />);
+    unmount();
+    await act(async () => answer(report()));
+    expect(onDiagnosed).not.toHaveBeenCalled();
+  });
+
   it("keeps the report and says why when a repair fails", async () => {
     const user = userEvent.setup();
     vi.mocked(treatNode).mockRejectedValue(new Error("API 502: sudo password refused"));

@@ -11,7 +11,7 @@
  * `fixable-here` findings.
  */
 
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Wrench } from "lucide-react";
 import { fetchNodeDoctor, treatNode } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -409,6 +409,11 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   // The latest diagnose request: a late answer of an earlier one (a node the
   // dialog has left, or an older call for this one) is dropped whole.
   const latestDiagnose = useRef(0);
+  // The node on screen now, for a handler created on an earlier render.
+  const shownNode = useRef(node.id);
+  useEffect(() => {
+    shownNode.current = node.id;
+  }, [node.id]);
   const [diagnosing, setDiagnosing] = useState(true);
   const [repairing, setRepairing] = useState(false);
   const [installing, setInstalling] = useState(false);
@@ -423,7 +428,10 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
     checks: [],
     bootedAt: null,
   });
-  const owesReboot: RebootOwed = owedState.nodeId === node.id ? owedState : { nodeId: node.id, checks: [], bootedAt: null };
+  const owesReboot: RebootOwed = useMemo(
+    () => (owedState.nodeId === node.id ? owedState : { nodeId: node.id, checks: [], bootedAt: null }),
+    [owedState, node.id],
+  );
   // A change is made against the list of the node it was made for, never another's.
   const setOwesReboot = useCallback(
     (forNode: string, change: (held: RebootOwed) => RebootOwed) =>
@@ -482,11 +490,22 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
 
   useEffect(() => {
     void diagnose();
+    // Leaving the node (or the page) drops the read in flight.
+    return () => {
+      latestDiagnose.current += 1;
+    };
   }, [diagnose]);
 
   /** A treat's answer is the new report; what it fixed that waits on a reboot
    *  is read against the plan the old one made. */
+  const forNode = node.id;
   const taken = (next: DoctorReport) => {
+    // A diagnose of this node still in flight may have read it before the
+    // treat: its answer must not replace this one.
+    if (shownNode.current === forNode) {
+      latestDiagnose.current += 1;
+      setDiagnosing(false);
+    }
     const current = reportRef.current;
     const needing = new Set((current?.repairs_plan ?? []).filter((p) => p.needs_reboot).map((p) => p.check));
     const done = next.repairs.filter((r) => r.applied && needing.has(r.check)).map((r) => r.check);

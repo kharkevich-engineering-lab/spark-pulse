@@ -25,6 +25,7 @@ things about the shape are deliberate:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 import ipaddress
 import logging
@@ -84,11 +85,27 @@ def _write_history(
     node_id: str, payload: dict[str, Any], caller: dict[str, str], seq: int
 ):
     """The write itself, one at a time per node and never older over newer."""
+    # A node forgotten since the reading was taken has no history to add to.
+    if node_id not in _HISTORY_SEQ:
+        return
     with _HISTORY_LOCKS.setdefault(node_id, threading.Lock()):
-        if seq < _HISTORY_WRITTEN.get(node_id, 0):
+        if node_id not in _HISTORY_SEQ or seq < _HISTORY_WRITTEN.get(node_id, 0):
             return
         tools.doctor_history.record_diagnose(node_id, payload, **caller)
         _HISTORY_WRITTEN[node_id] = seq
+
+
+def _forget_history_writes(node_id: str) -> None:
+    """Drop a removed node's entries so the maps do not grow with every id seen.
+
+    A write already running finishes first, so the history forgotten after this
+    is not written again behind it."""
+    lock = _HISTORY_LOCKS.get(node_id)
+    with lock or contextlib.nullcontext():
+        _HISTORY_QUEUED.pop(node_id, None)
+        _HISTORY_SEQ.pop(node_id, None)
+        _HISTORY_WRITTEN.pop(node_id, None)
+        _HISTORY_LOCKS.pop(node_id, None)
 
 
 def _start_history_write(
@@ -1389,6 +1406,7 @@ def remove_node(node_id: str):
                 )
                 raise
     tools.agent_update.forget_node(node_id)
+    _forget_history_writes(node_id)
     try:
         # Its timeline and cursor go with it: a node enrolled again later is
         # a new machine, not a continuation of this one's history.

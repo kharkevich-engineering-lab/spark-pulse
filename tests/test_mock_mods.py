@@ -15,7 +15,6 @@ import pytest
 
 from spark_pulse.mock import mods
 
-
 # ── API parity with the real module ──────────────────────────────────────────
 
 

@@ -397,6 +397,7 @@ async def test_a_newer_history_write_waits_for_an_older_one_still_running(monkey
 def test_an_older_history_reading_never_commits_after_a_newer_one(monkeypatch):
     from spark_pulse.routers import nodes as nodes_router
 
+    monkeypatch.setitem(nodes_router._HISTORY_SEQ, "n7", 2)
     written = []
     monkeypatch.setattr(
         nodes_router.tools.doctor_history,
@@ -407,3 +408,28 @@ def test_an_older_history_reading_never_commits_after_a_newer_one(monkeypatch):
     nodes_router._write_history("n7", {"n": 2}, {}, 2)
     nodes_router._write_history("n7", {"n": 1}, {}, 1)
     assert written == [2]
+
+
+def test_removing_a_node_drops_its_history_write_state(monkeypatch):
+    from spark_pulse.routers import nodes as nodes_router
+
+    written = []
+    monkeypatch.setattr(
+        nodes_router.tools.doctor_history,
+        "record_diagnose",
+        lambda node_id, payload, **_c: written.append(payload["n"]),
+    )
+    monkeypatch.setitem(nodes_router._HISTORY_SEQ, "n8", 1)
+    nodes_router._write_history("n8", {"n": 1}, {}, 1)
+    nodes_router._HISTORY_QUEUED["n8"] = ({"n": 2}, {})
+    nodes_router._forget_history_writes("n8")
+    for table in (
+        nodes_router._HISTORY_LOCKS,
+        nodes_router._HISTORY_SEQ,
+        nodes_router._HISTORY_WRITTEN,
+        nodes_router._HISTORY_QUEUED,
+    ):
+        assert "n8" not in table
+    # A reading taken before the removal is not written behind it.
+    nodes_router._write_history("n8", {"n": 3}, {}, 2)
+    assert written == [1] and "n8" not in nodes_router._HISTORY_LOCKS

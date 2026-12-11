@@ -25,7 +25,6 @@ from sqlalchemy.schema import CreateTable
 
 from spark_pulse import db, sessions
 
-
 # ── The engine ──────────────────────────────────────────────────────────────
 
 

@@ -25,7 +25,6 @@ from spark_pulse import sse
 from spark_pulse import tools
 from spark_pulse.tools.events import DeploymentEvent, EventBroadcaster, EventType
 
-
 # Captured before any test can replace ``asyncio.sleep``.
 _REAL_SLEEP = asyncio.sleep
 
