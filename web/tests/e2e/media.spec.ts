@@ -512,7 +512,10 @@ test("benchmarks a decision run into a table of accuracy and calibration", async
 
   const decisionRun = await deploy(request, DECISION, "laya");
   await gotoPage(page, "/jobs");
-  await (await openRun(page, decisionRun)).getByRole("button", { name: "Benchmark" }).click();
+  const row = await openRun(page, decisionRun);
+  // The copy button asks it typed questions, not for a chat completion.
+  await expect(row.getByRole("button", { name: "Copy a curl that asks this run two questions about a message" })).toBeVisible();
+  await row.getByRole("button", { name: "Benchmark" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByTestId("benchmark-decision-fields")).toBeVisible();
   await expect(dialog.getByLabel("Questions per batch")).toHaveAttribute("placeholder", "10");
