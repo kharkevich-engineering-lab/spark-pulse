@@ -615,6 +615,13 @@ def write_transaction() -> Iterator[Connection]:
     whatever a caller's session has already read; PostgreSQL holds an advisory
     lock. Bind a ``Session`` to it with ``join_transaction_mode="rollback_only"``
     and ``flush()``: this context commits, or rolls back on an error.
+
+    The caller must hold no uncommitted writes of its own: a ``session_scope()``
+    that has written and is still open holds SQLite's write lock (and on
+    PostgreSQL the row locks), so this connection waits out ``busy_timeout``
+    and fails with ``database is locked``. Commit first, or do the writes here.
+    Reads are fine. A ``session_scope()`` opened *inside* this one is the same
+    mistake the other way round: write through the bound session instead.
     """
     with _step_transaction(engine()) as conn:
         yield conn

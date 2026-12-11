@@ -245,7 +245,7 @@ def redeem_code(code: str) -> dict[str, Any] | None:
             db.execute(
                 delete(OAuthCode).where(
                     OAuthCode.code_hash == digest(code),
-                    OAuthCode.expires_at < now,
+                    OAuthCode.expires_at <= now,
                 )
             )
         return None
@@ -508,13 +508,16 @@ def _room(db, model, *, now: float) -> bool:
 
 
 def _take(db, model, key_column, key_value, columns: tuple, now: float):
-    """Delete one unexpired row by key and return ``columns``, or None.
+    """Delete one unexpired row (``expires_at > now``) by key and return
+    ``columns``, or None.
 
     Atomic: one ``DELETE ... RETURNING`` where the database has it, else a
     ``SELECT`` and a ``DELETE`` whose row count must be one, in the same
     transaction. Either way, of two callers exactly one gets the row.
     """
-    where = (key_column == key_value, model.expires_at >= now)
+    # Expired at ``expires_at`` itself, as a token is: the fallback in
+    # :func:`redeem_code` clears ``<= now``, so every row is one or the other.
+    where = (key_column == key_value, model.expires_at > now)
     if _supports_returning(db):
         row = db.execute(delete(model).where(*where).returning(*columns)).first()
         return None if row is None else tuple(row)

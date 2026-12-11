@@ -47,3 +47,14 @@ def test_an_unknown_code_deletes_nothing_and_an_expired_one_is_cleared():
             row.expires_at = 1.0
     assert oauth_store.redeem_code(kept) is None
     assert _rows() == 0
+
+
+def test_a_code_expiring_exactly_now_is_refused_and_cleared():
+    """#485: the boundary belongs to expired, for the take and the fallback."""
+    code = _issue()
+    with db.session_scope() as session:
+        row = session.execute(select(OAuthCode)).scalars().one()
+        at = row.expires_at
+    with patch.object(oauth_store.time, "time", return_value=at):
+        assert oauth_store.redeem_code(code) is None
+    assert _rows() == 0

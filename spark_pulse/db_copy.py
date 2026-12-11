@@ -114,14 +114,22 @@ def _count(conn: Connection, table: Table) -> int:
     return int(conn.execute(select(func.count()).select_from(table)).scalar_one())
 
 
-def _stored_version(conn: Connection) -> int | None:
-    raw = conn.execute(
+def _raw_stamp(conn: Connection) -> str | None:
+    return conn.execute(
         text("SELECT value FROM meta WHERE key = :k"), {"k": _STAMP}
     ).scalar()
+
+
+def _parse_stamp(raw: str | None) -> int | None:
+    """The stamp as a version, or None when absent or not a number."""
     try:
         return int(raw) if raw is not None else None
-    except ValueError:
+    except (TypeError, ValueError):
         return None
+
+
+def _stored_version(conn: Connection) -> int | None:
+    return _parse_stamp(_raw_stamp(conn))
 
 
 def _stamp_problem(raw: str | None) -> str:
@@ -129,9 +137,8 @@ def _stamp_problem(raw: str | None) -> str:
     it is."""
     if raw is None:
         return "the target has no schema stamp: copy into a new, empty database"
-    try:
-        stored = int(raw)
-    except (TypeError, ValueError):
+    stored = _parse_stamp(raw)
+    if stored is None:
         return (
             f"the target's schema stamp {raw!r} is not a version number: copy "
             "into a new, empty database"
@@ -171,10 +178,7 @@ def _refuse_non_empty(engine: Engine, tables: list[Table]) -> bool:
                 keys = {r[0] for r in conn.execute(text("SELECT key FROM meta"))}
                 if keys == {_STAMP}:
                     stamp_only = True
-                    raw = conn.execute(
-                        text("SELECT value FROM meta WHERE key = :k"), {"k": _STAMP}
-                    ).scalar()
-                    problem = _stamp_problem(raw)
+                    problem = _stamp_problem(_raw_stamp(conn))
                     if problem:
                         raise CopyError(problem)
                 elif keys:

@@ -1025,3 +1025,23 @@ def test_arguments_are_compared_as_sudo_sees_them_after_unquoting():
     assert sudo.free_for('tee "/etc/x"')
     assert not sudo.free_for("tee '/etc/x y'")
     assert not sudo.free_for("tee /etc/x y")
+
+
+def test_a_doubled_backslash_in_a_rule_is_one_literal_backslash():
+    """#483: ``sudo -l`` prints a literal backslash in an argument as ``\\\\``."""
+    from spark_pulse.agent.bootstrap_probe import SudoCapability
+
+    # The rule as ``sudo -l`` prints it: /usr/bin/echo a\\b
+    rule = SudoCapability(
+        present=True, permitted=True, passwordless_commands=("/usr/bin/echo a\\\\b",)
+    )
+    assert rule.free_for("echo 'a\\b'")
+    assert not rule.free_for("echo ab")
+    assert not rule.free_for("echo 'a\\\\b'")
+    # An escaped backslash does not escape what follows it: the ``*`` stays a
+    # wildcard.
+    star = SudoCapability(
+        present=True, permitted=True, passwordless_commands=("/usr/bin/echo a\\\\*",)
+    )
+    assert star.free_for("echo 'a\\xyz'")
+    assert not star.free_for("echo axyz")
