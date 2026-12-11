@@ -78,7 +78,7 @@ flowchart LR
 
 An index is an OCI artifact listing published engine images, their digests and each engine's full spec. Nothing about an engine ships with Spark Pulse: the registry is the configured indexes, fetched in the background when a cache is missing or older than `engine_index_cache_ttl_seconds`, and served from the last fetched copy otherwise — so a restart without network keeps every engine it had. A fresh install has no engines until that first fetch lands (seconds, with network). Each engine is marked `available` or not — one whose image has not been published is listed but not offered.
 
-The **Engines** tab of Library (`/engines`) shows per engine: the image, whether this node has it, its size, its digest, and **digest drift** — the same tag now resolving to a different image than the one on disk. Expanding a row asks every node whether it holds that image; a node that cannot be asked is *unknown*, never *absent*, because "we could not ask" is not a reason to pull 26 GB again.
+The **Engines** page of Library (`/engines`) shows per engine: the image, whether this node has it, its size, its digest, and **digest drift** — the same tag now resolving to a different image than the one on disk. Expanding a row asks every node whether it holds that image; a node that cannot be asked is *unknown*, never *absent*, because "we could not ask" is not a reason to pull 26 GB again.
 
 The switch beside an engine's badge enables or disables it, next to the image it gates — the last enabled engine cannot be switched off, because nothing would be deployable. Copying an image to other machines names them first: *copy to every registered node* was one click and, on a four-node cluster, 26 GB a machine.
 

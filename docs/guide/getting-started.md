@@ -41,19 +41,19 @@ sequenceDiagram
   participant O as Operator
   participant CP as Control plane
   participant N as Node
-  O->>CP: add node (address, ssh user)
-  CP->>N: install the agent binary (SSH, once)
+  O->>CP: add node (address, SSH user), or mint a join token
+  CP->>N: install the agent binary (SSH, once), or the node runs the join command
   N->>CP: enrol with a single-use token
   CP-->>N: certificate + trust bundle
   N->>CP: dial back, hold the session open
   Note over CP,N: SSH is never used again
 ```
 
-SSH does exactly one job — carrying the agent onto the machine during bootstrap. After that the agent dials the control plane and holds a mutually-authenticated gRPC stream open, so the control plane listens on one inbound port rather than one per node.
+SSH does at most one job: carrying the agent onto the machine during bootstrap. A node that [joins](joining.md) with a token needs no SSH at all. After that the agent dials the control plane and holds a mutually-authenticated gRPC stream open, so the control plane listens on one inbound port rather than one per node.
 
 ## Try it without hardware
 
-Simulation mode gives you the whole UI over a simulated two-node cluster: a GB10 that reports `[N/A]` for GPU memory exactly as the real one does, a Docker daemon in memory, and a model catalogue.
+Simulation mode gives you the whole UI over a simulated two-node cluster: a GB10 that reports `[N/A]` for GPU memory exactly as the real one does, a Docker daemon in memory, and a model catalogue. `SPARK_PULSE_SIM_PROFILE=spark-with-helper` adds the privileged helper to every node, and `SPARK_PULSE_SIM_FLEET=control-only` gives a control node that takes no runs and two peers.
 
 ```bash
 git clone https://github.com/kharkevich-engineering-lab/spark-pulse
@@ -67,9 +67,9 @@ Everything in [the tour](tour.md) was captured from exactly that.
 
 ## Deploy something
 
-1. Open **Recipes & Mods** and pick a recipe.
-2. Press **Deploy**. The preview shows the resolved engine, image, model and the command that will run, plus a pre-flight verdict per node.
-3. Accept. The run appears on **Runs**, under Live, with its ranks, its engine metrics and its log.
+1. Open **Recipes** and pick a recipe, or press ⌘K (Ctrl K) and type its name.
+2. Press **Deploy**. **Deploy options** sets the nodes, the port and the GPU memory; **Preview** shows the resolved engine, image, model and the command that will run, plus a pre-flight verdict per node.
+3. Accept. The run appears on **Runs**, under Live. Its page has its ranks, its engine metrics, its log and its events.
 
 If the model is not downloaded, the deploy is not refused: it offers to download it and starts the deployment when the download finishes.
 

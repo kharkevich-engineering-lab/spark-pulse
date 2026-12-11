@@ -1,10 +1,10 @@
 # Nodes and the cluster
 
-The **Fleet** page (`/cluster`) is where the machines are. It has two tabs over the same hardware: **Nodes**, everything below, and **Monitoring** (`/monitoring`), what each of them is doing right now.
+The **Nodes** page (`/cluster`, and `/monitoring`, which opens it) is where the machines are: one table, and a page per node (`/cluster/:id`) with what it is doing now. [Monitoring](monitoring.md) has what that page reads.
 
 ## The registry
 
-A node is a record: a minted id, a display name, an address, whether it is the control plane, an SSH user for bootstrap, its interfaces, and a state — `healthy`, `unknown` or `dead`.
+A node is a record: a minted id, a display name, an address, whether it is the control plane, an SSH user for bootstrap, its interfaces, whether it is schedulable, and a state: `healthy`, `unknown`, `dead`, or `awaiting_approval` for a node that joined and was not admitted yet.
 
 The id is **minted by the server** and never derived from a hostname or `/etc/machine-id`. DGX Sparks ship duplicate machine-ids; keying identity on one is how two machines become one record, and a rename must not move a node's identity either.
 
@@ -14,7 +14,7 @@ For how the machines are arranged, see [Topologies](topologies.md); for what eac
 
 ## Schedulable
 
-A node is **schedulable** unless you say otherwise. Set it off on the node's page (or `PATCH /api/nodes/{id}` with `{"schedulable": false}`) to keep new runs, the planner and recipe fit off it, the way a dedicated control machine is kept clear. A run already there is left alone, and the change is refused (409) if it would leave no schedulable node. A node that is awaiting approval, or not yet enrolled, is never schedulable.
+A node is **schedulable** unless you say otherwise. Turn **Schedulable** off on the node's page (or `PATCH /api/nodes/{id}` with `{"schedulable": false}`) to keep new runs, the planner, recipe fit and model downloads off it, the way a dedicated control machine is kept clear. The Role column then reads `control-only` for the control node and `not schedulable` for a peer. A run already there is left alone, and the change is refused (409) if it would leave no schedulable node. A node that is awaiting approval, or not yet enrolled, is never schedulable. With the control node switched off, a deploy that names no nodes takes the lowest-id schedulable peers, and the deploy dialog preselects them.
 
 ## Bootstrap: SSH once, then never
 
@@ -22,7 +22,7 @@ A node is **schedulable** unless you say otherwise. Set it off on the node's pag
 sequenceDiagram
   participant CP as Control plane
   participant N as New node
-  CP->>N: SSH: copy the agent binary, install the unit
+  CP->>N: SSH: copy the agent binary, install the unit and the helper
   CP->>N: SSH: hand over a single-use enrolment token
   N->>CP: Enroll(token, CSR, facts)
   CP-->>N: certificate, trust bundle, cluster id, epoch
@@ -39,10 +39,10 @@ The node's private key never leaves the node; the CA key never leaves the contro
 Adding a node registers an address. The install that follows — offered as soon as the node is added, and again from the **Install agent** action on any peer's row — is where the SSH login happens, and it happens once:
 
 1. **Credentials.** The SSH user, and one of three ways in: a **password** (used once to place the control plane's public key on the node, then verified without it), a **private key** pasted or uploaded from the browser, with its passphrase if it has one, or the **control plane's own key** for a node whose `authorized_keys` already holds it. A sudo password is optional and used only if the node needs something elevated — enabling lingering, say, or writing a system unit.
-2. **Host key.** Before anything is sent, the dialog asks the node for its SSH host key and shows the fingerprint, the same `SHA256:…` that `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` prints on the node. The install carries the fingerprint you saw, and refuses if the node offers a different one in between. A successful install then records that key in the control plane's own `known_hosts` (`~/.config/spark-pulse/ssh/known_hosts`), which is what every later `ssh`, `scp` and `rsync` verifies against under strict checking — so a model replication to a node you just onboarded works without `ssh-keyscan`, which would have trusted whatever answered rather than what you confirmed. A fabric apply adds the same key under the node's fabric addresses. A node onboarded before this existed is recorded the next time its agent is *installed* through this dialog — with the control plane's own key, since the node already holds it. The stream update (*Update agent*) does not record it: only the SSH install sees the host key, and the agent does not report one.
+2. **Host key.** Before anything is sent, the dialog asks the node for its SSH host key and shows the fingerprint, the same `SHA256:…` that `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` prints on the node. The install carries the fingerprint you saw, and refuses if the node offers a different one in between. A successful install then records that key in the control plane's own `known_hosts` (`~/.config/spark-pulse/ssh/known_hosts`), which is what every later `ssh`, `scp` and `rsync` verifies against under strict checking — so a model replication to a node you just onboarded works without `ssh-keyscan`, which would have trusted whatever answered rather than what you confirmed. A fabric apply adds the same key under the node's fabric addresses. A node onboarded before this existed is recorded the next time its agent is *installed* through this dialog — with the control plane's own key, since the node already holds it. The stream update (**Update**) does not record it: only the SSH install sees the host key, and the agent does not report one.
 3. **Report.** Whether the agent dialled home, which unit scope was chosen and why, every step, every privileged call, and anything the install went ahead without.
 
-The same trip installs the privileged helper's root services where the node allows root (the report's `helper` entry says `installed`, `unchanged`, `skipped` with the reason, or `failed`; none of them fails the onboarding). To reinstall it over a newer one, send `"force_helper": true` in the install request (the `install_node_agent` MCP tool takes it too): no signature or version check of the old helper is made.
+The same trip installs the [privileged helper](#the-privileged-helper)'s root services where the node allows root (the report's `helper` entry says `installed`, `unchanged`, `skipped` with the reason, or `failed`; none of them fails the onboarding). To reinstall it over a newer one, send `"force_helper": true` in the install request (the `install_node_agent` MCP tool takes it too): no signature or version check of the old helper is made.
 
 None of the secrets is kept. The registry keeps the SSH user; the node keeps the control plane's public key, which is what every later SSH — a model rsync, a reinstall — presents. A key you supplied is unlocked on the control plane and used to log in from there; it is not sent to the node.
 
@@ -63,7 +63,7 @@ sh -c 'case "$(uname -m)" in aarch64|arm64) T=aarch64-unknown-linux-musl H=<sha2
        --pin <ca pin> --bundle-sha256 <target>=<sha256>,… --token-stdin'
 ```
 
-(It is one line, run from a throwaway directory that a `trap` removes; the wrapper is one `sh -c`, so it also pastes into fish or csh.) The agent then asks `Join token:` and reads it from the terminal with no echo; paste the token printed beside the command. Piped, it reads the first line of stdin. Everything that needs `sudo` (the drop-ins, the helper's root-owned copy) is done before the token is spent, and the helper's last steps ask sudo again first; `SPARK_PULSE_JOIN_TOKEN` (checked first) and `--token-file <0600 file>` also work.
+(It is one line, run from a throwaway directory that a `trap` removes; the wrapper is one `sh -c`, so it also pastes into fish or csh.) The agent then asks `Join token:` and reads it from the terminal with no echo; paste the token printed beside the command. Piped, it reads the first line of stdin. Everything that needs `sudo` (the drop-ins, the helper's root-owned copy) is done before the token is spent, and the helper's last steps ask sudo again first. Sudo asks for its password on the terminal; `--sudo-password-stdin` reads it from the first line of stdin instead, and cannot be combined with `--token-stdin`. `SPARK_PULSE_JOIN_TOKEN` (checked first) and `--token-file <0600 file>` also carry the token.
 
 Run it as the user the agent should run as. What makes this safe over plain HTTP:
 
@@ -85,13 +85,19 @@ The memory size is excluded for the same reason. The first fingerprint hashed it
 
 The control node is the one machine that cannot be surfaced to anybody — a denied control node is a control plane that exits at startup — so if its own ledger denies it, it says so in the log and re-enrols under the same identity.
 
+### The privileged helper
+
+The agent runs as the operator and holds no root. What needs root (eBPF events, memory compaction, the fabric, the doctor's repairs) goes to `spark-pulse-helper`, a second binary run as three socket-activated root services: `serve` (reads and events), `actions` (root changes) and `caches` (handing the engine caches back to the agent's user). Each answers only the agent's own uid, and each takes a closed list of actions, none of which accepts a path or a command from the caller. A node without it keeps working, and gives up what the doctor names. The same binary is also the GPU sensor: the agent runs `spark-pulse-helper gpu-sensor` as its own user for NVML readings and Xid events, which needs no root.
+
+It is installed by the browser install where the node allows root, by a join command run with `--helper`, or, on the control node, with `spark-pulse install-helper --apply` (`--sudo-password-stdin` where sudo asks for a password and no terminal is attached). The node page's **Helper** section shows each unit's state; on the control node it carries the command with a copy button. Updates follow the agent's: see [Upgrades](upgrades.md#the-helper).
+
 ### The container runtime
 
 Each node's card names the container runtime its agent reports — `docker 29.2.1`, or `podman 4.9.3 · rootless` — read from the daemon on the agent's socket: Podman names itself `Podman Engine` in its Docker-compatible `/version`, and a rootless daemon, Docker or Podman, says `name=rootless` in `/info`. The agent also reports every CDI device its node's spec directories (`/etc/cdi`, `/var/run/cdi`) name, such as `nvidia.com/gpu=all`, which is how a GPU reaches a Podman container. An agent too old to report a runtime shows none, which means unknown rather than Docker.
 
 ## The doctor
 
-**Run checks** on a node's page asks why it is not working, and groups what it finds by category with who can fix each. A diagnosis changes nothing; **Repair what is fixable** acts only on what a transport can do here, through the node's helper, over SSH with sudo, or as a line for you to run. [The doctor](doctor.md) lists every check, its privilege and verdicts, how a repair chooses its way in, and the sweep and history behind it. Node clean-ups are in [monitoring](monitoring.md#memory-the-operating-system-holds).
+**Run checks**, in the Doctor section of a node's page, asks why it is not working, and groups what it finds by category with who can fix each. A diagnosis changes nothing; **Repair what is fixable** acts only on what a transport can do here, through the node's helper, over SSH with sudo, or as a line for you to run. [The doctor](doctor.md) lists every check, its privilege and verdicts, how a repair chooses its way in, and the sweep and history behind it. Node clean-ups are in [monitoring](monitoring.md#memory-the-operating-system-holds).
 
 ## Diagnostics
 
@@ -106,7 +112,7 @@ Each finding names a remedy, because every condition here is one the cluster can
 
 ## Fabric
 
-Every node's ConnectX-7 ports are read from what its agent reports on each heartbeat — the RoCE devices under `/sys/class/infiniband`, the netdev each drives, whether the port is active, and the address and MTU on it — so the Fleet page's **ConnectX fabric** section and the deploy pre-flight see the same thing without logging in.
+Every node's ConnectX-7 ports are read from what its agent reports on each heartbeat — the RoCE devices under `/sys/class/infiniband`, the netdev each drives, whether the port is active, and the address and MTU on it — so the Nodes page's **ConnectX fabric** section, each node's **Fabric ports** and the deploy pre-flight see the same thing without logging in.
 
 The shape is worked out from the cabling, with one thing `spark-vllm-docker`'s `autodiscover.sh` cannot know: how many nodes there are.
 
@@ -125,29 +131,29 @@ RoCE devices are recorded as they appear in `/sys/class/infiniband` — `rocep1s
 
 ### Configuring it
 
-A Spark arrives with its ConnectX ports under NetworkManager's generic DHCP profiles, so a cabled port sits with no address and the pre-flight refuses a multi-node deploy on it. The card plans every node at once, from `NETWORKING.md`'s own scheme: a static `/24` per cable (`192.168.177.0/24` on the lowercase twin, `178` on its capital-P twin; `187/188` and `197/198` for the mesh's other two cables), hosts `.11`, `.12`, `.13` in registry order, MTU 9000, IPv6 link-local off. Each node's `/etc/netplan/40-cx7.yaml` is shown before anything is written.
+A Spark arrives with its ConnectX ports under NetworkManager's generic DHCP profiles, so a cabled port sits with no address and the pre-flight refuses a multi-node deploy on it. The card plans every node at once, from `NETWORKING.md`'s own scheme: a static `/24` per cable (`192.168.177.0/24` on the lowercase twin, `178` on its capital-P twin; `187/188` and `197/198` for the mesh's other two cables), hosts `.11`, `.12`, `.13` in registry order, MTU 9000, IPv6 link-local off. The plan is shown before anything is applied.
 
 A node whose fabric is already valid — an address on the lowercase twin, the twins on different subnets, jumbo frames — is left alone and reported as configured, whatever scheme it follows; **Re-address nodes that are already configured** is the one way to overrule that, for a cluster half on one scheme and half on another.
 
 **Configure fabric** applies the plan through each node's own agent — no SSH, and the control node is reached over its own agent like any peer, so it needs no SSH user. The agent drives `nmcli`, which is how DGX OS manages these ports; a raw `/etc/netplan` file made `netplan generate` parse the node's NetworkManager files and one malformed sibling then blocked the apply. The agent quiets any competing profile on a port, brings the connection up, reads the address and MTU back, and pings every peer the plan put on the same subnet. A cable that does not go where the plan assumed is a ping that fails with the link named.
 
-The agent is rootless, so it is granted exactly one privileged command — `sudo nmcli` — by a sudoers drop-in the installer writes (`/etc/sudoers.d/spark-pulse-agent-nmcli`). That is the OS-level half of a two-layer allowlist; the agent's own code refuses to run anything but `nmcli` that way. A node installed before this grant existed, or the control node (which was never installed over SSH), needs the drop-in written once before its fabric can be configured over the agent.
+Where the node's helper runs and offers it, the `actions` unit configures each port (`ConfigureFabricPort`), validating every port before it changes any; the report's `via` says `helper`. Otherwise the agent, which is rootless, uses exactly one privileged command, `sudo -n nmcli connection add|modify|up|down`, granted by a sudoers drop-in the installer writes (`/etc/sudoers.d/spark-pulse-agent-nmcli`); `via` says `sudo`. A node with neither (installed before the grant existed, or the control node with no helper) needs one of them before its fabric can be configured.
 
 A deploy pins NCCL from the node's registry record — `ethernet_interface`, `infiniband_interfaces`, `fabric_mode` — which the control node fills for itself at startup and nothing used to fill for a peer. A verified apply writes them now, and a node that was already configured by hand is pinned by the same action without a login. The card says whether each node is pinned.
 
 A verified apply also records the addresses it read back, as `fabric_addresses`. That record is what lets a model replication move its bytes over the fabric instead of the management NIC, and the node's confirmed host key is trusted under each of those addresses at the same time, so the transfer passes strict host-key checking without a second scan of anything. A mesh node keeps all of them: it sits on a different `/24` with each peer, and only one of them faces this machine.
 
-For a scheme the planner does not produce, each node's file is editable in the Configure dialog before it is applied. An edited file is written to the node verbatim; the plan's addresses and peer pings no longer describe it, so verification confirms only that the plan's ports came up with an address. A node the plan left configured becomes a target the moment it has an edited file, without turning override on for the rest.
+The Configure dialog shows each node's planned address and MTU per port before anything is applied.
 
-The API is `GET /api/fabric` (the ports and the plan) and `POST /api/fabric/apply` (with an optional `files` map of node id to netplan text for the expert path).
+The API is `GET /api/fabric` (the ports and the plan) and `POST /api/fabric/apply` (`node_ids` to narrow it, `override` to re-address configured nodes).
 
 ## The agent's version
 
 Every agent reports its version and the SHA-256 of its own binary on each heartbeat. The node list shows the version beside each peer, and says **update available** when the binary is not one this control plane ships — decided from the digest, not the version string, because a version is baked in at build time and can be stale while the bytes are what they are. An older agent that reports no digest is judged by version.
 
-**Update agent** on a peer's row updates it **over the agent's own stream — no SSH**. The control plane sends the bundle it packages; the agent unpacks it beside the running one, verifies the new binary runs, repoints `current`, replies, and restarts its unit onto it. SSH is only for the first bootstrap; a node that already runs an agent never needs it again to move version. The control node's own agent is the packaged binary, so `pip install --upgrade spark-pulse` and a service restart update it.
+**Update** on a peer (its tooltip reads *Update agent*) updates it **over the agent's own stream — no SSH**. The control plane sends the bundle it packages; the agent unpacks it beside the running one, verifies the new binary runs, repoints `current`, replies, and restarts its unit onto it. SSH is only for the first bootstrap; a node that already runs an agent never needs it again to move version. The control node's own agent is the packaged binary, so `pip install --upgrade spark-pulse` and a service restart update it.
 
-**Automatic updates** are on by default (`agent_auto_update`, Settings → Cluster; env `SPARK_PULSE_AGENT_AUTO_UPDATE`). A background sweep pushes the packaged bundle to any connected peer whose running binary — matched by SHA-256, not version string — is not the one this control plane ships, so a fleet does not drift behind after an upgrade. Turn it off to pin versions and update by hand. `POST /api/nodes/{id}/update` is the manual trigger.
+**Automatic updates** are on by default (`agent_auto_update`, Settings → Features → **Automatically update agents**; env `SPARK_PULSE_AGENT_AUTO_UPDATE`). A background sweep pushes the packaged bundle to any connected peer whose running binary — matched by SHA-256, not version string — is not the one this control plane ships, so a fleet does not drift behind after an upgrade. Turn it off to pin versions and update by hand. `POST /api/nodes/{id}/update` is the manual trigger.
 
 Releases build the agent with the version semantic-release is about to publish (`SPARK_PULSE_VERSION` into `scripts/build-agent.sh`); before that, every shipped agent reported the version in the checked-in `pyproject.toml`, whatever the release was.
 
