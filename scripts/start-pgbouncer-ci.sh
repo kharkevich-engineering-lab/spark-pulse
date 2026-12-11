@@ -4,22 +4,12 @@
 # Prints nothing and exits 0 when it does not come up in time, so the tests
 # that need it skip rather than the job hanging or failing on a service.
 set -u
-dir=$(mktemp -d)
-cat >"$dir/pgbouncer.ini" <<'INI'
-[databases]
-spark_pulse = host=127.0.0.1 port=5432 dbname=spark_pulse user=pulse password=pulse
-[pgbouncer]
-listen_addr = 127.0.0.1
-listen_port = 6432
-auth_type = trust
-pool_mode = transaction
-default_pool_size = 10
-max_client_conn = 100
-max_prepared_statements = 100
-ignore_startup_parameters = extra_float_digits,options
-INI
 if ! timeout 120 docker run -d --name pgbouncer --network host \
-    -v "$dir/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro" \
+    -e DB_HOST=127.0.0.1 -e DB_PORT=5432 -e DB_NAME=spark_pulse \
+    -e DB_USER=pulse -e DB_PASSWORD=pulse \
+    -e LISTEN_PORT=6432 -e LISTEN_ADDR=127.0.0.1 \
+    -e AUTH_TYPE=plain -e POOL_MODE=transaction \
+    -e MAX_CLIENT_CONN=100 -e DEFAULT_POOL_SIZE=10 \
     edoburu/pgbouncer:v1.26.1-p0 >&2; then
   echo "pgbouncer did not start; its tests will skip" >&2
   exit 0
