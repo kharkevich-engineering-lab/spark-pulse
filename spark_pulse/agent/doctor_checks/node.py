@@ -236,6 +236,31 @@ HELPER_SERVES = {
 }
 
 
+def dropins_line() -> str:
+    """The command that writes the three drop-ins again on this machine, and
+    nothing else: the shipped agent's ``install --sudoers-only``, by full path.
+
+    ``sudo spark-pulse install`` reinstalls the service; it binds loopback
+    unless told otherwise, and an install in its own Python environment has no
+    ``spark-pulse`` on sudo's path at all. The agent asks for the sudo
+    password itself, so the line has no ``sudo`` in front.
+    """
+    from spark_pulse.agent import bundle
+
+    kinds = ",".join(d.name for d in SUDOERS_DROPINS)
+    target = bundle.host_target()
+    try:
+        binary = str(bundle.agent_binary(target))
+    except bundle.MissingAgentBinary:
+        binary = f"spark-pulse-agent-{target}"
+    return f"{binary} install --sudoers-only --sudoers {kinds}"
+
+
+#: How a remedy for the control node's drop-ins starts; the repair row reads
+#: the command after it.
+DROPINS_REMEDY = "run on this machine, as yourself (it asks for the sudo password): "
+
+
 def evaluate_agent_privilege(reads: Reads, ctx: CheckContext) -> Finding:
     """Whether the agent can use the three sudoers drop-ins it was given.
 
@@ -312,7 +337,7 @@ def evaluate_agent_privilege(reads: Reads, ctx: CheckContext) -> Finding:
             "warn",
             detail,
             verdict=NEEDS_HUMAN,
-            remedy="run: sudo spark-pulse install",
+            remedy=DROPINS_REMEDY + dropins_line(),
         )
     return Finding(
         "agent-privilege",

@@ -343,11 +343,12 @@ REPAIRS: tuple[RepairAction, ...] = (
         verify="agent-privilege",
         # Rewriting the drop-ins cannot unblock sudo itself.
         when=lambda finding: not finding.detail.startswith("sudo is blocked"),
-        # The control node's is a command; a peer's is the install, which writes
-        # the drop-ins with the rest of the agent.
+        # The control node's is the agent's `install --sudoers-only` by full
+        # path; a peer's is the install, which writes the drop-ins with the rest
+        # of the agent.
         line=lambda finding: (
-            "sudo spark-pulse install"
-            if "spark-pulse install" in finding.remedy
+            finding.remedy.split(": ", 1)[1]
+            if "--sudoers-only" in finding.remedy
             else "reinstall the agent from the Cluster page: open this node and "
             "choose Install agent"
         ),

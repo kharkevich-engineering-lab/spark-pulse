@@ -1577,11 +1577,12 @@ def test_a_helper_group_repair_is_planned_with_its_restart_step_only_when_it_can
 
 
 def test_the_sudoers_repair_has_a_runnable_line_for_each_kind_of_node():
+    from spark_pulse.agent.doctor_checks.node import DROPINS_REMEDY
+
     row = next(r for r in doctor_repairs.REPAIRS if r.id == "write-agent-sudoers")
-    control = Finding(
-        "agent-privilege", "warn", "d", remedy="run: sudo spark-pulse install"
-    )
-    assert row.line(control) == "sudo spark-pulse install"
+    command = "/opt/sp/spark-pulse-agent-x install --sudoers-only --sudoers nmcli,memory,tuning"
+    control = Finding("agent-privilege", "warn", "d", remedy=DROPINS_REMEDY + command)
+    assert row.line(control) == command
     peer = Finding("agent-privilege", "warn", "d", remedy="write the drop-ins again")
     assert "Cluster page" in row.line(peer)
 
@@ -2683,3 +2684,56 @@ async def test_an_older_agent_is_confirmed_from_the_docker_socket_read():
     )
     assert not ok and "does not list them" in detail
     assert asked == [["agent_identity"], ["docker_socket"]]
+
+
+def test_the_control_node_is_told_to_rewrite_the_drop_ins_not_reinstall_the_service():
+    # A full `sudo spark-pulse install` rebinds the service to loopback unless
+    # told otherwise, and an install in its own Python environment has no
+    # `spark-pulse` on sudo's path: the line writes the drop-ins and nothing else.
+    from spark_pulse.agent.doctor_checks import CheckContext, Reads
+    from spark_pulse.agent.doctor_checks.node import evaluate_agent_privilege
+
+    found = evaluate_agent_privilege(
+        Reads(values={"missing": ["tuning"]}),
+        CheckContext(now=0.0, control_node=True),
+    )
+    assert found.status == "warn" and found.verdict == NEEDS_HUMAN
+    assert "install --sudoers-only --sudoers nmcli,memory,tuning" in found.remedy
+    assert "sudo spark-pulse install" not in found.remedy
+    row = next(r for r in doctor_repairs.REPAIRS if r.id == "write-agent-sudoers")
+    assert row.line(found).endswith(
+        "install --sudoers-only --sudoers nmcli,memory,tuning"
+    )
+    assert not row.line(found).startswith("sudo ")
+
+
+def test_a_repair_whose_check_still_fails_afterwards_is_not_called_applied():
+    # Spark-2, 2026-12-10: Treat rewrote the drop-ins and said it worked, and the
+    # re-check beside it still read "partial: missing tuning".
+    still = Finding(
+        "agent-privilege", "warn", "the agent's sudoers drop-ins are partial"
+    )
+    fresh = doctor.DoctorReport(
+        node_id="n", findings=[still, Finding("disk", "ok", "")]
+    )
+    socket = Finding("docker-socket", "warn", "needs a new sign-in")
+    fresh.findings.append(socket)
+    repairs = [
+        doctor.Repair(
+            "agent-privilege", "write the drop-ins", True, "written", via="ssh"
+        ),
+        doctor.Repair("disk", "nothing", True, "fine"),
+        # The docker group takes effect at the next sign-in: still applied.
+        doctor.Repair("docker-socket", "usermod -aG docker", True, "added"),
+    ]
+    doctor._unconfirmed(fresh, repairs)
+    assert not repairs[0].applied and repairs[0].via == "ssh"
+    assert "still reads: the agent's sudoers drop-ins are partial" in repairs[0].detail
+    assert repairs[1].applied and repairs[2].applied
+    # The same repair with its check passing afterwards stays applied.
+    ok = doctor.DoctorReport(
+        node_id="n", findings=[Finding("agent-privilege", "ok", "")]
+    )
+    kept = [doctor.Repair("agent-privilege", "write the drop-ins", True, "written")]
+    doctor._unconfirmed(ok, kept)
+    assert kept[0].applied

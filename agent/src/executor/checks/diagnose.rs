@@ -879,7 +879,15 @@ fn split_commands(spec: &str) -> Vec<String> {
     let mut current = String::new();
     let mut chars = spec.chars().peekable();
     while let Some(c) = chars.next() {
-        if c == ',' && chars.peek().is_none_or(|n| n.is_whitespace()) {
+        // sudo -l prints a sudoers escape as written: `vm.x\=0` for the `vm.x=0`
+        // a drop-in grants. Read the escaped character as itself, so a listing
+        // and a rendered drop-in compare equal; an escaped comma never splits.
+        let escaped = chars
+            .peek()
+            .is_some_and(|n| matches!(*n, ',' | ':' | '=' | '\\'));
+        if c == '\\' && escaped {
+            current.push(chars.next().unwrap_or(c));
+        } else if c == ',' && chars.peek().is_none_or(|n| n.is_whitespace()) {
             commands.push(std::mem::take(&mut current));
         } else {
             current.push(c);
@@ -3634,6 +3642,31 @@ mod tests {
         assert_eq!(listed_commands(listing), vec!["/bin/a x,y", "/bin/b *"]);
         let rendered = "spark ALL=(root) NOPASSWD: /bin/a x,y, /bin/b *\n";
         assert_eq!(expected_commands(rendered), vec!["/bin/a x,y", "/bin/b *"]);
+    }
+
+    #[test]
+    fn a_listing_that_escapes_an_equals_sign_still_grants_the_tuning_drop_in() {
+        // sudo -l on a GB10 prints the sysctl lines with `\=`, as sudoers escapes
+        // them; the rendered drop-in has a plain `=`. Both read the same.
+        let listing = "User spark may run the following commands on h:\n    (root) NOPASSWD: /usr/sbin/sysctl -w vm.watermark_boost_factor\\=0\n    (root) NOPASSWD: /bin/a x\\,y, /bin/b c\\:d\n";
+        assert_eq!(
+            listed_commands(listing),
+            vec![
+                "/usr/sbin/sysctl -w vm.watermark_boost_factor=0",
+                "/bin/a x,y",
+                "/bin/b c:d"
+            ]
+        );
+        let tuning = crate::render::sudoers("tuning", "spark").unwrap();
+        let mut listing = String::from("User spark may run the following commands on h:\n");
+        for command in expected_commands(&tuning) {
+            let escaped = command.replace('=', "\\=");
+            listing.push_str(&format!("    (root) NOPASSWD: {escaped}\n"));
+        }
+        let listed = listed_commands(&listing);
+        assert!(expected_commands(&tuning)
+            .iter()
+            .all(|c| listed.contains(c)));
     }
 
     struct Hangs;
