@@ -4,41 +4,41 @@ The question behind the helper's probes ([#244](https://github.com/kharkevich-en
 
 ## The matrix
 
-The Spark columns are measured: `bpf_facts` as the operator and as root, and the compiled `bpf_hello` loader under the capability sets below, on both Sparks. The workstation column is `not run`. Anything marked **to be measured on hardware** is an open item, not a result.
+The Spark columns are measured: `bpf_facts` as the operator and as root, and the compiled `bpf_hello` loader under the capability sets below, on both Sparks. The workstation column is `not run`. The x86_64 laptop column is a stand-in for it (#484): Manjaro, kernel 7.3.4-3-MANJARO, an RTX 4090 Laptop GPU and no ConnectX, measured the same way. Anything marked **to be measured on hardware** is an open item, not a result.
 
-| | Spark, 6.17.0-1021-nvidia | Spark, 7.0.0-1019-nvidia | Workstation |
-|---|---|---|---|
-| `/sys/kernel/btf/vmlinux` | 8.1-8.2 MB | 8.1-8.2 MB | not run |
-| Module BTF | `mlx5_ib`, `ib_core`, `ib_uverbs` | `mlx5_ib`, `ib_core`, `ib_uverbs` | not run |
-| `DEBUG_INFO_BTF`, `_MODULES` | `y` | `y` | not run |
-| `BPF_SYSCALL`, `BPF_JIT`, `BPF_JIT_ALWAYS_ON`, `BPF_LSM` | `y` | `y` | not run |
-| `KPROBES`, `UPROBE_EVENTS`, `FPROBE`, `PSI`, `CGROUP_BPF` | `y` | `y` | not run |
-| cgroup | v2 | v2 | not run |
-| Secure Boot | enabled | enabled | not run |
-| Lockdown | integrity | integrity | not run |
-| `kernel.unprivileged_bpf_disabled` | 2 | 2 | not run |
-| `kernel.perf_event_paranoid` | 4 | 4 | not run |
-| `kernel.kptr_restrict` | 1 | 1 | not run |
-| `ulimit -l` (operator, over SSH) | unlimited | 15941652 KB | not run |
-| `ulimit -l` (root run, the fixture's `memlock_ulimit`) | 15941900 KB | not run | not run |
-| `/sys/kernel/tracing` | 0755 root | **0700 root** | not run |
-| A tracepoint's `id` file | 0440 root | 0440 root | not run |
+| | Spark, 6.17.0-1021-nvidia | Spark, 7.0.0-1019-nvidia | Workstation | x86_64 laptop, 7.3.4 |
+|---|---|---|---|---|
+| `/sys/kernel/btf/vmlinux` | 8.1-8.2 MB | 8.1-8.2 MB | not run | 6.6 MB |
+| Module BTF | `mlx5_ib`, `ib_core`, `ib_uverbs` | `mlx5_ib`, `ib_core`, `ib_uverbs` | not run | none of these (no ConnectX) |
+| `DEBUG_INFO_BTF`, `_MODULES` | `y` | `y` | not run | `y` |
+| `BPF_SYSCALL`, `BPF_JIT`, `BPF_JIT_ALWAYS_ON`, `BPF_LSM` | `y` | `y` | not run | `y` |
+| `KPROBES`, `UPROBE_EVENTS`, `FPROBE`, `PSI`, `CGROUP_BPF` | `y` | `y` | not run | `y` |
+| cgroup | v2 | v2 | not run | v2 |
+| Secure Boot | enabled | enabled | not run | disabled |
+| Lockdown | integrity | integrity | not run | none |
+| `kernel.unprivileged_bpf_disabled` | 2 | 2 | not run | 2 |
+| `kernel.perf_event_paranoid` | 4 | 4 | not run | 2 |
+| `kernel.kptr_restrict` | 1 | 1 | not run | 0 |
+| `ulimit -l` (operator, over SSH) | unlimited | 15941652 KB | not run | 8192 KB (local session) |
+| `ulimit -l` (root run, the fixture's `memlock_ulimit`) | 15941900 KB | not run | not run | 8192 KB |
+| `/sys/kernel/tracing` | 0755 root | **0700 root** | not run | **0700 root** |
+| A tracepoint's `id` file | 0440 root | 0440 root | not run | not readable through the 0700 directory |
 
 Lockdown *integrity* blocks `bpf_probe_write_user` and allows kprobes and kernel reads, which is all the planned probes do. The unprivileged sysctls are irrelevant to a helper that holds capabilities, and they stop anything else on the node from loading a program.
 
 ## The candidate probes
 
-Every tracepoint below read `present` in `bpf_facts` as root on both Sparks, and `unknown` as the operator (tracefs is root-only there); every `sym_*` kernel function read `present` by its exact name. `helper/tests/fixtures/bpf_probe_sample.txt` is the 6.17 Spark's root run, verbatim.
+Every tracepoint below read `present` in `bpf_facts` as root on both Sparks (and on the x86_64 laptop), and `unknown` as the operator (tracefs is root-only there); every `sym_*` kernel function read `present` by its exact name. `helper/tests/fixtures/bpf_probe_sample.txt` is the 6.17 Spark's root run, verbatim.
 
-| Probe | Attach point | Spark 6.17 | Spark 7.0 | Workstation |
-|---|---|---|---|---|
-| OOM kill | tracepoint `oom:mark_victim` (pid, comm, `total_vm`, anon/file/shmem rss, uid, pgtables, `oom_score_adj`) | tracepoint ok | tracepoint ok | not run |
-| Direct reclaim stall | tracepoints `vmscan:mm_vmscan_direct_reclaim_begin` and `_end` | tracepoint ok | tracepoint ok | not run |
-| Memcg reclaim stall | tracepoint `vmscan:mm_vmscan_memcg_reclaim_begin` | tracepoint ok | tracepoint ok | not run |
-| Compaction stall | tracepoints `compaction:mm_compaction_begin`, `_end`, `mm_compaction_try_to_compact_pages` | tracepoint ok | tracepoint ok | not run |
-| `reg_mr` ENOMEM | `kretprobe:ib_umem_get` (exported, `ib_uverbs`), `kretprobe:mlx5_ib_reg_user_mr` (static, `mlx5_ib`), `mlx5_ib_reg_user_mr_dmabuf` | kprobe only | kprobe only | not run (a workstation without ConnectX has none of these: expect unavailable) |
-| `reg_mr` via fexit | `fexit:ib_umem_get` | unavailable (module BTF carries no function entries) | unavailable | not applicable |
-| `__mlx5_ib_reg_user_mr` | any | unavailable (inlined) | unavailable | not applicable |
+| Probe | Attach point | Spark 6.17 | Spark 7.0 | Workstation | x86_64 laptop |
+|---|---|---|---|---|---|
+| OOM kill | tracepoint `oom:mark_victim` (pid, comm, `total_vm`, anon/file/shmem rss, uid, pgtables, `oom_score_adj`) | tracepoint ok | tracepoint ok | not run | tracepoint ok |
+| Direct reclaim stall | tracepoints `vmscan:mm_vmscan_direct_reclaim_begin` and `_end` | tracepoint ok | tracepoint ok | not run | tracepoint ok (attached and measured, below) |
+| Memcg reclaim stall | tracepoint `vmscan:mm_vmscan_memcg_reclaim_begin` | tracepoint ok | tracepoint ok | not run | tracepoint ok |
+| Compaction stall | tracepoints `compaction:mm_compaction_begin`, `_end`, `mm_compaction_try_to_compact_pages` | tracepoint ok | tracepoint ok | not run | tracepoint ok |
+| `reg_mr` ENOMEM | `kretprobe:ib_umem_get` (exported, `ib_uverbs`), `kretprobe:mlx5_ib_reg_user_mr` (static, `mlx5_ib`), `mlx5_ib_reg_user_mr_dmabuf` | kprobe only | kprobe only | not run (a workstation without ConnectX has none of these: expect unavailable) | unavailable: `absent` (no ConnectX) |
+| `reg_mr` via fexit | `fexit:ib_umem_get` | unavailable (module BTF carries no function entries) | unavailable | not applicable | not applicable |
+| `__mlx5_ib_reg_user_mr` | any | unavailable (inlined) | unavailable | not applicable | not applicable |
 
 ### The `reg_mr` probe point
 
@@ -54,11 +54,11 @@ A `kretprobe:ib_umem_get` filtered on an `ERR_PTR` return loaded on both kernels
 
 Measured on both Sparks with the compiled loader (`bpf_hello`, a tracepoint program on `oom:mark_victim`), the bounding set cut with `setpriv` and the applied set read back from `/proc/self/status`:
 
-| Who, with which set | `CapEff` / `CapBnd` | 6.17 | 7.0 |
-|---|---|---|---|
-| uid 0, `CAP_BPF` `CAP_PERFMON` `CAP_DAC_READ_SEARCH` | `0xc000000004` | loaded, attached (47 ms) | loaded, attached (43 ms) |
-| uid 65534, `CAP_BPF` `CAP_PERFMON` | `0xc000000000` | loaded; **attach failed** reading the tracepoint's `id` (0440 root) | loaded; **attach failed**: tracefs not visible (`/sys/kernel/tracing` is 0700 root) |
-| uid 65534, `CAP_BPF` `CAP_PERFMON` `CAP_DAC_READ_SEARCH` | `0xc000000004` | loaded, attached (54 ms) | loaded, attached (45 ms) |
+| Who, with which set | `CapEff` / `CapBnd` | 6.17 | 7.0 | x86_64 laptop, 7.3.4 |
+|---|---|---|---|---|
+| uid 0, `CAP_BPF` `CAP_PERFMON` `CAP_DAC_READ_SEARCH` | `0xc000000004` | loaded, attached (47 ms) | loaded, attached (43 ms) | loaded, attached (48 ms) |
+| uid 65534, `CAP_BPF` `CAP_PERFMON` | `0xc000000000` | loaded; **attach failed** reading the tracepoint's `id` (0440 root) | loaded; **attach failed**: tracefs not visible (`/sys/kernel/tracing` is 0700 root) | loaded; **attach failed**: `tracefs not found` (0700 root, as on 7.0) |
+| uid 65534, `CAP_BPF` `CAP_PERFMON` `CAP_DAC_READ_SEARCH` | `0xc000000004` | loaded, attached (54 ms) | loaded, attached (45 ms) | loaded, attached (33 to 36 ms) |
 
 `CAP_SYS_RESOURCE` was not needed (no memlock error under either `ulimit -l`; the kernels account BPF memory to the memcg). The earlier bpftrace runs (uid 0) agree for kprobes.
 
@@ -66,7 +66,16 @@ Measured on both Sparks with the compiled loader (`bpf_hello`, a tracepoint prog
 
 `/proc/<pid>/root` of a vLLM engine process inside a container was refused (`Permission denied`) to uid 65534 with and without `CAP_DAC_READ_SEARCH`: crossing into another user's process root is a ptrace-access check, so a probe that wants a container's files reads them by another route or holds `CAP_SYS_PTRACE` (not measured).
 
-**Cost.** Attached as uid 65534 to `vmscan:mm_vmscan_direct_reclaim_begin` for 60 s beside a serving vLLM engine: no direct reclaim happened in the window (`run_cnt` stayed empty with `bpf_stats_enabled=1`), and the loader process used 0.1% CPU. The per-event cost needs a window with reclaim in it; it stays open.
+**Cost.** Attached as uid 65534 to `vmscan:mm_vmscan_direct_reclaim_begin` for 60 s beside a serving vLLM engine: no direct reclaim happened in the window (`run_cnt` stayed empty with `bpf_stats_enabled=1`), and the loader process used 0.1% CPU. The per-event cost needs a window with reclaim in it; it stays open on the Sparks.
+
+On the x86_64 laptop, as uid 65534 with `CAP_BPF` `CAP_PERFMON` `CAP_DAC_READ_SEARCH`, beside a vLLM engine under a request loop, with `bpftool` read 12 s into a 20 s attach:
+
+| Tracepoint | `run_cnt` | ns per event | Loader CPU | Events the loader read |
+|---|---|---|---|---|
+| `vmscan:mm_vmscan_direct_reclaim_begin` | 76 (all from `podman` unpacking a 40 GB image at the time) | 1045 | 0.1% | 78 |
+| `sched:sched_switch` (the program reads no field, so it attaches to any) | 1,487,435 (about 124,000 a second) | 237 | 0.2% | 326,726 (the ring buffer drops the rest) |
+
+`/proc/<pid>/root` of the vLLM process was refused there too, with and without `CAP_DAC_READ_SEARCH`.
 
 ## The toolchain decision
 
@@ -162,12 +171,12 @@ A quiet node prints `events=0`, which still proves load and attach.
 
 ### 3. What a kprobe and `/proc/<pid>/root` need, and the CPU cost
 
-During a vLLM run, attach the same object to a busy tracepoint as the non-root uid above (the program reads no tracepoint field, so it attaches to any):
+During a vLLM run, attach the same object to a busy tracepoint as the non-root uid, with the set the helper holds (without `CAP_DAC_READ_SEARCH` the attach fails, as the table above shows, and there is nothing to measure; the program reads no tracepoint field, so it attaches to any):
 
 ```sh
 sudo sysctl kernel.bpf_stats_enabled=1
-sudo setpriv --reuid=65534 --regid=65534 --clear-groups --bounding-set=-all,+bpf,+perfmon \
-  --inh-caps=-all,+bpf,+perfmon --ambient-caps=-all,+bpf,+perfmon \
+sudo setpriv --reuid=65534 --regid=65534 --clear-groups --bounding-set=-all,+bpf,+perfmon,+dac_read_search \
+  --inh-caps=-all,+bpf,+perfmon,+dac_read_search --ambient-caps=-all,+bpf,+perfmon,+dac_read_search \
   "$T"/bpf_hello "$T"/hello.bpf.o 60 vmscan mm_vmscan_direct_reclaim_begin &
 sleep 30; sudo bpftool prog show --json | jq '.[] | select(.name=="hello") | {run_cnt, run_time_ns}'
 wait; sudo sysctl kernel.bpf_stats_enabled=0

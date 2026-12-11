@@ -148,8 +148,10 @@ fn file_names_say_what_they_hold() {
             "{name}: the file name must end in -{role}"
         );
         assert!(
-            stem.starts_with("gb10-") || stem.starts_with("rtx3060-"),
-            "{name}: expected a gb10- or rtx3060- prefix"
+            ["gb10-", "rtx3060-", "rtx4090l-"]
+                .iter()
+                .any(|prefix| stem.starts_with(prefix)),
+            "{name}: expected a gb10-, rtx3060- or rtx4090l- prefix"
         );
     }
 }
@@ -184,6 +186,46 @@ fn the_gb10_fixtures_say_memory_is_not_supported_and_processes_and_xid_are_ok() 
     }
 }
 
+/// A discrete card answers what a GB10 cannot: its own memory, the memory
+/// clock, PCIe throughput and BAR1 (the RTX 4090 Laptop dumps, #484). ECC is
+/// NotSupported on a GeForce card, as on the GB10.
+#[test]
+fn the_discrete_fixtures_answer_memory_clock_and_pcie() {
+    let discrete: Vec<_> = fixtures()
+        .into_iter()
+        .filter(|(n, _)| n.starts_with("rtx"))
+        .collect();
+    assert!(!discrete.is_empty(), "no discrete-card fixture");
+    for (name, doc) in &discrete {
+        for ok in [
+            "memory_info_v1",
+            "memory_info_v2",
+            "bar1_memory_info",
+            "clock_memory_mhz",
+            "max_clock_memory_mhz",
+            "pcie_throughput_tx_kbs",
+            "pcie_throughput_rx_kbs",
+            "running_compute_processes",
+            "event_register_critical_xid_error",
+        ] {
+            assert_eq!(
+                call(doc, ok).map(|c| c["status"].as_str().unwrap()),
+                Some("ok"),
+                "{name}: {ok}"
+            );
+        }
+        let total = call(doc, "memory_info_v2").unwrap()["value"]["total"]
+            .as_u64()
+            .unwrap();
+        assert!(total > 0, "{name}: a discrete card reports its memory");
+        assert_eq!(
+            call(doc, "ecc_mode").map(|c| c["status"].as_str().unwrap()),
+            Some("error"),
+            "{name}: ecc_mode"
+        );
+    }
+}
+
 fn call<'a>(d: &'a Value, name: &str) -> Option<&'a Value> {
     d["calls"]
         .as_array()
@@ -193,7 +235,7 @@ fn call<'a>(d: &'a Value, name: &str) -> Option<&'a Value> {
 }
 
 #[test]
-fn every_call_the_matrix_names_is_in_every_gb10_fixture() {
+fn every_call_the_matrix_names_is_in_every_fixture() {
     let doc = std::fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../docs/research/nvml-support-matrix.md"),
     )
@@ -211,7 +253,7 @@ fn every_call_the_matrix_names_is_in_every_gb10_fixture() {
         }
     }
     assert!(named.len() > 20, "the matrix names its calls: {named:?}");
-    for (name, d) in fixtures().iter().filter(|(n, _)| n.starts_with("gb10-")) {
+    for (name, d) in fixtures().iter() {
         for n in &named {
             assert!(
                 call(d, n).is_some(),
