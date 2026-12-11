@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
 from sqlalchemy import select
 
 from spark_pulse import db, oauth_store
@@ -46,4 +48,20 @@ def test_an_unknown_code_deletes_nothing_and_an_expired_one_is_cleared():
         for row in session.execute(select(OAuthCode)).scalars():
             row.expires_at = 1.0
     assert oauth_store.redeem_code(kept) is None
+    assert _rows() == 0
+
+
+@pytest.mark.parametrize("returning", [True, False], ids=["returning", "select"])
+def test_a_code_expiring_exactly_now_is_refused_and_cleared(returning):
+    """#485: the boundary belongs to expired, for the take and the fallback,
+    on both of ``_take``'s paths."""
+    code = _issue()
+    with db.session_scope() as session:
+        row = session.execute(select(OAuthCode)).scalars().one()
+        at = row.expires_at
+    with (
+        patch.object(oauth_store.time, "time", return_value=at),
+        patch.object(oauth_store, "_supports_returning", return_value=returning),
+    ):
+        assert oauth_store.redeem_code(code) is None
     assert _rows() == 0

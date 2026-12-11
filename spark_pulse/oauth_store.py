@@ -197,7 +197,7 @@ def issue_code(
 ) -> str:
     code = new_secret()
     with session_scope() as db:
-        db.execute(delete(OAuthCode).where(OAuthCode.expires_at < time.time()))
+        db.execute(delete(OAuthCode).where(OAuthCode.expires_at <= time.time()))
         db.add(
             OAuthCode(
                 code_hash=digest(code),
@@ -245,7 +245,7 @@ def redeem_code(code: str) -> dict[str, Any] | None:
             db.execute(
                 delete(OAuthCode).where(
                     OAuthCode.code_hash == digest(code),
-                    OAuthCode.expires_at < now,
+                    OAuthCode.expires_at <= now,
                 )
             )
         return None
@@ -276,7 +276,7 @@ def issue_tokens(
     now = time.time()
     family = family or secrets.token_hex(16)
     with session_scope() as db:
-        db.execute(delete(OAuthToken).where(OAuthToken.expires_at < now))
+        db.execute(delete(OAuthToken).where(OAuthToken.expires_at <= now))
         for value, kind, ttl in (
             (access, "access", ACCESS_TOKEN_SECONDS),
             (refresh, "refresh", REFRESH_TOKEN_SECONDS),
@@ -499,22 +499,25 @@ def _room(db, model, *, now: float) -> bool:
     name = model.__tablename__
     if now - _last_sweep.get(name, 0.0) >= SWEEP_SECONDS:
         _last_sweep[name] = now
-        db.execute(delete(model).where(model.expires_at < now))
+        db.execute(delete(model).where(model.expires_at <= now))
     count = db.execute(select(func.count()).select_from(model)).scalar() or 0
     if count >= MAX_PENDING:
-        db.execute(delete(model).where(model.expires_at < now))
+        db.execute(delete(model).where(model.expires_at <= now))
         count = db.execute(select(func.count()).select_from(model)).scalar() or 0
     return count < MAX_PENDING
 
 
 def _take(db, model, key_column, key_value, columns: tuple, now: float):
-    """Delete one unexpired row by key and return ``columns``, or None.
+    """Delete one unexpired row (``expires_at > now``) by key and return
+    ``columns``, or None.
 
     Atomic: one ``DELETE ... RETURNING`` where the database has it, else a
     ``SELECT`` and a ``DELETE`` whose row count must be one, in the same
     transaction. Either way, of two callers exactly one gets the row.
     """
-    where = (key_column == key_value, model.expires_at >= now)
+    # Expired at ``expires_at`` itself, as a token is: the fallback in
+    # :func:`redeem_code` clears ``<= now``, so every row is one or the other.
+    where = (key_column == key_value, model.expires_at > now)
     if _supports_returning(db):
         row = db.execute(delete(model).where(*where).returning(*columns)).first()
         return None if row is None else tuple(row)
