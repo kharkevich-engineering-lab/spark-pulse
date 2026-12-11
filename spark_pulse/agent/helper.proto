@@ -648,3 +648,61 @@ message HelperUpdated {
   // Whether the units were scheduled to restart onto the new binary.
   bool restarting = 4;
 }
+
+// ── The GPU sensor (#251) ──────────────────────────────────────────────────
+//
+// `spark-pulse-helper gpu-sensor` is not a service: it runs as the agent's own
+// user, spawned and supervised by the agent, and speaks over its stdin and
+// stdout. Each frame is a 4-byte big-endian length and one message (1 MiB at
+// most), a SensorRequest in and a SensorReply out, one reply per request.
+// These messages are outside `HelperRequest`, so they are not actions and
+// carry no `action` option.
+
+message SensorRequest {
+  oneof request {
+    // Read every GPU and the compute processes on it, once.
+    SampleGpus sample = 1;
+  }
+}
+
+message SampleGpus {}
+
+message SensorReply {
+  oneof outcome {
+    // The sensor is up and could not read at all (NVML did not load or
+    // initialise); the detail says which.
+    Failure failure = 1;
+    GpuSample sample = 2;
+  }
+}
+
+// What NVML answered. A field NVML says the device does not support is absent;
+// one it failed to read is absent and named in `problems`. Nothing is zero
+// for lack of a measurement.
+message GpuSample {
+  string driver_version = 1;
+  repeated SensorGpu gpus = 2;
+  repeated SensorProcess processes = 3;
+  repeated string problems = 4;
+}
+
+message SensorGpu {
+  uint32 index = 1;
+  string name = 2;
+  string uuid = 3;
+  optional uint64 memory_total_bytes = 4;
+  optional uint64 memory_used_bytes = 5;
+  optional uint64 memory_free_bytes = 6;
+  optional double utilization_percent = 7;
+  optional double temperature_celsius = 8;
+  optional double power_watts = 9;
+  optional double power_limit_watts = 10;
+}
+
+message SensorProcess {
+  uint32 pid = 1;
+  string name = 2;
+  // Absent when the driver does not say (NVML_VALUE_NOT_AVAILABLE).
+  optional uint64 used_memory_bytes = 3;
+  uint32 gpu_index = 4;
+}

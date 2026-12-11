@@ -782,6 +782,15 @@ message NodeStats {
   // for; why there are none is in `unavailable` (`stalls: <reason>`).
   repeated StallSummary stalls = 12;
   uint32 stalls_window_seconds = 13;
+  // Which reader answered for `gpus`: `nvml` (the helper's sensor),
+  // `nvidia-smi` (the fallback, with the reason in `unavailable`) or `none`
+  // (neither answered). Empty when `gpus` was not asked for, and from an agent
+  // older than the field.
+  string gpu_source = 14;
+  // Why the NVML sensor did not answer when `nvidia-smi` did (the helper is
+  // not beside the agent, the library is missing): information, not a warning,
+  // so it is not in `unavailable`. Empty when `gpu_source` is `nvml`.
+  string gpu_source_detail = 15;
 }
 
 message HubSpace {

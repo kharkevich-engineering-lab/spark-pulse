@@ -64,11 +64,21 @@ class NodeProfile:
     #: ``[N/A]`` — a GB10. A number is a card with memory of its own.
     gpu_memory_total_bytes: int | None
     gpu_memory_used_bytes: int | None
-    gpu_power_limit_watts: float
+    #: ``None`` where the driver publishes none: a GB10's NVML answers
+    #: ``NotSupported`` for the limit, and absent is not unlimited.
+    gpu_power_limit_watts: float | None
     container_runtime: str
     runtime_version: str
     rootless: bool
     cdi_devices: tuple[str, ...] = ()
+    #: What NVML reads on this GPU (#251). The Spark's are taken from the
+    #: recorded GB10 fixtures (``agent/tests/fixtures/nvml/``); the workstation
+    #: has no recording (#245 did not run on it), so its figures are plausible
+    #: ones for an idle RTX 3060. ``gpu_source`` is what the agent reports.
+    gpu_utilization_percent: float = 12.0
+    gpu_temperature_celsius: float = 41.0
+    gpu_power_watts: float = 46.5
+    gpu_source: str = "nvml"
     #: What ``podman info`` would call the image store, for the disk check.
     store_root: str = ""
     #: ``getconf PAGESIZE`` and ``/proc/buddyinfo``, for the memory shape.
@@ -231,7 +241,10 @@ SPARK = NodeProfile(
     gpu_uuid="GPU-00000000-0000-0000-0000-000000000000",
     gpu_memory_total_bytes=None,
     gpu_memory_used_bytes=None,
-    gpu_power_limit_watts=140.0,
+    # The recording of a GB10 (#245): 57 C, 15.304 W, and no power limit.
+    gpu_power_limit_watts=None,
+    gpu_temperature_celsius=57.0,
+    gpu_power_watts=15.304,
     container_runtime="docker",
     runtime_version="",
     rootless=False,

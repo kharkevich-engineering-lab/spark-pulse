@@ -33,7 +33,6 @@ from spark_pulse.tools.docker import (
     split_ref,
 )
 
-
 #: When this process started, so simulated counters have somewhere to count from.
 _SIMULATION_STARTED = time.time()
 
@@ -614,14 +613,16 @@ class MockDockerService(DockerService):
             stats.buddy.free_blocks.extend(
                 memory_shape.parse_buddyinfo(profile.buddyinfo)
             )
+        stats.gpu_source = profile.gpu_source
         gpu = stats.gpus.add()
         gpu.index = 0
         gpu.name = profile.gpu_name
         gpu.uuid = profile.gpu_uuid
-        gpu.utilization_percent = 12.0
-        gpu.temperature_celsius = 41.0
-        gpu.power_watts = 46.5
-        gpu.power_limit_watts = profile.gpu_power_limit_watts
+        gpu.utilization_percent = profile.gpu_utilization_percent
+        gpu.temperature_celsius = profile.gpu_temperature_celsius
+        gpu.power_watts = profile.gpu_power_watts
+        if profile.gpu_power_limit_watts is not None:
+            gpu.power_limit_watts = profile.gpu_power_limit_watts
         if profile.gpu_memory_total_bytes is not None:
             used = profile.gpu_memory_used_bytes or 0
             gpu.memory_total_bytes = profile.gpu_memory_total_bytes
@@ -659,6 +660,7 @@ class MockDockerService(DockerService):
             if "gpus" not in include:
                 del stats.gpus[:]
                 del stats.processes[:]
+                stats.gpu_source = ""
             if "memory" not in include:
                 stats.ClearField("memory")
             if "buddy" not in include:

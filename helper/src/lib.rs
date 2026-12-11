@@ -4,7 +4,8 @@
 //! glibc-linked `libnvidia-ml.so.1`, so NVML and the root services live here.
 //! `serve` and `actions` are the two root services (#248): a typed protocol over
 //! a unix socket, a closed catalogue of actions, and nothing a caller can use to
-//! name a path or a command. `gpu-sensor` is still a stub.
+//! name a path or a command. `gpu-sensor` is the unprivileged NVML reader the
+//! agent supervises (#251).
 
 pub mod catalogue;
 pub mod client;
@@ -14,6 +15,7 @@ pub mod gpu;
 pub mod kernel;
 pub mod proto;
 pub mod repairs;
+pub mod sensor;
 pub mod server;
 pub mod services;
 pub mod trust;
@@ -77,10 +79,7 @@ pub fn run(args: &[String]) -> i32 {
             Some(socket) => hello(socket),
             None => usage(),
         },
-        Some(sub @ "gpu-sensor") => {
-            eprintln!("spark-pulse-helper: `{sub}` is not implemented yet");
-            2
-        }
+        Some("gpu-sensor") => sensor::run_sensor(),
         Some(other) => {
             eprintln!("spark-pulse-helper: unknown argument {other:?}");
             usage()

@@ -503,3 +503,69 @@ class HelperUpdated(_message.Message):
     min_serial: int
     restarting: bool
     def __init__(self, version: _Optional[str] = ..., serial: _Optional[int] = ..., min_serial: _Optional[int] = ..., restarting: _Optional[bool] = ...) -> None: ...
+
+class SensorRequest(_message.Message):
+    __slots__ = ("sample",)
+    SAMPLE_FIELD_NUMBER: _ClassVar[int]
+    sample: SampleGpus
+    def __init__(self, sample: _Optional[_Union[SampleGpus, _Mapping]] = ...) -> None: ...
+
+class SampleGpus(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class SensorReply(_message.Message):
+    __slots__ = ("failure", "sample")
+    FAILURE_FIELD_NUMBER: _ClassVar[int]
+    SAMPLE_FIELD_NUMBER: _ClassVar[int]
+    failure: Failure
+    sample: GpuSample
+    def __init__(self, failure: _Optional[_Union[Failure, _Mapping]] = ..., sample: _Optional[_Union[GpuSample, _Mapping]] = ...) -> None: ...
+
+class GpuSample(_message.Message):
+    __slots__ = ("driver_version", "gpus", "processes", "problems")
+    DRIVER_VERSION_FIELD_NUMBER: _ClassVar[int]
+    GPUS_FIELD_NUMBER: _ClassVar[int]
+    PROCESSES_FIELD_NUMBER: _ClassVar[int]
+    PROBLEMS_FIELD_NUMBER: _ClassVar[int]
+    driver_version: str
+    gpus: _containers.RepeatedCompositeFieldContainer[SensorGpu]
+    processes: _containers.RepeatedCompositeFieldContainer[SensorProcess]
+    problems: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, driver_version: _Optional[str] = ..., gpus: _Optional[_Iterable[_Union[SensorGpu, _Mapping]]] = ..., processes: _Optional[_Iterable[_Union[SensorProcess, _Mapping]]] = ..., problems: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class SensorGpu(_message.Message):
+    __slots__ = ("index", "name", "uuid", "memory_total_bytes", "memory_used_bytes", "memory_free_bytes", "utilization_percent", "temperature_celsius", "power_watts", "power_limit_watts")
+    INDEX_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    UUID_FIELD_NUMBER: _ClassVar[int]
+    MEMORY_TOTAL_BYTES_FIELD_NUMBER: _ClassVar[int]
+    MEMORY_USED_BYTES_FIELD_NUMBER: _ClassVar[int]
+    MEMORY_FREE_BYTES_FIELD_NUMBER: _ClassVar[int]
+    UTILIZATION_PERCENT_FIELD_NUMBER: _ClassVar[int]
+    TEMPERATURE_CELSIUS_FIELD_NUMBER: _ClassVar[int]
+    POWER_WATTS_FIELD_NUMBER: _ClassVar[int]
+    POWER_LIMIT_WATTS_FIELD_NUMBER: _ClassVar[int]
+    index: int
+    name: str
+    uuid: str
+    memory_total_bytes: int
+    memory_used_bytes: int
+    memory_free_bytes: int
+    utilization_percent: float
+    temperature_celsius: float
+    power_watts: float
+    power_limit_watts: float
+    def __init__(self, index: _Optional[int] = ..., name: _Optional[str] = ..., uuid: _Optional[str] = ..., memory_total_bytes: _Optional[int] = ..., memory_used_bytes: _Optional[int] = ..., memory_free_bytes: _Optional[int] = ..., utilization_percent: _Optional[float] = ..., temperature_celsius: _Optional[float] = ..., power_watts: _Optional[float] = ..., power_limit_watts: _Optional[float] = ...) -> None: ...
+
+class SensorProcess(_message.Message):
+    __slots__ = ("pid", "name", "used_memory_bytes", "gpu_index")
+    PID_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    USED_MEMORY_BYTES_FIELD_NUMBER: _ClassVar[int]
+    GPU_INDEX_FIELD_NUMBER: _ClassVar[int]
+    pid: int
+    name: str
+    used_memory_bytes: int
+    gpu_index: int
+    def __init__(self, pid: _Optional[int] = ..., name: _Optional[str] = ..., used_memory_bytes: _Optional[int] = ..., gpu_index: _Optional[int] = ...) -> None: ...

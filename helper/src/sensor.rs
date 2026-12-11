@@ -1,0 +1,396 @@
+//! The GPU sensor (#251): `spark-pulse-helper gpu-sensor`.
+//!
+//! The agent is static musl and cannot `dlopen` the driver's glibc
+//! `libnvidia-ml.so.1`, so NVML is read here, in a glibc process the agent
+//! spawns and supervises. It is **not** a service and holds no privilege: it
+//! runs as the agent's own user (#245 measured that NVML needs no root for any
+//! call used here), reads length-prefixed [`SensorRequest`]s on stdin and
+//! writes one length-prefixed [`SensorReply`] to stdout for each.
+//!
+//! A wedged driver hangs a call and a thread cannot be cancelled, so a
+//! watchdog thread `abort()`s the whole process when one sample runs past
+//! [`WATCHDOG`]; the agent sees the pipe close and restarts it.
+//!
+//! The reading is split from NVML: [`sample`] works over the [`Gpus`] trait,
+//! which [`NvmlGpus`] implements and the fixture tests implement from the
+//! `agent/tests/fixtures/nvml/` recordings, so what is absent and what is a
+//! problem is decided in one place and tested without a driver.
+//!
+//! **A field is never zero for want of a measurement.** A call NVML answers
+//! `NotSupported` (a GB10's memory totals and power limit) leaves the field
+//! absent and says nothing; any other failure leaves it absent and adds a
+//! line to `problems`.
+
+use crate::proto::{
+    sensor_reply, sensor_request, Failure, FailureKind, GpuSample, SensorGpu, SensorProcess,
+    SensorReply, SensorRequest,
+};
+use prost::Message;
+use std::io::{Read, Write};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// The library NVML is loaded from: the driver ships it, so it is a name for
+/// the dynamic loader, never a NEEDED entry.
+pub const NVML_LIB: &str = "libnvidia-ml.so.1";
+
+/// One sample may run this long before the process aborts itself.
+pub const WATCHDOG: Duration = Duration::from_secs(6);
+
+/// The largest frame either side sends.
+pub const MAX_FRAME: usize = 1 << 20;
+
+/// Why one NVML call gave nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadError {
+    /// The device does not have the measurement. Expected; not reported.
+    NotSupported,
+    /// Anything else; the text is what goes into `problems`.
+    Other(String),
+}
+
+pub type Read1<T> = Result<T, ReadError>;
+
+/// What one device answers. Memory is `(total, used, free)` in bytes; power in
+/// milliwatts; processes `(pid, used bytes if the driver says)`.
+pub trait Device {
+    fn name(&self) -> Read1<String>;
+    fn uuid(&self) -> Read1<String>;
+    fn memory(&self) -> Read1<(u64, u64, u64)>;
+    fn utilization(&self) -> Read1<u32>;
+    fn temperature(&self) -> Read1<u32>;
+    fn power_milliwatts(&self) -> Read1<u32>;
+    fn power_limit_milliwatts(&self) -> Read1<u32>;
+    fn compute_processes(&self) -> Read1<Vec<(u32, Option<u64>)>>;
+}
+
+/// What the driver answers.
+pub trait Gpus {
+    fn driver_version(&self) -> Read1<String>;
+    fn count(&self) -> Read1<u32>;
+    fn device(&self, index: u32) -> Read1<Box<dyn Device + '_>>;
+    /// The process's name, when something can say.
+    fn process_name(&self, pid: u32) -> Option<String>;
+}
+
+/// The value of a call, or nothing; a failure other than "not supported" is
+/// recorded.
+fn take<T>(problems: &mut Vec<String>, index: u32, what: &str, r: Read1<T>) -> Option<T> {
+    match r {
+        Ok(v) => Some(v),
+        Err(ReadError::NotSupported) => None,
+        Err(ReadError::Other(detail)) => {
+            problems.push(format!("GPU {index} {what}: {detail}"));
+            None
+        }
+    }
+}
+
+/// One reading of every GPU. `Err` is "could not read at all".
+pub fn sample(gpus: &dyn Gpus) -> Result<GpuSample, String> {
+    let count = gpus.count().map_err(|e| match e {
+        ReadError::NotSupported => "device count: not supported".to_string(),
+        ReadError::Other(d) => format!("device count: {d}"),
+    })?;
+    let mut out = GpuSample {
+        driver_version: gpus.driver_version().unwrap_or_default(),
+        ..GpuSample::default()
+    };
+    let mut opened = 0;
+    for index in 0..count {
+        let device = match gpus.device(index) {
+            Ok(d) => {
+                opened += 1;
+                d
+            }
+            Err(e) => {
+                let detail = match e {
+                    ReadError::NotSupported => "not supported".to_string(),
+                    ReadError::Other(d) => d,
+                };
+                out.problems.push(format!("GPU {index}: {detail}"));
+                continue;
+            }
+        };
+        let p = &mut out.problems;
+        let memory = take(p, index, "memory", device.memory());
+        let gpu = SensorGpu {
+            index,
+            name: take(p, index, "name", device.name()).unwrap_or_default(),
+            uuid: take(p, index, "uuid", device.uuid()).unwrap_or_default(),
+            memory_total_bytes: memory.map(|m| m.0),
+            memory_used_bytes: memory.map(|m| m.1),
+            memory_free_bytes: memory.map(|m| m.2),
+            utilization_percent: take(p, index, "utilization", device.utilization()).map(f64::from),
+            temperature_celsius: take(p, index, "temperature", device.temperature()).map(f64::from),
+            power_watts: take(p, index, "power", device.power_milliwatts())
+                .map(|mw| f64::from(mw) / 1000.0),
+            power_limit_watts: take(p, index, "power limit", device.power_limit_milliwatts())
+                .map(|mw| f64::from(mw) / 1000.0),
+        };
+        let procs = take(p, index, "processes", device.compute_processes());
+        out.gpus.push(gpu);
+        for (pid, used) in procs.unwrap_or_default() {
+            out.processes.push(SensorProcess {
+                pid,
+                name: gpus.process_name(pid).unwrap_or_default(),
+                used_memory_bytes: used,
+                gpu_index: index,
+            });
+        }
+    }
+    // A driver that counts devices and opens fewer has not fully answered, and
+    // a partial list passed off as the node's GPUs would read as the others
+    // being gone. A whole-sample failure makes the agent fall back to
+    // `nvidia-smi`, which can show every one.
+    if opened < count {
+        return Err(format!(
+            "{opened} of {count} GPUs could be opened ({})",
+            out.problems.join("; ")
+        ));
+    }
+    if let Some(p) = out.problems.iter().find(|p| is_driver_down(p)) {
+        return Err(format!("the driver is not answering: {p}"));
+    }
+    Ok(out)
+}
+
+/// Problems that mean NVML itself is gone (`Uninitialized`, `DriverNotLoaded`)
+/// rather than one call failing.
+fn is_driver_down(problem: &str) -> bool {
+    let lower = problem.to_lowercase();
+    [
+        "uninitialized",
+        "not initialized",
+        "driver not loaded",
+        "driver is not loaded",
+    ]
+    .iter()
+    .any(|m| lower.contains(m))
+}
+
+// ── NVML ─────────────────────────────────────────────────────────────────────
+
+mod nvml_impl {
+    use super::*;
+    use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
+    use nvml_wrapper::enums::device::UsedGpuMemory;
+    use nvml_wrapper::error::NvmlError;
+    use nvml_wrapper::Nvml;
+    use std::ffi::OsStr;
+
+    /// The driver, through `nvml-wrapper`.
+    pub struct NvmlGpus {
+        nvml: Nvml,
+    }
+
+    impl NvmlGpus {
+        /// Load the library and initialise it. The error text names which of
+        /// the two failed (the wrapper's own message carries the loader's or
+        /// NVML's reason).
+        pub fn init() -> Result<Self, String> {
+            Nvml::builder()
+                .lib_path(OsStr::new(NVML_LIB))
+                .init()
+                .map(|nvml| NvmlGpus { nvml })
+                .map_err(|e| format!("NVML did not start: {e}"))
+        }
+    }
+
+    fn map<T>(r: Result<T, NvmlError>) -> Read1<T> {
+        r.map_err(|e| match e {
+            NvmlError::NotSupported => ReadError::NotSupported,
+            other => ReadError::Other(other.to_string()),
+        })
+    }
+
+    struct NvmlDevice<'a>(nvml_wrapper::Device<'a>);
+
+    impl Device for NvmlDevice<'_> {
+        fn name(&self) -> Read1<String> {
+            map(self.0.name())
+        }
+        fn uuid(&self) -> Read1<String> {
+            map(self.0.uuid())
+        }
+        fn memory(&self) -> Read1<(u64, u64, u64)> {
+            map(self.0.memory_info()).map(|m| (m.total, m.used, m.free))
+        }
+        fn utilization(&self) -> Read1<u32> {
+            map(self.0.utilization_rates()).map(|u| u.gpu)
+        }
+        fn temperature(&self) -> Read1<u32> {
+            map(self.0.temperature(TemperatureSensor::Gpu))
+        }
+        fn power_milliwatts(&self) -> Read1<u32> {
+            map(self.0.power_usage())
+        }
+        fn power_limit_milliwatts(&self) -> Read1<u32> {
+            map(self.0.power_management_limit())
+        }
+        fn compute_processes(&self) -> Read1<Vec<(u32, Option<u64>)>> {
+            map(self.0.running_compute_processes()).map(|list| {
+                list.into_iter()
+                    .map(|p| {
+                        (
+                            p.pid,
+                            match p.used_gpu_memory {
+                                UsedGpuMemory::Used(b) => Some(b),
+                                UsedGpuMemory::Unavailable => None,
+                            },
+                        )
+                    })
+                    .collect()
+            })
+        }
+    }
+
+    impl Gpus for NvmlGpus {
+        fn driver_version(&self) -> Read1<String> {
+            map(self.nvml.sys_driver_version())
+        }
+        fn count(&self) -> Read1<u32> {
+            map(self.nvml.device_count())
+        }
+        fn device(&self, index: u32) -> Read1<Box<dyn Device + '_>> {
+            map(self.nvml.device_by_index(index)).map(|d| Box::new(NvmlDevice(d)) as _)
+        }
+        fn process_name(&self, pid: u32) -> Option<String> {
+            // The driver's answer is the full command path, which is what
+            // `nvidia-smi` prints; `comm` is the fallback for a process it
+            // cannot name.
+            self.nvml
+                .sys_process_name(pid, 256)
+                .ok()
+                .filter(|n| !n.is_empty())
+                .or_else(|| {
+                    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                        .ok()
+                        .map(|c| c.trim().to_string())
+                })
+        }
+    }
+}
+
+pub use nvml_impl::NvmlGpus;
+
+// ── The frames ───────────────────────────────────────────────────────────────
+
+/// One frame: a 4-byte big-endian length, then that many bytes. `Ok(None)` is
+/// a clean end of stream before a frame began.
+pub fn read_frame<R: Read>(r: &mut R) -> std::io::Result<Option<Vec<u8>>> {
+    let mut len = [0u8; 4];
+    match r.read_exact(&mut len) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_FRAME {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("a frame of {len} bytes is over the {MAX_FRAME} byte limit"),
+        ));
+    }
+    let mut body = vec![0u8; len];
+    r.read_exact(&mut body)?;
+    Ok(Some(body))
+}
+
+pub fn write_frame<W: Write>(w: &mut W, body: &[u8]) -> std::io::Result<()> {
+    w.write_all(&(body.len() as u32).to_be_bytes())?;
+    w.write_all(body)?;
+    w.flush()
+}
+
+fn failure(kind: FailureKind, detail: impl Into<String>) -> SensorReply {
+    SensorReply {
+        outcome: Some(sensor_reply::Outcome::Failure(Failure::new(kind, detail))),
+    }
+}
+
+/// Answer requests from `input` on `output` until the input closes. `read` is
+/// the one thing a sample asks of the driver.
+pub fn serve<R: Read, W: Write>(
+    input: &mut R,
+    output: &mut W,
+    mut read: impl FnMut() -> Result<GpuSample, String>,
+) -> std::io::Result<()> {
+    while let Some(body) = read_frame(input)? {
+        let reply = match SensorRequest::decode(body.as_slice()) {
+            Ok(SensorRequest {
+                request: Some(sensor_request::Request::Sample(_)),
+            }) => match read() {
+                Ok(s) => SensorReply {
+                    outcome: Some(sensor_reply::Outcome::Sample(s)),
+                },
+                Err(detail) => failure(FailureKind::Failed, detail),
+            },
+            Ok(_) => failure(FailureKind::InvalidArgument, "no request named"),
+            Err(e) => failure(FailureKind::InvalidArgument, format!("undecodable: {e}")),
+        };
+        write_frame(output, &reply.encode_to_vec())?;
+    }
+    Ok(())
+}
+
+/// When the running sample started; `None` between samples.
+static SAMPLE_STARTED: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn set_started(at: Option<Instant>) {
+    *SAMPLE_STARTED.lock().unwrap_or_else(|e| e.into_inner()) = at;
+}
+
+/// One request's reading over a driver handle kept between requests.
+///
+/// The handle is dropped whenever a sample fails, so the next request runs
+/// `init` again: after a driver reload or a lost GPU the old handle is stale
+/// and nothing else would ever replace it (the agent leaves a child that
+/// answered with a clean failure running).
+pub fn read_once<G>(
+    slot: &mut Option<G>,
+    init: impl FnOnce() -> Result<G, String>,
+    read: impl Fn(&G) -> Result<GpuSample, String>,
+) -> Result<GpuSample, String> {
+    let handle = match slot.take() {
+        Some(g) => g,
+        None => init()?,
+    };
+    let out = read(&handle);
+    if out.is_ok() {
+        *slot = Some(handle);
+    }
+    out
+}
+
+/// `spark-pulse-helper gpu-sensor`: serve stdin to stdout until it closes.
+///
+/// The watchdog is armed around the NVML reads only, not around the reply's
+/// write to stdout. A write that blocks (the agent not reading) is the agent's
+/// to notice: it kills a sensor that is silent past its own 8 s bound.
+pub fn run_sensor() -> i32 {
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_millis(250));
+        let started = *SAMPLE_STARTED.lock().unwrap_or_else(|e| e.into_inner());
+        if started.is_some_and(|at| at.elapsed() > WATCHDOG) {
+            eprintln!("spark-pulse-helper: gpu-sensor: a sample ran past the watchdog; aborting");
+            std::process::abort();
+        }
+    });
+    let mut gpus: Option<NvmlGpus> = None;
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let result = serve(&mut stdin.lock(), &mut stdout.lock(), || {
+        set_started(Some(Instant::now()));
+        let out = read_once(&mut gpus, NvmlGpus::init, |g| sample(g));
+        set_started(None);
+        out
+    });
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("spark-pulse-helper: gpu-sensor: {e}");
+            1
+        }
+    }
+}

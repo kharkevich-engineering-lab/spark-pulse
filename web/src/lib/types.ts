@@ -379,6 +379,11 @@ export interface NodeStats {
   /** What the node could not read, in its own words. Empty means nothing. */
   unavailable: string[];
   gpu: GPUStats[];
+  /** Which reader answered for `gpu`: the helper's NVML sensor or the
+   * `nvidia-smi` fallback. Absent from an older agent. */
+  gpu_source?: "nvml" | "nvidia-smi" | "none" | null;
+  /** Why the sensor did not answer when `nvidia-smi` did. Not a warning. */
+  gpu_source_detail?: string | null;
   cpu: CPUStats;
   disk: DiskStats[];
   processes: GPUProcess[];

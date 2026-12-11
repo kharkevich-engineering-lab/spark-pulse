@@ -177,6 +177,9 @@ fn protocol() -> Result<(), Box<dyn std::error::Error>> {
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
     let fds_path = out.join("helper_descriptor.bin");
     prost_build::Config::new()
+        // The sensor's messages (#251) use proto3 `optional`; an older protoc
+        // (the release image's) refuses it without this.
+        .protoc_arg("--experimental_allow_proto3_optional")
         .file_descriptor_set_path(&fds_path)
         .compile_protos(&[proto], &["../spark_pulse/agent"])?;
 

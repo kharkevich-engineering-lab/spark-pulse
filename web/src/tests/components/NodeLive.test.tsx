@@ -68,6 +68,20 @@ describe("NodeLive pieces", () => {
     expect(screen.queryByText("GPU memory")).toBeNull();
   });
 
+  it("shows the draw against the limit when the GPU publishes one, and the draw alone when it does not", () => {
+    const gpu = (limit: number | null) =>
+      ({
+        index: 0, gpu: "0", uuid: "u0", name: "G0", memory_total: 0, memory_used: 0, memory_free: 0,
+        memory_supported: false, temperature: 40, utilization: 10, power_draw: 46.5, power_limit: limit,
+      }) as never;
+    const { rerender } = render(
+      <NodeStatStrip node={NODE} interfaces="" stats={stats({ gpu: [gpu(170)] })} layout={null} loading={false} />,
+    );
+    expect(screen.getByText("47 / 170 W")).toBeInTheDocument();
+    rerender(<NodeStatStrip node={NODE} interfaces="" stats={stats({ gpu: [gpu(null)] })} layout={null} loading={false} />);
+    expect(screen.getByText("47 W")).toBeInTheDocument();
+  });
+
   it("reads several GPUs one value each, with their memory and a chart per reading", () => {
     const gpu = (i: number, over: object) =>
       ({

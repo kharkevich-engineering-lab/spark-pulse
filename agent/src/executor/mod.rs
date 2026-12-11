@@ -25,6 +25,7 @@ pub mod containers;
 pub mod copy;
 pub mod download;
 pub mod fabric;
+pub mod gpu_sensor;
 pub mod helper;
 pub mod host_events;
 pub mod images;
