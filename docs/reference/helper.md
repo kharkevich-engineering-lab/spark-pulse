@@ -40,7 +40,7 @@ Each service is socket-activated by its own `.socket` unit and has its own `Runt
 | `spark-pulse-actions` (`actions`) | `/run/spark-pulse-actions/actions.sock` | `CAP_DAC_READ_SEARCH` | `ProtectHome=yes`, `ReadWritePaths=` the union below |
 | `spark-pulse-caches` (`caches`) | `/run/spark-pulse-caches/caches.sock` | `CAP_CHOWN CAP_FOWNER CAP_DAC_READ_SEARCH` | `ProtectHome=tmpfs` with only the agent's `~/.cache` bound in |
 
-`caches` is a unit of its own so the unit that hosts the fabric and the self-update can never chown. It exits after each request once nothing else is in flight, so the next request starts on a fresh view and on the installed binary. `serve` must be running for the eBPF probes. `actions` and `caches` start on a connection and may rest between them, so `STOPPED` for those two is idle, not broken.
+`caches` is a unit of its own so the unit that hosts the fabric and the self-update can never chown. It exits after each request once nothing else is in flight, so the next request starts on a fresh view and on the installed binary. A unit at rest still has its socket listening: the agent's `Hello` starts it, and it reads `RUNNING`. `STOPPED` means the socket itself is not up (no socket with the binary installed, or nothing listening on it), which is why the doctor warns on it for every unit.
 
 `render_helper_units` (`spark_pulse/agent/bootstrap.py`) renders all six unit files from the catalogue, and `render_helper_config` writes `helper.toml` from the same uid. Each service carries `ConditionPathExists=` on `helper.toml` and `RestartPreventExitStatus=2`. `tests/test_helper_units.py` holds the unit files, the declarations and the registry to one another.
 
@@ -87,7 +87,7 @@ The agent's `InvokeHelper{unit, request}` relays one request. `GetHelperStatus` 
 |---|---|---|---|
 | `RUNNING` | the unit answered `Hello` on our protocol | `ok`, with the version; warns only if out of date | nothing |
 | `ABSENT` | no socket, and no installed binary | `ok`: the node goes without, not a fault | see below; the node stays healthy |
-| `STOPPED` | a socket nobody answers on, or no socket with the binary installed | warns (for `actions` and `caches`, the update path treats it as idle) | as `ABSENT`, until it starts |
+| `STOPPED` | the socket is not listening (refused, timed out, or missing with the binary installed) | warns | as `ABSENT`, until its socket unit is started |
 | `INCOMPATIBLE` | the unit answered with another protocol or another unit | warns; needs a reinstall | as `ABSENT`; a protocol change is never an in-place update |
 | `REFUSED` | `EACCES` on the socket, or the helper hung up (our uid is not its `agent_uid`) | warns | as `ABSENT` |
 | `UNKNOWN` | not asked yet, or an agent too old to ask (`command carries no op`) | `unknown` with the reason, never absent or unhealthy | nothing is concluded; callers keep their fallback |

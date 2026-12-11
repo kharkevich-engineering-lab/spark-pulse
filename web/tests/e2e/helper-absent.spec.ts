@@ -3,9 +3,11 @@
  * Only meaningful against a backend started with
  * `SPARK_PULSE_SIM_PROFILE=spark-without-helper`
  * (`./scripts/run-e2e-tests.sh --profile spark-without-helper`); against any
- * other every test here skips itself. An absent helper is a node going
- * without, never an error: the page says what is lost, and what the helper
- * would have measured reads as unavailable rather than as zero.
+ * other every test here skips itself, unless `E2E_SIM_PROFILE` names this
+ * profile, in which case a backend that does not match fails. An absent
+ * helper is a node going without, never an error: the page says what is lost,
+ * and what the helper would have measured reads as unavailable rather than as
+ * zero.
  */
 
 import { expect, test, type APIRequestContext } from "@playwright/test";
@@ -19,9 +21,16 @@ async function peerId(request: APIRequestContext): Promise<string> {
 
 test.beforeEach(async ({ request }) => {
   const id = await peerId(request);
-  const helper = await (await request.get(`/api/nodes/${id}/helper`)).json();
-  const states = (helper.units as { state: string }[]).map((u) => u.state);
-  test.skip(!states.length || states.some((s) => s !== "ABSENT"), "needs the spark-without-helper profile");
+  const response = await request.get(`/api/nodes/${id}/helper`);
+  expect(response.ok(), `GET /api/nodes/${id}/helper answered ${response.status()}`).toBeTruthy();
+  const helper = (await response.json()) as { units?: { state: string }[] };
+  const states = (helper.units ?? []).map((u) => u.state);
+  const matches = states.length > 0 && states.every((s) => s === "ABSENT");
+  // Asked for by name (run-e2e-tests.sh --profile, or CI): a mismatch fails.
+  if (process.env.E2E_SIM_PROFILE === "spark-without-helper") {
+    expect(matches, `the spark-without-helper backend reports [${states.join(", ")}], not every unit ABSENT`).toBe(true);
+  }
+  test.skip(!matches, "needs the spark-without-helper profile");
 });
 
 test("every unit reads not installed, with what the node goes without", async ({ page, request }) => {

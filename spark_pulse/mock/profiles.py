@@ -485,7 +485,16 @@ def profile_for(address: str) -> NodeProfile:
     if address in _chosen:
         return _chosen[address]
     default = os.environ.get("SPARK_PULSE_SIM_PROFILE", "").strip().lower()
-    return PROFILES.get(default, SPARK)
+    if not default:
+        return SPARK
+    if default not in PROFILES:
+        # A typo would otherwise run every node as a Spark, and whatever was
+        # meant to be tested against the named machine would pass untested.
+        raise ValueError(
+            f"SPARK_PULSE_SIM_PROFILE={default!r} is not a profile; "
+            f"use one of {', '.join(sorted(PROFILES))}"
+        )
+    return PROFILES[default]
 
 
 #: Which machines a simulated registry holds, as opposed to what each is.

@@ -3,8 +3,10 @@
  * Only meaningful against a backend started with
  * `SPARK_PULSE_SIM_PROFILE=spark-with-helper`
  * (`./scripts/run-e2e-tests.sh --profile spark-with-helper`); against any other
- * every test here skips itself. Nothing is stubbed: the units, the eBPF events
- * and the stall summaries are the profile's, through the simulated agent.
+ * every test here skips itself, unless `E2E_SIM_PROFILE` names this profile,
+ * in which case a backend that does not match fails. Nothing is stubbed: the
+ * units, the eBPF events and the stall summaries are the profile's, through
+ * the simulated agent.
  */
 
 import { expect, test, type APIRequestContext } from "@playwright/test";
@@ -18,9 +20,16 @@ async function peerId(request: APIRequestContext): Promise<string> {
 
 test.beforeEach(async ({ request }) => {
   const id = await peerId(request);
-  const helper = await (await request.get(`/api/nodes/${id}/helper`)).json();
-  const states = (helper.units as { state: string }[]).map((u) => u.state);
-  test.skip(!states.length || states.some((s) => s !== "RUNNING"), "needs the spark-with-helper profile");
+  const response = await request.get(`/api/nodes/${id}/helper`);
+  expect(response.ok(), `GET /api/nodes/${id}/helper answered ${response.status()}`).toBeTruthy();
+  const helper = (await response.json()) as { units?: { state: string }[] };
+  const states = (helper.units ?? []).map((u) => u.state);
+  const matches = states.length > 0 && states.every((s) => s === "RUNNING");
+  // Asked for by name (run-e2e-tests.sh --profile, or CI): a mismatch fails.
+  if (process.env.E2E_SIM_PROFILE === "spark-with-helper") {
+    expect(matches, `the spark-with-helper backend reports [${states.join(", ")}], not every unit RUNNING`).toBe(true);
+  }
+  test.skip(!matches, "needs the spark-with-helper profile");
 });
 
 test("every unit is running and nothing asks for an install", async ({ page, request }) => {

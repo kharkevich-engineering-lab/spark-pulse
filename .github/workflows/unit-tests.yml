@@ -353,13 +353,29 @@ jobs:
               SPARK_PULSE_DATABASE_URL=sqlite:///$home/spark-pulse.db \
               uvicorn spark_pulse.app:app --host 127.0.0.1 --port "$port" --workers 1 \
               > "/tmp/backend-$profile.log" 2>&1 &)
-            for i in $(seq 1 30); do curl -sf "http://127.0.0.1:$port/health" && break; sleep 1; done || {
+            healthy=no
+            for i in $(seq 1 30); do
+              if curl -sf "http://127.0.0.1:$port/health" >/dev/null; then healthy=yes; break; fi
+              sleep 1
+            done
+            if [ "$healthy" != yes ]; then
               echo "::error::the $profile backend never became healthy"
               cat "/tmp/backend-$profile.log"
               return 1
-            }
-            E2E_BASE_URL=http://127.0.0.1:$port \
-              npx playwright test --config=tests/e2e/playwright.config.ts "$spec"
+            fi
+            # E2E_SIM_PROFILE makes the spec fail, not skip, on a backend that
+            # is not this profile, and the counts below make sure it ran rather
+            # than skipped (the step's bash is -e, so a failure ends it).
+            out=$(E2E_BASE_URL=http://127.0.0.1:$port E2E_SIM_PROFILE=$profile \
+              npx playwright test --config=tests/e2e/playwright.config.ts --reporter=list "$spec" 2>&1) || {
+              echo "$out"; return 1; }
+            echo "$out"
+            if echo "$out" | grep -qE '[0-9]+ skipped'; then
+              echo "::error::$spec skipped tests against the $profile backend"
+              return 1
+            fi
+            echo "$out" | grep -qE '[1-9][0-9]* passed' || {
+              echo "::error::$spec passed nothing against the $profile backend"; return 1; }
           }
           run_profile spark-with-helper 8178 helper-present.spec.ts
           run_profile spark-without-helper 8179 helper-absent.spec.ts
