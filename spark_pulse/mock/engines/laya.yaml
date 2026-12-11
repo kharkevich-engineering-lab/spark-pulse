@@ -1,9 +1,13 @@
 schema_version: "1"
 engine: laya
 variant: default
-description: Laya, a small encoder with a decision head, served by its own laya-serve over a Jev-shaped POST /v1/systemone. Serves decisions only.
+description: Laya's decision server, a small encoder with a decision head behind laya-serve, answering typed questions about a state with probabilities through a Jev-compatible POST /v1/systemone. Serves decisions only.
 # Simulation's stand-in for the engine the index publishes. Not a language
-# model: no context window, no KV cache and no memory fraction to set.
+# model: no context window, no KV cache and no memory fraction to set. The
+# recipe's model is the repository (convaiinnovations/laya); a request's
+# `model` picks a checkpoint (english, multilingual, typed-decisions) or lets
+# the server route by language. The server applies its authors' calibration
+# temperatures itself. It lists no models and publishes no metrics.
 image: ghcr.io/kharkevich-engineering-lab/spark-pulse-engine/laya
 version: 0.1.0
 arch: [linux/arm64]
@@ -13,14 +17,12 @@ sources:
   laya: {image: "ghcr.io/kharkevich-engineering-lab/spark-pulse-engine/laya:0.1.0"}
 
 runtime:
-  workdir: /app
-  serve: laya-serve
-  model_arg: --model
+  workdir: /tmp
+  serve: laya-serve-model
+  model_arg: positional
   readiness: /health
-  models_endpoint: /v1/models
-  # No Prometheus endpoint.
   metrics: null
-  ports: {api: 8000}
+  ports: {api: 8020}
   cache_mounts: [~/.cache/huggingface]
   env:
     HF_HUB_OFFLINE: "1"
