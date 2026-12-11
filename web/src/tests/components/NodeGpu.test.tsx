@@ -57,16 +57,46 @@ describe("NodeGpu", () => {
     expect(screen.getByTestId("gpu-source")).toHaveTextContent("Measured by NVML.");
   });
 
-  it("renders a GPU nvidia-smi answered for with no rows, never zeros", () => {
-    render(
+  it("draws no card when nvidia-smi answered and reported none of it", () => {
+    const { container } = render(
       <NodeGpu
         stats={stats({ gpu: [gpu()], gpu_source: "nvidia-smi", gpu_source_detail: "the sensor is not beside the agent" })}
       />,
     );
-    expect(screen.getByText("No clocks or counters reported.")).toBeInTheDocument();
-    expect(screen.queryByText(/MHz/)).toBeNull();
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("says nvidia-smi measured it, and why not NVML, when there is something to show", () => {
+    render(
+      <NodeGpu
+        stats={stats({
+          gpu: [gpu({ driver_version: "580.1" })],
+          gpu_source: "nvidia-smi",
+          gpu_source_detail: "the sensor is not beside the agent",
+        })}
+      />,
+    );
     expect(screen.getByTestId("gpu-source")).toHaveTextContent("Measured by nvidia-smi.");
     expect(screen.getByRole("button", { name: "Why not NVML" })).toBeInTheDocument();
+  });
+
+  it("says when one GPU of several reported nothing, each named with its index", () => {
+    render(<NodeGpu stats={stats({ gpu: [GB10, gpu({ index: 1, uuid: "g1" })] })} />);
+    expect(screen.getByTestId("gpu-block-0")).toHaveTextContent("NVIDIA GB10 #0");
+    expect(screen.getByTestId("gpu-block-1")).toHaveTextContent("NVIDIA GB10 #1");
+    expect(screen.getByTestId("gpu-block-1")).toHaveTextContent("No clocks or counters reported.");
+  });
+
+  it("still shows a fault on a GPU with no rows", () => {
+    render(<NodeGpu stats={stats({ gpu: [gpu({ throttle_faults: ["thermal"] })] })} />);
+    expect(screen.getByTestId("gpu-throttle-chip")).toHaveTextContent("Thermal");
+  });
+
+  it("ignores a fault name it does not know, inherited keys included", () => {
+    const { container } = render(
+      <NodeGpu stats={stats({ gpu: [gpu({ throttle_faults: ["constructor", "toString"] as never })] })} />,
+    );
+    expect(container).toBeEmptyDOMElement();
   });
 
   it("shows the memory clock, ECC and PCIe when a card reports them", () => {
@@ -92,9 +122,9 @@ describe("NodeGpu", () => {
     expect(screen.getByText("Gen 4 x16")).toBeInTheDocument();
     expect(screen.getByText("Gen 3")).toBeInTheDocument();
     expect(screen.getByText("580.1")).toBeInTheDocument();
-    // Two GPUs: each is named.
-    expect(screen.getByText("NVIDIA GB10")).toBeInTheDocument();
-    expect(screen.getByText("GPU 0")).toBeInTheDocument();
+    // Two GPUs: each is named, with its index.
+    expect(screen.getByText("NVIDIA GB10 #0")).toBeInTheDocument();
+    expect(screen.getByText("GPU 0 #1")).toBeInTheDocument();
     expect(screen.queryByTestId("gpu-source")).toBeNull();
   });
 
@@ -122,7 +152,7 @@ describe("NodeGpu", () => {
 });
 
 describe("gpuThrottleFindings", () => {
-  it("is one warning per throttled GPU and none for idle", () => {
+  it("is one finding per throttled GPU, indexed on a multi-GPU node, and none for idle", () => {
     const throttled = stats({
       gpu: [
         { ...GB10, throttle_faults: ["power_cap", "power_brake", "hw_slowdown"] },
@@ -135,13 +165,21 @@ describe("gpuThrottleFindings", () => {
       {
         code: "gpu-throttled-0",
         severity: "warning",
-        summary: "NVIDIA GB10 is throttled: Power cap, Power brake, Hardware slowdown.",
+        summary: "NVIDIA GB10 #0 is throttled: Power cap, Power brake, Hardware slowdown.",
         remedy: "",
         node_ids: ["n"],
       },
     ]);
     expect(gpuThrottleFindings(undefined, t)).toEqual([]);
     expect(gpuThrottleFindings({ ...throttled, reachable: false }, t)).toEqual([]);
+  });
+
+  it("reads holding at the power cap as information, not a warning", () => {
+    const [cap] = gpuThrottleFindings(stats({ gpu: [{ ...GB10, throttle_faults: ["power_cap"] }] }), t);
+    expect(cap.severity).toBe("info");
+    expect(cap.summary).toBe("NVIDIA GB10 is throttled: Power cap.");
+    const [hot] = gpuThrottleFindings(stats({ gpu: [{ ...GB10, throttle_faults: ["power_cap", "thermal"] }] }), t);
+    expect(hot.severity).toBe("warning");
   });
 
   it("names a GPU with no name by its slot", () => {

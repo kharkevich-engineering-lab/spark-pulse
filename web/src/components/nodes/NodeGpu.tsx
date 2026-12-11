@@ -23,23 +23,36 @@ const FAULT_LABEL: Record<GpuThrottleFault, string> = {
   hw_slowdown: "nodeGpu.fault.hwSlowdown",
 };
 
+/** The kinds this build names; a Set, so an inherited key is never one. */
+const KNOWN_FAULTS: ReadonlySet<string> = new Set(Object.keys(FAULT_LABEL));
+
 function faultsOf(gpu: GPUStats): GpuThrottleFault[] {
-  return (gpu.throttle_faults ?? []).filter((f): f is GpuThrottleFault => f in FAULT_LABEL);
+  return (gpu.throttle_faults ?? []).filter((f): f is GpuThrottleFault => KNOWN_FAULTS.has(f));
+}
+
+/** A GPU's name, with its index when the node has more than one. */
+function gpuLabel(gpu: GPUStats, many: boolean): string {
+  const name = gpu.name || gpu.gpu;
+  return many ? `${name} #${gpu.index}` : name;
 }
 
 /** A finding per throttled GPU, for the node's Findings list. Derived from the
- *  live reading, so it goes away on the poll that no longer reports it. */
+ *  live reading, so it goes away on the poll that no longer reports it. Holding
+ *  at the power cap is what a GPU under inference load does, so a power cap on
+ *  its own is information; thermal, a power brake or a hardware slowdown is a
+ *  warning. */
 export function gpuThrottleFindings(stats: NodeStats | undefined, t: Translator["t"]): NodeFinding[] {
   if (!stats?.reachable) return [];
+  const many = stats.gpu.length > 1;
   return stats.gpu.flatMap((gpu) => {
     const faults = faultsOf(gpu);
     if (faults.length === 0) return [];
     return [
       {
         code: `gpu-throttled-${gpu.index}`,
-        severity: "warning" as const,
+        severity: faults.some((f) => f !== "power_cap") ? ("warning" as const) : ("info" as const),
         summary: t("nodeGpu.finding", {
-          gpu: gpu.name || gpu.gpu,
+          gpu: gpuLabel(gpu, many),
           reasons: faults.map((f) => t(FAULT_LABEL[f])).join(", "),
         }),
         remedy: "",
@@ -129,10 +142,10 @@ function GpuBlock({ gpu, many }: { gpu: GPUStats; many: boolean }) {
   const faults = faultsOf(gpu);
   const items = rows(gpu, t);
   return (
-    <div className="space-y-2" data-testid={`node-gpu-${gpu.index}`}>
+    <div className="space-y-2" data-testid={`gpu-block-${gpu.index}`}>
       {(many || faults.length > 0) && (
         <div className="flex flex-wrap items-center gap-1.5">
-          {many && <span className="text-[12.5px] font-medium">{gpu.name || gpu.gpu}</span>}
+          {many && <span className="text-[12.5px] font-medium">{gpuLabel(gpu, many)}</span>}
           {faults.map((f) => (
             <span
               key={f}
@@ -154,10 +167,13 @@ function GpuBlock({ gpu, many }: { gpu: GPUStats; many: boolean }) {
   );
 }
 
-/** The node's GPU section, or nothing when the node has no GPU to describe. */
+/** The node's GPU section, or nothing when no GPU reported anything for it:
+ *  an nvidia-smi fallback or an older server reads none of these, and a card
+ *  holding only a footnote is an empty card. */
 export default function NodeGpu({ stats }: { stats: NodeStats }) {
   const { t } = useI18n();
-  if (!stats.reachable || stats.gpu.length === 0) return null;
+  if (!stats.reachable) return null;
+  if (!stats.gpu.some((gpu) => faultsOf(gpu).length > 0 || rows(gpu, t).length > 0)) return null;
   const source =
     stats.gpu_source === "nvml"
       ? t("nodeGpu.byNvml")
