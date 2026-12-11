@@ -996,6 +996,138 @@ class TestInstallHelper:
         assert env.state.calls == []
 
 
+class TestInstallHelperSudoPassword:
+    """#509: the sudo password reaches the agent on its stdin and nowhere else.
+    The agent here is a real executable that records its argv and stdin and
+    answers the way the real installer does."""
+
+    PASSWORD = "hunter2 with spaces"
+
+    FAKE_AGENT = """#!{python}
+import json, os, sys
+argv = sys.argv[1:]
+got = sys.stdin.readline() if "--sudo-password-stdin" in argv else None
+with open(os.environ["FAKE_AGENT_RECORD"], "w") as f:
+    json.dump({{"argv": argv, "stdin": got}}, f)
+if got:
+    report = {{"ok": True, "status": "installed", "version": "2.9.1",
+              "sha256": "ab" * 32, "steps": [], "dry_run": False}}
+else:
+    report = {{"ok": False, "status": "skipped", "reason": "the helper needs "
+              "root, and sudo needs a password and there is no terminal to ask on"}}
+print(json.dumps(report))
+sys.exit(0 if report["ok"] else 1)
+"""
+
+    @pytest.fixture
+    def env(self, tmp_path, monkeypatch):
+        from pathlib import Path
+
+        from spark_pulse.agent import bundle as bundle_module
+        from spark_pulse.agent import helper_agent
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        record = tmp_path / "record.json"
+        monkeypatch.setenv("FAKE_AGENT_RECORD", str(record))
+        binary = tmp_path / "helper"
+        binary.write_bytes(b"fake helper")
+        shipped = bundle_module.AgentBundle(
+            version="1.0.0",
+            digest="d" * 64,
+            data=b"the bundle's bytes",
+            target="aarch64-unknown-linux-musl",
+        )
+        agent = self.FAKE_AGENT.format(python=sys.executable).encode()
+        monkeypatch.setattr(bundle_module, "build_bundle", lambda **kw: shipped)
+        monkeypatch.setattr(bundle_module, "bundle_binary", lambda _b: agent)
+        monkeypatch.setattr(bundle_module, "helper_binary", lambda _t: binary)
+        monkeypatch.setattr(
+            bundle_module, "target_for_machine", lambda _m: shipped.target
+        )
+        monkeypatch.setattr(helper_agent, "control_agent_user", lambda *a: "")
+        return types.SimpleNamespace(binary=binary, record=record, home=tmp_path)
+
+    def invoke(self, runner, env, *args, input=None):
+        return runner.invoke(
+            main,
+            ["install-helper", "--agent-user", "root", "--binary", str(env.binary)]
+            + list(args),
+            input=input,
+        )
+
+    def test_the_password_reaches_the_agent_on_stdin_and_never_on_argv(
+        self, runner, env
+    ):
+        result = self.invoke(
+            runner,
+            env,
+            "--apply",
+            "--sudo-password-stdin",
+            input=self.PASSWORD + "\nnot read\n",
+        )
+        assert result.exit_code == 0, result.output
+        assert "Installed the helper" in result.output
+        seen = json.loads(env.record.read_text())
+        assert seen["stdin"] == self.PASSWORD + "\n", "one line, passed through"
+        assert "--sudo-password-stdin" in seen["argv"]
+        assert not any("hunter2" in arg for arg in seen["argv"])
+        assert "hunter2" not in result.output
+        leftovers = [
+            p
+            for p in (env.home / ".cache").rglob("*")
+            if p.is_file() and b"hunter2" in p.read_bytes()
+        ]
+        assert leftovers == [], "the password is never written to a file"
+
+    def test_without_a_terminal_the_error_names_the_flag(self, runner, env):
+        result = self.invoke(runner, env, "--apply")
+        assert result.exit_code == 1
+        assert "no terminal to ask on" in result.stderr
+        assert "--sudo-password-stdin" in result.stderr
+        seen = json.loads(env.record.read_text())
+        assert "--sudo-password-stdin" not in seen["argv"]
+
+    def test_an_empty_password_is_refused_before_the_agent_runs(self, runner, env):
+        result = self.invoke(
+            runner, env, "--apply", "--sudo-password-stdin", input="\n"
+        )
+        assert result.exit_code == 1
+        assert "no sudo password was given" in result.stderr
+        assert not env.record.exists()
+
+    def test_print_mode_reads_no_password_and_keeps_the_flag_in_its_command(
+        self, runner, env, monkeypatch
+    ):
+        from spark_pulse.agent import helper_agent
+
+        dry = {
+            "ok": True,
+            "status": "dry_run",
+            "action": "install",
+            "reasons": ["the helper is not installed"],
+            "version": "2.9.1",
+            "sha256": "ab" * 32,
+        }
+        monkeypatch.setattr(helper_agent, "parse_report", lambda _t: dry)
+        result = self.invoke(runner, env, "--sudo-password-stdin", input="secret\n")
+        assert result.exit_code == 0, result.output
+        command = next(line for line in result.output.splitlines() if "--apply" in line)
+        assert "--sudo-password-stdin" in command
+        seen = json.loads(env.record.read_text())
+        assert "--sudo-password-stdin" not in seen["argv"] and seen["stdin"] is None
+
+
+def test_install_argv_asks_for_the_password_on_stdin_only_by_flag():
+    from spark_pulse.agent import helper_agent
+
+    kw = dict(agent_user="alex", bundle="/b.tgz", bundle_sha256="0" * 64)
+    assert "--sudo-password-stdin" not in helper_agent.install_argv("/a", **kw)
+    assert helper_agent.install_argv("/a", sudo_password_stdin=True, **kw)[-1] == (
+        "--sudo-password-stdin"
+    )
+
+
 class TestControlOnlyFlag:
     def test_dry_run_prints_the_env_var(self, runner):
         result = runner.invoke(main, ["start", "--control-only", "--dry-run"])

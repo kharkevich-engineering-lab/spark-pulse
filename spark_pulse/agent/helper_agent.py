@@ -42,9 +42,12 @@ def install_argv(
     bundle_sha256: str,
     force: bool = False,
     dry_run: bool = False,
+    sudo_password_stdin: bool = False,
 ) -> list[str]:
     """``<installer> install-helper …`` for the bundle at ``bundle``, held to
-    ``bundle_sha256`` by the installer once it has read the file."""
+    ``bundle_sha256`` by the installer once it has read the file. With
+    ``sudo_password_stdin`` the installer reads the sudo password from the
+    first line of its stdin; the password itself is never an argument."""
     argv = [
         installer,
         "install-helper",
@@ -60,6 +63,8 @@ def install_argv(
         argv.append("--force")
     if dry_run:
         argv.append("--dry-run")
+    if sudo_password_stdin:
+        argv.append("--sudo-password-stdin")
     return argv
 
 
