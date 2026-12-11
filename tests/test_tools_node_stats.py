@@ -23,6 +23,7 @@ import pytest
 
 from spark_pulse import tools
 from spark_pulse.agent import agent_pb2 as pb
+from spark_pulse.agent import helper_pb2 as helper_pb
 from spark_pulse.tools import node_stats
 from spark_pulse.tools.labels import DEPLOYMENT_LABEL
 
@@ -136,6 +137,81 @@ class TestOneNode:
         assert gpu.HasField("power_limit_watts")
         assert gpu.power_limit_watts == 170.0
         assert gpu.HasField("power_watts")
+
+    def test_the_nvml_fields_pass_through_and_absent_stays_none(self):
+        stats = spark_stats()
+        gpu = stats.gpus[0]
+        gpu.graphics_clock_mhz = 2405
+        gpu.graphics_clock_max_mhz = 3003
+        gpu.performance_state = "P0"
+        gpu.energy_millijoules = 50_648_483_783
+        gpu.driver_version = "580.159.03"
+        block = node_stats.for_node(
+            tools.node_service.control_node(), services_for(FakeService(stats))
+        )
+        out = block["gpu"][0]
+        assert out["graphics_clock_mhz"] == 2405
+        assert out["graphics_clock_max_mhz"] == 3003
+        assert out["performance_state"] == "P0"
+        assert out["energy_millijoules"] == 50_648_483_783
+        assert out["driver_version"] == "580.159.03"
+        # Not supported is absent, not zero.
+        assert out["mem_clock_mhz"] is None
+        assert out["ecc_corrected"] is None
+        assert out["pcie_gen"] is None
+        assert out["throttle_reasons"] is None, "not measured"
+
+    def test_throttle_reasons_keep_empty_apart_from_absent(self):
+        stats = spark_stats()
+        stats.gpus[0].throttle_reasons.SetInParent()
+        second = stats.gpus.add()
+        second.index = 1
+        second.throttle_reasons.active.extend(["idle", "sw_power_cap"])
+        block = node_stats.for_node(
+            tools.node_service.control_node(), services_for(FakeService(stats))
+        )
+        assert block["gpu"][0]["throttle_reasons"] == []
+        assert block["gpu"][1]["throttle_reasons"] == ["idle", "sw_power_cap"]
+
+    def test_throttle_reasons_survive_the_wire_empty_or_absent(self):
+        measured = pb.GpuStat(throttle_reasons=helper_pb.ThrottleReasons())
+        unmeasured = pb.GpuStat()
+        assert pb.GpuStat.FromString(measured.SerializeToString()).HasField(
+            "throttle_reasons"
+        )
+        assert not pb.GpuStat.FromString(unmeasured.SerializeToString()).HasField(
+            "throttle_reasons"
+        )
+
+    def test_the_simulated_spark_reports_the_gb10_subset(self):
+        from spark_pulse.mock.docker import MockDockerClient, MockDockerService
+
+        gpu = MockDockerService(MockDockerClient()).get_node_stats().gpus[0]
+        for field in (
+            "graphics_clock_mhz",
+            "graphics_clock_max_mhz",
+            "sm_clock_mhz",
+            "sm_clock_max_mhz",
+            "video_clock_mhz",
+            "video_clock_max_mhz",
+            "performance_state",
+            "energy_millijoules",
+            "throttle_reasons",
+            "driver_version",
+            "cuda_driver_version",
+        ):
+            assert gpu.HasField(field), field
+        assert list(gpu.throttle_reasons.active) == []
+        for field in (
+            "mem_clock_mhz",
+            "mem_clock_max_mhz",
+            "ecc_corrected",
+            "ecc_uncorrected",
+            "pcie_gen",
+            "pcie_width",
+            "power_limit_watts",
+        ):
+            assert not gpu.HasField(field), field
 
     def test_no_source_is_none_not_a_guess(self):
         block = node_stats.for_node(

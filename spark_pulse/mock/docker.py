@@ -37,6 +37,44 @@ from spark_pulse.tools.docker import (
 _SIMULATION_STARTED = time.time()
 
 
+#: ``NodeProfile`` attribute -> ``GpuStat`` field, for what the NVML sensor
+#: alone reads (#304).
+_NVML_PROFILE_FIELDS = (
+    ("gpu_graphics_clock_mhz", "graphics_clock_mhz"),
+    ("gpu_graphics_clock_max_mhz", "graphics_clock_max_mhz"),
+    ("gpu_sm_clock_mhz", "sm_clock_mhz"),
+    ("gpu_sm_clock_max_mhz", "sm_clock_max_mhz"),
+    ("gpu_video_clock_mhz", "video_clock_mhz"),
+    ("gpu_video_clock_max_mhz", "video_clock_max_mhz"),
+    ("gpu_mem_clock_mhz", "mem_clock_mhz"),
+    ("gpu_mem_clock_max_mhz", "mem_clock_max_mhz"),
+    ("gpu_performance_state", "performance_state"),
+    ("gpu_ecc_corrected", "ecc_corrected"),
+    ("gpu_ecc_uncorrected", "ecc_uncorrected"),
+    ("gpu_energy_millijoules", "energy_millijoules"),
+    ("gpu_pcie_gen", "pcie_gen"),
+    ("gpu_pcie_width", "pcie_width"),
+    ("gpu_cuda_driver_version", "cuda_driver_version"),
+)
+
+
+def _nvml_fields(gpu: Any, profile: Any) -> None:
+    """Fill what the profile's sensor measured and leave the rest absent, as
+    the agent does for a ``NotSupported`` call: never a zero."""
+    if profile.gpu_source != "nvml":
+        return
+    for attr, name in _NVML_PROFILE_FIELDS:
+        value = getattr(profile, attr)
+        if value is not None:
+            setattr(gpu, name, value)
+    if profile.driver_version:
+        gpu.driver_version = profile.driver_version
+    if profile.gpu_throttle_reasons is not None:
+        # SetInParent keeps an empty list present: measured, none active.
+        gpu.throttle_reasons.SetInParent()
+        gpu.throttle_reasons.active.extend(profile.gpu_throttle_reasons)
+
+
 def _psi(line: tuple[float, float, float, int]) -> dict[str, Any]:
     """One profile PSI line as the keyword arguments of a ``PsiLine``."""
     avg10, avg60, avg300, total_us = line
@@ -623,6 +661,7 @@ class MockDockerService(DockerService):
         gpu.power_watts = profile.gpu_power_watts
         if profile.gpu_power_limit_watts is not None:
             gpu.power_limit_watts = profile.gpu_power_limit_watts
+        _nvml_fields(gpu, profile)
         if profile.gpu_memory_total_bytes is not None:
             used = profile.gpu_memory_used_bytes or 0
             gpu.memory_total_bytes = profile.gpu_memory_total_bytes

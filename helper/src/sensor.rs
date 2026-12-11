@@ -23,7 +23,7 @@
 
 use crate::proto::{
     sensor_reply, sensor_request, Failure, FailureKind, GpuSample, SensorGpu, SensorProcess,
-    SensorReply, SensorRequest,
+    SensorReply, SensorRequest, ThrottleReasons,
 };
 use prost::Message;
 use std::io::{Read, Write};
@@ -51,6 +51,45 @@ pub enum ReadError {
 
 pub type Read1<T> = Result<T, ReadError>;
 
+/// A clock domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ClockKind {
+    Graphics,
+    Sm,
+    Video,
+    Memory,
+}
+
+/// NVML's clocks-event (throttle) reason bits and the names they are reported
+/// under, in bit order. `idle` is nothing running on the GPU: reported, not a
+/// fault.
+pub const THROTTLE_REASONS: [(u64, &str); 9] = [
+    (0x1, "idle"),
+    (0x2, "applications_clocks_setting"),
+    (0x4, "sw_power_cap"),
+    (0x8, "hw_slowdown"),
+    (0x10, "sync_boost"),
+    (0x20, "sw_thermal_slowdown"),
+    (0x40, "hw_thermal_slowdown"),
+    (0x80, "hw_power_brake_slowdown"),
+    (0x100, "display_clock_setting"),
+];
+
+/// The names of the bits set in a clocks-event reason mask. A bit NVML has
+/// added since is dropped rather than guessed at.
+pub fn throttle_reason_names(mask: u64) -> Vec<String> {
+    THROTTLE_REASONS
+        .iter()
+        .filter(|(bit, _)| mask & bit != 0)
+        .map(|(_, name)| (*name).to_string())
+        .collect()
+}
+
+/// `nvmlSystemGetCudaDriverVersion`'s integer (`13000`) as `13.0`.
+pub fn cuda_version(v: i32) -> String {
+    format!("{}.{}", v / 1000, (v % 1000) / 10)
+}
+
 /// What one device answers. Memory is `(total, used, free)` in bytes; power in
 /// milliwatts; processes `(pid, used bytes if the driver says)`.
 pub trait Device {
@@ -62,11 +101,28 @@ pub trait Device {
     fn power_milliwatts(&self) -> Read1<u32>;
     fn power_limit_milliwatts(&self) -> Read1<u32>;
     fn compute_processes(&self) -> Read1<Vec<(u32, Option<u64>)>>;
+    /// The current clock of a domain, in MHz.
+    fn clock(&self, kind: ClockKind) -> Read1<u32>;
+    /// The domain's maximum, in MHz. It does not change while the driver is
+    /// loaded, so [`NvmlGpus`] reads it once per handle.
+    fn max_clock(&self, kind: ClockKind) -> Read1<u32>;
+    /// The performance state's number: 0 for `P0`.
+    fn performance_state(&self) -> Read1<u32>;
+    /// The current clocks-event (throttle) reason mask.
+    fn clocks_event_reasons(&self) -> Read1<u64>;
+    /// Aggregate ECC errors, corrected or not.
+    fn ecc_errors(&self, corrected: bool) -> Read1<u64>;
+    /// The energy counter since the driver loaded, in millijoules.
+    fn energy_millijoules(&self) -> Read1<u64>;
+    /// The current PCIe link `(generation, width)`.
+    fn pcie_link(&self) -> Read1<(u32, u32)>;
 }
 
 /// What the driver answers.
 pub trait Gpus {
     fn driver_version(&self) -> Read1<String>;
+    /// `nvmlSystemGetCudaDriverVersion`: `13000` for CUDA 13.0.
+    fn cuda_driver_version(&self) -> Read1<i32>;
     fn count(&self) -> Read1<u32>;
     fn device(&self, index: u32) -> Read1<Box<dyn Device + '_>>;
     /// The process's name, when something can say.
@@ -94,6 +150,10 @@ pub fn sample(gpus: &dyn Gpus) -> Result<GpuSample, String> {
     })?;
     let mut out = GpuSample {
         driver_version: gpus.driver_version().unwrap_or_default(),
+        cuda_driver_version: gpus
+            .cuda_driver_version()
+            .map(cuda_version)
+            .unwrap_or_default(),
         ..GpuSample::default()
     };
     let mut opened = 0;
@@ -113,7 +173,23 @@ pub fn sample(gpus: &dyn Gpus) -> Result<GpuSample, String> {
             }
         };
         let p = &mut out.problems;
-        let memory = take(p, index, "memory", device.memory());
+        let memory_read = device.memory();
+        // A GPU on a unified pool (a GB10: memory info NotSupported) answers
+        // PCIe 1 / x1, which says nothing about it. Only that answer skips the
+        // link; a card whose memory read failed this once still reports it.
+        let unified = matches!(memory_read, Err(ReadError::NotSupported));
+        let memory = take(p, index, "memory", memory_read);
+        let pcie = if unified {
+            None
+        } else {
+            take(p, index, "pcie link", device.pcie_link())
+        };
+        let clock = |p: &mut Vec<String>, kind: ClockKind, what: &str| {
+            take(p, index, what, device.clock(kind))
+        };
+        let max_clock = |p: &mut Vec<String>, kind: ClockKind, what: &str| {
+            take(p, index, what, device.max_clock(kind))
+        };
         let gpu = SensorGpu {
             index,
             name: take(p, index, "name", device.name()).unwrap_or_default(),
@@ -127,6 +203,25 @@ pub fn sample(gpus: &dyn Gpus) -> Result<GpuSample, String> {
                 .map(|mw| f64::from(mw) / 1000.0),
             power_limit_watts: take(p, index, "power limit", device.power_limit_milliwatts())
                 .map(|mw| f64::from(mw) / 1000.0),
+            graphics_clock_mhz: clock(p, ClockKind::Graphics, "graphics clock"),
+            graphics_clock_max_mhz: max_clock(p, ClockKind::Graphics, "graphics clock max"),
+            sm_clock_mhz: clock(p, ClockKind::Sm, "SM clock"),
+            sm_clock_max_mhz: max_clock(p, ClockKind::Sm, "SM clock max"),
+            video_clock_mhz: clock(p, ClockKind::Video, "video clock"),
+            video_clock_max_mhz: max_clock(p, ClockKind::Video, "video clock max"),
+            mem_clock_mhz: clock(p, ClockKind::Memory, "memory clock"),
+            mem_clock_max_mhz: max_clock(p, ClockKind::Memory, "memory clock max"),
+            performance_state: take(p, index, "performance state", device.performance_state())
+                .map(|n| format!("P{n}")),
+            throttle_reasons: take(p, index, "throttle reasons", device.clocks_event_reasons())
+                .map(|mask| ThrottleReasons {
+                    active: throttle_reason_names(mask),
+                }),
+            ecc_corrected: take(p, index, "ECC corrected", device.ecc_errors(true)),
+            ecc_uncorrected: take(p, index, "ECC uncorrected", device.ecc_errors(false)),
+            energy_millijoules: take(p, index, "energy", device.energy_millijoules()),
+            pcie_gen: pcie.map(|l| l.0),
+            pcie_width: pcie.map(|l| l.1),
         };
         let procs = take(p, index, "processes", device.compute_processes());
         out.gpus.push(gpu);
@@ -173,15 +268,23 @@ fn is_driver_down(problem: &str) -> bool {
 
 mod nvml_impl {
     use super::*;
-    use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
+    use nvml_wrapper::enum_wrappers::device::{
+        Clock, EccCounter, MemoryError, PerformanceState, TemperatureSensor,
+    };
     use nvml_wrapper::enums::device::UsedGpuMemory;
     use nvml_wrapper::error::NvmlError;
     use nvml_wrapper::Nvml;
+    use std::collections::HashMap;
     use std::ffi::OsStr;
+
+    type MaxClocks = Mutex<HashMap<(u32, ClockKind), Read1<u32>>>;
 
     /// The driver, through `nvml-wrapper`.
     pub struct NvmlGpus {
         nvml: Nvml,
+        /// Max clocks per `(device, domain)`, read once per handle: an answer
+        /// or `NotSupported` is kept, any other failure is asked again.
+        max_clocks: MaxClocks,
     }
 
     impl NvmlGpus {
@@ -192,7 +295,10 @@ mod nvml_impl {
             Nvml::builder()
                 .lib_path(OsStr::new(NVML_LIB))
                 .init()
-                .map(|nvml| NvmlGpus { nvml })
+                .map(|nvml| NvmlGpus {
+                    nvml,
+                    max_clocks: Mutex::new(HashMap::new()),
+                })
                 .map_err(|e| format!("NVML did not start: {e}"))
         }
     }
@@ -204,32 +310,120 @@ mod nvml_impl {
         })
     }
 
-    struct NvmlDevice<'a>(nvml_wrapper::Device<'a>);
+    struct NvmlDevice<'a> {
+        device: nvml_wrapper::Device<'a>,
+        index: u32,
+        max_clocks: &'a MaxClocks,
+    }
+
+    fn clock_of(kind: ClockKind) -> Clock {
+        match kind {
+            ClockKind::Graphics => Clock::Graphics,
+            ClockKind::Sm => Clock::SM,
+            ClockKind::Video => Clock::Video,
+            ClockKind::Memory => Clock::Memory,
+        }
+    }
+
+    fn pstate_number(p: PerformanceState) -> Option<u32> {
+        use PerformanceState::*;
+        Some(match p {
+            Zero => 0,
+            One => 1,
+            Two => 2,
+            Three => 3,
+            Four => 4,
+            Five => 5,
+            Six => 6,
+            Seven => 7,
+            Eight => 8,
+            Nine => 9,
+            Ten => 10,
+            Eleven => 11,
+            Twelve => 12,
+            Thirteen => 13,
+            Fourteen => 14,
+            Fifteen => 15,
+            Unknown => return None,
+        })
+    }
 
     impl Device for NvmlDevice<'_> {
+        fn clock(&self, kind: ClockKind) -> Read1<u32> {
+            map(self.device.clock_info(clock_of(kind)))
+        }
+        fn max_clock(&self, kind: ClockKind) -> Read1<u32> {
+            let mut cache = self.max_clocks.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(hit) = cache.get(&(self.index, kind)) {
+                return hit.clone();
+            }
+            let read = map(self.device.max_clock_info(clock_of(kind)));
+            if !matches!(read, Err(ReadError::Other(_))) {
+                cache.insert((self.index, kind), read.clone());
+            }
+            read
+        }
+        fn performance_state(&self) -> Read1<u32> {
+            // NVML's "unknown" state is not a measurement.
+            map(self.device.performance_state())
+                .and_then(|p| pstate_number(p).ok_or(ReadError::NotSupported))
+        }
+        fn clocks_event_reasons(&self) -> Read1<u64> {
+            // The clocks-event symbol (the throttle one, renamed), called as
+            // #245's dump did: `nvml-wrapper` wraps only the old name.
+            let sym = map(nvml_wrapper::error::nvml_sym(
+                self.device
+                    .nvml()
+                    .lib()
+                    .nvmlDeviceGetCurrentClocksEventReasons
+                    .as_ref(),
+            ))?;
+            let mut mask: u64 = 0;
+            // SAFETY: the handle is live for `self`'s lifetime and `mask` is a
+            // valid out-pointer for the one u64 NVML writes.
+            map(unsafe { nvml_wrapper::error::nvml_try(sym(self.device.handle(), &mut mask)) })?;
+            Ok(mask)
+        }
+        fn ecc_errors(&self, corrected: bool) -> Read1<u64> {
+            let kind = if corrected {
+                MemoryError::Corrected
+            } else {
+                MemoryError::Uncorrected
+            };
+            map(self.device.total_ecc_errors(kind, EccCounter::Aggregate))
+        }
+        fn energy_millijoules(&self) -> Read1<u64> {
+            map(self.device.total_energy_consumption())
+        }
+        fn pcie_link(&self) -> Read1<(u32, u32)> {
+            Ok((
+                map(self.device.current_pcie_link_gen())?,
+                map(self.device.current_pcie_link_width())?,
+            ))
+        }
         fn name(&self) -> Read1<String> {
-            map(self.0.name())
+            map(self.device.name())
         }
         fn uuid(&self) -> Read1<String> {
-            map(self.0.uuid())
+            map(self.device.uuid())
         }
         fn memory(&self) -> Read1<(u64, u64, u64)> {
-            map(self.0.memory_info()).map(|m| (m.total, m.used, m.free))
+            map(self.device.memory_info()).map(|m| (m.total, m.used, m.free))
         }
         fn utilization(&self) -> Read1<u32> {
-            map(self.0.utilization_rates()).map(|u| u.gpu)
+            map(self.device.utilization_rates()).map(|u| u.gpu)
         }
         fn temperature(&self) -> Read1<u32> {
-            map(self.0.temperature(TemperatureSensor::Gpu))
+            map(self.device.temperature(TemperatureSensor::Gpu))
         }
         fn power_milliwatts(&self) -> Read1<u32> {
-            map(self.0.power_usage())
+            map(self.device.power_usage())
         }
         fn power_limit_milliwatts(&self) -> Read1<u32> {
-            map(self.0.power_management_limit())
+            map(self.device.power_management_limit())
         }
         fn compute_processes(&self) -> Read1<Vec<(u32, Option<u64>)>> {
-            map(self.0.running_compute_processes()).map(|list| {
+            map(self.device.running_compute_processes()).map(|list| {
                 list.into_iter()
                     .map(|p| {
                         (
@@ -249,11 +443,20 @@ mod nvml_impl {
         fn driver_version(&self) -> Read1<String> {
             map(self.nvml.sys_driver_version())
         }
+        fn cuda_driver_version(&self) -> Read1<i32> {
+            map(self.nvml.sys_cuda_driver_version())
+        }
         fn count(&self) -> Read1<u32> {
             map(self.nvml.device_count())
         }
         fn device(&self, index: u32) -> Read1<Box<dyn Device + '_>> {
-            map(self.nvml.device_by_index(index)).map(|d| Box::new(NvmlDevice(d)) as _)
+            map(self.nvml.device_by_index(index)).map(|device| {
+                Box::new(NvmlDevice {
+                    device,
+                    index,
+                    max_clocks: &self.max_clocks,
+                }) as _
+            })
         }
         fn process_name(&self, pid: u32) -> Option<String> {
             // The driver's answer is the full command path, which is what

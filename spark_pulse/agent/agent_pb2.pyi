@@ -844,7 +844,7 @@ class PullOutcome(_message.Message):
     def __init__(self, ref: _Optional[str] = ..., repository: _Optional[str] = ..., tag: _Optional[str] = ..., bytes_done: _Optional[int] = ..., bytes_total: _Optional[int] = ..., percent: _Optional[float] = ..., id: _Optional[str] = ..., size_bytes: _Optional[int] = ...) -> None: ...
 
 class GpuStat(_message.Message):
-    __slots__ = ("index", "name", "uuid", "memory_total_bytes", "memory_used_bytes", "memory_free_bytes", "utilization_percent", "temperature_celsius", "power_watts", "power_limit_watts")
+    __slots__ = ("index", "name", "uuid", "memory_total_bytes", "memory_used_bytes", "memory_free_bytes", "utilization_percent", "temperature_celsius", "power_watts", "power_limit_watts", "graphics_clock_mhz", "graphics_clock_max_mhz", "sm_clock_mhz", "sm_clock_max_mhz", "video_clock_mhz", "video_clock_max_mhz", "mem_clock_mhz", "mem_clock_max_mhz", "performance_state", "throttle_reasons", "ecc_corrected", "ecc_uncorrected", "energy_millijoules", "pcie_gen", "pcie_width", "driver_version", "cuda_driver_version")
     INDEX_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     UUID_FIELD_NUMBER: _ClassVar[int]
@@ -855,6 +855,23 @@ class GpuStat(_message.Message):
     TEMPERATURE_CELSIUS_FIELD_NUMBER: _ClassVar[int]
     POWER_WATTS_FIELD_NUMBER: _ClassVar[int]
     POWER_LIMIT_WATTS_FIELD_NUMBER: _ClassVar[int]
+    GRAPHICS_CLOCK_MHZ_FIELD_NUMBER: _ClassVar[int]
+    GRAPHICS_CLOCK_MAX_MHZ_FIELD_NUMBER: _ClassVar[int]
+    SM_CLOCK_MHZ_FIELD_NUMBER: _ClassVar[int]
+    SM_CLOCK_MAX_MHZ_FIELD_NUMBER: _ClassVar[int]
+    VIDEO_CLOCK_MHZ_FIELD_NUMBER: _ClassVar[int]
+    VIDEO_CLOCK_MAX_MHZ_FIELD_NUMBER: _ClassVar[int]
+    MEM_CLOCK_MHZ_FIELD_NUMBER: _ClassVar[int]
+    MEM_CLOCK_MAX_MHZ_FIELD_NUMBER: _ClassVar[int]
+    PERFORMANCE_STATE_FIELD_NUMBER: _ClassVar[int]
+    THROTTLE_REASONS_FIELD_NUMBER: _ClassVar[int]
+    ECC_CORRECTED_FIELD_NUMBER: _ClassVar[int]
+    ECC_UNCORRECTED_FIELD_NUMBER: _ClassVar[int]
+    ENERGY_MILLIJOULES_FIELD_NUMBER: _ClassVar[int]
+    PCIE_GEN_FIELD_NUMBER: _ClassVar[int]
+    PCIE_WIDTH_FIELD_NUMBER: _ClassVar[int]
+    DRIVER_VERSION_FIELD_NUMBER: _ClassVar[int]
+    CUDA_DRIVER_VERSION_FIELD_NUMBER: _ClassVar[int]
     index: int
     name: str
     uuid: str
@@ -865,7 +882,24 @@ class GpuStat(_message.Message):
     temperature_celsius: float
     power_watts: float
     power_limit_watts: float
-    def __init__(self, index: _Optional[int] = ..., name: _Optional[str] = ..., uuid: _Optional[str] = ..., memory_total_bytes: _Optional[int] = ..., memory_used_bytes: _Optional[int] = ..., memory_free_bytes: _Optional[int] = ..., utilization_percent: _Optional[float] = ..., temperature_celsius: _Optional[float] = ..., power_watts: _Optional[float] = ..., power_limit_watts: _Optional[float] = ...) -> None: ...
+    graphics_clock_mhz: int
+    graphics_clock_max_mhz: int
+    sm_clock_mhz: int
+    sm_clock_max_mhz: int
+    video_clock_mhz: int
+    video_clock_max_mhz: int
+    mem_clock_mhz: int
+    mem_clock_max_mhz: int
+    performance_state: str
+    throttle_reasons: _helper_pb2.ThrottleReasons
+    ecc_corrected: int
+    ecc_uncorrected: int
+    energy_millijoules: int
+    pcie_gen: int
+    pcie_width: int
+    driver_version: str
+    cuda_driver_version: str
+    def __init__(self, index: _Optional[int] = ..., name: _Optional[str] = ..., uuid: _Optional[str] = ..., memory_total_bytes: _Optional[int] = ..., memory_used_bytes: _Optional[int] = ..., memory_free_bytes: _Optional[int] = ..., utilization_percent: _Optional[float] = ..., temperature_celsius: _Optional[float] = ..., power_watts: _Optional[float] = ..., power_limit_watts: _Optional[float] = ..., graphics_clock_mhz: _Optional[int] = ..., graphics_clock_max_mhz: _Optional[int] = ..., sm_clock_mhz: _Optional[int] = ..., sm_clock_max_mhz: _Optional[int] = ..., video_clock_mhz: _Optional[int] = ..., video_clock_max_mhz: _Optional[int] = ..., mem_clock_mhz: _Optional[int] = ..., mem_clock_max_mhz: _Optional[int] = ..., performance_state: _Optional[str] = ..., throttle_reasons: _Optional[_Union[_helper_pb2.ThrottleReasons, _Mapping]] = ..., ecc_corrected: _Optional[int] = ..., ecc_uncorrected: _Optional[int] = ..., energy_millijoules: _Optional[int] = ..., pcie_gen: _Optional[int] = ..., pcie_width: _Optional[int] = ..., driver_version: _Optional[str] = ..., cuda_driver_version: _Optional[str] = ...) -> None: ...
 
 class GpuProcess(_message.Message):
     __slots__ = ("pid", "name", "used_memory_bytes", "container_id")
