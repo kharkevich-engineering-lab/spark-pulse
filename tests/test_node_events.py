@@ -23,7 +23,6 @@ from spark_pulse.mock import profiles
 from spark_pulse.mock.docker import MockDockerService
 from spark_pulse.tools import node_events
 
-
 #: Events are stamped near now, because anything older than the retention
 #: window is not kept.
 BASE_MS = int(time.time() * 1000)

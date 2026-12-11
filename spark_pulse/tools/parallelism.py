@@ -15,7 +15,6 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-
 GPUS_PER_NODE = 1
 """GPUs on one DGX Spark. One GB10, one GPU — not a configurable guess."""
 

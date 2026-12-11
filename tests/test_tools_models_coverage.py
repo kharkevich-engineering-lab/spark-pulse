@@ -45,7 +45,6 @@ from spark_pulse.tools.ssh import (  # noqa: E402
     SSHResult,
 )
 
-
 # ── Shared fixtures ──────────────────────────────────────────────────────────
 
 

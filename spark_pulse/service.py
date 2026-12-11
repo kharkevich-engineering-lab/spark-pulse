@@ -8,7 +8,6 @@ import sys
 from pathlib import Path
 from typing import Any, Literal
 
-
 SERVICE_NAME = "spark-pulse.service"
 ServiceScope = Literal["system", "user"]
 
