@@ -134,7 +134,7 @@ Go, as landed (layer 1 of the research plan: per-file HTTPS `GET` with sha256 wh
 
 ### Node to node: keep the mTLS per-file pull
 
-Keep it as landed. On this fabric it is as fast as rsync over SSH (633 to 666 MB/s against 533 to 636 into cache, 314 to 337 against 302 to 309 durable), so the reasons to keep it are the ones the design started from: no SSH credential on the node, a ticket scoped to one revision and one file list, SPIFFE-pinned peers, `Range` resume, and the same per-file verification as a Hub download. The pair's disk, not the link, sets the time: about 90 s for 29.5 GB durable.
+Keep it as landed. On this fabric it is as fast as rsync over SSH (633 to 666 MB/s against 533 to 636 into cache, 314 to 337 against 302 to 309 durable), so the reasons to keep it are the ones the design started from: no SSH credential on the node, a ticket scoped to one revision and one file list, SPIFFE-pinned peers, `Range` resume, and the same per-file verification as a Hub download. The pair's disk, not the link, sets the time: about 90 s for 29.5 GB durable from the stand-in, 65.5 s for 30.9 GB with the landed pull at 8 streams (the table below).
 
 For parallelism, `NODE_PARALLEL_FILES = 2` is right for the Hub (a shaped 1 GbE uplink gains nothing from more, and the Hub's rate limits count requests) and low for a peer pull on the fabric. Each cell is one run from the Python stand-in, not the landed `PullSnapshot`. Four streams did best warm (384 against 379 MB/s durable at eight); eight beat four cold by about 18% (392 against 333). That is inside what one run per cell can resolve, so the number was settled with the landed `PullSnapshot` instead.
 
