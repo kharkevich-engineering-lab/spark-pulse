@@ -1293,11 +1293,20 @@ async def _run_helper_installer(
         # root-owned directory behind. The directory's name is not known yet,
         # so the ones that name it, the removal included, are checked in the
         # shape ``mktemp`` makes, before anything is created.
-        for command in (make, *commands_in(f"{HELPER_ROOT_DIR}.XXXXXX")):
+        steps = (
+            "make the directory",
+            "copy the installer",
+            "check the copy",
+            "run the installer",
+            "remove the directory",
+        )
+        for label, command in zip(
+            steps, (make, *commands_in(f"{HELPER_ROOT_DIR}.XXXXXX"))
+        ):
             if not runner.can(command):
                 return skipped(
                     "skipped",
-                    "no root through systemd for `install-helper`: "
+                    f"no root through systemd to {label} for `install-helper`: "
                     + runner.why_not(command),
                 )
         try:
@@ -1311,11 +1320,13 @@ async def _run_helper_installer(
             # Again, now that the directory has its name (the removal included,
             # which was only checked against the placeholder); a refusal here
             # still reaches the ``finally`` that removes it.
-            for command in (put_command, sum_command, run_command, rm_command):
+            for label, command in zip(
+                steps[1:], (put_command, sum_command, run_command, rm_command)
+            ):
                 if not runner.can(command):
                     return skipped(
                         "skipped",
-                        "no root through systemd for `install-helper`: "
+                        f"sudo refused to {label} for `install-helper`: "
                         + runner.why_not(command)
                         + f"; the directory {root_dir} was made and may be "
                         f"left: sudo rm -rf {shlex.quote(root_dir)}",

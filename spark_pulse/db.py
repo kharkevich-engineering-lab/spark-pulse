@@ -607,6 +607,19 @@ def _step_transaction(engine: Engine) -> Iterator[Connection]:
             raise
 
 
+@contextmanager
+def write_transaction() -> Iterator[Connection]:
+    """One transaction with writers kept out, on a connection of its own.
+
+    SQLite takes the write lock up front (``BEGIN IMMEDIATE``), so it works
+    whatever a caller's session has already read; PostgreSQL holds an advisory
+    lock. Bind a ``Session`` to it with ``join_transaction_mode="rollback_only"``
+    and ``flush()``: this context commits, or rolls back on an error.
+    """
+    with _step_transaction(engine()) as conn:
+        yield conn
+
+
 def _run_steps(engine: Engine) -> int:
     """Apply the steps above the stored version, in order, once each.
 

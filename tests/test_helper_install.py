@@ -802,6 +802,8 @@ async def test_a_removal_refused_for_the_real_directory_is_skipped_and_names_it(
     report = await install(agent_server, agent_fleet, node, shipped)
     assert report.helper["status"] == "skipped", report.helper
     assert "/var/lib/spark-pulse-installer." in report.helper["reason"]
+    assert "refused to remove the directory" in report.helper["reason"]
+    assert "no root through systemd" not in report.helper["reason"]
 
 
 def test_a_part_of_thousands_of_digits_is_not_a_version_and_does_not_raise():
@@ -970,3 +972,56 @@ async def test_an_installer_that_changed_before_root_copied_it_is_refused(
         for e in node.commands
     )
     assert not node.exists("/etc/spark-pulse/helper.toml")
+
+
+def test_a_negated_class_with_a_leading_bracket_is_not_cut_short():
+    from spark_pulse.agent.bootstrap_probe import SudoCapability
+
+    sudo = SudoCapability(
+        present=True,
+        permitted=True,
+        passwordless_commands=("/usr/bin/ls [!]a]", "/usr/bin/cat []a]"),
+    )
+    assert sudo.free_for("ls b")
+    assert not sudo.free_for("ls a")
+    assert not sudo.free_for("ls ]")
+    assert sudo.free_for("cat ]") and sudo.free_for("cat a")
+    assert not sudo.free_for("cat b")
+    # An escaped first member is a member, not the closing bracket.
+    escaped = SudoCapability(
+        present=True, permitted=True, passwordless_commands=("/usr/bin/ls [\\]a]",)
+    )
+    assert escaped.free_for("ls ]") and escaped.free_for("ls a")
+    assert not escaped.free_for("ls b")
+
+
+def test_a_backslash_in_a_rule_is_an_escape():
+    from spark_pulse.agent.bootstrap_probe import SudoCapability
+
+    def sudo(*rules):
+        return SudoCapability(present=True, permitted=True, passwordless_commands=rules)
+
+    # ``sudo -l`` prints a comma and a space in an argument as ``\,`` and ``\ ``.
+    rule = sudo("/usr/bin/echo a\\,b", "/usr/bin/touch my\\ file")
+    assert rule.free_for("echo a,b")
+    assert not rule.free_for("echo a\\\\,b")
+    assert rule.free_for("touch 'my file'")
+    # An escaped wildcard is that character only.
+    assert sudo("/usr/bin/echo \\*").free_for("echo '*'")
+    assert not sudo("/usr/bin/echo \\*").free_for("echo abc")
+    # An escaped space in the command's own path does not end it.
+    assert sudo("/opt/my\\ tool/run x").free_for("'/opt/my tool/run' x")
+
+
+def test_arguments_are_compared_as_sudo_sees_them_after_unquoting():
+    from spark_pulse.agent.bootstrap_probe import SudoCapability
+
+    sudo = SudoCapability(
+        present=True,
+        permitted=True,
+        passwordless_commands=("/usr/bin/tee /etc/x",),
+    )
+    assert sudo.free_for("tee '/etc/x'")
+    assert sudo.free_for('tee "/etc/x"')
+    assert not sudo.free_for("tee '/etc/x y'")
+    assert not sudo.free_for("tee /etc/x y")

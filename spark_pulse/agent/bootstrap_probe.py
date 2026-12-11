@@ -105,33 +105,79 @@ _PASSWORD_REQUIRED = ("a password is required", "a terminal is required")
 _BAD_PASSWORD = ("sorry, try again", "incorrect password")
 
 
+def _class_end(pattern: str, start: int) -> int:
+    """The index of the ``]`` closing a class whose body starts at ``start``
+    (after any ``!``/``^``), or -1. A ``]`` first in the body is a member, and a
+    backslash escapes the character after it."""
+    i = start + 2 if pattern[start : start + 1] == "\\" else start + 1
+    while i < len(pattern):
+        if pattern[i] == "\\":
+            i += 2
+            continue
+        if pattern[i] == "]":
+            return i
+        i += 1
+    return -1
+
+
+def _split_rule(rule: str) -> tuple[str, str | None]:
+    """A ``sudo -l`` entry as (command, arguments): the command ends at the
+    first whitespace that is not backslash-escaped."""
+    rule = rule.strip()
+    i = 0
+    while i < len(rule):
+        if rule[i] == "\\":
+            i += 2
+            continue
+        if rule[i].isspace():
+            return rule[:i], rule[i:].strip() or None
+        i += 1
+    return rule, None
+
+
+def _class_member(body: str, j: int) -> tuple[str, int]:
+    char = body[j]
+    if char == "\\" and j + 1 < len(body):
+        return re.escape(body[j + 1]), j + 2
+    if char in "\\[":
+        return "\\" + char, j + 1
+    return char, j + 1
+
+
 def _glob_to_regex(pattern: str, *, slash: bool) -> str:
-    """An fnmatch pattern as a regex; with ``slash`` false no wildcard matches ``/``."""
+    """An fnmatch pattern as a regex; with ``slash`` false no wildcard matches ``/``.
+
+    A backslash escapes the next character, as in sudoers (``\\,``, ``\\ ``)."""
     any_char = "." if slash else "[^/]"
     out: list[str] = []
     i = 0
     while i < len(pattern):
         char = pattern[i]
         i += 1
-        if char == "*":
+        if char == "\\" and i < len(pattern):
+            out.append(re.escape(pattern[i]))
+            i += 1
+        elif char == "*":
             out.append(f"{any_char}*")
         elif char == "?":
             out.append(any_char)
         elif char == "[":
-            end = pattern.find(
-                "]", i + 1 if pattern[i : i + 1] in ("!", "^") else i + 1
-            )
+            negate = pattern[i : i + 1] in ("!", "^")
+            start = i + 1 if negate else i
+            end = _class_end(pattern, start)
             if end == -1:
                 out.append(re.escape(char))
                 continue
-            body = pattern[i:end]
+            body = pattern[start:end]
             i = end + 1
-            negate = body[:1] in ("!", "^")
-            if negate:
-                body = body[1:]
-            body = body.replace("\\", "\\\\")
+            members = ""
+            j = 0
+            while j < len(body):
+                piece, j = _class_member(body, j)
+                # A ``]`` first in the body is a member.
+                members += "\\]" if piece == "]" else piece
             out.append(
-                f"[{'^' if negate else ''}{body}{'' if slash or not negate else '/'}]"
+                f"[{'^' if negate else ''}{members}{'' if slash or not negate else '/'}]"
             )
         else:
             out.append(re.escape(char))
@@ -215,13 +261,14 @@ class SudoCapability:
             return False
         if not argv:
             return False
+        # sudo compares the argv the command runs with (the shell's quoting
+        # already removed) joined by single spaces, which is what this is; a
+        # rule spells a space inside one argument ``\ ``.
         arg_string = " ".join(argv[1:])
         for rule in self.passwordless_commands:
-            parts = rule.split(None, 1)
-            if not parts:
+            rule_path, rule_args = _split_rule(rule)
+            if not rule_path:
                 continue
-            rule_path = parts[0]
-            rule_args = parts[1].strip() if len(parts) > 1 else None
             asked = argv[0]
             # ``sudo -l`` spells a program by its absolute path, and the
             # installer asks about the bare name it runs (``install -m ...``):
