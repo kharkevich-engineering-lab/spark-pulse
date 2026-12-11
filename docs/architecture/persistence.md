@@ -18,7 +18,7 @@ Every table is compiled for the PostgreSQL dialect in the test suite, so a SQLit
 
 ## The schema has a version
 
-`db.SCHEMA_VERSION` is stored as `meta.schema_version`; a database with no version row is baseline 1. `db.MIGRATIONS` maps each version above 1 to an additive step — new tables, new nullable columns, never destructive across a minor — that is idempotent and uses only the connection it is given. It must be exactly versions 2 to `SCHEMA_VERSION`. Today the version is 1 and the map is empty.
+`db.SCHEMA_VERSION` is stored as `meta.schema_version`; a database with no version row is baseline 1. `db.MIGRATIONS` maps each version above 1 to an additive step — new tables, new nullable columns, never destructive across a minor — that is idempotent and uses only the connection it is given. It must be exactly versions 2 to `SCHEMA_VERSION`. The current values are in `db.SCHEMA_VERSION` and `db.MIGRATIONS`.
 
 `db.engine()` runs one startup sequence, under a lock that serialises two processes starting together (a PostgreSQL session advisory lock, or a `flock` on `<db>.startup.lock` beside a SQLite file):
 
@@ -28,7 +28,7 @@ Every table is compiled for the PostgreSQL dialect in the test suite, so a SQLit
 
 A permanent refusal is cached for the URL and logged once. `db.schema_status()` is the read-only reading — it never creates, stamps or migrates, and opens an existing SQLite file read-only.
 
-In HA only the lease holder migrates: a replica on newer code than the database creates missing tables (the lease lives in one) and leaves the steps to whoever leads, which calls `db.migrate()` on taking the lease. A replica older than the database refuses to start and says so.
+In HA only the lease holder migrates: a replica on newer code than the database creates missing tables (the lease lives in one) and leaves the steps to whoever leads, which calls `db.migrate()` on taking the lease. A replica older than the database says so once and keeps waiting, polling the schema version, rather than starting (`app._acquire_before_runtime`); it never exits on its own.
 
 ## Migrating from the JSON files
 

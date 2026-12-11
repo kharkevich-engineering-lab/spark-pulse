@@ -110,10 +110,10 @@ Validates recipe files against the schema — v1 or v2 — and reports what is w
 spark-pulse recipes list [--registry NAME] [--version TAG] [--json] [--dry-run]
 spark-pulse recipes install <collection> [--version TAG] [--registry NAME] [--dry-run]
 spark-pulse recipes update [--collection NAME] [--all] [--registry NAME] [--dry-run]
-spark-pulse recipes auto-update [--enable | --disable] [--schedule CRON] [--dry-run]
+spark-pulse recipes auto-update [--enable | --disable | --schedule CRON]
 ```
 
-Recipe collections published as OCI artifacts: list them, install every recipe of one collection, and update what you installed. `auto-update` with no flag runs the scheduled check once (`--schedule` sets its cron first); `--enable` and `--disable` switch the schedule.
+Recipe collections published as OCI artifacts: list them, install every recipe of one collection, and update what you installed. `auto-update` with no flag runs the update once and installs what it finds, if auto-update is enabled; `--enable` and `--disable` only switch the flag. `--schedule` is applied only without `--enable`/`--disable`, and then the update runs at once anyway; nothing reads the schedule, and all three change only this process's settings, which are gone when it exits. `--dry-run` is accepted but not honoured: it applies updates ([#541](https://github.com/kharkevich-engineering-lab/spark-pulse/issues/541)).
 
 ## OCI registries
 

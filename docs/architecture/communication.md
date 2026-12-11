@@ -178,7 +178,7 @@ flowchart TB
 
 ### The web port on a standby
 
-The same load balancer may send a browser, an MCP client or `curl` to any replica. A standby serves what needs no hub (`/health`, `/version`, `/assets/*`, `/.well-known/*` and the single-page app) and reverse-proxies the rest to the leader's URL from the lease row: `/api/*`, `/sse/*`, `/mcp`, `/oauth/*`, `/auth/*` and the join script and bundle under `/agent/`. The agent session is gRPC and is never proxied: a standby answers `NotLeader`.
+The same load balancer may send a browser, an MCP client or `curl` to any replica. A standby serves what needs no hub (`/health`, `/version`, `/assets/*`, `/.well-known/*` and the single-page app) and reverse-proxies the rest to the leader's URL from the lease row: `/api/*`, `/sse/*`, `/mcp`, `/oauth/*`, `/auth/*` and the agent binary and bundle under `/agent/`. The agent session is gRPC and is never proxied: a standby answers `NotLeader`.
 
 ```mermaid
 sequenceDiagram

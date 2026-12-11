@@ -161,7 +161,7 @@ image_registry:
 | `oci_cache_ttl_seconds` | `300` | `OCI_CACHE_TTL_SECONDS` |
 | `oci_background_check_interval_seconds` | `900` | `OCI_BACKGROUND_CHECK_INTERVAL_SECONDS` |
 
-The auto-update schedule is edited through `PUT /api/oci/auto-update/settings` (Recipes → Sources), not `PUT /api/settings`.
+The auto-update switch and schedule are edited through `PUT /api/oci/auto-update/settings` (Recipes → Sources), not `PUT /api/settings`. That change is held in memory only, and nothing runs on the schedule; the background check runs every `oci_background_check_interval_seconds` and only logs what it finds ([#541](https://github.com/kharkevich-engineering-lab/spark-pulse/issues/541)).
 
 ## Kubernetes
 

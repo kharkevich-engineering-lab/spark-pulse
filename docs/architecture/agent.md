@@ -51,7 +51,10 @@ run_container · ensure_directories · stop_container · get_container_status
 exec_in_container · copy_to_container · copy_dir_to_container · get_logs
 list_managed_containers · get_container_by_deployment · get_container_by_recipe
 image_exists · image_info · list_images · pull_image · remove_image
+probe_serve_process
 ```
+
+`ProbeServeProcess` says whether a run's engine process is still in its container, from the daemon's process table, so it needs the daemon like the rest of this set.
 
 And what the *machine* answers, which has no Docker equivalent:
 
@@ -61,7 +64,6 @@ And what the *machine* answers, which has no Docker equivalent:
 | `GetNodeStats` | What it is **doing** — utilisation, temperature, free memory, disks, GPU processes, memory pressure (PSI) and reclaim counters. GPUs are read through NVML by the helper's unprivileged `gpu-sensor` child when it is there, and `nvidia-smi` otherwise. An `include` list of sections limits what is read. |
 | `CheckNode` | The pre-flight's node-local checks — runtime, GPU, memory, memory shape, ports, interfaces, disk — read **and judged** on the node, one typed finding per check. |
 | `Diagnose` | The doctor's reads — unit, linger, Docker socket, disk, clock, sudoers, fabric and its counters, engine-cache ownership, the node clean-ups — as typed readings, `light` or `full` tier. |
-| `ProbeServeProcess` | Whether a run's engine process is still in its container, from the daemon's process table. |
 | `ListSnapshot`, `RemoveSnapshot` | The files of one model snapshot (path, resolved size, symlink, does it resolve, optionally sha256); delete a revision or a repository. |
 | `DownloadSnapshot` | Fetch a snapshot file by file from the Hub, or from a peer's listener, hashing each against the manifest the control plane sent. |
 | `ServeSnapshot`, `StopServe` | Serve one snapshot to one peer over mTLS, for one ticket. See [Model transfer](model-transfer.md). |
@@ -78,7 +80,7 @@ Op 33 was `RunHostProbe`, a shell line the control plane chose and the agent ran
 
 An agent older than an op answers `command carries no op`, which the control plane reads as *needs an update*, never as a failed check.
 
-Everything but the container operations is answered even when Docker is down — a node whose daemon has died is exactly when an operator wants to see its GPU, its free space and what the doctor says.
+Everything in the table above is answered even when Docker is down; the container operations, `ProbeServeProcess` included, are not — a node whose daemon has died is exactly when an operator wants to see its GPU, its free space and what the doctor says.
 
 ## The helper, relayed
 
