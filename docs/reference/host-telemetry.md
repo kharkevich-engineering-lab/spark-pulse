@@ -45,7 +45,7 @@ A steady poll of every field costs 2 to 3 ms on a GB10, against 21 to 25 ms for 
 
 ### GPU events
 
-The sensor's event watcher registers `XidCriticalError`, `PState` and `Clock` one type at a time on every GPU. A GB10 refuses the combined mask because ECC events are not supported. An Xid is always an event (`gpu.xid`, the code in `detail.xid`). A pstate or clock change is recorded as `gpu.throttle` only when it comes with a throttle reason that is a fault. If the watcher is not watching (no helper binary beside the agent, NVML did not start, a refused registration, a wait that hung), the node's Events list says GPU errors are not being watched, with the reason.
+The sensor's event watcher registers `XidCriticalError`, `PState` and `Clock` one type at a time on every GPU. A GB10 refuses the combined mask because ECC events are not supported. An Xid is always an event (`gpu.xid`, the code in `detail.xid`). A pstate or clock change is recorded as `gpu.throttle` only when it comes with a throttle reason that is a fault. A power cap alone at an idle P-state (P8 or above) is not one. The same faults coming back within 60 s of clearing are the same change, not a new event. If the watcher is not watching (no helper binary beside the agent, NVML did not start, a refused registration, a wait that hung), the node's Events list says GPU errors are not being watched, with the reason.
 
 ## The kernel, through eBPF
 

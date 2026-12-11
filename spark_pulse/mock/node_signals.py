@@ -468,16 +468,9 @@ def _nvidia_smi(
             return 1, "", "Setting persistence mode is not supported for GPU.\n"
         signals.persistence = True
         return _OK, "Enabled persistence mode for GPU 00000000:0F:00.0.\n", ""
-    if args == ["-q", "-d", "PERSISTENCE_MODE"]:
-        return (
-            _OK,
-            "==============NVSMI LOG==============\n\n"
-            f"Driver Version                            : {signals.driver_version}\n"
-            "Attached GPUs                             : 1\n"
-            "GPU 00000000:0F:00.0\n"
-            f"    Persistence Mode                      : {_persistence_word(signals)}\n",
-            "",
-        )
+    if args[:1] == ["-q"] and "-d" in args:
+        # Driver 580 on a GB10 refuses the display filter (#508).
+        return 2, "", "Failed to parse --display/-d flags\n"
     query = next((a.split("=", 1)[1] for a in args if a.startswith("--query-gpu=")), "")
     fields = [f for f in query.split(",") if f]
     known = {

@@ -1286,24 +1286,21 @@ fn parse_proc_driver(text: &str) -> String {
         .to_string()
 }
 
-/// `Persistence Mode : Enabled` from `nvidia-smi -q -d PERSISTENCE_MODE`:
-/// `enabled`, `disabled`, or `not_reported` when the driver says `N/A`; empty
-/// when the report carries no such line. One GPU disabled makes it disabled.
+/// `nvidia-smi --query-gpu=persistence_mode --format=csv,noheader`, one line
+/// per GPU (`-q -d PERSISTENCE_MODE` is refused by driver 580, #508):
+/// `enabled` when every GPU says `Enabled`, `disabled` when any says
+/// `Disabled` (either case-insensitive), `not_reported` when a GPU says
+/// anything else (`[N/A]`), empty when there are no lines.
 fn parse_persistence(output: &str) -> &'static str {
     let mut seen = "";
-    for line in output.lines() {
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        if key.trim() != "Persistence Mode" {
-            continue;
-        }
-        let value = value.trim();
-        if value.eq_ignore_ascii_case("disabled") {
+    for line in output.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if line.eq_ignore_ascii_case("disabled") {
             return "disabled";
-        } else if value.eq_ignore_ascii_case("enabled") {
-            seen = "enabled";
-        } else if seen.is_empty() {
+        } else if line.eq_ignore_ascii_case("enabled") {
+            if seen.is_empty() {
+                seen = "enabled";
+            }
+        } else {
             seen = "not_reported";
         }
     }
@@ -1429,7 +1426,7 @@ fn gpu(env: &Env) -> CheckFinding {
     let persistence = {
         let ran = env.exec.run(
             "nvidia-smi",
-            &["-q", "-d", "PERSISTENCE_MODE"],
+            &["--query-gpu=persistence_mode", "--format=csv,noheader"],
             EXEC_TIMEOUT,
         );
         if ran.ok() {
@@ -2932,9 +2929,9 @@ mod tests {
                 "",
             ),
             (
-                "nvidia-smi -q -d PERSISTENCE_MODE",
+                "nvidia-smi --query-gpu=persistence_mode --format=csv,noheader",
                 0,
-                "    Persistence Mode : N/A\n",
+                "[N/A]\n",
                 "",
             ),
             (
@@ -4082,21 +4079,16 @@ mod gpu_tests {
 
     #[test]
     fn persistence_is_enabled_disabled_or_not_reported() {
-        assert_eq!(
-            parse_persistence(
-                "GPU 0000:0F:00.0\n    Persistence Mode                      : Enabled\n"
-            ),
-            "enabled"
-        );
-        assert_eq!(
-            parse_persistence("    Persistence Mode : Enabled\n    Persistence Mode : Disabled\n"),
-            "disabled"
-        );
-        assert_eq!(
-            parse_persistence("    Persistence Mode : N/A\n"),
-            "not_reported"
-        );
-        assert_eq!(parse_persistence("Driver Version : 580\n"), "");
+        assert_eq!(parse_persistence("Enabled\n"), "enabled");
+        assert_eq!(parse_persistence("enabled\nENABLED\n"), "enabled");
+        assert_eq!(parse_persistence("Enabled\nDisabled\n"), "disabled");
+        assert_eq!(parse_persistence("disabled\n[N/A]\n"), "disabled");
+        assert_eq!(parse_persistence("[N/A]\n"), "not_reported");
+        assert_eq!(parse_persistence("Enabled\n[N/A]\n"), "not_reported");
+        assert_eq!(parse_persistence("[N/A]\nEnabled\n"), "not_reported");
+        assert_eq!(parse_persistence("Unknown Error\n"), "not_reported");
+        assert_eq!(parse_persistence(""), "");
+        assert_eq!(parse_persistence("\n  \n"), "");
     }
 
     #[test]

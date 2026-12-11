@@ -16,8 +16,9 @@ use std::sync::{Arc, Mutex};
 use prost::Message;
 use serde_json::Value;
 use spark_pulse_helper::gpu_events::{
-    event_of, fault_reasons, register_all, watch, EventDriver, EventType, RawSets, Ring,
-    SetBuilder, State, Waited, KIND_THROTTLE, KIND_XID, RING_CAPACITY, SOURCE, STARTING,
+    event_of, fault_reasons, faults_at, register_all, watch, EventDriver, EventType, RawSets, Ring,
+    SetBuilder, State, Waited, KIND_THROTTLE, KIND_XID, REFLAP_WINDOW_MS, RING_CAPACITY, SOURCE,
+    STARTING,
 };
 use spark_pulse_helper::proto::{
     sensor_reply, sensor_request, FailureKind, HostEvent, ReadGpuEvents, SensorReply, SensorRequest,
@@ -87,6 +88,8 @@ struct Recorded {
     refuse: Vec<EventType>,
     /// The throttle mask to answer instead of the recorded one.
     mask: Option<u64>,
+    /// The performance state to answer instead of the recorded one.
+    pstate: Option<u32>,
     registered: Vec<EventType>,
 }
 
@@ -99,6 +102,7 @@ impl Recorded {
             waits,
             refuse: Vec::new(),
             mask: None,
+            pstate: None,
             registered: Vec::new(),
         }
     }
@@ -135,6 +139,9 @@ impl EventDriver for Recorded {
         answer(call(&self.f, "current_clocks_event_reasons")).map(|v| v["mask"].as_u64().unwrap())
     }
     fn performance_state(&self, _gpu: u32) -> Read1<u32> {
+        if let Some(p) = self.pstate {
+            return Ok(p);
+        }
         // The dump wrote the wrapper's variant name.
         const NAMES: [&str; 16] = [
             "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
@@ -283,11 +290,101 @@ fn a_clock_change_with_a_fault_is_one_event_until_the_faults_change() {
     assert_eq!(e.detail["pstate"], "P8");
     // The same faults on the next step say nothing new.
     assert_eq!(event_of(&d, &w, &mut faults, 8), None);
-    // Clear, then back: a second event.
+    // Clear, then back within the window: the same change (#508).
     d.mask = Some(0);
     assert_eq!(event_of(&d, &w, &mut faults, 9), None);
     d.mask = Some(0x40);
-    assert!(event_of(&d, &w, &mut faults, 10).is_some());
+    assert_eq!(event_of(&d, &w, &mut faults, 10), None);
+    // Clear, then back after the window: a second event.
+    d.mask = Some(0);
+    assert_eq!(event_of(&d, &w, &mut faults, 11), None);
+    d.mask = Some(0x40);
+    assert!(event_of(&d, &w, &mut faults, 11 + REFLAP_WINDOW_MS).is_some());
+}
+
+/// The mask an idle GB10 reported on both Sparks (#508): every 2-4 s a clock
+/// event, its reasons flipping between `sw_power_cap` and none.
+fn replay_flapping(d: &mut Recorded, cap: u64, pstate: u32) -> usize {
+    d.pstate = Some(pstate);
+    let w = Waited::Event {
+        gpu: Some(0),
+        kind: EventType::Clock,
+        xid: None,
+    };
+    let mut faults = HashMap::new();
+    let mut events = 0;
+    // Ten minutes, a reading every 3 s.
+    for step in 0..200i64 {
+        d.mask = Some(if step % 2 == 0 { cap } else { 0 });
+        if event_of(d, &w, &mut faults, 1_000_000 + step * 3_000).is_some() {
+            events += 1;
+        }
+    }
+    events
+}
+
+#[test]
+fn an_idle_gpu_parking_on_its_power_cap_records_nothing() {
+    let mut d = Recorded::new("gb10-spark-b-user.json");
+    assert_eq!(replay_flapping(&mut d, 0x1 | 0x4, 8), 0);
+    // Deeper idle states too.
+    assert_eq!(replay_flapping(&mut d, 0x4, 12), 0);
+    assert!(faults_at(0x4, Some(8)).is_empty());
+    assert!(faults_at(0x4, Some(15)).is_empty());
+}
+
+#[test]
+fn a_power_cap_under_load_is_a_fault_and_its_flapping_is_one_event() {
+    let mut d = Recorded::new("gb10-spark-b-user.json");
+    assert_eq!(faults_at(0x4, Some(0)), vec!["sw_power_cap"]);
+    assert_eq!(faults_at(0x4, Some(7)), vec!["sw_power_cap"]);
+    // A P-state that could not be read is not idle.
+    assert_eq!(faults_at(0x4, None), vec!["sw_power_cap"]);
+    // At P0 the cap is a fault, recorded once however often it flaps.
+    assert_eq!(replay_flapping(&mut d, 0x4, 0), 1);
+}
+
+#[test]
+fn a_power_cap_beside_another_fault_at_idle_is_still_a_fault() {
+    assert_eq!(
+        faults_at(0x4 | 0x40, Some(8)),
+        vec!["sw_power_cap", "hw_thermal_slowdown"]
+    );
+    assert_eq!(faults_at(0x40, Some(8)), vec!["hw_thermal_slowdown"]);
+}
+
+#[test]
+fn a_thermal_fault_at_p0_is_recorded_the_first_time() {
+    let mut d = Recorded::new("gb10-spark-b-user.json");
+    d.pstate = Some(0);
+    d.mask = Some(0x20); // sw_thermal_slowdown
+    let w = recorded_wait(&d.f);
+    let e = event_of(&d, &w, &mut HashMap::new(), 1).unwrap();
+    assert_eq!(e.kind, KIND_THROTTLE);
+    assert_eq!(e.detail["reasons"], "sw_thermal_slowdown");
+    assert_eq!(e.detail["pstate"], "P0");
+}
+
+#[test]
+fn a_different_fault_set_is_a_new_event_within_or_after_the_window() {
+    let mut d = Recorded::new("gb10-spark-b-user.json");
+    d.pstate = Some(0);
+    let w = recorded_wait(&d.f);
+    let mut faults = HashMap::new();
+    d.mask = Some(0x4);
+    assert!(event_of(&d, &w, &mut faults, 1_000).is_some());
+    d.mask = Some(0);
+    assert_eq!(event_of(&d, &w, &mut faults, 2_000), None);
+    // Another set, inside the window: a change all the same.
+    d.mask = Some(0x80); // hw_power_brake_slowdown
+    let e = event_of(&d, &w, &mut faults, 3_000).unwrap();
+    assert_eq!(e.detail["reasons"], "hw_power_brake_slowdown");
+    d.mask = Some(0);
+    assert_eq!(event_of(&d, &w, &mut faults, 4_000), None);
+    // Another again, after the window.
+    d.mask = Some(0x8); // hw_slowdown
+    let e = event_of(&d, &w, &mut faults, 4_000 + REFLAP_WINDOW_MS + 1).unwrap();
+    assert_eq!(e.detail["reasons"], "hw_slowdown");
 }
 
 #[test]

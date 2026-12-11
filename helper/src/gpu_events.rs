@@ -16,9 +16,15 @@
 //!   the cursor and the epoch, and a sensor restart is a new epoch.
 //! * **Xid is always an event** (`gpu.xid`, the code in `detail.xid`). A
 //!   pstate or clock change is one only when it comes with a throttle reason
-//!   that is a fault ([`FAULT_REASONS`]; `idle` is not one, #304), and only
-//!   when the set of faults changes, so a GPU held at its power cap for an hour
-//!   is one event and not one per clock step.
+//!   that is a fault ([`faults_at`]: [`FAULT_REASONS`]; `idle` is not one,
+//!   #304, and nor is `sw_power_cap` alone at an idle P-state, P8 or above,
+//!   #508), and only when the set of faults changes, so a GPU held at its
+//!   power cap for an hour is one event and not one per clock step.
+//! * **A fault that comes back within [`REFLAP_WINDOW_MS`] is the same
+//!   change** (#508). The last set reported per GPU is kept when the mask
+//!   reads empty, with when it went away; the same set returning inside the
+//!   window is not a new event. An idle GB10 parks on and off its cap every
+//!   2-4 s, which was one event per flip, about 1000 an hour.
 //! * **Not watching is said, never silence.** NVML that did not start, a GPU
 //!   that refused the Xid registration, a wait that failed: each is the
 //!   page's `unavailable`, so an empty ring is never read as "no errors".
@@ -56,6 +62,14 @@ pub const FAULT_REASONS: [&str; 5] = [
     "hw_thermal_slowdown",
     "hw_power_brake_slowdown",
 ];
+
+/// The first idle P-state: at P8 and above the GPU is parked, and a power cap
+/// alone there is the GPU sitting on its cap with nothing to run, not a fault.
+pub const IDLE_PSTATE: u32 = 8;
+
+/// A fault set that went away and comes back within this long is the same
+/// change, not a new event.
+pub const REFLAP_WINDOW_MS: i64 = 60_000;
 
 /// What an event before the watcher has started says.
 pub const STARTING: &str = "the GPU event watcher is starting";
@@ -416,13 +430,35 @@ pub fn fault_reasons(mask: u64) -> Vec<String> {
         .collect()
 }
 
+/// The faults in `mask` at performance state `pstate`: [`fault_reasons`],
+/// less `sw_power_cap` when it is the only one and the GPU is at an idle
+/// P-state. A P-state that could not be read is not idle.
+pub fn faults_at(mask: u64, pstate: Option<u32>) -> Vec<String> {
+    let faults = fault_reasons(mask);
+    let idle = pstate.is_some_and(|p| p >= IDLE_PSTATE);
+    if idle && faults.len() == 1 && faults[0] == "sw_power_cap" {
+        return Vec::new();
+    }
+    faults
+}
+
+/// The faults last reported on one GPU, and when they went away (`None`
+/// while they are still held).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LastFaults {
+    pub reasons: Vec<String>,
+    pub cleared_at_ms: Option<i64>,
+}
+
 /// The event one wait outcome is, if any. `faults` holds the faults last
-/// reported per GPU: a pstate or clock change is reported when that set
-/// changes to a non-empty one, and a change with none clears it.
+/// reported per GPU: a pstate or clock change is reported when the set
+/// changes to a non-empty one, unless it is the set last reported coming
+/// back within [`REFLAP_WINDOW_MS`] of going away. A change with none marks
+/// the set as gone and keeps it.
 pub fn event_of(
     driver: &dyn EventDriver,
     waited: &Waited,
-    faults: &mut HashMap<u32, Vec<String>>,
+    faults: &mut HashMap<u32, LastFaults>,
     time_unix_ms: i64,
 ) -> Option<HostEvent> {
     let Waited::Event { gpu, kind, xid } = waited else {
@@ -453,20 +489,37 @@ pub fn event_of(
             // a fault.
             let gpu = (*gpu)?;
             let mask = driver.clocks_event_reasons(gpu).ok()?;
-            let now = fault_reasons(mask);
+            let pstate = driver.performance_state(gpu).ok();
+            let now = faults_at(mask, pstate);
             if now.is_empty() {
-                faults.remove(&gpu);
+                if let Some(last) = faults.get_mut(&gpu) {
+                    last.cleared_at_ms.get_or_insert(time_unix_ms);
+                }
                 return None;
             }
-            if faults.get(&gpu) == Some(&now) {
-                return None;
+            if let Some(last) = faults.get_mut(&gpu) {
+                if last.reasons == now {
+                    let back_soon = last
+                        .cleared_at_ms
+                        .is_none_or(|at| time_unix_ms.saturating_sub(at) < REFLAP_WINDOW_MS);
+                    last.cleared_at_ms = None;
+                    if back_soon {
+                        return None;
+                    }
+                }
             }
-            faults.insert(gpu, now.clone());
+            faults.insert(
+                gpu,
+                LastFaults {
+                    reasons: now.clone(),
+                    cleared_at_ms: None,
+                },
+            );
             event.kind = KIND_THROTTLE.into();
             event.severity = 2;
             event.detail.insert("change".into(), kind.name().into());
             event.detail.insert("reasons".into(), now.join(","));
-            if let Ok(p) = driver.performance_state(gpu) {
+            if let Some(p) = pstate {
                 event.detail.insert("pstate".into(), format!("P{p}"));
             }
             Some(event)
