@@ -17,7 +17,7 @@ agent is now a static Rust binary that talks to a real Docker socket, and
 there is no honest way to inject a fake SDK client into it. Pretending
 otherwise — keeping a Python agent alive purely so this file had something
 controllable to drive — is exactly the second implementation
-``docs/transport-reexamined.md`` §5.1 measured at thirty divergences, and it
+``docs/design/transport-reexamined.md`` §5.1 measured at thirty divergences, and it
 would be a second implementation of the thing we *install*.
 
 So the agent's agreement with ``DockerService`` is established where it can
@@ -498,7 +498,7 @@ class TestImplementationsAreDistinct:
 
         Six of the fifteen methods had a behavioural test and nine had none,
         and twenty-seven of the thirty divergences
-        ``docs/transport-reexamined.md`` §5.1 found lived in the nine. Adding a
+        ``docs/design/transport-reexamined.md`` §5.1 found lived in the nine. Adding a
         method to :data:`NODE_SERVICE_METHODS` without exercising it here now
         fails, by name.
         """
@@ -964,7 +964,7 @@ class TestPullCancellation:
 
 # ── The nine methods that had no behavioural contract ───────────────────────
 #
-# `docs/transport-reexamined.md` §5.1 audited this seam method by method and
+# `docs/design/transport-reexamined.md` §5.1 audited this seam method by method and
 # found thirty semantic divergences across the fifteen interface methods, three
 # of them live bugs — and twenty-seven of the thirty in the nine methods
 # nothing here exercised. What follows closes that: every one of the fifteen is

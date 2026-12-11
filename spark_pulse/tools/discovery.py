@@ -6,7 +6,7 @@ launch-cluster.sh.
 
 Approach: uses psutil first, falls back to subprocess + /sys scanning.
 
-**Peer discovery over mDNS.** ``docs/cluster-agent-plan.md`` section 3.1 and
+**Peer discovery over mDNS.** ``docs/design/cluster-agent-plan.md`` section 3.1 and
 section 6: we publish our own ``_spark-pulse._tcp`` record carrying the node
 id, port and version rather than depending on ``_ssh._tcp`` and then guessing
 whether a responder is a Spark or an office printer — but we browse for both,

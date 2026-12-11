@@ -38,6 +38,17 @@ NOT_IN_SIDEBAR = {
     "_navbar.md",
 }
 
+#: Stubs left at a page's old path so an outside link still lands somewhere.
+#: Nothing in the site links to them on purpose; each must point at design/.
+MOVED = {
+    "native-runtime-plan.md",
+    "cluster-agent-plan.md",
+    "rank-state-transport.md",
+    "transport-reexamined.md",
+    "health-history.md",
+    "cluster-evidence.md",
+}
+
 
 def pages() -> list[Path]:
     return sorted(p for p in DOCS.rglob("*.md") if ".git" not in p.parts)
@@ -95,7 +106,18 @@ def main() -> int:
     orphans = [
         p.relative_to(DOCS)
         for p in pages()
-        if p not in linked and p.name not in NOT_IN_SIDEBAR
+        if p not in linked
+        and p.name not in NOT_IN_SIDEBAR
+        and str(p.relative_to(DOCS)) not in MOVED
+    ]
+    stubs = [
+        name
+        for name in sorted(MOVED)
+        if not (DOCS / name).exists()
+        or not any(
+            resolve(DOCS / name, target) == DOCS / "design" / name
+            for target in targets(DOCS / name)
+        )
     ]
 
     if broken:
@@ -108,7 +130,12 @@ def main() -> int:
             print(f"  {item}")
         print("\nAdd them to docs/_sidebar.md, or link them from a page that is there.")
 
-    if broken or orphans:
+    if stubs:
+        print(f"\n{len(stubs)} moved page(s) without a stub pointing at design/:")
+        for item in stubs:
+            print(f"  {item}")
+
+    if broken or orphans or stubs:
         return 1
 
     print(f"docs: {len(pages())} pages, every link resolves")

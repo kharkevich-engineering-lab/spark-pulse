@@ -1036,7 +1036,7 @@ class TestTheApiIsDialledOnRankZerosNode:
 
 # ── Rank state: three answers, not two, and none of them serial ──────────────
 #
-# `docs/rank-state-transport.md` measured all of this on a real GB10 and found
+# `docs/design/rank-state-transport.md` measured all of this on a real GB10 and found
 # two defects at the peer boundary that do not exist on the control node.
 # §2.4: `docker inspect` exits 1 both for a container that is not there and
 # for a daemon that is not there, so a peer whose Docker had died reported its

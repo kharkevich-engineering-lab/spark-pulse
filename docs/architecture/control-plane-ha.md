@@ -233,7 +233,7 @@ The state moved into the database, in every mode (SQLite included, one code path
 - **#286**: `auth._pending_states` and `_return_to` became `auth_pending`, `oauth._pending` became `oauth_pending` and the MCP task store became `mcp_tasks`. See *What #285 and #286 implement*.
 - **#288**: a registry on one node is another singleton; `registry.host: control` in HA means the leader's machine, which moves, so HA defaults it to `off` or a named node.
 - **#277, #279**: `schedulable=false` and `agent: off` as above.
-- **#290** (docs): the PostgreSQL requirement and synchronous replication, SQLite never on shared storage, upgrade order (standbys first, leader last, the API additive across a minor version, because a standby serves its own UI), the balancer health check, cluster key backup, the database as the single point of failure, and this matrix. It also replaces the "no leader election" fencing text in [the agent page](agent.md) and in [the cluster agent plan](../cluster-agent-plan.md).
+- **#290** (docs): the PostgreSQL requirement and synchronous replication, SQLite never on shared storage, upgrade order (standbys first, leader last, the API additive across a minor version, because a standby serves its own UI), the balancer health check, cluster key backup, the database as the single point of failure, and this matrix. It also replaces the "no leader election" fencing text in [the agent page](agent.md) and in [the cluster agent plan](../design/cluster-agent-plan.md).
 - **#291** (tests): PgBouncer in transaction mode against the lease, a lease rollback, an agent restart beside a zombie, a login split across replicas.
 
 ## Repairing a damaged term

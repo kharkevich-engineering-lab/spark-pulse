@@ -1,7 +1,7 @@
 /** The pre-flight result, in the deploy preview.
  *
  * This is where an operator decides, so this is where the answer belongs.
- * `docs/cluster-agent-plan.md` section 8 asks for diagnostics rather than
+ * `docs/design/cluster-agent-plan.md` section 8 asks for diagnostics rather than
  * mysteries, and the whole point of the panel is that a problem arrives with
  * its node and its remedy attached rather than as a colour.
  *

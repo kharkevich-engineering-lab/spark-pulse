@@ -4,7 +4,7 @@
 // plane*, so the control plane listens on exactly one inbound port rather than
 // one per node, identity is authenticated once per connection, and heartbeat
 // liveness and command-channel liveness become the same fact
-// (docs/cluster-agent-plan.md §3.2).
+// (docs/design/cluster-agent-plan.md §3.2).
 //
 // The load-bearing rule of this file: **command outcomes travel as payload,
 // never as a gRPC status.** Every operation answers with a CommandResult whose

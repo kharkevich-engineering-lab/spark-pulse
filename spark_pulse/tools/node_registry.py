@@ -1,6 +1,6 @@
 """The node registry — the persisted set of machines this control plane knows.
 
-Step one of ``docs/cluster-agent-plan.md`` section 7: *"Node registry including
+Step one of ``docs/design/cluster-agent-plan.md`` section 7: *"Node registry including
 the control node itself, populated from the existing discovery code."* Before
 this module the cluster page had two free-text IP boxes whose contents vanished
 on refresh, and nothing about a node survived a restart.

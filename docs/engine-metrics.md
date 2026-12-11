@@ -5,8 +5,7 @@ Prometheus endpoint and keeps a short window of it in memory. This page says
 what that window contains, what it deliberately does not contain, and where to
 go when a short window is not enough.
 
-Evidence for every claim below is in `docs/health-history.md` on the
-`docs/health-history-sources` branch, which cites file and line.
+Why it was built this way is the design record [Health history](design/health-history.md).
 
 ## What is collected
 
@@ -85,8 +84,8 @@ The audio kinds are read the same way, by engine:
 The hint on "running" names pictures, clips, phrases and songs: an engine
 that makes one at a time may count the ones waiting their turn.
 
-`GET /api/deployments/{id}/metrics` returns the window. The Runs page
-shows the newest reading as a row of gauges and the window behind them as
+`GET /api/deployments/{id}/metrics` returns the window (MCP
+`get_deployment_metrics`). A run's page, on its Overview tab, shows the newest reading as a row of gauges and the window behind them as
 sparklines.
 
 ## What is deliberately not collected
@@ -98,7 +97,7 @@ policy, no migration and no corruption-recovery path — because there is nothin
 on disk to recover. If you want to know what happened last Tuesday, see
 [Longer than an hour](#longer-than-an-hour).
 
-**No percentiles.** Neither engine exposes a pre-computed percentile. Every
+**No percentiles.** No mapped engine exposes a pre-computed percentile. Every
 latency they publish is a cumulative histogram (`_bucket`/`_sum`/`_count`), and
 a p95 requires `histogram_quantile` over a *range* of scrapes. Deriving one
 from a bucket midpoint would be making up a number, so the histograms are not
@@ -144,19 +143,18 @@ sentence in `detail`, and the UI prints the sentence. The reasons:
 
 None of these ever appends a placeholder reading.
 
-## Known gap: SGLang publishes nothing
+## SGLang and `--enable-metrics`
 
 SGLang mounts `/metrics` only when the server is launched with
-`--enable-metrics`; without it `add_prometheus_middleware` is never called and
-the route does not exist. **The bundled SGLang engine spec does not pass that
-flag**, so an SGLang deployment made today publishes no metrics at all.
-
-That spec lives in a different repository —
-`spark-pulse-engine`, `engines/sglang/engine.yaml` — so it cannot be fixed from
-here. Until it is, Spark Pulse reports the `not_enabled` reason with an
-explanation rather than showing an empty chart. The check is made against the
-deployment's own rendered launch command, so the day the spec adds the flag
-this stops reporting a problem with no change on this side.
+`--enable-metrics`; without it the route does not exist. The engine index's
+SGLang specs (`spark-pulse-engine`, `engines/sglang/engine.yaml` and its
+variants) pass the flag in their `serve` line, so a run made from them is
+charted. A run launched without it — an older index, an override index, a
+fork's spec — reports `not_enabled` with an explanation rather than an empty
+chart. The check reads the run's own rendered launch command, so it follows
+whatever spec the run was made from.
+Simulation's generic `sglang` spec (`spark_pulse/mock/engines/sglang.yaml`)
+omits the flag on purpose, so that path stays exercised.
 
 vLLM needs no such flag: its Prometheus endpoint is mounted on the same app as
 the API and is on by default (`--disable-log-stats` turns it off).

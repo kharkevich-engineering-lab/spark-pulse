@@ -1,7 +1,7 @@
 """Peer discovery: scoped to real interfaces, and never fatal.
 
 Two properties are load-bearing and both come out of the Spark test recorded in
-``docs/cluster-agent-plan.md`` section 6. Announcing and browsing must be
+``docs/design/cluster-agent-plan.md`` section 6. Announcing and browsing must be
 restricted to real interfaces, because browsing everything announced the
 service on the docker bridge and on a veth pair. And discovery must degrade to
 an empty list rather than raising, because manual entry has to keep working

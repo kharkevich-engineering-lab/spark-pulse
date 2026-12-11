@@ -18,7 +18,7 @@ The one property worth preserving from the old transport is preserved, and it
 is the important one: **every node has its own Docker.** When all nodes read
 one daemon, an answer for the wrong node is indistinguishable from the right
 answer, which is how thirteen call sites came to query the control node while
-claiming to reach a worker (``docs/transport-reexamined.md`` §5.1). Here, a
+claiming to reach a worker (``docs/design/transport-reexamined.md`` §5.1). Here, a
 node that answers for another node answers with the wrong containers, loudly.
 
 Only the resolver differs from the real module. Everything else — the node

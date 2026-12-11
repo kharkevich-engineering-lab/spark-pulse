@@ -74,7 +74,7 @@ LOOPBACK_ADDRESSES = frozenset(
 #: This is a *liveness* timeout, not a work timeout, and the two want very
 #: different numbers. A node that is up answers an inspect in tens of
 #: milliseconds — 28.7 ms measured on a GB10 over a warm connection
-#: (``docs/rank-state-transport.md`` §1.1). A node that is gone answers never,
+#: (``docs/design/rank-state-transport.md`` §1.1). A node that is gone answers never,
 #: and the only thing a long wait buys is the wait: one silent node used to
 #: cost a full ten seconds on every probe, nine consecutive times over ninety
 #: seconds, and the poller learned nothing in between (§2.1). Three seconds is
@@ -635,7 +635,7 @@ class NoAgent(LookupError):
 
     A named error rather than a fallback. The alternative — quietly using the
     control plane's own Docker daemon when a node cannot be reached — is not
-    hypothetical: ``docs/transport-reexamined.md`` §5.1 found thirteen call
+    hypothetical: ``docs/design/transport-reexamined.md`` §5.1 found thirteen call
     sites doing exactly that, and every one of them read plausible answers off
     the wrong machine.
     """

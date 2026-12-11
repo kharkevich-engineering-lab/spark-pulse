@@ -1,6 +1,6 @@
 """The certificate authority, SPIFFE identities, and the trust-bundle pin.
 
-Everything here follows ``docs/cluster-agent-plan.md`` §3.1-3.2:
+Everything here follows ``docs/design/cluster-agent-plan.md`` §3.1-3.2:
 
 * **The CA key never leaves the control node.** A node generates its own key
   and sends a CSR; only the public half ever crosses a wire. This is the one

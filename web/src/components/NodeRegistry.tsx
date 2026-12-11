@@ -2,7 +2,7 @@
  *
  * The Cluster page used to ask for a head IP and a comma-separated list of
  * worker IPs in free text, and threw both away on refresh. This is the table
- * `docs/cluster-agent-plan.md` section 8 asks for: each node's name, address,
+ * `docs/design/cluster-agent-plan.md` section 8 asks for: each node's name, address,
  * the interfaces we derived rather than guessed, whether it is the control
  * plane, and its state — with adding and removing.
  *

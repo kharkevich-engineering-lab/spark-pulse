@@ -34,14 +34,31 @@ All scripts live in `scripts/` and are executable (`chmod +x`).
 | Script | Mode | Hot-reload | Frontend | Auth | Use Case |
 |---|---|---|---|---|---|
 | [run-dev-server.sh](#run-dev-serversh) | Simulation | ✅ | Vite dev server | None | Full dev (frontend + backend, no auth) |
-| [run-dev-oidc.sh](#run-dev-oidcsh) | Simulation | ✅ | Backend serves built UI | Mock OIDC | Backend + SSO dev (frontend on backend) |
-| [run-dev-oidc-full.sh](#run-dev-oidc-fullsh) | Simulation | ✅ | Backend serves built UI | Mock OIDC | Full dev with backend reload |
+| [run-dev-oidc.sh](#run-dev-oidcsh) | Real tools | ✅ | Backend serves built UI (build it first) | Mock OIDC | SSO dev against this machine |
+| [run-dev-oidc-full.sh](#run-dev-oidc-fullsh) | Real tools | ✅ | Builds the UI if missing | Mock OIDC | The same, from a fresh checkout |
 | [run-backend.sh](#run-backends) | Simulation | ✅ | — | Forced off | Backend only (API testing, screenshots, `localhost:8100`) |
 | [run-production.sh](#run-productionsh) | Production | ❌ | Built UI bundled | Configurable | Real environment (production mode) |
 | [build-ui.sh](#build-uish) | N/A | N/A | N/A | N/A | Build frontend bundle only |
 | [release.sh](#releasesh) | N/A | N/A | N/A | N/A | Bump version and build distributable |
 | [native-deploy-check.sh](#native-deploy-checksh) | Production | N/A | — | N/A | Verify the native deploy path on a real Spark |
 | [run-e2e-tests.sh](#run-e2e-testssh) | Simulation | ❌ | Built UI, served by the backend | Forced off | Run the Playwright end-to-end suite |
+
+The rest of `scripts/` builds and checks the node side, and is what CI runs:
+
+| Script | What it does |
+|---|---|
+| `build-agent.sh` | Builds the static musl agent for `TARGET` (default `aarch64-unknown-linux-musl`) in a podman or docker container, natively only, into `spark_pulse/agent/bin/`. |
+| `build-helper.sh` | Builds the glibc helper on `ubuntu:22.04` for `TARGET` (default `aarch64-unknown-linux-gnu`), then runs `check-helper-binary.sh` on it. |
+| `build-helper-ebpf.sh` | Compiles the helper's BPF objects into `helper/ebpf/prebuilt/`. |
+| `check-helper-binary.sh` | Fails on a `GLIBC_` symbol above 2.35 or a `libnvidia-ml`/`libbpf` `NEEDED` entry. |
+| `check-helper-no-test-roots.sh` | Fails when a release-profile helper carries a test trust root. |
+| `test-helper-sandbox.sh` | Runs every helper action's `dry-run` under its unit's sandbox and restarts each unit (CI job `helper-sandbox`; needs systemd and sudo). |
+| `generate-proto.sh` | Regenerates the committed agent and helper protocol stubs; `tests/test_generate_proto.py` fails on a stale one. |
+| `export-tuning-catalogue.py` | Writes the node-tuning catalogue the helper embeds (`helper/catalogue/tunings.json`). |
+| `helper-trust.py` | The offline tool for the helper's signing keys and certificates. |
+| `check-agent-only.sh` | Runs `tests/test_no_local_operations.py` and prints what is still allowed to act on this machine, and why. |
+| `check-docs-links.py` | Fails on a broken link in `docs/` or a page nothing links to. |
+| `start-pgbouncer-ci.sh` | Starts PgBouncer in front of CI's PostgreSQL for the topology tests. |
 
 ---
 
@@ -63,7 +80,7 @@ All scripts live in `scripts/` and are executable (`chmod +x`).
 - Frontend: http://localhost:3000 (proxies API calls to backend)
 - Backend API docs: http://localhost:8100/docs
 
-The script creates the Python venv and installs frontend dependencies if missing.
+The script creates the Python venv and installs frontend dependencies if missing, builds the UI once, and turns benchmarking on (`SPARK_PULSE_BENCHMARKING_ENABLED=true`) so the Benchmarks tab of Runs is there.
 
 ---
 
@@ -103,7 +120,11 @@ Every simulated node is a DGX Spark unless told otherwise. `SPARK_PULSE_SIM_PROF
 
 - Starts **mock OIDC provider** on port **9400**
 - Creates `~/.config/spark-pulse/settings.json` and `secrets.json` with dev credentials
-- Starts **backend** in simulation mode with auth enabled, serves built UI on port **8100**
+- Starts **backend** with auth enabled on port **8100**, serving the built UI (`spark_pulse/ui/`, so build it first)
+
+Neither OIDC script sets `SIMULATION_MODE`, so the backend runs the real tools against this machine. Prefix it with `SIMULATION_MODE=1` to work against the simulated cluster.
+
+Both scripts overwrite `~/.config/spark-pulse/settings.json` and `secrets.json` with the dev values. `run-backend.sh` and `run-e2e-tests.sh` force auth off, so those files do not leak into them.
 
 ```bash
 ./scripts/run-dev-oidc.sh
@@ -127,7 +148,7 @@ Press `Ctrl+C` — the script cleans up all background processes (OIDC mock + ba
 **Best for:** Full-stack development with OIDC auth and hot-reload on the backend.
 
 This script is similar to `run-dev-oidc.sh` but:
-- Also creates the Python venv from scratch
+- Creates the Python venv if missing, as the other one does
 - Rebuilds frontend if `spark_pulse/ui/` is missing
 - Waits for all services to be ready before printing the startup banner
 
@@ -159,42 +180,29 @@ Starts the backend in **production mode** — real tools (no simulation), bundle
 
 `--workers` must be 1: several workers are several control planes on one database, each with its own agent hub and background loops, and both this script and `spark-pulse start` refuse anything else. Replicas are separate processes on PostgreSQL with a cluster key, and one of them leads at a time. In simulation (dev server, e2e, screenshots) a second process on the same database file is allowed on purpose and runs without the lease.
 
-**Authentication:** Production auth mode is determined by your `settings.json`/`secrets.json` configuration or environment variables.
-
-```bash
-# Enable OIDC in production
-SPARK_PULSE_AUTH_ENABLED=true spark-pulse start
-```
-
-> **Note:** In-memory token storage does not survive server restarts. For production deployments with persistent sessions, consider a Redis-backed token store.
+It binds `127.0.0.1`. Authentication comes from `settings.json`/`secrets.json` or the environment; see [Authentication](authentication.md). Sessions are database rows and survive a restart.
 
 ---
 
 ## The deployment runtime
 
-There is one: **native**. Spark Pulse drives Docker itself — it starts an idle
-container from the engine's image, applies the recipe's mods over `docker
-exec`, execs the rendered launch script with its output redirected to PID 1's
-stdout (so `docker logs` carries it), and waits on the engine's readiness
-endpoint. A deployment of N nodes is the same path, one container per rank.
+There is one: **native**, through the Docker run backend. Each node's agent
+drives Docker on that node: it starts an idle container from the engine's
+image, applies the recipe's mods, execs the rendered launch script with its
+output redirected to PID 1's stdout (so `docker logs` carries it), and the
+control plane waits on the engine's readiness endpoint. A run of N nodes is
+the same path, one container per rank. See
+[Architecture](architecture/overview.md) for the layers.
 
-There was a second runtime once — fork a script out of a checkout on disk,
-track a PID, SIGTERM the process group — and `runtime` was the setting that
-chose between them. It is a constant now: `/api/config` and `/api/settings`
-report it so an operator can see what runs, nothing reads it to decide a path,
-and no value in settings.json or the environment changes it. Deployment
-*records* still carry a `runtime` field, which is a note about how a run was
-made.
-
-A deployment made by the removed runner before an upgrade is not abandoned: it
-is still listed, its log file is still readable, and stopping it still signals
-the PID it recorded. It simply cannot be recreated — redeploy it natively.
-Startup names any such deployment that is still running.
+`runtime` is a constant: `/api/config` and `/api/settings` report it, nothing
+reads it to decide a path, and no setting changes it. Records also carry
+`backend` (`docker`) and `intent_hash`.
 
 `POST /api/deployments/plan` is the dry run: it resolves the
 engine, image ref, model, mods, port, rendered command and container profile
-without starting anything. The Deploy drawer's **Preview** button and the
-`plan_deployment` MCP tool both call it.
+without starting anything. The deploy dialog's **Preview** and the
+`plan_deployment` MCP tool both call it; `POST /api/deployments/plan/kubernetes`
+renders the same run as manifests and applies nothing.
 
 ### `./scripts/native-deploy-check.sh`
 
@@ -215,7 +223,7 @@ non-zero after printing the deployment's log tail.
 
 **Prerequisites on the Spark:**
 
-- spark-pulse running with `runtime: native` (the script refuses otherwise)
+- spark-pulse running (the script checks that `/api/config` reports `runtime: native`)
 - the engine image pulled and the recipe's model already in the local catalogue
 - `curl` and `jq` on `PATH`
 
@@ -315,34 +323,11 @@ This script:
 2. Updates the version in `pyproject.toml`
 3. Runs `python3 -m build` to create `dist/` artifacts
 
-### Testing v2 on a cluster
+### Branches and releases
 
-The `v2` branch (the run-backend work, #175) is never released: it does not go to PyPI and is not merged into `main`. To run it on real hardware, `.github/workflows/v2-build.yml` builds a wheel on every push to `v2` with the same steps as a release (both agents, the UI) and keeps it as a workflow artifact named `spark-pulse-v2-wheel` for 30 days. Its version is `2.0.0.dev<run>+v2.<sha>`, so `/version` and every agent say which commit is running.
+Feature PRs go to `next`; a batch is merged from `next` into `main` in one PR, and a push to `main` runs `release.yml`: semantic-release works out the version, the agents and helpers are built natively per architecture, `release.sh` builds the wheel with them, and it is published to PyPI. `release.sh` refuses to build a wheel without both agent binaries. Never hand-edit the version in `pyproject.toml`.
 
-**Only the control node is installed by hand.** On a two-Spark cluster that is the Spark running the `spark-pulse` service; the other Spark runs only an agent (a systemd unit pointing at `~/…/current/bin/spark-pulse-agent`), and nothing is installed on it.
-
-1. Back up `~/.config/spark-pulse/` on the control node (settings, secrets, the database, the CA and node certificates). v2 has not changed the database so far, but it is the branch where that will happen.
-2. Get the wheel. Download it on any machine with `gh` signed in and copy it to the control node, or run this there:
-
-   ```bash
-   gh run download --repo kharkevich-engineering-lab/spark-pulse \
-     "$(gh run list --repo kharkevich-engineering-lab/spark-pulse --workflow v2-build.yml --branch v2 --status success --limit 1 --json databaseId -q '.[0].databaseId')" \
-     -n spark-pulse-v2-wheel -D /tmp/spark-pulse-v2
-   ```
-
-3. Install it into the Python the service runs, not whatever `python3` is first on the path. `spark-pulse install` wrote that interpreter into the unit's `ExecStart`:
-
-   ```bash
-   systemctl --user cat spark-pulse.service | grep ExecStart   # drop --user for a system install
-   /path/from/ExecStart/python -m pip install /tmp/spark-pulse-v2/*.whl
-   systemctl --user restart spark-pulse.service
-   ```
-
-   The restart moves the control node's own agent too: it runs as a child of the control-plane process, from the package. Running engine containers are Docker's, not the service's, and survive the restart; startup recovery adopts them again from their labels.
-4. The peer follows on its own. Every peer agent reports the SHA-256 of its binary on each heartbeat; every 5 minutes, with `agent_auto_update` on (the default), the control plane sends a connected peer whose digest is not the wheel's agent for that peer's architecture the new bundle over its stream, and the agent stages it, checks it runs, repoints `current` and restarts itself. The v2 agent is a different binary even where its Rust is unchanged (the version is compiled in), so the peer is moved. To skip the wait, use **Update agent** on the node in Fleet. A peer that is offline is moved at the first sweep after it reconnects.
-5. Check: `/version` on the control node and the agent version on each node in Fleet say `2.0.0.dev…+v2.<sha>`.
-
-To go back, install the release into the same Python (`… -m pip install spark-pulse==<version>`) and restart; the comparison is by digest, not by which version is newer, so the peer is moved back the same way.
+To try a build on hardware before it is released, build the wheel the way `release.sh` does (both agents in `spark_pulse/agent/bin/`) and install it into the Python the control node's service runs (the interpreter in the unit's `ExecStart`), then restart the service. The control node's agent moves with the package; peers are moved by the agent auto-update. [Upgrades](guide/upgrades.md) has the order.
 
 Each node gets the agent for its own architecture (#170): the installer reads `uname -m` over SSH, and an update reads the platform the agent reports (`linux/arm64` · `linux/amd64`). The wheel carries both `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-musl`, and an agent too old to report a platform is taken to be a Spark, as every one of them was. Any other architecture is refused before anything is shipped.
 
@@ -373,3 +358,5 @@ Environment variables > ~/.config/spark-pulse/settings.json > config.yaml
 | `mcp_enabled` | bool | `true` | Enable MCP server |
 | `deploy_ready_timeout_seconds` | int | `900` | How long a native deploy waits for the engine's readiness endpoint |
 | `simulation_mode` | bool | *(env only)* | Set `SIMULATION_MODE=1` to mock tools |
+
+The full list is [Configuration](reference/configuration.md).

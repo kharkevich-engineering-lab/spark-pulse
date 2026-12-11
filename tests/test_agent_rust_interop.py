@@ -12,7 +12,7 @@ This is also where the cost of the rewrite is kept honest. The Rust agent is
 a second implementation of the node half of the protocol — the Python one is
 being retired, but until it is gone both exist — and a second implementation
 that is not driven by the same tests as the first is exactly the arrangement
-`docs/transport-reexamined.md` §5.1 measured at thirty divergences. So the
+`docs/design/transport-reexamined.md` §5.1 measured at thirty divergences. So the
 Rust agent is tested through the control plane's own API, not through a Rust
 mock of it.
 """
