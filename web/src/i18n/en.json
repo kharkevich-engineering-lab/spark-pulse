@@ -1385,6 +1385,14 @@
     "copyCurlTranscriptionTitle": "Copy a ready-to-run snippet: speech.wav sent to /v1/audio/transcriptions and the text printed (needs jq; a recogniser served as a chat model answers its chat API instead)",
     "copyCurlMusic": "Copy a snippet that asks this run for a song",
     "copyCurlMusicTitle": "Copy a ready-to-run snippet: a short song from two lines of lyrics and a style, saved as song.wav (a song takes minutes)",
+    "decisionState": "My card was charged twice for order 4471, please refund the extra payment.",
+    "decisionQuestion": "Which team should answer this message?",
+    "decisionBilling": "Payments and refunds",
+    "decisionTech": "Technical problems",
+    "decisionDelivery": "Delivery",
+    "decisionClaim": "The customer is asking for money back.",
+    "copyCurlDecision": "Copy a curl that asks this run two questions about a message",
+    "copyCurlDecisionTitle": "Copy a ready-to-run curl: a choice and a yes/no question about one support message, answered with probabilities",
     "copyCurlSongJobTitle": "Copy a ready-to-run snippet: a 30 s song job released, polled until it is done and saved as song.wav (needs jq; the first song loads the models and takes longer)"
   },
   "library": {

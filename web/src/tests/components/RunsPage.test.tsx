@@ -610,6 +610,8 @@ describe("RunsPage row", () => {
     expect(curlKind("music")).toBe("music");
     expect(curlKind("music", "vllm-omni")).toBe("music");
     expect(curlKind("music", "ace-step")).toBe("song-job");
+    expect(curlKind("decision")).toBe("decision");
+    expect(curlKind("decision", "laya")).toBe("decision");
     expect(curlKind("hologram")).toBeNull();
   });
 
@@ -618,6 +620,7 @@ describe("RunsPage row", () => {
     ["embedding", "Copy a curl that asks this run for an embedding", "/v1/embeddings "],
     ["video", "Copy a snippet that asks this run for a short clip", "/v1/videos; "],
     ["music", "Copy a snippet that asks this run for a song", "/v1/audio/speech "],
+    ["decision", "Copy a curl that asks this run two questions about a message", "/v1/systemone "],
   ])("copies a curl for what an %s run serves", async (serves, label, path) => {
     const run = deployment({ id: `kind-${serves}`, name: `${serves} job`, port: 8000, model: "org/model", serves });
     vi.mocked(fetchDeployments).mockResolvedValue([run]);
@@ -631,6 +634,19 @@ describe("RunsPage row", () => {
     expect(command).toContain(`http://${window.location.hostname}:8000${path}`);
     expect(command).toContain(serves === "video" ? "'model=org/model'" : '"model":"org/model"');
     expect(command).not.toContain("chat/completions");
+  });
+
+  it("asks a decision run typed questions about one state and reads the probabilities", () => {
+    const t = (key: string) => key;
+    const command = curlExample("http://h:30000/v1", "Cloudflare/clef-flash", t, () => 0, "decision");
+    expect(command.startsWith("curl -s http://h:30000/v1/systemone ")).toBe(true);
+    const body = JSON.parse(command.match(/-d '(.*)' \| jq/)![1]);
+    expect(body.model).toBe("Cloudflare/clef-flash");
+    expect(body.state).toBe("runs.decisionState");
+    expect(body.questions.team.type).toBe("choice");
+    expect(Object.keys(body.questions.team.criteria)).toEqual(["billing", "tech", "delivery"]);
+    expect(body.questions.refund).toEqual({ type: "noul", instructions: "runs.decisionClaim" });
+    expect(command.endsWith("| jq .answers")).toBe(true);
   });
 
   it("offers the endpoint and no curl for a kind it has no request for", async () => {

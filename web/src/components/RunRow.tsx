@@ -136,9 +136,10 @@ export type CurlKind =
   | "speech"
   | "transcription"
   | "music"
-  | "song-job";
+  | "song-job"
+  | "decision";
 
-const SERVED: readonly string[] = ["embedding", "image", "video", "speech", "transcription", "music"];
+const SERVED: readonly string[] = ["embedding", "image", "video", "speech", "transcription", "music", "decision"];
 
 /** Which example a run's `serves` gets; absent is chat, as everywhere. Music
  *  on ACE-Step is asked as a job; on vLLM-Omni through the speech API. */
@@ -165,7 +166,9 @@ export function curlKind(serves?: string | null, engine?: string | null): CurlKi
  *  names none). Transcription sends `speech.wav` back, so the two examples
  *  make a round trip. Music on vLLM-Omni is the speech API with lyrics as the
  *  input and the style as instructions; on ACE-Step it is a job, released,
- *  polled and fetched, like a clip. */
+ *  polled and fetched, like a clip. A decision run is asked two typed
+ *  questions about one support message, a choice and a statement, and its
+ *  answer is probabilities. */
 export function curlExample(
   url: string,
   model: string,
@@ -221,6 +224,27 @@ export function curlExample(
       `[ -n "$F" ] && [ "$F" != null ] && curl -s "$B$F" -o song.wav`,
       `echo "$R" | jq .status`,
     ].join("; ");
+  }
+  if (kind === "decision") {
+    // A System 1 model answers typed questions about a state with
+    // probabilities, over a Jev-shaped body; nothing is generated.
+    const body = {
+      model,
+      state: t("runs.decisionState"),
+      questions: {
+        team: {
+          type: "choice",
+          instructions: t("runs.decisionQuestion"),
+          criteria: {
+            billing: t("runs.decisionBilling"),
+            tech: t("runs.decisionTech"),
+            delivery: t("runs.decisionDelivery"),
+          },
+        },
+        refund: { type: "noul", instructions: t("runs.decisionClaim") },
+      },
+    };
+    return `${post("systemone", body)} | jq .answers`;
   }
   if (kind === "image") {
     const body = {
@@ -285,6 +309,7 @@ const CURL_LABELS: Record<CurlKind, [label: string, title: string]> = {
   transcription: ["runs.copyCurlTranscription", "runs.copyCurlTranscriptionTitle"],
   music: ["runs.copyCurlMusic", "runs.copyCurlMusicTitle"],
   "song-job": ["runs.copyCurlMusic", "runs.copyCurlSongJobTitle"],
+  decision: ["runs.copyCurlDecision", "runs.copyCurlDecisionTitle"],
 };
 
 /** A curl that asks the run for what it serves, copied in one click. */

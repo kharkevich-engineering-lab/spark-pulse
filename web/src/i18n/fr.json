@@ -1385,6 +1385,14 @@
     "copyCurlTranscriptionTitle": "Copier un extrait prêt à lancer : speech.wav envoyé à /v1/audio/transcriptions et le texte affiché (nécessite jq ; un modèle de reconnaissance servi comme modèle de chat répond plutôt à son API de chat)",
     "copyCurlMusic": "Copier un extrait qui demande une chanson à cette exécution",
     "copyCurlMusicTitle": "Copier un extrait prêt à lancer : une courte chanson à partir de deux vers et d'un style, enregistrée dans song.wav (une chanson prend plusieurs minutes)",
+    "decisionState": "Ma carte a été débitée deux fois pour la commande 4471, merci de rembourser le paiement en trop.",
+    "decisionQuestion": "Quelle équipe doit répondre à ce message ?",
+    "decisionBilling": "Paiements et remboursements",
+    "decisionTech": "Problèmes techniques",
+    "decisionDelivery": "Livraison",
+    "decisionClaim": "Le client demande à être remboursé.",
+    "copyCurlDecision": "Copier un curl qui pose deux questions sur un message à cette exécution",
+    "copyCurlDecisionTitle": "Copier un curl prêt à lancer : un choix et une question oui/non sur un message au support, avec des probabilités en réponse",
     "copyCurlSongJobTitle": "Copier un extrait prêt à lancer : une tâche de chanson de 30 s lancée, suivie jusqu'à la fin et enregistrée dans song.wav (nécessite jq ; la première chanson charge les modèles et prend plus de temps)"
   },
   "library": {
