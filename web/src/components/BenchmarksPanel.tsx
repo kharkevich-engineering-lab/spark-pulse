@@ -33,6 +33,7 @@ import {
   Th,
   THead,
   Tr,
+  useSort,
 } from "@/ui";
 import {
   BarChart3,
@@ -325,6 +326,71 @@ const LABELLED_METRICS = new Set([
   "batch_seconds_p50",
   "batch_seconds_p95",
 ]);
+
+/** The number a summary cell shows, for sorting: the first figure in it, or
+ *  null for a dash. "4.8–4.9 s" sorts as 4.8, "1024x1024" as 1024. Pure. */
+export function cellNumber(text: string): number | null {
+  if (text === DASH) return null;
+  const found = text.replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
+  return found ? Number(found[0]) : null;
+}
+
+/** One kind's table in the summary, each column sorted on a click on its title. */
+function SummaryTable({
+  kind,
+  heading,
+  rows,
+  engineOf,
+}: {
+  kind: Kind;
+  heading: React.ReactNode;
+  rows: [string, BenchmarkResult][];
+  engineOf: (bench: BenchmarkResult) => string | null;
+}) {
+  const { t } = useI18n();
+  const columns: Record<string, (row: [string, BenchmarkResult]) => number | string | Date | null> = {
+    model: ([, bench]) => bench.recipe_name || bench.recipe_id,
+    benchmarked: ([, bench]) => (bench.started_at ? new Date(bench.started_at) : null),
+  };
+  for (const column of COLUMNS[kind]) {
+    columns[column.label] = ([, bench]) => cellNumber(column.cell(bench.results as Results, t));
+  }
+  const { sorted, sortable } = useSort(rows, columns);
+  return (
+    <section className="space-y-2" data-testid={`summary-${kind}`}>
+      {heading}
+      <Table>
+        <THead>
+          <Th {...sortable("model")}>{t("benchmarking.colModel")}</Th>
+          {COLUMNS[kind].map((column) => (
+            <Th key={column.label} numeric {...sortable(column.label)}>
+              {t(column.label)}
+            </Th>
+          ))}
+          <Th {...sortable("benchmarked")}>{t("benchmarking.colBenchmarked")}</Th>
+        </THead>
+        <tbody>
+          {sorted.map(([rowKey, bench]) => (
+            <Tr key={rowKey} data-testid={`summary-row-${rowKey}`}>
+              <Td className="max-w-[220px] truncate font-medium">
+                {bench.recipe_name || bench.recipe_id}
+                {engineOf(bench) && (
+                  <span className="block truncate text-[13px] font-normal text-muted">{engineOf(bench)}</span>
+                )}
+              </Td>
+              {COLUMNS[kind].map((column) => (
+                <Td key={column.label} numeric>
+                  {column.cell(bench.results as Results, t)}
+                </Td>
+              ))}
+              <Td className="text-muted">{new Date(bench.started_at).toLocaleDateString()}</Td>
+            </Tr>
+          ))}
+        </tbody>
+      </Table>
+    </section>
+  );
+}
 
 export default function BenchmarksPanel({
   benchmarks,
@@ -621,42 +687,13 @@ export default function BenchmarksPanel({
 
             <div className="hidden space-y-6 min-[900px]:block" data-testid="summary-table">
               {groups.map(({ kind, title, rows }) => (
-                <section key={kind} className="space-y-2" data-testid={`summary-${kind}`}>
-                  {heading(title)}
-                  <Table>
-                    <THead>
-                      <Th>{t("benchmarking.colModel")}</Th>
-                      {COLUMNS[kind].map((column) => (
-                        <Th key={column.label} numeric>
-                          {t(column.label)}
-                        </Th>
-                      ))}
-                      <Th>{t("benchmarking.colBenchmarked")}</Th>
-                    </THead>
-                    <tbody>
-                      {rows.map(([rowKey, bench]) => (
-                        <Tr key={rowKey} data-testid={`summary-row-${rowKey}`}>
-                          <Td className="max-w-[220px] truncate font-medium">
-                            {bench.recipe_name || bench.recipe_id}
-                            {engineOf(bench) && (
-                              <span className="block truncate text-[13px] font-normal text-muted">
-                                {engineOf(bench)}
-                              </span>
-                            )}
-                          </Td>
-                          {COLUMNS[kind].map((column) => (
-                            <Td key={column.label} numeric>
-                              {column.cell(bench.results as Results, t)}
-                            </Td>
-                          ))}
-                          <Td className="text-muted">
-                            {new Date(bench.started_at).toLocaleDateString()}
-                          </Td>
-                        </Tr>
-                      ))}
-                    </tbody>
-                  </Table>
-                </section>
+                <SummaryTable
+                  key={kind}
+                  kind={kind}
+                  heading={heading(title)}
+                  rows={rows}
+                  engineOf={engineOf}
+                />
               ))}
             </div>
           </>

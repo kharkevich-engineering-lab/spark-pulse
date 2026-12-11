@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchNodeDoctorHistory } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { DoctorHistoryEvent, DoctorHistoryWindow } from "@/lib/types";
-import { Button, EmptyRow, ErrorLine, Table, Td, THead, Th, Tr } from "@/ui";
+import { Button, EmptyRow, ErrorLine, Table, Td, THead, Th, Tr, useSort } from "@/ui";
 
 /**
  * What the doctor found and did on this node, kept by the control plane.
@@ -135,6 +135,11 @@ export default function NodeDoctorHistory({
 
   const word = (group: string, list: string[], value: string) =>
     list.includes(value) ? t(`doctorHistory.${group}.${value}`) : value;
+  const { sorted, sortable } = useSort(events, {
+    time: (e) => (e.timestamp ? new Date(e.timestamp) : null),
+    kind: (e) => word("kinds", KINDS, e.kind),
+    how: (e) => (e.via ? word("vias", VIAS, e.via) : word("triggers", TRIGGERS, e.trigger)),
+  });
 
   return (
     <div className="space-y-2" data-testid="doctor-history">
@@ -143,14 +148,14 @@ export default function NodeDoctorHistory({
       {meta && (
         <Table>
           <THead>
-            <Th>{t("doctorHistory.time")}</Th>
-            <Th>{t("doctorHistory.kind")}</Th>
-            <Th>{t("doctorHistory.how")}</Th>
+            <Th {...sortable("time")}>{t("doctorHistory.time")}</Th>
+            <Th {...sortable("kind")}>{t("doctorHistory.kind")}</Th>
+            <Th {...sortable("how")}>{t("doctorHistory.how")}</Th>
             <Th>{t("doctorHistory.what")}</Th>
           </THead>
           <tbody>
             {events.length === 0 && <EmptyRow colSpan={COLUMNS}>{t("doctorHistory.none")}</EmptyRow>}
-            {events.map((e) => (
+            {sorted.map((e) => (
               <Tr key={e.seq} data-testid={`doctor-history-${e.kind}`}>
                 <Td muted className="whitespace-nowrap" title={e.timestamp}>
                   {new Date(e.timestamp).toLocaleString()}
