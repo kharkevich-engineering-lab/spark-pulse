@@ -218,18 +218,24 @@ def _diagnose_lock(node_id: str) -> threading.Lock:
         return _DIAGNOSE_LOCKS.setdefault(node_id, threading.Lock())
 
 
-def _write(node_id: str, rows: list[dict[str, Any]], now: float | None = None) -> bool:
-    """Add ``rows`` for a node and apply retention. ``False`` if it failed."""
+def _write(
+    node_id: str, rows: list[dict[str, Any]], now: float | None = None
+) -> list[str]:
+    """Add ``rows`` for a node and apply retention.
+
+    Returns the ``event_id`` of each row written, in order; empty if it failed.
+    """
     if not node_id or not rows:
-        return False
+        return []
     moment = time.time() if now is None else now
     stamp = datetime.fromtimestamp(moment, timezone.utc).isoformat()
+    keys = [uuid.uuid4().hex for _ in rows]
     try:
         with session_scope() as db:
-            for fields in rows:
+            for key, fields in zip(keys, rows):
                 db.add(
                     DoctorEventRow(
-                        event_id=uuid.uuid4().hex,
+                        event_id=key,
                         node_id=node_id,
                         recorded_at=moment,
                         ts=stamp,
@@ -238,13 +244,13 @@ def _write(node_id: str, rows: list[dict[str, Any]], now: float | None = None) -
                 )
     except Exception as exc:  # noqa: BLE001 — a history must not fail a doctor call
         logger.warning("could not record the doctor's history for %s: %s", node_id, exc)
-        return False
+        return []
     try:
         trim(node_id)
         sweep_if_due(moment)
     except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive
         logger.debug("could not apply doctor history retention: %s", exc)
-    return True
+    return keys
 
 
 def last_statuses(node_id: str) -> dict[str, str] | None:
@@ -271,12 +277,14 @@ def record_diagnose(
     trigger: str = "manual",
     principal: str = "",
     scrub: Iterable[str] = (),
-) -> bool:
+) -> str | None:
     """Keep a read, but only one that says something new.
 
     Written when the status set differs from the last ``diagnose`` row kept
     (including the first read). A read that repeats the last one, healthy or
     not, writes nothing, so a dashboard polling the doctor leaves no trace.
+    Returns the written row's ``event_id`` (what :func:`forget_event` takes),
+    or ``None`` when nothing was written.
     """
     try:
         current = statuses_of(report)
@@ -295,11 +303,12 @@ def record_diagnose(
         }
         with _diagnose_lock(node_id):
             if last_statuses(node_id) == current:
-                return False
-            return _write(node_id, [row])
+                return None
+            keys = _write(node_id, [row])
+            return keys[0] if keys else None
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not record a doctor read of %s: %s", node_id, exc)
-        return False
+        return None
 
 
 def record_treat(
@@ -337,7 +346,7 @@ def record_treat(
                     "detail": _text(r.get("detail"), scrub),
                 }
             )
-        return _write(node_id, rows)
+        return bool(_write(node_id, rows))
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not record a doctor treat of %s: %s", node_id, exc)
         return False
@@ -361,18 +370,20 @@ def record_treat_failure(
             if touched
             else f"the treat failed before any repair began, nothing was changed: {error}"
         )
-        return _write(
-            node_id,
-            [
-                {
-                    "kind": "treat",
-                    "trigger": trigger,
-                    "principal": principal[:255],
-                    "status_to": "unknown",
-                    "applied": False,
-                    "detail": _text(text, scrub),
-                }
-            ],
+        return bool(
+            _write(
+                node_id,
+                [
+                    {
+                        "kind": "treat",
+                        "trigger": trigger,
+                        "principal": principal[:255],
+                        "status_to": "unknown",
+                        "applied": False,
+                        "detail": _text(text, scrub),
+                    }
+                ],
+            )
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not record a failed treat of %s: %s", node_id, exc)
@@ -418,18 +429,20 @@ def record_transition(
 ) -> bool:
     """Keep a check changing status (the sweep's ok to broken, and back)."""
     try:
-        return _write(
-            node_id,
-            [
-                {
-                    "kind": "transition",
-                    "trigger": trigger,
-                    "check": check[:128],
-                    "status_from": status_from[:16],
-                    "status_to": status_to[:16],
-                    "detail": _text(detail, ()),
-                }
-            ],
+        return bool(
+            _write(
+                node_id,
+                [
+                    {
+                        "kind": "transition",
+                        "trigger": trigger,
+                        "check": check[:128],
+                        "status_from": status_from[:16],
+                        "status_to": status_to[:16],
+                        "detail": _text(detail, ()),
+                    }
+                ],
+            )
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not record a transition of %s: %s", node_id, exc)
@@ -578,6 +591,25 @@ def forget(node_id: str) -> int:
         logger.debug(
             "could not forget the doctor history of %s", node_id, exc_info=True
         )
+        return 0
+
+
+def forget_event(event_id: str) -> int:
+    """Drop one row by its ``event_id``. Never raises.
+
+    What a write that went stale removes: its own row, never the rows a node
+    enrolled again under the same id has written since.
+    """
+    if not event_id:
+        return 0
+    try:
+        with session_scope() as db:
+            result = db.execute(
+                delete(DoctorEventRow).where(DoctorEventRow.event_id == event_id)
+            )
+            return int(result.rowcount or 0)
+    except Exception:  # noqa: BLE001
+        logger.debug("could not forget doctor event %s", event_id, exc_info=True)
         return 0
 
 
