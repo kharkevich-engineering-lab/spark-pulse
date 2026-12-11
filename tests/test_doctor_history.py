@@ -358,7 +358,11 @@ async def test_a_cancelled_history_write_still_starts_the_queued_reading(monkeyp
     monkeypatch.setattr(nodes_router.asyncio, "to_thread", fake_to_thread)
     write = nodes_router._start_history_write("n1", {"n": 1}, {})
     await started.wait()
-    nodes_router._HISTORY_QUEUED["n1"] = ({"n": 2}, {})
+    nodes_router._HISTORY_QUEUED["n1"] = (
+        {"n": 2},
+        {},
+        nodes_router._history_generation("n1"),
+    )
     write.cancel()
     await asyncio.sleep(0.2)
     assert written == [2]
@@ -397,7 +401,7 @@ async def test_a_newer_history_write_waits_for_an_older_one_still_running(monkey
 def test_an_older_history_reading_never_commits_after_a_newer_one(monkeypatch):
     from spark_pulse.routers import nodes as nodes_router
 
-    monkeypatch.setitem(nodes_router._HISTORY_SEQ, "n7", 2)
+    gen = nodes_router._history_generation("n7")
     written = []
     monkeypatch.setattr(
         nodes_router.tools.doctor_history,
@@ -405,8 +409,8 @@ def test_an_older_history_reading_never_commits_after_a_newer_one(monkeypatch):
         lambda node_id, payload, **_c: written.append(payload["n"]),
     )
     # The newer reading (seq 2) wins the lock first; the older one runs after.
-    nodes_router._write_history("n7", {"n": 2}, {}, 2)
-    nodes_router._write_history("n7", {"n": 1}, {}, 1)
+    nodes_router._write_history("n7", {"n": 2}, {}, 2, gen)
+    nodes_router._write_history("n7", {"n": 1}, {}, 1, gen)
     assert written == [2]
 
 
@@ -419,11 +423,12 @@ def test_removing_a_node_drops_its_history_write_state(monkeypatch):
         "record_diagnose",
         lambda node_id, payload, **_c: written.append(payload["n"]),
     )
-    monkeypatch.setitem(nodes_router._HISTORY_SEQ, "n8", 1)
-    nodes_router._write_history("n8", {"n": 1}, {}, 1)
-    nodes_router._HISTORY_QUEUED["n8"] = ({"n": 2}, {})
+    gen = nodes_router._history_generation("n8")
+    nodes_router._write_history("n8", {"n": 1}, {}, 1, gen)
+    nodes_router._HISTORY_QUEUED["n8"] = ({"n": 2}, {}, gen)
     nodes_router._forget_history_writes("n8")
     for table in (
+        nodes_router._HISTORY_GEN,
         nodes_router._HISTORY_LOCKS,
         nodes_router._HISTORY_SEQ,
         nodes_router._HISTORY_WRITTEN,
@@ -431,5 +436,61 @@ def test_removing_a_node_drops_its_history_write_state(monkeypatch):
     ):
         assert "n8" not in table
     # A reading taken before the removal is not written behind it.
-    nodes_router._write_history("n8", {"n": 3}, {}, 2)
+    nodes_router._write_history("n8", {"n": 3}, {}, 2, gen)
     assert written == [1] and "n8" not in nodes_router._HISTORY_LOCKS
+
+
+@pytest.mark.asyncio
+async def test_a_read_in_flight_across_a_removal_writes_no_history(monkeypatch):
+    from spark_pulse.routers import nodes as nodes_router
+
+    written = []
+    monkeypatch.setattr(
+        nodes_router.tools.doctor_history,
+        "record_diagnose",
+        lambda node_id, payload, **_c: written.append(payload["n"]),
+    )
+    # The read takes its generation, the node is removed, then the read lands.
+    gen = nodes_router._history_generation("n6")
+    nodes_router._forget_history_writes("n6")
+    await nodes_router._start_history_write("n6", {"n": 1}, {}, gen)
+    assert written == []
+    for table in (
+        nodes_router._HISTORY_GEN,
+        nodes_router._HISTORY_SEQ,
+        nodes_router._HISTORY_PENDING,
+    ):
+        assert "n6" not in table
+
+
+def test_a_removal_never_waits_on_a_stuck_history_write(monkeypatch):
+    import threading
+
+    from spark_pulse.routers import nodes as nodes_router
+
+    entered, release = threading.Event(), threading.Event()
+    forgotten = []
+
+    def record(node_id, payload, **_c):
+        entered.set()
+        release.wait(5)
+
+    monkeypatch.setattr(nodes_router.tools.doctor_history, "record_diagnose", record)
+    monkeypatch.setattr(
+        nodes_router.tools.doctor_history, "forget", lambda n: forgotten.append(n)
+    )
+    gen = nodes_router._history_generation("n5")
+    writer = threading.Thread(
+        target=nodes_router._write_history, args=("n5", {"n": 1}, {}, 1, gen)
+    )
+    writer.start()
+    assert entered.wait(5)
+    remover = threading.Thread(target=nodes_router._forget_history_writes, args=("n5",))
+    remover.start()
+    remover.join(1)
+    assert not remover.is_alive()
+    release.set()
+    writer.join(5)
+    # The row that landed after the removal is removed by the writer itself.
+    assert forgotten == ["n5"]
+    assert "n5" not in nodes_router._HISTORY_WRITTEN

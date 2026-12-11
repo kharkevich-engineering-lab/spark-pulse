@@ -234,6 +234,25 @@ describe("NodeDoctor", () => {
     expect(onDiagnosed).not.toHaveBeenCalled();
   });
 
+  it("keeps a treat's report over a read that started before it", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<NodeDoctor node={node()} onChanged={() => {}} />);
+    await screen.findByTestId("doctor-findings");
+    let treated: (r: DoctorReport) => void = () => {};
+    vi.mocked(treatNode).mockReturnValue(new Promise((resolve) => (treated = resolve)));
+    await user.click(screen.getByRole("button", { name: "Repair what is fixable" }));
+    // Away and back while the treat runs: a fresh read of this node is in flight.
+    let reread: (r: DoctorReport) => void = () => {};
+    vi.mocked(fetchNodeDoctor).mockReturnValue(new Promise((resolve) => (reread = resolve)));
+    rerender(<NodeDoctor node={node({ id: "other" })} onChanged={() => {}} />);
+    rerender(<NodeDoctor node={node()} onChanged={() => {}} />);
+    const healed = report({ findings: [report().findings[0]], healthy: true });
+    await act(async () => treated(healed));
+    await act(async () => reread(report()));
+    expect(await screen.findByTestId("doctor-findings")).toBeInTheDocument();
+    expect(screen.queryByText("spark is not in the docker group")).not.toBeInTheDocument();
+  });
+
   it("keeps the report and says why when a repair fails", async () => {
     const user = userEvent.setup();
     vi.mocked(treatNode).mockRejectedValue(new Error("API 502: sudo password refused"));

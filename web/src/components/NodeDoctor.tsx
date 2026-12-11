@@ -409,11 +409,20 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   // The latest diagnose request: a late answer of an earlier one (a node the
   // dialog has left, or an older call for this one) is dropped whole.
   const latestDiagnose = useRef(0);
-  // The node on screen now, for a handler created on an earlier render.
-  const shownNode = useRef(node.id);
+  // The node on screen now, for a handler created on an earlier render; null
+  // once the dialog is gone.
+  const shownNode = useRef<string | null>(node.id);
+  shownNode.current = node.id;
+  // Cleanups run after the next render has assigned it, so the effect assigns
+  // it again; unmounting leaves it null.
   useEffect(() => {
     shownNode.current = node.id;
+    return () => {
+      shownNode.current = null;
+    };
   }, [node.id]);
+  // Whether a diagnose is in flight, read by a handler without waiting on a render.
+  const diagnoseInFlight = useRef(false);
   const [diagnosing, setDiagnosing] = useState(true);
   const [repairing, setRepairing] = useState(false);
   const [installing, setInstalling] = useState(false);
@@ -472,6 +481,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const diagnose = useCallback(async () => {
     const mine = ++latestDiagnose.current;
     const stale = () => mine !== latestDiagnose.current;
+    diagnoseInFlight.current = true;
     setDiagnosing(true);
     setError(null);
     try {
@@ -484,7 +494,10 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
       if (stale()) return;
       setError(e instanceof Error ? e.message : t("nodes.doctor.diagnoseFailed"));
     } finally {
-      if (!stale()) setDiagnosing(false);
+      if (!stale()) {
+        diagnoseInFlight.current = false;
+        setDiagnosing(false);
+      }
     }
   }, [node.id, setReport, setOwesReboot, setError]);
 
@@ -493,6 +506,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
     // Leaving the node (or the page) drops the read in flight.
     return () => {
       latestDiagnose.current += 1;
+      diagnoseInFlight.current = false;
     };
   }, [diagnose]);
 
@@ -502,8 +516,9 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const taken = (next: DoctorReport) => {
     // A diagnose of this node still in flight may have read it before the
     // treat: its answer must not replace this one.
-    if (shownNode.current === forNode) {
+    if (shownNode.current === forNode && diagnoseInFlight.current) {
       latestDiagnose.current += 1;
+      diagnoseInFlight.current = false;
       setDiagnosing(false);
     }
     const current = reportRef.current;

@@ -25,7 +25,6 @@ things about the shape are deliberate:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import threading
 import ipaddress
 import logging
@@ -69,7 +68,7 @@ _HISTORY_PENDING: set[str] = set()
 
 #: The latest reading that arrived while a write for its node was pending;
 #: it is written when that one finishes, so a changed reading is never dropped.
-_HISTORY_QUEUED: dict[str, tuple[dict[str, Any], dict[str, str]]] = {}
+_HISTORY_QUEUED: dict[str, tuple[dict[str, Any], dict[str, str], object]] = {}
 
 
 _HISTORY_LOCKS: dict[str, threading.Lock] = {}
@@ -80,42 +79,97 @@ _HISTORY_LOCKS: dict[str, threading.Lock] = {}
 _HISTORY_SEQ: dict[str, int] = {}
 _HISTORY_WRITTEN: dict[str, int] = {}
 
+#: Per node: the generation a reading was taken under. Removing the node drops
+#: it, so a reading in flight across the removal no longer matches and writes
+#: nothing, however late it lands.
+_HISTORY_GEN: dict[str, object] = {}
+
+#: Guards every map above. Held only for dictionary work, never across a write,
+#: so a stuck database cannot hold up a node's removal.
+_HISTORY_GUARD = threading.Lock()
+
+
+def _history_generation(node_id: str) -> object:
+    """The node's current generation, minted on first use."""
+    with _HISTORY_GUARD:
+        return _HISTORY_GEN.setdefault(node_id, object())
+
+
+def _drop_history_generation(node_id: str, gen: object) -> None:
+    """Forget a generation minted for a node that turned out not to exist."""
+    with _HISTORY_GUARD:
+        if _HISTORY_GEN.get(node_id) is gen:
+            del _HISTORY_GEN[node_id]
+
 
 def _write_history(
-    node_id: str, payload: dict[str, Any], caller: dict[str, str], seq: int
+    node_id: str,
+    payload: dict[str, Any],
+    caller: dict[str, str],
+    seq: int,
+    gen: object,
 ):
     """The write itself, one at a time per node and never older over newer."""
-    # A node forgotten since the reading was taken has no history to add to.
-    if node_id not in _HISTORY_SEQ:
-        return
-    with _HISTORY_LOCKS.setdefault(node_id, threading.Lock()):
-        if node_id not in _HISTORY_SEQ or seq < _HISTORY_WRITTEN.get(node_id, 0):
+    with _HISTORY_GUARD:
+        # A node removed since the reading was taken has no history to add to.
+        if _HISTORY_GEN.get(node_id) is not gen:
             return
+        lock = _HISTORY_LOCKS.setdefault(node_id, threading.Lock())
+    with lock:
+        with _HISTORY_GUARD:
+            if _HISTORY_GEN.get(node_id) is not gen:
+                return
+            if seq < _HISTORY_WRITTEN.get(node_id, 0):
+                return
         tools.doctor_history.record_diagnose(node_id, payload, **caller)
-        _HISTORY_WRITTEN[node_id] = seq
+        with _HISTORY_GUARD:
+            current = _HISTORY_GEN.get(node_id) is gen
+            if current:
+                _HISTORY_WRITTEN[node_id] = seq
+        if not current:
+            # Removed while this row was being written: the removal's own
+            # forget may have run first, so this row goes the same way.
+            tools.doctor_history.forget(node_id)
 
 
 def _forget_history_writes(node_id: str) -> None:
     """Drop a removed node's entries so the maps do not grow with every id seen.
 
-    A write already running finishes first, so the history forgotten after this
-    is not written again behind it."""
-    lock = _HISTORY_LOCKS.get(node_id)
-    with lock or contextlib.nullcontext():
+    It never waits on a write in progress: that write finds its generation gone
+    and removes what it wrote."""
+    with _HISTORY_GUARD:
+        _HISTORY_GEN.pop(node_id, None)
         _HISTORY_QUEUED.pop(node_id, None)
         _HISTORY_SEQ.pop(node_id, None)
         _HISTORY_WRITTEN.pop(node_id, None)
         _HISTORY_LOCKS.pop(node_id, None)
 
 
+def _done_future() -> "asyncio.Future[None]":
+    done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    done.set_result(None)
+    return done
+
+
 def _start_history_write(
-    node_id: str, payload: dict[str, Any], caller: dict[str, str]
+    node_id: str,
+    payload: dict[str, Any],
+    caller: dict[str, str],
+    gen: object | None = None,
 ) -> "asyncio.Future[None]":
-    """Write one reading off the request; on finishing, write the queued one."""
-    _HISTORY_PENDING.add(node_id)
-    seq = _HISTORY_SEQ[node_id] = _HISTORY_SEQ.get(node_id, 0) + 1
+    """Write one reading off the request; on finishing, write the queued one.
+
+    ``gen`` is the generation the reading was taken under (the current one if
+    not given); a node removed since then gets nothing written."""
+    if gen is None:
+        gen = _history_generation(node_id)
+    with _HISTORY_GUARD:
+        if _HISTORY_GEN.get(node_id) is not gen:
+            return _done_future()
+        _HISTORY_PENDING.add(node_id)
+        seq = _HISTORY_SEQ[node_id] = _HISTORY_SEQ.get(node_id, 0) + 1
     write = asyncio.ensure_future(
-        asyncio.to_thread(_write_history, node_id, payload, caller, seq)
+        asyncio.to_thread(_write_history, node_id, payload, caller, seq, gen)
     )
     # The limit only reports: the slot is released when the thread has finished.
     watchdog = asyncio.get_running_loop().call_later(
@@ -129,8 +183,9 @@ def _start_history_write(
 
     def _done(f: "asyncio.Future[None]") -> None:
         watchdog.cancel()
-        _HISTORY_PENDING.discard(node_id)
-        queued = _HISTORY_QUEUED.pop(node_id, None)
+        with _HISTORY_GUARD:
+            _HISTORY_PENDING.discard(node_id)
+            queued = _HISTORY_QUEUED.pop(node_id, None)
         # A cancelled write still hands over to the queued, newer reading.
         if not f.cancelled() and f.exception() is not None:
             logger.warning(
@@ -1046,8 +1101,12 @@ async def diagnose_node(node_id: str, request: Request):
     channel alone — which is exactly the channel that is down when the doctor
     is most wanted, so the report says which checks it could not reach.
     """
+    # Taken before the node is looked up: a removal after the lookup drops this
+    # generation, so the reading is not written behind the removal.
+    gen = _history_generation(node_id)
     node = tools.node_registry.get_node(node_id)
     if node is None:
+        _drop_history_generation(node_id, gen)
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
     _refuse_awaiting(node)
     runtime = agent_runtime.current()
@@ -1078,9 +1137,9 @@ async def diagnose_node(node_id: str, request: Request):
     # While one write for this node is still pending, the latest reading waits
     # behind it (one slot, so a stuck database cannot pile writes up).
     if node.id in _HISTORY_PENDING:
-        _HISTORY_QUEUED[node.id] = (payload, _caller(request))
+        _HISTORY_QUEUED[node.id] = (payload, _caller(request), gen)
         return payload
-    write = _start_history_write(node.id, payload, _caller(request))
+    write = _start_history_write(node.id, payload, _caller(request), gen)
     try:
         await asyncio.wait_for(asyncio.shield(write), HISTORY_WRITE_SECONDS)
     except asyncio.TimeoutError:
