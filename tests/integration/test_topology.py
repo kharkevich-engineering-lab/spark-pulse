@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import ExitStack
 
 import pytest
 from sqlalchemy import event, select, update
@@ -23,24 +24,34 @@ from spark_pulse import db, library_store, mcp_tasks, oauth_store
 from spark_pulse.agent import control_state
 from spark_pulse.tools import deployment_records, leadership
 from spark_pulse.tools.leadership import ControlLease, Leadership, NotLeader
+from tests.integration.helpers import expire, lease, stored
 
 
-def lease(holder: str, host: str) -> Leadership:
-    lead = Leadership(
-        holder=holder, url=f"https://{host}.example", ha=True, background_gain=False
-    )
-    lead.set_agent_port(7443)
-    return lead
+def leaders_overlap(*contenders: Leadership) -> bool:
+    """Whether two or more believe they lead in one instant, whatever their terms.
+
+    Every lease's lock is held while all are read (always in the order given;
+    ``tick`` never takes two, so there is no inversion), so a handover between
+    two reads cannot show as two leaders.
+    """
+    with ExitStack() as stack:
+        for contender in contenders:
+            stack.enter_context(contender._lock)
+        return sum(1 for c in contenders if c.is_leader()) > 1
 
 
-def expire() -> None:
-    with db.session_scope() as session:
-        session.execute(update(ControlLease).values(expires_at=0.0))
-
-
-def stored() -> ControlLease:
-    with db.session_scope() as session:
-        return session.execute(select(ControlLease)).scalars().one()
+def test_the_overlap_check_catches_two_leaders_at_the_same_term(ha_env):
+    a, b = lease("a:1:aa", "a"), lease("b:2:bb", "b")
+    assert not leaders_overlap(a, b)
+    for contender in (a, b):
+        # Injected: both hold the lease at term 3, freshly renewed.
+        contender._ready = contender._holds = True
+        contender._term = 3
+        contender._renewed_at = contender._clock()
+    assert a.term == b.term == 3
+    assert leaders_overlap(a, b)
+    b._holds = b._ready = False
+    assert not leaders_overlap(a, b)
 
 
 def test_a_standby_names_the_leader_to_an_agent_and_follows_a_failover(ha_env):
@@ -100,9 +111,8 @@ def test_two_contenders_racing_on_the_real_row_never_both_lead(ha_env):
             errors.append(exc)
 
     def watch() -> None:
-        # Only the moments when both believe they lead are recorded.
         while not done.is_set():
-            if a.is_leader() and b.is_leader():
+            if leaders_overlap(a, b):
                 both.append(True)
             time.sleep(0.001)
 
@@ -145,12 +155,15 @@ def test_a_deposed_leaders_late_run_write_is_refused_and_the_new_leaders_lands(
 def test_an_authorisation_code_is_redeemed_once_across_replicas(ha_env):
     # Both callers read the code before either deletes it: a read followed by a
     # delete would hand the grant to both. The atomic delete never selects, so
-    # it is not paused.
+    # it is not paused. Only the two redeem threads are held (a thread-local
+    # flag), so a stray query elsewhere cannot stall a round.
     meet = threading.Barrier(2, timeout=5)
+    redeeming = threading.local()
 
     def overlap(_conn, _cursor, statement, *_rest):
         if (
-            statement.lstrip().upper().startswith("SELECT")
+            getattr(redeeming, "on", False)
+            and statement.lstrip().upper().startswith("SELECT")
             and "oauth_codes" in statement
         ):
             try:
@@ -177,10 +190,13 @@ def test_an_authorisation_code_is_redeemed_once_across_replicas(ha_env):
 
             def redeem() -> None:
                 start.wait()
+                redeeming.on = True
                 try:
                     outcomes.append(oauth_store.redeem_code(code))
                 except BaseException as exc:
                     errors.append(exc)
+                finally:
+                    redeeming.on = False
 
             threads = [threading.Thread(target=redeem) for _ in range(2)]
             for thread in threads:

@@ -213,7 +213,7 @@ def _configure_sqlite(engine: Engine) -> None:
             cursor.close()
 
 
-def _create_engine(url: str) -> Engine:
+def _create_engine(url: str, **engine_kwargs: Any) -> Engine:
     if _is_memory(url):
         # One shared connection, or every session gets its own empty database.
         return create_engine(
@@ -249,7 +249,7 @@ def _create_engine(url: str) -> Engine:
             except OSError:  # pragma: no cover
                 pass
         return created
-    return create_engine(url, pool_pre_ping=True)
+    return create_engine(url, pool_pre_ping=True, **engine_kwargs)
 
 
 #: Every module that declares a table. Imported before ``create_all`` so the

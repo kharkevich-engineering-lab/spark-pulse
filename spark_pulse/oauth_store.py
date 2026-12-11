@@ -222,6 +222,7 @@ def redeem_code(code: str) -> dict[str, Any] | None:
     by the other caller) is not returned, but its row is still deleted, so an
     expired code presented once is cleared as it always was.
     """
+    now = time.time()
     with session_scope() as db:
         row = _take(
             db,
@@ -237,11 +238,16 @@ def redeem_code(code: str) -> dict[str, Any] | None:
                 OAuthCode.user,
                 OAuthCode.expires_at,
             ),
-            time.time(),
+            now,
         )
     if row is None:
         with session_scope() as db:
-            db.execute(delete(OAuthCode).where(OAuthCode.code_hash == digest(code)))
+            db.execute(
+                delete(OAuthCode).where(
+                    OAuthCode.code_hash == digest(code),
+                    OAuthCode.expires_at < now,
+                )
+            )
         return None
     return {
         "client_id": row[0],

@@ -603,6 +603,14 @@ def _fresh_cluster_key_cache():
     cluster._warned.clear()
 
 
+@pytest.fixture(scope="session")
+def rust_agent() -> Path:
+    """The agent binary, built from source (see ``tests/agent_fixtures.py``)."""
+    from tests.agent_fixtures import build_rust_agent
+
+    return build_rust_agent()
+
+
 @pytest.fixture
 def helper_fleet(monkeypatch):
     """The node's helper, as its agent would relay it: the simulated table.
