@@ -93,7 +93,7 @@ Installs the helper's root services on **this** machine (the control node is nev
 ## MCP over stdio
 
 ```bash
-spark-pulse mcp [--url http://spark-01:8100]
+spark-pulse mcp [--url http://spark-a:8100]
 ```
 
 A stdio bridge to a control plane's `/mcp` endpoint. Each message is forwarded over HTTP, so the tools and the protocol versions are the endpoint's own, and it works from any machine with spark-pulse installed. `--url` also reads `SPARK_PULSE_URL`; with neither, it bridges to this machine's own port. When the control plane has sign-in on, the first call opens your browser to sign in and approve the bridge, which then keeps its tokens in `~/.config/spark-pulse/mcp-bridge.json` and refreshes them. See [MCP](mcp.md).
