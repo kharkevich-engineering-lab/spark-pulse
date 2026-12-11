@@ -28,7 +28,7 @@ runtime:
 
 **Capabilities** say which topologies an engine claims: `solo` (one node), `cluster` (two — the size NVIDIA publishes guidance for), `mesh` (three or four, which needs either a QSFP switch or the switchless ring, and different NCCL settings from a pair). An engine that does not claim a size is not offered for it.
 
-They can also say what the engine **serves**. A recipe's `serves:` is one of `chat`, `embedding`, `image`, `video`, `speech`, `transcription`, `music`, and each renderer claims the kinds it knows how to launch — chat, and for vLLM embeddings and speech recognition too. A spec may claim for itself:
+They can also say what the engine **serves**. A recipe's `serves:` is one of `chat`, `embedding`, `image`, `video`, `speech`, `transcription`, `music`, `decision`, and each renderer claims the kinds it knows how to launch — chat, and for vLLM embeddings and speech recognition too. A spec may claim for itself:
 
 ```yaml
 runtime:
@@ -43,7 +43,7 @@ The rule is the simplest one: a spec that lists `serves` claims **exactly** thos
 
 That renderer also starts the engine in the spec's `runtime.workdir` when it names one, as a `cd` line of the launch script. An image somebody else built keeps its files where its publisher put them, the engine runs as the operator rather than as root, and a server that writes beside itself is refused there; SGLang Diffusion's `outputs/` is why its spec says `workdir: /tmp`. The engines with a renderer of their own are launched where they always were. `GET /api/engines` reports `capabilities.serves` as what each engine serves, whoever made the claim: the spec's kinds when it lists any, the renderer's otherwise.
 
-A server built of stages takes one more thing from the recipe. vLLM-Omni's speech and music deploys are two stages with a memory fraction each, and `engines.vllm-omni.stages` sets them one by one; it is rendered as `--stage-overrides`, and only an engine in `STAGE_ENGINES` (`spark_pulse/engines/base.py`, today vllm-omni alone) is handed it. ACE-Step is the one engine here whose API is not OpenAI's: a song is a job at the server's root, and its readiness answers as soon as the server listens, before the models are loaded by the first song. The deploying guide says how each kind is asked for and measured.
+A server built of stages takes one more thing from the recipe. vLLM-Omni's speech and music deploys are two stages with a memory fraction each, and `engines.vllm-omni.stages` sets them one by one; it is rendered as `--stage-overrides`, and only an engine in `STAGE_ENGINES` (`spark_pulse/engines/base.py`, today vllm-omni alone) is handed it. ACE-Step is the one engine here whose API is not OpenAI's: a song is a job at the server's root, and its readiness answers as soon as the server listens, before the models are loaded by the first song. Two engines serve `decision`, a System 1 model that answers typed questions about a state with probabilities: `sglang/clef`, a second variant of SGLang on the stock 1.0 image whose spec narrows what it serves to decisions (a Clef checkpoint answers `POST /v1/systemone` with no extra flag), and `laya`, Laya's own server built on NGC PyTorch, which lists no models, publishes no metrics and applies its authors' calibration temperatures itself. A recipe picks the variant by its `engine: sglang/clef`. The deploying guide says how each kind is asked for and measured.
 
 ## Spanning nodes
 

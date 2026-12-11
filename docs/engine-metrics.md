@@ -76,6 +76,8 @@ The audio kinds are read the same way, by engine:
 - **Transcription on vLLM** is vLLM, and its panel is a language model's:
   the prompt tokens a recording becomes, the generated tokens of its text,
   the KV cache.
+- **Decisions on `sglang/clef`** are SGLang, launched with `--enable-metrics`, and read with SGLang's map: requests running and waiting, the prompt tokens a state and its questions become. A System 1 model writes no text, so its generated-token counters stay near zero; nobody here has read `/metrics` off a running Clef instance yet, so which of SGLang's names move for it is not known.
+- **Laya** publishes no Prometheus endpoint (`metrics: null`), and the panel says so.
 - **ACE-Step** publishes no Prometheus endpoint (its spec says `metrics:
   null`); its queue is JSON at `GET /v1/stats`. The panel says the engine
   publishes no metrics, as for any engine that does not.
