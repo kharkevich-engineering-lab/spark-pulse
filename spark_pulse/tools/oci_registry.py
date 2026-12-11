@@ -31,6 +31,10 @@ REGISTRIES_CONFIG = Path.home() / ".config" / "spark-pulse" / "registries.yaml"
 #: this module. Used verbatim when the user has never written their own config.
 BUNDLED_REGISTRIES_CONFIG = Path(__file__).resolve().parent.parent / "registries.yaml"
 OCI_CACHE_DIR = Path.home() / ".cache" / "spark-pulse" / "oci"
+
+#: Beside the pulled recipe files: ``{pulled filename: path in the repository}``,
+#: from each recipe's ``path`` annotation, for collections that publish it.
+LAYOUT_PATHS_FILE = ".paths.json"
 OCI_META_CACHE_DIR = OCI_CACHE_DIR / "meta_cache"
 #: Where an installed OCI recipe lands. ``recipe_sources`` lists this directory
 #: directly, under ``oci-<stem>`` ids.
@@ -498,6 +502,10 @@ def _oras_pull_to_layout(
 
     # Fetch the index manifest
     index = client.get_manifest(f"{url}:{tag}")
+    # The file each recipe has in the collection's repository, by the name it
+    # is pulled under. The layer is titled for the recipe's display name, so
+    # without this a recipe could not be asked for by its file name.
+    paths: dict[str, str] = {}
 
     # Process each recipe manifest in the index
     for recipe_ref in index.get("manifests", []):
@@ -530,6 +538,13 @@ def _oras_pull_to_layout(
                     filename = f"{recipe_name}.yaml"
             # Annotations are registry-controlled: never let one escape layout_dir
             filename = _safe_layer_filename(filename, layer_digest)
+            source_path = str(
+                layer_annotations.get("path")
+                or (recipe_ref.get("annotations") or {}).get("path")
+                or ""
+            )
+            if source_path:
+                paths[filename] = source_path
 
             # Download the layer content
             layer_path = layout_dir / filename
@@ -540,6 +555,14 @@ def _oras_pull_to_layout(
                 logger.warning(
                     "Failed to download layer %s: %s", layer_digest[:16], exc
                 )
+
+    # Rewritten (or removed) on every pull, so a file never keeps a path an
+    # older pull gave it; a collection that publishes no paths leaves none.
+    paths_file = layout_dir / LAYOUT_PATHS_FILE
+    if paths:
+        write_text_atomic(paths_file, json.dumps(paths, sort_keys=True))
+    else:
+        paths_file.unlink(missing_ok=True)
 
 
 def _oras_fetch_manifest(url: str, tag: str, auth: dict | None = None) -> dict:
@@ -573,6 +596,12 @@ def _extract_recipes_from_layout(layout_dir: Path, extract_dir: Path) -> list[di
 
     # Scan for YAML/YML files directly in layout_dir (flat structure from oras SDK)
     yaml_files = sorted(layout_dir.glob("*.yaml")) + sorted(layout_dir.glob("*.yml"))
+    try:
+        paths = json.loads((layout_dir / LAYOUT_PATHS_FILE).read_text())
+        if not isinstance(paths, dict):
+            paths = {}
+    except (OSError, ValueError):
+        paths = {}
 
     for yaml_path in yaml_files:
         try:
@@ -585,6 +614,7 @@ def _extract_recipes_from_layout(layout_dir: Path, extract_dir: Path) -> list[di
                     "content": content,
                     "digest": f"sha256:{digest}",
                     "size": size,
+                    "path": str(paths.get(yaml_path.name) or ""),
                 }
             )
         except Exception as exc:
@@ -1058,24 +1088,64 @@ def _write_collection(
     return installed
 
 
-def _find_in_layout(recipes: list[dict], recipe_name: str) -> dict | None:
-    """The pulled recipe a collection listing's name refers to, or ``None``.
+def _layout_names(recipe: dict) -> list[str]:
+    """Every name a pulled recipe answers to, slugged: the file it was pulled
+    as (titled for its display name), the ``name:`` it declares, and — when
+    the collection publishes it — its file in the repository, both as the
+    bare file stem and as the artifact name (directories joined by ``-``)."""
+    names = [
+        recipe_slug(recipe["filename"]),
+        recipe_slug(_declared_name(recipe["content"])),
+    ]
+    path = str(recipe.get("path") or "")
+    if path:
+        names.append(recipe_slug(path.rsplit("/", 1)[-1]))
+        names.append(recipe_slug(path.replace("/", "-")))
+    return [n for n in names if n]
 
-    Match by file stem or by the ``name:`` the file declares, both slugged.
-    The collection view sends what the collection *calls* the recipe, which is
-    a display name; the artifact is named for the file. Comparing raw stems
-    matched only when a collection happened to spell them the same way.
+
+def _find_in_layout(recipes: list[dict], recipe_name: str) -> dict | None:
+    """The pulled recipe a name refers to, or ``None`` when none does.
+
+    A recipe is asked for by the name a collection listing shows (its display
+    name, the stem it is pulled under), by the ``name:`` the file declares, or
+    by its file in the collection's repository (``clef-flash.yaml``), which
+    is what the repository and its README call it; all are compared slugged.
+    A name that fits two different recipes is not guessed at: ``ValueError``
+    names the candidates, the same as a name that fits none names the near
+    ones, so the caller can pick.
     """
     wanted = recipe_slug(recipe_name)
     if not wanted:
         return None
+    # The pulled filename first: it is what a listing hands back, and it is
+    # unique within a pull.
     for r in recipes:
         if recipe_slug(r["filename"]) == wanted:
             return r
-    for r in recipes:
-        if recipe_slug(_declared_name(r["content"])) == wanted:
-            return r
+    matches = [r for r in recipes if wanted in _layout_names(r)]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError(
+            f"'{recipe_name}' matches {len(matches)} recipes in the collection: "
+            + ", ".join(sorted(_recipe_stem(r["filename"]) for r in matches))
+            + "; ask for one by its listed name"
+        )
     return None
+
+
+def _near_names(recipes: list[dict], recipe_name: str, limit: int = 5) -> list[str]:
+    """Listed names of the recipes whose names contain the one asked for."""
+    wanted = recipe_slug(recipe_name)
+    if not wanted:
+        return []
+    near = [
+        _recipe_stem(r["filename"])
+        for r in recipes
+        if any(wanted in n or n in wanted for n in _layout_names(r))
+    ]
+    return sorted(near)[:limit]
 
 
 def _fetch_recipe(
@@ -1113,8 +1183,11 @@ def _fetch_recipe(
     target = _find_in_layout(recipes, recipe_name)
 
     if not target:
+        near = _near_names(recipes, recipe_name)
+        hint = f"; did you mean: {', '.join(near)}" if near else ""
         raise ValueError(
-            f"Recipe '{recipe_name}' not found in collection '{collection_name}'"
+            f"Recipe '{recipe_name}' not found in collection "
+            f"'{collection_name}' {version}{hint}"
         )
     return reg, target
 
@@ -1130,6 +1203,11 @@ def install_oci_recipe(
 
     Returns dict with 'success', 'recipe', 'action' (installed/updated/skipped).
     """
+    if not version:
+        # No version used to be pulled as the tag "", which the registry
+        # refused in words about references. The newest one is what a caller
+        # who named none means.
+        version = _latest_collection(collection_name, registry_name).version
     reg, target = _fetch_recipe(collection_name, recipe_name, version, registry_name)
     with library_store.syncing(library_store.OCI_RECIPES):
         return _write_recipe(
