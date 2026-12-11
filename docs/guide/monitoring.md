@@ -31,6 +31,12 @@ Two halves decide whether a GPU process is *ours*: the node says which container
 
 **A node that could not be asked keeps its section** and says why. A missing section and an idle machine look identical on a page.
 
+### Clocks, throttling and ECC
+
+Where the helper's NVML sensor answers, each GPU in `/api/memory` also carries its graphics, SM, video and memory clocks against their maxima (MHz), the performance state, `throttle_reasons`, ECC counters, the energy counter, the PCIe link and the driver and CUDA versions. Each node block says which reader answered in `gpu_source`: `nvml`, `nvidia-smi` (the fallback, which reads none of these) or `none`. A field the device does not support is `null`. A GB10 has no memory clock, no ECC and no meaningful PCIe link, so the node page's **GPU** section shows no row for them, and never "0 MHz".
+
+`throttle_reasons` is `null` when it was not measured and a list (possibly empty) when it was. `throttle_faults` lists the reasons that are faults, by kind: `power_cap` (`sw_power_cap`), `thermal` (`hw_thermal_slowdown`, `sw_thermal_slowdown`), `power_brake` and `hw_slowdown`. `idle`, `sync_boost` and the clock settings are not faults. A fault shows as a chip in the GPU section and in the node's **Findings**. A power cap alone is information, because a GPU under inference load holds at its cap. Thermal, power brake and hardware slowdown are warnings. Both are read off the live stats, so they go away on the poll that no longer reports the fault.
+
 ### The shape of free memory
 
 `MemAvailable` says how much memory is free, but not what shape it's in. On unified memory the GPU maps weights with large pages, and a large page needs a physically contiguous block under it. The agent reads `/proc/buddyinfo` (free blocks per order, summed over zones) along with the page size. `tools/memory_shape.py` turns that into **Contiguous free** on the node page: how much of the free memory is in blocks of 2 MiB or more, and the largest block. A card with memory of its own shows nothing, because the host's pool is not where its weights go.

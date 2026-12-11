@@ -172,6 +172,50 @@ class TestOneNode:
         )
         assert block["gpu"][0]["throttle_reasons"] == []
         assert block["gpu"][1]["throttle_reasons"] == ["idle", "sw_power_cap"]
+        assert block["gpu"][0]["throttle_faults"] == []
+        assert block["gpu"][1]["throttle_faults"] == ["power_cap"]
+
+    def test_unmeasured_throttle_has_no_faults_either(self):
+        block = node_stats.for_node(
+            tools.node_service.control_node(), services_for(FakeService(spark_stats()))
+        )
+        assert block["gpu"][0]["throttle_faults"] is None
+
+    @pytest.mark.parametrize(
+        "reasons, faults",
+        [
+            ([], []),
+            (["idle"], []),
+            (["idle", "sync_boost", "applications_clocks_setting"], []),
+            (["display_clock_setting", "something_new"], []),
+            (["sw_power_cap"], ["power_cap"]),
+            (["hw_thermal_slowdown", "sw_thermal_slowdown"], ["thermal"]),
+            (
+                ["hw_slowdown", "hw_power_brake_slowdown", "sw_thermal_slowdown"],
+                ["thermal", "power_brake", "hw_slowdown"],
+            ),
+        ],
+    )
+    def test_idle_and_settings_are_never_faults(self, reasons, faults):
+        assert node_stats.throttle_faults(reasons) == faults
+
+    def test_the_memory_route_returns_the_gpu_fields_and_source(self):
+        from fastapi.testclient import TestClient
+
+        from spark_pulse.app import create_app
+
+        body = TestClient(create_app()).get("/api/memory").json()
+        block = body["nodes"][0]
+        assert block["gpu_source"] == "nvml"
+        gpu = block["gpu"][0]
+        assert gpu["graphics_clock_mhz"] == 2405
+        assert gpu["graphics_clock_max_mhz"] == 3003
+        assert gpu["performance_state"] == "P0"
+        assert gpu["throttle_reasons"] == []
+        assert gpu["throttle_faults"] == []
+        # A GB10 has no memory clock, ECC or PCIe link: null, not zero.
+        for absent in ("mem_clock_mhz", "ecc_corrected", "ecc_uncorrected", "pcie_gen"):
+            assert gpu[absent] is None
 
     def test_throttle_reasons_survive_the_wire_empty_or_absent(self):
         measured = pb.GpuStat(throttle_reasons=helper_pb.ThrottleReasons())

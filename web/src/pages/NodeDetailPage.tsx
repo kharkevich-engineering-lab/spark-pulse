@@ -33,6 +33,7 @@ import NodeDoctor from "@/components/NodeDoctor";
 import NodeSweep, { sweepProblems, sweepSpeaks } from "@/components/nodes/NodeSweep";
 import NodeRole from "@/components/nodes/NodeRole";
 import HelperChip from "@/components/nodes/HelperChip";
+import NodeGpu, { gpuThrottleFindings } from "@/components/nodes/NodeGpu";
 
 /** Two things side by side at a wide width, or the one that is there across
  *  all of it — never a half-width section beside a hole. */
@@ -300,7 +301,12 @@ export default function NodeDetailPage() {
     );
   }
 
-  const nodeFindings = findings.filter((f) => f.node_ids.length === 1 && f.node_ids[0] === node.id);
+  // A throttled GPU is read off the live stats, so it leaves the list on the
+  // poll that no longer reports it.
+  const nodeFindings = [
+    ...gpuThrottleFindings(live, t),
+    ...findings.filter((f) => f.node_ids.length === 1 && f.node_ids[0] === node.id),
+  ];
   const reachable = live?.reachable ?? false;
   const hasStorage = reachable && live !== undefined && (live.cpu.total > 0 || live.disk.length > 0);
 
@@ -329,6 +335,8 @@ export default function NodeDetailPage() {
         <NodeStatStrip node={node} interfaces={interfaceSummary(node)} stats={live} layout={layout} loading={stats.loading} />
 
         {live && <NodeCharts stats={live} history={history} />}
+
+        {live && <NodeGpu stats={live} />}
 
         <Section title={t("pressure.heading")}>
           <ErrorLine>{signalsError}</ErrorLine>

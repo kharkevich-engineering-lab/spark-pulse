@@ -1743,7 +1743,13 @@ TOOLS: list[Tool] = [
         "get_memory",
         "Node memory and GPU",
         "Every node's GPU, memory, disk and GPU processes, each asked "
-        "through its own agent",
+        "through its own agent. Per GPU: utilisation, temperature, power, and "
+        "where the NVML sensor reads them clocks against their maxima (MHz), "
+        "performance state, throttle_reasons (null: not measured; [] none "
+        "active; idle is not a fault) with throttle_faults, ECC, energy, PCIe "
+        "and driver versions. A field the device does not report is null, "
+        "never zero. gpu_source per node says which reader answered: nvml, "
+        "nvidia-smi or none",
         "GET",
         "/memory",
         read_only=True,

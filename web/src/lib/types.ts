@@ -333,7 +333,34 @@ export interface GPUStats {
   utilization: number | null;
   power_draw: number | null;
   power_limit: number | null;
+  /** What only the NVML sensor reads. Each is `null` where the device does not
+   *  support it or nvidia-smi answered instead — never a zero — and absent
+   *  from a server older than the fields. Clocks in MHz. */
+  graphics_clock_mhz?: number | null;
+  graphics_clock_max_mhz?: number | null;
+  sm_clock_mhz?: number | null;
+  sm_clock_max_mhz?: number | null;
+  video_clock_mhz?: number | null;
+  video_clock_max_mhz?: number | null;
+  mem_clock_mhz?: number | null;
+  mem_clock_max_mhz?: number | null;
+  /** `P0` to `P15`. */
+  performance_state?: string | null;
+  /** `null`: not measured. `[]`: measured, none active. Includes `idle`. */
+  throttle_reasons?: string[] | null;
+  /** The reasons that are faults, by kind; `idle` is never one. */
+  throttle_faults?: GpuThrottleFault[] | null;
+  ecc_corrected?: number | null;
+  ecc_uncorrected?: number | null;
+  /** Cumulative since the driver loaded. */
+  energy_millijoules?: number | null;
+  pcie_gen?: number | null;
+  pcie_width?: number | null;
+  driver_version?: string | null;
+  cuda_driver_version?: string | null;
 }
+
+export type GpuThrottleFault = "power_cap" | "thermal" | "power_brake" | "hw_slowdown";
 
 export interface GPUProcess {
   gpu_uuid: string;
