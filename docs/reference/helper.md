@@ -1,0 +1,155 @@
+# The privileged helper
+
+The node agent runs as the operator and holds no privilege. Some things a node is asked to do need root, and some reads need capabilities: loading eBPF, writing `/proc/sys/vm`, adding the agent user to the `docker` group, giving the engine caches back to the operator. Those live in a second binary, `spark-pulse-helper`, which runs as three socket-activated root services and answers a closed, typed set of requests from the agent and nobody else.
+
+A node runs without it. Everything the helper does has a fallback (a sudoers rule, an SSH repair, a line for a person to run) or is reported as unavailable. Nothing reads as zero for want of it.
+
+## Why a second binary
+
+The agent is a static musl binary, so it runs on any Linux and cannot `dlopen` the driver's glibc `libnvidia-ml.so.1` ([the measured failure](../research/nvml-support-matrix.md#the-glibc-floor-and-the-static-musl-failure)). The helper is a glibc binary for `aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu`, built on `ubuntu:22.04` by `scripts/build-helper.sh`.
+
+**The glibc floor is 2.35.** `scripts/check-helper-binary.sh` fails a build that needs any `GLIBC_` symbol version above 2.35 (Ubuntu 22.04's), or that links `libnvidia-ml` or `libbpf` as a `NEEDED` entry: NVML is `dlopen`ed at run time and eBPF goes through `aya`, which is pure Rust. The NVML dump measured on the GB10 needed only `GLIBC_2.34`; the enforced floor is 2.35, which leaves that margin.
+
+The same binary has four roles:
+
+| Command | Runs as | What it is |
+|---|---|---|
+| `spark-pulse-helper serve` | root, `spark-pulse-helper.service` | eBPF probes and the read actions |
+| `spark-pulse-helper actions` | root, `spark-pulse-actions.service` | repairs and writes |
+| `spark-pulse-helper caches` | root, `spark-pulse-caches.service` | the engine-cache ownership repair, alone |
+| `spark-pulse-helper gpu-sensor` | the agent's own user, a child of the agent | the NVML sensor ([host telemetry](host-telemetry.md)) |
+
+`gpu-sensor` is not a service and holds no privilege: no NVML call the sensor makes needs root on a GB10. The agent starts it lazily, supervises it and falls back to `nvidia-smi` when it fails.
+
+## Trust model
+
+- **Only the agent's uid is answered.** `agent_uid` comes from `/etc/spark-pulse/helper.toml`, which (with its directory) must be root's and not a symlink. A connection whose `SO_PEERCRED` uid is anything else is closed with no reply, before a byte is read.
+- **The action set is closed.** Every request is one member of `HelperRequest`'s oneof in `spark_pulse/agent/helper.proto`. An unknown field or oneof member is refused (`INVALID_ARGUMENT`), not ignored. An action the unit does not host is `UNSUPPORTED`.
+- **No argv from the caller, and no path but one.** No action takes argv from the caller: an action that runs a program runs a fixed argv under an empty environment. No action takes a path except **`ChownEngineCaches`**, whose `dirs` are `~/`-relative and confined (`repairs::confine`): each must be `~/.cache/<something>` under the agent user's home, with no `..`, `.` or empty component. The hub cache is accepted only when named exactly, and a symlink anywhere on the way refuses the directory. The walk is fd-based (`O_NOFOLLOW`, same device). Other arguments are enums or bounded values, checked by `validate`, and the facts the helper can see for itself (a netdev behind an RDMA device, the agent's own user name) are checked by `validate_host` rather than taken from the caller.
+- **Capabilities are declared, not granted wholesale.** A unit's `CapabilityBoundingSet=`/`AmbientCapabilities=` and `ReadWritePaths=` are exactly the union of what its actions declare. The units run `ProtectSystem=strict`.
+- **The agent is a dumb relay.** It forwards an encoded request to the socket the control plane names and returns the encoded reply. A new action needs no agent release, and the agent can ask the helper for nothing that is not in the catalogue.
+- **A disruptive repair rides the helper only with sign-in on.** `disruptive` means the action interrupts running work or changes network or boot configuration. The doctor sends a disruptive repair through the helper only while `auth_enabled` is on, so with sign-in off an unauthenticated request can never reach root that way. It falls back to SSH with sudo, or a line to run by hand.
+
+## The three units
+
+Each service is socket-activated by its own `.socket` unit and has its own `RuntimeDirectory=`, because systemd removes a unit's runtime directory when it stops. The socket is `SocketMode=0660`, owned by root and the agent user's primary group, so the helper never needs `CAP_CHOWN` to set it up.
+
+| Unit | Socket | Capabilities | Sandbox |
+|---|---|---|---|
+| `spark-pulse-helper` (`serve`) | `/run/spark-pulse-helper/helper.sock` | `CAP_BPF CAP_PERFMON CAP_DAC_READ_SEARCH` | `ProtectHome=yes`, no write paths |
+| `spark-pulse-actions` (`actions`) | `/run/spark-pulse-actions/actions.sock` | `CAP_DAC_READ_SEARCH` | `ProtectHome=yes`, `ReadWritePaths=` the union below |
+| `spark-pulse-caches` (`caches`) | `/run/spark-pulse-caches/caches.sock` | `CAP_CHOWN CAP_FOWNER CAP_DAC_READ_SEARCH` | `ProtectHome=tmpfs` with only the agent's `~/.cache` bound in |
+
+`caches` is a unit of its own so the unit that hosts the fabric and the self-update can never chown. It exits after each request once nothing else is in flight, so the next request starts on a fresh view and on the installed binary. `serve` must be running for the eBPF probes. `actions` and `caches` start on a connection and may rest between them, so `STOPPED` for those two is idle, not broken.
+
+`render_helper_units` (`spark_pulse/agent/bootstrap.py`) renders all six unit files from the catalogue, and `render_helper_config` writes `helper.toml` from the same uid. Each service carries `ConditionPathExists=` on `helper.toml` and `RestartPreventExitStatus=2`. `tests/test_helper_units.py` holds the unit files, the declarations and the registry to one another.
+
+## Install
+
+The agent's own `install-helper` installs the helper as root. The binary goes to `/usr/local/lib/spark-pulse/spark-pulse-helper-<sha12>` (root:root 0755, in a root-owned directory), and `ExecStart=` names a symlink to it, so a root service never runs a binary the operator's account can replace. `/var/lib/spark-pulse/helper-stage/` is the agent user's, 0700, and is where updates are staged.
+
+The install runs from:
+
+- **The browser's SSH onboarding.** It installs the helper wherever the node allows root. The report's `helper` entry says `installed`, `unchanged`, `skipped` or `failed`, and none of them fails the onboarding.
+- **The join command with `--helper`.** It uses `sudo` on the node.
+- **The doctor's *Install the helper* button.** This is an explicit treat (`apply: ["helper"]`). The generic repair never installs it.
+- **`spark-pulse install-helper` on the control node.** The control node's helper moves with the package and is never updated over the stream.
+
+A downgrade is refused unless forced (`force_helper`, or `install-helper --force`).
+
+## Signed updates, and who holds the keys
+
+The control plane updates a peer's helper after an agent update: the agent stages the bundle's helper, and the helper's own `UpdateHelper` action verifies and installs it. `UpdateHelper` takes no path. It reads four fixed names from the stage with `O_NOFOLLOW` into memory and installs only those bytes.
+
+The trust chain (`helper/src/trust.rs`, `scripts/helper-trust.py`, #299 and #302):
+
+- **The project's maintainer holds two root keys, offline.** They are 1-of-N: either one can sign. There are two for rotation and recovery, not as a two-person rule. Their public halves are compiled into the helper from `helper/trust/roots.pub`.
+- **CI holds a release key.** A root signs a short certificate for it (serial, scope `helper-release`, a `min_serial` ratchet), and the release key signs each helper bundle (target, version, protocol, SHA-256). A node keeps the serial floor in `/etc/spark-pulse/helper-min-serial`, so a revoked certificate stays revoked.
+- **Every key and signature is a pair.** Ed25519 plus ML-DSA-65 (FIPS 204), and both halves must verify.
+
+**Today, no roots are compiled in.** The key ceremony (#297) and CI signing (#300) are still open, so `roots.pub` does not exist and updates are unsigned, behind root's switch: `allow_unsigned_updates` in `helper.toml`, which every install writes `true` and a reinstall keeps at an explicit `false`. Each unit reports `update_mode` (`signed`, `unsigned` or `unavailable`). [Releases and provenance](releases.md#updating-the-helper) has the trade-off and how to turn the switch off.
+
+## The protocol
+
+Framing is a 4-byte big-endian length, then one prost message, at most 1 MiB. Each connection carries one request and one reply. The protocol version is 1 (`PROTOCOL_VERSION`). A helper speaking another version reads as `INCOMPATIBLE`.
+
+- `Hello` answers the unit, version, binary digest, protocol, `capabilities` (what this unit offers here) and `unavailable` (what it knows and cannot offer, with the reason: no BTF, a missing tracepoint, no trust roots).
+- `Ping`, `Hello`, `PollEvents` and `ReadStallSummaries` never take an action slot.
+- A failure is `Failure{kind, detail}`. `REFUSED` and `INVALID_ARGUMENT` are final: the doctor never retries them over SSH. `FAILED`, `UNSUPPORTED` and an unreachable unit fall to the next transport. A reply that never came is *outcome unknown*, never retried, because the action may have run.
+
+The agent's `InvokeHelper{unit, request}` relays one request. `GetHelperStatus` sends a `Hello` per unit and classifies each one. The control plane picks the unit from the request's declaration (`tools/helper.py`, over `spark_pulse/agent/helper_registry.py`).
+
+## What each unit state means
+
+`GetHelperStatus` classifies each unit on its own, so `serve` can run while `actions` does not. The node page's **Helper** section and the doctor's `helper-serve`, `helper-actions` and `helper-caches` findings show the same reading.
+
+| State | What the agent saw | The doctor | What degrades |
+|---|---|---|---|
+| `RUNNING` | the unit answered `Hello` on our protocol | `ok`, with the version; warns only if out of date | nothing |
+| `ABSENT` | no socket, and no installed binary | `ok`: the node goes without, not a fault | see below; the node stays healthy |
+| `STOPPED` | a socket nobody answers on, or no socket with the binary installed | warns (for `actions` and `caches`, the update path treats it as idle) | as `ABSENT`, until it starts |
+| `INCOMPATIBLE` | the unit answered with another protocol or another unit | warns; needs a reinstall | as `ABSENT`; a protocol change is never an in-place update |
+| `REFUSED` | `EACCES` on the socket, or the helper hung up (our uid is not its `agent_uid`) | warns | as `ABSENT` |
+| `UNKNOWN` | not asked yet, or an agent too old to ask (`command carries no op`) | `unknown` with the reason, never absent or unhealthy | nothing is concluded; callers keep their fallback |
+
+What a node goes without when a unit is not running:
+
+| Unit | Without it |
+|---|---|
+| `serve` | No eBPF events: OOM kills, reclaim stalls and RDMA registration failures are not recorded. The node page's stall times read *unavailable: the helper's serve unit is …*, not zero. GPU Xid events still come from the sensor. |
+| `actions` | Memory compaction falls back to the agent's sudoers rule (`MemoryCompaction.via: sudo`), or nothing (`none`). The fabric apply uses `sudo -n nmcli`. Doctor repairs go over SSH with sudo, or as a line to run. Helper updates cannot be installed. |
+| `caches` | The engine-cache ownership repair goes over SSH (`chown -R`) on a peer, or as a `sudo chown -R` line on the control node. |
+
+The sensor is separate from the units. If `spark-pulse-helper` is not beside the agent, or NVML does not start, GPU stats come from `nvidia-smi` (`gpu_source: nvidia-smi`), and the Events list says GPU errors are not being watched.
+
+## The actions registered today
+
+This table is generated from the catalogue (`spark_pulse/agent/helper_registry.actions()`, the same declarations `spark-pulse-helper list-actions --json` prints). *Any* means either unit answers it. The doctor's documentation (#273) extends it.
+
+| Request | Capability name | Unit | Linux capabilities | Writes | Disruptive |
+|---|---|---|---|---|---|
+| `Hello` | `protocol.hello` | any | none | none | no |
+| `Ping` | `protocol.ping` | any | none | none | no |
+| `PollEvents` | `events.poll` | serve | `CAP_BPF`, `CAP_PERFMON`, `CAP_DAC_READ_SEARCH` | none | no |
+| `ReadStallSummaries` | `stalls.read` | serve | `CAP_BPF`, `CAP_PERFMON`, `CAP_DAC_READ_SEARCH` | none | no |
+| `WriteKernelKnobs` | `action.write_kernel_knobs` | actions | none | `/proc/sys/vm/drop_caches`, `/proc/sys/vm/compact_memory` | no |
+| `UpdateHelper` | `action.update_helper` | actions | `CAP_DAC_READ_SEARCH` | `/usr/local/lib/spark-pulse`, `/etc/spark-pulse` | yes |
+| `ChownEngineCaches` | `action.chown_engine_caches` | caches | `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_READ_SEARCH` | `~/.cache` | no |
+| `EnableLinger` | `action.enable_linger` | actions | none | `/var/lib/systemd/linger` | no |
+| `AddAgentUserToGroup` | `action.add_agent_user_to_group` | actions | none | `/etc/group`, `/etc/group-`, `/etc/gshadow`, `/etc/gshadow-`, `/etc/.pwd.lock` | yes |
+| `RestartDocker` | `action.restart_docker` | actions | none | none | yes |
+| `RestartUserManager` | `action.restart_user_manager` | actions | none | none | yes |
+| `MoveAsideBuildkitDb` | `action.move_aside_buildkit_db` | actions | none | `/var/lib/docker` | yes |
+| `SetTuning` | `action.set_tuning` | actions | none | `/etc/systemd/system`, `/etc/sysctl.d`, `/proc/sys/vm` | no |
+| `SetConsequentialTuning` | `action.set_consequential_tuning` | actions | none | `/etc/systemd/system`, `/etc/sysctl.d`, `/proc/sys/vm` | yes |
+| `SetGpuPersistence` | `action.set_gpu_persistence` | actions | none | `/etc/systemd/system` | no |
+| `SetTimeSync` | `action.set_time_sync` | actions | none | none | no |
+| `SetKernelCmdlineSnippet` | `action.set_kernel_cmdline_snippet` | actions | none | `/etc/default/grub.d`, `/boot/grub` | yes |
+| `ConfigureFabricPort` | `action.configure_fabric_port` | actions | none | none (D-Bus to NetworkManager) | yes |
+
+A probe that could not attach is reported in `Hello.unavailable` as `ebpf.oom`, `ebpf.reclaim` or `ebpf.rdma`, with the kernel's reason. It never stops the unit.
+
+## Adding an action
+
+1. **Declare it.** Add a request and a reply message to `spark_pulse/agent/helper.proto`, put the request in `HelperRequest`'s oneof and the reply in `HelperReply`'s, and give the request its `(sparkpulse.helper.v1.action)` option: capability name, unit, Linux capabilities, write paths, `disruptive`. That option is the only place these are declared. `helper/build.rs` reads it into the Rust registry, `helper_registry.py` reads it into Python, and the unit files are rendered from it.
+2. **Implement it.** Write one `impl Action` in the helper with `available`, `validate`, `validate_host` if the helper must check a fact against the host, `run`, `sample` and `dry_run`. Take no argv and no path from the request. A file the action touches is named in a constant.
+3. **Register it.** Add one line to `registry!` in `helper/src/catalogue.rs`.
+4. **Test `validate`.** Add a unit test of what it refuses. `scripts/test-helper-sandbox.sh` (CI job `helper-sandbox`) runs every registered action's `dry_run` under its unit's rendered systemd properties, so an action whose declaration is too narrow fails there.
+5. **Regenerate the stubs.** Run `scripts/generate-proto.sh`. `tests/test_generate_proto.py` fails on a stale one.
+
+Then give simulation a handler with `@simulated_action("Name")` in `spark_pulse/mock/helper_sim.py`, the one simulated helper, and add the row to the table above.
+
+## Simulation
+
+`SPARK_PULSE_SIM_PROFILE` picks what every simulated node is:
+
+- `spark-with-helper`: all three units `RUNNING`, every eBPF probe attached, one canned event of each kind and stall summaries.
+- `spark-without-helper`: all three units `ABSENT`.
+- The default `spark`, and `workstation`: no helper facts, so every unit reads `UNKNOWN`.
+
+`web/tests/e2e/helper-present.spec.ts` and `helper-absent.spec.ts` run the node page against the first two, on both Playwright projects:
+
+```bash
+./scripts/run-e2e-tests.sh --profile spark-with-helper --file tests/e2e/helper-present.spec.ts
+./scripts/run-e2e-tests.sh --profile spark-without-helper --file tests/e2e/helper-absent.spec.ts
+```

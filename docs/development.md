@@ -244,6 +244,8 @@ running.
 ./scripts/run-e2e-tests.sh --project mobile               # one viewport
 ./scripts/run-e2e-tests.sh --port 8111                    # a different port
 ./scripts/run-e2e-tests.sh --control-only                 # simulation with SPARK_PULSE_CONTROL_AGENT=off
+./scripts/run-e2e-tests.sh --profile spark-with-helper --file tests/e2e/helper-present.spec.ts
+./scripts/run-e2e-tests.sh --profile spark-without-helper --file tests/e2e/helper-absent.spec.ts
 ./scripts/run-e2e-tests.sh --help
 ```
 

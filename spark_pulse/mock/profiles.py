@@ -35,6 +35,7 @@ __all__ = [
     "OFFLINE",
     "SPARK",
     "SPARK_WITH_HELPER",
+    "SPARK_WITHOUT_HELPER",
     "WORKSTATION",
     "FLEETS",
     "fleet_name",
@@ -445,9 +446,25 @@ SPARK_WITH_HELPER = replace(
     ),
 )
 
+#: A Spark whose agent is current and says no helper is installed: every unit
+#: ``ABSENT`` (#260). The node page and the doctor read that as a node going
+#: without, not as a fault, and the memory writes fall back to the sudo rule.
+SPARK_WITHOUT_HELPER = replace(
+    SPARK,
+    name="spark-without-helper",
+    reports_facts=True,
+    helper_units={"SERVE": "ABSENT", "ACTIONS": "ABSENT", "CACHES": "ABSENT"},
+)
+
 PROFILES = {
     profile.name: profile
-    for profile in (SPARK, SPARK_WITH_HELPER, WORKSTATION, OFFLINE)
+    for profile in (
+        SPARK,
+        SPARK_WITH_HELPER,
+        SPARK_WITHOUT_HELPER,
+        WORKSTATION,
+        OFFLINE,
+    )
 }
 
 #: Profiles chosen per node address, over the environment's default.

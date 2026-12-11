@@ -1,0 +1,50 @@
+/** The node page with the privileged helper installed and answering (#260).
+ *
+ * Only meaningful against a backend started with
+ * `SPARK_PULSE_SIM_PROFILE=spark-with-helper`
+ * (`./scripts/run-e2e-tests.sh --profile spark-with-helper`); against any other
+ * every test here skips itself. Nothing is stubbed: the units, the eBPF events
+ * and the stall summaries are the profile's, through the simulated agent.
+ */
+
+import { expect, test, type APIRequestContext } from "@playwright/test";
+import { expectNoCrash, gotoPage } from "./helpers";
+
+async function peerId(request: APIRequestContext): Promise<string> {
+  const nodes = (await (await request.get("/api/nodes")).json()) as { id: string; is_control_plane: boolean }[];
+  const peer = nodes.find((n) => !n.is_control_plane) ?? nodes[0];
+  return peer.id;
+}
+
+test.beforeEach(async ({ request }) => {
+  const id = await peerId(request);
+  const helper = await (await request.get(`/api/nodes/${id}/helper`)).json();
+  const states = (helper.units as { state: string }[]).map((u) => u.state);
+  test.skip(!states.length || states.some((s) => s !== "RUNNING"), "needs the spark-with-helper profile");
+});
+
+test("every unit is running and nothing asks for an install", async ({ page, request }) => {
+  const id = await peerId(request);
+  await gotoPage(page, `/cluster/${id}`);
+  const helper = page.getByTestId(`node-helper-${id}`);
+  await expect(helper).toBeVisible();
+  for (const unit of ["serve", "actions", "caches"]) {
+    await expect(helper.getByTestId(`helper-unit-${unit}`)).toHaveAttribute("data-state", "RUNNING");
+  }
+  await expect(helper).toContainText("Running");
+  await expect(helper).not.toContainText("Not installed");
+  await expect(helper).not.toContainText("Without it");
+  await expectNoCrash(page);
+});
+
+test("the probes' events and the stall times are on the page", async ({ page, request }) => {
+  const id = await peerId(request);
+  await gotoPage(page, `/cluster/${id}`);
+  const events = page.getByTestId("node-events");
+  await expect(events).toContainText("OOM kill");
+  await expect(events).toContainText("Reclaim stall");
+  await expect(events).toContainText("RDMA registration failed");
+  await expect(page.getByTestId("node-pressure")).toBeVisible();
+  await expect(page.getByTestId("node-stalls-unavailable")).toHaveCount(0);
+  await expectNoCrash(page);
+});
