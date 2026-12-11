@@ -59,7 +59,9 @@ const SPEECH = recipe(
 const TRANSCRIPTION = recipe("transcription", "E2E Transcription", "transcription", ["vllm"]);
 // Music on two engines: vLLM-Omni's speech API, and ACE-Step's jobs.
 const MUSIC = recipe("music", "E2E Music", "music", ["ace-step", "vllm-omni"]);
-const RECIPES = [PICTURE, CLIP, EMBEDDING, CHAT, SPEECH, TRANSCRIPTION, MUSIC];
+// A System 1 model on Laya's own server: typed questions in, probabilities out.
+const DECISION = recipe("decision", "E2E Decision", "decision", ["laya"]);
+const RECIPES = [PICTURE, CLIP, EMBEDDING, CHAT, SPEECH, TRANSCRIPTION, MUSIC, DECISION];
 
 /** Benchmarks this spec started, removed when it ends. */
 const measured: string[] = [];
@@ -500,6 +502,39 @@ test("benchmarks music on either engine into one table, a row each", async ({ pa
   await expect(summaryRow(page, MUSIC.id)).toContainText("vllm-omni");
   await expect(summaryRow(page, `${MUSIC.id}@ace-step`)).toContainText("ace-step");
   await expect(summaryRow(page, `${MUSIC.id}@ace-step`)).toContainText("20.0 s");
+  await expectNoCrash(page);
+});
+
+test("benchmarks a decision run into a table of accuracy and calibration", async ({ page, request }) => {
+  const config = await readConfig(request);
+  test.skip(!config.benchmarking_enabled, "benchmarking is off on this backend");
+  test.setTimeout(120_000);
+
+  const decisionRun = await deploy(request, DECISION, "laya");
+  await gotoPage(page, "/jobs");
+  await (await openRun(page, decisionRun)).getByRole("button", { name: "Benchmark" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByTestId("benchmark-decision-fields")).toBeVisible();
+  await expect(dialog.getByLabel("Questions per batch")).toHaveAttribute("placeholder", "10");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  const results = await measure(request, DECISION, decisionRun, { language: "ru", batch_size: 4 });
+  await purgeRuns(request);
+  expect(results.engine).toBe("laya");
+  expect(results.api).toBe("systemone");
+  expect(results.questions_scored).toBeGreaterThan(0);
+
+  await openSummary(page);
+  const decided = summaryRow(page, DECISION.id);
+  await expect(decided).toContainText("89.2%");
+  await expect(decided).toContainText("0.146 → 0.142");
+  // The narrow screen draws rows as cards, with no column headers.
+  if (await page.getByTestId("summary-table").isVisible()) {
+    const heads = await page.getByTestId("summary-decision").getByRole("columnheader").allInnerTexts();
+    expect(heads.map((h) => h.toUpperCase())).toEqual(
+      expect.arrayContaining(["ACCURACY", "ECE (RAW → FITTED)", "BATCH, P50", "GPU ENERGY / QUESTION"]),
+    );
+  }
   await expectNoCrash(page);
 });
 

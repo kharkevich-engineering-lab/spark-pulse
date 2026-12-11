@@ -15,6 +15,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import math
 import os
 import struct
 import subprocess
@@ -439,6 +440,7 @@ ENERGY_ITEM = {
     "speech": "request",
     "transcription": "request",
     "music": "track",
+    "decision": "question",
 }
 
 #: Fewer readings than this say nothing about how busy the GPU was or what it
@@ -1852,6 +1854,322 @@ def _run_transcription(record: dict, params: dict) -> dict:
     }
 
 
+# ── Decisions ────────────────────────────────────────────────────────────────
+
+#: What a decision benchmark asks for when the request names nothing: every
+#: packaged question in both languages, one a request, scored; then at least
+#: twenty requests of ten questions about one state, for at least
+#: ``min_seconds``, to time what a workflow asking many small things of one
+#: record pays.
+DECISION_DEFAULTS: dict[str, Any] = {
+    "language": "all",
+    "batch_size": 10,
+    "latency_requests": 20,
+    "min_seconds": 10,
+    "warmup": True,
+    "timeout": 300,
+}
+
+DECISION_LANGUAGES = ("all", "en", "ru")
+
+#: The most batches one decision benchmark sends, asked for or not.
+DECISION_MAX_BATCHES = 1000
+
+#: The questions a decision benchmark asks, written for Spark Pulse in English
+#: and Russian (MIT, as the package): a third of each kind, choice, noul and
+#: score. Rows marked ``dev`` only fit the calibration temperatures; the
+#: ``test`` rows are the ones scored. Yes/no questions are written as
+#: statements, which every model tried reads the same way (Laya answers a
+#: question phrased as one with 0 for anything).
+BENCH_DECISION = (
+    Path(__file__).resolve().parent.parent
+    / "data"
+    / "bench-decision"
+    / "questions.jsonl"
+)
+
+
+def bench_decisions(language: str = "all") -> list[dict[str, Any]]:
+    """The packaged questions, in ``language`` (``all`` for both)."""
+    rows = [
+        json.loads(line)
+        for line in BENCH_DECISION.read_text("utf-8").splitlines()
+        if line.strip()
+    ]
+    return [r for r in rows if language == "all" or r["lang"] == language]
+
+
+def _decision_question(row: dict) -> dict[str, Any]:
+    question: dict[str, Any] = {
+        "type": row["type"],
+        "instructions": row["instructions"],
+    }
+    if row.get("criteria") is not None:
+        question["criteria"] = row["criteria"]
+    return question
+
+
+def _decision_keys(row: dict) -> list[str]:
+    if row["type"] == "noul":
+        return ["true", "false"]
+    if row["type"] == "choice":
+        return list(row["criteria"])
+    return [str(i) for i in range(len(row["criteria"]))]
+
+
+def decision_probabilities(row: dict, answer: Any) -> dict[str, float]:
+    """An answer as ``{option: probability}`` over the question's options.
+
+    Servers differ in shape: a bare number or ``{"probability": p}`` for a
+    statement, ``{"probabilities": {...}}`` keyed by option for a choice, and
+    keyed by level index or level name for a score.
+    """
+    keys = _decision_keys(row)
+    if row["type"] == "noul":
+        p: float | None = None
+        if isinstance(answer, (int, float)):
+            p = float(answer)
+        elif isinstance(answer, dict):
+            for key in ("noul", "probability", "value", "true", "p"):
+                if isinstance(answer.get(key), (int, float)):
+                    p = float(answer[key])
+                    break
+            given = answer.get("probabilities")
+            if p is None and isinstance(given, dict):
+                found = given.get("true", given.get("yes"))
+                p = float(found) if isinstance(found, (int, float)) else None
+        if p is None:
+            raise RuntimeError(f"no probability in the answer to {row['id']}: {answer}")
+        p = min(max(p, 0.0), 1.0)
+        return {"true": p, "false": 1.0 - p}
+    given = (answer or {}).get("probabilities") if isinstance(answer, dict) else None
+    if not isinstance(given, dict):
+        raise RuntimeError(f"no probabilities in the answer to {row['id']}: {answer}")
+    if row["type"] == "score":
+        levels = row["criteria"]
+        given = {
+            (str(int(k)) if str(k).isdigit() else str(levels.index(k))): v
+            for k, v in given.items()
+            if str(k).isdigit() or k in levels
+        }
+    total = sum(float(given.get(k) or 0.0) for k in keys)
+    if total <= 0:
+        raise RuntimeError(f"the answer to {row['id']} gives its options no weight")
+    return {k: float(given.get(k) or 0.0) / total for k in keys}
+
+
+def _tempered(probs: dict[str, float], temperature: float) -> dict[str, float]:
+    logs = {k: math.log(max(v, 1e-12)) / temperature for k, v in probs.items()}
+    top = max(logs.values())
+    weights = {k: math.exp(v - top) for k, v in logs.items()}
+    total = sum(weights.values())
+    return {k: v / total for k, v in weights.items()}
+
+
+def fit_temperature(rows: list[dict]) -> float:
+    """The temperature that minimises log loss on ``rows`` (1.0 with none).
+
+    A grid from 0.1 to about 23 in steps of 15%, which is fine enough for a
+    figure shown to two places and needs no optimiser.
+    """
+    if not rows:
+        return 1.0
+
+    def loss(t: float) -> float:
+        return -sum(
+            math.log(max(_tempered(r["probs"], t)[r["gold"]], 1e-12)) for r in rows
+        ) / len(rows)
+
+    return min((0.1 * 1.15**i for i in range(40)), key=loss)
+
+
+def decision_scores(rows: list[dict]) -> dict[str, float | None]:
+    """Accuracy, Brier (summed over a question's options) and top-label ECE
+    over ten equal bins, for rows of ``{"probs", "gold"}``."""
+    if not rows:
+        return {"accuracy": None, "brier": None, "ece": None}
+    hits = brier = 0.0
+    bins = [[0, 0.0, 0.0] for _ in range(10)]
+    for row in rows:
+        probs = row["probs"]
+        top = max(probs, key=probs.get)
+        hit = top == row["gold"]
+        hits += hit
+        brier += sum((p - (k == row["gold"])) ** 2 for k, p in probs.items())
+        b = bins[min(int(probs[top] * 10), 9)]
+        b[0] += 1
+        b[1] += probs[top]
+        b[2] += hit
+    n = len(rows)
+    ece = sum(abs(conf - hit) for count, conf, hit in bins if count) / n
+    return {"accuracy": hits / n, "brier": brier / n, "ece": ece}
+
+
+def _one_decision(
+    client: Any, base_url: str, model: str, state: Any, questions: dict, timeout: float
+) -> dict:
+    """Ask ``questions`` about ``state``; the answers by question id."""
+    response = client.post(
+        f"{base_url}/systemone",
+        json={"model": model, "state": state, "questions": questions},
+        timeout=timeout,
+    )
+    if response.status_code != 200:
+        raise RuntimeError(f"the engine refused the questions: {_refusal(response)}")
+    answers = response.json().get("answers")
+    if not isinstance(answers, dict) or set(answers) != set(questions):
+        raise RuntimeError(
+            f"the engine answered {sorted(answers or {})} for {sorted(questions)}"
+        )
+    return answers
+
+
+def _percentile(values: list[float], share: float) -> float:
+    ordered = sorted(values)
+    return ordered[min(int(len(ordered) * share), len(ordered) - 1)]
+
+
+def _run_decision(record: dict, params: dict) -> dict:
+    """Score and time a System 1 model through ``POST /v1/systemone``.
+
+    Every packaged question of ``language`` is asked once, one a request, and
+    its answer kept as probabilities. A temperature for each kind of question
+    is fitted on the ``dev`` rows and applied to the ``test`` rows, so the
+    result says how well the raw probabilities were calibrated and how well
+    they could be; the run itself is not changed. Then batches of
+    ``batch_size`` questions about one state are timed, at least
+    ``latency_requests`` of them and for at least ``min_seconds``.
+    """
+    import httpx  # noqa: PLC0415 — as `readiness` imports it
+
+    deployment, base_url = _audio_service(record, params)
+    d = DECISION_DEFAULTS
+    language = str(params.get("language") or d["language"])
+    if language not in DECISION_LANGUAGES:
+        raise RuntimeError(
+            f"language must be one of {', '.join(DECISION_LANGUAGES)}, not {language!r}"
+        )
+    rows = bench_decisions(language)
+    batch_size = max(1, min(int(params.get("batch_size") or d["batch_size"]), 32))
+    count = max(
+        1, min(int(params.get("latency_requests") or d["latency_requests"]), 500)
+    )
+    at_least = max(
+        0.0, min(float(params.get("min_seconds", d["min_seconds"]) or 0), 600.0)
+    )
+    warm = bool(params.get("warmup", d["warmup"]))
+    timeout = float(params.get("timeout") or d["timeout"])
+    pool = rows[:batch_size]
+    batch = {f"q{i}": _decision_question(r) for i, r in enumerate(pool)}
+    state = rows[0]["state"]
+
+    try:
+        with httpx.Client() as client:
+            model = _served_name(client, base_url, deployment)
+            logger.info(
+                "Running decision benchmark: %d question(s) to %s as %s, then "
+                "batches of %d",
+                len(rows),
+                base_url,
+                model,
+                batch_size,
+            )
+            warmup = None
+            if warm:
+                started = time.monotonic()
+                _one_decision(
+                    client,
+                    base_url,
+                    model,
+                    state,
+                    {"q": _decision_question(rows[0])},
+                    timeout,
+                )
+                warmup = time.monotonic() - started
+            answered: list[dict] = []
+            tests: list[dict] = []
+            for row in rows:
+                started = time.monotonic()
+                answer = _one_decision(
+                    client,
+                    base_url,
+                    model,
+                    row["state"],
+                    {"q": _decision_question(row)},
+                    timeout,
+                )["q"]
+                took = time.monotonic() - started
+                tests.append({"seconds": round(took, 4), "at": started})
+                answered.append({**row, "probs": decision_probabilities(row, answer)})
+            batches: list[float] = []
+            began = time.monotonic()
+            while len(batches) < count or (
+                time.monotonic() - began < at_least
+                and len(batches) < DECISION_MAX_BATCHES
+            ):
+                started = time.monotonic()
+                _one_decision(client, base_url, model, state, batch, timeout)
+                batches.append(time.monotonic() - started)
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"the engine at {base_url} did not answer: {exc}") from exc
+
+    dev = [r for r in answered if r["split"] == "dev"]
+    scored = [r for r in answered if r["split"] == "test"]
+    temperatures = {
+        kind: round(fit_temperature([r for r in dev if r["type"] == kind]), 3)
+        for kind in ("choice", "noul", "score")
+    }
+    raw = decision_scores(scored)
+    calibrated = decision_scores(
+        [{**r, "probs": _tempered(r["probs"], temperatures[r["type"]])} for r in scored]
+    )
+
+    def share(kind: str) -> float | None:
+        found = decision_scores([r for r in scored if r["type"] == kind])["accuracy"]
+        return round(found, 4) if found is not None else None
+
+    def two(value: float | None, places: int = 4) -> float | None:
+        return round(value, places) if value is not None else None
+
+    seconds = [t["seconds"] for t in tests]
+    mean = sum(seconds) / len(seconds)
+    return {
+        "tool": "spark-pulse",
+        "kind": "decision",
+        "model": model,
+        "api": "systemone",
+        "seconds_per_item": round(_percentile(seconds, 0.5), 4),
+        "seconds_min": round(min(seconds), 4),
+        "seconds_max": round(max(seconds), 4),
+        "items_per_minute": round(60.0 / mean, 1) if mean else None,
+        "items": len(seconds),
+        "warmup_seconds": round(warmup, 3) if warmup is not None else None,
+        "questions_scored": len(scored),
+        "questions_dev": len(dev),
+        "accuracy": two(raw["accuracy"]),
+        "accuracy_choice": share("choice"),
+        "accuracy_noul": share("noul"),
+        "accuracy_score": share("score"),
+        "brier": two(raw["brier"]),
+        "brier_calibrated": two(calibrated["brier"]),
+        "ece": two(raw["ece"]),
+        "ece_calibrated": two(calibrated["ece"]),
+        "temperatures": temperatures,
+        "question_seconds_p50": round(_percentile(seconds, 0.5), 4),
+        "question_seconds_p95": round(_percentile(seconds, 0.95), 4),
+        "batch_seconds_p50": round(_percentile(batches, 0.5), 4),
+        "batch_seconds_p95": round(_percentile(batches, 0.95), 4),
+        "batch_size": len(batch),
+        "settings": {
+            "language": language,
+            "batch_size": len(batch),
+            "latency_requests": len(batches),
+            "min_seconds": at_least,
+        },
+        "tests": tests,
+    }
+
+
 # ── Music ────────────────────────────────────────────────────────────────────
 
 #: What a music benchmark asks for when the request names nothing: one song of
@@ -2143,6 +2461,7 @@ DRIVERS: dict[str, Callable[[dict, dict], dict]] = {
     "speech": _run_speech,
     "transcription": _run_transcription,
     "music": _run_music,
+    "decision": _run_decision,
 }
 
 

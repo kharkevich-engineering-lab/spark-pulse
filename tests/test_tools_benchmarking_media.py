@@ -175,7 +175,7 @@ class TestWhichDriver:
         assert "no benchmark driver exists for hologram yet" in reason
         # The kinds that can be measured are read off the table, not typed in.
         assert reason.endswith(
-            "chat, embedding, image, music, speech, transcription, video"
+            "chat, decision, embedding, image, music, speech, transcription, video"
         )
 
     def test_a_run_of_such_a_kind_fails_with_the_same_words(self, store, monkeypatch):

@@ -22,6 +22,8 @@
  * a phrase, and empty is eight phrases in English and Russian in the server's
  * first voice. A transcription run is handed one of the two recordings the
  * control plane carries; the form takes which (by language) and which API.
+ * A decision run is asked the packaged typed questions, in English, Russian or
+ * both, and then batches of questions about one state, as big as asked.
  * A music run is asked for songs: how many, how long, in what style, and
  * with lyrics or without.
  */
@@ -77,7 +79,8 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
   const speech = kind === "speech";
   const transcription = kind === "transcription";
   const music = kind === "music";
-  const timed = media || embedding || speech || transcription || music;
+  const decision = kind === "decision";
+  const timed = media || embedding || speech || transcription || music || decision;
   // Kept as text: an empty field is "the default", which a number cannot say.
   const [requests, setRequests] = useState("");
   const [size, setSize] = useState("");
@@ -129,6 +132,12 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
     if (instrumental) params.lyrics = "";
     return params;
   };
+  const decisionParams = () => {
+    const params: Record<string, unknown> = {};
+    if (language) params.language = language;
+    if (whole(batchSize)) params.batch_size = whole(batchSize);
+    return params;
+  };
   const mediaParams = () => {
     const params: Record<string, unknown> = {};
     if (whole(requests)) params.requests = whole(requests);
@@ -157,7 +166,9 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                 ? transcriptionParams()
                 : music
                   ? musicParams()
-                  : { benchmarks: types, context_length: contextLength },
+                  : decision
+                    ? decisionParams()
+                    : { benchmarks: types, context_length: contextLength },
       });
       onStarted();
     } catch (e) {
@@ -421,6 +432,38 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                     <option value="transcriptions">/v1/audio/transcriptions</option>
                     <option value="chat">/v1/chat/completions</option>
                   </Select>
+                )}
+              </Field>
+            </div>
+          </div>
+        )}
+
+        {decision && (
+          <div className="space-y-3" data-testid="benchmark-decision-fields">
+            <p className="text-[13px] text-muted">{t("benchmarking.decisionHint")}</p>
+            <div className="flex flex-wrap gap-3">
+              <Field label={t("benchmarking.questionSet")}>
+                {(control) => (
+                  <Select {...control} value={language} onChange={(e) => setLanguage(e.target.value)}>
+                    <option value="">{t("benchmarking.questionSetAll")}</option>
+                    <option value="en">{t("benchmarking.questionSetEn")}</option>
+                    <option value="ru">{t("benchmarking.questionSetRu")}</option>
+                  </Select>
+                )}
+              </Field>
+              <Field label={t("benchmarking.questionBatch")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="number"
+                    min={1}
+                    max={32}
+                    className="w-24"
+                    value={batchSize}
+                    placeholder="10"
+                    onChange={(e) => setBatchSize(e.target.value)}
+                  />
                 )}
               </Field>
             </div>
