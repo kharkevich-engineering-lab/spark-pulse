@@ -16,9 +16,9 @@ use std::sync::{Arc, Mutex};
 use prost::Message;
 use serde_json::Value;
 use spark_pulse_helper::gpu_events::{
-    event_of, fault_reasons, faults_at, register_all, watch, EventDriver, EventType, RawSets,
-    Ring, SetBuilder, State, Waited, KIND_THROTTLE, KIND_XID, REFLAP_WINDOW_MS, RING_CAPACITY,
-    SOURCE, STARTING,
+    event_of, fault_reasons, faults_at, register_all, watch, EventDriver, EventType, RawSets, Ring,
+    SetBuilder, State, Waited, KIND_THROTTLE, KIND_XID, REFLAP_WINDOW_MS, RING_CAPACITY, SOURCE,
+    STARTING,
 };
 use spark_pulse_helper::proto::{
     sensor_reply, sensor_request, FailureKind, HostEvent, ReadGpuEvents, SensorReply, SensorRequest,
