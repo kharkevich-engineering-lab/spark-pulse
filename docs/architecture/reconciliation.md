@@ -12,7 +12,7 @@ Every deployment record carries both:
 
 | | |
 |---|---|
-| `status` | The **lifecycle**: running, pulling, stopped, error. *What is this deployment.* |
+| `status` | The **lifecycle**: pending, pulling, starting, running, stopped, error. *What is this deployment.* |
 | `sync` | **Convergence**: `in_sync`, `in_progress`, `deleting`, `unknown`. *Has what you asked for happened yet.* |
 
 An operator reads both. *Running · deleting* is a real situation, and collapsing it into one word is how a page comes to say "stopped" about a container still holding 90 GB of VRAM.
@@ -53,10 +53,26 @@ Three properties it holds:
 
 Records written before `sync` existed carry no value and are settled by definition: whatever was last done to them finished on the request's own thread.
 
+## One phase, decided on the server
+
+Which combination of the two means what is decided once. `tools/run_state.py`'s pure `phase_of` turns `status`, `sync` and `sync_intent` into one `phase` — `queued` · `pulling` · `starting` · `running` · `stopping` · `stopped` · `deleting` · `error` · `unknown` — and `deploy_dispatch` adds it to every record on the way out with `phase_verified` (false while a node could not be asked: the phase is then the last reading, never *stopped*) and `phase_reason`. It is never stored.
+
+**Every write goes through the state machine.** `deployment_records` asks `run_state.check_transition` whether the phase a write produces may follow the stored one, against the `TRANSITIONS` table (staying put, `unknown` either way and a removal are always allowed). Under the tests (`SPARK_PULSE_STRICT_TRANSITIONS=1`) an illegal one raises and nothing is written; on a running control plane it is logged as an error and written, because a record that cannot be written is a record lying about its containers.
+
+**`running` means readiness was observed.** A record stays `starting` until `ready_at` is written where readiness is seen, because the engine is an `exec` in a keepalive container and a container being up says nothing about it.
+
+## Liveness
+
+Readiness is observed once, so a second loop asks every `running` run whether its engine is still there, every 15 seconds (`ProbeServeProcess`, one process-table read per rank, a few runs at a time, a pass capped at 20 seconds). *No such process* moves the run to `error`; *could not ask* keeps the phase and sets `sync` to `unknown` with the reason. Unknown is not dead.
+
+## Abandoned starts
+
+A `pulling` or `starting` record carries `progress_at`, stamped by each start phase. One with no progress for 120 seconds (plus any memory-gate wait) was abandoned by whoever was starting it — a crashed process or a deposed leader — and only the leader settles it as an error.
+
 ## In the UI
 
-`StatusBadge` renders both fields and shows the second chip only when there is something to say. `isSettling()` disables the buttons that would ask again, and the Runs page re-reads the list on a `deployment_sync` event rather than waiting out the ten-second poll — which is what made a delete look like nothing had happened.
+`StatusBadge` renders the phase, and `isSettling(sync, phase)` shuts the actions that would only ask again while it is `stopping` or `deleting`. The Runs page re-reads the list on a `deployment_sync` event rather than waiting out the ten-second poll — which is what made a delete look like nothing had happened. `status` and `sync` stay in the API, and are what a page reads from a server older than `phase`.
 
 ## Startup reconciliation
 
-Separately, at startup, the control plane rebuilds its view from what the containers still know. Each managed container carries the deployment it belongs to, which attempt (generation) created it, which rank it is and how many ranks the gang has — so a restart loses nothing, and a control plane coming back up does not report a running deployment as gone.
+Separately, at startup, the control plane rebuilds its view from what the containers still know (`native_runtime.list_deployments`, through every node's agent). Each managed container carries the deployment it belongs to, which attempt (generation) created it, which rank it is and how many ranks the gang has — so a restart loses nothing, and a control plane coming back up does not report a running deployment as gone.

@@ -19,7 +19,9 @@ The same binary has four roles:
 | `spark-pulse-helper caches` | root, `spark-pulse-caches.service` | the engine-cache ownership repair, alone |
 | `spark-pulse-helper gpu-sensor` | the agent's own user, a child of the agent | the NVML sensor ([host telemetry](host-telemetry.md)) |
 
-`gpu-sensor` is not a service and holds no privilege: no NVML call the sensor makes needs root on a GB10. The agent starts it lazily, supervises it and falls back to `nvidia-smi` when it fails.
+`gpu-sensor` is not a service and holds no privilege: no NVML call the sensor makes needs root on a GB10. The agent starts it lazily on the first GPU read, from the `spark-pulse-helper` beside its own executable, and talks to it over stdin and stdout with the same length-prefixed framing. A watchdog aborts the sensor when one sample hangs in the driver; the agent sees the pipe close, restarts it, and falls back to `nvidia-smi` meanwhile.
+
+Two more commands are for tests and CI: `list-actions [--json]` prints the catalogue and `dry-run <name>` runs one action's dry run. `--version` prints the spark-pulse version baked in at build time.
 
 ## Trust model
 
@@ -104,7 +106,7 @@ The sensor is separate from the units. If `spark-pulse-helper` is not beside the
 
 ## The actions registered today
 
-This table is generated from the catalogue (`spark_pulse/agent/helper_registry.actions()`, the same declarations `spark-pulse-helper list-actions --json` prints). *Any* means either unit answers it. The doctor's documentation (#273) extends it.
+This table is generated from the catalogue (`spark_pulse/agent/helper_registry.actions()`, the same declarations `spark-pulse-helper list-actions --json` prints). *Any* means every unit answers it. [The doctor](../guide/doctor.md#repairs-and-how-one-picks-its-way-in) says which finding each repair answers.
 
 | Request | Capability name | Unit | Linux capabilities | Writes | Disruptive |
 |---|---|---|---|---|---|

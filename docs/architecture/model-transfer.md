@@ -2,16 +2,17 @@
 
 How model bytes reach a node, and what that cost when measured on a real pair of Sparks (#276).
 
-The design landed before the measurement: the agent downloads from the Hub itself (`DownloadSnapshot`, #287), serves a snapshot to one peer for one ticket (`ServeSnapshot`, #294) and pulls from a peer (`PullSnapshot`, #313), writing self-contained repositories (#296). This page says what landed, what the numbers say about it, and the two things they say to change.
+The design landed before the measurement: the agent downloads from the Hub itself (`DownloadSnapshot`, #287), serves a snapshot to one peer for one ticket (`ServeSnapshot`, #294) and pulls from a peer (`DownloadSnapshot` with a `peer` source, #313), writing self-contained repositories (#296). This page says what landed, what the numbers say about it, and the two things they say to change.
 
 ## What landed
 
 | Piece | What it is | Where |
 |---|---|---|
 | Plan | The control plane holds the manifest (`trees/<rev>.json`, per-file `lfs_sha256` or git sha1), narrows it by `allow_patterns` and sends the file list. The agent decides nothing about what a snapshot means. | `spark_pulse/tools/models.py` |
-| Hub download | One plain HTTPS `GET resolve/<rev>/<path>` per file through `reqwest` (rustls, HTTP/1), sha256 (or git sha1) computed while streaming, `blobs/<name>.incomplete` renamed after `fsync`, `Range` resume, cancel flag read between chunks. Two files at a time (`NODE_PARALLEL_FILES`). | `agent/src/executor/download.rs` |
+| Hub download | One plain HTTPS `GET resolve/<rev>/<path>` per file through `reqwest` (rustls, HTTP/1), sha256 (or git sha1) computed while streaming, `blobs/<name>.incomplete` renamed after `fsync`, `Range` resume, cancel flag read between chunks. Two files at a time (`models.NODE_PARALLEL_FILES`). | `agent/src/executor/download.rs` |
 | Serve | One ephemeral port on the listed fabric addresses, mTLS to the cluster CA plus an HMAC ticket naming destination, source, revision and file list. HTTP/1 with `Range`, closed on stop, expiry or once the file set has been read. | `agent/src/executor/serve.rs`, `spark_pulse/tools/snapshot_ticket.py` |
-| Pull | The destination dials the source's addresses in order (fabric first), checks the certificate's SPIFFE id, and fetches each file exactly as a Hub download does, so it verifies the same way. | `agent/src/executor/peer.rs` |
+| Pull | `DownloadSnapshot.peer`: the destination dials the source's addresses in order (fabric first), checks the certificate's SPIFFE id, and fetches each file exactly as a Hub download does, so it verifies the same way. No credential is sent to a peer. Eight files at a time (`models.PEER_PARALLEL_FILES`, the agent's cap). | `agent/src/executor/peer.rs` |
+| Route | `models.replicate_via`: `auto` (the default) pulls through the two agents when both can and falls back to rsync over SSH, saying so; `pull` is the agents only; `rsync` is always SSH, over the address `node_service.transfer_route` picks. | `spark_pulse/tools/models.py` |
 | Layout | Per-repository blobs only; a snapshot link never leaves the repository directory. The control plane sets `HF_HUB_DISABLE_SHARED_BLOBS=1` before importing `huggingface_hub`. | `spark_pulse/__init__.py` |
 
 ## Setup
@@ -136,7 +137,7 @@ Go, as landed (layer 1 of the research plan: per-file HTTPS `GET` with sha256 wh
 
 Keep it as landed. On this fabric it is as fast as rsync over SSH (633 to 666 MB/s against 533 to 636 into cache, 314 to 337 against 302 to 309 durable), so the reasons to keep it are the ones the design started from: no SSH credential on the node, a ticket scoped to one revision and one file list, SPIFFE-pinned peers, `Range` resume, and the same per-file verification as a Hub download. The pair's disk, not the link, sets the time: about 90 s for 29.5 GB durable from the stand-in, 65.5 s for 30.9 GB with the landed pull at 8 streams (the table below).
 
-For parallelism, `NODE_PARALLEL_FILES = 2` is right for the Hub (a shaped 1 GbE uplink gains nothing from more, and the Hub's rate limits count requests) and low for a peer pull on the fabric. Each cell is one run from the Python stand-in, not the landed `PullSnapshot`. Four streams did best warm (384 against 379 MB/s durable at eight); eight beat four cold by about 18% (392 against 333). That is inside what one run per cell can resolve, so the number was settled with the landed `PullSnapshot` instead.
+For parallelism, `NODE_PARALLEL_FILES = 2` is right for the Hub (a shaped 1 GbE uplink gains nothing from more, and the Hub's rate limits count requests) and low for a peer pull on the fabric. Each cell is one run from the Python stand-in, not the landed pull. Four streams did best warm (384 against 379 MB/s durable at eight); eight beat four cold by about 18% (392 against 333). That is inside what one run per cell can resolve, so the number was settled with the landed pull instead.
 
 **The landed pull, three runs per cell (#475).** `Qwen/Qwen3.8-27B-FP8`, 30,890,049,597 bytes in 81 files, the control node to the peer over the fabric, `sync` with `force` so every byte moves, verified on the node before publish; the stream count changed and the control plane restarted between runs, cells interleaved (2, 4, 8, 2, 4, 8, …). Wall time is the call's `duration_s`, durable (the agent `fsync`s before rename).
 
@@ -195,11 +196,11 @@ python tlsxfer2.py pull recv/m <fabric address> <port> c.pem 4       # 1, 4 or 8
 ./shabench file ring       # ring::digest: 2,053 to 2,093 MB/s
 ```
 
-The Rust harnesses (a `DownloadSnapshot` built from the Hub's file list and passed to `download::run`, and a file hasher) were throwaway programs built in `rust:alpine` for `aarch64-unknown-linux-musl`, the container `scripts/build-agent.sh` uses, and are not part of the repository. The TLS pull was a Python harness, not the landed `PullSnapshot`: the landed one needs a cluster CA, a node certificate and a minted ticket, which a throwaway cannot stand in for. The Python pull uses OpenSSL where the agent uses rustls with `ring`; both are AES-GCM on the ARMv8 crypto extensions, so the wire numbers carry over, and the disk limit is the same code path either way.
+The Rust harnesses (a `DownloadSnapshot` built from the Hub's file list and passed to `download::run`, and a file hasher) were throwaway programs built in `rust:alpine` for `aarch64-unknown-linux-musl`, the container `scripts/build-agent.sh` uses, and are not part of the repository. The TLS pull in section 2's first table was a Python harness, not the landed pull: the landed one needs a cluster CA, a node certificate and a minted ticket, which a throwaway cannot stand in for. The Python pull uses OpenSSL where the agent uses rustls with `ring`; both are AES-GCM on the ARMv8 crypto extensions, so the wire numbers carry over, and the disk limit is the same code path either way.
 
 ## Not measured
 
 - A gated repository against the live Hub: no token was on either node. The redirect behaviour is answered from the code and a unit test instead (above).
 - `hf download` over the whole repository at full link speed: the uplink was shaped when it ran.
 - Resume at 30 GB depth; the kill came early in the repository.
-- The agent's own `ServeSnapshot`/`PullSnapshot` on the wire; the numbers above are its transport design measured with stand-ins.
+- The landed pull at one stream, or on any pair but this one: it was measured at 2, 4 and 8 streams (#475, above).
