@@ -1,8 +1,8 @@
 # Spark Pulse
 
-A control plane for running inference engines — vLLM, SGLang, llama.cpp, TensorRT-LLM and others — on NVIDIA DGX Spark hardware, from one browser tab or one API.
+A control plane for running inference engines on NVIDIA DGX Spark: vLLM, SGLang, llama.cpp, TensorRT-LLM and the rest of the engine index, on one machine or across several, from a browser, the CLI, the HTTP API or MCP.
 
-It answers four questions that are otherwise four different shell sessions: *what can I run*, *what is running*, *what is each machine doing*, and *what is on each machine's disk*.
+It reads the formats of [spark-vllm-docker](https://github.com/eugr/spark-vllm-docker): its recipes, mods, engine images and fabric addressing work here unchanged. How the cluster is run is its own ([what is shared and what is not](upstream-cluster-parity.md)).
 
 ![A run's page](assets/screenshots/jobs.png)
 
@@ -10,41 +10,45 @@ It answers four questions that are otherwise four different shell sessions: *wha
 
 ## The shape of it
 
-One control plane coordinates; one agent per node executes. That is the whole architecture, and it holds even when there is exactly one machine — the control plane runs an agent for itself and reaches it over loopback, so a solo deployment and one rank of a four-node deployment are the same code path.
+Three pieces. The **control plane** (Python, FastAPI and a React UI) decides. A **node agent** (one static Rust binary per node) executes: Docker, GPU readings, model files, the fabric. It dials the control plane over gRPC with mutual TLS. The optional **helper**, a second binary beside the agent, does what a static, unprivileged binary cannot: NVML readings, and as root services eBPF probes, kernel knobs and repairs. A node runs without the helper; what needs it says so.
 
 ```mermaid
 flowchart LR
-  Browser["Browser<br/>React SPA"] --> API["FastAPI control plane<br/>:8100"]
-  MCP["MCP client"] --> API
-  CLI["spark-pulse CLI"] --> API
-  API -->|gRPC over mTLS| A0["Agent<br/>control node"]
-  API -->|gRPC over mTLS| A1["Agent<br/>spark-02"]
-  API -->|gRPC over mTLS| A2["Agent<br/>spark-03"]
-  A0 --> D0[("Docker · GPU · disk")]
+  UI["Browser · CLI · MCP"] --> CP["Control plane"]
+  A1["Agent, spark-a"] -->|"gRPC, mTLS"| CP
+  A2["Agent, spark-b"] -->|"gRPC, mTLS"| CP
+  A1 --- H1["Helper (optional)"]
+  A2 --- H2["Helper (optional)"]
   A1 --> D1[("Docker · GPU · disk")]
   A2 --> D2[("Docker · GPU · disk")]
 ```
 
-Nothing in the control plane touches a node's Docker daemon, GPU or model cache directly. Every one of those is a command sent to that node's agent — which is what makes a four-node answer possible at all, and what stops the monitoring page from quietly describing whichever machine the control plane happens to be installed on.
+The control plane never touches a node directly, including the machine it runs on: its own agent is reached over loopback like any other. So one rank on one box and one rank of a four-node run are the same code path.
 
-## What you get
+## What it does
 
 | | |
 |---|---|
-| **Recipes** | A model, an engine and its arguments as one reviewable file. Bundled, your own, or installed from an OCI registry. |
-| **One deploy path** | The same form for one machine and for four. A pre-flight runs first and refuses what would fail four minutes later with a worse error. |
-| **Live deployments** | Per-rank container state, the engine's own `/metrics` charted, and the log streamed. |
-| **Monitoring** | GPU, memory and disk **per node**, with the deployment holding each GPU process named. |
-| **Models** | Download from Hugging Face, see per-node presence as *verified / partial / absent*, replicate, and delete across the cluster. |
-| **Engines** | Which engine images exist, which nodes hold them, pull and remove across nodes. |
-| **MCP** | The same operations as tools for an assistant, implemented by calling this API. |
+| **Recipes** | A model, an engine and its arguments in one file. Bundled, your own, or installed from an OCI collection. Each says whether it fits this fleet. |
+| **Deploy** | One form for one node or four. A pre-flight checks images, ports, memory and the fabric first, and answers *ready*, *slow* or *blocked*. |
+| **Runs** | Per-rank state, the engine's own metrics, logs, the event history and benchmarks. Chat, embeddings, image, video, speech, transcription, music and decision models. |
+| **Nodes** | GPU, memory, pressure and disk per node, the processes on each GPU, the ConnectX fabric, and the doctor, which diagnoses a node and repairs what it can. |
+| **Models** | Download from Hugging Face, see each node's copy as verified, partial or absent, replicate over the fabric, delete. |
+| **Engines** | The engine index, which nodes hold each image, pull and remove. A new engine is an index change, not a release. |
+
+## Topologies
+
+- **A single box.** One process, SQLite, and its own agent. The default.
+- **A control plane plus agent-only nodes.** The control plane on a machine with no GPU, every Spark joining with a token.
+- **HA.** Several control planes on PostgreSQL; one leads, the others stand by.
+
+[Topologies](guide/topologies.md) compares them.
 
 ## Start here
 
-- [Getting started](guide/getting-started.md) — install it, run it, deploy something.
-- [A tour of the UI](guide/tour.md) — every page, with screenshots.
-- [Architecture](architecture/overview.md) — how the control plane and the agents fit together.
+- [Getting started](guide/getting-started.md): install, run, deploy something. Simulation mode needs no Spark.
+- [Joining a node](guide/joining.md): add a second Spark.
+- [A tour of the UI](guide/tour.md): every page.
+- [Architecture](architecture/overview.md): how the pieces fit.
 
-## Status, honestly
-
-**Two DGX Sparks is what this has been run on.** vLLM tensor-parallel across the pair (2026-09-17) and llama.cpp over its RPC backend (2026-09-21) have both served and been benchmarked there, so the UI no longer disclaims a run that crosses machines. Three and four nodes, the fabric's full bandwidth and SGLang across machines have not been measured; [the parity document](upstream-cluster-parity.md) lists each one and says what would settle it.
+Multi-node has run on two DGX Sparks with vLLM, SGLang and llama.cpp. Three and four nodes and the fabric's full bandwidth have not been measured; [the compatibility page](upstream-cluster-parity.md) lists what is still open.

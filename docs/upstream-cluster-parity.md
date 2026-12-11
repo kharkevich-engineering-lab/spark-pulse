@@ -1,6 +1,6 @@
 # Cluster compatibility with `eugr/spark-vllm-docker`
 
-Status: 2026-09-21, a second engine added to the hardware evidence. Reference read at commit `358bf26` on 2026-09-04.
+Status: checked against the code of 2.10.0, December 2026; SGLang across two nodes added to the hardware evidence. Reference read at commit `358bf26` on 2026-09-04.
 
 ## The stance: compatibility, not parity
 
@@ -38,20 +38,20 @@ Four states, and they carry very different risk. Do not collapse them.
 ### Hardware evidence, 2026-09-17 and 2026-09-21
 
 **Most of this document is still not hardware evidence, but some of it now
-is.** A two-node DGX Spark cluster — GB10, aarch64, control node `gx10-ced2`
-and peer `gx10-b90f`, both cables of the QSFP pair connected, fabric mode
+is.** A two-node DGX Spark cluster — GB10, aarch64, control node `spark-a`
+and peer `spark-b`, both cables of the QSFP pair connected, fabric mode
 reported `direct`, addresses `192.168.177.11/.12` and `192.168.178.11/.12`,
 MTU 9000 — ran the following through Spark Pulse on released 1.28.2 plus the
 two fixes in PR #111:
 
 * **vLLM tensor-parallel across the two machines** (v0.29.1rc1, NCCL 2.31.2,
   `tensor_parallel=2`). The rendezvous formed —
-  `distributed_init_method=tcp://192.168.29.60:29501 backend=nccl`,
+  `distributed_init_method=tcp://spark-a:29501 backend=nccl`,
   `world_size=2` — `RadixArk/Qwen3.8-27B-NVFP4` with its DFlash2 speculative
   draft loaded on both ranks, the engine became ready and answered inference,
   and a llama-benchy run completed: **≈63 tok/s** generation at c=1, **≈1390
   tok/s** prefill, **TTFT 423 ms** at pp=512. This settles §4.4 **for vLLM
-  only**. SGLang has still never been run across two machines.
+  only**; SGLang followed on 2026-11-23 (below).
 * **Interface pinning against real per-role names.** The fabric apply wrote
   `ethernet_interface=enp1s0f1np1`,
   `infiniband_interfaces=[rocep1s0f1, roceP2p1s0f1]`, `fabric_mode=direct` and
@@ -75,23 +75,31 @@ replicated onto the peer rather than downloaded a second time by the engine.
 So two engines of different shapes — a tensor-parallel rendezvous and an RPC
 gang — have now run across two DGX Sparks and been benchmarked on them.
 
-What neither run established: no perftest or NCCL bandwidth number was taken,
-so §5.3 is untouched; the pair was two cables between two nodes, which gets
-none of the ring settings (§2.9) and produces no ring evidence at all; nothing
-at three or four nodes was cabled; SGLang has still never crossed a machine
-boundary; and an unreachable peer over a real SSH transport — a half-open
-connection rather than a clean refusal — was not exercised. Every row not
-marked **H** is still what it was.
+**SGLang spanned the pair on 2026-11-23.** The `sglang/inkling-2-mini`
+variant (SGLang 1.0) ran `--tp 2` across both nodes over the RoCE fabric with
+a 1M-token context, served and was benchmarked: 53 tok/s decode at one stream
+against 37 on one node, and a 943K-token prompt completed. It ran with **no**
+`--enable-dp-attention`, because SGLang 1.0 removed the flag; the engine index
+now ships that variant with `cluster: true` and empty `multi_node.extra_args`
+(`spark-pulse-engine#20`). This settles §4.4 for SGLang on that variant, and
+answers §5.6 for SGLang 1.0.
+
+What none of the runs established: no perftest or NCCL bandwidth number was
+taken, so §5.3 is untouched; the pair was two cables between two nodes, which
+gets none of the ring settings (§2.9) and produces no ring evidence at all;
+nothing at three or four nodes was cabled; the generic `sglang` spec (SGLang
+0.5.x, still carrying `--enable-dp-attention`) has not crossed a machine; and
+an unreachable peer — a half-open agent connection rather than a clean
+refusal — was not exercised. Every row not marked **H** is still what it was.
 
 ## A second evidence pass
 
 A parallel review produced a dossier of places where an authoritative source
-contradicts our implementation, intended for `docs/cluster-evidence.md` on the
-`docs/cluster-evidence` branch. **That file was not present on the branch when
-this document was written** — the branch held only the two phase E commits — so
-what is folded in below came from the review's enumerated findings rather than
-from reading it. Where the dossier lands, it is the citation for §6 and §7 and
-this document should point at it rather than restate it.
+contradicts our implementation. It was not on its branch when this document
+was first written, so what is folded in below came from the review's
+enumerated findings; it has since landed as the design record
+[Cluster evidence](design/cluster-evidence.md), which is the citation for §6
+and §7.
 
 Ten findings were raised. Eight are fixed here (§7.1–7.6 and §6.1–6.3, plus the
 selector grammar in §1a and the four-node decision in §4.8). Two are recorded
@@ -115,21 +123,22 @@ and deliberately not acted on: §5.6 and §2.12.
 |---|---|---|---|---|
 | 1.1 | Read `ibdev2netdev`, keep the ports it reports **Up**, in printed order | `autodiscover.sh:72` | `discovery.parse_ibdev2netdev`, `FabricConfig.up_ports` — same order, same filter | **S** |
 | 1.2 | **Both RoCE twins of a cabled port go into `NCCL_IB_HCA`**, comma-joined | `autodiscover.sh:128`; `NETWORKING.md:38` gives the literal `NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1` | `FabricConfig.ib_hca` is every up RoCE device; `NodeRecord.infiniband_interfaces` holds them; the plan joins them | **H** — `[rocep1s0f1, roceP2p1s0f1]` written onto both records and read back by the deploy on 2026-09-17; and see §7.1, this was broken |
-| 1.3 | Four ports up ⇒ mesh; two ⇒ single cable; anything else refused by number | `autodiscover.sh:121,160,192` | `build_fabric_config` — same three branches, same refusal naming the count | **S** |
+| 1.3 | Four ports up ⇒ mesh; two ⇒ single cable; anything else refused by number | `autodiscover.sh:121,160,192` | `build_fabric_config` — same branches and the same refusal by count, with one more: four ports up on **two** nodes is `dual` (both cables between a pair), which gets no mesh settings | **D** — upstream reads four-up as mesh at any size; NVIDIA's two-node playbook allows the second cable, and the mesh's `NCCL_IB_MERGE_NICS=0` would throw away the aggregation that cable is for. Needs the node count, which a per-node script cannot have |
 | 1.4 | Mesh names all four RoCE devices | `autodiscover.sh:167` (hardcoded `rocep1s0f0,roceP2p1s0f0,rocep1s0f1,roceP2p1s0f1`) | Every up device, discovered rather than hardcoded. Identical on the documented hardware; correct elsewhere. Order differs (`ibdev2netdev` order vs upstream's literal) and `NCCL_IB_HCA` is a filter, so order does not select differently | **S** |
 | 1.5 | Single cable: management link is the addressed twin **without a capital P**, else the first addressed one | `autodiscover.sh:132-155`; `NETWORKING.md:37` | `build_fabric_config`, `_has_capital_p` | **H** — `enp1s0f1np1` on both nodes on 2026-09-17 |
 | 1.6 | Mesh: management link is `enP7s7`, else `wlP9s9` with a warning, else refuse | `autodiscover.sh:171-184`; `NETWORKING.md:434` "*we have to use 10G interface for OOB*" — and NVIDIA's own ring playbook exports `NCCL_SOCKET_IFNAME=enP7s7` | `MESH_MANAGEMENT_INTERFACES`, same order, same warning | **S** |
 | 1.7 | Every up `enp*` (no capital P) must carry an IP, else refuse | `autodiscover.sh:94-101` | `build_fabric_config` error; pre-flight `CHECK_FABRIC` FAIL | **S** |
 | 1.8 | No two CX7 links may share a subnet, else refuse | `autodiscover.sh:103-117`; `NETWORKING.md:133` in bold | `build_fabric_config` error; pre-flight FAIL | **S** |
 | 1.9 | Peer discovery by SSH-sweeping the subnet for `nvidia-smi` reporting `NVIDIA GB10` | `autodiscover.sh:223-254` | mDNS `_spark-pulse._tcp` and `_ssh._tcp` browse plus manual entry (`discovery.browse_peers`). No subnet sweep | **D, by architecture** — a sweep SSHes into every host on the LAN, which is the transport we replaced. `cluster-agent-plan.md` §3.1 chose mDNS, which DGX OS already advertises, and typing an address always works |
-| 1.10 | Interactive per-node confirmation, saved to `.env` | `autodiscover.sh:364-442` (`read -p`) | Node registry (`nodes.json`), REST `POST /api/nodes`. Never prompts | **D, by architecture** — a service cannot answer `read -p`, and enrolment is the agent's, not a launcher's; `native-runtime-plan.md` §1.4 records this |
+| 1.10 | Interactive per-node confirmation, saved to `.env` | `autodiscover.sh:364-442` (`read -p`) | Node registry (a database table; `nodes.json` is imported once), REST `POST /api/nodes`, enrolment by join token. Never prompts | **D, by architecture** — a service cannot answer `read -p`, and enrolment is the agent's, not a launcher's; `native-runtime-plan.md` §1.4 records this |
 | 1.11 | Read the *head's* interfaces and hand the same `ETH_IF`/`IB_IF` to every node | `launch-cluster.sh:957-974` — one `get_env_flags` over globals | Each rank is pinned from **its own** registry record | **D, by architecture** — upstream's shape is correct only while every Spark is cabled identically. Each node has an agent that answers for itself, so ours is per node and the pre-flight asks rather than assuming |
 
 ### 1a. Where we ask a node what upstream assumes
 
 Upstream never asks a *peer* about its own interfaces (1.11). We do, in the
-pre-flight: `discovery.FABRIC_COMMAND` runs locally or over SSH and produces a
-`FabricConfig` per node. That gives four checks upstream cannot have, all in
+pre-flight: each node's agent reports its RoCE links on every heartbeat
+(`roce_links`), or answers a fabric check when asked, and
+`discovery.fabric_from_facts` turns that into a `FabricConfig` per node. That gives four checks upstream cannot have, all in
 `preflight._check_fabric`, and the status mapping is deliberate:
 
 > **Where `autodiscover.sh` `return 1`s, we FAIL. Where upstream silently does
@@ -237,7 +246,7 @@ Upstream's `docker run` is assembled at `launch-cluster.sh:1075-1108`; the
 | 4.1 | Required nodes = `tp × pp × dp` | `:1259` | `_check_capacity`, same product | **S** — and vLLM enforces it: above one node `--nnodes` must divide the world size exactly (`engine/arg_utils.py`) |
 | 4.2 | More nodes than the parallelism needs ⇒ **trim peers silently** | `:1265-1268` | **Refuse**, naming both numbers | **D** — vLLM raises "must evenly divide the total world size" on every rank, so trimming does not serve on a subset, it fails N containers later than we can say so |
 | 4.3 | Fewer nodes than needed ⇒ refuse | `:1262-1264` | Same | **S** |
-| 4.4 | Rendezvous flags: `--nnodes N --node-rank R --master-addr HEAD --master-port 29501`, `--headless` above rank 0 | `:903-904`, `:1214,1231` | Identical, at **every** size | **H for vLLM** — `world_size=2` over `tcp://…:29501`, NCCL backend, both ranks serving on 2026-09-17; **S** for SGLang, which has not crossed a machine boundary. Stock `vllm serve` flags since 0.11.1 ([PR #23691](https://github.com/vllm-project/vllm/pull/23691)). At `nnodes=1, dp=1` they are provably unread: `init_distributed_environment` only substitutes `tcp://master_addr:master_port` when `nnodes > 1 or data_parallel_size > 1`, and the executor's `file://` store survives otherwise |
+| 4.4 | Rendezvous flags: `--nnodes N --node-rank R --master-addr HEAD --master-port 29501`, `--headless` above rank 0 | `:903-904`, `:1214,1231` | Identical, at **every** size | **H for vLLM** — `world_size=2` over `tcp://…:29501`, NCCL backend, both ranks serving on 2026-09-17; **H for SGLang 1.0** — `--tp 2` on the `sglang/inkling-2-mini` variant across both nodes on 2026-11-23 (SGLang's own `--dist-init-addr`); **S** for the generic SGLang 0.5.x spec. Stock `vllm serve` flags since 0.11.1 ([PR #23691](https://github.com/vllm-project/vllm/pull/23691)). At `nnodes=1, dp=1` they are provably unread: `init_distributed_environment` only substitutes `tcp://master_addr:master_port` when `nnodes > 1 or data_parallel_size > 1`, and the executor's `file://` store survives otherwise |
 | 4.5 | `--distributed-executor-backend` stripped when not using Ray | `:908,1213,1230` | Always stripped | **S** — with `--nnodes > 1` on CUDA, vLLM resolves the backend to `mp` unconditionally, ahead of any Ray detection (`config/parallel.py`), and refuses `ray` outright above one node |
 | 4.6 | Mesh is a property of the **cabling** (four ports up), not of the node count | `autodiscover.sh:121-195` | Same: `fabric_mode` per node, from its own ports. Plus two refusals upstream has no equivalent for — nodes that disagree about their cabling, and a ring at any size other than three | **S** for the ring size (NVIDIA's `nccl/assets/launch.sh` refuses "ring requires exactly 3 nodes"; its Sync assistant routes four nodes to a switch); **D** for the disagreement refusal, which is ours |
 | 4.7 | Engine capability gate: 3+ nodes need `capabilities.mesh` | No equivalent | Kept | **D** — stricter than upstream, which gates on nothing. Three nodes behind a switch is legitimate and we refuse it on a `mesh: false` engine. Conservative rather than wrong, and it costs an engine-spec edit to lift |
@@ -246,7 +255,7 @@ Upstream's `docker run` is assembled at `launch-cluster.sh:1075-1108`; the
 | 4.10 | Launch workers first (background), rank zero last | `:1207-1241` | Same | **H** that it works — workers first, then rank zero, served on two machines on 2026-09-17; **U** for *why* — neither vLLM nor SGLang documents a required start order and the run does not show the order is needed; see §5.4 |
 | 4.11 | Teardown: head first, then workers | `:640-646` | Same, `DeployPlan.teardown_order` | **H** — head-first teardown and the orphan bookkeeping ran across the pair on 2026-09-17; **S** for the order upstream uses; the reason (collapse the rendezvous rather than leave workers in a collective timeout) is ours |
 | 4.12 | Image identity must match across nodes before anything starts | `:1006-1049` (`docker image inspect --format '{{.Id}}'`, head vs each worker) | Stronger: every node pulls the **digest-pinned** reference the plan resolved, and the pre-flight compares each node's digest to the plan's | **S** |
-| 4.13 | Refuse to start when passwordless SSH to a worker fails | `:586-598` | Pre-flight `CHECK_REACHABILITY`; a deploy that skips the pre-flight fails at the first docker command with a typed `SSHError` | **D, by architecture** — reachability is the agent channel's to report, and the pre-flight reports it; same information, one step later, on the path where an operator chose to skip the check |
+| 4.13 | Refuse to start when passwordless SSH to a worker fails | `:586-598` | Pre-flight `CHECK_REACHABILITY`; a deploy that skips the pre-flight fails at the first operation on that node with the agent channel's `NodeUnreachable` | **D, by architecture** — reachability is the agent channel's to report, and the pre-flight reports it; same information, one step later, on the path where an operator chose to skip the check |
 | 4.14 | Already-running container ⇒ skip the launch | `:691-713` | Deterministic per-rank names carrying a generation, plus `_reap_earlier_generations`; Docker's atomic name reservation is the idempotency primitive | **D, by architecture** — the reconciler owns convergence, so idempotency is a naming property rather than a pre-launch probe; `cluster-agent-plan.md` §3.3 |
 | 4.15 | Ray head/worker start, `ray status` polling | `:977-994`, `:1166-1186` | Deleted | **D, by architecture** — never wired into a deploy, and the agents do what Ray was there for; specification kept in `native-runtime-plan.md` appendix A |
 
@@ -289,10 +298,10 @@ reports four ports up and the mesh-settings check fires.
 ## 5. Unspecified — the six genuinely unknown
 
 These are the rows where no source consulted answers the question. Each names
-what was checked. **Neither two-node run measured any of them**: between them
-they took no bandwidth figure, cabled no ring, ran no SGLang across machines,
-and varied neither the start order nor the affinity setting. Nothing in this
-section changed.
+what was checked. **The two-node runs measured none of them except 5.6**:
+between them they took no bandwidth figure, cabled no ring, and varied neither
+the start order nor the affinity setting. 5.6 is answered for SGLang 1.0
+below; the rest is unchanged.
 
 ### 5.1 Why `NCCL_IGNORE_CPU_AFFINITY=1` on GB10
 
@@ -370,7 +379,7 @@ there.
 
 ### 5.6 SGLang's `--enable-dp-attention` as a cross-node workaround
 
-`native-runtime-plan.md` §1.5 records it, sourced from
+[`native-runtime-plan.md`](design/native-runtime-plan.md) §1.5 records it, sourced from
 `mark-ramsey-ri/sglang-dgx-spark`, as a workaround for FlashInfer's all-reduce
 fusion failing across nodes with "invalid device context". Checked: SGLang
 issues, PRs, docs and source at `v0.5.10.post1` for that error string —
@@ -386,6 +395,13 @@ uses neither `--enable-dp-attention` nor `--disable-cuda-graph`.
 strength of one community source contradicting another, with no hardware to
 settle it, is the guessing this document exists to avoid. It is recorded here
 so a second Spark settles it rather than inherits it.
+
+**Update, 2026-11-23.** SGLang 1.0 removed the flag (`--enable-dp-attention
+was removed in SGLang 1.0` on rank zero, at argument parsing), and the
+`sglang/inkling-2-mini` variant then ran `--tp 2` across two Sparks without
+it. The engine index now ships that variant with empty `multi_node.extra_args`.
+The generic `sglang` spec, on SGLang 0.5.x, still carries the flag and its
+question is still open.
 
 ---
 
@@ -477,11 +493,12 @@ that have no fabric.
 every node before `docker run` (`:1094`, `:1104`). We did not, so Docker
 created any missing bind source **owned by root** — which is exactly the
 condition `AGENT_RUNBOOK.md:310-324` devotes a section to repairing. Note that
-we inherit upstream's other limitation here untouched: the paths are expanded
-on the control node, so a peer with a different login user gets the control
-node's home path created under its own `$HOME`'s absence. Upstream has the same
-behaviour (`-v $HOME/.cache/vllm` is computed on the head and passed verbatim
-over ssh) and we did not invent a fix for it.
+we inherit upstream's other limitation here, still true in 2.10: the bind-mount
+paths are expanded on the control node, so a peer with a different login user
+gets the control node's home path created rather than its own. Upstream has
+the same behaviour (`-v $HOME/.cache/vllm` is computed on the head and passed
+verbatim over ssh). The engine caches the doctor checks and the cache page
+measures do travel as `~/…` and are expanded on each node.
 
 **7.5 Containers were created and launched in one pass per rank.** Rank one
 could be serving and at the rendezvous before rank zero's container was created
@@ -527,6 +544,9 @@ what was actually seen:
 
 * the rendezvous forming across machines **under vLLM** (4.4), and llama.cpp's
   RPC gang across the same pair over the fabric (2026-09-21);
+* SGLang across the pair with plain `--tp 2` on the `sglang/inkling-2-mini`
+  variant, SGLang 1.0, without `--enable-dp-attention` (4.4, 5.6;
+  2026-11-23);
 * interface pinning against real per-role names (1.2, 1.5, 2.2, 2.3, 7.1–7.3);
 * worker-first start, head-first teardown, the orphan bookkeeping, the
   pre-flight across two nodes and the reconciler stopping and deleting across
@@ -535,13 +555,14 @@ what was actually seen:
 **Specified, awaiting confirmation only** — the source says what to do, we did
 it, and hardware would confirm it works:
 
-* the rendezvous forming across machines **for SGLang**, which has not yet run
-  on two (4.4);
+* the generic `sglang` spec (SGLang 0.5.x) across machines, which still adds
+  `--enable-dp-attention` and has not run on two (4.4);
 * both RoCE twins reaching NVIDIA's ~190 Gbps aggregate (5.3, and the perftest
   number is NVIDIA's own) — the two-node run took no bandwidth measurement;
 * the ring's two NVIDIA-published NCCL settings behaving as documented (2.9) —
   two cables between two nodes gets none of them;
-* an unreachable peer over a real SSH transport rather than a simulated one;
+* an unreachable peer over the real agent channel (a half-open connection)
+  rather than a simulated one;
 * anything at three or four nodes, neither of which has been cabled here.
 
 **Unspecified, where hardware would discover the answer rather than confirm
@@ -552,11 +573,12 @@ two-node run took none:
 * whether workers-first ordering *matters* at all — it works, which is a
   different claim (4.10, 5.4);
 * whether a ring really sustains 100G per pair (5.5);
-* whether SGLang needs `--enable-dp-attention` across nodes (5.6);
+* whether SGLang 0.5.x needs `--enable-dp-attention` across nodes (5.6; SGLang
+  1.0 does not, and removed it);
 * whether `NCCL_IGNORE_CPU_AFFINITY=1` is the right direction on GB10 (5.1).
 
 **Nothing in the UI claims any of this.** Until 2026-09-21 the deploy form,
-the Fleet page and every multi-node run carried a banner rendering the split
+the Nodes page and every multi-node run carried a banner rendering the split
 above, because multi-node had not been run on hardware. Two engines have now
 run across two DGX Sparks and been benchmarked there, so the banner, the chip
 and the `cluster_experimental` flag behind them are gone. The open questions

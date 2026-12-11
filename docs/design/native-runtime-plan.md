@@ -1,5 +1,7 @@
 # Spark Pulse as a self-contained model-serving tool
 
+> **Design record, September 2026.** Shipped as the native runtime: Docker driven through each node's agent, engines from the engine index, recipes v1 and v2; `run-recipe.sh` and the checkout are gone, and phase 4 was superseded by [the cluster agent plan](cluster-agent-plan.md). The current description is [Engines and the registry](../architecture/engines.md) and [Deploying a model](../guide/deploying.md).
+
 Status: plan v2, 2026-09-03. Research basis: the spark-pulse code on branch
 `feat/docker-mgmt`, the `spark-pulse-recipes` repo, and upstream
 `eugr/spark-vllm-docker` at `68e1b4c` (2026-09-03).

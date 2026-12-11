@@ -1,10 +1,12 @@
 # Rank state: what transport, and does the fan-out change the answer
 
+> **Design record, September 2026.** Its recommendation, keep SSH for rank state, was superseded by the per-node agent and the background reconciler. The current description is [Reconciliation](../architecture/reconciliation.md) and [How nodes and the control plane talk](../architecture/communication.md).
+
 Status: research, 2026-09-04. Re-examines `cluster-agent-plan.md` §2.1a against a
 workload that section did not measure.
 
 Measurements were taken this session from this control plane over the LAN to the
-DGX Spark at `192.168.29.60` (`gx10-ced2`, GB10, 20 cores, DGX OS on Ubuntu
+DGX Spark at `spark-a` (GB10, 20 cores, DGX OS on Ubuntu
 24.04, OpenSSH 9.6p1, Docker 29.2.1), using `spark_pulse.tools.ssh.OpenSSHClient`
 exactly as shipped. Nothing was deployed, built or written on that machine; every
 remote command was a read.
@@ -119,8 +121,8 @@ sessions on a master and issuing an eleventh gives
 ```
 debug1: auto-mux: Trying existing master at '…/cm-7e3b915…'
 mux_client_request_session: session request failed: Session open refused by peer
-debug1: Connecting to 192.168.29.60 [192.168.29.60] port 22.
-Authenticated to 192.168.29.60 ([192.168.29.60]:22) using "publickey".
+debug1: Connecting to spark-a [spark-a] port 22.
+Authenticated to spark-a ([spark-a]:22) using "publickey".
 ControlSocket …/cm-7e3b915… already exists, disabling multiplexing
 ```
 

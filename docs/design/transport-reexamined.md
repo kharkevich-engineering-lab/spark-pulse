@@ -1,12 +1,14 @@
 # Transport, re-examined: PAM, the aggregate, positive liveness, and the argument that is not about performance
 
-Status: research, 2026-09-04. Audits `docs/rank-state-transport.md`, which
-audited `docs/cluster-agent-plan.md` §2.1a. Two objections were raised against
+> **Design record, September 2026.** Its recommendation, keep SSH, was overtaken: the agent was built, and the local/remote seam it audited was removed. The current description is [How nodes and the control plane talk](../architecture/communication.md).
+
+Status: research, 2026-09-04. Audits `docs/design/rank-state-transport.md`, which
+audited `docs/design/cluster-agent-plan.md` §2.1a. Two objections were raised against
 that document's conclusion and three architectural questions were raised
 afterwards. This answers all five.
 
-Measurements were taken this session against the DGX Spark at `192.168.29.60`
-(`gx10-ced2`, GB10, 20 cores, Linux 6.17.0-1021-nvidia, Ubuntu 24.04 userland,
+Measurements were taken this session against the DGX Spark at `spark-a`
+(GB10, 20 cores, Linux 6.17.0-1021-nvidia, Ubuntu 24.04 userland,
 OpenSSH 9.6p1 Ubuntu-3ubuntu13.16, systemd 255, Docker 29.2.1, `CLK_TCK` 100),
 from this control plane over the LAN. **Every remote command was a read.**
 Nothing was deployed, built, pulled or written on that machine, and
@@ -128,7 +130,7 @@ four are smaller than phase D, and the first one is smaller than this document.
 ## 1. What a multiplexed channel actually costs the node
 
 The objection was precise, so the answer is too. Every claim in this section is
-a measurement on `gx10-ced2`, not an inference from OpenSSH's source.
+a measurement on `spark-a`, not an inference from OpenSSH's source.
 
 ### 1.1 PAM: does a multiplexed exec open a session?
 
@@ -165,12 +167,12 @@ Session 2134 is the *master's* session, opened once when the ControlMaster was
 established.
 
 **Concurrency.** Six simultaneous multiplexed commands, observed from a seventh:
-one logind session (2134), one cgroup scope, one `sshd: alex@notty` process with
+one logind session (2134), one cgroup scope, one `sshd: operator@notty` process with
 six direct children.
 
 ```
 3853519 2300271 Ss   sshd: alex [priv]
-3853687 3853519 S    sshd: alex@notty
+3853687 3853519 S    sshd: operator@notty
 3879649 3853687 Ss   sleep 4
 3879650 3853687 Ss   sleep 4     … six in total, one parent, one session
 ```
@@ -264,7 +266,7 @@ held on the master, then an eleventh command:
 
 ```
 mux_client_request_session: session request failed: Session open refused by peer
-debug1: Connecting to 192.168.29.60 [192.168.29.60] port 22.
+debug1: Connecting to spark-a [spark-a] port 22.
 ControlSocket …/cm-7e3b915… already exists, disabling multiplexing
 ```
 

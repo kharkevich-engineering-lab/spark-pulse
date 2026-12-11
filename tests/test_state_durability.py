@@ -1,6 +1,6 @@
 """State-file durability and failure semantics.
 
-Two properties are under test, both from ``docs/cluster-agent-plan.md`` 2.2
+Two properties are under test, both from ``docs/design/cluster-agent-plan.md`` 2.2
 and 3.3:
 
 * a write is atomic and durable — a crash never leaves a truncated target and

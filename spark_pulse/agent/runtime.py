@@ -122,7 +122,7 @@ class ControlPlaneRuntime:
         deliberate refusal rather than a fallback: there is no second way to
         reach a node any more, and quietly substituting the control plane's
         own docker daemon for a node we cannot reach is the exact bug
-        ``docs/transport-reexamined.md`` §5.1 recorded thirteen instances of.
+        ``docs/design/transport-reexamined.md`` §5.1 recorded thirteen instances of.
         """
         from spark_pulse.config import config
 

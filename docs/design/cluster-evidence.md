@@ -1,5 +1,7 @@
 # Cluster evidence
 
+> **Design record, September 2026.** The source dossier behind the multi-node implementation, written before it ran on hardware. What is still open is tracked in §8 of [Compatibility with spark-vllm-docker](../upstream-cluster-parity.md).
+
 Multi-node has run on two DGX Sparks since 2026-09-17 — vLLM
 tensor-parallel, and llama.cpp across its RPC backend since 2026-09-21 (see the
 hardware evidence in `upstream-cluster-parity.md`). This document was written
@@ -77,7 +79,7 @@ Two collateral notes. `discovery.py:730-732` filters interfaces classified
 classifies as `infiniband` is `ib*`/`mlx5*` and that column holds `enp*`, the
 comparison cannot match on a Spark either. And `discovery.py:680` states
 `ibdev2netdev` is "confirmed present on the Spark": it is present
-(`/usr/sbin/ibdev2netdev`) but on the machine at `192.168.29.60` it prints
+(`/usr/sbin/ibdev2netdev`) but on the machine at `spark-a` it prints
 nothing and `/sys/class/infiniband` does not exist, so the CX7 stack is not
 loaded there. That machine cannot self-register a fabric interface under any
 implementation.
@@ -158,8 +160,8 @@ not distinguish three from four, nor direct from switched.
 
 We call it "the ten-minute NCCL collective timeout" in five places:
 `spark_pulse/tools/native_runtime.py:22`, `native_runtime.py:1390`,
-`web/src/lib/experimental.ts:27`, `docs/cluster-agent-plan.md:289` ("NCCL waits
-600 seconds on a collective") and `docs/cluster-agent-plan.md:308`.
+`web/src/lib/experimental.ts:27`, `docs/design/cluster-agent-plan.md:289` ("NCCL waits
+600 seconds on a collective") and `docs/design/cluster-agent-plan.md:308`.
 
 **NCCL has no collective timeout.** `grep -r NCCL_TIMEOUT` over the NCCL source
 tree returns nothing, and the variable is absent from
@@ -181,7 +183,7 @@ minutes for NCCL and 30 minutes for other backends"). The number is right; the
 owner is wrong, and it matters because the fix is a `timeout=` argument, not an
 environment variable — see 0.5.
 
-`docs/cluster-agent-plan.md:288` ("torchrun waits 600 seconds for rendezvous")
+`docs/design/cluster-agent-plan.md:288` ("torchrun waits 600 seconds for rendezvous")
 is numerically correct — `RendezvousTimeout._DEFAULT_TIMEOUTS["join"] =
 timedelta(seconds=600)` — but neither engine path we render goes through
 torchrun. vLLM uses its own `MultiprocExecutor`; SGLang calls
@@ -191,7 +193,7 @@ torchrun. vLLM uses its own `MultiprocExecutor`; SGLang calls
 
 `spark_pulse/mock/engines/sglang.yaml:33` sets it, copied from
 `mark-ramsey-ri/sglang-dgx-spark` `config.env` and recorded in
-`docs/native-runtime-plan.md:137`. NCCL does not read it (see 0.4). It is set at
+`docs/design/native-runtime-plan.md:137`. NCCL does not read it (see 0.4). It is set at
 **every** size, including solo, via `base_env`'s
 `env.update(self.spec.runtime.env)` (`engines/base.py:487`).
 
@@ -234,7 +236,7 @@ consumes them treats IB devices identically.
 
 Failing the launch on a missing IB device is arguably the better behaviour —
 silent socket fallback is a 10–20× slowdown, per
-`docs/native-runtime-plan.md:152`. The message just should not claim NCCL does
+`docs/design/native-runtime-plan.md:152`. The message just should not claim NCCL does
 it.
 
 ### 0.8 Our preflight cannot parse the documented `NCCL_IB_HCA` syntax  (§1)
@@ -255,7 +257,7 @@ Both upstream and NVIDIA require three extra variables for the three-node ring:
 * upstream `autodiscover.sh:188-190` exports `NCCL_NET_PLUGIN=none`,
   `NCCL_IB_SUBNET_AWARE_ROUTING=1`, `NCCL_IB_MERGE_NICS=0`; the same three
   appear in the mesh NCCL test at `docs/NETWORKING.md:444`;
-  `docs/native-runtime-plan.md:100` records them as part of our contract.
+  `docs/design/native-runtime-plan.md:100` records them as part of our contract.
 * NVIDIA's [`nvidia/nccl` playbook](https://github.com/NVIDIA/dgx-spark-playbooks/blob/main/nvidia/nccl/README.md)
   labels `NCCL_IB_SUBNET_AWARE_ROUTING=1` and `NCCL_NET_PLUGIN=none`
   "Ring-specific NCCL settings"; its `spark_cluster_setup.py` adds
@@ -448,7 +450,7 @@ socket interface found" and returns `ncclInvalidUsage`;
 
 **So our description is correct** — `engines/base.py:450-452`,
 `preflight.py:1148-1152`, `native_runtime.py:802-804`,
-`docs/cluster-agent-plan.md:527-531`. It does **not** extend to `NCCL_IB_HCA`
+`docs/design/cluster-agent-plan.md:527-531`. It does **not** extend to `NCCL_IB_HCA`
 (see 0.7).
 
 Three source-only caveats we do not currently account for:
@@ -741,7 +743,7 @@ omitting, and the strongest defence of our current behaviour; it is just not the
 one the docstring gives.
 
 **Cross-check against `mark-ramsey-ri/sglang-dgx-spark`** — the GB10 hardware
-evidence `docs/native-runtime-plan.md:117-155` cites. README: "Verified
+evidence `docs/design/native-runtime-plan.md:117-155` cites. README: "Verified
 end-to-end on 1 and 2 Sparks; the n>2 code paths are reviewed but not yet
 exercised on real hardware"; hardware "1x NVIDIA GB10 … ~120GB unified memory".
 
@@ -756,7 +758,7 @@ exercised on real hardware"; hardware "1x NVIDIA GB10 … ~120GB unified memory"
 | Start order | workers first, then `sleep 5`, then head | workers first, head last (`native_runtime.py:280-286`) |
 
 Our restriction of `--enable-dp-attention` to multi-node is the better choice
-and matches `docs/native-runtime-plan.md:151` ("Solo does not need either").
+and matches `docs/design/native-runtime-plan.md:151` ("Solo does not need either").
 Pointing `--dist-init-addr` at loopback rather than the RoCE IP at size one is a
 deliberate, defensible divergence — but it means the size-one configuration we
 ship is **not** the one that was verified on hardware.
@@ -801,7 +803,7 @@ Sources checked, and what each fails to say:
 * `native_runtime.py:20-23` and `:280-282` call it "upstream's proven order".
   Upstream *uses* it; nobody has shown it is proven, and PyTorch's retry
   behaviour suggests either order converges. Call it "upstream's order".
-* `native_runtime.py:1387-1391` and `docs/cluster-agent-plan.md:308` justify
+* `native_runtime.py:1387-1391` and `docs/design/cluster-agent-plan.md:308` justify
   head-first *teardown* by "so no worker sits in a collective timeout". That
   reasoning is sound and independent of start order — killing the store server
   collapses the clients — but the timeout is PyTorch's (§4).
@@ -858,14 +860,14 @@ Eight items. Nobody documents these; the sources checked are named.
    its vLLM playbook gives 0.4 single-node NVFP4, 0.8 two-node TP2, 0.9 for
    405B, and passes none at all for TP4. `mark-ramsey-ri` uses 0.90 with 0.85 as
    a fallback. There is no vendor two-node SGLang number.
-   `docs/cluster-agent-plan.md` section 7 summarises the vLLM figures correctly.
+   `docs/design/cluster-agent-plan.md` section 7 summarises the vLLM figures correctly.
 
 ---
 
 ## Sources
 
 **Upstream** — `eugr/spark-vllm-docker` @ `358bf26`, read at
-`ssh alex@192.168.29.60:~/projects/spark-vllm-docker`: `docs/NETWORKING.md`,
+`ssh spark-a:~/projects/spark-vllm-docker`: `docs/NETWORKING.md`,
 `autodiscover.sh`, `launch-cluster.sh`, `run-recipe.py`, `README.md`.
 
 **NVIDIA**

@@ -16,7 +16,7 @@ native-runtime plan §1.4 sets out:
    PID 1's stdout so ``docker logs`` carries the serve output; then rank zero's
    readiness endpoint is polled.
 
-The gang semantics are the ones §3.3 of ``docs/cluster-agent-plan.md`` takes
+The gang semantics are the ones §3.3 of ``docs/design/cluster-agent-plan.md`` takes
 from every system surveyed:
 
 * **Ordered.** Every container is created first and only then launched —
@@ -1757,7 +1757,7 @@ def _gather_rank_statuses(
     Serially, a rank on a silent node cost the whole request its own timeout,
     and the ranks behind it waited their turn: four ranks with one silent node
     took 10.14 s where four healthy ones took 0.13 s, measured
-    (``docs/rank-state-transport.md`` §2.2). ``GET /api/deployments/{id}`` is
+    (``docs/design/rank-state-transport.md`` §2.2). ``GET /api/deployments/{id}`` is
     a sync route, so that was an AnyIO threadpool worker held for ten seconds,
     on every poll, for as long as the node stayed down.
 

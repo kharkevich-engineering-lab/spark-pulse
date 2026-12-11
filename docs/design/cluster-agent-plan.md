@@ -1,8 +1,10 @@
 # Cluster agent plan
 
+> **Design record, September 2026.** Shipped as the per-node agent: a Rust binary that dials the control plane over gRPC with mutual TLS, enrolment by token, and one SQL database for state; leader election and the epoch fence came later. The current description is [The node agent](../architecture/agent.md) and [How nodes and the control plane talk](../architecture/communication.md).
+
 Status: proposal, 2026-09-04. Supersedes phase 4 of `native-runtime-plan.md`.
 
-Later decision on leader election and the fence: [Control-plane topologies and HA](architecture/control-plane-ha.md); how to run each: [Topologies](guide/topologies.md).
+Later decision on leader election and the fence: [Control-plane topologies and HA](../architecture/control-plane-ha.md); how to run each: [Topologies](../guide/topologies.md).
 
 Research basis: four parallel studies of node enrollment, agent transport and
 identity, cluster state and failure semantics, and artifact distribution,
@@ -10,7 +12,7 @@ against the primary sources of k3s, k0s, Docker Swarm, SwarmKit, Nomad,
 Kubernetes, Salt, Tailscale, Talos, Consul, Ray, Slurm, Volcano, Kueue,
 JobSet, torchrun, the OCI distribution spec and HuggingFace Hub. Facts here
 are cited in those studies. Measurements marked as such were taken this
-session, either on the DGX Spark at `192.168.29.60` or against live registries.
+session, either on the DGX Spark at `spark-a` or against live registries.
 
 ## 1. What is being decided
 

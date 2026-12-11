@@ -42,3 +42,11 @@
   - [Design notes](/reference/design-notes.md)
   - [NVML support matrix](/research/nvml-support-matrix.md)
   - [eBPF on the Spark kernels](/research/ebpf-kernel-matrix.md)
+
+- **Design records**
+  - [The native runtime plan](/design/native-runtime-plan.md)
+  - [The cluster agent plan](/design/cluster-agent-plan.md)
+  - [Rank state transport](/design/rank-state-transport.md)
+  - [Transport re-examined](/design/transport-reexamined.md)
+  - [Health history](/design/health-history.md)
+  - [Cluster evidence](/design/cluster-evidence.md)

@@ -1,7 +1,7 @@
 """One path to a node, including the node this process runs on.
 
 The control plane coordinates; the agent on each node executes. That is the
-whole design of `docs/cluster-agent-plan.md`, and `node_service.service_for`
+whole design of `docs/design/cluster-agent-plan.md`, and `node_service.service_for`
 holds up its half — it has no local branch, because this process runs an agent
 for itself and reaches it over loopback exactly as it reaches a peer.
 

@@ -1,5 +1,7 @@
 # What a health history can honestly be built from
 
+> **Design record, September 2026.** Shipped as the engine-metrics sampler: one hour of `/metrics` readings per run, in memory. The current description is [Engine metrics](../engine-metrics.md) and [Monitoring](../guide/monitoring.md).
+
 Status: research, 2026-09-04. Basis: the tree at `feat/phase-e-multinode`
 (`e7c5f70`), the vLLM and SGLang metric exporters at their current releases, and
 a survey of what comparable tools store versus scrape.
@@ -285,7 +287,7 @@ We handle it in two places, and both are correct:
   (`preflight.py:817-895`) reads `MemAvailable` from `/proc/meminfo` instead,
   never failing a node for a figure `nvidia-smi` declined to give. The plan
   states the reasoning at `preflight.py:38-44` and
-  `docs/cluster-agent-plan.md:663-670`.
+  `docs/design/cluster-agent-plan.md:663-670`.
 * `tools/system.py:180` sets `memory_supported: false`, and `MemoryPage`
   renders "Unified memory — usage not reported by nvidia-smi" instead of a bar
   (`web/src/pages/MemoryPage.tsx:134-141`).

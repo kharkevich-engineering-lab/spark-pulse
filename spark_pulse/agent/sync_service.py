@@ -9,7 +9,7 @@ shape it already has.
 
 **Why a bridge rather than two implementations.** A second, synchronous client
 speaking the same protocol is exactly the arrangement
-``docs/transport-reexamined.md`` §5.1 measured the cost of — thirty semantic
+``docs/design/transport-reexamined.md`` §5.1 measured the cost of — thirty semantic
 divergences between two hand-written services, three of them live bugs. There
 is one client. :class:`AgentNodeService` builds no commands, parses no
 results, and knows nothing about the wire; it forwards to

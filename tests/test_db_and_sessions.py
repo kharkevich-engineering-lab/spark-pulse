@@ -1,6 +1,6 @@
 """The state store, and the seam that makes the backend replaceable.
 
-``docs/cluster-agent-plan.md`` §3.3 chose SQLite in WAL mode. The reason this
+``docs/design/cluster-agent-plan.md`` §3.3 chose SQLite in WAL mode. The reason this
 goes through SQLAlchemy rather than the ``sqlite3`` driver is the second half
 of that decision — that one appliance becoming several is a change to a URL —
 and a claim like that is worth a test rather than a comment.
