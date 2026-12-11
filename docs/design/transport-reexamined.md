@@ -155,7 +155,7 @@ window, then five unmultiplexed ones in the next:
 
 The unmultiplexed window's journal is the full ceremony, five times over:
 `Accepted publickey` → `pam_unix(sshd:session): session opened` →
-`systemd-logind: New session 2245 of user alex` → `Started session-2245.scope`
+`systemd-logind: New session 2245 of user operator` → `Started session-2245.scope`
 → … → `session closed` → `Removed session 2245`. The multiplexed window contains
 none of it.
 
@@ -171,7 +171,7 @@ one logind session (2134), one cgroup scope, one `sshd: operator@notty` process 
 six direct children.
 
 ```
-3853519 2300271 Ss   sshd: alex [priv]
+3853519 2300271 Ss   sshd: operator [priv]
 3853687 3853519 S    sshd: operator@notty
 3879649 3853687 Ss   sleep 4
 3879650 3853687 Ss   sleep 4     … six in total, one parent, one session
@@ -264,9 +264,11 @@ as "the smallest agent", and the finding here is that **the interesting part of
 Spark, so it is the OpenSSH default of 10. Reproduced: ten sleeping sessions
 held on the master, then an eleventh command:
 
+*Addresses replaced with documentation addresses.*
+
 ```
 mux_client_request_session: session request failed: Session open refused by peer
-debug1: Connecting to spark-a [spark-a] port 22.
+debug1: Connecting to 192.0.2.11 [192.0.2.11] port 22.
 ControlSocket …/cm-7e3b915… already exists, disabling multiplexing
 ```
 

@@ -153,6 +153,8 @@ charted. A run launched without it — an older index, an override index, a
 fork's spec — reports `not_enabled` with an explanation rather than an empty
 chart. The check reads the run's own rendered launch command, so it follows
 whatever spec the run was made from.
+Simulation's generic `sglang` spec (`spark_pulse/mock/engines/sglang.yaml`)
+omits the flag on purpose, so that path stays exercised.
 
 vLLM needs no such flag: its Prometheus endpoint is mounted on the same app as
 the API and is on by default (`--disable-log-stats` turns it off).

@@ -118,11 +118,13 @@ established by clients that support connection multiplexing." Verified from the
 man page on the Spark itself, and reproduced directly: holding ten sleeping
 sessions on a master and issuing an eleventh gives
 
+*Addresses replaced with documentation addresses.*
+
 ```
 debug1: auto-mux: Trying existing master at '…/cm-7e3b915…'
 mux_client_request_session: session request failed: Session open refused by peer
-debug1: Connecting to spark-a [spark-a] port 22.
-Authenticated to spark-a ([spark-a]:22) using "publickey".
+debug1: Connecting to 192.0.2.11 [192.0.2.11] port 22.
+Authenticated to 192.0.2.11 ([192.0.2.11]:22) using "publickey".
 ControlSocket …/cm-7e3b915… already exists, disabling multiplexing
 ```
 

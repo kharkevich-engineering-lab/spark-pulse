@@ -867,7 +867,8 @@ Eight items. Nobody documents these; the sources checked are named.
 ## Sources
 
 **Upstream** — `eugr/spark-vllm-docker` @ `358bf26`, read at
-`ssh spark-a:~/projects/spark-vllm-docker`: `docs/NETWORKING.md`,
+`ssh operator@192.0.2.11:~/projects/spark-vllm-docker` (addresses replaced with
+documentation addresses): `docs/NETWORKING.md`,
 `autodiscover.sh`, `launch-cluster.sh`, `run-recipe.py`, `README.md`.
 
 **NVIDIA**

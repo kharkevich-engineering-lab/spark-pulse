@@ -35,7 +35,7 @@ Four states, and they carry very different risk. Do not collapse them.
 | **U — unspecified** | Nobody documents it. The row says which sources were checked and what question they failed to answer. These are the genuinely unknown ones. There are six. |
 | **D — divergence** | Upstream does it for a reason that does not apply to us, two sources disagree and we chose, or the agent architecture above makes it somebody else's job. The row says which. |
 
-### Hardware evidence, 2026-09-17 and 2026-09-21
+### Hardware evidence, 2026-09-17, 2026-09-21 and 2026-11-23
 
 **Most of this document is still not hardware evidence, but some of it now
 is.** A two-node DGX Spark cluster — GB10, aarch64, control node `spark-a`
@@ -45,8 +45,9 @@ MTU 9000 — ran the following through Spark Pulse on released 1.28.2 plus the
 two fixes in PR #111:
 
 * **vLLM tensor-parallel across the two machines** (v0.29.1rc1, NCCL 2.31.2,
-  `tensor_parallel=2`). The rendezvous formed —
-  `distributed_init_method=tcp://spark-a:29501 backend=nccl`,
+  `tensor_parallel=2`). The rendezvous formed (addresses replaced with
+  documentation addresses) —
+  `distributed_init_method=tcp://192.0.2.11:29501 backend=nccl`,
   `world_size=2` — `RadixArk/Qwen3.8-27B-NVFP4` with its DFlash2 speculative
   draft loaded on both ranks, the engine became ready and answered inference,
   and a llama-benchy run completed: **≈63 tok/s** generation at c=1, **≈1390
@@ -75,8 +76,10 @@ replicated onto the peer rather than downloaded a second time by the engine.
 So two engines of different shapes — a tensor-parallel rendezvous and an RPC
 gang — have now run across two DGX Sparks and been benchmarked on them.
 
-**SGLang spanned the pair on 2026-11-23.** The `sglang/inkling-2-mini`
-variant (SGLang 1.0) ran `--tp 2` across both nodes over the RoCE fabric with
+**SGLang spanned the pair on 2026-11-23**, on spark-pulse 2.2.0 with the
+`sglang/inkling-2-mini` variant at 0.1.0 (image digest `b3d267a0`, SGLang 1.0
+build `nightly-dev-20261120`), its multi-node args overridden to `[]` through a
+local override index. Model `OpenUncensored/Inkling-2-Mini-Uncensored` ran `--tp 2` across both nodes over the RoCE fabric with
 a 1M-token context, served and was benchmarked: 53 tok/s decode at one stream
 against 37 on one node, and a 943K-token prompt completed. It ran with **no**
 `--enable-dp-attention`, because SGLang 1.0 removed the flag; the engine index
@@ -129,8 +132,8 @@ and deliberately not acted on: §5.6 and §2.12.
 | 1.6 | Mesh: management link is `enP7s7`, else `wlP9s9` with a warning, else refuse | `autodiscover.sh:171-184`; `NETWORKING.md:434` "*we have to use 10G interface for OOB*" — and NVIDIA's own ring playbook exports `NCCL_SOCKET_IFNAME=enP7s7` | `MESH_MANAGEMENT_INTERFACES`, same order, same warning | **S** |
 | 1.7 | Every up `enp*` (no capital P) must carry an IP, else refuse | `autodiscover.sh:94-101` | `build_fabric_config` error; pre-flight `CHECK_FABRIC` FAIL | **S** |
 | 1.8 | No two CX7 links may share a subnet, else refuse | `autodiscover.sh:103-117`; `NETWORKING.md:133` in bold | `build_fabric_config` error; pre-flight FAIL | **S** |
-| 1.9 | Peer discovery by SSH-sweeping the subnet for `nvidia-smi` reporting `NVIDIA GB10` | `autodiscover.sh:223-254` | mDNS `_spark-pulse._tcp` and `_ssh._tcp` browse plus manual entry (`discovery.browse_peers`). No subnet sweep | **D, by architecture** — a sweep SSHes into every host on the LAN, which is the transport we replaced. `cluster-agent-plan.md` §3.1 chose mDNS, which DGX OS already advertises, and typing an address always works |
-| 1.10 | Interactive per-node confirmation, saved to `.env` | `autodiscover.sh:364-442` (`read -p`) | Node registry (a database table; `nodes.json` is imported once), REST `POST /api/nodes`, enrolment by join token. Never prompts | **D, by architecture** — a service cannot answer `read -p`, and enrolment is the agent's, not a launcher's; `native-runtime-plan.md` §1.4 records this |
+| 1.9 | Peer discovery by SSH-sweeping the subnet for `nvidia-smi` reporting `NVIDIA GB10` | `autodiscover.sh:223-254` | mDNS `_spark-pulse._tcp` and `_ssh._tcp` browse plus manual entry (`discovery.browse_peers`). No subnet sweep | **D, by architecture** — a sweep SSHes into every host on the LAN, which is the transport we replaced. [`cluster-agent-plan.md`](design/cluster-agent-plan.md) §3.1 chose mDNS, which DGX OS already advertises, and typing an address always works |
+| 1.10 | Interactive per-node confirmation, saved to `.env` | `autodiscover.sh:364-442` (`read -p`) | Node registry (a database table; `nodes.json` is imported once), REST `POST /api/nodes`, enrolment by join token. Never prompts | **D, by architecture** — a service cannot answer `read -p`, and enrolment is the agent's, not a launcher's; [`native-runtime-plan.md`](design/native-runtime-plan.md) §1.4 records this |
 | 1.11 | Read the *head's* interfaces and hand the same `ETH_IF`/`IB_IF` to every node | `launch-cluster.sh:957-974` — one `get_env_flags` over globals | Each rank is pinned from **its own** registry record | **D, by architecture** — upstream's shape is correct only while every Spark is cabled identically. Each node has an agent that answers for itself, so ours is per node and the pre-flight asks rather than assuming |
 
 ### 1a. Where we ask a node what upstream assumes
@@ -181,7 +184,7 @@ set, per rank, from `engines/vllm.py:_fabric_env` and `engines/base.py`.
 | 2.5 | `NCCL_IGNORE_CPU_AFFINITY=1` | `:10` | Same, from `vllm.yaml` `runtime.env` | **S** for the value NCCL gives it; **U** for *why on GB10* — see §5.1 |
 | 2.6 | `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` | `:11` | Same, from `vllm.yaml` | **S** |
 | 2.7 | `MN_IF_NAME`, `UCX_NET_DEVICES`, `OMPI_MCA_btl_tcp_if_include`, `TP_SOCKET_IFNAME` | `:963,964,968,970` | Same, and **inert in our launch**. `UCX_NET_DEVICES` is read by libucp on UCX context creation, `OMPI_MCA_*` by Open MPI in `MPI_Init`, `TP_SOCKET_IFNAME` by PyTorch's TensorPipe RPC agent — a `vllm serve` over NCCL and Gloo constructs none of them. Upstream needs them because the same names drive its `mpirun` NCCL tests | **D** — kept for parity. Zero cost, correct if a `ucc` backend is ever selected, and dropping them would be a divergence with no benefit |
-| 2.8 | Ray variables (`RAY_NODE_IP_ADDRESS`, `RAY_OVERRIDE_NODE_IP_ADDRESS`, `RAY_memory_monitor_refresh_ms`, `RAY_num_prestart_python_workers`, `RAY_object_store_memory`) | `:961,962,971-973` | Not emitted | **D, by architecture** — we have no Ray path: the control plane schedules ranks itself. `native-runtime-plan.md` appendix A keeps the whole specification |
+| 2.8 | Ray variables (`RAY_NODE_IP_ADDRESS`, `RAY_OVERRIDE_NODE_IP_ADDRESS`, `RAY_memory_monitor_refresh_ms`, `RAY_num_prestart_python_workers`, `RAY_object_store_memory`) | `:961,962,971-973` | Not emitted | **D, by architecture** — we have no Ray path: the control plane schedules ranks itself. [`native-runtime-plan.md`](design/native-runtime-plan.md) appendix A keeps the whole specification |
 | 2.9 | Mesh: `NCCL_NET_PLUGIN=none`, `NCCL_IB_SUBNET_AWARE_ROUTING=1` | `autodiscover.sh:188-189`; `NETWORKING.md:444`; **and NVIDIA's own ring playbook exports exactly these two** | `MESH_NCCL_ENV`, emitted per rank when the node's `fabric_mode` is `mesh` | **S** |
 | 2.10 | Mesh: `NCCL_IB_MERGE_NICS=0` | `autodiscover.sh:190`. **NVIDIA sets it nowhere** — zero occurrences in the whole playbooks repo | Emitted. We follow the reference | **D, two sources disagree** — see below |
 | 2.11 | `GLOO_SOCKET_IFNAME=lo` at one node | Upstream has no size-one path at all | Emitted below two nodes | **S** — Gloo otherwise calls `gethostname()` and resolves it (`ProcessGroupGloo.cpp`, `createDefaultDevice`), warning and falling back to loopback if that fails. `lo` is right only when every rank is on one host, which is exactly the gate |
@@ -220,7 +223,7 @@ bandwidth — but that combination is refused at plan time anyway (§4.6).
 ## 3. The container
 
 Upstream's `docker run` is assembled at `launch-cluster.sh:1075-1108`; the
-`native-runtime-plan.md` §1.4 block is its transcription.
+[`native-runtime-plan.md`](design/native-runtime-plan.md) §1.4 block is its transcription.
 
 | # | Flag | Reference | Spark Pulse | Status |
 |---|---|---|---|---|
@@ -256,8 +259,8 @@ Upstream's `docker run` is assembled at `launch-cluster.sh:1075-1108`; the
 | 4.11 | Teardown: head first, then workers | `:640-646` | Same, `DeployPlan.teardown_order` | **H** — head-first teardown and the orphan bookkeeping ran across the pair on 2026-09-17; **S** for the order upstream uses; the reason (collapse the rendezvous rather than leave workers in a collective timeout) is ours |
 | 4.12 | Image identity must match across nodes before anything starts | `:1006-1049` (`docker image inspect --format '{{.Id}}'`, head vs each worker) | Stronger: every node pulls the **digest-pinned** reference the plan resolved, and the pre-flight compares each node's digest to the plan's | **S** |
 | 4.13 | Refuse to start when passwordless SSH to a worker fails | `:586-598` | Pre-flight `CHECK_REACHABILITY`; a deploy that skips the pre-flight fails at the first operation on that node with the agent channel's `NodeUnreachable` | **D, by architecture** — reachability is the agent channel's to report, and the pre-flight reports it; same information, one step later, on the path where an operator chose to skip the check |
-| 4.14 | Already-running container ⇒ skip the launch | `:691-713` | Deterministic per-rank names carrying a generation, plus `_reap_earlier_generations`; Docker's atomic name reservation is the idempotency primitive | **D, by architecture** — the reconciler owns convergence, so idempotency is a naming property rather than a pre-launch probe; `cluster-agent-plan.md` §3.3 |
-| 4.15 | Ray head/worker start, `ray status` polling | `:977-994`, `:1166-1186` | Deleted | **D, by architecture** — never wired into a deploy, and the agents do what Ray was there for; specification kept in `native-runtime-plan.md` appendix A |
+| 4.14 | Already-running container ⇒ skip the launch | `:691-713` | Deterministic per-rank names carrying a generation, plus `_reap_earlier_generations`; Docker's atomic name reservation is the idempotency primitive | **D, by architecture** — the reconciler owns convergence, so idempotency is a naming property rather than a pre-launch probe; [`cluster-agent-plan.md`](design/cluster-agent-plan.md) §3.3 |
+| 4.15 | Ray head/worker start, `ray status` polling | `:977-994`, `:1166-1186` | Deleted | **D, by architecture** — never wired into a deploy, and the agents do what Ray was there for; specification kept in [`native-runtime-plan.md`](design/native-runtime-plan.md) appendix A |
 
 ### 4.8 in full: the four-node decision
 
@@ -429,7 +432,7 @@ during argument validation. The refusal is still right; its reason is now
 accurate.
 
 **6.3 There is no torchrun in this path, and NCCL has no collective timeout.**
-`cluster-agent-plan.md` §3.3 set timings against "torchrun waits 600 seconds
+[`cluster-agent-plan.md`](design/cluster-agent-plan.md) §3.3 set timings against "torchrun waits 600 seconds
 for rendezvous and NCCL waits 600 seconds on a collective". Both halves are
 wrong. vLLM's `--nnodes` path is the `mp` executor — torchrun is only relevant
 to `--distributed-executor-backend external_launcher`. And NCCL has no
@@ -438,7 +441,7 @@ default `init_process_group` timeout for NCCL (1800 s for gloo), settable only
 through `timeout=`, which vLLM exposes as `--distributed-timeout-seconds` and
 otherwise leaves alone. vLLM separately waits `VLLM_ENGINE_READY_TIMEOUT_S`,
 also 600 s. The number the plan's timing table is built on survives; the
-attribution did not. Corrected in `cluster-agent-plan.md` §3.3 and in the four
+attribution did not. Corrected in [`cluster-agent-plan.md`](design/cluster-agent-plan.md) §3.3 and in the four
 places `native_runtime.py` repeated it.
 
 **6.4 "Provably never read" was too strong for the rendezvous flags.**

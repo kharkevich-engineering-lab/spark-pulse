@@ -36,9 +36,10 @@ one code path means one reset rule, and a rate an operator reads off two
 engines should have been computed the same way in both.
 
 **Honest unavailability.** SGLang only mounts ``/metrics`` when the server is
-started with ``--enable-metrics``, and the bundled SGLang spec — which lives in
-the separate ``spark-pulse-engine`` repository — does not pass it. A deployment
-of that engine therefore publishes nothing at all. That is reported as an
+started with ``--enable-metrics``. The engine index's SGLang specs (in the
+separate ``spark-pulse-engine`` repository) pass it; an older index, an
+override index or a fork's spec that does not publishes nothing at all, and
+neither does simulation's generic ``sglang`` spec. That is reported as an
 unavailability with the reason attached rather than as an empty chart, and the
 same is true of an engine we cannot address, one that refuses the connection,
 and one whose endpoint answers with no metric this module recognises. Nothing
@@ -90,9 +91,9 @@ REASON_DETAIL: dict[str, str] = {
     ),
     REASON_NOT_ENABLED: (
         "SGLang serves /metrics only when it is started with --enable-metrics, "
-        "and the bundled SGLang engine spec does not pass that flag. Until the "
-        "spec adds it, an SGLang deployment publishes no metrics at all — this "
-        "is not a fault on this machine, and no number here is being withheld."
+        "and this run's engine spec does not pass that flag, so it publishes no "
+        "metrics at all. This is not a fault on this machine, and no number "
+        "here is being withheld."
     ),
     REASON_UNREACHABLE: (
         "The engine did not answer its metrics endpoint. It may still be "
