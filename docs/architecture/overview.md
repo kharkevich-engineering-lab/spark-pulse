@@ -10,6 +10,8 @@ That last part is not a detail. The previous boundary had a host argument that d
 
 `tests/test_no_local_operations.py` is the ratchet, and it reads the source, because the property is *which module a call goes to*. `./scripts/check-agent-only.sh` runs it and prints what is still excused, with a reason for each.
 
+The same rule runs one level down: the agent does not run shell text either. The pre-flight's and the doctor's node checks are typed operations the agent reads and judges itself (`CheckNode`, `Diagnose`); what needs root goes to the [helper](../reference/helper.md) through the agent.
+
 ## The request path
 
 ```mermaid
@@ -17,14 +19,14 @@ flowchart TD
   SPA["React SPA<br/>web/src"] --> API["lib/api.ts<br/>one fetch wrapper"]
   API --> R["FastAPI routers<br/>/api/*"]
   MCPC["MCP client"] --> MCPE["/mcp JSON-RPC"]
-  MCPE -->|"over HTTP, to itself"| R
+  MCPE -->|"in-process ASGI request"| R
   R --> T["tools/*<br/>the business logic"]
   T --> NS["node_service.service_for(node)"]
   NS --> AG["that node's agent"]
   T --> DB[("SQLAlchemy<br/>deployments · nodes · sessions")]
 ```
 
-Routers are thin: they call `tools.<module>.<fn>()` and raise `HTTPException`. The MCP endpoint implements every tool by calling this app's own REST API over HTTP at `127.0.0.1`, so MCP behaviour *is* REST behaviour rather than a second implementation that drifts.
+Routers are thin: they call `tools.<module>.<fn>()` and raise `HTTPException`. The MCP endpoint implements every tool as an in-process ASGI request against this app's own REST API, so MCP behaviour *is* REST behaviour rather than a second implementation that drifts, and no port is assumed.
 
 ## Real and simulated
 
@@ -36,11 +38,16 @@ Simulation is not a stub layer: each simulated node has *its own* in-memory Dock
 
 | | |
 |---|---|
-| `tools/native_runtime` | Plans and runs deployments — one container per rank, each through its node's agent. |
+| `tools/intent`, `tools/backends/` | What a run *is* (`RunIntent`) and how a backend realises it. `backends/docker/` runs it, one container per rank through each node's agent; `backends/kubernetes.py` only renders manifests. `tools/native_runtime` re-exports the Docker backend's names. |
+| `tools/deploy_dispatch` | The one entry point routers, MCP, the reconciler and startup recovery call. |
 | `tools/node_service` | Binds a service to one node. `service_for()` is the resolver, and has no local branch. |
-| `agent/` (Rust) | One static binary per node. Executes commands, answers for the machine. |
-| `tools/reconciler` | The thread that makes a recorded intent true. |
-| `tools/node_stats` | Every node's live GPU, memory, disk and GPU processes. |
+| `agent/` (Rust) | One static binary per node. Executes commands, answers for the machine, installs and updates itself. |
+| `helper/` (Rust) | The glibc helper: NVML, eBPF and the root actions, relayed by the agent. |
+| `tools/reconciler`, `tools/run_state` | The thread that makes a recorded intent true, and the one reading of a run's phase. |
+| `tools/preflight` | The three-way verdict before a deploy, from each node's `CheckNode`. |
+| `agent/doctor.py`, `agent/doctor_checks/` | The doctor: a catalogue of checks read through the agent, repairs through the helper or SSH. |
+| `tools/leadership` | The leader lease, in HA. |
+| `tools/node_stats`, `tools/host_signals`, `tools/node_events` | Every node's live GPU, memory, disk and GPU processes; its pressure series; its host events (Xid, stalls). |
 | `tools/models`, `tools/hub_cache` | The model cache, its manifests and its verdicts. |
 | `engines/` | Engine specs, the index and the registry. |
 | `tools/oci_registry` | Recipe collections published as OCI artifacts. |

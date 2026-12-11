@@ -45,7 +45,9 @@ A steady poll of every field costs 2 to 3 ms on a GB10, against 21 to 25 ms for 
 
 ### GPU events
 
-The sensor's event watcher registers `XidCriticalError`, `PState` and `Clock` one type at a time on every GPU. A GB10 refuses the combined mask because ECC events are not supported. An Xid is always an event (`gpu.xid`, the code in `detail.xid`). A pstate or clock change is recorded as `gpu.throttle` only when it comes with a throttle reason that is a fault. A power cap alone at an idle P-state (P8 or above) is not one. The same faults coming back within 60 s of clearing are the same change, not a new event. If the watcher is not watching (no helper binary beside the agent, NVML did not start, a refused registration, a wait that hung), the node's Events list says GPU errors are not being watched, with the reason.
+The sensor's event watcher registers `XidCriticalError`, `PState` and `Clock` one type at a time on every GPU. A GB10 refuses the combined mask because ECC events are not supported. An Xid is always an event (`gpu.xid`, the code in `detail.xid`). A pstate or clock change is recorded as `gpu.throttle` only when it comes with a throttle reason that is a fault. A power cap alone at an idle P-state (P8 or above) is not one. The same faults coming back within 60 s of clearing are the same change, not a new event. If the watcher is not watching (no helper binary beside the agent, NVML did not start, a refused registration, a wait that hung), the node's Events list says GPU errors are not being watched, with the reason (`sources` on `GET /api/nodes/{id}/events`, the `sensor` source).
+
+The doctor's `gpu-xid` check (full tier) reads the same stored `gpu.xid` events together with the kernel log the agent reads itself (`journalctl -k`), and counts two sightings of one code within a minute once. Critical Xids (48, 62, 64, 79, 95, 119, 120, 140) are `broken`, 94 (a contained memory error) is a warning with its own hint, the rest warn. A kernel log the agent may not read, with no stored event to go by, is `unknown`.
 
 ## The kernel, through eBPF
 
@@ -54,7 +56,7 @@ The helper's `serve` unit loads three BPF objects with `aya`. They are built in 
 | Probe | Capability | Attaches to | Produces |
 |---|---|---|---|
 | OOM kill | `ebpf.oom` | tracepoint `oom:mark_victim`, plus a raw tracepoint for the victim's cgroup | `mem.oom_kill`, naming the victim and its container (the allocator is `detail.trigger_pid`) |
-| Reclaim and compaction stalls | `ebpf.reclaim` | `vmscan:mm_vmscan_direct_reclaim_begin`/`_end`, `vmscan:mm_vmscan_memcg_reclaim_begin`, `compaction:mm_compaction_*` | a per-container histogram read every 5 s into a 60 s window (`ReadStallSummaries`); a single stall of at least `memory.stall_event_ms` is also a `mem.reclaim_stall` event |
+| Reclaim and compaction stalls | `ebpf.reclaim` | `vmscan:mm_vmscan_direct_reclaim_begin`/`_end`, `compaction:mm_compaction_begin`/`_end` and `mm_compaction_try_to_compact_pages` | a per-container histogram read every 5 s into a 60 s window (`ReadStallSummaries`); a single stall of at least `memory.stall_event_ms` is also a `mem.reclaim_stall` event |
 | RDMA registration failure (experimental) | `ebpf.rdma` | kprobe/kretprobe on `ib_umem_get` and `mlx5_ib_reg_user_mr`, only for symbols the kernel's BTF names and only on a host with RoCE links | `net.rdma_reg_mr_failed` with errno and length |
 
 The reclaim probe aggregates in the kernel: it never writes one ring record per stall. `memory.stall_event_ms` (Settings → Memory, default 500, 100 to 60000) is passed into the object at run time. When the compaction tracepoints cannot attach, compaction is reported as unavailable beside real reclaim figures. The RDMA event is the symptom of a `reg_mr` ENOMEM, not its cause. On the cluster that produced it, the cause was a kernel bug, so the event is evidence for the doctor.
@@ -76,8 +78,8 @@ Measured on the Spark kernels 6.17.0-1021-nvidia and 7.0.0-1019-nvidia ([eBPF on
 | Reading | Kept | Lost on |
 |---|---|---|
 | GPU stats (NVML or `nvidia-smi`) | not kept: read live by `/api/memory` and `/sse/metrics` | nothing to lose |
-| Memory pressure, vmstat counters, stall series | in memory, 720 readings per node every 5 s (one hour) | a control-plane restart (the page says when its window began) |
-| Host events (`gpu.xid`, `gpu.throttle`, `mem.oom_kill`, `mem.reclaim_stall`, `net.rdma_reg_mr_failed`) | the `node_events` table, 1000 rows per node and 30 days | nothing; agent, helper and control-plane restarts neither lose nor repeat them, and a loss before they were read is stored as a gap |
+| Memory pressure, vmstat counters, stall series | in memory, 720 readings per node every 5 s (one hour), read by `GET /api/nodes/{id}/signals` (MCP `get_node_signals`) | a control-plane restart (the page says when its window began) |
+| Host events (`gpu.xid`, `gpu.throttle`, `mem.oom_kill`, `mem.reclaim_stall`, `net.rdma_reg_mr_failed`) | the `node_events` table, 1000 rows per node and 30 days, read by `GET /api/nodes/{id}/events` (MCP `get_node_events`) | nothing; agent, helper and control-plane restarts neither lose nor repeat them, and a loss before they were read is stored as a gap |
 | Events attributed to a run | that run's event timeline, 1000 per run and 30 days | the run's record being deleted |
 
 The helper's own ring holds 1000 events and the sensor's 256. The agent polls both into its own 1000-entry ring, and the control plane polls the agent every 5 s with a cursor. [Monitoring](../guide/monitoring.md#node-events) describes the page.

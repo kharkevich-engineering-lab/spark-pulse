@@ -14,9 +14,9 @@ The one inbound path is SSH on port 22 from the control plane. It is used for:
 
 - SSH bootstrap of a node;
 - model replication by `rsync`, only when `models.replicate_via` is `rsync` or an agent predates the pull (the default path goes through the agents, below);
-- doctor treats on a peer.
+- a doctor repair on a peer that the helper cannot carry, and the doctor's identity and reachability checks.
 
-A node that joined without SSH needs port 22 open only for the rsync fallback and for SSH-based doctor treats.
+A node that joined without SSH needs port 22 open only for the rsync fallback and for SSH-based doctor repairs. Every other doctor read goes through the agent (`Diagnose`), and a repair goes through the helper first.
 
 ## Ports and services
 
@@ -81,11 +81,11 @@ The stream is `NodeSession.Session`. Both sides send a oneof.
 | down | `Command` | `command_id`, `epoch`, an optional timeout, and one `op` |
 | down | `Cancel` | `command_id` and `epoch` |
 | up | `CommandResult` | the outcome for a `command_id`, or a `CommandFailure` |
-| up | `Progress` | image pull progress for a running command |
+| up | `Progress` | image pull or snapshot download progress for a running command |
 | up | `Heartbeat` | a sequence number and fresh `NodeFacts`, every 5 seconds |
 | down | `NotLeader` | a standby's answer, see HA below |
 
-The ops are the whole execution surface: containers, images, snapshots, stats, cache, fabric, host probes, agent self-update and the helper. A failure is a `CommandResult` value, never a gRPC status, because a shutting-down server also returns `UNAVAILABLE`.
+The ops are the whole execution surface: containers, images, snapshots and their transfer, stats, host events, node checks (`CheckNode`, `Diagnose`), cache, memory compaction, fabric, outbound checks, agent self-update and the helper relay. None is a command line: `RunHostProbe`, which was, is removed and its number reserved. A failure is a `CommandResult` value, never a gRPC status, because a shutting-down server also returns `UNAVAILABLE`.
 
 The session starts with a `Hello`. The server refuses a certificate that names one node when the `Hello` claims another, and refuses a node the ledger does not accept.
 
@@ -132,7 +132,7 @@ On a single control plane the epoch is a persisted term. In HA it is the lease t
 
 | What | How |
 |---|---|
-| Bootstrap by SSH | The control plane logs in with its own key, uploads the agent and starts it. After that the agent channel never uses SSH. |
+| Bootstrap by SSH | The control plane logs in with its own key, uploads the agent and runs `spark-pulse-agent install` (and `install-helper` under `sudo`). After that the agent channel never uses SSH. |
 | Model replication | A pull: the destination's agent reads each file from the source's agent over mutual TLS with a one-use ticket, on the fabric address the two share when there is one ([measured](model-transfer.md)). `rsync` over SSH with the control plane's key remains the fallback; `transfer_route` picks its address: a node's verified fabric address if it answers on port 22, else the registered address. |
 | Images | An HTTP pull from the control node's registry. The agent opens `127.0.0.1:5000` as a relay for the length of the pull, because Docker trusts plain HTTP on loopback only. |
 | Privileged actions | The agent talks to a root helper over a local Unix socket, one per unit. The control plane never reaches the helper; it asks the agent with `InvokeHelper`. |
@@ -142,9 +142,9 @@ On a single control plane the epoch is a persisted term. In HA it is the lease t
 
 `POST /api/nodes/join-tokens` mints a token of the form `sp-join-v1.<ca_pin>.<secret>`. It is single use, and the pin travels inside it. The operator runs the printed command on the node.
 
-1. The command fetches the agent binary from `/agent/bin`, checks its SHA-256 and runs `spark-pulse-agent install --join`, which fetches the bundle from `/agent/bundle` and checks its SHA-256 against the command.
-2. The agent fetches the CA bundle over 8111 and checks it against the pin.
-3. Only then does it send the token with `Enroll`. The token never touches the web port.
+1. The command picks the binary for `uname -m`, fetches it from `/agent/bin`, checks its SHA-256 and runs `spark-pulse-agent install --join … --token-stdin`, which fetches the bundle from `/agent/bundle` and checks its SHA-256 against the command. There is no install script.
+2. The token is pasted at the agent's prompt, never on a command line, because an argument is readable through `ps`. The agent fetches the CA bundle over 8111 and checks it against the pin.
+3. Only then does it send the token with `Enroll`. The token never touches the web port. The installer then lays out the release, writes the user unit and the sudoers drop-ins it was asked for, installs the helper with `--helper`, and starts the unit.
 4. The node's certificate is issued, but its session and `Renew` are refused until an operator admits it, unless the token was preapproved.
 
 A node that already holds an identity is asked first: `spark-pulse-agent --check-identity` sends, on the session port, a `Hello` with `probe` set, which the control plane answers without attaching, so it never displaces a live session. The answer is `accepted`, `awaiting`, `denied`, `unknown`, `expired`, `none` or `unreachable`. The installer keeps an accepted or awaiting identity and moves aside a denied, unknown or expired one before it enrols again.
@@ -261,3 +261,6 @@ sequenceDiagram
 | The agent's dial loop and endpoint book | `agent/src/session.rs`, `agent/src/endpoints.rs` |
 | The lease and the write fence | `spark_pulse/tools/leadership.py` |
 | Joining without SSH | `spark_pulse/agent/join.py`, `agent/src/install.rs`, `spark_pulse/routers/agent_public.py` |
+| The node-local checks | `agent/src/executor/checks/` |
+| The helper relay | `agent/src/executor/helper.rs`, `spark_pulse/tools/helper.py` |
+| The peer pull | `agent/src/executor/serve.rs`, `agent/src/executor/peer.rs`, `spark_pulse/tools/snapshot_ticket.py` |

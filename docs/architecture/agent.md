@@ -48,8 +48,8 @@ Container operations — the set a `DockerService` publishes, so the two impleme
 
 ```
 run_container · ensure_directories · stop_container · get_container_status
-exec_in_container · copy_to_container · get_logs · list_managed_containers
-get_container_by_deployment · get_container_by_recipe
+exec_in_container · copy_to_container · copy_dir_to_container · get_logs
+list_managed_containers · get_container_by_deployment · get_container_by_recipe
 image_exists · image_info · list_images · pull_image · remove_image
 ```
 
@@ -57,13 +57,38 @@ And what the *machine* answers, which has no Docker equivalent:
 
 | Command | Answers |
 |---|---|
-| `GetFacts` | What the node **is** — GPU count, memory size, kernel. Asked once, at enrolment. |
-| `GetNodeStats` | What it is **doing** — utilisation, temperature, free memory, disks, GPU processes, memory pressure (PSI) and reclaim counters. An `include` list of sections limits what is read (pressure only when named); the pressure sampler asks for `proc_pressure` only, which starts no process. |
-| `ListSnapshot` | The files of one model snapshot: path, resolved size, symlink?, does it resolve?, optionally sha256. |
-| `RemoveSnapshot` | Delete a revision (leaving shared blobs) or a whole repository. |
+| `GetFacts` | What the node **is** — GPU count, memory size, kernel, platform, container runtime. The same facts ride every `Hello` and heartbeat. |
+| `GetNodeStats` | What it is **doing** — utilisation, temperature, free memory, disks, GPU processes, memory pressure (PSI) and reclaim counters. GPUs are read through NVML by the helper's unprivileged `gpu-sensor` child when it is there, and `nvidia-smi` otherwise. An `include` list of sections limits what is read. |
+| `CheckNode` | The pre-flight's node-local checks — runtime, GPU, memory, memory shape, ports, interfaces, disk — read **and judged** on the node, one typed finding per check. |
+| `Diagnose` | The doctor's reads — unit, linger, Docker socket, disk, clock, sudoers, fabric and its counters, engine-cache ownership, the node clean-ups — as typed readings, `light` or `full` tier. |
+| `ProbeServeProcess` | Whether a run's engine process is still in its container, from the daemon's process table. |
+| `ListSnapshot`, `RemoveSnapshot` | The files of one model snapshot (path, resolved size, symlink, does it resolve, optionally sha256); delete a revision or a repository. |
+| `DownloadSnapshot` | Fetch a snapshot file by file from the Hub, or from a peer's listener, hashing each against the manifest the control plane sent. |
+| `ServeSnapshot`, `StopServe` | Serve one snapshot to one peer over mTLS, for one ticket. See [Model transfer](model-transfer.md). |
+| `ScanCache`, `CleanCache` | Measure and empty the engine caches under the agent user's home. |
+| `CompactMemory` | Drop the page cache and compact memory — through the helper's `WriteKernelKnobs` when its `actions` unit runs, else `sudo -n tee` on two fixed paths — answering with the buddy lists before and after. |
 | `TerminateProcess` | Signal one process. For the stray holding VRAM that no deployment claims. |
+| `ConfigureFabric` | Bring up the ConnectX connections with `nmcli` and read them back. |
+| `ProbeOutbound` | Whether the node reaches the Hub and the image registries. Only when asked. |
+| `InvokeHelper`, `GetHelperStatus` | Relay one request to a root helper unit; ask each unit `Hello`. |
+| `GetHostEvents` | The node's event ring (helper events, GPU Xid errors, memory stalls) after a cursor. |
+| `InstallBundle` | Update this agent from a bundle, over the stream. |
 
-`GetFacts`, `GetNodeStats`, the snapshot pair and `TerminateProcess` are answered even when Docker is down — a node whose daemon has died is exactly when an operator wants to see its GPU and its free space.
+Op 33 was `RunHostProbe`, a shell line the control plane chose and the agent ran. It is gone (`reserved` in the proto): nothing sends a node a command line to run. The agent reads `/proc`, `/sys`, `statvfs` and its own daemon, and execs the few programs it needs by argv, never through a shell (`agent/src/executor/checks/`). The control plane sends what a check needs and the policy a verdict depends on, and puts each `reason_code` into the operator's language.
+
+An agent older than an op answers `command carries no op`, which the control plane reads as *needs an update*, never as a failed check.
+
+Everything but the container operations is answered even when Docker is down — a node whose daemon has died is exactly when an operator wants to see its GPU, its free space and what the doctor says.
+
+## The helper, relayed
+
+The agent is a static musl binary and runs as the operator. NVML (a glibc library) and anything that needs root live in a second binary, `spark-pulse-helper`, run as two socket-activated root units. The agent is a **dumb relay** to them: `InvokeHelper` carries an encoded request it never decodes, so a new helper action needs no agent release. The control plane picks the unit from the action's declaration, and the helper checks the caller's uid before reading a byte. See [The helper](../reference/helper.md).
+
+## Installing and updating itself
+
+The agent installs itself; there is no install script. `spark-pulse-agent install` lays the release out, writes the user unit, installs the sudoers drop-ins it is asked for (each checked with `visudo -cf` first), enrols and starts the unit, and `--dry-run --json` reports every step without taking it. The SSH bootstrap uploads the binary and runs that same command; a join without SSH runs it as `install --join` ([communication](communication.md#joining-without-ssh)). `install-helper` installs the helper's root units from the bundle, re-running itself under `sudo`. `uninstall` removes what `install` wrote and keeps the identity unless asked. `render` prints the unit or a sudoers drop-in, for the doctor to compare.
+
+An update travels on the stream, not SSH: `InstallBundle` unpacks the bundle beside the running release, checks the new binary answers `--version`, repoints `current`, replies, and then restarts its unit. A helper in the bundle is staged into the helper's staging directory for the helper's own `UpdateHelper` action, which checks it before root runs it; the agent never starts or installs a helper by itself. The control node's agent is a child of the control-plane process and updates with the package.
 
 ## Two rules the agent's own code follows
 
