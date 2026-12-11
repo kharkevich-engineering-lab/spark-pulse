@@ -251,9 +251,10 @@ export function describeOccupancy(
  */
 export function takesLlmParams(recipe: Pick<RecipeDetail, "serves">): boolean {
   const serves = recipe.serves || "chat";
-  // A recogniser runs on vLLM, which takes a memory fraction and a context
-  // length like any language model; speech and music servers take neither.
-  return serves === "chat" || serves === "embedding" || serves === "transcription";
+  // A recogniser runs on vLLM, and a decision model on SGLang (Clef), both
+  // taking a memory fraction and a context length like any language model;
+  // speech and music servers take neither.
+  return serves === "chat" || serves === "embedding" || serves === "transcription" || serves === "decision";
 }
 
 /** The `params` body a plan, a pre-flight and a create all get.

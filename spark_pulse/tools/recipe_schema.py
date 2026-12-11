@@ -62,8 +62,18 @@ V1_ENGINES = ["vllm"]
 #: (``capabilities.serves``, as vllm-omni and sglang-diffusion do).
 #: ``speech`` (text to speech) and ``music`` on an engine that claims them
 #: (vllm-omni, ace-step), ``transcription`` (speech to text) on vLLM.
+#: ``decision`` is a System 1 model: a state and typed questions in, calibrated
+#: probabilities out, over a Jev-shaped ``POST /v1/systemone`` (sglang's clef
+#: variant, laya).
 Serves = Literal[
-    "chat", "embedding", "image", "video", "speech", "transcription", "music"
+    "chat",
+    "embedding",
+    "image",
+    "video",
+    "speech",
+    "transcription",
+    "music",
+    "decision",
 ]
 SERVES: tuple[str, ...] = get_args(Serves)
 

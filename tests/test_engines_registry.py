@@ -94,6 +94,11 @@ SIMULATED = {
     # Music only, over an API of its own: the simulated stand-in for the
     # engine the index publishes for ACE-Step.
     "ace-step/default",
+    # Decisions only, over a Jev-shaped POST /v1/systemone: a second variant of
+    # a class-backed engine (sglang) whose spec narrows what it serves, and an
+    # engine of its own.
+    "sglang/clef",
+    "laya/default",
 }
 
 

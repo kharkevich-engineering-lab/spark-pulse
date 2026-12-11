@@ -2026,7 +2026,7 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
             remedy = (
                 "Lower max_model_len or max_num_seqs, or stop a run on this node."
                 if str(ctx.plan.get("serves") or "chat")
-                in ("chat", "embedding", "transcription")
+                in ("chat", "embedding", "transcription", "decision")
                 else "Stop a run on this node, or run a smaller or more tightly "
                 "quantised build of the model."
             )

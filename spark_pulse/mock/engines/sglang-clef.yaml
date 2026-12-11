@@ -1,0 +1,44 @@
+schema_version: "1"
+engine: sglang
+variant: clef
+description: SGLang 1.0 from the image the SGLang project publishes, for System 1 decision models. A Clef checkpoint answers typed questions about a state with probabilities at POST /v1/systemone. Serves decisions only.
+# Simulation's stand-in for the variant the index publishes. A decision model
+# takes a state and typed questions (choice, noul, score) and answers with
+# probabilities in one forward pass; it writes no text. Stock SGLang 1.0
+# answers /v1/systemone for a Clef checkpoint with no extra flag.
+image: docker.io/lmsysorg/sglang
+version: 0.1.0
+arch: [linux/arm64]
+gpu_arch: ["12.1a"]
+
+sources:
+  sglang: {image: "lmsysorg/sglang:v1.0.0-cu130"}
+
+runtime:
+  python: "3.12"
+  workdir: /tmp
+  serve: python3 -m sglang.launch_server --enable-metrics
+  model_arg: --model-path
+  readiness: /health
+  models_endpoint: /v1/models
+  metrics: /metrics
+  ports: {api: 30000}
+  cache_mounts: [~/.cache/huggingface]
+  env:
+    HF_HUB_OFFLINE: "1"
+  container:
+    privileged: false
+    ipc_host: true
+    network_host: true
+    shm_size_gb: 32
+    keepalive: sleep infinity
+  multi_node:
+    style: none
+  param_flags:
+    port: --port
+    host: --host
+    gpu_memory_utilization: --mem-fraction-static
+    max_model_len: --context-length
+    max_num_seqs: --max-running-requests
+
+capabilities: {mods: false, pr_mods: false, solo: true, cluster: false, mesh: false, serves: [decision]}

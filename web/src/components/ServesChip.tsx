@@ -18,6 +18,7 @@ const LABELS: Record<string, string> = {
   speech: "serves.speech",
   transcription: "serves.transcription",
   music: "serves.music",
+  decision: "serves.decision",
 };
 
 export default function ServesChip({

@@ -306,8 +306,8 @@ TOOLS: list[Tool] = [
         "List recipes",
         "Every recipe (bundled, custom and installed from OCI collections), "
         "each with `fit` (runs · unknown · wont_run on this fleet) and "
-        "`serves` (chat, embedding, image, video, speech, transcription or "
-        "music)",
+        "`serves` (chat, embedding, image, video, speech, transcription, "
+        "music or decision)",
         "GET",
         "/recipes",
         read_only=True,
