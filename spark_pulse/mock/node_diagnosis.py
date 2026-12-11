@@ -408,15 +408,20 @@ class _Reads:
                 if _reported(name) and _reported(name) not in names:
                     names.append(_reported(name))
         persistence = ""
-        code, report = self._run("nvidia-smi -q -d PERSISTENCE_MODE")
+        code, report = self._run(
+            "nvidia-smi --query-gpu=persistence_mode --format=csv,noheader"
+        )
         if code == 0:
-            for line in report.splitlines():
-                key, _, value = line.partition(":")
-                if key.strip() == "Persistence Mode":
-                    word = value.strip().lower()
-                    persistence = (
-                        word if word in ("enabled", "disabled") else "not_reported"
-                    )
+            for word in (w.strip().lower() for w in report.splitlines()):
+                if not word:
+                    continue
+                if word == "disabled":
+                    persistence = "disabled"
+                    break
+                if word != "enabled":
+                    persistence = "not_reported"
+                elif not persistence:
+                    persistence = "enabled"
         code, ctk = self._run("nvidia-ctk --version")
         ctk_version = ""
         if code == 0 and "version" in ctk:
