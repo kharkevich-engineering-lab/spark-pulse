@@ -2541,6 +2541,7 @@ async def treat(
                 await _sleep(HELPER_RECHECK_SECONDS)
                 fresh = await _reread_helper(server, node_id, fresh)
             report.repairs.extend(_rechecked(fresh))
+        _unconfirmed(fresh, report.repairs)
         fresh.repairs = report.repairs
         fresh.channels = report.channels
         if helper_status == "unchanged":
@@ -2553,6 +2554,45 @@ async def treat(
     if skipped:
         _gate_helper(report, skipped)
     return report
+
+
+#: Checks whose re-read judges their repair at once. Others legitimately keep
+#: warning until a sign-in or a restart (the docker group), so a re-read that
+#: still warns says nothing about them.
+CONFIRMED_AT_ONCE = frozenset({"agent-privilege"})
+
+
+def _unconfirmed(fresh: "DoctorReport", repairs: list[Repair]) -> None:
+    """A repair whose own check still fails on the re-read did not work.
+
+    A step can carry out without an error and leave the finding where it was
+    (a drop-in rewritten that the check still does not see); calling that
+    applied tells the operator it worked when the page beside it says it did
+    not. For the checks in :data:`CONFIRMED_AT_ONCE`, a repair whose ``verify``
+    check reads ``warn`` or ``broken`` afterwards is reported as not applied,
+    with what the check says now.
+    """
+    still = {f.check: f for f in fresh.findings if f.status in ("warn", "broken")}
+    verifies = {
+        check: row.verify
+        for row in doctor_repairs.REPAIRS
+        if row.verify
+        for check in row.checks
+    }
+    for i, repair in enumerate(repairs):
+        if not repair.applied or repair.check not in CONFIRMED_AT_ONCE:
+            continue
+        finding = still.get(verifies.get(repair.check, ""))
+        if finding is None:
+            continue
+        repairs[i] = Repair(
+            repair.check,
+            repair.action,
+            False,
+            f"{repair.detail}; but the check afterwards still reads: {finding.detail}",
+            via=repair.via,
+            decision=repair.decision,
+        )
 
 
 async def _verify_time_sync(
