@@ -86,6 +86,18 @@ ENGINE_USER = AGENT_USER
 #: the specific caches bind on top of it.
 ENGINE_HOME_ON_HOST = "~/.cache/spark-pulse/engine-home"
 
+#: How long ``docker stop`` waits for a rank's container before killing it.
+#: A rank is a keepalive (``sleep infinity``) with the engine ``exec``ed into
+#: it. As PID 1 that ``sleep`` has no default signal handlers, so it ignores
+#: the SIGTERM ``docker stop`` sends, and the engine never receives it at all
+#: (only PID 1 is signalled). Every stop therefore waited the whole grace and
+#: ended in SIGKILL anyway: with the old 30 seconds a stop sat for half a
+#: minute doing nothing, long enough that it read as "the first stop did not
+#: work" and was sent again. The grace is kept short instead of removed, so a
+#: keepalive that does handle TERM still gets a moment.
+RANK_STOP_SECONDS = 2
+
+
 #: How long to wait for evidence that a container is really gone, and how
 #: often to look. Removal is fast; the wait exists so the next generation
 #: never races a rank that is still holding the GPU.

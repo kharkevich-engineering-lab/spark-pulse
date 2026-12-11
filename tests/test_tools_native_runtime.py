@@ -4893,3 +4893,33 @@ class TestTheLaunchChecksMemoryAgain:
             record = native.start(plan, docker=docker, wait=True)
 
         assert record["status"] == "running"
+
+
+class TestRankStopGrace:
+    """A rank's keepalive ignores SIGTERM as PID 1, so ``docker stop`` always
+    ran out its grace: a stop must not wait the old 30 seconds for nothing."""
+
+    def test_teardown_and_reap_stop_with_the_short_grace(self):
+        from spark_pulse.tools.backends.docker import lifecycle, state
+
+        calls: list[tuple[str, object]] = []
+
+        class Service:
+            def stop_container(self, name, timeout=30):
+                calls.append((name, timeout))
+                return True
+
+            def get_container_status(self, name):
+                return {"status": "missing", "running": False}
+
+            def get_logs(self, name, tail=200):
+                return ""
+
+        service = Service()
+        lifecycle._teardown_entry(service, {"container_name": "spark-pulse-x-r0-g1"})
+        lifecycle._reap(service, "spark-pulse-x-r0-g0", "node")
+        assert state.RANK_STOP_SECONDS <= 5
+        assert calls == [
+            ("spark-pulse-x-r0-g1", state.RANK_STOP_SECONDS),
+            ("spark-pulse-x-r0-g0", state.RANK_STOP_SECONDS),
+        ]

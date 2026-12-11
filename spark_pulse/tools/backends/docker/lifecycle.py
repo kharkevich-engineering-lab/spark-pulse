@@ -821,7 +821,7 @@ def _confirm_gone(
 def _reap(docker: Any, name: str, where: str) -> None:
     """Remove one leftover container and wait for the evidence it is gone."""
     logger.info("Reaping leftover container %s", name)
-    docker.stop_container(name)
+    docker.stop_container(name, timeout=state.RANK_STOP_SECONDS)
     if not _confirm_gone(docker, name):
         raise NativeRuntimeError(
             f"container {name} on {where or 'this machine'} did not go away "
@@ -940,7 +940,7 @@ def _teardown_entry(docker: Any, entry: dict[str, Any]) -> dict[str, Any] | None
         return None
     entry["final_logs"] = _final_logs(docker, name)
     try:
-        docker.stop_container(name)
+        docker.stop_container(name, timeout=state.RANK_STOP_SECONDS)
     except NotLeader:
         raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:
@@ -2096,7 +2096,7 @@ def sweep_orphans(
                 if not gone and status.get("status") != "unknown":
                     # The node answered and the container is still there:
                     # retry the removal rather than wait for someone else.
-                    service.stop_container(name)
+                    service.stop_container(name, timeout=state.RANK_STOP_SECONDS)
                     gone = _is_confirmed_gone(service.get_container_status(name))
             except Exception as exc:
                 logger.debug("orphan %s still unverifiable: %s", name, exc)
