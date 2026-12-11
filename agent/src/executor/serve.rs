@@ -408,7 +408,7 @@ impl Default for Limits {
             // Twice the most streams a puller opens (`download::MAX_PARALLEL`),
             // so a reconnect after a resume or a dropped stream finds a slot
             // while the old connection is still timing out.
-            max_connections: 16,
+            max_connections: 2 * super::download::MAX_PARALLEL,
             max_handshakes: 16,
             handshake: Duration::from_secs(5),
             header: Duration::from_secs(10),
