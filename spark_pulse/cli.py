@@ -619,6 +619,16 @@ def _install_agent_role(
     click.echo("Installed this machine as an agent-only node.")
 
 
+def _read_sudo_password() -> str:
+    """The sudo password from stdin: asked without echo on a terminal, else
+    the first line of the pipe."""
+    if sys.stdin.isatty():
+        import getpass
+
+        return getpass.getpass("sudo password: ")
+    return sys.stdin.readline().rstrip("\r\n")
+
+
 @main.command("install-helper")
 @click.option(
     "--apply",
@@ -738,7 +748,7 @@ def install_helper(apply_, force, agent_user, binary, sudo_password_stdin):
     # Only --apply goes through sudo; a print-mode run needs no password.
     password = None
     if sudo_password_stdin and apply_:
-        password = sys.stdin.readline().rstrip("\r\n")
+        password = _read_sudo_password()
         if not password:
             click.echo("Error: no sudo password was given on stdin.", err=True)
             sys.exit(1)

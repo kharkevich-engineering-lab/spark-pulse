@@ -1080,6 +1080,25 @@ sys.exit(0 if report["ok"] else 1)
         ]
         assert leftovers == [], "the password is never written to a file"
 
+    @pytest.mark.parametrize("tty", [True, False])
+    def test_a_terminal_is_asked_without_echo_and_a_pipe_is_read(
+        self, monkeypatch, tty
+    ):
+        import getpass
+        import io
+
+        class Stdin(io.StringIO):
+            def isatty(self):
+                return tty
+
+        asked = []
+        monkeypatch.setattr(
+            getpass, "getpass", lambda prompt="": asked.append(prompt) or "typed"
+        )
+        monkeypatch.setattr(sys, "stdin", Stdin("piped\r\nsecond\n"))
+        assert cli._read_sudo_password() == ("typed" if tty else "piped")
+        assert bool(asked) is tty
+
     def test_without_a_terminal_the_error_names_the_flag(self, runner, env):
         result = self.invoke(runner, env, "--apply")
         assert result.exit_code == 1

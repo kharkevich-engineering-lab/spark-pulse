@@ -1482,6 +1482,11 @@ pub(crate) fn check_sudo(
     match probe {
         Ok(outcome) if outcome.ok() => return Ok(()),
         Err(_) => return Err("sudo is not installed".into()),
+        // A password was given and sudo still said no: it is the password (or
+        // the account's sudo rights), not a missing terminal.
+        Ok(_) if password.is_some() => {
+            return Err("sudo rejected the password given on stdin".into())
+        }
         Ok(_) => {}
     }
     if std::io::stdin().is_terminal() && runner.interactive(&argv(&["sudo", "-v"])).unwrap_or(false)
@@ -2445,6 +2450,29 @@ mod tests {
         fn interactive(&self, _command: &[String]) -> Result<bool> {
             Ok(false)
         }
+    }
+
+    #[test]
+    fn a_refused_password_is_said_to_be_refused_not_a_missing_terminal() {
+        let sudo = Fake::new(&["sudo"]);
+        let why = check_sudo(&sudo, Some("wrong")).unwrap_err();
+        assert_eq!(why, "sudo rejected the password given on stdin");
+        assert_eq!(sudo.calls(), vec!["sudo -S -p  true".to_string()]);
+    }
+
+    #[test]
+    fn no_password_and_no_terminal_says_so() {
+        let sudo = Fake::new(&["sudo"]);
+        let why = check_sudo(&sudo, None).unwrap_err();
+        assert_eq!(
+            why,
+            "sudo needs a password and there is no terminal to ask on"
+        );
+    }
+
+    #[test]
+    fn a_password_sudo_accepts_passes() {
+        assert!(check_sudo(&Fake::new(&[]), Some("right")).is_ok());
     }
 
     /// A control plane no test of the file layout may reach.
