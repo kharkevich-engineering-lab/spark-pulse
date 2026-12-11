@@ -111,3 +111,32 @@ test("says where mods come from, with nothing to press", async ({ page }) => {
   await expect(page.getByRole("button", { name: "New mod" })).toBeVisible();
   await expectNoCrash(page);
 });
+
+test("sorts the recipe table by its disk size, the unknown kept last", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "mobile", "the table is the wide-screen view; a narrow one shows cards");
+  await gotoPage(page, "/recipes");
+  const disk = page.getByRole("button", { name: /disk size/i });
+  await expect(disk).toBeVisible();
+  // The listing reads sizes in the background: the first answer may say "—" everywhere.
+  await expect
+    .poll(
+      async () => {
+        await page.reload();
+        await expect(disk).toBeVisible();
+        return page.getByTestId("recipe-disk").filter({ hasText: "GB" }).count();
+      },
+      { timeout: 20_000 },
+    )
+    .toBeGreaterThan(0);
+  const header = page.locator("th").filter({ has: disk });
+  await disk.click();
+  await expect(header).toHaveAttribute("aria-sort", "ascending");
+  await disk.click();
+  await expect(header).toHaveAttribute("aria-sort", "descending");
+  const cells = await page.getByTestId("recipe-disk").allTextContents();
+  const sizes = cells.map((c) => (c.includes("GB") ? Number(c.replace(/[^\d.]/g, "")) : null));
+  const known = sizes.filter((v): v is number => v !== null);
+  expect(known).toEqual([...known].sort((a, b) => b - a));
+  expect(sizes.slice(0, known.length).every((v) => v !== null)).toBeTruthy();
+  await expectNoCrash(page);
+});

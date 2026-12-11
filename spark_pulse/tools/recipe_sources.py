@@ -478,6 +478,14 @@ def summarize(payload: dict[str, Any], is_customized: bool) -> dict[str, Any]:
     summary = {field: payload[field] for field in SUMMARY_FIELDS}
     if payload.get("memory_gib"):
         summary["memory_gib"] = payload["memory_gib"]
+    # What a run downloads is read off the engine's arguments, which a
+    # listing entry does not carry; the listing turns it into sizes and drops it.
+    try:
+        from spark_pulse.tools import recipe_fit
+
+        summary["download_plan"] = recipe_fit.download_plan(payload)
+    except Exception:  # noqa: BLE001 — a size is never worth a broken listing
+        summary["download_plan"] = None
     summary["is_customized"] = is_customized
     return summary
 

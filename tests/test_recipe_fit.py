@@ -336,3 +336,89 @@ class TestARecipeThatSaysWhatItTakes:
                 thread.join(2)
         assert asked and set(asked) == {"black-forest-labs/FLUX.2-dev"}
         recipe_fit._cache.clear()
+
+
+class TestTheDiskSizeIsWhatARunDownloads:
+    """`download_bytes`: the model's weight files, a draft model and a projector."""
+
+    HUB = {
+        ("org/model", ("*.safetensors",)): 16 * GB,
+        ("org/model", ("*.bin",)): 30 * GB,  # the same weights twice: never added
+        ("org/draft", ("*.safetensors",)): GB,
+        ("org/model-GGUF", ("mmproj-f16.gguf", "*/mmproj-f16.gguf")): GB // 2,
+        ("org/model-GGUF", ("*.gguf",)): 40 * GB,
+    }
+
+    def _hub(self, monkeypatch, hub=None):
+        from spark_pulse import tools
+
+        table = self.HUB if hub is None else hub
+        monkeypatch.setattr(recipe_fit, "_cached", lambda _key, gather: gather())
+        monkeypatch.setattr(
+            tools.models,
+            "estimate_size",
+            lambda repo, _source, _rev=None, patterns=None: table.get(
+                (repo, tuple(patterns or ())), 0
+            ),
+        )
+
+    def test_a_draft_model_named_in_the_speculative_config_is_added(self, monkeypatch):
+        self._hub(monkeypatch)
+        recipe = {
+            "model": "org/model",
+            "args": """--speculative-config '{{"method":"mtp","model":"org/draft"}}' --port {port}""",
+        }
+        found = recipe_fit.download_fields(recipe)
+        assert found["download_bytes"] == 17 * GB
+        assert [
+            (p["role"], p["repo"], p["bytes"]) for p in found["download_parts"]
+        ] == [
+            ("model", "org/model", 16 * GB),
+            ("draft", "org/draft", GB),
+        ]
+
+    def test_a_speculative_method_without_a_model_adds_nothing(self, monkeypatch):
+        self._hub(monkeypatch)
+        recipe = {
+            "model": "org/model",
+            "args": '--speculative-config \'{"method":"mtp","num_speculative_tokens":2}\'',
+        }
+        assert recipe_fit.download_fields(recipe)["download_bytes"] == 16 * GB
+
+    def test_a_projector_is_a_file_of_the_models_repository(self, monkeypatch):
+        self._hub(monkeypatch)
+        recipe = {"model": "org/model-GGUF", "args": "--mmproj-file mmproj-f16.gguf"}
+        found = recipe_fit.download_fields(recipe)
+        assert found["download_bytes"] == 40 * GB + GB // 2
+        assert found["download_parts"][-1] == {
+            "role": "mmproj",
+            "repo": "org/model-GGUF",
+            "bytes": GB // 2,
+        }
+
+    def test_a_part_nobody_could_size_leaves_the_total_unknown(self, monkeypatch):
+        self._hub(monkeypatch, {("org/model", ("*.safetensors",)): 16 * GB})
+        recipe = {"model": "org/model", "args": "--speculative-model org/gated-draft"}
+        found = recipe_fit.download_fields(recipe)
+        assert found["download_bytes"] is None
+        assert found["download_parts"][1] == {
+            "role": "draft",
+            "repo": "org/gated-draft",
+            "bytes": None,
+        }
+
+    def test_the_listing_carries_the_size_and_not_the_plan(self, monkeypatch):
+        self._hub(monkeypatch)
+        listed = recipe_fit.annotate(
+            [
+                {
+                    "id": "x",
+                    "model": "org/model",
+                    "download_plan": [
+                        {"role": "model", "repo": "org/model", "patterns": []}
+                    ],
+                }
+            ]
+        )[0]
+        assert "download_plan" not in listed
+        assert listed["download_bytes"] == 16 * GB

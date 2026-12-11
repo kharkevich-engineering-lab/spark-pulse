@@ -11,7 +11,7 @@
 
 import { Download, RefreshCw, RotateCcw, Rocket } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { Button, IconButton, Table, THead, Th, Tr, Td, EmptyRow } from "@/ui";
+import { Button, IconButton, Table, THead, Th, Tr, Td, EmptyRow, useSort } from "@/ui";
 import { LibraryStateChip, type LibraryState } from "@/components/library/LibraryState";
 import ServesChip from "./ServesChip";
 import type { RecipeSummary } from "@/lib/types";
@@ -25,6 +25,17 @@ export interface RecipeLibrary {
   action?: "install" | "update";
   busy?: boolean;
   onAction?: () => void;
+}
+
+/** Decimal gigabytes, as the hub writes them, with one decimal. */
+export function diskGb(bytes: number | null | undefined): string | null {
+  return bytes ? `≈ ${(bytes / 1e9).toFixed(1)} GB` : null;
+}
+
+/** The column's hint, and what each part of the download weighs. */
+function diskTitle(r: RecipeSummary, hint: string): string {
+  const parts = (r.download_parts ?? []).map((p) => `${p.role}: ${p.repo} ${diskGb(p.bytes) ?? "—"}`);
+  return [hint, ...parts].join("\n");
 }
 
 function usableEngines(r: RecipeSummary): string[] {
@@ -80,20 +91,30 @@ function StateCell({ state }: { state: RecipeRowState }) {
 
 export default function RecipesTable({ recipes, stateOf, onSelect, onReset, libraryOf, empty, testId = "recipes-table" }: RecipesTableProps) {
   const { t } = useI18n();
+  const { sorted, sortable } = useSort(recipes, {
+    recipe: (r) => r.name,
+    engines: (r) => usableEngines(r).join(" "),
+    nodes: (r) => (r.cluster_only ? 2 : r.solo_only ? 0 : 1),
+    serves: (r) => r.serves || "chat",
+    disk: (r) => r.download_bytes ?? null,
+  });
 
   return (
     <Table data-testid={testId}>
       <THead>
-        <Th>{t("recipesTable.colRecipe")}</Th>
-        <Th>{t("recipesTable.colEngines")}</Th>
-        <Th>{t("recipesTable.colNodes")}</Th>
-        <Th>{t("recipesTable.colServes")}</Th>
+        <Th {...sortable("recipe")}>{t("recipesTable.colRecipe")}</Th>
+        <Th {...sortable("engines")}>{t("recipesTable.colEngines")}</Th>
+        <Th {...sortable("nodes")}>{t("recipesTable.colNodes")}</Th>
+        <Th {...sortable("serves")}>{t("recipesTable.colServes")}</Th>
+        <Th numeric title={t("recipesTable.colDiskHint")} {...sortable("disk")}>
+          {t("recipesTable.colDisk")}
+        </Th>
         <Th>{t("recipesTable.colState")}</Th>
         <Th srOnly>{t("runs.actions")}</Th>
       </THead>
       <tbody>
-        {recipes.length === 0 && empty && <EmptyRow colSpan={6}>{empty}</EmptyRow>}
-        {recipes.map((r) => {
+        {recipes.length === 0 && empty && <EmptyRow colSpan={7}>{empty}</EmptyRow>}
+        {sorted.map((r) => {
           const state = stateOf(r);
           const engines = usableEngines(r);
           const solo = r.solo_only || !r.cluster_only;
@@ -145,6 +166,9 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, libr
               </Td>
               <Td>
                 <ServesChip serves={r.serves} showChat />
+              </Td>
+              <Td numeric muted data-testid="recipe-disk" title={diskTitle(r, t("recipesTable.colDiskHint"))}>
+                {diskGb(r.download_bytes) ?? "—"}
               </Td>
               <Td className="text-[12.5px]">
                 {library && <LibraryStateChip state={library.state} heldAs="installed" />}

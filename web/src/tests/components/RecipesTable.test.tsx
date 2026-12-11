@@ -113,4 +113,37 @@ describe("RecipesTable", () => {
     rerender(<RecipesTable recipes={[]} stateOf={() => ({})} onSelect={vi.fn()} onReset={vi.fn()} empty="Nothing matches." />);
     expect(screen.getByText("Nothing matches.")).toBeInTheDocument();
   });
+
+  it("shows the disk size in decimal GB with its parts in the hint, and sorts by it with the unknown last", () => {
+    render(
+      <RecipesTable
+        recipes={[
+          recipe({ id: "small", name: "Small", download_bytes: 2_400_000_000 }),
+          recipe({ id: "unknown", name: "Unknown", download_bytes: null }),
+          recipe({
+            id: "big",
+            name: "Big",
+            download_bytes: 52_700_000_000,
+            download_parts: [
+              { role: "model", repo: "org/big", bytes: 51_600_000_000 },
+              { role: "draft", repo: "org/draft", bytes: 1_100_000_000 },
+            ],
+          }),
+        ]}
+        stateOf={() => ({})}
+        onSelect={vi.fn()}
+        onReset={vi.fn()}
+      />,
+    );
+    const ids = () => screen.getAllByTestId(/^recipe-row-/).map((r) => r.dataset.testid);
+    const big = within(screen.getByTestId("recipe-row-big")).getByTestId("recipe-disk");
+    expect(big).toHaveTextContent("≈ 52.7 GB");
+    expect(big.getAttribute("title")).toContain("draft: org/draft ≈ 1.1 GB");
+    expect(within(screen.getByTestId("recipe-row-unknown")).getByTestId("recipe-disk")).toHaveTextContent("—");
+    const disk = screen.getByRole("button", { name: /disk size/i });
+    fireEvent.click(disk);
+    expect(ids()).toEqual(["recipe-row-small", "recipe-row-big", "recipe-row-unknown"]);
+    fireEvent.click(disk);
+    expect(ids()).toEqual(["recipe-row-big", "recipe-row-small", "recipe-row-unknown"]);
+  });
 });

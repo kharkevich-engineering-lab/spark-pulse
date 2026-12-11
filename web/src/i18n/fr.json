@@ -1671,7 +1671,9 @@
     "colFile": "Fichier",
     "deployFor": "Déployer {name}",
     "installFor": "Installer {name}",
-    "updateFor": "Mettre à jour {name}"
+    "updateFor": "Mettre à jour {name}",
+    "colDisk": "Taille sur disque",
+    "colDiskHint": "Taille du téléchargement sur disque, d’après la liste des fichiers Hugging Face ; pas la mémoire qu’un lancement occupe"
   },
   "recipeSources": {
     "colSource": "Origine",
