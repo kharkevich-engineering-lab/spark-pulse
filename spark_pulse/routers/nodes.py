@@ -121,15 +121,21 @@ def _write_history(
                 return
             if seq < _HISTORY_WRITTEN.get(node_id, 0):
                 return
-        tools.doctor_history.record_diagnose(node_id, payload, **caller)
+
+        def still_current() -> bool:
+            with _HISTORY_GUARD:
+                return _HISTORY_GEN.get(node_id) is gen
+
+        # Removed while this row was being written: the removal's own forget
+        # may have run first, so this row goes the same way, deleted under the
+        # history's own lock. Only this row: a node enrolled again under the
+        # id keeps its own.
+        tools.doctor_history.record_diagnose(
+            node_id, payload, still_current=still_current, **caller
+        )
         with _HISTORY_GUARD:
-            current = _HISTORY_GEN.get(node_id) is gen
-            if current:
+            if _HISTORY_GEN.get(node_id) is gen:
                 _HISTORY_WRITTEN[node_id] = seq
-        if not current:
-            # Removed while this row was being written: the removal's own
-            # forget may have run first, so this row goes the same way.
-            tools.doctor_history.forget(node_id)
 
 
 def _forget_history_writes(node_id: str) -> None:

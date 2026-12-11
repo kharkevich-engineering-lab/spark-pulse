@@ -36,9 +36,9 @@ def repair(check="linger", applied=True, via="helper", detail="done"):
 
 def test_a_healthy_read_is_kept_once_and_then_nothing():
     healthy = report(("unit", "ok"), ("docker", "ok"))
-    assert dh.record_diagnose("n1", healthy) is True
-    assert dh.record_diagnose("n1", healthy) is False
-    assert dh.record_diagnose("n1", healthy) is False
+    assert dh.record_diagnose("n1", healthy)
+    assert dh.record_diagnose("n1", healthy) is None
+    assert dh.record_diagnose("n1", healthy) is None
     assert dh.history("n1")["total"] == 1
 
 
@@ -159,7 +159,7 @@ def test_a_failing_write_does_not_raise(monkeypatch):
 
     monkeypatch.setattr(dh, "session_scope", boom)
     assert dh.record_treat("n1", report(("a", "ok"), repairs=[repair()])) is False
-    assert dh.record_diagnose("n1", report(("a", "broken"))) is False
+    assert dh.record_diagnose("n1", report(("a", "broken"))) is None
     assert dh.record_transition("n1", "a", "ok", "broken") is False
     assert dh.forget("n1") == 0
 
@@ -318,7 +318,7 @@ def test_two_concurrent_readers_of_the_same_answer_write_one_row():
         t.start()
     for t in threads:
         t.join()
-    assert wrote.count(True) == 1
+    assert sum(1 for w in wrote if w) == 1
     assert dh.history("n1")["total"] == 1
 
 
@@ -471,14 +471,14 @@ def test_a_removal_never_waits_on_a_stuck_history_write(monkeypatch):
     entered, release = threading.Event(), threading.Event()
     forgotten = []
 
-    def record(node_id, payload, **_c):
+    def record(node_id, payload, *, still_current, **_c):
         entered.set()
         release.wait(5)
+        if not still_current():
+            forgotten.append(node_id)
+        return None
 
     monkeypatch.setattr(nodes_router.tools.doctor_history, "record_diagnose", record)
-    monkeypatch.setattr(
-        nodes_router.tools.doctor_history, "forget", lambda n: forgotten.append(n)
-    )
     gen = nodes_router._history_generation("n5")
     writer = threading.Thread(
         target=nodes_router._write_history, args=("n5", {"n": 1}, {}, 1, gen)
@@ -494,3 +494,99 @@ def test_a_removal_never_waits_on_a_stuck_history_write(monkeypatch):
     # The row that landed after the removal is removed by the writer itself.
     assert forgotten == ["n5"]
     assert "n5" not in nodes_router._HISTORY_WRITTEN
+
+
+def test_a_stale_write_leaves_a_re_enrolled_nodes_history_intact(monkeypatch):
+    import threading
+
+    from spark_pulse.routers import nodes as nodes_router
+
+    real_record = dh.record_diagnose
+    entered, release = threading.Event(), threading.Event()
+
+    def stuck_after_writing(node_id, payload, **caller):
+        key = real_record(node_id, payload, **caller)
+        entered.set()
+        release.wait(5)
+        return key
+
+    # The old node's read writes its row, then stalls before it looks again.
+    old_gen = nodes_router._history_generation("n4")
+    monkeypatch.setattr(
+        nodes_router.tools.doctor_history, "record_diagnose", stuck_after_writing
+    )
+    old = threading.Thread(
+        target=nodes_router._write_history,
+        args=("n4", report(("a", "broken")), {}, 1, old_gen),
+    )
+    old.start()
+    assert entered.wait(5)
+    # Removed, enrolled again under the same id, and diagnosed.
+    nodes_router._forget_history_writes("n4")
+    dh.forget("n4")
+    monkeypatch.setattr(
+        nodes_router.tools.doctor_history, "record_diagnose", real_record
+    )
+    new_gen = nodes_router._history_generation("n4")
+    nodes_router._write_history("n4", report(("a", "ok")), {}, 1, new_gen)
+    release.set()
+    old.join(5)
+    assert not old.is_alive()
+    rows = dh.history("n4")["events"]
+    assert [r["status_to"] for r in rows] == ["ok"]
+
+
+def test_a_re_enrolled_nodes_first_read_never_compares_with_a_stale_row(
+    monkeypatch,
+):
+    import threading
+    import time as _time
+
+    from spark_pulse.routers import nodes as nodes_router
+
+    real_write = dh._write
+    entered, release = threading.Event(), threading.Event()
+    calls = {"n": 0}
+
+    def stalled_write(node_id, rows, now=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            # The old read, holding the node's lock, stalls before committing.
+            entered.set()
+            release.wait(5)
+        return real_write(node_id, rows, now)
+
+    monkeypatch.setattr(dh, "_write", stalled_write)
+    same = report(("a", "broken"))
+    old_gen = nodes_router._history_generation("n2")
+    old = threading.Thread(
+        target=nodes_router._write_history, args=("n2", same, {}, 1, old_gen)
+    )
+    old.start()
+    assert entered.wait(5)
+    # Removed before the old row commits, enrolled again, read with the same
+    # statuses: the new read waits on the lock behind the old one.
+    nodes_router._forget_history_writes("n2")
+    dh.forget("n2")
+    new_gen = nodes_router._history_generation("n2")
+    new = threading.Thread(
+        target=nodes_router._write_history, args=("n2", same, {}, 1, new_gen)
+    )
+    new.start()
+    _time.sleep(0.2)
+    release.set()
+    old.join(5)
+    new.join(5)
+    assert not old.is_alive() and not new.is_alive()
+    # The old row is gone and the new read, not a repeat of it, was kept.
+    assert [r["status_to"] for r in dh.history("n2")["events"]] == ["broken"]
+    assert calls["n"] == 2
+
+
+def test_forget_event_drops_one_row_only():
+    first = dh.record_diagnose("n3", report(("a", "broken")))
+    dh.record_diagnose("n3", report(("a", "ok")))
+    assert dh.forget_event(first) == 1
+    assert dh.forget_event(first) == 0
+    assert dh.forget_event("") == 0
+    assert [r["status_to"] for r in dh.history("n3")["events"]] == ["ok"]
