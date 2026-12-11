@@ -197,7 +197,7 @@ def issue_code(
 ) -> str:
     code = new_secret()
     with session_scope() as db:
-        db.execute(delete(OAuthCode).where(OAuthCode.expires_at < time.time()))
+        db.execute(delete(OAuthCode).where(OAuthCode.expires_at <= time.time()))
         db.add(
             OAuthCode(
                 code_hash=digest(code),
@@ -276,7 +276,7 @@ def issue_tokens(
     now = time.time()
     family = family or secrets.token_hex(16)
     with session_scope() as db:
-        db.execute(delete(OAuthToken).where(OAuthToken.expires_at < now))
+        db.execute(delete(OAuthToken).where(OAuthToken.expires_at <= now))
         for value, kind, ttl in (
             (access, "access", ACCESS_TOKEN_SECONDS),
             (refresh, "refresh", REFRESH_TOKEN_SECONDS),
@@ -499,10 +499,10 @@ def _room(db, model, *, now: float) -> bool:
     name = model.__tablename__
     if now - _last_sweep.get(name, 0.0) >= SWEEP_SECONDS:
         _last_sweep[name] = now
-        db.execute(delete(model).where(model.expires_at < now))
+        db.execute(delete(model).where(model.expires_at <= now))
     count = db.execute(select(func.count()).select_from(model)).scalar() or 0
     if count >= MAX_PENDING:
-        db.execute(delete(model).where(model.expires_at < now))
+        db.execute(delete(model).where(model.expires_at <= now))
         count = db.execute(select(func.count()).select_from(model)).scalar() or 0
     return count < MAX_PENDING
 
