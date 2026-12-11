@@ -123,6 +123,9 @@ pub struct SetBuilder<R: RawSets> {
     set: Option<R::Set>,
     /// What is on `set` now, in the order it was added.
     held: Vec<(u32, EventType)>,
+    /// Types a rebuild had to drop since [`SetBuilder::take_dropped`] last
+    /// asked, with why: they registered once and are not watched now.
+    dropped: Vec<(u32, EventType, ReadError)>,
 }
 
 impl<R: RawSets> SetBuilder<R> {
@@ -132,6 +135,7 @@ impl<R: RawSets> SetBuilder<R> {
             raw,
             set,
             held: Vec::new(),
+            dropped: Vec::new(),
         })
     }
 
@@ -146,6 +150,12 @@ impl<R: RawSets> SetBuilder<R> {
     /// What is registered on the set now.
     pub fn held(&self) -> &[(u32, EventType)] {
         &self.held
+    }
+
+    /// The types a rebuild dropped since the last call, with the error each
+    /// gave: a registration that succeeded once and is not on the set now.
+    pub fn take_dropped(&mut self) -> Vec<(u32, EventType, ReadError)> {
+        std::mem::take(&mut self.dropped)
     }
 
     /// Register `kind` on `gpu`. A scratch set is tried first (a refusal
@@ -174,18 +184,28 @@ impl<R: RawSets> SetBuilder<R> {
     }
 
     /// A fresh set holding what `held` says. A type that no longer adds is
-    /// dropped and the set started again without it (its failure took the
-    /// set and what was on it), so this ends: every retry holds one fewer.
+    /// dropped (and kept in `dropped`, so the caller can say so) and the set
+    /// started again without it (its failure took the set and what was on
+    /// it), so this ends: every retry holds one fewer. A set that cannot be
+    /// created leaves `held` as it was, so a later rebuild still knows what
+    /// to add back.
     fn rebuild(&mut self) -> Read1<R::Set> {
         let mut wanted = std::mem::take(&mut self.held);
         'again: loop {
-            let mut set = self.raw.create()?;
+            let mut set = match self.raw.create() {
+                Ok(set) => set,
+                Err(e) => {
+                    self.held = wanted;
+                    return Err(e);
+                }
+            };
             for i in 0..wanted.len() {
                 let (gpu, kind) = wanted[i];
                 match self.raw.add(set, gpu, kind) {
                     Ok(s) => set = s,
-                    Err(_) => {
+                    Err(e) => {
                         wanted.remove(i);
+                        self.dropped.push((gpu, kind, e));
                         continue 'again;
                     }
                 }
@@ -202,6 +222,12 @@ pub trait EventDriver {
     /// Register one type on one GPU, alone: a refusal leaves every other
     /// registration in place.
     fn register(&mut self, gpu: u32, kind: EventType) -> Read1<()>;
+    /// Types that had registered and were lost since the last call (a
+    /// rebuilt set that could not take them back), with why. A driver that
+    /// never loses one has nothing to say.
+    fn take_dropped(&mut self) -> Vec<(u32, EventType, ReadError)> {
+        Vec::new()
+    }
     fn wait(&mut self, timeout_ms: u32) -> Waited;
     /// The current clocks-event (throttle) reason mask.
     fn clocks_event_reasons(&self, gpu: u32) -> Read1<u64>;
@@ -350,16 +376,34 @@ pub fn register_all(driver: &mut dyn EventDriver) -> (Vec<GpuEventRegistration>,
         for kind in EventType::ALL {
             let r = driver.register(gpu, kind);
             let detail = r.as_ref().err().map(detail_of).unwrap_or_default();
-            if kind == EventType::Xid && r.is_err() {
-                refused.push(format!("GPU {gpu} refused the Xid registration ({detail})"));
-            }
             out.push(GpuEventRegistration {
                 gpu_index: gpu,
                 r#type: kind.name().to_string(),
                 registered: r.is_ok(),
                 detail,
             });
+            // The rebuild a refusal causes may lose a type that had passed:
+            // it is not watched any more, whatever it said then.
+            for (lost_gpu, lost, e) in driver.take_dropped() {
+                if let Some(entry) = out
+                    .iter_mut()
+                    .find(|o| o.gpu_index == lost_gpu && o.r#type == lost.name())
+                {
+                    entry.registered = false;
+                    entry.detail =
+                        format!("lost when the event set was rebuilt ({})", detail_of(&e));
+                }
+            }
         }
+    }
+    for r in out
+        .iter()
+        .filter(|r| r.r#type == EventType::Xid.name() && !r.registered)
+    {
+        refused.push(format!(
+            "GPU {} refused the Xid registration ({})",
+            r.gpu_index, r.detail
+        ));
     }
     (out, refused.join("; "))
 }
@@ -581,6 +625,10 @@ mod nvml_impl {
 
         fn register(&mut self, gpu: u32, kind: EventType) -> Read1<()> {
             self.sets.register(gpu, kind)
+        }
+
+        fn take_dropped(&mut self) -> Vec<(u32, EventType, ReadError)> {
+            self.sets.take_dropped()
         }
 
         fn wait(&mut self, timeout_ms: u32) -> Waited {

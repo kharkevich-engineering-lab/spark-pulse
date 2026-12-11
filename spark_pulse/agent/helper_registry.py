@@ -24,10 +24,6 @@ CACHES = "CACHES"
 #: check, the status report, the restart advice. Held to the helper's own
 #: (``helper/src/units.rs``) by ``tests/test_helper_units.py``.
 UNITS = (SERVE, ACTIONS, CACHES)
-#: Units that are started by a connection and may rest between them: a
-#: ``STOPPED`` one is idle, not broken. ``serve`` is not among them: it is the
-#: unit the agent reads telemetry from, so it must be running.
-ON_DEMAND = (ACTIONS, CACHES)
 SERVICES = {
     SERVE: "spark-pulse-helper",
     ACTIONS: "spark-pulse-actions",

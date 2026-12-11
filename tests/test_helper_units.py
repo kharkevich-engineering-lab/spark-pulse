@@ -75,16 +75,13 @@ def test_one_unit_behind_is_pending_before_an_update_and_named_after(behind):
     assert f"{helper_registry.SERVICES[behind]}.service" in after
 
 
-def test_an_idle_on_demand_unit_is_not_behind_and_not_unavailable():
-    # It starts from the installed binary when something connects.
-    report = Report({"CACHES": ""}, {"CACHES": "STOPPED"})
-    assert _verdict_of(report, PACKAGED) == "current"
-
-
-def test_serve_must_be_running_to_be_current():
-    verdict = _verdict_of(Report({}, {"SERVE": "STOPPED"}), PACKAGED)
+@pytest.mark.parametrize("stopped", UNITS)
+def test_a_stopped_unit_is_never_idle(stopped):
+    # A socket-activated unit at rest still listens, so Hello starts it and it
+    # reads RUNNING; STOPPED is a socket that refused or is gone (#503).
+    verdict = _verdict_of(Report({}, {stopped: "STOPPED"}), PACKAGED)
     assert verdict is not None and verdict.startswith(
-        "unavailable: the serve unit is STOPPED"
+        f"unavailable: the {stopped.lower()} unit is STOPPED"
     )
 
 

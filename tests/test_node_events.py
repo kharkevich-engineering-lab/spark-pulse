@@ -1523,6 +1523,24 @@ def test_an_empty_sources_list_after_a_real_one_keeps_the_last_verdict():
     }
 
 
+def test_an_empty_sources_list_from_a_restarted_agent_is_believed():
+    """An agent replaced by one older than the field (a new ``boot_epoch``)
+    says nothing about its sources: unknown, not the last agent's verdict."""
+    service, sampler = _service(), node_events.EventSampler()
+    service.set_sensor_down("NVML did not start")
+    _poll(sampler, service)
+
+    class Older:
+        def get_host_events(self, *_a):
+            return pb.HostEvents(next_seq=0, boot_epoch=service.host_ring_epoch + 1)
+
+        def list_managed_containers(self, labels=None):
+            return []
+
+    _poll(sampler, Older())
+    assert sampler.source("n1", "sensor") == {"available": None, "reason": None}
+
+
 def test_a_sensor_still_starting_is_unknown_with_its_reason():
     answer = pb.HostEvents(next_seq=0, boot_epoch=7)
     answer.sources.add(

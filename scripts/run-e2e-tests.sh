@@ -21,6 +21,21 @@
 set -l repo_root (path resolve (dirname (status filename))/..)
 cd $repo_root
 
+# The interpreter the backend runs under: the repo's venv, else a python3 that
+# has uvicorn. Empty when there is neither.
+set -g e2e_python ""
+# Not `path resolve`: that follows the symlink out of the venv and loses it.
+if test -x .venv/bin/python
+  set e2e_python $repo_root/.venv/bin/python
+else if python3 -c "import uvicorn" 2>/dev/null
+  set e2e_python python3
+end
+
+function __e2e_python
+  test -n "$e2e_python"; or return 1
+  $e2e_python $argv
+end
+
 # Extra arguments for `playwright test`, collected as a list: an empty string
 # passed positionally would read as a filter that matches every spec.
 set -l pw_args
@@ -52,9 +67,15 @@ while test $i -le (count $argv)
     case --profile
       set i (math $i + 1)
       set sim_profile (string trim -- "$argv[$i]")
-      # The names profiles.py accepts; a typo would otherwise run a Spark.
-      if not contains -- "$sim_profile" spark spark-with-helper spark-without-helper workstation offline
-        echo "Unknown or empty --profile '$sim_profile': use spark, spark-with-helper, spark-without-helper, workstation or offline" >&2
+      # The names profiles.py accepts, asked of it; a typo would otherwise run
+      # a Spark.
+      set -l known (__e2e_python -c 'from spark_pulse.mock.profiles import PROFILES; print("\n".join(PROFILES))')
+      if test -z "$known"
+        echo "Could not read the simulation profiles from spark_pulse.mock.profiles" >&2
+        exit 2
+      end
+      if not contains -- "$sim_profile" $known
+        echo "Unknown or empty --profile '$sim_profile': use "(string join ', ' $known) >&2
         exit 2
       end
     case --help -h
@@ -112,13 +133,8 @@ if curl -sf $base_url/health >/dev/null 2>&1
   end
   echo "✅ Reusing the backend already running at $base_url"
 else
-  set -l python ""
-  # Not `path resolve`: that follows the symlink out of the venv and loses it.
-  if test -x .venv/bin/python
-    set python $repo_root/.venv/bin/python
-  else if python3 -c "import uvicorn" 2>/dev/null
-    set python python3
-  else
+  set -l python $e2e_python
+  if test -z "$python"
     echo "❌ No environment to run the backend from."
     echo "   Create one with: python3 -m venv .venv; and .venv/bin/pip install -e \".[dev]\""
     exit 1

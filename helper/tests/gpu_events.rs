@@ -510,6 +510,142 @@ fn only_the_failed_type_is_refused_in_the_registrations() {
     assert_eq!(d.0.held(), &[(0, EventType::Xid), (0, EventType::Clock)]);
 }
 
+/// Scripted event sets for the rebuild's bookkeeping (#500): a set is the list
+/// of `(gpu, type)` on it; `refuse_real` types fail on a set already holding
+/// something (consuming it), `fail_create_at` is the one `create` call (by
+/// number, from 1) that fails, and Xid adds only `xid_adds` times in all.
+struct Scripted {
+    refuse_real: Vec<EventType>,
+    fail_create_at: Option<usize>,
+    xid_adds: std::cell::Cell<usize>,
+    created: std::cell::Cell<usize>,
+}
+
+impl Scripted {
+    fn new(refuse_real: Vec<EventType>) -> Self {
+        Scripted {
+            refuse_real,
+            fail_create_at: None,
+            xid_adds: std::cell::Cell::new(usize::MAX),
+            created: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl RawSets for Scripted {
+    type Set = Vec<(u32, EventType)>;
+    fn create(&self) -> Read1<Self::Set> {
+        let n = self.created.get() + 1;
+        self.created.set(n);
+        if self.fail_create_at == Some(n) {
+            return Err(ReadError::Other("Insufficient Resources".into()));
+        }
+        Ok(Vec::new())
+    }
+    fn add(&self, mut set: Self::Set, gpu: u32, kind: EventType) -> Read1<Self::Set> {
+        if kind == EventType::Xid {
+            if self.xid_adds.get() == 0 {
+                return Err(ReadError::Other("Unknown".into()));
+            }
+            self.xid_adds.set(self.xid_adds.get() - 1);
+        }
+        if !set.is_empty() && self.refuse_real.contains(&kind) {
+            return Err(ReadError::Other("Unknown".into()));
+        }
+        set.push((gpu, kind));
+        Ok(set)
+    }
+    fn release(&self, _set: Self::Set) {}
+}
+
+/// A one-GPU driver over a [`SetBuilder`], reporting what its rebuilds drop.
+struct OverBuilder(SetBuilder<Scripted>);
+
+impl EventDriver for OverBuilder {
+    fn count(&self) -> Read1<u32> {
+        Ok(1)
+    }
+    fn register(&mut self, gpu: u32, kind: EventType) -> Read1<()> {
+        self.0.register(gpu, kind)
+    }
+    fn take_dropped(&mut self) -> Vec<(u32, EventType, ReadError)> {
+        self.0.take_dropped()
+    }
+    fn wait(&mut self, _: u32) -> Waited {
+        Waited::Failed("end".into())
+    }
+    fn clocks_event_reasons(&self, _: u32) -> Read1<u64> {
+        Ok(0)
+    }
+    fn performance_state(&self, _: u32) -> Read1<u32> {
+        Ok(0)
+    }
+}
+
+#[test]
+fn a_rebuild_whose_set_cannot_be_created_keeps_what_it_held() {
+    // Creates: 1 the builder's set, 2 Xid's probe, 3 PState's probe, 4 the
+    // rebuild after PState fails on the real set, which fails.
+    let mut raw = Scripted::new(vec![EventType::PState]);
+    raw.fail_create_at = Some(4);
+    let mut b = SetBuilder::new(raw).unwrap();
+    assert!(b.register(0, EventType::Xid).is_ok());
+    assert!(b.register(0, EventType::PState).is_err());
+    assert!(b.set().is_none(), "no set could be made");
+    assert_eq!(b.held(), &[(0, EventType::Xid)], "Xid is still wanted");
+    assert!(b.take_dropped().is_empty(), "nothing was dropped");
+    // The next registration rebuilds with Xid back on it.
+    assert!(b.register(0, EventType::Clock).is_ok());
+    assert_eq!(
+        b.set().unwrap(),
+        &vec![(0, EventType::Xid), (0, EventType::Clock)]
+    );
+    assert_eq!(b.held(), &[(0, EventType::Xid), (0, EventType::Clock)]);
+}
+
+#[test]
+fn a_type_the_rebuild_drops_is_refused_and_xid_reads_unwatched() {
+    // Xid adds on its probe and on the real set, then never again: the
+    // rebuild PState's failure causes cannot put it back.
+    let raw = Scripted::new(vec![EventType::PState]);
+    raw.xid_adds.set(2);
+    let mut d = OverBuilder(SetBuilder::new(raw).unwrap());
+    let (regs, refused) = register_all(&mut d);
+    let got: Vec<(&str, bool)> = regs
+        .iter()
+        .map(|r| (r.r#type.as_str(), r.registered))
+        .collect();
+    assert_eq!(
+        got,
+        vec![("xid", false), ("pstate", false), ("clock", true)]
+    );
+    assert!(
+        regs[0]
+            .detail
+            .starts_with("lost when the event set was rebuilt"),
+        "{}",
+        regs[0].detail
+    );
+    assert!(
+        refused.starts_with("GPU 0 refused the Xid registration (lost when"),
+        "{refused}"
+    );
+    assert_eq!(d.0.held(), &[(0, EventType::Clock)]);
+
+    // And the watcher says so rather than reading as watching.
+    let raw = Scripted::new(vec![EventType::PState]);
+    raw.xid_adds.set(2);
+    let mut d = OverBuilder(SetBuilder::new(raw).unwrap());
+    let s = shared();
+    watch(&mut d, &s, &|| false);
+    let page = s.lock().unwrap().read(0, 0);
+    assert!(
+        page.unavailable.contains("refused the Xid registration"),
+        "{}",
+        page.unavailable
+    );
+}
+
 #[test]
 fn a_watcher_not_yet_registered_says_it_is_starting() {
     let state = State::new(RING_CAPACITY, 1);
