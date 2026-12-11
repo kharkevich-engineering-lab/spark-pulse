@@ -419,9 +419,6 @@ def _verdict_of(
         if name == registry.ACTIONS:
             continue
         unit = report.unit(name)
-        if unit.state == "STOPPED" and name in registry.ON_DEMAND:
-            # Idle between connections: it starts from the installed binary.
-            continue
         if unit.state != "RUNNING":
             return (
                 f"unavailable: the {name.lower()} unit is {unit.state}: "

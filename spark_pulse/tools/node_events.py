@@ -1122,6 +1122,8 @@ class EventSampler:
         self._status: dict[str, tuple[str, str] | None] = {}
         #: node id -> what its last answer said about each source (#317).
         self._sources: dict[str, list[dict[str, Any]]] = {}
+        #: node id -> the ``boot_epoch`` of the answer ``_sources`` came from.
+        self._sources_epoch: dict[str, int] = {}
 
     @property
     def running(self) -> bool:
@@ -1221,6 +1223,7 @@ class EventSampler:
                 del self._backoff[gone]
             for gone in [k for k in self._sources if k not in keep]:
                 del self._sources[gone]
+                self._sources_epoch.pop(gone, None)
 
     def _pool_for(self, nodes: int) -> ThreadPoolExecutor:
         wanted = max(1, min(host_signals.MAX_PARALLEL_NODES, nodes))
@@ -1260,17 +1263,26 @@ class EventSampler:
                 # What the node said about its sources is not known now either.
                 with self._lock:
                     self._sources.pop(node_id, None)
+                    self._sources_epoch.pop(node_id, None)
                 if "carries no op" in str(exc):
                     with self._lock:
                         self._backoff[node_id] = _now() + OLD_AGENT_BACKOFF_SECONDS
                 return total
             sources = sources_of(answer)
+            epoch_now = int(getattr(answer, "boot_epoch", 0) or 0)
             with self._lock:
-                # An agent that has reported its sources before and answers
-                # with none this time (a concurrent poll on its side) has not
-                # said they changed: keep what it said last.
-                if sources or node_id not in self._sources:
+                # A current agent names the sensor on every answer, so an
+                # empty list after a real one is either the #317 build whose
+                # concurrent poll answered with none (keep what it said: it
+                # has not said anything changed) or an agent replaced by one
+                # older than the field (believe it: nothing is known now). The
+                # protocol carries no version, but a replacement is a restart,
+                # and a restart is a new ``boot_epoch``: the guard holds only
+                # within the epoch the last list came from.
+                same_agent = self._sources_epoch.get(node_id) == epoch_now
+                if sources or not (same_agent and self._sources.get(node_id)):
                     self._sources[node_id] = sources
+                    self._sources_epoch[node_id] = epoch_now
             owners = _owners_for(service, answer)
             written = record(node_id, answer, owners)
             if written == FORGOTTEN:
@@ -1295,6 +1307,7 @@ class EventSampler:
             self._status.pop(node_id, None)
             self._backoff.pop(node_id, None)
             self._sources.pop(node_id, None)
+            self._sources_epoch.pop(node_id, None)
 
     def _set_status(self, node_id: str, status: tuple[str, str] | None) -> None:
         with self._lock:

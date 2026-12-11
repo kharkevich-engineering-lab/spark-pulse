@@ -328,11 +328,18 @@ jobs:
             SPARK_PULSE_DATABASE_URL=sqlite:////tmp/control-only-home/spark-pulse.db \
             uvicorn spark_pulse.app:app --host 127.0.0.1 --port 8177 --workers 1 \
             > /tmp/backend-control-only.log 2>&1 &
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8177/health && break; sleep 1; done || {
+          # A `for …; done || {}` never fails (the loop's status is its last
+          # `sleep`'s), so the outcome is recorded and checked after it.
+          healthy=no
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8177/health >/dev/null; then healthy=yes; break; fi
+            sleep 1
+          done
+          if [ "$healthy" != yes ]; then
             echo "::error::the control-only backend never became healthy"
             cat /tmp/backend-control-only.log
             exit 1
-          }
+          fi
       - name: Run the control-only Playwright spec
         if: matrix.backend == 'sqlite'
         working-directory: web
