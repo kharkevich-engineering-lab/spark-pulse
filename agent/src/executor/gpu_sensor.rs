@@ -21,6 +21,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -110,6 +111,29 @@ pub struct Sensor {
     args: Vec<String>,
     silence: Duration,
     state: Mutex<State>,
+    /// A read is being waited on. Others do not queue behind it on `state`:
+    /// they are answered from `last` at once.
+    in_flight: AtomicBool,
+    last: Mutex<Last>,
+}
+
+/// What the latest finished read said, for callers that arrive during the next.
+#[derive(Default)]
+struct Last {
+    good: Option<(GpuSample, Instant)>,
+    fault: Option<Fault>,
+}
+
+/// A good sample this young is as good as asking again.
+const FRESH: Duration = Duration::from_secs(10);
+
+/// Clears `in_flight` on every way out of `sample`.
+struct Flight<'a>(&'a AtomicBool);
+
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Sensor {
@@ -126,6 +150,8 @@ impl Sensor {
             args,
             silence,
             state: Mutex::new(State::default()),
+            in_flight: AtomicBool::new(false),
+            last: Mutex::new(Last::default()),
         }
     }
 
@@ -162,6 +188,34 @@ impl Sensor {
     /// for [`REMEMBER_FAILURE`], so a node without NVML does not respawn the
     /// sensor on every poll and trip the start cap.
     pub fn sample(&self) -> Result<GpuSample, Fault> {
+        if self.in_flight.swap(true, Ordering::SeqCst) {
+            // Another poll is waiting on the sensor (up to the silence bound).
+            // Joining its wait would hold every caller of the stats call that
+            // long: answer from what it last said instead.
+            let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((sample, at)) = &last.good {
+                if at.elapsed() < FRESH {
+                    return Ok(sample.clone());
+                }
+            }
+            return Err(last.fault.clone().unwrap_or_else(|| {
+                Fault::new("a GPU read is already in progress; not waiting on it")
+            }));
+        }
+        let _flight = Flight(&self.in_flight);
+        let outcome = self.sample_locked();
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        match &outcome {
+            Ok(s) => {
+                last.good = Some((s.clone(), Instant::now()));
+                last.fault = None;
+            }
+            Err(f) => last.fault = Some(f.clone()),
+        }
+        outcome
+    }
+
+    fn sample_locked(&self) -> Result<GpuSample, Fault> {
         let Some(binary) = self.binary.as_deref() else {
             return Err(Fault::new(
                 "the GPU sensor (spark-pulse-helper) is not beside the agent",
@@ -432,6 +486,23 @@ mod tests {
         let state = sensor.state.lock().unwrap();
         assert_eq!(state.starts.len(), 1);
         assert!(state.running.is_some(), "a clean failure leaves the child");
+    }
+
+    #[test]
+    fn a_caller_during_a_hung_read_is_answered_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let hang = script(dir.path(), "hang", "sleep 30");
+        let sensor = std::sync::Arc::new(Sensor::with(Some(hang), vec![], Duration::from_secs(2)));
+        let first = {
+            let sensor = sensor.clone();
+            std::thread::spawn(move || sensor.sample())
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        let began = Instant::now();
+        let err = sensor.sample().unwrap_err();
+        assert!(began.elapsed() < Duration::from_millis(200), "it waited");
+        assert!(err.reason.contains("already in progress"), "{}", err.reason);
+        assert!(first.join().unwrap().unwrap_err().hung);
     }
 
     #[test]

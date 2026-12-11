@@ -139,12 +139,13 @@ pub fn sample(gpus: &dyn Gpus) -> Result<GpuSample, String> {
             });
         }
     }
-    // A driver that counts devices and opens none has not answered, and a
-    // partial list passed off as the node's GPUs would read as the others being
-    // gone. A whole-sample failure makes the agent fall back.
-    if count > 0 && opened == 0 {
+    // A driver that counts devices and opens fewer has not fully answered, and
+    // a partial list passed off as the node's GPUs would read as the others
+    // being gone. A whole-sample failure makes the agent fall back to
+    // `nvidia-smi`, which can show every one.
+    if opened < count {
         return Err(format!(
-            "no GPU could be opened ({})",
+            "{opened} of {count} GPUs could be opened ({})",
             out.problems.join("; ")
         ));
     }
@@ -340,6 +341,28 @@ fn set_started(at: Option<Instant>) {
     *SAMPLE_STARTED.lock().unwrap_or_else(|e| e.into_inner()) = at;
 }
 
+/// One request's reading over a driver handle kept between requests.
+///
+/// The handle is dropped whenever a sample fails, so the next request runs
+/// `init` again: after a driver reload or a lost GPU the old handle is stale
+/// and nothing else would ever replace it (the agent leaves a child that
+/// answered with a clean failure running).
+pub fn read_once<G>(
+    slot: &mut Option<G>,
+    init: impl FnOnce() -> Result<G, String>,
+    read: impl Fn(&G) -> Result<GpuSample, String>,
+) -> Result<GpuSample, String> {
+    let handle = match slot.take() {
+        Some(g) => g,
+        None => init()?,
+    };
+    let out = read(&handle);
+    if out.is_ok() {
+        *slot = Some(handle);
+    }
+    out
+}
+
 /// `spark-pulse-helper gpu-sensor`: serve stdin to stdout until it closes.
 ///
 /// The watchdog is armed around the NVML reads only, not around the reply's
@@ -359,17 +382,7 @@ pub fn run_sensor() -> i32 {
     let stdout = std::io::stdout();
     let result = serve(&mut stdin.lock(), &mut stdout.lock(), || {
         set_started(Some(Instant::now()));
-        let out = match &gpus {
-            Some(g) => sample(g),
-            None => match NvmlGpus::init() {
-                Ok(g) => {
-                    let out = sample(&g);
-                    gpus = Some(g);
-                    out
-                }
-                Err(e) => Err(e),
-            },
-        };
+        let out = read_once(&mut gpus, NvmlGpus::init, |g| sample(g));
         set_started(None);
         out
     });

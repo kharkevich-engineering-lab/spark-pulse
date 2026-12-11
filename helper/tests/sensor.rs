@@ -271,6 +271,68 @@ fn an_unreadable_driver_and_a_bad_frame_are_failures_not_exits() {
 }
 
 #[test]
+fn a_failed_sample_drops_the_handle_so_the_next_request_initialises_again() {
+    use spark_pulse_helper::sensor::read_once;
+    use std::cell::Cell;
+    let inits = Cell::new(0);
+    let mut slot: Option<u32> = None;
+    let init = || {
+        inits.set(inits.get() + 1);
+        Ok(inits.get())
+    };
+    // Handle 1 is the one a reloaded driver left stale: its read fails, and the
+    // request after must run `init` for a fresh handle.
+    let read = |h: &u32| match *h {
+        1 => Err("stale".to_string()),
+        _ => Ok(spark_pulse_helper::proto::GpuSample::default()),
+    };
+    // First request: init, read fails on handle 1 -> handle dropped.
+    assert!(read_once(&mut slot, init, read).is_err());
+    assert!(slot.is_none());
+    // Next request: init again (handle 2), the read now succeeds and is kept.
+    assert!(read_once(&mut slot, init, read).is_ok());
+    assert_eq!(inits.get(), 2);
+    assert_eq!(slot, Some(2));
+    // A good handle is reused, not re-initialised.
+    assert!(read_once(&mut slot, init, read).is_ok());
+    assert_eq!(inits.get(), 2);
+}
+
+#[test]
+fn a_failed_init_is_an_error_and_is_tried_again() {
+    use spark_pulse_helper::sensor::read_once;
+    let mut slot: Option<u32> = None;
+    let read = |_: &u32| Ok(spark_pulse_helper::proto::GpuSample::default());
+    assert!(read_once(&mut slot, || Err("no driver".into()), read).is_err());
+    assert!(read_once(&mut slot, || Ok(1), read).is_ok());
+}
+
+#[test]
+fn a_driver_that_opens_fewer_gpus_than_it_counts_fails_the_sample() {
+    struct Two(Value);
+    impl Gpus for Two {
+        fn driver_version(&self) -> Read1<String> {
+            Ok(String::new())
+        }
+        fn count(&self) -> Read1<u32> {
+            Ok(2)
+        }
+        fn device(&self, index: u32) -> Read1<Box<dyn Device + '_>> {
+            if index == 0 {
+                Ok(Box::new(Recorded(self.0.clone())))
+            } else {
+                Err(ReadError::Other("GPU is lost".into()))
+            }
+        }
+        fn process_name(&self, _: u32) -> Option<String> {
+            None
+        }
+    }
+    let err = sample(&Two(fixture(FIXTURES[0]))).unwrap_err();
+    assert!(err.starts_with("1 of 2 GPUs could be opened"), "{err}");
+}
+
+#[test]
 fn an_oversize_frame_is_refused_before_it_is_allocated() {
     let mut bytes = u32::MAX.to_be_bytes().to_vec();
     bytes.extend([0; 8]);
