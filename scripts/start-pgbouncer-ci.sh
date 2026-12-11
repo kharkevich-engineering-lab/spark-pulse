@@ -1,8 +1,10 @@
 #!/bin/sh
 # Start PgBouncer (transaction mode) in front of the job's PostgreSQL for the
 # topology-integration job, and print its URL on stdout once it answers.
-# Prints nothing and exits 0 when it does not come up in time, so the tests
-# that need it skip rather than the job hanging or failing on a service.
+# Prints nothing and exits 0 when it does not come up in time; the job sets
+# SPARK_PULSE_REQUIRE_PGBOUNCER, so the tests that need it then fail the job
+# (locally, without that variable, they skip). It never hangs: 120s to start
+# and 30s of probes at most.
 set -u
 if ! timeout 120 docker run -d --name pgbouncer --network host \
     -e DB_HOST=127.0.0.1 -e DB_PORT=5432 -e DB_NAME=spark_pulse \

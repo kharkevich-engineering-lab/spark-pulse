@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import ExitStack
 
 import pytest
 from sqlalchemy import event, select, update
@@ -24,6 +25,33 @@ from spark_pulse.agent import control_state
 from spark_pulse.tools import deployment_records, leadership
 from spark_pulse.tools.leadership import ControlLease, Leadership, NotLeader
 from tests.integration.helpers import expire, lease, stored
+
+
+def leaders_overlap(*contenders: Leadership) -> bool:
+    """Whether two or more believe they lead in one instant, whatever their terms.
+
+    Every lease's lock is held while all are read (always in the order given;
+    ``tick`` never takes two, so there is no inversion), so a handover between
+    two reads cannot show as two leaders.
+    """
+    with ExitStack() as stack:
+        for contender in contenders:
+            stack.enter_context(contender._lock)
+        return sum(1 for c in contenders if c.is_leader()) > 1
+
+
+def test_the_overlap_check_catches_two_leaders_at_the_same_term(ha_env):
+    a, b = lease("a:1:aa", "a"), lease("b:2:bb", "b")
+    assert not leaders_overlap(a, b)
+    for contender in (a, b):
+        # Injected: both hold the lease at term 3, freshly renewed.
+        contender._ready = contender._holds = True
+        contender._term = 3
+        contender._renewed_at = contender._clock()
+    assert a.term == b.term == 3
+    assert leaders_overlap(a, b)
+    b._holds = b._ready = False
+    assert not leaders_overlap(a, b)
 
 
 def test_a_standby_names_the_leader_to_an_agent_and_follows_a_failover(ha_env):
@@ -83,12 +111,8 @@ def test_two_contenders_racing_on_the_real_row_never_both_lead(ha_env):
             errors.append(exc)
 
     def watch() -> None:
-        # Each read carries the term it was made under: a handover between
-        # the two reads shows the old term leading and then the new one, and
-        # only two leaders at once, one per term, is an overlap.
         while not done.is_set():
-            ta, tb = a.term if a.is_leader() else 0, b.term if b.is_leader() else 0
-            if ta and tb and ta != tb:
+            if leaders_overlap(a, b):
                 both.append(True)
             time.sleep(0.001)
 

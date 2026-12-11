@@ -206,7 +206,7 @@ def through_pgbouncer(monkeypatch, ha_env):
         pytest.skip("needs SPARK_PULSE_PGBOUNCER_URL (PgBouncer, transaction mode)")
     direct = db.database_url()
     db.engine()  # startup and migrations, on the direct connection
-    pooled = db._create_engine(url)
+    pooled = db._create_engine(url, connect_args={"prepare_threshold": None})
     monkeypatch.setenv("SPARK_PULSE_DATABASE_URL", url)
     with db._lock:
         db._engine.dispose()
