@@ -662,6 +662,9 @@ message SensorRequest {
   oneof request {
     // Read every GPU and the compute processes on it, once.
     SampleGpus sample = 1;
+    // The GPU events the sensor's watcher has kept past a cursor (#317). The
+    // first one starts the watcher.
+    ReadGpuEvents events = 2;
   }
 }
 
@@ -673,7 +676,50 @@ message SensorReply {
     // initialise); the detail says which.
     Failure failure = 1;
     GpuSample sample = 2;
+    GpuEvents events = 3;
   }
+}
+
+// ── GPU events (#317) ───────────────────────────────────────────────────────
+//
+// The sensor registers `XidCriticalError`, `PState` and `Clock` one type at a
+// time on every GPU (a GB10 refuses the combined mask, because it does not
+// support the ECC types), waits with `nvmlEventSetWait_v2` on a thread of its
+// own and keeps the last 256 events in a ring, numbered from 1 within an
+// epoch, which the agent pages through like the helper's own ring.
+
+message ReadGpuEvents {
+  // The last position read; 0 reads from the oldest kept.
+  uint64 since = 1;
+  // At most this many; 0 is the sensor's default page.
+  uint32 max = 2;
+}
+
+message GpuEvents {
+  // `source: sensor`; `kind: gpu.xid` with the code in `detail.xid`, or
+  // `kind: gpu.throttle` for a pstate or clock change that came with a
+  // throttle reason that is a fault (`idle` is not one).
+  repeated HostEvent events = 1;
+  uint64 next_cursor = 2;
+  // The watcher's ring: a sensor restart is a new epoch.
+  uint64 epoch = 3;
+  // Events between the cursor and the oldest kept were dropped.
+  bool gap = 4;
+  // One per GPU and event type, each tried on its own.
+  repeated GpuEventRegistration registrations = 5;
+  // Why Xid errors are not being watched (NVML did not start, a GPU refused
+  // the registration, the wait failed); empty while they are. An empty ring
+  // with a reason here is not "no errors".
+  string unavailable = 6;
+}
+
+message GpuEventRegistration {
+  uint32 gpu_index = 1;
+  // `xid`, `pstate` or `clock`.
+  string type = 2;
+  bool registered = 3;
+  // Why not, when not: `not supported` or the driver's text.
+  string detail = 4;
 }
 
 // What NVML answered. A field NVML says the device does not support is absent;

@@ -41,6 +41,12 @@ Load-bearing rules:
 * **Unreachable is not empty.** A node that cannot be asked stores nothing,
   and the read says ``reachable: false`` with the reason, so the page can say
   "not reachable" instead of "no events".
+* **Not watching is not quiet either** (#317). Every answer says, per source
+  that can, whether it is watching (``HostEvents.sources``; the GPU sensor,
+  ``sensor``, today), and the read carries the last answer as ``sources``:
+  a sensor that is down, or a driver that refused the Xid registration, is
+  ``available: false`` with the agent's reason. An agent older than the field
+  says nothing, which is unknown (``None``), never available.
 * **Recording never fails the poll,** and retention is the deployment event
   log's: at most :data:`MAX_PER_NODE` rows per node, nothing older than
   :data:`RETENTION_DAYS`, both applied on write.
@@ -1114,6 +1120,8 @@ class EventSampler:
         self._backoff: dict[str, float] = {}
         #: node id -> ``None`` (answered) or ``(reason, detail)``.
         self._status: dict[str, tuple[str, str] | None] = {}
+        #: node id -> what its last answer said about each source (#317).
+        self._sources: dict[str, list[dict[str, Any]]] = {}
 
     @property
     def running(self) -> bool:
@@ -1211,6 +1219,8 @@ class EventSampler:
                 del self._status[gone]
             for gone in [k for k in self._backoff if k not in keep]:
                 del self._backoff[gone]
+            for gone in [k for k in self._sources if k not in keep]:
+                del self._sources[gone]
 
     def _pool_for(self, nodes: int) -> ThreadPoolExecutor:
         wanted = max(1, min(host_signals.MAX_PARALLEL_NODES, nodes))
@@ -1247,10 +1257,15 @@ class EventSampler:
                 answer = service.get_host_events(seq, PAGE, epoch)
             except Exception as exc:  # noqa: BLE001 — unknown is not empty
                 self._set_status(node_id, _status_of(exc))
+                # What the node said about its sources is not known now either.
+                with self._lock:
+                    self._sources.pop(node_id, None)
                 if "carries no op" in str(exc):
                     with self._lock:
                         self._backoff[node_id] = _now() + OLD_AGENT_BACKOFF_SECONDS
                 return total
+            with self._lock:
+                self._sources[node_id] = sources_of(answer)
             owners = _owners_for(service, answer)
             written = record(node_id, answer, owners)
             if written == FORGOTTEN:
@@ -1274,27 +1289,68 @@ class EventSampler:
         with self._lock:
             self._status.pop(node_id, None)
             self._backoff.pop(node_id, None)
+            self._sources.pop(node_id, None)
 
     def _set_status(self, node_id: str, status: tuple[str, str] | None) -> None:
         with self._lock:
             self._status[node_id] = status
 
     def status(self, node_id: str) -> dict[str, Any]:
-        """Whether the node's ring has been read, and why not when it has not."""
+        """Whether the node's ring has been read, and why not when it has not,
+        with what the last answer said about each source (``sources``)."""
         with self._lock:
             known = node_id in self._status
             status = self._status.get(node_id)
+            sources = [dict(s) for s in self._sources.get(node_id, [])]
         if not known:
-            return {"reachable": None, "reason": REASON_NO_POLL, "detail": None}
+            return {
+                "reachable": None,
+                "reason": REASON_NO_POLL,
+                "detail": None,
+                "sources": [],
+            }
         if status is None:
-            return {"reachable": True, "reason": None, "detail": None}
+            return {
+                "reachable": True,
+                "reason": None,
+                "detail": None,
+                "sources": sources,
+            }
         # A reason is a code the page words in the operator's language; the
         # only free text is what an unreachable node's error said.
         return {
             "reachable": status[0] != REASON_UNREACHABLE,
             "reason": status[0],
             "detail": (status[1] or None) if status[0] == REASON_UNREACHABLE else None,
+            "sources": sources,
         }
+
+    def source(self, node_id: str, name: str) -> dict[str, Any]:
+        """``{available, reason}`` of one source on one node: ``available`` is
+        ``None`` when nothing is known (never polled, unreachable, or an agent
+        that does not say), so silence is never read as watching."""
+        with self._lock:
+            for entry in self._sources.get(node_id, []):
+                if entry["source"] == name:
+                    return {
+                        "available": entry["available"],
+                        "reason": entry["reason"],
+                    }
+        return {"available": None, "reason": None}
+
+
+def sources_of(answer: Any) -> list[dict[str, Any]]:
+    """What one ``HostEvents`` answer says about each source that can say:
+    ``[{source, available, reason}]``, ``reason`` ``None`` while watching.
+    Empty from an agent older than the field."""
+    return [
+        {
+            "source": str(s.source),
+            "available": bool(s.available),
+            "reason": (str(s.reason) or None) if not s.available else None,
+        }
+        for s in getattr(answer, "sources", ())
+    ]
 
 
 STORE_FAILED_DETAIL = (

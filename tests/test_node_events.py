@@ -934,6 +934,7 @@ def test_reasons_are_codes_and_only_an_unreachable_node_has_free_text():
         "reachable": None,
         "reason": "no_poll",
         "detail": None,
+        "sources": [],
     }
     sampler._set_status("n1", ("store_failed", "words"))
     assert sampler.status("n1")["detail"] is None
@@ -1420,3 +1421,159 @@ def test_an_event_after_the_failure_does_not_annotate_it(monkeypatch):
     answer.events[0].event.time_unix_ms = int(time.time() * 1000) + 120_000
     node_events.record("n1", answer, {"abcdef123456": "run-9"})
     assert record["error_message"] == "engine exited"
+
+
+# ── The GPU sensor's Xid events (#317) ───────────────────────────────────────
+
+
+def test_a_simulated_xid_appears_once_with_its_code():
+    service, sampler = _service(), node_events.EventSampler()
+    service.emit_xid(79)
+    assert _poll(sampler, service) == 1
+    assert _poll(sampler, service) == 0, "polling again does not duplicate it"
+    shown = node_events.history("n1")["events"]
+    assert len(shown) == 1
+    event = shown[0]
+    assert (event["kind"], event["source"], event["detail"]["xid"]) == (
+        "gpu.xid",
+        "sensor",
+        "79",
+    )
+    assert sampler.source("n1", "sensor") == {"available": True, "reason": None}
+
+
+def test_a_sensor_xid_read_again_after_an_agent_restart_is_stored_once():
+    service, sampler = _service(), node_events.EventSampler()
+    service.emit_xid(48)
+    _poll(sampler, service)
+    service.restart_host_ring()
+    _poll(sampler, service)
+    assert _kinds("n1").count("gpu.xid") == 1
+
+
+def test_a_sensor_that_is_down_reports_no_events_and_says_why():
+    service, sampler = _service(), node_events.EventSampler()
+    service.emit_xid(79)
+    service.set_sensor_down("NVML did not start: no driver")
+    assert _poll(sampler, service) == 0
+    assert node_events.history("n1")["events"] == []
+    assert sampler.source("n1", "sensor") == {
+        "available": False,
+        "reason": "NVML did not start: no driver",
+    }
+    status = sampler.status("n1")
+    assert status["reachable"] is True
+    assert status["sources"] == [
+        {
+            "source": "sensor",
+            "available": False,
+            "reason": "NVML did not start: no driver",
+        }
+    ]
+    # Back up: the Xid it kept is delivered then, once.
+    service.set_sensor_down(None)
+    assert _poll(sampler, service) == 1
+    assert sampler.source("n1", "sensor")["available"] is True
+
+
+def test_a_refused_xid_registration_from_the_profile_is_unavailable():
+    why = "GPU 0 refused the Xid registration (not supported)"
+    profiles.use(
+        "10.9.9.8", profiles.replace(profiles.SPARK, gpu_events_unavailable=why)
+    )
+    try:
+        sampler = node_events.EventSampler()
+        _poll(sampler, _service("10.9.9.8"))
+    finally:
+        profiles.reset()
+    assert sampler.source("n1", "sensor") == {"available": False, "reason": why}
+
+
+def test_an_agent_that_does_not_say_is_unknown_not_watching():
+    class Old:
+        def get_host_events(self, *_a):
+            return pb.HostEvents(next_seq=0, boot_epoch=7)
+
+        def list_managed_containers(self, labels=None):
+            return []
+
+    sampler = node_events.EventSampler()
+    _poll(sampler, Old())
+    assert sampler.source("n1", "sensor") == {"available": None, "reason": None}
+
+
+def test_an_unreachable_node_forgets_what_its_sensor_said():
+    service, sampler = _service(), node_events.EventSampler()
+    _poll(sampler, service)
+    assert sampler.source("n1", "sensor")["available"] is True
+
+    class Gone:
+        def get_host_events(self, *_a):
+            raise ConnectionError("no agent")
+
+    _poll(sampler, Gone())
+    assert sampler.source("n1", "sensor") == {"available": None, "reason": None}
+
+
+def test_a_sensor_restart_is_a_gap_row_and_the_new_xid_is_kept():
+    service, sampler = _service(), node_events.EventSampler()
+    service.emit_xid(79)
+    _poll(sampler, service)
+    service.restart_sensor()
+    service.emit_xid(48)
+    _poll(sampler, service)
+    shown = node_events.history("n1")["events"]
+    # Newest first.
+    assert [e["kind"] for e in shown] == ["gpu.xid", "gap", "gpu.xid"]
+    assert shown[1]["detail"]["reason"] == "source_restart"
+    assert shown[0]["detail"]["xid"] == "48"
+
+
+def test_a_profile_sensor_event_goes_to_the_sensor_not_the_helper():
+    from spark_pulse.mock import helper_sim
+
+    profile = profiles.replace(
+        profiles.SPARK_WITH_HELPER,
+        host_events=(
+            {"kind": "gpu.xid", "source": "sensor", "detail": {"xid": "79"}},
+            {"kind": "mem.oom_kill", "pid": 3},
+        ),
+    )
+    profiles.use("10.9.9.7", profile)
+    try:
+        answer = _service("10.9.9.7").get_host_events()
+        reply = helper_pb2.HelperReply.FromString(
+            helper_sim.dispatch(
+                helper_pb2.SERVE,
+                helper_pb2.HelperRequest(
+                    id=1, poll_events=helper_pb2.PollEvents()
+                ).SerializeToString(),
+                profile,
+                None,
+            )
+        )
+    finally:
+        profiles.reset()
+    by_source = {e.source: e.event.kind for e in answer.events}
+    assert by_source == {"helper": "mem.oom_kill", "sensor": "gpu.xid"}
+    assert [e.kind for e in reply.events.events] == ["mem.oom_kill"]
+
+
+def test_the_route_says_whether_the_sensor_is_watching(client):
+    node = client.get("/api/nodes").json()[0]
+    service = tools.node_service.NodeServices()(
+        tools.node_stats._node_for(tools.node_registry.get_node(node["id"]))
+    )
+    service.emit_xid(31)
+    node_events.get_sampler().poll_once()
+    shown = client.get(f"/api/nodes/{node['id']}/events?kind=gpu.xid").json()
+    assert shown["events"][0]["detail"]["xid"] == "31"
+    assert shown["sources"] == [{"source": "sensor", "available": True, "reason": None}]
+    service.set_sensor_down("the GPU sensor hung (no answer in 8s); it was killed")
+    try:
+        node_events.get_sampler().poll_once()
+        down = client.get(f"/api/nodes/{node['id']}/events").json()
+    finally:
+        service.set_sensor_down(None)
+    assert down["sources"][0]["available"] is False
+    assert "hung" in down["sources"][0]["reason"]

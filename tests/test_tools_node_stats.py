@@ -562,3 +562,22 @@ def test_an_unreachable_node_reports_no_shape():
         "node", services_for(FakeService(error=RuntimeError("gone")))
     )
     assert block["memory_shape"] is None
+
+
+# ── The GPU event source (#317) ──────────────────────────────────────────────
+
+
+def test_a_node_says_whether_its_sensor_is_watching(monkeypatch):
+    from spark_pulse.tools import node_events
+
+    sampler = node_events.EventSampler()
+    ids = [r.id for r in node_stats._registry_nodes()]
+    sampler._sources[ids[0]] = [
+        {"source": "sensor", "available": False, "reason": "NVML did not start"}
+    ]
+    monkeypatch.setattr(node_events, "get_sampler", lambda: sampler)
+    answer = node_stats.collect(lambda _node: FakeService(spark_stats()))
+    by_id = {n["id"]: n["gpu_events"] for n in answer["nodes"]}
+    assert by_id[ids[0]] == {"available": False, "reason": "NVML did not start"}
+    # A node the sampler has heard nothing about is unknown, never watching.
+    assert by_id[ids[1]] == {"available": None, "reason": None}

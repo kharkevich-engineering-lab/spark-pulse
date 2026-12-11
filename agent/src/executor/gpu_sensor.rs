@@ -28,7 +28,8 @@ use std::time::{Duration, Instant};
 
 use prost::Message;
 use spark_pulse_helper::proto::{
-    sensor_reply, sensor_request, GpuSample, SampleGpus, SensorReply, SensorRequest,
+    sensor_reply, sensor_request, GpuEvents, GpuSample, ReadGpuEvents, SampleGpus, SensorReply,
+    SensorRequest,
 };
 use spark_pulse_helper::sensor::{read_frame, write_frame};
 
@@ -216,12 +217,63 @@ impl Sensor {
     }
 
     fn sample_locked(&self) -> Result<GpuSample, Fault> {
+        let request = SensorRequest {
+            request: Some(sensor_request::Request::Sample(SampleGpus {})),
+        };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.exchange(&mut state, request, true, |outcome| match outcome {
+            sensor_reply::Outcome::Sample(s) => Ok(s),
+            _ => Err(Answer::Broken(Fault::new(
+                "the GPU sensor answered a sample with something else",
+            ))),
+        })
+    }
+
+    /// The GPU events the sensor's watcher kept past `since` (#317).
+    ///
+    /// Shares the child with [`sample`](Self::sample). A sample being waited
+    /// on is not queued behind: the answer is `Busy`, and the caller keeps
+    /// what it last knew. The sample's own in-flight flag is left alone, so an
+    /// events read never makes a stats call answer from its last result. The
+    /// sensor answers from its ring without touching the driver, so a sample
+    /// that arrives during one waits milliseconds. A clean refusal (an older
+    /// sensor that does not watch) is not remembered, so it never holds back
+    /// the next sample.
+    pub fn events(&self, since: u64, max: u32) -> Result<GpuEvents, EventsFault> {
+        let mut state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Err(EventsFault::Busy),
+        };
+        let request = SensorRequest {
+            request: Some(sensor_request::Request::Events(ReadGpuEvents {
+                since,
+                max,
+            })),
+        };
+        self.exchange(&mut state, request, false, |outcome| match outcome {
+            sensor_reply::Outcome::Events(e) => Ok(e),
+            _ => Err(Answer::Broken(Fault::new(
+                "the GPU sensor answered an events request with something else",
+            ))),
+        })
+        .map_err(EventsFault::Down)
+    }
+
+    /// One request to the child, started if need be. `remember_failed` keeps
+    /// a clean `Failure` reply for [`REMEMBER_FAILURE`].
+    fn exchange<T>(
+        &self,
+        state: &mut State,
+        request: SensorRequest,
+        remember_failed: bool,
+        accept: impl FnOnce(sensor_reply::Outcome) -> Result<T, Answer>,
+    ) -> Result<T, Fault> {
         let Some(binary) = self.binary.as_deref() else {
             return Err(Fault::new(
                 "the GPU sensor (spark-pulse-helper) is not beside the agent",
             ));
         };
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         if let Some((fault, until)) = &state.failed {
             if now < *until {
@@ -246,7 +298,9 @@ impl Sensor {
             state.starts.push_back(now);
             state.running = Some(self.spawn(binary).map_err(Fault::new)?);
         }
-        let outcome = self.ask(state.running.as_mut().expect("started above"));
+        let outcome = self
+            .ask(state.running.as_mut().expect("started above"), &request)
+            .and_then(accept);
         match &outcome {
             Ok(_) => {}
             Err(Answer::Broken(fault)) => {
@@ -258,7 +312,9 @@ impl Sensor {
                 }
             }
             Err(Answer::Failed(fault)) => {
-                state.failed = Some((fault.clone(), Instant::now() + REMEMBER_FAILURE));
+                if remember_failed {
+                    state.failed = Some((fault.clone(), Instant::now() + REMEMBER_FAILURE));
+                }
             }
         }
         outcome.map_err(|a| match a {
@@ -266,22 +322,23 @@ impl Sensor {
         })
     }
 
-    fn ask(&self, running: &mut Running) -> Result<GpuSample, Answer> {
+    fn ask(
+        &self,
+        running: &mut Running,
+        request: &SensorRequest,
+    ) -> Result<sensor_reply::Outcome, Answer> {
         let broken = |reason: String| Answer::Broken(Fault::new(reason));
-        let request = SensorRequest {
-            request: Some(sensor_request::Request::Sample(SampleGpus {})),
-        };
         write_frame(&mut running.stdin, &request.encode_to_vec())
             .map_err(|e| broken(format!("the GPU sensor is not taking requests ({e})")))?;
         let _ = running.stdin.flush();
         match running.frames.recv_timeout(self.silence) {
             Ok(Ok(Some(body))) => match SensorReply::decode(body.as_slice()) {
                 Ok(SensorReply {
-                    outcome: Some(sensor_reply::Outcome::Sample(s)),
-                }) => Ok(s),
-                Ok(SensorReply {
                     outcome: Some(sensor_reply::Outcome::Failure(f)),
                 }) => Err(Answer::Failed(Fault::new(f.detail))),
+                Ok(SensorReply {
+                    outcome: Some(outcome),
+                }) => Ok(outcome),
                 Ok(_) => Err(broken("the GPU sensor sent an empty reply".to_string())),
                 Err(e) => Err(broken(format!(
                     "the GPU sensor sent an undecodable reply ({e})"
@@ -301,6 +358,15 @@ impl Sensor {
             Err(RecvTimeoutError::Disconnected) => Err(broken("the GPU sensor exited".to_string())),
         }
     }
+}
+
+/// Why an events read gave nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventsFault {
+    /// A sample is being waited on; ask again next poll.
+    Busy,
+    /// The sensor cannot be asked, or refused: the reason.
+    Down(Fault),
 }
 
 /// What one request came to: the child is unusable (`Broken`) or answered that

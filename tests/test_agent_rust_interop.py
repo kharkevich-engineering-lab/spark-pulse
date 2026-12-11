@@ -384,6 +384,11 @@ async def test_the_ring_of_host_events_has_one_epoch_and_an_empty_cursor(
         first = await ops.get_host_events()
         assert first.boot_epoch > 0
         assert list(first.events) == [] and first.next_seq == 0 and not first.gap
+        # The GPU sensor says whether it is watching (#317): with no sensor
+        # here it is not, and says why, rather than reading as no errors.
+        sensor = [s for s in first.sources if s.source == "sensor"]
+        assert len(sensor) == 1
+        assert sensor[0].available or sensor[0].reason
 
         second = await ops.get_host_events(0, 10, first.boot_epoch)
         assert second.boot_epoch == first.boot_epoch
