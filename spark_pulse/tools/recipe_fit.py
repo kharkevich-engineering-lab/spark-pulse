@@ -36,8 +36,11 @@ heartbeat; :func:`fit` takes both as arguments so it is tested with neither.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
+import re
+import shlex
 import threading
 import time
 from dataclasses import dataclass, field
@@ -351,10 +354,11 @@ def annotate(recipes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     nodes = fleet(with_memory=True)
     if nodes is None:
         unknown = Fit(UNKNOWN, "the node registry could not be read").to_dict()
-        return [{**r, "fit": unknown} for r in recipes]
+        return [{**_with_download(r), "fit": unknown} for r in recipes]
     specs = variants()
     return [
-        {**r, "fit": fit(r, nodes, specs, recipe_need(r)).to_dict()} for r in recipes
+        {**_with_download(r), "fit": fit(r, nodes, specs, recipe_need(r)).to_dict()}
+        for r in recipes
     ]
 
 
@@ -444,20 +448,142 @@ def recipe_need(recipe: dict[str, Any]) -> int | None:
     model = str(recipe.get("model") or "")
     if not model:
         return None
-    patterns = _engine_patterns(recipe)
+    weights = _weights(model, _engine_patterns(recipe))
+    return weights + RUNTIME_OVERHEAD_BYTES if weights else None
+
+
+def _weights(repo: str, patterns: list[str]) -> int | None:
+    """The bytes of a repository's weight files the hub lists; None until known.
+
+    ``patterns`` narrows the repository to the files a run takes (an engine's
+    :meth:`model_patterns`, a projector's name); none counts one format of
+    weight files. Cached under one key per repository and patterns, so the
+    memory estimate and the disk size of the same model ask the hub once.
+    """
 
     def gather() -> int | None:
         from spark_pulse import tools
 
         source = tools.models.get_source(None)
         for candidate in [patterns] if patterns else _WEIGHT_PATTERNS:
-            size = tools.models.estimate_size(model, source, None, candidate)
+            size = tools.models.estimate_size(repo, source, None, candidate)
             if size:
                 return int(size)
         return None
 
-    weights = _cached(("weights", model, *patterns), gather)
-    return weights + RUNTIME_OVERHEAD_BYTES if weights else None
+    return _cached(("weights", repo, *patterns), gather)
+
+
+# ── Disk size: what a run downloads ─────────────────────────────────────────
+
+#: Flags that name a second repository a run downloads beside its model: a
+#: draft model for speculative decoding, in vLLM's, SGLang's and llama.cpp's
+#: spelling. ``--speculative-config`` carries it inside a JSON value.
+_DRAFT_FLAGS = (
+    "--speculative-model",
+    "--speculative-draft-model-path",
+    "--hf-repo-draft",
+    "-hfd",
+)
+_SPEC_CONFIG_FLAG = "--speculative-config"
+#: llama.cpp's vision projector, a file of the model's own repository.
+_MMPROJ_FLAGS = ("--mmproj", "--mmproj-file")
+_REPO = re.compile(r"^[A-Za-z0-9][\w.-]*/[\w.-]+$")
+
+
+def _flag_values(tokens: list[str], flags: tuple[str, ...]) -> list[str]:
+    """The values ``flags`` take in an argument list, ``--flag v`` or ``--flag=v``."""
+    out: list[str] = []
+    for i, token in enumerate(tokens):
+        for flag in flags:
+            if token == flag and i + 1 < len(tokens):
+                out.append(tokens[i + 1])
+            elif token.startswith(flag + "="):
+                out.append(token[len(flag) + 1 :])
+    return out
+
+
+def _args_tokens(recipe: dict[str, Any]) -> list[str]:
+    """The default engine's argument tail as tokens; braces a template doubles undone."""
+    try:
+        args = _engine_of(recipe)._block_args(recipe)
+    except Exception:  # noqa: BLE001 — no engine, read the payload's own
+        raw = recipe.get("args")
+        args = (
+            " ".join(map(str, raw))
+            if isinstance(raw, (list, tuple))
+            else str(raw or "")
+        )
+    args = args.replace("{{", "{").replace("}}", "}")
+    try:
+        return shlex.split(args)
+    except ValueError:
+        return args.split()
+
+
+def download_plan(recipe: dict[str, Any]) -> list[dict[str, Any]]:
+    """What a run of ``recipe`` downloads, without asking the hub. Pure.
+
+    The model's weight files as its engine narrows them (one GGUF, or one
+    format of weights); a draft model named by the arguments, when it is a
+    repository other than the model; and a vision projector the arguments
+    name, as a file of the model's repository. Each entry is
+    ``{role, repo, patterns}``.
+    """
+    model = str(recipe.get("model") or "")
+    if not model:
+        return []
+    plan = [{"role": "model", "repo": model, "patterns": _engine_patterns(recipe)}]
+    tokens = _args_tokens(recipe)
+    drafts = _flag_values(tokens, _DRAFT_FLAGS)
+    for value in _flag_values(tokens, (_SPEC_CONFIG_FLAG,)):
+        try:
+            config = json.loads(value)
+        except ValueError:
+            continue
+        if isinstance(config, dict) and isinstance(config.get("model"), str):
+            drafts.append(config["model"])
+    seen = {model}
+    for draft in drafts:
+        if _REPO.match(draft) and draft not in seen:
+            seen.add(draft)
+            plan.append({"role": "draft", "repo": draft, "patterns": []})
+    for projector in _flag_values(tokens, _MMPROJ_FLAGS):
+        name = projector.rsplit("/", 1)[-1]
+        if name:
+            plan.append(
+                {"role": "mmproj", "repo": model, "patterns": [name, f"*/{name}"]}
+            )
+    return plan
+
+
+def download_fields(
+    recipe: dict[str, Any], plan: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """``download_bytes`` and ``download_parts`` for the listing.
+
+    The total is None until every part is known: a draft that could not be
+    sized would make a smaller number look like the whole.
+    """
+    plan = download_plan(recipe) if plan is None else plan
+    parts = [
+        {
+            "role": p["role"],
+            "repo": p["repo"],
+            "bytes": _weights(p["repo"], list(p["patterns"])),
+        }
+        for p in plan
+    ]
+    known = bool(parts) and all(part["bytes"] for part in parts)
+    total = sum(int(part["bytes"]) for part in parts) if known else None
+    return {"download_bytes": total, "download_parts": parts}
+
+
+def _with_download(recipe: dict[str, Any]) -> dict[str, Any]:
+    """The listing entry without its plan, with what the plan downloads."""
+    plan = recipe.get("download_plan")
+    entry = {k: v for k, v in recipe.items() if k != "download_plan"}
+    return {**entry, **download_fields(entry, plan if isinstance(plan, list) else None)}
 
 
 def _engine_of(recipe: dict[str, Any]) -> Any:

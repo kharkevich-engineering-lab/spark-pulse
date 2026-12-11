@@ -1671,7 +1671,9 @@
     "colFile": "File",
     "deployFor": "Deploy {name}",
     "installFor": "Install {name}",
-    "updateFor": "Update {name}"
+    "updateFor": "Update {name}",
+    "colDisk": "Disk size",
+    "colDiskHint": "Download size on disk, from the Hugging Face file list; not the memory a run takes"
   },
   "recipeSources": {
     "colSource": "Source",

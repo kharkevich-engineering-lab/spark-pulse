@@ -1,3 +1,9 @@
+export interface RecipeDownloadPart {
+  role: "model" | "draft" | "mmproj";
+  repo: string;
+  bytes: number | null;
+}
+
 export interface RecipeSummary {
   id: string;
   name: string;
@@ -24,6 +30,11 @@ export interface RecipeSummary {
   source: string;
   /** Whether each known engine can run this recipe, and why not when it cannot. */
   engine_support: RecipeEngineSupport[];
+  /** What a run downloads, in bytes: the model's weight files as its engine
+   *  narrows them, plus a draft model and a vision projector the arguments
+   *  name. Null until the hub's file list has been read for every part. */
+  download_bytes?: number | null;
+  download_parts?: RecipeDownloadPart[];
   /** What the recipe serves: chat, embedding, image, video, speech, transcription, music or decision. Absent
    *  from an older backend, which means chat. */
   serves?: string;

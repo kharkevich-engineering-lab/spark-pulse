@@ -73,3 +73,6 @@ export { InfoTip } from "./InfoTip";
 export type { InfoTipProps } from "./InfoTip";
 export { DetailHeader, type DetailHeaderProps } from "./DetailHeader";
 export { ShellHeaderContext, useShellHeader, type ShellHeaderSlot } from "./ShellHeader";
+
+export { useSort, sortRows, nextSort } from "./sort";
+export type { SortDir, SortState, SortValue, SortProps } from "./sort";
