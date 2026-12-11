@@ -20,6 +20,7 @@ cd "$(dirname "$0")/.."
 # stubs to one another.
 GRPCIO_TOOLS_VERSION=1.83.1
 
+PYTHON_SET="${PYTHON:-}"
 BASE="${PYTHON:-python3}"
 if [ -z "${PYTHON:-}" ] && [ -x .venv/bin/python ]; then
     BASE=.venv/bin/python
@@ -30,6 +31,11 @@ tools_version() {
 }
 
 PYTHON="$BASE"
+if [ -n "${PYTHON_SET:-}" ] && [ "$(tools_version "$PYTHON")" != "$GRPCIO_TOOLS_VERSION" ]; then
+    echo "generate-proto.sh: $PYTHON has grpcio-tools '$(tools_version "$PYTHON")'," \
+        "not $GRPCIO_TOOLS_VERSION; install that, or unset PYTHON to use a cached venv" >&2
+    exit 1
+fi
 if [ "$(tools_version "$PYTHON")" != "$GRPCIO_TOOLS_VERSION" ]; then
     # Not the pinned generator: use (or make) a venv that has it, beside the
     # other caches rather than in the tree.

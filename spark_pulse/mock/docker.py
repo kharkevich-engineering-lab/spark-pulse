@@ -67,9 +67,7 @@ def _nvml_fields(gpu: Any, profile: Any) -> None:
         value = getattr(profile, attr)
         if value is not None:
             setattr(gpu, name, value)
-    if profile.gpu_cuda_driver_version is not None:
-        # The sensor reads both versions in one place; a profile without the
-        # one has no recording of the other either (#484).
+    if profile.driver_version:
         gpu.driver_version = profile.driver_version
     if profile.gpu_throttle_reasons is not None:
         # SetInParent keeps an empty list present: measured, none active.

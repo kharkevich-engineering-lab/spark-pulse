@@ -173,14 +173,16 @@ pub fn sample(gpus: &dyn Gpus) -> Result<GpuSample, String> {
             }
         };
         let p = &mut out.problems;
-        let memory = take(p, index, "memory", device.memory());
-        // A GPU on a unified pool (a GB10) answers PCIe 1 / x1, which says
-        // nothing about it: the link is read only for a card with memory of
-        // its own.
-        let pcie = if memory.is_some() {
-            take(p, index, "pcie link", device.pcie_link())
-        } else {
+        let memory_read = device.memory();
+        // A GPU on a unified pool (a GB10: memory info NotSupported) answers
+        // PCIe 1 / x1, which says nothing about it. Only that answer skips the
+        // link; a card whose memory read failed this once still reports it.
+        let unified = matches!(memory_read, Err(ReadError::NotSupported));
+        let memory = take(p, index, "memory", memory_read);
+        let pcie = if unified {
             None
+        } else {
+            take(p, index, "pcie link", device.pcie_link())
         };
         let clock = |p: &mut Vec<String>, kind: ClockKind, what: &str| {
             take(p, index, what, device.clock(kind))

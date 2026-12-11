@@ -74,7 +74,11 @@ dev = [
     "cryptography>=49",
     # protoc and the gRPC plugin, for scripts/generate-proto.sh. Not needed to
     # install or run spark-pulse: the stubs it emits are committed.
-    "grpcio-tools>=1.83.1",
+    # Pinned, not a floor (#486): a newer generator writes a newer
+    # GRPC_GENERATED_VERSION, so the committed stubs would read as stale and
+    # regenerating them would raise the grpcio floor. Move it with that floor
+    # and GRPCIO_TOOLS_VERSION in scripts/generate-proto.sh.
+    "grpcio-tools==1.83.1",
 ]
 benchmarking = [
     "llama-benchy>=0.1.0",

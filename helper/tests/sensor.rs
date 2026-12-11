@@ -367,6 +367,21 @@ fn unmeasured_throttle_reasons_are_absent_not_empty() {
     assert!(s.problems.is_empty());
 }
 
+#[test]
+fn a_transient_memory_failure_does_not_drop_the_pcie_link() {
+    // A memory read that fails for another reason this once is not a unified
+    // pool: the link is still read, and the failure is a problem.
+    let f = fixture(FIXTURES[0]);
+    let device = Patched {
+        memory: Some(Err(ReadError::Other("Unknown".into()))),
+        ..Patched::of(f.clone())
+    };
+    let s = sample(&One(f, device)).unwrap();
+    assert_eq!(s.gpus[0].pcie_gen, Some(1));
+    assert_eq!(s.gpus[0].memory_total_bytes, None);
+    assert_eq!(s.problems, vec!["GPU 0 memory: Unknown"]);
+}
+
 /// A card with memory of its own reports its PCIe link; the GB10 fixtures are
 /// recorded with memory unsupported, so this answers memory on top of them.
 #[test]
