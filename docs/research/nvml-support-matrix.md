@@ -2,17 +2,17 @@
 
 What NVML answers on the hardware spark-pulse runs on, and what it needs root for. Measured once, before the sensor (#251) is built against it (#245, part of #244).
 
-The GB10 column is measured: both Sparks, through `libnvidia-ml.so.1`, as uid 1000 and as root (root with `--try-set`), with the compiled dump below and identical answers for user and root. The committed fixtures are the raw dumps, with the host name and GPU UUID redacted. The RTX 3060 column is `not run`: the workstation was not measured, and the owner decided to build on the GB10 data.
+The GB10 column is measured: both Sparks, through `libnvidia-ml.so.1`, as uid 1000 and as root (root with `--try-set`), with the compiled dump below and identical answers for user and root. The committed fixtures are the raw dumps, with the host name and GPU UUID redacted. The RTX 3060 column is `not run`: the workstation was not measured, and the owner decided to build on the GB10 data. The RTX 4090 Laptop column is a stand-in discrete card, x86_64, measured the same way (#484): as uid 1000 idle and with a vLLM engine serving, and as root with `--try-set`; user and root answered alike. Its fixtures are `rtx4090l-laptop-user.json` (serving) and `rtx4090l-laptop-root.json` (idle).
 
 ## Setup
 
-| | GB10 (DGX Spark) | RTX 3060 |
-|---|---|---|
-| Hosts | the Spark and its peer | `not run` |
-| Kernel | 6.17 and 7.0 | `not run` |
-| Driver | 580.159.03 and 580.173.02 | `not run` |
-| CUDA | 13.0 | `not run` |
-| Compute capability | 12.1 | `not run` |
+| | GB10 (DGX Spark) | RTX 3060 | RTX 4090 Laptop |
+|---|---|---|---|
+| Hosts | the Spark and its peer | `not run` | an x86_64 laptop (Manjaro, rootless Podman) |
+| Kernel | 6.17 and 7.0 | `not run` | 7.3.4 |
+| Driver | 580.159.03 and 580.173.02 | `not run` | 620.70.06 |
+| CUDA | 13.0 | `not run` | 13.5 |
+| Compute capability | 12.1 | `not run` | 8.9 |
 
 The RTX 3060 column is `not run` because the workstation was not measured; the owner decided to build on the GB10 data. A later issue that needs it re-runs the dump below on the workstation and commits `rtx3060-<user|root>.json`.
 
@@ -20,43 +20,43 @@ The RTX 3060 column is `not run` because the workstation was not measured; the o
 
 `ok` answers a value. `NotSupported` is the driver saying so, and the sensor reports absence, never zero. User and root gave the same answer for every call on the GB10, so one cell serves both.
 
-| Call | Dump call | GB10, user | GB10, root | RTX 3060 |
-|---|---|---|---|---|
-| Device name, UUID | `name` `uuid` | ok | ok | not run |
-| Compute capability (12.1) | `cuda_compute_capability` | ok | ok | not run |
-| Architecture (Blackwell) | `architecture` | ok | ok | not run |
-| Memory info v1 | `memory_info_v1` | NotSupported | NotSupported | not run |
-| Memory info v2 | `memory_info_v2` | NotSupported | NotSupported | not run |
-| BAR1 memory | `bar1_memory_info` | NotSupported | NotSupported | not run |
-| Utilization | `utilization_rates` | ok | ok | not run |
-| Temperature | `temperature_gpu_c` | ok | ok | not run |
-| Fan speed | `fan_speed_percent` | InvalidArg (no fan 0) | InvalidArg | not run |
-| Power usage | `power_usage_mw` | ok | ok | not run |
-| Power limit, enforced limit | `power_limit_mw` `enforced_power_limit_mw` | NotSupported | NotSupported | not run |
-| Total energy counter | `total_energy_consumption_mj` | ok | ok | not run |
-| Graphics, SM and video clocks, and their maxima | `clock_graphics_mhz` `clock_sm_mhz` `clock_video_mhz` `max_clock_graphics_mhz` `max_clock_sm_mhz` `max_clock_video_mhz` | ok | ok | not run |
-| Memory clock and its maximum | `clock_memory_mhz` `max_clock_memory_mhz` | NotSupported | NotSupported | not run |
-| Performance state (P0 under load, P8 idle) | `performance_state` | ok | ok | not run |
-| Clocks-event (throttle) reasons, supported (`0x1ff`) and current | `supported_clocks_event_reasons` `current_clocks_event_reasons` | ok | ok | not run |
-| ECC mode and counters | `ecc_mode` `ecc_errors_corrected_aggregate` `ecc_errors_uncorrected_aggregate` | NotSupported | NotSupported | not run |
-| PCIe link generation and width | `pcie_link_gen` `pcie_link_width` | ok, but 1 and x1 and meaningless | same | not run |
-| PCIe throughput | `pcie_throughput_tx_kbs` `pcie_throughput_rx_kbs` | NotSupported | NotSupported | not run |
-| NVLink state | `nvlink_link0_active` | NotSupported | NotSupported | not run |
-| C2C mode | `c2c_mode_info` | ok | ok | not run |
-| Persistence mode (already on) | `persistence_mode` | ok | ok | not run |
-| Compute mode | `compute_mode` | ok | ok | not run |
-| Accounting mode | `accounting_mode` | ok | ok | not run |
-| Set persistence, compute, accounting mode to the value they hold | root dumps only (below) | not run (needs root) | ok | not run |
-| Compute running processes, with `usedGpuMemory` per pid | `running_compute_processes` | ok | ok | not run |
-| Graphics running processes | `running_graphics_processes` | ok | ok | not run |
-| Process utilization | `process_utilization` | NotFound, also with a vLLM engine on the GPU | same | not run |
-| Supported event types (412: Xid, PState, clock and others; no ECC) | `supported_event_types` | ok | ok | not run |
-| Event: critical Xid | `event_register_critical_xid_error` | ok | ok | not run |
-| Event: PState change, clock change | `event_register_pstate_change` `event_register_clock_change` | ok | ok | not run |
-| Event: single-bit and double-bit ECC | `event_register_single_bit_ecc_error` `event_register_double_bit_ecc_error` | NotSupported | NotSupported | not run |
-| Event: the full mask in one registration | not recorded | fails (ECC is NotSupported) | fails | not run |
-| Event wait (5 s) | `event_wait` | ok | ok | not run |
-| Driver and CUDA driver version, device count | `driver_version` `cuda_driver_version` `device_count` | ok | ok | not run |
+| Call | Dump call | GB10, user | GB10, root | RTX 3060 | RTX 4090 Laptop |
+|---|---|---|---|---|---|
+| Device name, UUID | `name` `uuid` | ok | ok | not run | ok |
+| Compute capability (12.1) | `cuda_compute_capability` | ok | ok | not run | ok (8.9) |
+| Architecture (Blackwell) | `architecture` | ok | ok | not run | ok (Ada) |
+| Memory info v1 | `memory_info_v1` | NotSupported | NotSupported | not run | ok |
+| Memory info v2 | `memory_info_v2` | NotSupported | NotSupported | not run | ok (16 GiB; `reserved` 381 MiB) |
+| BAR1 memory | `bar1_memory_info` | NotSupported | NotSupported | not run | ok (16 GiB) |
+| Utilization | `utilization_rates` | ok | ok | not run | ok |
+| Temperature | `temperature_gpu_c` | ok | ok | not run | ok |
+| Fan speed | `fan_speed_percent` | InvalidArg (no fan 0) | InvalidArg | not run | InvalidArg (a laptop: no fan on the GPU) |
+| Power usage | `power_usage_mw` | ok | ok | not run | ok |
+| Power limit, enforced limit | `power_limit_mw` `enforced_power_limit_mw` | NotSupported | NotSupported | not run | limit NotSupported; enforced ok (80 W) |
+| Total energy counter | `total_energy_consumption_mj` | ok | ok | not run | ok |
+| Graphics, SM and video clocks, and their maxima | `clock_graphics_mhz` `clock_sm_mhz` `clock_video_mhz` `max_clock_graphics_mhz` `max_clock_sm_mhz` `max_clock_video_mhz` | ok | ok | not run | ok |
+| Memory clock and its maximum | `clock_memory_mhz` `max_clock_memory_mhz` | NotSupported | NotSupported | not run | ok (7001 / 9001 MHz) |
+| Performance state (P0 under load, P8 idle) | `performance_state` | ok | ok | not run | ok (P8 idle, P3 serving) |
+| Clocks-event (throttle) reasons, supported (`0x1ff`) and current | `supported_clocks_event_reasons` `current_clocks_event_reasons` | ok | ok | not run | ok (supported `0x7ff`) |
+| ECC mode and counters | `ecc_mode` `ecc_errors_corrected_aggregate` `ecc_errors_uncorrected_aggregate` | NotSupported | NotSupported | not run | NotSupported |
+| PCIe link generation and width | `pcie_link_gen` `pcie_link_width` | ok, but 1 and x1 and meaningless | same | not run | ok: x16, gen 1 idle and gen 4 serving (the link steps down) |
+| PCIe throughput | `pcie_throughput_tx_kbs` `pcie_throughput_rx_kbs` | NotSupported | NotSupported | not run | ok |
+| NVLink state | `nvlink_link0_active` | NotSupported | NotSupported | not run | NotSupported |
+| C2C mode | `c2c_mode_info` | ok | ok | not run | NotSupported |
+| Persistence mode (already on) | `persistence_mode` | ok | ok | not run | ok (off) |
+| Compute mode | `compute_mode` | ok | ok | not run | ok |
+| Accounting mode | `accounting_mode` | ok | ok | not run | ok |
+| Set persistence, compute, accounting mode to the value they hold | root dumps only (below) | not run (needs root) | ok | not run | ok (root) |
+| Compute running processes, with `usedGpuMemory` per pid | `running_compute_processes` | ok | ok | not run | ok; the desktop (`kwin_wayland`, 14 MiB) is listed too |
+| Graphics running processes | `running_graphics_processes` | ok | ok | not run | ok (Xorg, `kwin_wayland`) |
+| Process utilization | `process_utilization` | NotFound, also with a vLLM engine on the GPU | same | not run | NotFound idle; ok with a vLLM engine on the GPU |
+| Supported event types (412: Xid, PState, clock and others; no ECC) | `supported_event_types` | ok | ok | not run | ok (412) |
+| Event: critical Xid | `event_register_critical_xid_error` | ok | ok | not run | ok |
+| Event: PState change, clock change | `event_register_pstate_change` `event_register_clock_change` | ok | ok | not run | ok |
+| Event: single-bit and double-bit ECC | `event_register_single_bit_ecc_error` `event_register_double_bit_ecc_error` | NotSupported | NotSupported | not run | NotSupported |
+| Event: the full mask in one registration | not recorded | fails (ECC is NotSupported) | fails | not run | not recorded |
+| Event wait (5 s) | `event_wait` | ok | ok | not run | ok |
+| Driver and CUDA driver version, device count | `driver_version` `cuda_driver_version` `device_count` | ok | ok | not run | ok |
 
 "Set" writes each mode back to the value it already holds (`--try-set`, root only; the root fixtures record it as `set_persistence_mode_unchanged`, `set_compute_mode_unchanged` and `set_accounting_mode_unchanged`); it succeeded on both Sparks and left persistence on, compute mode Default and accounting off, checked with `nvidia-smi -q` before and after.
 
@@ -67,6 +67,7 @@ The RTX 3060 column is `not run` because the workstation was not measured; the o
 - **Root.** No call the telemetry plan uses needs it. Xid registration and process listing work as uid 1000.
 - **Events.** Register one type per event set. The full mask fails because ECC events are NotSupported, which would hide the types that work.
 - **Process utilization.** It answered NotFound on both, including beside a running engine; the sensor treats it as absent and takes utilization per device.
+- **A discrete card** (the RTX 4090 Laptop) answers everything the GB10 does not: memory v1 and v2, BAR1, the memory clock, PCIe throughput, and process utilization once an engine runs. ECC, NVLink and C2C are NotSupported; the fan is InvalidArg on a laptop. The PCIe link steps down to gen 1 when idle, so a reading of gen 1 there is a power state, not a fault. The desktop's own processes (`Xorg`, `kwin_wayland`) appear in the process lists, compute included, which is what #171 calls the desktop's known holders.
 
 ## Cost
 
@@ -78,6 +79,8 @@ Measured on the GB10 through the library:
 | The first poll, right after init | 15.6 to 28.5 ms |
 | A steady poll (every field of one device, 50 runs) | median 2.0 ms on one Spark and 3.0 ms on the other; min 2.0 / 2.7 ms, max 4.3 / 4.8 ms |
 | A maximum clock | 3 to 5 ms each, and it never changes (read once) |
+
+On the RTX 4090 Laptop (x86_64, driver 620.70.06), from the dumps' own `cost`: `nvmlInit` 5.3 to 8.7 ms, the first poll 11.7 to 15.8 ms, a steady poll median 1.9 ms with an engine serving and 3.2 ms idle (max 11.9 ms idle, the card waking from P8).
 | One `nvidia-smi --query-compute-apps` fork, for comparison | 20.9 to 24.7 ms |
 
 ## The glibc floor and the static-musl failure
