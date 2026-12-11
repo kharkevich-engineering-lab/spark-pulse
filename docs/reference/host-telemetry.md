@@ -1,0 +1,83 @@
+# Host telemetry: NVML and eBPF
+
+What a node reports about its GPU and its kernel beyond `/proc`, where each reading comes from, and what happens when it cannot be read. The readers are the helper's NVML sensor and its `serve` unit's eBPF probes ([the privileged helper](helper.md)). The agent asks them, and the control plane stores what they say.
+
+## Unknown is not zero
+
+Every measurement in the agent protocol is optional, and this rule holds at every layer:
+
+- **A field the device does not support is absent.** The sensor leaves it out, the API returns `null` and the node page draws no row. A GB10 has no memory clock, so the page never shows "0 MHz".
+- **A reader that is missing is named.** If NVML does not answer, `gpu_source` says `nvidia-smi` or `none`, with the reason in `gpu_source_detail`. If the `serve` unit is not running, the stall series reads *unavailable* with the unit's state, never a flat line at zero.
+- **A probe that could not attach is unavailable, not quiet.** An empty Events list from a node whose probes are attached means nothing happened. From a node without them it means nothing is known, and the page says so.
+- **A counter that goes backwards** (an engine or node restart) is `null` for that interval with `counter_reset`, never a negative rate.
+
+## The GPU, through NVML
+
+`spark-pulse-helper gpu-sensor` runs as the agent's own user and loads `libnvidia-ml.so.1` at run time. The agent asks it first on every stats poll and falls back to `nvidia-smi` on any failure (`helper/src/sensor.rs`, `agent/src/executor/gpu_sensor.rs`).
+
+### Support matrix, GB10
+
+Measured on both Sparks (driver 580.159.03 and 580.173.02, CUDA 13.0, compute capability 12.1). User and root gave the same answer for every call, so no call the sensor makes needs root. The [NVML support matrix](../research/nvml-support-matrix.md) has the raw record and the fixtures.
+
+| Reading | GB10 | What the node page does |
+|---|---|---|
+| Name, UUID, architecture, compute capability | ok | shown |
+| Utilization, temperature, power draw | ok | shown |
+| Total energy counter | ok | shown |
+| Graphics, SM and video clocks, and their maxima | ok | shown (maxima read once per NVML handle) |
+| Memory clock | NotSupported | no row |
+| Memory totals (v1, v2, BAR1) | NotSupported | node memory comes from `/proc/meminfo` instead |
+| Power limit, enforced limit | NotSupported | no row |
+| Fan speed | no fan | no row |
+| Performance state | ok (P0 under load, P8 idle) | shown |
+| Clocks-event (throttle) reasons | ok | a chip and a finding per fault: power cap, thermal, power brake, hardware slowdown; `idle` is not a fault |
+| ECC mode and counters | NotSupported | no row |
+| PCIe link | answers 1 / x1, which means nothing | shown only for a GPU whose memory NVML reports, so never on a GB10 |
+| Compute processes with `usedGpuMemory` per pid | ok | the per-process figure; agrees with `nvidia-smi --query-compute-apps` within 1 MiB |
+| Process utilization | NotFound | not used |
+| Xid, PState and clock events | ok, one type per registration | `gpu.xid` and `gpu.throttle` events |
+| ECC events | NotSupported | not registered |
+| Driver and CUDA driver version | ok | shown |
+
+**The RTX 3060 column is pending.** The workstation has not been measured yet, and its fixtures and the `WORKSTATION` simulation profile's NVML fields come with #484.
+
+A steady poll of every field costs 2 to 3 ms on a GB10, against 21 to 25 ms for one `nvidia-smi` fork.
+
+### GPU events
+
+The sensor's event watcher registers `XidCriticalError`, `PState` and `Clock` one type at a time on every GPU. A GB10 refuses the combined mask because ECC events are not supported. An Xid is always an event (`gpu.xid`, the code in `detail.xid`). A pstate or clock change is recorded as `gpu.throttle` only when it comes with a throttle reason that is a fault. If the watcher is not watching (no helper binary beside the agent, NVML did not start, a refused registration, a wait that hung), the node's Events list says GPU errors are not being watched, with the reason.
+
+## The kernel, through eBPF
+
+The helper's `serve` unit loads three BPF objects with `aya`. They are built in CI with a pinned toolchain (`scripts/build-helper-ebpf.sh`) and embedded in the binary, and nothing is compiled on a node. Each probe is gated and reported on its own. A probe that cannot attach is listed in the unit's `Hello.unavailable` with the reason and never stops the unit. A probe that floods (over 200 events a second for 10 s) is detached and reported the same way.
+
+| Probe | Capability | Attaches to | Produces |
+|---|---|---|---|
+| OOM kill | `ebpf.oom` | tracepoint `oom:mark_victim`, plus a raw tracepoint for the victim's cgroup | `mem.oom_kill`, naming the victim and its container (the allocator is `detail.trigger_pid`) |
+| Reclaim and compaction stalls | `ebpf.reclaim` | `vmscan:mm_vmscan_direct_reclaim_begin`/`_end`, `vmscan:mm_vmscan_memcg_reclaim_begin`, `compaction:mm_compaction_*` | a per-container histogram read every 5 s into a 60 s window (`ReadStallSummaries`); a single stall of at least `memory.stall_event_ms` is also a `mem.reclaim_stall` event |
+| RDMA registration failure (experimental) | `ebpf.rdma` | kprobe/kretprobe on `ib_umem_get` and `mlx5_ib_reg_user_mr`, only for symbols the kernel's BTF names and only on a host with RoCE links | `net.rdma_reg_mr_failed` with errno and length |
+
+The reclaim probe aggregates in the kernel: it never writes one ring record per stall. `memory.stall_event_ms` (Settings → Memory, default 500, 100 to 60000) is passed into the object at run time. When the compaction tracepoints cannot attach, compaction is reported as unavailable beside real reclaim figures. The RDMA event is the symptom of a `reg_mr` ENOMEM, not its cause. On the cluster that produced it, the cause was a kernel bug, so the event is evidence for the doctor.
+
+Each kill, stall and registration failure that the managed-container list attributes to a run is also published on that run's timeline. Stalls are collapsed to one entry per container per minute.
+
+### Kernel requirements
+
+Measured on the Spark kernels 6.17.0-1021-nvidia and 7.0.0-1019-nvidia ([eBPF on the Spark kernels](../research/ebpf-kernel-matrix.md)):
+
+- **BTF.** `/sys/kernel/btf/vmlinux` and module BTF (`DEBUG_INFO_BTF`, `DEBUG_INFO_BTF_MODULES`). The OOM probe's cgroup walk reads its member offsets from the running kernel's BTF. Without BTF it falls back to `/proc/<pid>/cgroup`.
+- **Config.** `BPF_SYSCALL`, `BPF_JIT`, `KPROBES`, `PSI`, `CGROUP_BPF`, and cgroup v2.
+- **Capabilities.** `CAP_BPF` and `CAP_PERFMON` to load, plus `CAP_DAC_READ_SEARCH` to attach a tracepoint, because tracefs and each tracepoint's `id` file are root-only on these kernels. `CAP_SYS_RESOURCE` was not needed.
+- **Lockdown.** Secure Boot with lockdown *integrity* allows every probe here. Lockdown blocks only `bpf_probe_write_user`, which none of them uses.
+- **Not usable.** `fexit` on `ib_umem_get` (module BTF carries no function entries) and `__mlx5_ib_reg_user_mr` (inlined).
+
+## Where it is kept
+
+| Reading | Kept | Lost on |
+|---|---|---|
+| GPU stats (NVML or `nvidia-smi`) | not kept: read live by `/api/memory` and `/sse/metrics` | nothing to lose |
+| Memory pressure, vmstat counters, stall series | in memory, 720 readings per node every 5 s (one hour) | a control-plane restart (the page says when its window began) |
+| Host events (`gpu.xid`, `gpu.throttle`, `mem.oom_kill`, `mem.reclaim_stall`, `net.rdma_reg_mr_failed`) | the `node_events` table, 1000 rows per node and 30 days | nothing; agent, helper and control-plane restarts neither lose nor repeat them, and a loss before they were read is stored as a gap |
+| Events attributed to a run | that run's event timeline, 1000 per run and 30 days | the run's record being deleted |
+
+The helper's own ring holds 1000 events and the sensor's 256. The agent polls both into its own 1000-entry ring, and the control plane polls the agent every 5 s with a cursor. [Monitoring](../guide/monitoring.md#node-events) describes the page.

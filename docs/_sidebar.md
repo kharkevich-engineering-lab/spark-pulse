@@ -33,6 +33,8 @@
   - [CLI](/reference/cli.md)
   - [HTTP API](/reference/api.md)
   - [MCP](/reference/mcp.md)
+  - [The privileged helper](/reference/helper.md)
+  - [Host telemetry: NVML and eBPF](/reference/host-telemetry.md)
   - [Releases and provenance](/reference/releases.md)
 
 - **Contributing**

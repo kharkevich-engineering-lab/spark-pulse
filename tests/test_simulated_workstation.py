@@ -132,8 +132,13 @@ class TestChoosingTheMachine:
         assert profiles.profile_for(PEER) is profiles.WORKSTATION
         assert profiles.profile_for(CONTROL) is profiles.WORKSTATION
 
-    def test_an_unknown_name_is_a_spark(self, monkeypatch):
+    def test_an_unknown_name_is_refused_naming_the_profiles(self, monkeypatch):
         monkeypatch.setenv("SPARK_PULSE_SIM_PROFILE", "mainframe")
+        with pytest.raises(ValueError, match="spark-with-helper"):
+            profiles.profile_for(PEER)
+
+    def test_an_empty_name_is_a_spark(self, monkeypatch):
+        monkeypatch.setenv("SPARK_PULSE_SIM_PROFILE", " ")
         assert profiles.profile_for(PEER) is profiles.SPARK
 
     def test_the_control_node_is_profiled_by_its_registered_address(self):

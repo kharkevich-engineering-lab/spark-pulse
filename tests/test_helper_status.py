@@ -142,6 +142,18 @@ def test_a_profile_reports_helper_units_in_its_facts_and_spark_reports_none():
     assert list(profiles.WORKSTATION.facts().helper_units) == []
 
 
+def test_the_helper_absent_profile_reports_every_unit_absent_and_is_selectable(
+    monkeypatch,
+):
+    facts = profiles.SPARK_WITHOUT_HELPER.facts()
+    states = {helper_pb2.Unit.Name(u.unit): u.state for u in facts.helper_units}
+    assert states == dict.fromkeys(("SERVE", "ACTIONS", "CACHES"), pb.UnitStatus.ABSENT)
+    assert not any(u.version for u in facts.helper_units)
+    # What the e2e backend for helper-absent.spec.ts is started with.
+    monkeypatch.setenv("SPARK_PULSE_SIM_PROFILE", "spark-without-helper")
+    assert profiles.profile_for("10.9.9.9") is profiles.SPARK_WITHOUT_HELPER
+
+
 # ── invoke ──────────────────────────────────────────────────────────────────
 
 

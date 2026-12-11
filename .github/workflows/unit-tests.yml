@@ -339,11 +339,52 @@ jobs:
         env:
           E2E_BASE_URL: http://127.0.0.1:8177
         run: npx playwright test --config=tests/e2e/playwright.config.ts control-only.spec.ts
+      - name: Run the helper-present and helper-absent specs (#260)
+        # Each against its own backend on the simulation profile it needs;
+        # both specs skip themselves against any other.
+        if: matrix.backend == 'sqlite'
+        working-directory: web
+        run: |
+          run_profile() {
+            profile=$1 port=$2 spec=$3
+            home=/tmp/$profile-home
+            mkdir -p "$home"
+            (cd .. && HOME=$home SIMULATION_MODE=1 SPARK_PULSE_SIM_PROFILE=$profile \
+              SPARK_PULSE_DATABASE_URL=sqlite:///$home/spark-pulse.db \
+              uvicorn spark_pulse.app:app --host 127.0.0.1 --port "$port" --workers 1 \
+              > "/tmp/backend-$profile.log" 2>&1 &)
+            healthy=no
+            for i in $(seq 1 30); do
+              if curl -sf "http://127.0.0.1:$port/health" >/dev/null; then healthy=yes; break; fi
+              sleep 1
+            done
+            if [ "$healthy" != yes ]; then
+              echo "::error::the $profile backend never became healthy"
+              cat "/tmp/backend-$profile.log"
+              return 1
+            fi
+            # E2E_SIM_PROFILE makes the spec fail, not skip, on a backend that
+            # is not this profile, and the counts below make sure it ran rather
+            # than skipped (the step's bash is -e, so a failure ends it).
+            out=$(E2E_BASE_URL=http://127.0.0.1:$port E2E_SIM_PROFILE=$profile \
+              npx playwright test --config=tests/e2e/playwright.config.ts --reporter=list "$spec" 2>&1) || {
+              echo "$out"; return 1; }
+            echo "$out"
+            if echo "$out" | grep -qE '[0-9]+ skipped'; then
+              echo "::error::$spec skipped tests against the $profile backend"
+              return 1
+            fi
+            echo "$out" | grep -qE '[1-9][0-9]* passed' || {
+              echo "::error::$spec passed nothing against the $profile backend"; return 1; }
+          }
+          run_profile spark-with-helper 8178 helper-present.spec.ts
+          run_profile spark-without-helper 8179 helper-absent.spec.ts
       - name: Backend log
         if: failure()
         run: |
           cat /tmp/backend.log
           cat /tmp/backend-control-only.log 2>/dev/null || true
+          cat /tmp/backend-spark-with-helper.log /tmp/backend-spark-without-helper.log 2>/dev/null || true
   rust-agent:
     name: Run node agent tests
     runs-on: ubuntu-latest

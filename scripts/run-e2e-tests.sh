@@ -15,6 +15,7 @@
 #   --project NAME  Run one project: chromium (1280x900) or mobile (390x844)
 #   --port N        Backend port (default 8100, or $E2E_PORT)
 #   --control-only  Start the backend with SPARK_PULSE_CONTROL_AGENT=off (no control node)
+#   --profile NAME  Start the backend with SPARK_PULSE_SIM_PROFILE=NAME (e.g. spark-with-helper)
 #   --help, -h      Show this help
 
 set -l repo_root (path resolve (dirname (status filename))/..)
@@ -26,6 +27,7 @@ set -l pw_args
 set -l port (test -n "$E2E_PORT"; and echo $E2E_PORT; or echo 8100)
 
 set -l control_agent auto
+set -l sim_profile ""
 
 set -l i 1
 while test $i -le (count $argv)
@@ -47,6 +49,14 @@ while test $i -le (count $argv)
       set port $argv[$i]
     case --control-only
       set control_agent off
+    case --profile
+      set i (math $i + 1)
+      set sim_profile (string trim -- "$argv[$i]")
+      # The names profiles.py accepts; a typo would otherwise run a Spark.
+      if not contains -- "$sim_profile" spark spark-with-helper spark-without-helper workstation offline
+        echo "Unknown or empty --profile '$sim_profile': use spark, spark-with-helper, spark-without-helper, workstation or offline" >&2
+        exit 2
+      end
     case --help -h
       sed -n '/^# Usage:/,/^# *--help/p' (status filename) | string replace -r '^# ?' ''
       exit 0
@@ -95,8 +105,8 @@ function __e2e_stop_backend --argument-names pid
 end
 
 if curl -sf $base_url/health >/dev/null 2>&1
-  if test "$control_agent" = off
-    echo "❌ A backend is already running at $base_url, so --control-only would not apply to it."
+  if test "$control_agent" = off; or test -n "$sim_profile"
+    echo "❌ A backend is already running at $base_url, so --control-only or --profile would not apply to it."
     echo "   Stop it or pick another --port."
     exit 1
   end
@@ -133,6 +143,7 @@ else
     HOME=$e2e_home SIMULATION_MODE=1 SPARK_PULSE_AUTH_ENABLED=false \
     SPARK_PULSE_BENCHMARKING_ENABLED=true \
     SPARK_PULSE_CONTROL_AGENT=$control_agent \
+    SPARK_PULSE_SIM_PROFILE=$sim_profile \
     $python -m uvicorn spark_pulse.app:app --host 127.0.0.1 --port $port --workers 1 \
     >/tmp/spark-pulse-e2e-backend.log 2>&1 &
   set backend_pid $last_pid
@@ -164,7 +175,8 @@ pushd web
 if not test -d node_modules
   npm ci
 end
-env E2E_BASE_URL=$base_url \
+# A spec that needs a profile fails, rather than skips, when it was asked for.
+env E2E_BASE_URL=$base_url E2E_SIM_PROFILE=$sim_profile \
   npx playwright test $pw_args --config=tests/e2e/playwright.config.ts
 set -l exit_code $status
 popd
