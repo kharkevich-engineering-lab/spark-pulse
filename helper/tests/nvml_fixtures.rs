@@ -206,7 +206,6 @@ fn the_discrete_fixtures_answer_memory_clock_and_pcie() {
             "pcie_throughput_tx_kbs",
             "pcie_throughput_rx_kbs",
             "running_compute_processes",
-            "event_register_critical_xid_error",
         ] {
             assert_eq!(
                 call(doc, ok).map(|c| c["status"].as_str().unwrap()),
@@ -214,6 +213,17 @@ fn the_discrete_fixtures_answer_memory_clock_and_pcie() {
                 "{name}: {ok}"
             );
         }
+        // Under WSL2 the driver supports no event type at all (below).
+        let xid = if name.contains("-wsl-") {
+            "error"
+        } else {
+            "ok"
+        };
+        assert_eq!(
+            call(doc, "event_register_critical_xid_error").map(|c| c["status"].as_str().unwrap()),
+            Some(xid),
+            "{name}: event_register_critical_xid_error"
+        );
         let total = call(doc, "memory_info_v2").unwrap()["value"]["total"]
             .as_u64()
             .unwrap();
@@ -222,6 +232,38 @@ fn the_discrete_fixtures_answer_memory_clock_and_pcie() {
             call(doc, "ecc_mode").map(|c| c["status"].as_str().unwrap()),
             Some("error"),
             "{name}: ecc_mode"
+        );
+    }
+}
+
+/// The same card under WSL2 (#484): the Windows driver keeps events and
+/// processes to itself. No event type is supported, and the process lists
+/// answer `ok` and are empty although a vLLM engine was serving.
+#[test]
+fn the_wsl_fixtures_have_no_events_and_no_processes() {
+    let wsl: Vec<_> = fixtures()
+        .into_iter()
+        .filter(|(n, _)| n.contains("-wsl-"))
+        .collect();
+    assert!(!wsl.is_empty(), "no WSL fixture");
+    for (name, doc) in &wsl {
+        let events = call(doc, "supported_event_types").unwrap();
+        assert_eq!(events["value"]["bits"].as_u64(), Some(0), "{name}");
+        for list in ["running_compute_processes", "running_graphics_processes"] {
+            let c = call(doc, list).unwrap();
+            assert_eq!(c["status"].as_str(), Some("ok"), "{name}: {list}");
+            assert_eq!(
+                c["value"].as_array().map(Vec::len),
+                Some(0),
+                "{name}: {list}"
+            );
+        }
+        let used = call(doc, "memory_info_v2").unwrap()["value"]["used"]
+            .as_u64()
+            .unwrap();
+        assert!(
+            used > 3 << 30,
+            "{name}: an engine held memory while the lists were empty"
         );
     }
 }
