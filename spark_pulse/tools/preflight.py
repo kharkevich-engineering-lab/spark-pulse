@@ -878,6 +878,10 @@ def _check_model(target: NodeTarget, ctx: _Context) -> Check:
     state = str(row.get("state") or "absent")
     expected = int(row.get("bytes_expected") or 0)
     present = int(row.get("bytes_present") or 0)
+    # Whether the deploy itself sends this node the model before it starts
+    # anything (``backends/docker/replication``): the wait is the same, and
+    # who has to do something about it is not.
+    copied = bool(row.get("copied_by_deploy"))
     if state == "verified":
         return _check(
             CHECK_MODEL,
@@ -901,10 +905,19 @@ def _check_model(target: NodeTarget, ctx: _Context) -> Check:
             f"{model} is partial on {target.label}: {row.get('reason') or ''} "
             f"({row.get('missing_count') or len(missing)} missing"
             f"{', including ' + named if named else ''}); "
-            f"{_bytes(outstanding)} outstanding",
-            f"A partial copy fails at load time, not at start, so finish it "
-            f"first: POST /api/models/{model}/sync re-sends only what is "
-            "missing and re-verifies on the node against the manifest.",
+            f"{_bytes(outstanding)} outstanding"
+            + ("; the deploy sends what is missing first" if copied else ""),
+            (
+                "A partial copy fails at load time, not at start, so the deploy "
+                "finishes it before any rank starts: only what is missing is "
+                "sent from the control node, and the node is verified against "
+                f"the manifest again. POST /api/models/{model}/sync does the "
+                "same ahead of time."
+                if copied
+                else f"A partial copy fails at load time, not at start, so finish it "
+                f"first: POST /api/models/{model}/sync re-sends only what is "
+                "missing and re-verifies on the node against the manifest."
+            ),
             delay_bytes=outstanding,
             costs_time=True,
             model=model,
@@ -916,6 +929,25 @@ def _check_model(target: NodeTarget, ctx: _Context) -> Check:
         if expected
         else "the weights, whose size nothing here can report yet"
     )
+    if copied:
+        return _check(
+            CHECK_MODEL,
+            title,
+            target,
+            STATUS_WARN,
+            f"{model} is not on {target.label}; the deploy copies {size} from "
+            "the control node before any rank starts",
+            "Not a failure — a wait, and for a large model an hour-scale one. "
+            "Nothing to do first: the deploy copies it over the fast link and "
+            "verifies it on arrival, so the hub token never leaves the control "
+            "plane, and the run reads as pulling until it has landed. To pay "
+            f"for it ahead of time, POST /api/models/{model}/sync makes the "
+            "same copy now.",
+            delay_bytes=expected,
+            costs_time=True,
+            model=model,
+            state=state,
+        )
     return _check(
         CHECK_MODEL,
         title,
@@ -2591,6 +2623,11 @@ def _model_rows(
         # node's: the manifest is the same document on every machine.
         if not row.get("bytes_expected"):
             row["bytes_expected"] = expected
+        # The deploy copies from the control node's verified copy to every
+        # node whose rank loads the model: all of them, except the workers of
+        # an engine that serves over RPC, which load nothing.
+        loads = not plan.get("rpc_port") or 0 in target.ranks
+        row["copied_by_deploy"] = local_state == "verified" and loads
         rows[target.id] = row
 
     largest = max(

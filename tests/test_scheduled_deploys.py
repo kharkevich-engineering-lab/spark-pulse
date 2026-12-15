@@ -718,6 +718,87 @@ def _complete(job_id: str, model: str) -> None:
     tools.models._publish_job(tools.models.EVENT_COMPLETED, job)
 
 
+# ── The run it starts copies to its nodes first ─────────────────────────────
+
+
+class TestTheScheduledRunCopiesToItsNodesFirst:
+    """The download landed on the control node and the run spans two nodes.
+
+    The copy is a step of the Docker backend's start, so the deploy a finished
+    download triggers makes it like any other: there is one implementation,
+    and this holds the scheduled path to it.
+    """
+
+    def test_the_worker_is_sent_the_model_before_any_rank_is_created(
+        self, client, monkeypatch
+    ):
+        lifecycle = importlib.import_module(
+            "spark_pulse.tools.backends.docker.lifecycle"
+        )
+        nodes = {
+            n.is_control_plane: n.address for n in tools.node_registry.list_nodes()
+        }
+        control, worker = nodes[True], nodes[False]
+        order: list[tuple[str, str]] = []
+
+        def presence(model, asked, **_kwargs):
+            return {
+                "model": model,
+                "local": True,
+                "local_state": "verified",
+                "local_report": {"state": "verified", "bytes_expected": 1_000},
+                "nodes": [
+                    {"node": n, "state": "absent", "present": False, "error": None}
+                    for n in asked
+                ],
+            }
+
+        def replicate(model, to, **_kwargs):
+            order.append(("copy", f"{model} to {','.join(to)}"))
+            return {
+                "model": model,
+                "ok": True,
+                "warnings": [],
+                "results": [{"node": n, "ok": True, "bytes_done": 1_000} for n in to],
+            }
+
+        create_rank = lifecycle._create_rank
+
+        def creating(service, plan_obj, rank_plan, warnings):
+            order.append(("create", rank_plan.node))
+            return create_rank(service, plan_obj, rank_plan, warnings)
+
+        monkeypatch.setattr(tools.models, "presence", presence)
+        monkeypatch.setattr(tools.models, "replicate_to_nodes", replicate)
+        monkeypatch.setattr(lifecycle, "_create_rank", creating)
+        tools.models.add_finish_listener(scheduled_deploys.on_download_finished)
+
+        entry = client.post(
+            "/api/scheduled-deploys",
+            json={
+                "recipe_id": RECIPE,
+                "name": "spans-two",
+                "model": ABSENT,
+                "nodes": [control, worker],
+                "params": {"tensor_parallel": 2},
+            },
+        ).json()
+        _complete(entry["download_job_id"], ABSENT)
+
+        settled = scheduled_deploys.get(entry["id"])
+        assert settled["status"] == "done", settled.get("error")
+        dep_id = settled["deployment_id"]
+        for thread in threading.enumerate():
+            if thread.name == f"native-deploy-{dep_id}":
+                thread.join(timeout=10)
+
+        assert order[0] == ("copy", f"{ABSENT} to {worker}")
+        assert [kind for kind, _ in order].count("copy") == 1
+        assert {node for kind, node in order if kind == "create"} == {control, worker}
+        record = tools.deploy_dispatch.get_deployment(dep_id)
+        assert record["status"] in ("starting", "running"), record.get("error_message")
+
+
 # ── What the run it started is doing ────────────────────────────────────────
 
 

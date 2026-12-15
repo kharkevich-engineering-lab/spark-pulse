@@ -39,6 +39,12 @@ Now the node lists its snapshot through its agent and the verdict is reached on 
 
 ## Replicating to other nodes
 
+**A deploy replicates for itself.** When a run lands on a node other than the control node, the deploy asks that node whether it holds a verified copy of the model, and of each repository the recipe's `downloads` names, and copies what is missing from the control node before any container is created. You press Deploy and nothing else. The run reads *Pulling* while the bytes move, its timeline says which repository is going to which node and when it landed, and the request has already returned. A copy that fails ends the run in *error*, naming the repository, the node and the reason, with nothing started; stopping or removing the run while it copies starts nothing either, though a transfer already under way is left to finish as a copy of the model on that node.
+
+Three limits. Only what the control node holds verified is copied: a repository that is on every node of the run and not on the control node is already present and is left alone. A node that could not be asked does not hold the deploy back: the run carries a warning and starts as it would have before. And an engine whose workers serve over RPC (llama.cpp) loads the model on rank zero only, so only that node is sent it.
+
+**Replicate** on the Models page (`POST /api/models/{id}/sync`) makes the same copy ahead of time, which is worth doing for a large model when you would rather not wait for it at deploy time. How the bytes travel is the same either way:
+
 Replication goes through the agents when both support it. The control plane mints a ticket naming the two nodes, the revision and the files, and the control node's agent serves exactly those files on one short-lived port, fabric addresses first. The node's agent dials it over mutual TLS (the certificate must chain to the cluster CA and name the source node), pulls eight files at a time, checks every file against the manifest as it lands and resumes a partial file. A transfer cut short by a network blip carries on from what already landed. The node's own listing is then verified here, and the result says `transfer_via: pull` with the address it used. No SSH is involved, so this works for a node that joined without it.
 
 **Copy between nodes** (`models.replicate_via`, in Sources) chooses: *Automatic* (the default) uses the agents and falls back to rsync over SSH, with a warning on the result, for an agent that predates the capability; *Agents only* never falls back; *SSH (rsync)* always uses SSH.

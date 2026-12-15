@@ -4923,3 +4923,450 @@ class TestRankStopGrace:
             ("spark-pulse-x-r0-g1", state.RANK_STOP_SECONDS),
             ("spark-pulse-x-r0-g0", state.RANK_STOP_SECONDS),
         ]
+
+
+# ── Copying the run's files to its nodes before it starts ───────────────────
+
+docker_replication = importlib.import_module(
+    "spark_pulse.tools.backends.docker.replication"
+)
+
+#: A second repository a recipe's ``downloads`` names beside its model.
+EXTRA_REPO = "Qwen/Qwen3-8B-original"
+V1_TP2_WITH_EXTRA = {
+    **V1_TP2,
+    "id": "qwen3-8b-tp2-extra",
+    "downloads": [{"repo": EXTRA_REPO, "patterns": ["*.safetensors"]}],
+}
+MODEL_BYTES = 16_000_000_000
+
+
+class NodeCopies:
+    """What each node holds, and the copies that were asked for.
+
+    Stands where ``tools.models`` answers presence and replicates: ``lacking``
+    maps a repository to the nodes that are not verified, ``unasked`` to the
+    nodes whose agent cannot be asked, and a copy that succeeds makes the node
+    hold the repository. Each copy is written into the fleet's journal, so its
+    place among the container calls can be read back.
+    """
+
+    def __init__(self, journal: list, lacking=None, unasked=None, failing=None):
+        self.journal = journal
+        self.lacking = {repo: set(nodes) for repo, nodes in (lacking or {}).items()}
+        self.unasked = {repo: set(nodes) for repo, nodes in (unasked or {}).items()}
+        self.failing = failing or {}
+        self.asked: list[tuple[str, list[str]]] = []
+        self.copied: list[tuple[str, list[str]]] = []
+        self.hold: threading.Event | None = None
+        self.began = threading.Event()
+
+    def presence(self, repo, nodes, **_kwargs):
+        self.asked.append((repo, list(nodes)))
+        rows = []
+        for node in nodes:
+            absent = node in self.lacking.get(repo, ())
+            error = (
+                "agent is not connected" if node in self.unasked.get(repo, ()) else None
+            )
+            rows.append(
+                {
+                    "node": node,
+                    "state": "absent" if absent or error else "verified",
+                    "present": not (absent or error),
+                    "bytes_expected": 0 if absent or error else MODEL_BYTES,
+                    "error": error,
+                }
+            )
+        return {
+            "model": repo,
+            "local": True,
+            "local_state": "verified",
+            "local_report": {"state": "verified", "bytes_expected": MODEL_BYTES},
+            "nodes": rows,
+        }
+
+    def replicate(self, repo, nodes, **_kwargs):
+        self.copied.append((repo, list(nodes)))
+        self.journal.append(("replicate", ",".join(nodes), repo))
+        self.began.set()
+        if self.hold is not None:
+            assert self.hold.wait(timeout=5), "the test never released the copy"
+        results = []
+        for node in nodes:
+            error = self.failing.get((repo, node))
+            if not error:
+                self.lacking.get(repo, set()).discard(node)
+            results.append(
+                {
+                    "node": node,
+                    "ok": not error,
+                    "error": error,
+                    "bytes_done": 0 if error else MODEL_BYTES,
+                    "bytes_total": MODEL_BYTES,
+                    "skipped": False,
+                    "transfer_via": "pull",
+                    "warnings": [],
+                }
+            )
+        return {"model": repo, "results": results, "ok": True, "warnings": []}
+
+    @contextmanager
+    def installed(self):
+        with (
+            patch.object(tools.models, "presence", side_effect=self.presence),
+            patch.object(
+                tools.models, "replicate_to_nodes", side_effect=self.replicate
+            ),
+        ):
+            yield self
+
+
+@contextmanager
+def _fleet_services(fleet):
+    """Every rank of a ``create_deployment`` reaches the fleet's own nodes, and
+    readiness answers at once."""
+    with (
+        patch.object(docker_state, "rank_services", return_value=fleet.services),
+        patch.object(docker_lifecycle, "_wait_ready", return_value=None),
+    ):
+        yield
+
+
+def _settled(dep_id: str, statuses: tuple[str, ...], timeout: float = 5.0) -> dict:
+    """The record once it has reached one of ``statuses``."""
+    deadline = time.monotonic() + timeout
+    record: dict = {}
+    while time.monotonic() < deadline:
+        record = nr.get_deployment(dep_id) or {}
+        if record.get("status") in statuses:
+            break
+        time.sleep(0.02)
+    for thread in threading.enumerate():
+        if thread.name == f"native-deploy-{dep_id}":
+            thread.join(timeout=timeout)
+    return nr.get_deployment(dep_id) or record
+
+
+def _events_of(dep_id: str) -> list[tuple[str, str]]:
+    from spark_pulse.tools import event_log
+
+    return [
+        (str(e["type"]), str(e["message"]))
+        for e in event_log.history(dep_id, limit=200)["events"]
+    ]
+
+
+class TestTheRunsFilesAreCopiedToItsNodesFirst:
+    """A node of the run that lacks the model is sent it before any rank starts.
+
+    It used to be a pre-flight warning and a manual ``POST …/sync``; a deploy
+    made without it launched a worker with nothing to load.
+    """
+
+    def test_a_worker_without_the_model_is_copied_to_before_any_rank_starts(
+        self, native, fleet
+    ):
+        copies = NodeCopies(fleet.journal, lacking={"Qwen/Qwen3-8B": {PAIR[1]}})
+        copies.hold = threading.Event()
+
+        with _fleet_services(fleet), copies.installed():
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            dep_id = record["id"]
+            try:
+                # The POST is back while the copy runs, and the record says
+                # what it is waiting for.
+                assert record["status"] == "pulling"
+                assert copies.began.wait(timeout=5), "the copy never began"
+                waiting = nr.get_deployment(dep_id)
+                assert waiting["status"] == "pulling"
+                assert waiting["copying"] == [
+                    {
+                        "repo": "Qwen/Qwen3-8B",
+                        "node": PAIR[1],
+                        "bytes_expected": MODEL_BYTES,
+                    }
+                ]
+                assert f"Qwen/Qwen3-8B to {PAIR[1]} is still being copied" in (
+                    native.get_logs(dep_id)
+                )
+                assert fleet.verbs("run_container") == []
+            finally:
+                copies.hold.set()
+            settled = _settled(dep_id, ("running", "error", "stopped"))
+
+        assert settled["status"] == "running"
+        assert not settled.get("copying")
+        assert copies.copied == [("Qwen/Qwen3-8B", [PAIR[1]])]
+        kinds = [kind for kind, _node, _name in fleet.journal]
+        assert kinds.index("replicate") < kinds.index("run_container")
+        assert len(fleet.verbs("run_container")) == 2
+
+    def test_the_copy_is_announced_when_it_starts_and_when_it_lands(
+        self, native, fleet
+    ):
+        copies = NodeCopies(fleet.journal, lacking={"Qwen/Qwen3-8B": {PAIR[1]}})
+
+        with _fleet_services(fleet), copies.installed():
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR, wait=True)
+
+        assert record["status"] == "running"
+        events = dict(_events_of(record["id"]))
+        assert events["model.replication.started"] == (
+            f"copying Qwen/Qwen3-8B to {PAIR[1]} (16.0 GB)"
+        )
+        assert events["model.replication.verified"] == (
+            f"copied Qwen/Qwen3-8B to {PAIR[1]} (16.0 GB)"
+        )
+
+    def test_a_repository_the_recipe_names_is_copied_too_each_once(self, native, fleet):
+        copies = NodeCopies(
+            fleet.journal,
+            lacking={"Qwen/Qwen3-8B": {PAIR[1]}, EXTRA_REPO: {PAIR[0], PAIR[1]}},
+        )
+
+        with (
+            patch.dict(RECIPES, {V1_TP2_WITH_EXTRA["id"]: V1_TP2_WITH_EXTRA}),
+            _fleet_services(fleet),
+            copies.installed(),
+        ):
+            CATALOGUE.append({"id": EXTRA_REPO, "source": "hf", "path": "/m/extra"})
+            try:
+                record = native.create_deployment(
+                    "qwen3-8b-tp2-extra", nodes=PAIR, wait=True
+                )
+            finally:
+                CATALOGUE.pop()
+
+        assert record["status"] == "running"
+        assert copies.copied == [
+            ("Qwen/Qwen3-8B", [PAIR[1]]),
+            (EXTRA_REPO, [PAIR[0], PAIR[1]]),
+        ]
+
+    def test_only_the_repository_a_node_lacks_is_copied(self, native, fleet):
+        copies = NodeCopies(fleet.journal, lacking={EXTRA_REPO: {PAIR[1]}})
+
+        with (
+            patch.dict(RECIPES, {V1_TP2_WITH_EXTRA["id"]: V1_TP2_WITH_EXTRA}),
+            _fleet_services(fleet),
+            copies.installed(),
+        ):
+            CATALOGUE.append({"id": EXTRA_REPO, "source": "hf", "path": "/m/extra"})
+            try:
+                native.create_deployment("qwen3-8b-tp2-extra", nodes=PAIR, wait=True)
+            finally:
+                CATALOGUE.pop()
+
+        assert copies.copied == [(EXTRA_REPO, [PAIR[1]])]
+
+    def test_nodes_that_already_hold_everything_start_as_they_always_did(
+        self, native, fleet
+    ):
+        copies = NodeCopies(fleet.journal)
+
+        with _fleet_services(fleet), copies.installed():
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            dep_id = record["id"]
+            settled = _settled(dep_id, ("running", "error", "stopped"))
+
+        # Started inline: no "pulling" record, no deploy thread, no copy.
+        assert record["status"] == "starting"
+        assert settled["status"] == "running"
+        assert copies.copied == []
+        assert "copying" not in settled
+        assert not record.get("warnings")
+        assert [kind for kind, _n, _name in fleet.journal].count("replicate") == 0
+
+    def test_a_run_on_the_control_node_alone_asks_nothing(self, native, docker):
+        copies = NodeCopies([], lacking={"Qwen/Qwen3-8B": {""}})
+
+        with _one_service(docker), copies.installed():
+            with patch.object(docker_lifecycle, "_wait_ready", return_value=None):
+                record = native.create_deployment("qwen3-8b")
+                _settled(record["id"], ("running", "error", "stopped"))
+
+        assert record["status"] == "starting"
+        assert copies.asked == []
+        assert copies.copied == []
+
+    def test_a_repository_the_control_node_does_not_hold_is_not_asked_about(
+        self, native, fleet
+    ):
+        """Present on the strength of the nodes' own copies: nothing to copy from."""
+        copies = NodeCopies(fleet.journal, lacking={"Qwen/Qwen3-8B": {PAIR[1]}})
+        plan = native.plan("qwen3-8b-tp2", nodes=PAIR, solo=False)
+
+        with (
+            copies.installed(),
+            patch.object(tools.models, "get_model", return_value=None),
+        ):
+            assert docker_replication.needed(plan) == ([], [])
+
+        assert copies.asked == []
+
+    def test_a_failed_copy_starts_no_rank_and_names_the_repository_and_node(
+        self, native, fleet
+    ):
+        copies = NodeCopies(
+            fleet.journal,
+            lacking={"Qwen/Qwen3-8B": {PAIR[1]}},
+            failing={("Qwen/Qwen3-8B", PAIR[1]): "DiskFull: no space left on device"},
+        )
+
+        with _fleet_services(fleet), copies.installed():
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            assert record["status"] == "pulling"
+            settled = _settled(record["id"], ("running", "error", "stopped"))
+
+        assert settled["status"] == "error"
+        assert settled["error_message"].startswith(
+            f"could not copy Qwen/Qwen3-8B to {PAIR[1]}: "
+            "DiskFull: no space left on device"
+        )
+        assert fleet.verbs("run_container") == []
+        assert not settled.get("copying")
+        kinds = [kind for kind, _message in _events_of(record["id"])]
+        assert "model.replication.failed" in kinds
+        assert "deployment_error" in kinds
+
+    def test_a_copy_that_cannot_start_fails_the_run_the_same_way(self, native, fleet):
+        copies = NodeCopies(fleet.journal, lacking={"Qwen/Qwen3-8B": {PAIR[1]}})
+
+        with (
+            _fleet_services(fleet),
+            copies.installed(),
+            patch.object(
+                tools.models,
+                "replicate_to_nodes",
+                side_effect=ValueError("Local copy of Qwen/Qwen3-8B is partial"),
+            ),
+        ):
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR, wait=True)
+
+        assert record["status"] == "error"
+        assert record["error_message"].startswith(
+            f"could not copy Qwen/Qwen3-8B to {PAIR[1]}: Local copy of"
+        )
+        assert fleet.verbs("run_container") == []
+
+    def test_a_node_that_cannot_be_asked_does_not_hold_the_run_back(
+        self, native, fleet
+    ):
+        copies = NodeCopies(fleet.journal, unasked={"Qwen/Qwen3-8B": {PAIR[1]}})
+
+        with _fleet_services(fleet), copies.installed():
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            settled = _settled(record["id"], ("running", "error", "stopped"))
+
+        assert record["status"] == "starting"
+        assert settled["status"] == "running"
+        assert copies.copied == []
+        assert any(
+            f"could not ask {PAIR[1]} whether Qwen/Qwen3-8B is there "
+            "(agent is not connected)" in warning
+            for warning in settled["warnings"]
+        )
+
+    def test_a_presence_that_raises_is_a_warning_not_a_refusal(self, native, fleet):
+        with (
+            _fleet_services(fleet),
+            patch.object(
+                tools.models, "presence", side_effect=RuntimeError("no registry")
+            ),
+            patch.object(tools.models, "replicate_to_nodes") as replicate,
+        ):
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR, wait=True)
+
+        assert record["status"] == "running"
+        replicate.assert_not_called()
+        assert any("no registry" in warning for warning in record["warnings"])
+
+    def test_a_stop_during_the_copy_starts_no_rank(self, native, fleet):
+        copies = NodeCopies(fleet.journal, lacking={"Qwen/Qwen3-8B": {PAIR[1]}})
+        copies.hold = threading.Event()
+
+        with _fleet_services(fleet), copies.installed():
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            dep_id = record["id"]
+            try:
+                assert copies.began.wait(timeout=5), "the copy never began"
+                assert docker_replication.is_active(dep_id)
+                stopped = native.stop_deployment(dep_id, services=fleet.services)
+                assert stopped["status"] == "stopped"
+            finally:
+                copies.hold.set()
+            settled = _settled(dep_id, ("stopped", "running", "error"))
+
+        assert settled["status"] == "stopped"
+        assert settled.get("error_message") is None
+        assert not settled.get("copying")
+        assert fleet.verbs("run_container") == []
+        assert not docker_replication.is_active(dep_id)
+
+    def test_a_delete_during_the_copy_leaves_no_record_and_no_container(
+        self, native, fleet
+    ):
+        copies = NodeCopies(fleet.journal, lacking={"Qwen/Qwen3-8B": {PAIR[1]}})
+        copies.hold = threading.Event()
+
+        with _fleet_services(fleet), copies.installed():
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            dep_id = record["id"]
+            try:
+                assert copies.began.wait(timeout=5), "the copy never began"
+                assert native.delete_deployment(dep_id, services=fleet.services)
+            finally:
+                copies.hold.set()
+            _settled(dep_id, ("stopped", "running", "error"), timeout=1.0)
+
+        assert nr.get_deployment(dep_id) is None
+        assert fleet.verbs("run_container") == []
+
+    def test_a_missing_image_and_a_missing_model_are_both_fetched_on_one_thread(
+        self, native, fleet
+    ):
+        """The image first, then the files, then the ranks."""
+        copies = NodeCopies(fleet.journal, lacking={"Qwen/Qwen3-8B": {PAIR[1]}})
+        image_ref = native.plan("qwen3-8b-tp2", nodes=PAIR, solo=False).container.image
+        _forget_image(fleet.nodes[PAIR[1]], image_ref)
+        worker = fleet.nodes[PAIR[1]]
+
+        def _pull(ref, progress=None, cancel=None, **_kwargs):
+            fleet.journal.append(("pull_image", PAIR[1], ref))
+            worker.client.images.add(ref)
+            return {"image_ref": ref, "percent": 100.0}
+
+        with (
+            _fleet_services(fleet),
+            copies.installed(),
+            patch.object(worker, "pull_image", side_effect=_pull),
+            patch.object(docker_images, "_registry_copy", return_value=""),
+        ):
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            assert record["status"] == "pulling"
+            settled = _settled(record["id"], ("running", "error", "stopped"))
+
+        assert settled["status"] == "running", settled.get("error_message")
+        kinds = [kind for kind, _node, _name in fleet.journal]
+        assert (
+            kinds.index("pull_image")
+            < kinds.index("replicate")
+            < kinds.index("run_container")
+        )
+
+    def test_an_rpc_worker_loads_nothing_so_nothing_is_copied_to_it(self, native):
+        plan = native.plan("qwen3-8b-tp2", nodes=PAIR, solo=False)
+        assert docker_replication.loading_peers(plan) == PAIR
+
+        plan.rpc_port = 50052
+        assert docker_replication.loading_peers(plan) == [PAIR[0]]
+
+    def test_the_control_node_is_never_a_destination(self, native):
+        control = next(
+            n.address for n in tools.node_registry.list_nodes() if n.is_control_plane
+        )
+        plan = native.plan("qwen3-8b-tp2", nodes=PAIR, solo=False)
+        plan.rank_plans[0].node = control
+
+        assert docker_replication.loading_peers(plan) == [PAIR[1]]

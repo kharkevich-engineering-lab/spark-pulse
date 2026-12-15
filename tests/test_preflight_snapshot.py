@@ -11,6 +11,10 @@ and every check, status, reading and sentence must be the one that was captured.
 One sentence is deliberately different and is normalised below: the
 reachability check used to say a peer was reached "over SSH", which stopped being
 true when the pre-flight moved onto the agent.
+
+And one was rewritten in the fixture itself: a model the control node holds and
+a worker lacks used to read "must be copied first" with a ``POST …/sync`` to
+make before deploying. The deploy makes that copy now, and the check says so.
 """
 
 from __future__ import annotations

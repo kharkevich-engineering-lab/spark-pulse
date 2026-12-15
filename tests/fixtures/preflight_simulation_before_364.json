@@ -381,8 +381,8 @@
     "id": "model",
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
-    "observed": "org/model-8b is not on spark-02; 14.9 GB must be copied first",
-    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/sync copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
+    "observed": "org/model-8b is not on spark-02; the deploy copies 14.9 GB from the control node before any rank starts",
+    "remedy": "Not a failure \u2014 a wait, and for a large model an hour-scale one. Nothing to do first: the deploy copies it over the fast link and verifies it on arrival, so the hub token never leaves the control plane, and the run reads as pulling until it has landed. To pay for it ahead of time, POST /api/models/org/model-8b/sync makes the same copy now.",
     "status": "warn",
     "title": "Model"
    },
@@ -579,8 +579,8 @@
     "id": "model",
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
-    "observed": "org/model-8b is not on spark-02; 14.9 GB must be copied first",
-    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/sync copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
+    "observed": "org/model-8b is not on spark-02; the deploy copies 14.9 GB from the control node before any rank starts",
+    "remedy": "Not a failure \u2014 a wait, and for a large model an hour-scale one. Nothing to do first: the deploy copies it over the fast link and verifies it on arrival, so the hub token never leaves the control plane, and the run reads as pulling until it has landed. To pay for it ahead of time, POST /api/models/org/model-8b/sync makes the same copy now.",
     "status": "warn",
     "title": "Model"
    }
@@ -1570,8 +1570,8 @@
     "id": "model",
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
-    "observed": "org/model-8b is not on spark-02; 14.9 GB must be copied first",
-    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/sync copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
+    "observed": "org/model-8b is not on spark-02; the deploy copies 14.9 GB from the control node before any rank starts",
+    "remedy": "Not a failure \u2014 a wait, and for a large model an hour-scale one. Nothing to do first: the deploy copies it over the fast link and verifies it on arrival, so the hub token never leaves the control plane, and the run reads as pulling until it has landed. To pay for it ahead of time, POST /api/models/org/model-8b/sync makes the same copy now.",
     "status": "warn",
     "title": "Model"
    },
@@ -1749,8 +1749,8 @@
     "id": "model",
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
-    "observed": "org/model-8b is not on spark-02; 14.9 GB must be copied first",
-    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/sync copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
+    "observed": "org/model-8b is not on spark-02; the deploy copies 14.9 GB from the control node before any rank starts",
+    "remedy": "Not a failure \u2014 a wait, and for a large model an hour-scale one. Nothing to do first: the deploy copies it over the fast link and verifies it on arrival, so the hub token never leaves the control plane, and the run reads as pulling until it has landed. To pay for it ahead of time, POST /api/models/org/model-8b/sync makes the same copy now.",
     "status": "warn",
     "title": "Model"
    }

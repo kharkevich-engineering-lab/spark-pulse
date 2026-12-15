@@ -69,6 +69,7 @@ from spark_pulse.tools.backends.docker import (
     images,
     memory_gate,
     planning,
+    replication,
     state,
 )
 from spark_pulse.tools.docker import (
@@ -1213,8 +1214,14 @@ def start(
     ready_timeout: int | None = None,
     initial_status: str = "starting",
     services: Callable[[str], Any] | None = None,
+    copies: list[replication.Copy] | None = None,
 ) -> dict[str, Any]:
     """Run the plan, one rank at a time: workers first, rank zero last.
+
+    ``copies`` is what the run's nodes lack of its model and the repositories
+    beside it (:func:`replication.needed`, asked by the caller). They are
+    copied from the control node after the image is there and before any
+    container is created; with none, nothing about this function differs.
 
     Failure is all-or-nothing. Any rank that will not come up tears down the
     ranks already started — head first — and fails the deployment, naming the
@@ -1314,6 +1321,27 @@ def start(
         # not get to return without settling it.
         logger.exception("the pull phase of %s failed", dep_id)
         return _fail(f"could not pull image {spec.image}: {exc}")
+
+    # The image first, the files second: what comes from outside the cluster
+    # is the likelier failure, and it is found before tens of gigabytes move
+    # between nodes. Outside the lifecycle lock, as the pull is, so a stop is
+    # not held off for as long as a copy takes.
+    if copies:
+        try:
+            replication.run(
+                plan_obj, copies, warnings, lambda: _teardown_requested(dep_id)
+            )
+        except replication.CopyCancelled:
+            return _cancelled_before_create()
+        except NativeRuntimeError as exc:
+            return _fail(str(exc))
+        except NotLeader:
+            raise
+        except Exception as exc:
+            # The same rule as the pull phase: this call owns a record that is
+            # mid-creation and may not leave without settling it.
+            logger.exception("the copy phase of %s failed", dep_id)
+            return _fail(f"could not copy the files of {dep_id} to its nodes: {exc}")
 
     # The pull took minutes and filled the page cache; the budget the plan was
     # judged on is that old. Ask every node again, now, whether the memory the
@@ -1494,6 +1522,12 @@ def create_deployment(
     first, so the POST returns immediately instead of holding one of the
     process's forty worker threads for the tens of minutes a 26 GB engine
     image takes. Either way the UI follows the rest over SSE.
+
+    The same goes for the run's files. A node of the run that lacks a verified
+    copy of the model, or of a repository the recipe's ``downloads`` names, is
+    sent one from the control node before any rank is created
+    (:mod:`replication`), on that same background thread and under that same
+    ``pulling`` record, after the image.
     """
     plan_obj = planning.plan(
         recipe_id,
@@ -1507,8 +1541,12 @@ def create_deployment(
         name=name,
         allow_missing_model=allow_missing_model,
     )
+    copies, unasked = replication.needed(plan_obj)
+    for note in unasked:
+        if note not in plan_obj.warnings:
+            plan_obj.warnings.append(note)
     if wait:
-        return start(plan_obj, wait=True)
+        return start(plan_obj, wait=True, copies=copies)
 
     services = state.rank_services()
 
@@ -1546,14 +1584,18 @@ def create_deployment(
                 {"port": plan_obj.port},
             )
 
-    if images._image_missing(services, plan_obj):
+    if images._image_missing(services, plan_obj) or copies:
         record = persist_planned_record(plan_obj, "pulling")
 
         def _pull_then_start() -> None:
             dep_id = plan_obj.deployment_id
             try:
                 started = start(
-                    plan_obj, services=services, wait=False, initial_status="pulling"
+                    plan_obj,
+                    services=services,
+                    wait=False,
+                    initial_status="pulling",
+                    copies=copies,
                 )
             except NotLeader as exc:
                 logger.warning("the background start of %s stops: %s", dep_id, exc)
@@ -1611,6 +1653,8 @@ def stop_deployment(
     # a start racing this stop sees the cancel and aborts rather than launching
     # a container the teardown below would never see.
     images.cancel_pull(deployment_id)
+    # A copy of the run's files to its nodes is the same kind of wait.
+    replication.cancel(deployment_id)
     # The lock serialises this teardown against a create's launch phase: the
     # two cannot interleave, so we never tear down a half-created gang and then
     # have the create launch the other half behind us.
@@ -1655,6 +1699,7 @@ def delete_deployment(
     # the pull runs outside the lock, so a racing start must be able to see the
     # cancel and abort rather than launch a container for a record we drop.
     images.cancel_pull(deployment_id)
+    replication.cancel(deployment_id)
     # The whole stop-then-drop runs under the lifecycle lock — re-entrant, so
     # the nested stop takes it again on this thread — so a create cannot slip a
     # freshly launched container in between the teardown and the record drop.
@@ -1698,6 +1743,17 @@ def get_logs(
         # There is no container yet, and that is the plan. "Container ... not
         # found" answers a question nobody asked and reads as a dead deploy;
         # what the operator wants to know is that the image is still coming.
+        copying = record.get("copying") or []
+        if copying:
+            what = ", ".join(
+                f"{c.get('repo')} to {c.get('node')}"
+                for c in copying
+                if isinstance(c, dict)
+            )
+            return (
+                f"No container yet: {what} is still being copied from the "
+                "control node. Logs start when the container does."
+            )
         image = str(record.get("image_ref") or "the image")
         return (
             f"No container yet: {image} is still being pulled. "
