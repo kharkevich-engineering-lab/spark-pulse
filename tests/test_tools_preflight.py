@@ -637,7 +637,7 @@ def test_a_partial_model_warns_and_names_what_is_missing():
     assert check["status"] == STATUS_WARN
     assert "spark-02" in check["observed"]
     assert "model-00040-of-00042.safetensors" in check["observed"]
-    assert "replicate" in check["remedy"]
+    assert "/sync" in check["remedy"]
     assert check["delay_bytes"] > 0
 
 

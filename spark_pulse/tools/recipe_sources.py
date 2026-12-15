@@ -327,6 +327,12 @@ def to_payload(
         # entry drops the engine blocks, and the listing is what judges fit.
         if spec and spec.memory_gib:
             payload["memory_gib"] = spec.memory_gib
+        # Only when the recipe names any: a payload without them is the
+        # payload it always was, and so is the intent hashed from it.
+        if recipe.downloads:
+            payload["downloads"] = [
+                {"repo": d.repo, "patterns": list(d.patterns)} for d in recipe.downloads
+            ]
         payload["engine_support"] = engine_support(payload)
         return payload
 

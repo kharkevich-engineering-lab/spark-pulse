@@ -20,6 +20,9 @@ class MissingModelError(NativeRuntimeError):
     that need the model id as a value — parsing it back out of the sentence
     would be a contract nobody wrote down and the first reworded message would
     break it.
+
+    ``model`` is the first repository found missing: the model itself, or,
+    when the model is here, a repository the recipe's ``downloads`` names.
     """
 
     def __init__(self, model: str, message: str = "") -> None:

@@ -55,6 +55,7 @@
   },
   "created_at": "<CREATED_AT>",
   "deployment_id": "golden-llama-hf-cache-workstation",
+  "downloads": [],
   "engine": "llama-cpp",
   "extra_args": [],
   "generation": 1,

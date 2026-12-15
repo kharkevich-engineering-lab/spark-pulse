@@ -106,13 +106,18 @@ class RunIntent:
     name: str
     serves: str
     warnings: list[str] = field(default_factory=list)
+    #: The repositories the recipe's ``downloads`` names beside the model, each
+    #: ``{repo, patterns, present, lacking}`` by the model's own presence rule.
+    #: Empty for a recipe that names none.
+    downloads: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """The intent as stored on a run: what it is, credentials redacted.
 
         Not its identity (``deployment_id``, ``name``), which the record holds
         already, nor what was true when it was resolved (``model_present``,
-        ``warnings``): two runs of the same thing have the same intent.
+        ``downloads``, ``warnings``): two runs of the same thing have the same
+        intent.
         """
         recipe = {k: v for k, v in self.recipe.items() if k not in RECIPE_ANNOTATIONS}
         for key in ("engines", "engine_specs"):
@@ -303,6 +308,21 @@ def resolve_intent(
         raise MissingModelError(
             resolved_model, _partial_message(resolved_model, lacking, landing)
         )
+    # The other repositories the recipe names are held to the same rule, after
+    # the model so the model is the one named when both are missing.
+    downloads = _resolve_downloads(recipe, resolved_model, warnings, landing)
+    if not allow_missing_model:
+        for extra in downloads:
+            if not extra["present"]:
+                raise MissingModelError(
+                    extra["repo"],
+                    _partial_message(
+                        extra["repo"],
+                        extra["lacking"],
+                        landing,
+                        subject=_extra_subject(extra["repo"]),
+                    ),
+                )
 
     mods = engine_obj.block_mods(recipe)
     if mods and not engine_obj.supports_mods():
@@ -357,6 +377,7 @@ def resolve_intent(
         name=name or str(recipe.get("name") or recipe_id),
         serves=tools.recipe_schema.serves_of(recipe),
         warnings=warnings,
+        downloads=downloads,
     )
 
 
@@ -459,21 +480,82 @@ def _resolve_model(
         # cannot invent a missing model and offer to download one that is
         # already here.
         return resolved, True, []
-    if entry is None:
-        held, lacking = _held_on_nodes(resolved, nodes or [])
-        if held and not lacking:
-            return resolved, True, []
-        if held and lacking:
-            warnings.append(_partial_message(resolved, lacking, nodes or [], held))
-            _note_pin(warnings, lacking)
-            return resolved, False, lacking
-        warnings.append(
-            f"model '{resolved}' is not in the local catalogue and would have "
-            "to be downloaded before this can run"
+    present, lacking = _present(resolved, entry, warnings, nodes or [])
+    return resolved, present, lacking
+
+
+def _present(
+    repo: str,
+    entry: Any,
+    warnings: list[str],
+    nodes: list[str],
+    subject: str = "",
+) -> tuple[bool, list[str]]:
+    """The presence rule: ``(present, lacking nodes)`` for a catalogue answer.
+
+    One rule for the model and for every repository the recipe's ``downloads``
+    names; ``subject`` is how the finding names the repository when it is not
+    the model.
+    """
+    if entry is not None:
+        return True, []
+    subject = subject or f"model '{repo}'"
+    held, lacking = _held_on_nodes(repo, nodes)
+    if held and not lacking:
+        return True, []
+    if held and lacking:
+        warnings.append(_partial_message(repo, lacking, nodes, held, subject))
+        _note_pin(warnings, lacking)
+        return False, lacking
+    warnings.append(
+        f"{subject} is not in the local catalogue and would have "
+        "to be downloaded before this can run"
+    )
+    _note_pin(warnings, list(nodes))
+    return False, list(nodes)
+
+
+def _extra_subject(repo: str) -> str:
+    """How a finding names a repository the recipe's ``downloads`` lists."""
+    return f"repository '{repo}', which the recipe's downloads names,"
+
+
+def _resolve_downloads(
+    recipe: dict[str, Any],
+    model: str,
+    warnings: list[str],
+    nodes: list[str],
+) -> list[dict[str, Any]]:
+    """Each repository the recipe's ``downloads`` names, and whether it is here.
+
+    Only those: a draft model or a projector the arguments name is sized for
+    the listing (``recipe_fit.download_plan``) and not held to presence. The
+    rule is the model's (:func:`_present`), and like it this never raises.
+    """
+    found: list[dict[str, Any]] = []
+    for part in recipe_fit.download_plan(recipe):
+        repo = str(part.get("repo") or "")
+        if part.get("role") != "extra" or not repo or repo == model:
+            continue
+        try:
+            entry = tools.models.get_model(repo)
+        except Exception as exc:  # pragma: no cover - catalogue is best effort
+            warnings.append(f"model catalogue unavailable: {exc}")
+            # Unknown, not absent: the same reading the model gets.
+            present, lacking = True, []
+        else:
+            present, lacking = _present(
+                repo, entry, warnings, nodes, _extra_subject(repo)
+            )
+        found.append(
+            {
+                "repo": repo,
+                "patterns": list(part.get("patterns") or []),
+                "present": present,
+                "lacking": lacking,
+            }
         )
-        _note_pin(warnings, list(nodes or []))
-        return resolved, False, list(nodes or [])
-    return resolved, True, []
+    return found
 
 
 def landing_nodes(node_list: list[str]) -> list[str]:
@@ -509,7 +591,8 @@ def _note_pin(warnings: list[str], lacking: list[str]) -> None:
         )
     except Exception:  # noqa: BLE001 — a note is never worth a failed plan
         return
-    if note:
+    if note and note not in warnings:
+        # Once: the model and each repository beside it would say the same.
         warnings.append(note)
 
 
@@ -518,16 +601,21 @@ def _partial_message(
     lacking: list[str],
     nodes: list[str],
     held: list[str] | None = None,
+    subject: str = "",
 ) -> str:
-    """The finding for a model some of the run's nodes lack."""
+    """The finding for a model some of the run's nodes lack.
+
+    ``subject`` names the repository when it is not the model.
+    """
     held = held if held is not None else [n for n in nodes if n not in lacking]
+    subject = subject or f"model '{model}'"
     if not held:
         return (
-            f"model '{model}' is not in the local catalogue; "
+            f"{subject} is not in the local catalogue; "
             "download it first or deploy with allow_missing_model"
         )
     return (
-        f"model '{model}' is on {', '.join(held)} but not on "
+        f"{subject} is on {', '.join(held)} but not on "
         f"{', '.join(lacking)}, and this control plane does not hold a copy to "
         "replicate from; download it on each node, or on the control plane"
     )

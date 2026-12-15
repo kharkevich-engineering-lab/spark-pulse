@@ -903,7 +903,7 @@ def _check_model(target: NodeTarget, ctx: _Context) -> Check:
             f"{', including ' + named if named else ''}); "
             f"{_bytes(outstanding)} outstanding",
             f"A partial copy fails at load time, not at start, so finish it "
-            f"first: POST /api/models/{model}/replicate re-sends only what is "
+            f"first: POST /api/models/{model}/sync re-sends only what is "
             "missing and re-verifies on the node against the manifest.",
             delay_bytes=outstanding,
             costs_time=True,
@@ -923,7 +923,7 @@ def _check_model(target: NodeTarget, ctx: _Context) -> Check:
         STATUS_WARN,
         f"{model} is not on {target.label}; {size} must be copied first",
         f"Not a failure — a wait, and an hour-scale one. Replicate before "
-        f"deploying: POST /api/models/{model}/replicate copies from this node "
+        f"deploying: POST /api/models/{model}/sync copies from this node "
         "over the fast link and verifies on arrival, so the hub token never "
         "leaves the control plane. When the control node has no copy either, "
         "download it here first with POST /api/models/download.",
