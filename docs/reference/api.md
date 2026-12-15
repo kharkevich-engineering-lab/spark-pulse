@@ -12,13 +12,13 @@ Base URL: `http://<host>:8100`.
 | `POST /api/deployments/plan` | Dry run: resolve engine, image, model, mods, port, ranks and the memory budget. Starts nothing. |
 | `POST /api/deployments/plan/kubernetes` | The same run rendered as Kubernetes manifests, with the findings the intent could not answer. Renders only. |
 | `POST /api/preflight/run` | Check every node the run would touch: `ready`, `slow` or `blocked`, with each check. |
-| `POST /api/deployments` | Create. Runs the pre-flight first; `409` with the report when it blocks, `400` with `detail.missing_model` when the model is not downloaded. |
+| `POST /api/deployments` | Create. Runs the pre-flight first; `409` with the report when it blocks, `400` with `detail.missing_model` when the model, or a repository the recipe's `downloads` names, is not downloaded. |
 | `GET /api/deployments/{id}` | One deployment, with live status. |
 | `DELETE /api/deployments/{id}` | Records the intent and returns. `{"accepted": true, "sync": "in_progress"⎮"deleting", "intent": "stop"⎮"delete"}`. |
 | `GET /api/deployments/{id}/logs?lines=` | Tail of the log. |
 | `GET /api/deployments/{id}/events?limit=&before=` | The run's stored timeline, newest first, with `total`. At most 1000 events per run, none older than 30 days. |
 | `GET /api/deployments/{id}/metrics` | The engine's own metrics window, plus `available` / `reason` / `detail`. |
-| `GET/POST /api/scheduled-deploys` · `GET/DELETE /api/scheduled-deploys/{id}` | A create that needs a download: it starts the download and deploys when it finishes. |
+| `GET/POST /api/scheduled-deploys` · `GET/DELETE /api/scheduled-deploys/{id}` | A create that needs a download: it starts the download of the model and of each missing repository the recipe's `downloads` names, and deploys when all of them finish. |
 | *Library writes* (custom recipes and mods, registries, OCI installs) | In HA a change that reached only some of the shared kinds answers `409` with `partial: true` and the `pushed` and `failed` kinds. It is not "already running": read the state before repeating the write. |
 
 ## Nodes

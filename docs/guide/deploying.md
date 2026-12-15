@@ -93,6 +93,27 @@ sequenceDiagram
 
 The waiting deployment is recorded, so a restart in the middle of a 26 GB download does not lose it: reconciliation at startup settles anything the completion hook could not. Where the download runs follows **Download on** ([models](models.md#downloading)); with it on *Automatic*, a multi-node run the control node cannot serve downloads on each of its nodes that lacks the model.
 
+### Other repositories a run needs
+
+Some engines read files from a second repository beside the model: the original checkpoint's last shards next to a quantised pack, for example. A v2 recipe names them with a top-level `downloads:`, whatever its engine:
+
+```yaml
+recipe_version: "2"
+name: DeepSeek V4.1 Flash, quantised
+model: example-org/DeepSeek-V4.1-Flash-quantised
+downloads:
+  - repo: deepseek-ai/DeepSeek-V4.1-Flash-1214
+    patterns:
+      - model-00047-of-00048.safetensors
+      - model-00048-of-00048.safetensors
+```
+
+`repo` is the repository id, `owner/name`. `patterns` says which of its files, as globs; without it, or with an empty list, the whole repository is taken.
+
+A deploy holds each of these to the rule the model is held to: present when the control plane's catalogue has it, or when every node of the run does. If one is missing the create comes back with the same `detail.missing_model`, naming that repository, and **Download and deploy** fetches everything that is missing: the model if it is not here, and each missing repository narrowed to its patterns. The deployment waits for all of the downloads; if one fails or is cancelled, nothing is deployed and the record says why. The plan lists them as `downloads`, each with `present` and the nodes that lack it, while `model_present` stays the model's own answer.
+
+The control plane only puts the files on the nodes. They land in the Hugging Face cache, which every engine container already mounts, and the engine finds them there by repository id as it finds the model. A recipe's disk size on the Recipes page counts them.
+
 ## One machine or several
 
 The same form. A recipe declares what it needs, and **Deploy options** lists the nodes that take runs: a node set not [schedulable](nodes.md#schedulable) is not offered, and when the control node is one of those the lowest-id peers are picked for you. If you name several nodes, the deployment is a gang of ranks — one container per rank, each started through its own node's agent, all carrying the same generation so a half-started attempt can be told from a running one.

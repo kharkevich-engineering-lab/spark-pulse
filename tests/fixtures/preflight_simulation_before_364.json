@@ -382,7 +382,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "org/model-8b is not on spark-02; 14.9 GB must be copied first",
-    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/replicate copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
+    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/sync copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
     "status": "warn",
     "title": "Model"
    },
@@ -580,7 +580,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "org/model-8b is not on spark-02; 14.9 GB must be copied first",
-    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/replicate copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
+    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/sync copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
     "status": "warn",
     "title": "Model"
    }
@@ -1571,7 +1571,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "org/model-8b is not on spark-02; 14.9 GB must be copied first",
-    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/replicate copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
+    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/sync copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
     "status": "warn",
     "title": "Model"
    },
@@ -1750,7 +1750,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "org/model-8b is not on spark-02; 14.9 GB must be copied first",
-    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/replicate copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
+    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/sync copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
     "status": "warn",
     "title": "Model"
    }

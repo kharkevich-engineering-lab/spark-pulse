@@ -65,6 +65,7 @@
   },
   "created_at": "<CREATED_AT>",
   "deployment_id": "golden-vllm-pinned-port",
+  "downloads": [],
   "engine": "vllm",
   "extra_args": [],
   "generation": 1,

@@ -622,6 +622,7 @@ def realise(
         model_source=model_source,
         model_path=model_file,
         model_patterns=engine_obj.model_patterns(recipe),
+        downloads=[dict(d) for d in intent.downloads],
         served_model=served_model,
         gpu_memory_utilization=fraction,
         compact_before_launch=config.memory_compact_before_launch,

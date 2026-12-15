@@ -57,6 +57,7 @@
   },
   "created_at": "<CREATED_AT>",
   "deployment_id": "golden-llama-rpc-pair",
+  "downloads": [],
   "engine": "llama-cpp",
   "extra_args": [],
   "generation": 1,

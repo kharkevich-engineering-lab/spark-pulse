@@ -30,10 +30,29 @@ RECIPE = "bundled/qwen2.5-0.5b-instruct"
 #: A model no simulated Spark has in its catalogue.
 ABSENT = "nobody/never-downloaded"
 
+#: A second repository a recipe's ``downloads`` names, absent the same way,
+#: and the two files of it the run reads.
+EXTRA = "nobody/original-checkpoint"
+SHARDS = ["model-00047-of-00048.safetensors", "model-00048-of-00048.safetensors"]
+
 
 @pytest.fixture
 def client():
     return TestClient(create_app())
+
+
+@pytest.fixture
+def names_another_repository(monkeypatch):
+    """The recipe, naming a second repository under ``downloads``."""
+    get_recipe = tools.recipes.get_recipe
+
+    def with_downloads(recipe_id):
+        recipe = get_recipe(recipe_id)
+        if recipe is not None and recipe_id == RECIPE:
+            recipe = {**recipe, "downloads": [{"repo": EXTRA, "patterns": SHARDS}]}
+        return recipe
+
+    monkeypatch.setattr(tools.recipes, "get_recipe", with_downloads)
 
 
 @pytest.fixture(autouse=True)
@@ -333,6 +352,184 @@ class TestTheDownloadFinishing:
         assert scheduled_deploys.get(entry["id"])["status"] == "cancelled"
         names = [d["name"] for d in tools.deploy_dispatch.list_deployments()]
         assert "called-off" not in names
+
+
+# ── A recipe that needs a second repository ─────────────────────────────────
+
+
+@pytest.mark.usefixtures("names_another_repository")
+class TestARecipeThatNamesAnotherRepository:
+    """``downloads``: repositories a run needs on its nodes beside its model.
+
+    They are held to the model's own presence rule, fetched by the same offer
+    and waited for by the same record.
+    """
+
+    def test_a_create_names_the_repository_when_only_it_is_missing(self, client):
+        response = client.post(
+            "/api/deployments", json={"recipe_id": RECIPE, "skip_preflight": True}
+        )
+
+        assert response.status_code == 400
+        detail = response.json()["detail"]
+        assert detail["missing_model"]["model"] == EXTRA
+        assert detail["missing_model"]["recipe_id"] == RECIPE
+        assert EXTRA in detail["message"]
+        assert "the recipe's downloads names" in detail["message"]
+
+    def test_a_create_names_the_model_first_when_both_are_missing(self, client):
+        response = client.post(
+            "/api/deployments",
+            json={"recipe_id": RECIPE, "model": ABSENT, "skip_preflight": True},
+        )
+
+        assert response.json()["detail"]["missing_model"]["model"] == ABSENT
+
+    def test_the_preview_says_which_repository_is_missing(self, client):
+        """``model_present`` stays the model's alone; the rest is listed."""
+        plan = client.post("/api/deployments/plan", json={"recipe_id": RECIPE}).json()
+
+        assert plan["model_present"] is True
+        assert [
+            (d["repo"], d["patterns"], d["present"]) for d in plan["downloads"]
+        ] == [(EXTRA, SHARDS, False)]
+        assert any(EXTRA in w for w in plan["warnings"])
+
+    def test_a_recipe_that_names_none_plans_an_empty_list(self, client, monkeypatch):
+        monkeypatch.undo()
+        plan = client.post("/api/deployments/plan", json={"recipe_id": RECIPE}).json()
+
+        assert plan["downloads"] == []
+
+    def test_both_missing_start_two_downloads_and_it_waits_for_both(self, client):
+        tools.models.add_finish_listener(scheduled_deploys.on_download_finished)
+        response = client.post(
+            "/api/scheduled-deploys",
+            json={
+                "recipe_id": RECIPE,
+                "name": "both",
+                "model": ABSENT,
+                "revision": "abc123",
+            },
+        )
+
+        assert response.status_code == 200, response.text
+        entry = response.json()
+        jobs = entry["downloads"]
+        assert [j["model"] for j in jobs] == [ABSENT, EXTRA]
+        assert entry["download"] == jobs[0]
+        assert jobs[1]["allow_patterns"] == SHARDS
+        # The request's revision is the model's, not the other repository's.
+        assert [j["revision"] for j in jobs] == ["abc123", None]
+        assert scheduled_deploys.jobs_of(entry) == [j["id"] for j in jobs]
+
+        _complete(jobs[0]["id"], ABSENT)
+        assert scheduled_deploys.get(entry["id"])["status"] == "waiting"
+
+        _complete(jobs[1]["id"], EXTRA)
+        assert scheduled_deploys.get(entry["id"])["status"] == "done"
+        names = [d["name"] for d in tools.deploy_dispatch.list_deployments()]
+        assert "both" in names
+
+    def test_with_the_model_here_only_the_repository_is_downloaded(self, client):
+        tools.models.add_finish_listener(scheduled_deploys.on_download_finished)
+        response = client.post(
+            "/api/scheduled-deploys", json={"recipe_id": RECIPE, "name": "extra-only"}
+        )
+
+        assert response.status_code == 200, response.text
+        entry = response.json()
+        assert [j["model"] for j in entry["downloads"]] == [EXTRA]
+        assert entry["download"]["allow_patterns"] == SHARDS
+        assert entry["download_job_id"] == entry["download"]["id"]
+        assert entry["model"] != EXTRA
+
+        _complete(entry["download_job_id"], EXTRA)
+
+        assert scheduled_deploys.get(entry["id"])["status"] == "done"
+        names = [d["name"] for d in tools.deploy_dispatch.list_deployments()]
+        assert "extra-only" in names
+
+    def test_with_everything_here_there_is_nothing_to_wait_for(self, client):
+        tools.models._record_downloaded(EXTRA, 1_000)
+
+        response = client.post("/api/scheduled-deploys", json={"recipe_id": RECIPE})
+
+        assert response.status_code == 409
+        assert "already here" in response.json()["detail"]["message"]
+
+    def test_one_failed_download_settles_it(self, client):
+        entry = client.post(
+            "/api/scheduled-deploys", json={"recipe_id": RECIPE, "model": ABSENT}
+        ).json()
+
+        scheduled_deploys.on_download_finished(
+            {"id": entry["downloads"][1]["id"], "status": "failed", "error": "gated"}
+        )
+
+        settled = scheduled_deploys.get(entry["id"])
+        assert settled["status"] == "failed"
+        assert "gated" in settled["error"]
+
+    def test_the_schedule_answers_for_the_repository_it_waits_on(self, client):
+        entry = client.post("/api/scheduled-deploys", json={"recipe_id": RECIPE}).json()
+
+        assert [e["id"] for e in scheduled_deploys.for_model(EXTRA)] == [entry["id"]]
+
+    def test_a_restart_does_not_deploy_while_the_repository_downloads(self, client):
+        """The model being here says nothing about the other repository: a
+        record whose only job fetches it is settled by that job, never by the
+        catalogue's answer for the model."""
+        entry = client.post(
+            "/api/scheduled-deploys", json={"recipe_id": RECIPE, "name": "restarted"}
+        ).json()
+        assert tools.models.get_model(entry["model"]) is not None
+
+        assert scheduled_deploys.reconcile() == 0
+        assert scheduled_deploys.get(entry["id"])["status"] == "waiting"
+
+        # It lands while nothing is listening; the next reconcile reads the job.
+        tools.models._record_downloaded(EXTRA, 1_000)
+        tools.models._set_job(entry["download_job_id"], status="completed")
+
+        assert scheduled_deploys.reconcile() == 1
+        assert _settles(entry["id"]) == "done"
+
+    def test_a_repository_download_that_died_with_the_process_is_reported(self):
+        present = tools.models.list_models()[0]["id"]
+        entry = scheduled_deploys.schedule(
+            model=present,
+            download_job_id="gone",
+            extra_repos=[EXTRA],
+            request={"recipe_id": RECIPE, "model": present},
+        )
+
+        assert scheduled_deploys.reconcile() == 1
+
+        settled = scheduled_deploys.get(entry["id"])
+        assert settled["status"] == "failed"
+        assert "no longer running" in settled["error"]
+
+    def test_a_download_two_models_share_outlives_one_cancellation(self, monkeypatch):
+        """Two recipes with different models may name the same repository, and
+        then share its job; the first cancellation must leave it running."""
+        cancelled: list[str] = []
+        monkeypatch.setattr(tools.models, "cancel_download", cancelled.append)
+        first, second = (
+            scheduled_deploys.schedule(
+                model=model,
+                download_job_id="shared",
+                extra_repos=[EXTRA],
+                request={"recipe_id": RECIPE, "model": model},
+            )
+            for model in ("org/one", "org/two")
+        )
+
+        scheduled_deploys.cancel(first["id"])
+        assert cancelled == []
+
+        scheduled_deploys.cancel(second["id"])
+        assert cancelled == ["shared"]
 
 
 # ── Calling it off ──────────────────────────────────────────────────────────

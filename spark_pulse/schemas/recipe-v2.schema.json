@@ -160,6 +160,27 @@
         "additionalProperties": true
       }
     },
+    "downloads": {
+      "type": "array",
+      "description": "Other Hugging Face repositories a run needs on its nodes beside `model`. The control plane downloads them with the model: a deploy that finds one missing offers the download and waits for all of it. Engines find them in the Hugging Face cache, as they find the model.",
+      "items": {
+        "type": "object",
+        "required": ["repo"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "The repository id, as owner/name.",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$"
+          },
+          "patterns": {
+            "type": "array",
+            "description": "Which files of the repository to download, as globs (the same as a download's `allow_patterns`). Absent or empty is the whole repository.",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
     "command": {
       "type": "string",
       "description": "Escape hatch: a full command template. Pins the recipe to one engine, so `engine` is required alongside it.",

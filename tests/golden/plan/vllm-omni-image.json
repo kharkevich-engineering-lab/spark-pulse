@@ -53,6 +53,7 @@
   },
   "created_at": "<CREATED_AT>",
   "deployment_id": "golden-vllm-omni-image",
+  "downloads": [],
   "engine": "vllm-omni",
   "extra_args": [],
   "generation": 1,

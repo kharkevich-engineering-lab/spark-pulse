@@ -61,6 +61,7 @@
   },
   "created_at": "<CREATED_AT>",
   "deployment_id": "golden-sglang-solo",
+  "downloads": [],
   "engine": "sglang",
   "extra_args": [],
   "generation": 1,
