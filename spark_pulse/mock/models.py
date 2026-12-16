@@ -1015,7 +1015,6 @@ def narrow_model(
     nodes: list[str] | None = None,
     revision: str | None = None,
     ssh_user: str | None = None,
-    client: Any = None,
     services: Any | None = None,
     proceed: Any = None,
     notify: Any = None,
@@ -1063,3 +1062,19 @@ def narrow_model(
         _narrowed[model_id] = list(patterns)
     result["freed_bytes"] = sum(r["freed_bytes"] for r in result["copies"])
     return result
+
+
+def narrow_pending(
+    model_id: str,
+    patterns: list[str],
+    revision: str | None = None,
+) -> dict[str, Any]:
+    """What a simulated narrowing would still delete from the copy here."""
+    patterns = [str(p) for p in patterns or [] if str(p).strip()]
+    entry = get_model(model_id)
+    if entry is None or not patterns:
+        return {"pending": True, "bytes": None}
+    if sorted(_narrowed.get(model_id) or []) == sorted(patterns):
+        return {"pending": False, "bytes": 0}
+    size = int(entry.get("size_bytes") or 0)
+    return {"pending": True, "bytes": int(size * _NARROW_FREES) or None}

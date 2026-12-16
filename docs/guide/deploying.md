@@ -137,16 +137,23 @@ The patterns are globs over the model's file names, the same as a download's `al
 
 **When.** After the run has answered its readiness check, in the background. A run that fails, is stopped before it is ready or never answers deletes nothing. The run does not wait for it and cannot be failed by it: a deletion that is refused or goes wrong is a warning on the run's timeline (`model.narrow.skipped`) and on the run, and the run keeps serving.
 
-**What is deleted.** For the revision the control node's copy is at (`refs/main`): on the control node the files outside the patterns are removed one by one, and a file whose bytes another revision of the model still uses keeps them. On each other node of the run that loads the model, the node's copy is removed and the kept files are sent back from the control node, because a node's agent can remove a model but not single files of one; this takes as long as copying the kept files does. The run's timeline says when each copy starts and how much it freed (`model.narrow.started`, `model.narrow.completed`). Each copy then records the patterns the way a filtered download does, so the Models page reads *verified* and the next deploy starts at once with nothing to copy and nothing to delete.
+**What is deleted.** For the revision the control node's copy is at (`refs/main`), the files outside the patterns are removed from the control node's copy and from the copy on each other node of the run that loads the model. A node's own agent does it there: it is told exactly which files to keep, records the patterns first, removes the other files of that revision and then the bytes no revision of the model on that node still uses. A file whose bytes another revision still uses keeps them, a file the model's manifest does not list is left where it is, and nothing is copied. The run's timeline says when each copy starts and how much it freed (`model.narrow.started`, `model.narrow.completed`). Each copy then records the patterns the way a filtered download does, so the Models page reads *verified* and the next deploy starts at once with nothing to copy and nothing to delete.
 
-**What stops it.** Each of these leaves the copy as it is and says so in the warning:
+A model that is only on the nodes (downloaded there, with no copy on the control node) is narrowed there too, by the file list the control plane kept when it was downloaded.
+
+**Said before it happens.** The deploy preview and the run carry a warning that names the model and the patterns and, when the size is known, about how much each copy gives back. It stops appearing once the control node's copy is narrowed.
+
+**Turning it off.** *Delete files a run no longer reads* on the Models page's Sources section (`models.narrow_after_start`, on by default) forbids all of this for the whole cluster. With it off nothing is deleted whatever a recipe says, and a run is told nothing about it; the plan still lists the recipe's `keep_after_start`.
+
+**What stops it.** Each of these leaves the copy as it is and says so in a warning on the run:
 
 - the patterns match no file of the model (a typo would otherwise delete all of it);
 - the copy does not verify, or was downloaded with a filter that already lacks a file the patterns keep;
-- another deployment that is not stopped uses the same model, whatever its recipe: the model is narrowed after a start that finds no other run of it;
+- another deployment that is not stopped uses the same model, whatever its recipe, or does not say which model it uses: the model is narrowed after a start that finds no other run of it;
 - a download of the model is running;
-- the control node holds no verified copy of the model: the nodes are then left alone, since their narrowed copy is sent from it;
-- a node holds files of another revision of the model, or cannot be asked;
+- the control node holds a copy that could not be narrowed: the nodes are then left alone too, because their copies are judged by that one;
+- a node's agent is older than this control plane: update the agent (Nodes, then Update agent) and the next start narrows that node's copy. The other nodes are narrowed meanwhile;
+- a node cannot be asked, or holds the model with no file list kept for it here;
 - this control plane is not the leader.
 
 **Getting the whole model back.** Remove `keep_after_start` from the recipe first, or the next ready run deletes the files again. Then download the model again on the Models page, without patterns: the copy on the control node is whole again and no longer filtered, and the next deploy copies the whole model to each node of the run.

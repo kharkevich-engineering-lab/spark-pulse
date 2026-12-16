@@ -211,6 +211,19 @@ describe("ModelSources", () => {
     expect(saveModelSources).not.toHaveBeenCalled();
   });
 
+  it("saves whether files a run no longer reads may be deleted, as its own key", async () => {
+    const user = userEvent.setup();
+    render(<ModelSources />);
+    const select = await screen.findByLabelText("Delete files a run no longer reads");
+    expect(select).toHaveValue("on");
+    await user.selectOptions(select, "off");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith({ models: { narrow_after_start: false } }),
+    );
+    expect(saveModelSources).not.toHaveBeenCalled();
+  });
+
   it("keeps a saved node that has been removed, labelled unknown", async () => {
     vi.mocked(fetchSettings).mockResolvedValue({ models: { download_on: "node:gone" } } as never);
     render(<ModelSources />);

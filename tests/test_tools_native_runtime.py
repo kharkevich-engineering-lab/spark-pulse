@@ -5774,6 +5774,106 @@ class TestTheModelIsNarrowedOnceTheRunIsReady:
         )
         assert "model.narrow.completed" in events
 
+    def test_with_the_setting_off_nothing_is_narrowed_and_the_run_is_told_nothing(
+        self, native, fleet
+    ):
+        """The operator's own choice is not a warning on every run."""
+        narrowing = Narrowing()
+
+        with (
+            _ready_at_once(fleet),
+            narrowing.installed(),
+            patch.object(
+                type(config), "models_narrow_after_start", property(lambda _s: False)
+            ),
+        ):
+            record = native.create_deployment("pack-keeps-pair", nodes=PAIR)
+            settled = _watched(record["id"])
+            plan = native.plan("pack-keeps")
+
+        assert settled["status"] == "running"
+        assert narrowing.calls == []
+        assert not [k for k, _m in _events_of(record["id"]) if "narrow" in k]
+        assert not [w for w in settled["warnings"] if "keep_after_start" in w]
+        # The plan still shows what the recipe asks for.
+        assert plan.keep_after_start == KEEP
+        assert not [w for w in plan.warnings if "keep_after_start" in w]
+
+    def test_turning_the_setting_off_meanwhile_stops_the_next_copy(self, native):
+        with patch.object(
+            type(config), "models_narrow_after_start", property(lambda _s: False)
+        ):
+            reason = docker_narrowing._stop_reason("Qwen/Qwen3-8B", "any")
+
+        assert "narrow_after_start" in reason
+
+    def test_the_plan_warns_of_the_deletion_while_a_copy_is_not_narrowed_yet(
+        self, native
+    ):
+        pending = {"pending": True, "bytes": 190 * 10**9}
+
+        with (
+            Narrowing().installed(),
+            patch.object(tools.models, "narrow_pending", return_value=pending) as asked,
+        ):
+            plan = native.plan("pack-keeps")
+
+        asked.assert_called_once_with("Qwen/Qwen3-8B", KEEP)
+        said = [w for w in plan.warnings if "keep_after_start" in w]
+        assert said == [
+            "once this run is ready, every file of Qwen/Qwen3-8B that matches "
+            "none of *.json, model-00043-of-00043.safetensors is deleted from "
+            "the run's nodes and the control node, about 190.0 GB on each (the "
+            "recipe's keep_after_start); the model has to be downloaded again "
+            "to get them back"
+        ]
+
+    def test_the_plan_says_no_figure_when_the_size_is_not_known(self, native):
+        with (
+            Narrowing().installed(),
+            patch.object(
+                tools.models,
+                "narrow_pending",
+                return_value={"pending": True, "bytes": None},
+            ),
+        ):
+            plan = native.plan("pack-keeps")
+
+        said = [w for w in plan.warnings if "keep_after_start" in w]
+        assert len(said) == 1 and "about" not in said[0]
+
+    def test_the_plan_does_not_warn_once_the_copy_is_narrowed(self, native):
+        with (
+            Narrowing().installed(),
+            patch.object(
+                tools.models,
+                "narrow_pending",
+                return_value={"pending": False, "bytes": 0},
+            ),
+        ):
+            plan = native.plan("pack-keeps")
+
+        assert plan.keep_after_start == KEEP
+        assert not [w for w in plan.warnings if "keep_after_start" in w]
+
+    def test_a_plan_of_a_recipe_without_the_key_asks_and_says_nothing(self, native):
+        with patch.object(tools.models, "narrow_pending") as asked:
+            plan = native.plan("qwen3-8b")
+
+        asked.assert_not_called()
+        assert not [w for w in plan.warnings if "keep_after_start" in w]
+
+    def test_a_warning_that_cannot_be_worked_out_never_fails_the_plan(self, native):
+        with (
+            Narrowing().installed(),
+            patch.object(
+                tools.models, "narrow_pending", side_effect=OSError("unreadable")
+            ),
+        ):
+            plan = native.plan("pack-keeps")
+
+        assert len([w for w in plan.warnings if "keep_after_start" in w]) == 1
+
     def test_narrowing_and_the_copy_stage_never_run_on_one_repository_at_once(
         self, native, fleet
     ):
@@ -5830,3 +5930,5 @@ class TestNarrowingInSimulation:
         assert not [kind for kind in again if "narrow" in kind]
         # And the second start had nothing to copy: it never went to pulling.
         assert "model.replication.started" not in again
+        assert [w for w in first["warnings"] if "keep_after_start" in w]
+        assert not [w for w in second["warnings"] if "keep_after_start" in w]

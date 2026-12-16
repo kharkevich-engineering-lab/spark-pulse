@@ -72,11 +72,13 @@ A copy narrowed this way is recorded as a filtered download is: its marker names
 
 What is removed, exactly:
 
-- only files of the model's revision on the control node (`refs/main`), and only those the revision's manifest lists and no pattern matches;
+- only files of one revision, the one the control node's copy is at (`refs/main`), and only those the revision's manifest lists and no pattern matches;
 - a file's bytes only when no other revision of the model on that machine still links them;
 - never another revision, another model, or a repository the recipe's `downloads` names.
 
-Nothing is removed when the patterns match no file, when a copy does not verify, while another deployment that is not stopped uses the model or a download of it is running, or on a node that holds another revision of it. A node is narrowed by removing its copy and sending the kept files back from the control node, so nodes are left alone when the control node holds no verified copy. [Deploying](deploying.md#files-a-run-stops-reading-after-its-first-start) has the rules in full.
+Nothing is removed when the patterns match no file, when a copy does not verify, or while another deployment that is not stopped uses the model or a download of it is running. A node's copy is narrowed in place by the node's own agent, which is sent the exact files to keep; nothing is copied, and another revision of the model on that node keeps every file and every byte it uses. A node whose agent is older than the control plane is skipped with a warning that says to update it. A model held only on the nodes is narrowed there by the file list kept when it was downloaded.
+
+*Delete files a run no longer reads* in Sources (`models.narrow_after_start`, on by default) is the switch that forbids it everywhere: off, no recipe deletes anything. [Deploying](deploying.md#files-a-run-stops-reading-after-its-first-start) has the rules in full.
 
 To get the whole model back, take `keep_after_start` out of the recipe and download the model again without patterns. That download makes the control node's copy whole and drops the filter; the next deploy then copies the whole model to the run's nodes. With the key still in the recipe, the next ready run narrows it again. A node whose copy was left alone because it was *partial* can be settled by deleting the model from that node: the next deploy sends it the narrowed copy.
 

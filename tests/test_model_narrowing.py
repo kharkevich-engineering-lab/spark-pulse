@@ -10,6 +10,7 @@ verifier says about them.
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import threading
 import time
@@ -44,17 +45,26 @@ GONE_BYTES = len(SAMPLE_FILES[GONE])
 OTHER_COMMIT = "ffeeddccbbaa99887766554433221100ffeeddcc"
 
 
-class ScanningNodeService(LoopbackNodeService):
-    """A node's agent that also hands over its marker and counts entries."""
+class PruningNodeService(LoopbackNodeService):
+    """A node's agent over that node's real tree, with its ``PruneSnapshot``.
 
-    def __init__(self, root: Path, hub: str, journal: list):
+    The listing hands the node's marker over, as the agent's does. The prune
+    does what the agent's does, in its order: refuse with nothing changed
+    unless every kept path is there, write the marker, then remove the rest of
+    the revision and the blobs nothing links (:func:`hub_cache.
+    narrow_snapshot`, the same rules on the same layout). The Rust one is
+    tested beside its source; this stands for it so the control plane's side
+    is asserted over real files.
+    """
+
+    def __init__(self, root: Path, hub: str, journal: list, pruned: list):
         super().__init__(root, hub)
         self.journal = journal
+        self.pruned = pruned
 
     def list_snapshot(self, repo_path, revision="", deep=False):
         self.journal.append("list_snapshot")
         listing = super().list_snapshot(repo_path, revision, deep)
-        # The agent hands the completion marker over with the listing.
         marker = self._local(repo_path) / ".spark-pulse" / "replica.json"
         if listing.present and marker.is_file():
             listing.marker_json = marker.read_text()
@@ -64,21 +74,34 @@ class ScanningNodeService(LoopbackNodeService):
         self.journal.append("remove_snapshot")
         return super().remove_snapshot(repo_path, revision)
 
-    def scan_cache(self, paths):
+    def prune_snapshot(self, repo_path, revision, keep_paths, marker_json):
         from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent.errors import NodeOperationError
 
-        self.journal.append("scan_cache")
-        scan = pb.CacheScan()
-        for path in paths:
-            local = self._local(path)
-            entry = scan.dirs.add()
-            entry.path = str(path)
-            entry.exists = local.is_dir()
-            if entry.exists:
-                entry.files = sum(
-                    1 for p in local.rglob("*") if p.is_symlink() or p.is_file()
+        self.journal.append("prune_snapshot")
+        keep = list(keep_paths)
+        self.pruned.append(
+            {"revision": revision, "keep": keep, "marker": json.loads(marker_json)}
+        )
+        repo = self._local(repo_path)
+        snapshot = repo / "snapshots" / revision
+        for path in keep:
+            if not (snapshot / path).exists():
+                raise NodeOperationError(
+                    "n",
+                    "ValueError",
+                    f"{path} is to be kept and is not in the snapshot",
                 )
-        return scan
+        marker = repo / ".spark-pulse" / "replica.json"
+        marker.parent.mkdir(exist_ok=True)
+        marker.write_text(marker_json)
+        removed = hub_cache.narrow_snapshot(str(repo), revision, set(keep))
+        return pb.SnapshotPruning(
+            files_removed=len(removed["removed"]),
+            blobs_removed=len(removed["removed"]) - len(removed["shared"]),
+            freed_bytes=removed["freed_bytes"],
+            files_kept=len(keep),
+        )
 
 
 @pytest.fixture
@@ -111,11 +134,26 @@ def journal() -> list:
 
 
 @pytest.fixture
-def agents(nodes, journal):
+def pruned() -> list:
+    """Every ``PruneSnapshot`` a node was sent."""
+    return []
+
+
+@pytest.fixture
+def agents(nodes, journal, pruned):
     def _resolve(node):
-        return ScanningNodeService(nodes.roots[node.label], nodes.hub, journal)
+        return PruningNodeService(nodes.roots[node.label], nodes.hub, journal, pruned)
 
     return _resolve
+
+
+def _capabilities(*names):
+    """What every node's agent says it answers."""
+    from types import SimpleNamespace
+
+    return patch.object(
+        models_tool, "_facts_of", lambda _node: SimpleNamespace(capabilities=[*names])
+    )
 
 
 def _snapshot_names(repo: Path, commit: str = SAMPLE_COMMIT) -> set[str]:
@@ -451,15 +489,34 @@ class TestNarrowSnapshot:
 
 @requires_rsync
 class TestTheCopiesOnTheNodes:
-    def test_a_nodes_copy_is_replaced_by_the_narrowed_one(self, repo, nodes, agents):
+    def test_a_nodes_agent_is_sent_exactly_the_paths_to_keep(
+        self, repo, nodes, agents, pruned, journal
+    ):
         _replicate_whole(nodes, "n1")
 
-        result = _narrow(nodes=["n1"], client=nodes, services=agents)
+        result = _narrow(nodes=["n1"], services=agents)
 
         control, node = result["copies"]
         assert control["state"] == models_tool.NARROW_NARROWED
         assert node["node"] == "n1"
         assert node["state"] == models_tool.NARROW_NARROWED
+        assert len(pruned) == 1
+        assert pruned[0]["revision"] == SAMPLE_COMMIT
+        assert pruned[0]["keep"] == sorted(KEPT)
+        assert pruned[0]["marker"]["allow_patterns"] == KEEP
+        assert pruned[0]["marker"]["revision"] == SAMPLE_COMMIT
+        # Nothing is removed whole and nothing is sent back any more.
+        assert "remove_snapshot" not in journal
+        assert nodes.copy_dirs == [] or len(nodes.copy_dirs) == 1  # the first copy
+
+    def test_the_files_outside_the_patterns_go_from_the_node_and_the_rest_stay(
+        self, repo, nodes, agents
+    ):
+        _replicate_whole(nodes, "n1")
+
+        result = _narrow(nodes=["n1"], services=agents)
+
+        node = result["copies"][1]
         assert node["freed_bytes"] == GONE_BYTES
         assert node["files_removed"] == 1
         assert result["freed_bytes"] == 2 * GONE_BYTES
@@ -474,7 +531,7 @@ class TestTheCopiesOnTheNodes:
     def test_the_nodes_marker_records_the_same_filter(self, repo, nodes, agents):
         _replicate_whole(nodes, "n1")
 
-        _narrow(nodes=["n1"], client=nodes, services=agents)
+        _narrow(nodes=["n1"], services=agents)
 
         marker = hub_cache.read_marker(str(nodes.node_repo("n1")))
         assert hub_cache.marker_patterns(marker, SAMPLE_COMMIT) == KEEP
@@ -484,7 +541,7 @@ class TestTheCopiesOnTheNodes:
     ):
         """What the copy stage before the next start asks, so it sends nothing."""
         _replicate_whole(nodes, "n1")
-        _narrow(nodes=["n1"], client=nodes, services=agents)
+        _narrow(nodes=["n1"], services=agents)
 
         answer = models_tool.presence(SAMPLE_MODEL, ["n1"], services=agents)
 
@@ -499,7 +556,7 @@ class TestTheCopiesOnTheNodes:
         self, repo, nodes, agents
     ):
         _replicate_whole(nodes, "n1")
-        _narrow(nodes=["n1"], client=nodes, services=agents)
+        _narrow(nodes=["n1"], services=agents)
         nodes.copy_dirs.clear()
 
         again = models_tool.replicate_to_nodes(SAMPLE_MODEL, ["n1"], client=nodes)
@@ -518,7 +575,7 @@ class TestTheCopiesOnTheNodes:
         from spark_pulse.tools.backends.docker import replication
 
         _replicate_whole(nodes, "n1")
-        _narrow(nodes=["n1"], client=nodes, services=agents)
+        _narrow(nodes=["n1"], services=agents)
         plan = SimpleNamespace(
             deployment_id="next",
             model=SAMPLE_MODEL,
@@ -542,18 +599,17 @@ class TestTheCopiesOnTheNodes:
         assert copies == []
         assert warnings == []
 
-    def test_a_second_narrowing_asks_each_node_once_and_removes_nothing(
-        self, repo, nodes, agents, journal
+    def test_a_second_narrowing_asks_each_node_once_and_prunes_nothing(
+        self, repo, nodes, agents, journal, pruned
     ):
         _replicate_whole(nodes, "n1")
-        _narrow(nodes=["n1"], client=nodes, services=agents)
+        _narrow(nodes=["n1"], services=agents)
         journal.clear()
-        nodes.copy_dirs.clear()
+        pruned.clear()
         said: list = []
 
         result = _narrow(
             nodes=["n1"],
-            client=nodes,
             services=agents,
             notify=lambda event, row: said.append(event),
         )
@@ -563,42 +619,58 @@ class TestTheCopiesOnTheNodes:
             models_tool.NARROW_UNCHANGED,
         ]
         assert journal == ["list_snapshot"]
-        assert nodes.copy_dirs == []
+        assert pruned == []
         assert said == []
 
     def test_a_node_whose_copy_does_not_verify_is_left_alone(
-        self, repo, nodes, agents, journal
+        self, repo, nodes, agents, pruned
     ):
         _replicate_whole(nodes, "n1")
         there = nodes.node_repo("n1")
         (there / "snapshots" / SAMPLE_COMMIT / "tokenizer.json").unlink()
 
-        result = _narrow(nodes=["n1"], client=nodes, services=agents)
+        result = _narrow(nodes=["n1"], services=agents)
 
         node = result["copies"][1]
         assert node["state"] == models_tool.NARROW_SKIPPED
         assert "partial" in node["reason"]
-        assert "remove_snapshot" not in journal
+        assert pruned == []
         assert GONE in _snapshot_names(there)
 
-    def test_a_node_holding_another_revision_is_left_alone(
-        self, repo, nodes, agents, journal
+    def test_another_revision_on_the_node_keeps_its_files_and_the_node_is_narrowed(
+        self, hub, repo, nodes, agents
     ):
-        """Removing a node's repository would take the other revision with it."""
+        """The agent prunes one revision and keeps a blob another still links,
+        so a second revision no longer forces the node to be left alone."""
         _replicate_whole(nodes, "n1")
         there = nodes.node_repo("n1")
         other = there / "snapshots" / OTHER_COMMIT
         other.mkdir()
-        (other / "config.json").write_text("{}")
+        shared = blob_for(there, SAMPLE_COMMIT, GONE)
+        (other / GONE).symlink_to(os.path.relpath(shared, other))
+        (other / "old-only.json").write_text("{}")
 
-        result = _narrow(nodes=["n1"], client=nodes, services=agents)
+        result = _narrow(nodes=["n1"], services=agents)
 
         node = result["copies"][1]
-        assert node["state"] == models_tool.NARROW_SKIPPED
-        assert "another revision" in node["reason"]
-        assert "remove_snapshot" not in journal
-        assert (other / "config.json").read_text() == "{}"
-        assert _snapshot_names(there) == set(SAMPLE_FILES)
+        assert node["state"] == models_tool.NARROW_NARROWED
+        assert node["freed_bytes"] == 0, "the other revision still holds the bytes"
+        assert _snapshot_names(there) == KEPT
+        assert (other / GONE).read_bytes() == SAMPLE_FILES[GONE]
+        assert (other / "old-only.json").read_text() == "{}"
+
+    def test_a_file_on_the_node_the_manifest_does_not_list_is_kept(
+        self, repo, nodes, agents, pruned
+    ):
+        """The agent removes whatever it is not told to keep, so it is told."""
+        _replicate_whole(nodes, "n1")
+        stray = nodes.node_repo("n1") / "snapshots" / SAMPLE_COMMIT / "notes.txt"
+        stray.write_text("the operator's own")
+
+        _narrow(nodes=["n1"], services=agents)
+
+        assert pruned[0]["keep"] == sorted([*KEPT, "notes.txt"])
+        assert stray.read_text() == "the operator's own"
 
     def test_a_node_that_cannot_be_asked_is_left_and_the_rest_go_on(
         self, repo, nodes, agents
@@ -610,7 +682,7 @@ class TestTheCopiesOnTheNodes:
                 raise RuntimeError("agent is not connected")
             return agents(node)
 
-        result = _narrow(nodes=["n1", "n2"], client=nodes, services=_resolve)
+        result = _narrow(nodes=["n1", "n2"], services=_resolve)
 
         _control, first, second = result["copies"]
         assert first["state"] == models_tool.NARROW_SKIPPED
@@ -619,48 +691,108 @@ class TestTheCopiesOnTheNodes:
         assert GONE in _snapshot_names(nodes.node_repo("n1"))
         assert _snapshot_names(nodes.node_repo("n2")) == KEPT
 
-    def test_a_node_without_the_model_is_left_alone(self, repo, nodes, agents, journal):
-        result = _narrow(nodes=["n1"], client=nodes, services=agents)
-
-        assert result["copies"][1]["state"] == models_tool.NARROW_SKIPPED
-        assert "holds no copy" in result["copies"][1]["reason"]
-        assert "remove_snapshot" not in journal
-        assert not nodes.node_repo("n1").exists()
-
-    def test_the_nodes_are_skipped_when_the_control_node_holds_no_copy(
-        self, hub, repo, nodes, agents, journal
+    def test_a_node_whose_agent_is_older_is_skipped_and_the_others_are_narrowed(
+        self, repo, nodes, agents, pruned
     ):
-        """A node is narrowed by sending it the control node's narrowed copy."""
-        _replicate_whole(nodes, "n1")
-        import shutil
+        from types import SimpleNamespace
 
-        shutil.rmtree(repo)
+        _replicate_whole(nodes, "n1", "n2")
 
-        result = _narrow(nodes=["n1"], client=nodes, services=agents)
+        def _facts(node):
+            known = ["probe_serve_process", "peer_pull"]
+            if node == "n2":
+                known.append(models_tool.CAP_PRUNE_SNAPSHOT)
+            return SimpleNamespace(capabilities=known)
 
-        control, node = result["copies"]
-        assert control["state"] == models_tool.NARROW_SKIPPED
-        assert node["state"] == models_tool.NARROW_SKIPPED
-        assert "the control node holds no copy" in node["reason"]
-        assert journal == []
+        with patch.object(models_tool, "_facts_of", _facts):
+            result = _narrow(nodes=["n1", "n2"], services=agents)
+
+        _control, old, current = result["copies"]
+        assert old["state"] == models_tool.NARROW_SKIPPED
+        assert "the agent on n1 is older than this control plane" in old["reason"]
+        assert "Update agent" in old["reason"]
+        assert current["state"] == models_tool.NARROW_NARROWED
+        assert len(pruned) == 1, "the older agent was never sent the operation"
         assert _snapshot_names(nodes.node_repo("n1")) == set(SAMPLE_FILES)
+        assert _snapshot_names(nodes.node_repo("n2")) == KEPT
+
+    def test_an_agent_that_says_it_was_sent_nothing_is_an_older_agent(
+        self, repo, nodes, agents
+    ):
+        """An agent that never listed what it answers is asked, and one that
+        does not know the operation receives a command with nothing in it."""
+        from spark_pulse.agent.errors import NodeOperationError
+
+        _replicate_whole(nodes, "n1")
+
+        def _resolve(node):
+            service = agents(node)
+            service.prune_snapshot = lambda *_a, **_kw: (_ for _ in ()).throw(
+                NodeOperationError("n1", "ValueError", "command carries no op")
+            )
+            return service
+
+        result = _narrow(nodes=["n1"], services=_resolve)
+
+        node = result["copies"][1]
+        assert node["state"] == models_tool.NARROW_SKIPPED
+        assert "older than this control plane" in node["reason"]
+        assert _snapshot_names(nodes.node_repo("n1")) == set(SAMPLE_FILES)
+
+    def test_an_agent_that_refuses_leaves_the_node_whole_and_says_why(
+        self, repo, nodes, agents
+    ):
+        from spark_pulse.agent.errors import NodeOperationError
+
+        _replicate_whole(nodes, "n1")
+
+        def _resolve(node):
+            service = agents(node)
+            service.prune_snapshot = lambda *_a, **_kw: (_ for _ in ()).throw(
+                NodeOperationError("n1", "RuntimeError", "could not remove x: EROFS")
+            )
+            return service
+
+        said: list = []
+        result = _narrow(
+            nodes=["n1"],
+            services=_resolve,
+            notify=lambda event, row: said.append((event, row["node"], row["state"])),
+        )
+
+        node = result["copies"][1]
+        assert node["state"] == models_tool.NARROW_FAILED
+        assert "EROFS" in node["reason"]
+        assert ("started", "n1", "narrowed") in said
+        assert ("finished", "n1", "failed") in said
+        assert _snapshot_names(nodes.node_repo("n1")) == set(SAMPLE_FILES)
+
+    def test_a_node_without_the_model_is_no_warning(self, repo, nodes, agents, pruned):
+        result = _narrow(nodes=["n1"], services=agents)
+
+        assert result["copies"][1]["state"] == models_tool.NARROW_ABSENT
+        assert pruned == []
+        assert not nodes.node_repo("n1").exists()
 
     def test_the_nodes_are_skipped_when_the_control_nodes_copy_was_refused(
         self, repo, nodes, agents, journal
     ):
+        """Presence judges a node by the copy here: narrowing past it would
+        make the node read partial and be sent the wider set again."""
         _replicate_whole(nodes, "n1")
         truncate(blob_for(repo, SAMPLE_COMMIT, GONE), 3)
 
-        result = _narrow(nodes=["n1"], client=nodes, services=agents)
+        result = _narrow(nodes=["n1"], services=agents)
 
         assert [r["state"] for r in result["copies"]] == [
             models_tool.NARROW_SKIPPED,
             models_tool.NARROW_SKIPPED,
         ]
+        assert "judged by that one" in result["copies"][1]["reason"]
         assert journal == []
 
     def test_a_reason_to_stop_given_before_a_node_leaves_that_node_whole(
-        self, repo, nodes, agents, journal
+        self, repo, nodes, agents, pruned
     ):
         """Asked again before each copy: a run that began meanwhile is seen."""
         _replicate_whole(nodes, "n1")
@@ -668,7 +800,6 @@ class TestTheCopiesOnTheNodes:
 
         result = _narrow(
             nodes=["n1"],
-            client=nodes,
             services=agents,
             proceed=lambda: next(answers),
         )
@@ -677,39 +808,118 @@ class TestTheCopiesOnTheNodes:
         assert control["state"] == models_tool.NARROW_NARROWED
         assert node["state"] == models_tool.NARROW_SKIPPED
         assert node["reason"] == "deployment d2 uses it too"
-        assert "remove_snapshot" not in journal
+        assert pruned == []
         assert _snapshot_names(nodes.node_repo("n1")) == set(SAMPLE_FILES)
-
-    def test_a_copy_that_cannot_be_sent_back_says_the_node_is_empty(
-        self, repo, nodes, agents
-    ):
-        _replicate_whole(nodes, "n1")
-        real = models_tool.replicate_to_nodes
-
-        def _refuse(model_id, names, **kwargs):
-            raise RuntimeError("no route to n1")
-
-        with patch.object(models_tool, "replicate_to_nodes", side_effect=_refuse):
-            result = _narrow(nodes=["n1"], client=nodes, services=agents)
-
-        node = result["copies"][1]
-        assert node["state"] == models_tool.NARROW_FAILED
-        assert "no route to n1" in node["reason"]
-        assert "holds no copy now" in node["reason"]
-        assert node["freed_bytes"] == 0
-
-        # And the copy stage before the next start puts the kept files back.
-        sent = real(SAMPLE_MODEL, ["n1"], client=nodes)
-        assert sent["ok"] is True
-        assert _snapshot_names(nodes.node_repo("n1")) == KEPT
 
     def test_the_control_node_is_not_asked_as_one_of_its_own_nodes(
         self, repo, nodes, agents, journal
     ):
-        result = _narrow(nodes=["", "127.0.0.1"], client=nodes, services=agents)
+        result = _narrow(nodes=["", "127.0.0.1"], services=agents)
 
         assert [r["node"] for r in result["copies"]] == [""]
         assert journal == []
+
+
+@requires_rsync
+class TestAModelThatLivesOnlyOnTheNodes:
+    """No copy on the control node: a node is judged by the manifest the store
+    kept for it when the model was downloaded there."""
+
+    @pytest.fixture
+    def only_on_n1(self, hub, repo, nodes):
+        import shutil
+
+        _replicate_whole(nodes, "n1")
+        trees = json.loads((repo / "trees" / f"{SAMPLE_COMMIT}.json").read_text())
+        models_tool._store_manifest(SAMPLE_MODEL, SAMPLE_COMMIT, "main", trees, "n1")
+        shutil.rmtree(repo)
+        return nodes.node_repo("n1")
+
+    def test_the_node_is_narrowed_by_the_manifest_kept_for_it(
+        self, only_on_n1, agents, pruned
+    ):
+        result = _narrow(nodes=["n1"], services=agents)
+
+        control, node = result["copies"]
+        assert control["state"] == models_tool.NARROW_ABSENT
+        assert node["state"] == models_tool.NARROW_NARROWED
+        assert node["freed_bytes"] == GONE_BYTES
+        assert result["revision"] == SAMPLE_COMMIT
+        assert pruned[0]["keep"] == sorted(KEPT)
+        assert _snapshot_names(only_on_n1) == KEPT
+
+    def test_presence_then_says_verified_for_the_node(self, only_on_n1, agents):
+        """The filter is recorded in the store too, which is what presence
+        judges a node by when this machine holds no copy."""
+        _narrow(nodes=["n1"], services=agents)
+
+        answer = models_tool.presence(SAMPLE_MODEL, ["n1"], services=agents)
+
+        assert answer["local"] is False
+        assert answer["nodes"][0]["state"] == hub_cache.STATE_VERIFIED
+        assert answer["nodes"][0]["filtered"] is True
+
+    def test_a_second_narrowing_changes_nothing(self, only_on_n1, agents, pruned):
+        _narrow(nodes=["n1"], services=agents)
+        pruned.clear()
+
+        again = _narrow(nodes=["n1"], services=agents)
+
+        assert again["copies"][1]["state"] == models_tool.NARROW_UNCHANGED
+        assert pruned == []
+
+    def test_patterns_that_match_nothing_delete_nothing_there_either(
+        self, only_on_n1, agents, pruned
+    ):
+        result = _narrow(["*.safetensor"], nodes=["n1"], services=agents)
+
+        assert result["copies"][1]["state"] == models_tool.NARROW_SKIPPED
+        assert "match no file" in result["copies"][1]["reason"]
+        assert pruned == []
+
+    def test_a_node_with_no_manifest_kept_for_it_is_left_alone(
+        self, hub, repo, nodes, agents, journal
+    ):
+        """Nothing here says which files the patterns keep, and the hub is
+        not asked on the way to a deletion."""
+        import shutil
+
+        _replicate_whole(nodes, "n1")
+        shutil.rmtree(repo)
+
+        result = _narrow(nodes=["n1"], services=agents)
+
+        node = result["copies"][1]
+        assert node["state"] == models_tool.NARROW_SKIPPED
+        assert "no manifest was kept" in node["reason"]
+        assert journal == []
+        assert _snapshot_names(nodes.node_repo("n1")) == set(SAMPLE_FILES)
+
+
+class TestWhatADeployWouldDelete:
+    """``narrow_pending``: the plan's warning reads it before the fact."""
+
+    def test_a_whole_copy_says_how_much_would_go(self, repo):
+        assert models_tool.narrow_pending(SAMPLE_MODEL, KEEP) == {
+            "pending": True,
+            "bytes": GONE_BYTES,
+        }
+        assert _snapshot_names(repo) == set(SAMPLE_FILES), "it only reads"
+
+    def test_a_narrowed_copy_has_nothing_pending(self, repo):
+        _narrow()
+
+        assert models_tool.narrow_pending(SAMPLE_MODEL, KEEP) == {
+            "pending": False,
+            "bytes": 0,
+        }
+
+    def test_what_cannot_be_told_is_pending_with_no_figure(self, hub, repo):
+        unknown = {"pending": True, "bytes": None}
+        assert models_tool.narrow_pending("acme/never-downloaded", KEEP) == unknown
+        assert models_tool.narrow_pending(SAMPLE_MODEL, ["*.nothing"]) == unknown
+        (repo / "trees" / f"{SAMPLE_COMMIT}.json").unlink()
+        assert models_tool.narrow_pending(SAMPLE_MODEL, KEEP) == unknown
 
 
 # ── Getting the whole model back ─────────────────────────────────────────────

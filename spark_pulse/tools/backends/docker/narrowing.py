@@ -23,6 +23,9 @@ The rules:
   finished and names the same model defers it to the next ready, and the
   question is asked again before each copy is touched.
 * **Only the leader.** A process that is not the leader does nothing.
+* **Only when the operator allows it.** With ``models.narrow_after_start``
+  off nothing is deleted anywhere and nothing is said on the run: that is the
+  operator's own choice, and the plan still shows what the recipe asks for.
 * **Never beside a copy.** It holds the copy stage's lock on the repository
   (:func:`replication._repo_lock`) for as long as it runs.
 """
@@ -35,6 +38,7 @@ from typing import Any
 
 from spark_pulse import tools
 from spark_pulse.agent.leadership import LeadershipError
+from spark_pulse.config import config
 from spark_pulse.tools.backends.docker import replication, state
 from spark_pulse.tools.events import EventType
 
@@ -63,7 +67,7 @@ def after_ready(plan_obj: state.DeployPlan) -> threading.Thread | None:
     is every recipe without the key, and costs one attribute read.
     """
     try:
-        if not patterns_of(plan_obj):
+        if not patterns_of(plan_obj) or not config.models_narrow_after_start:
             return None
         model = str(plan_obj.model or "").strip()
         if not model or model == "unknown":
@@ -147,6 +151,8 @@ def _stop_reason(model: str, deployment_id: str) -> str | None:
 
     if not leadership.is_leader():
         return "this control plane is not the leader"
+    if not config.models_narrow_after_start:
+        return "models.narrow_after_start was turned off"
     try:
         users = others_using(model, deployment_id)
     except LeadershipError:
@@ -169,7 +175,7 @@ def run(plan_obj: state.DeployPlan) -> dict[str, Any] | None:
     dep_id = plan_obj.deployment_id
     model = str(plan_obj.model or "").strip()
     patterns = patterns_of(plan_obj)
-    if not patterns or not model:
+    if not patterns or not model or not config.models_narrow_after_start:
         return None
     if not leadership.is_leader():
         # Silently: whoever leads owns the run and its nodes.
@@ -268,3 +274,35 @@ def _warn(dep_id: str, model: str, node: str, message: str) -> None:
         raise
     except Exception as exc:  # noqa: BLE001
         logger.debug("could not note the narrowing warning on %s: %s", dep_id, exc)
+
+
+def plan_warning(plan_obj: state.DeployPlan) -> str | None:
+    """What a deploy of this plan will delete, said before it is made.
+
+    One sentence for the plan's ``warnings``, or ``None``: when the recipe
+    keeps everything, when the operator has turned narrowing off, and when the
+    copy on this machine already carries the filter (the nodes then carry it
+    too, or are sent that copy). Reads a marker and a manifest on this
+    machine; asks no node, and never raises.
+    """
+    patterns = patterns_of(plan_obj)
+    model = str(plan_obj.model or "").strip()
+    if not patterns or not model or model == "unknown":
+        return None
+    if not config.models_narrow_after_start:
+        return None
+    try:
+        pending = tools.models.narrow_pending(model, patterns)
+    except Exception as exc:  # noqa: BLE001 — unknown is said as unknown
+        logger.debug("could not tell what narrowing %s would delete: %s", model, exc)
+        pending = {"pending": True, "bytes": None}
+    if not pending.get("pending"):
+        return None
+    size = pending.get("bytes")
+    amount = f", about {replication._size(int(size))} on each" if size else ""
+    return (
+        f"once this run is ready, every file of {model} that matches none of "
+        f"{', '.join(patterns)} is deleted from the run's nodes and the control "
+        f"node{amount} (the recipe's keep_after_start); the model has to be "
+        "downloaded again to get them back"
+    )

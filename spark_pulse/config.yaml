@@ -97,6 +97,10 @@ models:
   # "node:<id>" pins one registered node. A node downloads through its own
   # agent, and the Hub token goes to that node only.
   download_on: control
+  # Whether a recipe's `keep_after_start` may delete files of its model once a
+  # run of it is ready. On by default; false forbids that deletion on every
+  # node and on this machine, whatever a recipe says.
+  narrow_after_start: true
 
 # ── Image registry (control node) ────────────────────────────────────────────
 # Images are seeded into a registry on the control node and pulled from there
