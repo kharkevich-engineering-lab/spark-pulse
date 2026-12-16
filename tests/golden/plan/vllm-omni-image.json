@@ -115,6 +115,7 @@
     "variant": "default"
   },
   "intent_hash": "e36eacedf7bba211e1b45b9947aee49cf2bd34531434385908f6581d5c742733",
+  "keep_after_start": [],
   "launch_command": "vllm serve black-forest-labs/FLUX.2-klein-4B --host 0.0.0.0 --port 8000 --omni --log-stats --served-model-name flux2-klein",
   "memory_budget": [
     {

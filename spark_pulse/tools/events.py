@@ -93,6 +93,14 @@ class EventType(str, Enum):
     #: The agents' route could not copy a model and SSH took over (#313).
     MODEL_REPLICATION_PULL_FAILED = "model.replication.pull_failed"
 
+    # Narrowing a model to the files a run still reads after its first start
+    # (a recipe's ``keep_after_start``): one pair per copy that had files
+    # deleted, and ``skipped`` for a copy that was left alone or a narrowing
+    # that failed, with the reason. The run it follows is never affected.
+    MODEL_NARROW_STARTED = "model.narrow.started"
+    MODEL_NARROW_COMPLETED = "model.narrow.completed"
+    MODEL_NARROW_SKIPPED = "model.narrow.skipped"
+
     # Engine image catalogue
     IMAGE_PULL_QUEUED = "image.pull.queued"
     IMAGE_PULL_STARTED = "image.pull.started"
@@ -123,6 +131,7 @@ WARNING_EVENTS = frozenset(
         EventType.MODEL_DOWNLOAD_CANCELLED,
         EventType.IMAGE_PULL_CANCELLED,
         EventType.MODEL_REPLICATION_PULL_FAILED,
+        EventType.MODEL_NARROW_SKIPPED,
         EventType.DEPLOYMENT_MEMORY_WAIT,
         EventType.HOST_EVENT,
         EventType.HOST_OOM_KILL,

@@ -333,6 +333,8 @@ def to_payload(
             payload["downloads"] = [
                 {"repo": d.repo, "patterns": list(d.patterns)} for d in recipe.downloads
             ]
+        if recipe.keep_after_start:
+            payload["keep_after_start"] = list(recipe.keep_after_start)
         payload["engine_support"] = engine_support(payload)
         return payload
 

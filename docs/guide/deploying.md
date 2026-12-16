@@ -117,6 +117,40 @@ A deploy holds each of these to the rule the model is held to: present when the 
 
 The control plane only puts the files on the nodes. A repository the control node holds is copied to each node of the run that lacks it when the run is deployed, as the model is. They land in the Hugging Face cache, which every engine container already mounts, and the engine finds them there by repository id as it finds the model. A recipe's disk size on the Recipes page counts them.
 
+### Files a run stops reading after its first start
+
+**`keep_after_start` deletes files of the model.** A v2 recipe that carries it has every file of its `model` that matches none of the listed patterns deleted from the run's nodes and from the control node, once a run of the recipe has become ready. If the engine ever needs those files again, the whole model has to be downloaded again.
+
+It is for an engine that reads the model's large files only once: at a node's first start it writes a weight file of its own from them, into its own cache, and from then on opens only the small files and perhaps one shard. The rest of the pack would otherwise sit unused on every node.
+
+```yaml
+recipe_version: "2"
+name: DeepSeek V4.1 Flash, quantised
+model: example-org/DeepSeek-V4.1-Flash-quantised
+keep_after_start:
+  - "*.json"
+  - "*.jinja"
+  - model-00043-of-00043.safetensors
+```
+
+The patterns are globs over the model's file names, the same as a download's `allow_patterns`. The list has at least one pattern; leave the key out to keep everything. It applies to `model` only, never to a repository under `downloads`, and not at all when a deploy names another model than the recipe's.
+
+**When.** After the run has answered its readiness check, in the background. A run that fails, is stopped before it is ready or never answers deletes nothing. The run does not wait for it and cannot be failed by it: a deletion that is refused or goes wrong is a warning on the run's timeline (`model.narrow.skipped`) and on the run, and the run keeps serving.
+
+**What is deleted.** For the revision the control node's copy is at (`refs/main`): on the control node the files outside the patterns are removed one by one, and a file whose bytes another revision of the model still uses keeps them. On each other node of the run that loads the model, the node's copy is removed and the kept files are sent back from the control node, because a node's agent can remove a model but not single files of one; this takes as long as copying the kept files does. The run's timeline says when each copy starts and how much it freed (`model.narrow.started`, `model.narrow.completed`). Each copy then records the patterns the way a filtered download does, so the Models page reads *verified* and the next deploy starts at once with nothing to copy and nothing to delete.
+
+**What stops it.** Each of these leaves the copy as it is and says so in the warning:
+
+- the patterns match no file of the model (a typo would otherwise delete all of it);
+- the copy does not verify, or was downloaded with a filter that already lacks a file the patterns keep;
+- another deployment that is not stopped uses the same model, whatever its recipe: the model is narrowed after a start that finds no other run of it;
+- a download of the model is running;
+- the control node holds no verified copy of the model: the nodes are then left alone, since their narrowed copy is sent from it;
+- a node holds files of another revision of the model, or cannot be asked;
+- this control plane is not the leader.
+
+**Getting the whole model back.** Remove `keep_after_start` from the recipe first, or the next ready run deletes the files again. Then download the model again on the Models page, without patterns: the copy on the control node is whole again and no longer filtered, and the next deploy copies the whole model to each node of the run.
+
 ## One machine or several
 
 The same form. A recipe declares what it needs, and **Deploy options** lists the nodes that take runs: a node set not [schedulable](nodes.md#schedulable) is not offered, and when the control node is one of those the lowest-id peers are picked for you. If you name several nodes, the deployment is a gang of ranks — one container per rank, each started through its own node's agent, all carrying the same generation so a half-started attempt can be told from a running one.

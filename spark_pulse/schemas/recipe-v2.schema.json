@@ -181,6 +181,12 @@
         "additionalProperties": false
       }
     },
+    "keep_after_start": {
+      "type": "array",
+      "description": "DESTRUCTIVE. The files of `model` a run still reads once it has started, as globs (the same as a download's `allow_patterns`). Every file of the model that matches none of these patterns is DELETED from the run's nodes and from the control node after a run of this recipe has become ready once. For an engine that reads the model's large files only at a node's first start. If the engine ever needs the deleted files again, the whole model has to be downloaded again. Applies to `model` only, never to `downloads`.",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
     "command": {
       "type": "string",
       "description": "Escape hatch: a full command template. Pins the recipe to one engine, so `engine` is required alongside it.",

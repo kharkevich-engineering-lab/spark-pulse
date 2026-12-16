@@ -1,0 +1,270 @@
+"""Delete the files of a run's model that it no longer reads, once it is ready.
+
+Some engines read a model's large files once: at a node's first start they
+write a weight file of their own from them, and from then on open only the
+small files and perhaps one shard. The rest sat on every node for good, and
+the only way to have the space back was to delete files by hand, which left
+the copy ``partial`` for ever. A recipe now names what a run still reads
+(``keep_after_start``), and after a run of it has become ready the control
+plane removes the rest itself and records the filter the way a filtered
+download does (:func:`models.narrow_model`), so presence goes on calling the
+copy ``verified`` and the copy stage before a start has nothing to send.
+
+The rules:
+
+* **Only after readiness was observed.** :func:`after_ready` is called from
+  the two places a run's ``ready_at`` is written and nowhere else, so a run
+  that failed, was stopped first or never answered deletes nothing.
+* **Nothing about the run depends on it.** It runs on its own thread, never
+  raises into the lifecycle, and a narrowing that is refused or fails is a
+  warning on the run's timeline and on its record; the run keeps serving.
+* **Only the model.** Never a repository the recipe's ``downloads`` names.
+* **Not while another run uses the model.** Any other deployment that is not
+  finished and names the same model defers it to the next ready, and the
+  question is asked again before each copy is touched.
+* **Only the leader.** A process that is not the leader does nothing.
+* **Never beside a copy.** It holds the copy stage's lock on the repository
+  (:func:`replication._repo_lock`) for as long as it runs.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from typing import Any
+
+from spark_pulse import tools
+from spark_pulse.agent.leadership import LeadershipError
+from spark_pulse.tools.backends.docker import replication, state
+from spark_pulse.tools.events import EventType
+
+logger = logging.getLogger(__name__)
+
+#: A record in one of these has no engine reading the model.
+FINISHED = ("stopped", "error")
+
+_threads: dict[str, threading.Thread] = {}
+_threads_lock = threading.Lock()
+
+
+def patterns_of(plan_obj: state.DeployPlan) -> list[str]:
+    """The plan's ``keep_after_start``, blanks dropped."""
+    return [
+        str(p).strip()
+        for p in getattr(plan_obj, "keep_after_start", None) or []
+        if str(p).strip()
+    ]
+
+
+def after_ready(plan_obj: state.DeployPlan) -> threading.Thread | None:
+    """Start narrowing the run's model in the background. Never raises.
+
+    Returns the thread, or ``None`` when the recipe keeps everything — which
+    is every recipe without the key, and costs one attribute read.
+    """
+    try:
+        if not patterns_of(plan_obj):
+            return None
+        model = str(plan_obj.model or "").strip()
+        if not model or model == "unknown":
+            return None
+        thread = threading.Thread(
+            target=_guarded,
+            args=(plan_obj,),
+            name=f"native-narrow-{plan_obj.deployment_id}",
+            daemon=True,
+        )
+        with _threads_lock:
+            _threads[plan_obj.deployment_id] = thread
+        thread.start()
+        return thread
+    except Exception:  # noqa: BLE001 — readiness has been written; nothing undoes it
+        logger.exception(
+            "could not start narrowing for %s", getattr(plan_obj, "deployment_id", "")
+        )
+        return None
+
+
+def wait(deployment_id: str, timeout: float | None = None) -> bool:
+    """Wait for this run's narrowing to end. True when none is left running."""
+    with _threads_lock:
+        thread = _threads.get(deployment_id)
+    if thread is None:
+        return True
+    thread.join(timeout)
+    return not thread.is_alive()
+
+
+def _guarded(plan_obj: state.DeployPlan) -> None:
+    dep_id = plan_obj.deployment_id
+    try:
+        run(plan_obj)
+    except LeadershipError as exc:
+        logger.warning("narrowing for %s stops: %s", dep_id, exc)
+    except Exception as exc:  # noqa: BLE001 — the run keeps serving whatever this was
+        logger.exception("narrowing the model of %s failed", dep_id)
+        _warn(dep_id, plan_obj.model, "", f"narrowing {plan_obj.model} failed: {exc}")
+    finally:
+        with _threads_lock:
+            if _threads.get(dep_id) is threading.current_thread():
+                del _threads[dep_id]
+
+
+def _model_of(record: dict[str, Any]) -> str:
+    """The model a record's run serves, wherever the record says so."""
+    intent_recipe = (record.get("intent") or {}).get("recipe") or {}
+    return str(
+        record.get("model")
+        or (record.get("params") or {}).get("model")
+        or intent_recipe.get("model")
+        or ""
+    ).strip()
+
+
+def others_using(model: str, deployment_id: str) -> list[str]:
+    """Ids of the other deployments, not finished, that may be reading ``model``.
+
+    One that names the model, and one that names none at all (an adopted
+    container): what it reads is unknown, and unknown is not "another model".
+    Raises when the records cannot be read, for the same reason.
+    """
+    wanted = model.strip().lower()
+    users: list[str] = []
+    for record in tools.deployment_records.load() or []:
+        if str(record.get("id")) == deployment_id:
+            continue
+        if str(record.get("status") or "") in FINISHED:
+            continue
+        named = _model_of(record).lower()
+        if named == wanted or named in ("", "unknown"):
+            users.append(str(record.get("id")))
+    return users
+
+
+def _stop_reason(model: str, deployment_id: str) -> str | None:
+    """Why no copy may be touched right now, or ``None``."""
+    from spark_pulse.tools import leadership
+
+    if not leadership.is_leader():
+        return "this control plane is not the leader"
+    try:
+        users = others_using(model, deployment_id)
+    except LeadershipError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        return f"the deployments could not be read ({exc})"
+    if users:
+        return (
+            f"deployment {', '.join(users)} uses {model} too, or does not say "
+            "which model it uses; it is narrowed after a start that finds no "
+            "other run of it"
+        )
+    return None
+
+
+def run(plan_obj: state.DeployPlan) -> dict[str, Any] | None:
+    """Narrow the model of a run that is ready. The thread's body; see the module."""
+    from spark_pulse.tools import leadership
+
+    dep_id = plan_obj.deployment_id
+    model = str(plan_obj.model or "").strip()
+    patterns = patterns_of(plan_obj)
+    if not patterns or not model:
+        return None
+    if not leadership.is_leader():
+        # Silently: whoever leads owns the run and its nodes.
+        return None
+    record = state.get_deployment(dep_id) or {}
+    if not record.get("ready_at"):
+        # Called for a run that never became ready: the one thing this must
+        # never act on.
+        return None
+    reason = _stop_reason(model, dep_id)
+    if reason:
+        _warn(dep_id, model, "", f"{model} was not narrowed: {reason}")
+        return None
+
+    def _notify(event: str, row: dict[str, Any]) -> None:
+        where = _where(row)
+        if event == "started":
+            state.publish_event(
+                EventType.MODEL_NARROW_STARTED,
+                dep_id,
+                f"narrowing {model} on {where} to {', '.join(patterns)}",
+                {
+                    "model": model,
+                    "node": row.get("node") or "",
+                    "patterns": patterns,
+                    "bytes_expected": int(row.get("bytes_expected") or 0),
+                },
+            )
+        elif row.get("state") == tools.models.NARROW_NARROWED:
+            state.publish_event(
+                EventType.MODEL_NARROW_COMPLETED,
+                dep_id,
+                f"narrowed {model} on {where}: "
+                f"{replication._size(int(row.get('freed_bytes') or 0))} freed",
+                {
+                    "model": model,
+                    "node": row.get("node") or "",
+                    "patterns": patterns,
+                    "freed_bytes": int(row.get("freed_bytes") or 0),
+                    "files_removed": int(row.get("files_removed") or 0),
+                    "note": str(row.get("reason") or ""),
+                },
+            )
+
+    lock = replication._repo_lock(model)
+    with lock:
+        result = tools.models.narrow_model(
+            model,
+            patterns,
+            nodes=replication.loading_peers(plan_obj),
+            proceed=lambda: _stop_reason(model, dep_id),
+            notify=_notify,
+        )
+    for row in result.get("copies") or []:
+        if row.get("state") in (
+            tools.models.NARROW_SKIPPED,
+            tools.models.NARROW_FAILED,
+        ):
+            verb = "failed" if row["state"] == tools.models.NARROW_FAILED else "skipped"
+            _warn(
+                dep_id,
+                model,
+                str(row.get("node") or ""),
+                f"narrowing {model} on {_where(row)} {verb}: {row.get('reason')}",
+            )
+    return result
+
+
+def _where(row: dict[str, Any]) -> str:
+    return str(row.get("node") or "") or "the control node"
+
+
+def _warn(dep_id: str, model: str, node: str, message: str) -> None:
+    """A warning on the run's timeline and its record. Never its state."""
+    logger.warning("%s: %s", dep_id, message)
+    try:
+        state.publish_event(
+            EventType.MODEL_NARROW_SKIPPED,
+            dep_id,
+            message,
+            {"model": model, "node": node},
+        )
+    except Exception:  # noqa: BLE001 — a note, not the outcome
+        logger.debug("could not publish the narrowing warning for %s", dep_id)
+    try:
+        record = state.get_deployment(dep_id) or {}
+        warnings = [str(w) for w in record.get("warnings") or []]
+        if message in warnings:
+            return
+        state._update_record(
+            dep_id,
+            only_if=lambda r: str(r.get("status")) == "running",
+            warnings=[*warnings, message],
+        )
+    except LeadershipError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not note the narrowing warning on %s: %s", dep_id, exc)

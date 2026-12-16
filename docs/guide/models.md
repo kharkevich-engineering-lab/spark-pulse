@@ -57,6 +57,29 @@ After the transfer the node's copy is verified against the manifest, and only th
 
 Your Hugging Face token never leaves the control plane, except to a node told to download from the Hub, which is handed it for that job and keeps it out of every log line, progress frame and error. Worker containers are handed `HF_HUB_OFFLINE=1`, so a worker missing a file fails loudly instead of quietly re-downloading it over the uplink from every node at once.
 
+## A model narrowed after its first start
+
+**A recipe can have the control plane delete most of a model.** A v2 recipe's `keep_after_start` lists the files of its model a run still reads once it has started; after a run of that recipe has become ready, every other file of the model is deleted from the control node and from the run's nodes. The whole model has to be downloaded again if those files are ever needed.
+
+```yaml
+keep_after_start:
+  - "*.json"
+  - "*.jinja"
+  - model-00043-of-00043.safetensors
+```
+
+A copy narrowed this way is recorded as a filtered download is: its marker names the patterns for the revision, presence reads **verified** (filtered) here and on the nodes, replication ships exactly the kept files, and a deploy still finds the model present. It is the same state a download with patterns leaves, reached by deleting instead of by not fetching. Deleting the same files by hand does not do this: the copy then reads *partial* for good.
+
+What is removed, exactly:
+
+- only files of the model's revision on the control node (`refs/main`), and only those the revision's manifest lists and no pattern matches;
+- a file's bytes only when no other revision of the model on that machine still links them;
+- never another revision, another model, or a repository the recipe's `downloads` names.
+
+Nothing is removed when the patterns match no file, when a copy does not verify, while another deployment that is not stopped uses the model or a download of it is running, or on a node that holds another revision of it. A node is narrowed by removing its copy and sending the kept files back from the control node, so nodes are left alone when the control node holds no verified copy. [Deploying](deploying.md#files-a-run-stops-reading-after-its-first-start) has the rules in full.
+
+To get the whole model back, take `keep_after_start` out of the recipe and download the model again without patterns. That download makes the control node's copy whole and drops the filter; the next deploy then copies the whole model to the run's nodes. With the key still in the recipe, the next ready run narrows it again. A node whose copy was left alone because it was *partial* can be settled by deleting the model from that node: the next deploy sends it the narrowed copy.
+
 ## Where a model is, on the row
 
 The table answers "can I delete this" before the dialog is opened. One column, four verdicts, from the presence check above:

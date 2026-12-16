@@ -161,6 +161,66 @@ class TestPublishedSchemas:
         published = load_schema("2")["properties"]["downloads"]["items"]
         assert published["properties"]["repo"]["pattern"] == REPO_ID_PATTERN
 
+    KEEP = ["*.json", "*.jinja", "model-00043-of-00043.safetensors"]
+
+    def _keeping(self, keep):
+        return {
+            "recipe_version": "2",
+            "name": "flash",
+            "model": "org/flash-quantised",
+            "keep_after_start": keep,
+        }
+
+    def test_a_recipe_may_say_which_files_a_run_still_reads_after_it_started(
+        self, validator
+    ):
+        """`keep_after_start`: globs over the model's files. The payload carries
+        them, and is unchanged for a recipe that keeps everything."""
+        doc = self._keeping(self.KEEP)
+        assert list(validator.iter_errors(doc)) == []
+        parsed = parse_recipe(doc)
+        assert parsed.keep_after_start == self.KEEP
+        assert to_payload(parsed, "flash", "flash")["keep_after_start"] == self.KEEP
+
+        silent = {k: v for k, v in doc.items() if k != "keep_after_start"}
+        assert parse_recipe(silent).keep_after_start is None
+        assert "keep_after_start" not in to_payload(
+            parse_recipe(silent), "flash", "flash"
+        )
+
+    @pytest.mark.parametrize(
+        "keep",
+        [
+            pytest.param([], id="an-empty-list-would-keep-nothing"),
+            pytest.param(None, id="no-value"),
+            pytest.param("*.json", id="not-a-list"),
+            pytest.param(["*.json", ""], id="empty-pattern"),
+            pytest.param(["*.json", 43], id="pattern-not-a-string"),
+            pytest.param({"patterns": ["*.json"]}, id="a-mapping"),
+        ],
+    )
+    def test_a_malformed_keep_after_start_is_refused_by_both(self, keep, validator):
+        doc = self._keeping(keep)
+        assert list(validator.iter_errors(doc))
+        with pytest.raises(RecipeValidationError):
+            parse_recipe(doc)
+
+    def test_the_schema_says_plainly_that_the_key_deletes_files(self):
+        described = load_schema("2")["properties"]["keep_after_start"]["description"]
+        assert "DELETED" in described
+        assert "downloaded again" in described
+
+    def test_a_v1_recipe_never_carries_the_key(self):
+        """v1 is a verbatim command; nothing about it is narrowed."""
+        doc = {
+            "name": "old",
+            "model": "org/old",
+            "container": "vllm-node",
+            "command": "vllm serve org/old --port {port}",
+            "keep_after_start": self.KEEP,
+        }
+        assert "keep_after_start" not in to_payload(parse_recipe(doc), "old", "old")
+
 
 # ── Version dispatch ─────────────────────────────────────────────────────────
 

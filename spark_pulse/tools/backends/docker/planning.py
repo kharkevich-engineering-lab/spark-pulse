@@ -623,6 +623,13 @@ def realise(
         model_path=model_file,
         model_patterns=engine_obj.model_patterns(recipe),
         downloads=[dict(d) for d in intent.downloads],
+        # The patterns name files of the recipe's own model: a run asked to
+        # serve another model keeps all of that one.
+        keep_after_start=(
+            [str(p) for p in recipe.get("keep_after_start") or []]
+            if intent.model == str(recipe.get("model") or "")
+            else []
+        ),
         served_model=served_model,
         gpu_memory_utilization=fraction,
         compact_before_launch=config.memory_compact_before_launch,

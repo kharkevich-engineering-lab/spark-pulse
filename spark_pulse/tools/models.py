@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from spark_pulse.agent.leadership import LeadershipError
 from spark_pulse.config import config
 from spark_pulse.tools import hub_cache
 from spark_pulse.tools.events import DeploymentEvent, EventType
@@ -1245,13 +1246,14 @@ def _record_download(job: dict[str, Any], snapshot_path: str) -> None:
     reads it back and expects what was asked for.
     """
     patterns = list(job.get("allow_patterns") or [])
-    if not patterns:
-        return
     repo = str(hub_dir() / repo_dir_name(job["model"]))
     commit = os.path.basename(snapshot_path.rstrip("/"))
     if not hub_cache.is_commit_hash(commit):
         commit = hub_cache.resolve_commit(repo, job.get("revision") or None) or ""
     if not commit:
+        return
+    if not patterns:
+        _forget_filter(repo, commit)
         return
     try:
         hub_cache.write_marker(
@@ -1388,6 +1390,23 @@ def _node_record(node_id: str) -> Any:
         if record.id == node_id:
             return record
     raise ValueError(f"node {node_id!r} is no longer registered")
+
+
+def _forget_filter(repo: str, commit: str) -> None:
+    """Drop the filter an earlier marker recorded for a revision now whole.
+
+    A download of the whole revision has no filter. A marker left by a
+    filtered download of it, or by narrowing it to the files a run still
+    reads (:func:`narrow_model`), would go on telling the verifier, the nodes'
+    presence and replication that a subset is all there is to expect.
+    """
+    marker = hub_cache.read_marker(repo)
+    if hub_cache.marker_patterns(marker, commit) is None:
+        return
+    try:
+        Path(hub_cache.marker_path(repo)).unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("could not clear the download marker for %s: %s", repo, exc)
 
 
 CONTROL_SCOPE = "control"
@@ -3334,3 +3353,443 @@ def delete_model(
     }
     publish_event(EVENT_DELETED, model_id, result)
     return result
+
+
+# ── Narrowing a model to the files a run still reads ─────────────────────────
+
+NARROW_NARROWED = "narrowed"
+NARROW_UNCHANGED = "unchanged"
+NARROW_SKIPPED = "skipped"
+NARROW_FAILED = "failed"
+
+
+def _same_filter(recorded: list[str] | None, patterns: list[str]) -> bool:
+    return recorded is not None and sorted(set(recorded)) == sorted(set(patterns))
+
+
+def _narrow_row(node: str, state: str, reason: str = "", **fields: Any) -> dict:
+    return {
+        "node": node,
+        "state": state,
+        "reason": reason,
+        "freed_bytes": 0,
+        "files_removed": 0,
+        **fields,
+    }
+
+
+def narrow_model(
+    model_id: str,
+    patterns: list[str],
+    nodes: list[str] | None = None,
+    revision: str | None = None,
+    ssh_user: str | None = None,
+    client: SSHClient | None = None,
+    services: Any | None = None,
+    proceed: Callable[[], str | None] | None = None,
+    notify: Callable[[str, dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Delete the files of one revision that match none of ``patterns``.
+
+    For a model whose engine reads its large files once (it writes its own
+    weight file from them at a node's first start): the copy here, then the
+    copy on each node named, is cut down to the files the patterns admit and
+    the filter is recorded on the copy's marker exactly as a filtered download
+    records its own, so the verifier, presence and replication go on calling
+    the copy ``verified``.
+
+    Nothing is deleted unless every one of these holds, and each refusal is a
+    ``skipped`` row saying which did not:
+
+    * the patterns admit at least one file of the revision;
+    * the copy verifies against its manifest, whole or by the filter its own
+      marker records, and that set contains every file the patterns admit;
+    * no download of the model is running;
+    * ``proceed()``, asked before each copy is touched, names no reason to
+      stop.
+
+    **Here** the files are removed one by one (:func:`hub_cache.
+    narrow_snapshot`): only this revision's snapshot entries, and a blob only
+    when no snapshot of any revision still links it. **On a node** the agent
+    can remove a repository or a revision's links, not single files, so the
+    node's copy is removed whole and the narrowed set is sent back from here
+    (:func:`replicate_to_nodes`, which ships the filter with it). That is why
+    this machine goes first and a node is skipped when the copy here was not
+    narrowed, and why a node holding files of another revision is left alone:
+    removing the repository would take them.
+
+    A copy whose marker already names this filter for this revision is
+    ``unchanged`` and costs one marker read here, one listing on a node.
+
+    ``notify(event, row)`` is called with ``started`` just before a copy is
+    touched and ``finished`` when it has been. Returns ``{model, revision,
+    patterns, copies, freed_bytes}``, a row per copy, this machine's first
+    with ``node: ""``. Never raises for a copy that could not be narrowed.
+    """
+    patterns = [str(p) for p in patterns or [] if str(p).strip()]
+    result: dict[str, Any] = {
+        "model": model_id,
+        "revision": None,
+        "patterns": patterns,
+        "copies": [],
+        "freed_bytes": 0,
+    }
+    peers = _narrow_peers(nodes)
+
+    def _finish() -> dict[str, Any]:
+        result["freed_bytes"] = sum(int(r["freed_bytes"]) for r in result["copies"])
+        return result
+
+    def _skip_all(reason: str) -> dict[str, Any]:
+        result["copies"] = [
+            _narrow_row(node, NARROW_SKIPPED, reason) for node in ["", *peers]
+        ]
+        return _finish()
+
+    if not patterns:
+        return _skip_all("no patterns were given")
+    running = _active_downloads_for(model_id)
+    if running:
+        return _skip_all(f"download {running[0].get('id')} of it is still running")
+
+    local, commit, manifest, keep = _narrow_local(
+        model_id, patterns, revision, proceed, notify
+    )
+    result["revision"] = commit
+    result["copies"].append(local)
+    if local["state"] not in (NARROW_NARROWED, NARROW_UNCHANGED):
+        why = (
+            f"the copy on the control node was not narrowed ({local['reason']}), "
+            "and a node's copy is narrowed by sending it that one"
+        )
+        result["copies"].extend(_narrow_row(n, NARROW_SKIPPED, why) for n in peers)
+        return _finish()
+    resolve = _node_services(services)
+    for node in peers:
+        try:
+            row = _narrow_node(
+                model_id,
+                node,
+                str(commit),
+                manifest or {},
+                patterns,
+                keep or {},
+                resolve,
+                proceed,
+                notify,
+                lambda node=node: replicate_to_nodes(
+                    model_id,
+                    [node],
+                    ssh_user=ssh_user,
+                    client=client,
+                    revision=str(commit),
+                    services=services,
+                ),
+                ssh_user,
+            )
+        except LeadershipError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — one node never fails the rest
+            row = _narrow_row(node, NARROW_FAILED, _scrub_error(exc))
+        result["copies"].append(row)
+    return _finish()
+
+
+def _narrow_peers(nodes: list[str] | None) -> list[str]:
+    """The nodes named, without this machine and without repeats."""
+    from spark_pulse import tools
+
+    peers: list[str] = []
+    for node in nodes or []:
+        node = str(node or "").strip()
+        if not node or node in peers:
+            continue
+        try:
+            if tools.node_service.is_local_address(node):
+                continue
+        except Exception:  # noqa: BLE001 — cannot tell: a peer, and asked
+            pass
+        peers.append(node)
+    return peers
+
+
+def _narrow_local(
+    model_id: str,
+    patterns: list[str],
+    revision: str | None,
+    proceed: Callable[[], str | None] | None,
+    notify: Callable[[str, dict[str, Any]], None] | None,
+) -> tuple[
+    dict[str, Any],
+    str | None,
+    dict[str, dict[str, Any]] | None,
+    dict[str, dict[str, Any]] | None,
+]:
+    """Narrow this machine's copy. ``(row, commit, manifest, kept files)``."""
+    repo = str(local_repo_path(model_id))
+    if not os.path.isdir(repo):
+        row = _narrow_row("", NARROW_SKIPPED, "the control node holds no copy")
+        return row, None, None, None
+    commit = hub_cache.resolve_commit(repo, revision)
+    if commit is None:
+        row = _narrow_row(
+            "", NARROW_SKIPPED, "which revision the copy holds could not be told"
+        )
+        return row, None, None, None
+    manifest = hub_cache.read_manifest(repo, commit)
+    if manifest is None:
+        row = _narrow_row(
+            "",
+            NARROW_SKIPPED,
+            f"the copy has no readable manifest for {commit}, so nothing says "
+            "which files the patterns keep",
+        )
+        return row, commit, None, None
+    keep = hub_cache.filter_manifest(manifest, patterns)
+    if not keep:
+        row = _narrow_row(
+            "",
+            NARROW_SKIPPED,
+            f"the patterns ({', '.join(patterns)}) match no file of {commit}; "
+            "nothing was deleted",
+        )
+        return row, commit, manifest, None
+
+    marker = hub_cache.read_marker(repo)
+    interrupted = isinstance(marker, dict) and bool(
+        marker.get(hub_cache.MARKER_NARROWING)
+    )
+    if (
+        isinstance(marker, dict)
+        and str(marker.get("revision") or "") == commit
+        and _same_filter(hub_cache.marker_patterns(marker, commit), patterns)
+        and not interrupted
+    ):
+        return _narrow_row("", NARROW_UNCHANGED), commit, manifest, keep
+
+    report = hub_cache.verify_snapshot(repo, commit)
+    if report["state"] != hub_cache.STATE_VERIFIED or report["evidence"] not in (
+        hub_cache.EVIDENCE_MANIFEST,
+        hub_cache.EVIDENCE_HASHES,
+    ):
+        row = _narrow_row(
+            "",
+            NARROW_SKIPPED,
+            f"the copy is {report['state']} ({report['reason']}); only a "
+            "verified copy is narrowed",
+        )
+        return row, commit, manifest, keep
+    held = (
+        hub_cache.filter_manifest(manifest, report.get("allow_patterns"))
+        if report.get("filtered")
+        else manifest
+    )
+    lacking = sorted(set(keep) - set(held))
+    if lacking:
+        row = _narrow_row(
+            "",
+            NARROW_SKIPPED,
+            f"the copy was made with a filter that leaves out {len(lacking)} "
+            f"file(s) the patterns keep ({lacking[0]}); download the model "
+            "again first",
+        )
+        return row, commit, manifest, keep
+
+    payload = hub_cache.marker_payload(
+        model_id,
+        commit,
+        {
+            "bytes_present": hub_cache.manifest_bytes(keep),
+            "files_present": len(keep),
+            "evidence": report["evidence"],
+        },
+        source=_control_hostname(),
+        allow_patterns=patterns,
+    )
+    going = len(held) - len(keep)
+    if not going and not interrupted:
+        # Nothing to delete: the filter is recorded so the next start reads
+        # one marker, and no event says a copy was narrowed.
+        hub_cache.write_marker(repo, payload)
+        return _narrow_row("", NARROW_UNCHANGED), commit, manifest, keep
+
+    reason = proceed() if proceed is not None else None
+    if reason:
+        return _narrow_row("", NARROW_SKIPPED, reason), commit, manifest, keep
+    row = _narrow_row("", NARROW_NARROWED)
+    if notify is not None:
+        notify("started", dict(row, bytes_expected=_bytes_going(held, keep)))
+    try:
+        # The filter first: a copy interrupted between two files is then a
+        # filtered copy with files left over, which the next run finishes,
+        # and never a partial one.
+        hub_cache.write_marker(repo, {**payload, hub_cache.MARKER_NARROWING: True})
+        removed = hub_cache.narrow_snapshot(repo, commit, set(keep))
+        hub_cache.write_marker(repo, payload)
+    except Exception as exc:  # noqa: BLE001 — the copy stays; the caller is told
+        row = _narrow_row("", NARROW_FAILED, _scrub_error(exc))
+    else:
+        row["freed_bytes"] = int(removed["freed_bytes"])
+        row["files_removed"] = len(removed["removed"])
+        if removed["shared"]:
+            row["reason"] = (
+                f"{len(removed['shared'])} file(s) share their bytes with "
+                "another revision, which keeps them"
+            )
+    if notify is not None:
+        notify("finished", dict(row))
+    return row, commit, manifest, keep
+
+
+def _bytes_going(held: dict[str, dict[str, Any]], keep: dict[str, Any]) -> int:
+    return hub_cache.manifest_bytes(held) - hub_cache.manifest_bytes(keep)
+
+
+def _narrow_node(
+    model_id: str,
+    node: str,
+    commit: str,
+    manifest: dict[str, dict[str, Any]],
+    patterns: list[str],
+    keep: dict[str, dict[str, Any]],
+    resolve: Callable[[Any], Any],
+    proceed: Callable[[], str | None] | None,
+    notify: Callable[[str, dict[str, Any]], None] | None,
+    send: Callable[[], dict[str, Any]],
+    ssh_user: str | None = None,
+) -> dict[str, Any]:
+    """Narrow one node's copy by removing it and sending the kept files back."""
+    from spark_pulse import tools
+
+    remote_dir = node_repo_dir(model_id, node)
+    try:
+        service = resolve(tools.node_service.node_for(node, ssh_user=ssh_user or ""))
+        listing = service.list_snapshot(remote_dir, commit, False)
+    except LeadershipError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — a node that cannot be asked
+        return _narrow_row(
+            node, NARROW_SKIPPED, f"the node could not be asked ({_scrub_error(exc)})"
+        )
+    if not listing.present:
+        return _narrow_row(node, NARROW_SKIPPED, f"the node holds no copy of {commit}")
+    recorded = _node_marker_patterns(getattr(listing, "marker_json", ""), commit)
+    if _same_filter(recorded, patterns):
+        return _narrow_row(node, NARROW_UNCHANGED)
+    files = _listed_files(listing)
+    report = hub_cache.verify_listing(
+        files,
+        commit=commit,
+        present=True,
+        manifest=manifest,
+        require_manifest=True,
+        allow_patterns=recorded,
+    )
+    if report["state"] != hub_cache.STATE_VERIFIED:
+        return _narrow_row(
+            node,
+            NARROW_SKIPPED,
+            f"its copy is {report['state']} ({report['reason']}); only a "
+            "verified copy is narrowed. Deleting the model from this node "
+            "lets the next deploy send it the narrowed copy",
+        )
+    held = (
+        hub_cache.filter_manifest(manifest, recorded)
+        if report.get("filtered")
+        else manifest
+    )
+    lacking = sorted(set(keep) - set(held))
+    if lacking:
+        return _narrow_row(
+            node,
+            NARROW_SKIPPED,
+            f"its copy was made with a filter that leaves out {len(lacking)} "
+            f"file(s) the patterns keep ({lacking[0]})",
+        )
+    if len(held) == len(keep):
+        return _narrow_row(node, NARROW_UNCHANGED)
+    # Removing the repository takes every revision in it, and the agent lists
+    # one revision at a time: the count of entries under ``snapshots/`` equals
+    # this revision's only when no other revision has a file there.
+    try:
+        scanned = service.scan_cache([f"{remote_dir}/snapshots"]).dirs[0]
+        alone = (
+            bool(scanned.exists)
+            and not scanned.error
+            and not scanned.truncated
+            and int(scanned.files) == len(listing.files)
+        )
+    except LeadershipError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — cannot tell is not "alone"
+        logger.warning("could not scan %s on %s: %s", remote_dir, node, exc)
+        alone = False
+    if not alone:
+        return _narrow_row(
+            node,
+            NARROW_SKIPPED,
+            "the node holds files of another revision of it (or could not "
+            "say), and narrowing a node removes its whole copy first",
+        )
+    reason = proceed() if proceed is not None else None
+    if reason:
+        return _narrow_row(node, NARROW_SKIPPED, reason)
+
+    freed = max(0, int(listing.bytes_present) - hub_cache.manifest_bytes(keep))
+    row = _narrow_row(node, NARROW_NARROWED)
+    if notify is not None:
+        notify("started", dict(row, bytes_expected=freed))
+    try:
+        row = _replace_node_copy(
+            node, service, remote_dir, send, freed, len(held), keep
+        )
+    except LeadershipError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        row = _narrow_row(node, NARROW_FAILED, _scrub_error(exc))
+    if notify is not None:
+        notify("finished", dict(row))
+    return row
+
+
+def _replace_node_copy(
+    node: str,
+    service: Any,
+    remote_dir: str,
+    send: Callable[[], dict[str, Any]],
+    freed: int,
+    files_held: int,
+    keep: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    removal = service.remove_snapshot(remote_dir, "")
+    if not removal.removed:
+        return _narrow_row(node, NARROW_FAILED, "the node did not remove its copy")
+    left_behind = str(getattr(removal, "left_behind", "") or "")
+    gone = (
+        "the node's copy was removed and the files to keep could not be sent "
+        "back ({}); the node holds no copy now, and the next deploy on it "
+        "copies the kept files before it starts"
+    )
+    try:
+        sent = send()
+    except LeadershipError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — every way a copy cannot start
+        return _narrow_row(node, NARROW_FAILED, gone.format(_scrub_error(exc)))
+    answer = next(iter(sent.get("results") or []), {})
+    if not answer.get("ok"):
+        error = answer.get("error") or answer.get("reason") or "no answer"
+        return _narrow_row(node, NARROW_FAILED, gone.format(error))
+    if left_behind:
+        # The entry was a link to another disk: the agent unlinks it and
+        # leaves what it named, so nothing was freed there.
+        return _narrow_row(
+            node,
+            NARROW_NARROWED,
+            f"the node's copy was a link; its files are still at {left_behind} "
+            "and are the operator's to delete",
+            files_removed=files_held - len(keep),
+        )
+    return _narrow_row(
+        node, NARROW_NARROWED, freed_bytes=freed, files_removed=files_held - len(keep)
+    )
