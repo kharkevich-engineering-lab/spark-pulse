@@ -338,3 +338,134 @@ def test_a_failed_marker_write_still_returns_the_stored_copy(hub, monkeypatch):
     monkeypatch.setattr(models_tool.hub_cache, "write_marker", boom)
     found = models_tool._fetch_manifest_once("acme/standby", "n9", None)
     assert found is not None and found[0] == COMMIT
+
+
+HELD = "a" * 40
+
+
+def _held_here(monkeypatch, patterns):
+    """This machine holds ``HELD`` with no manifest in its cache entry."""
+    monkeypatch.setattr(
+        models_tool.hub_cache,
+        "verify_snapshot",
+        lambda repo, revision=None, deep=False: {
+            "state": "verified",
+            "revision": HELD,
+            "evidence": "structure",
+            "allow_patterns": patterns,
+        },
+    )
+    monkeypatch.setattr(
+        models_tool, "get_source", lambda name=None: dict(SOURCE, type="hf_hub")
+    )
+    models_tool._manifest_fetches.clear()
+
+
+def test_a_node_is_judged_by_the_revision_held_here_not_the_hubs_head(hub, monkeypatch):
+    """The hub has moved on; the nodes were sent what this machine holds."""
+    _held_here(monkeypatch, None)
+    hub["info"].sha = HELD
+    asked = []
+    real = models_tool._hub_manifest
+
+    def counted(model, source, revision, patterns):
+        asked.append(revision)
+        return real(model, source, revision, patterns)
+
+    monkeypatch.setattr(models_tool, "_hub_manifest", counted)
+    listing = _listing([("config.json", 10), ("m.gguf", 90)])
+    listing.revision = HELD
+    node = _presence_with(listing, monkeypatch)["nodes"][0]
+    assert asked == [HELD]
+    assert node["state"] == "verified"
+    assert node["revision"] == HELD
+
+
+def test_the_filter_known_here_is_kept_when_the_manifest_is_fetched(hub, monkeypatch):
+    """A filtered copy here, the same files there, no marker on the node."""
+    _held_here(monkeypatch, ["*.gguf"])
+    hub["info"].sha = HELD
+    listing = _listing([("m.gguf", 90)])
+    listing.revision = HELD
+    node = _presence_with(listing, monkeypatch)["nodes"][0]
+    assert node["state"] == "verified"
+
+
+def test_a_stored_manifest_of_another_revision_is_not_the_one_judged_by(
+    hub, monkeypatch
+):
+    """The store holds the hub's newer head for this node from an earlier ask."""
+    models_tool._manifest_fetches.clear()
+    monkeypatch.setattr(
+        models_tool, "get_source", lambda name=None: dict(SOURCE, type="hf_hub")
+    )
+    # An earlier presence, before this machine held anything, stored the hub's
+    # head: a revision with a file the held one does not have.
+    hub["info"] = _info(
+        [
+            ("config.json", 10, "e" * 40, ""),
+            ("m.gguf", 90, "f" * 40, SHA),
+            ("added-later.bin", 5, "9" * 40, ""),
+        ]
+    )
+    _presence_with(_listing([("config.json", 10)]), monkeypatch)
+    assert models_tool._stored_copy("acme/standby", "n9", None)[0] == COMMIT
+
+    _held_here(monkeypatch, None)
+    hub["info"] = _info(
+        [("config.json", 10, "e" * 40, ""), ("m.gguf", 90, "f" * 40, SHA)]
+    )
+    hub["info"].sha = HELD
+    listing = _listing([("config.json", 10), ("m.gguf", 90)])
+    listing.revision = HELD
+    node = _presence_with(listing, monkeypatch)["nodes"][0]
+    assert node["revision"] == HELD
+    assert node["state"] == "verified"
+
+
+def test_a_revision_the_hub_no_longer_has_is_judged_by_another_copys_manifest(
+    hub, monkeypatch
+):
+    """The repository's history was rewritten; the control node's store has it."""
+    _held_here(monkeypatch, ["*.gguf"])
+    # the manifest of HELD, stored for the copy on another machine
+    hub["info"].sha = HELD
+    fetched = models_tool._hub_manifest(
+        "acme/standby", dict(SOURCE, type="hf_hub"), HELD, None
+    )
+    models_tool._store_manifest("acme/standby", HELD, "", fetched["trees"], "control")
+    # and the hub now refuses the revision
+    hub["info"] = RuntimeError("404 Revision Not Found")
+    listing = _listing([("m.gguf", 90)])
+    listing.revision = HELD
+    node = _presence_with(listing, monkeypatch)["nodes"][0]
+    assert node["state"] == "verified"
+    assert node["revision"] == HELD
+
+
+def test_without_any_stored_manifest_a_vanished_revision_stays_unverifiable(
+    hub, monkeypatch
+):
+    _held_here(monkeypatch, None)
+    hub["info"] = RuntimeError("404 Revision Not Found")
+    listing = _listing([("m.gguf", 90)])
+    listing.revision = HELD
+    node = _presence_with(listing, monkeypatch)["nodes"][0]
+    assert node["state"] != "verified"
+
+
+def test_the_filter_is_read_from_the_marker_beside_a_copy_with_no_manifest(
+    hub, monkeypatch
+):
+    """The report of a copy with no manifest names no filter; its marker does."""
+    _held_here(monkeypatch, None)
+    monkeypatch.setattr(
+        models_tool.hub_cache,
+        "read_marker",
+        lambda repo: {"revision": HELD, "allow_patterns": ["*.gguf"]},
+    )
+    hub["info"].sha = HELD
+    listing = _listing([("m.gguf", 90)])
+    listing.revision = HELD
+    node = _presence_with(listing, monkeypatch)["nodes"][0]
+    assert node["state"] == "verified"
