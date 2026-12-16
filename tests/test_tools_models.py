@@ -27,6 +27,16 @@ from spark_pulse.tools.ssh import (  # noqa: E402
 # ── Fixtures ─────────────────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _no_hub_manifest(monkeypatch):
+    """A finished download asks the hub for its manifest; no test goes there."""
+
+    def _offline(*_args, **_kwargs):
+        raise models_tool.ManifestError("no hub in tests")
+
+    monkeypatch.setattr(models_tool, "_hub_manifest", _offline)
+
+
 class _RecordingSSHClient(SSHClient):
     """SSH double that records calls instead of touching the network."""
 
@@ -644,6 +654,64 @@ class TestDownloadJobs:
             _wait_for(job["id"], ("completed", "failed"))
 
         assert models_tool.hub_cache.read_marker(str(repo)) is None
+
+    @pytest.mark.parametrize("patterns", [None, ["*.gguf"]])
+    def test_a_download_keeps_the_manifest_of_the_whole_revision(
+        self, hf_home, patterns
+    ):
+        """Without it no agent can copy the model and no node copy verifies."""
+        commit = "a" * 40
+        repo = hf_home / "hub" / "models--acme--plain-7b"
+        snapshot = repo / "snapshots" / commit
+        snapshot.mkdir(parents=True, exist_ok=True)
+        asked = []
+
+        def _manifest(model, source, revision, allow_patterns):
+            asked.append((model, revision, allow_patterns))
+            files = {
+                name: {"size": 10, "blob_id": "b" * 40}
+                for name in ("model.gguf", "README.md")
+            }
+            return {"commit": commit, "trees": {"format_version": 1, "files": files}}
+
+        def _fetch(**kwargs):
+            path = snapshot / kwargs["filename"]
+            path.write_bytes(b"g" * 10)
+            return str(path)
+
+        with (
+            patch.object(
+                models_tool,
+                "_plan_files",
+                return_value=[{"path": "model.gguf", "size": 10}],
+            ),
+            patch.object(models_tool, "_hub_manifest", side_effect=_manifest),
+            patch("huggingface_hub.hf_hub_download", side_effect=_fetch),
+        ):
+            job = models_tool.start_download("acme/plain-7b", allow_patterns=patterns)
+            done = _wait_for(job["id"], ("completed", "failed"))
+
+        assert done["status"] == "completed"
+        assert asked == [("acme/plain-7b", commit, None)]
+        held = models_tool.hub_cache.read_manifest(str(repo), commit)
+        assert sorted(held) == ["README.md", "model.gguf"]
+
+    def test_a_hub_that_does_not_answer_leaves_the_download_completed(self, hf_home):
+        commit = "a" * 40
+        repo = hf_home / "hub" / "models--acme--plain-7b"
+        with (
+            patch.object(
+                models_tool, "_plan_files", return_value=[{"path": "m.gguf", "size": 1}]
+            ),
+            patch(
+                "huggingface_hub.hf_hub_download",
+                return_value=str(repo / "snapshots" / commit / "m.gguf"),
+            ),
+        ):
+            job = models_tool.start_download("acme/plain-7b")
+            done = _wait_for(job["id"], ("completed", "failed"))
+        assert done["status"] == "completed"
+        assert models_tool.hub_cache.read_manifest(str(repo), commit) is None
 
     def test_cancel_unknown_job(self):
         assert models_tool.cancel_download("nope") is None
