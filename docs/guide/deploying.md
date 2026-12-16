@@ -8,7 +8,8 @@ flowchart TD
   P --> F{"Pre-flight<br/>per node"}
   F -->|blocked| X["Refused, with the reason<br/>and what to do about it"]
   F -->|"passes, or you skip it"| C["Create the record"]
-  C --> G["Start every rank<br/>through its node's agent"]
+  C --> W["Pull the image, copy the model<br/>to each node that lacks them"]
+  W --> G["Start every rank<br/>through its node's agent"]
   G --> S["Running<br/>· ranks · metrics · log"]
 ```
 
@@ -18,7 +19,9 @@ flowchart TD
 
 **Pre-flight** then asks each node the questions a deploy would otherwise discover the hard way: is Docker there, is the image there, is the port free, is there disk, is there memory. A *blocked* verdict refuses the create — every condition it blocks on is one the deploy would hit anyway, minutes later, with a container already pulled and a worse error. **Deploy anyway** (`skip_preflight` in the API) is there for when you have judged the report wrong.
 
-A pre-flight is honest about the difference between a wait and a failure: an image that is not on a node yet is a **delay**, not a block, and the report says how many bytes have to move first.
+A pre-flight is honest about the difference between a wait and a failure: an image that is not on a node yet is a **delay**, not a block, and the report says how many bytes have to move first. A model the control node holds and another node of the run lacks is the same kind of delay, and the report says the deploy copies it.
+
+**What a node lacks is fetched before anything starts.** The engine image is pulled on each node that does not have it, and then the model, and any repository the recipe's `downloads` names, is copied from the control node to each node of the run without a verified copy ([replication](models.md#replicating-to-other-nodes)). Both happen in the background: the create returns at once, the run reads *Pulling*, and its timeline names what is moving. Only then are the ranks created. If the copy fails the run ends in *error* with the repository, the node and the reason, and no rank was started.
 
 ## Ports
 
@@ -112,7 +115,7 @@ downloads:
 
 A deploy holds each of these to the rule the model is held to: present when the control plane's catalogue has it, or when every node of the run does. If one is missing the create comes back with the same `detail.missing_model`, naming that repository, and **Download and deploy** fetches everything that is missing: the model if it is not here, and each missing repository narrowed to its patterns. The deployment waits for all of the downloads; if one fails or is cancelled, nothing is deployed and the record says why. The plan lists them as `downloads`, each with `present` and the nodes that lack it, while `model_present` stays the model's own answer.
 
-The control plane only puts the files on the nodes. They land in the Hugging Face cache, which every engine container already mounts, and the engine finds them there by repository id as it finds the model. A recipe's disk size on the Recipes page counts them.
+The control plane only puts the files on the nodes. A repository the control node holds is copied to each node of the run that lacks it when the run is deployed, as the model is. They land in the Hugging Face cache, which every engine container already mounts, and the engine finds them there by repository id as it finds the model. A recipe's disk size on the Recipes page counts them.
 
 ## One machine or several
 
