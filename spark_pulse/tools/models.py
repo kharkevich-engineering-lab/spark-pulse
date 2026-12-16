@@ -1234,10 +1234,33 @@ def _download_plan(
     return snapshot or str(hub_dir() / repo_dir_name(job["model"]))
 
 
-def _record_download(job: dict[str, Any], snapshot_path: str) -> None:
-    """Record an ``allow_patterns`` download beside the cache entry it made.
+def _keep_hub_manifest(
+    job: dict[str, Any], source: dict[str, Any], repo: str, commit: str
+) -> None:
+    """Put the revision's manifest into the entry a download just made.
 
-    Only a filtered one. A download of the whole revision needs no marker:
+    Files fetched one by one (:func:`_download_plan`) leave no
+    ``trees/<commit>.json``; only ``snapshot_download`` writes it. Without it
+    the copy to another node has no hashes to check against and goes over SSH,
+    and a node's copy is never ``verified``. The bytes have landed, so a hub
+    that does not answer now is a line in the log and not a failed download.
+    """
+    if hub_cache.read_manifest(repo, commit) is not None:
+        return
+    try:
+        manifest = _hub_manifest(str(job["model"]), source, commit, None)
+        _write_manifest(Path(repo), commit, manifest["trees"])
+    except (ManifestError, OSError) as exc:
+        logger.warning("could not keep the manifest of %s: %s", job["model"], exc)
+
+
+def _record_download(
+    job: dict[str, Any], snapshot_path: str, source: dict[str, Any]
+) -> None:
+    """Record a finished download beside the cache entry it made.
+
+    The manifest always (:func:`_keep_hub_manifest`), the marker only for an
+    ``allow_patterns`` download. The whole revision needs no marker:
     the manifest already says what should be there. A filtered one is a
     deliberate subset — one GGUF quantisation out of nine — and nothing on
     disk said so, so the verifier counted the eight nobody asked for as
@@ -1252,6 +1275,7 @@ def _record_download(job: dict[str, Any], snapshot_path: str) -> None:
         commit = hub_cache.resolve_commit(repo, job.get("revision") or None) or ""
     if not commit:
         return
+    _keep_hub_manifest(job, source, repo, commit)
     if not patterns:
         _forget_filter(repo, commit)
         return
@@ -1332,7 +1356,7 @@ def _run_download(
         # reads the snapshot next, and a filtered download read before its
         # filter is recorded is judged against the whole revision (partial).
         latest = get_download(job_id) or job
-        _record_download({**latest, "bytes_done": done}, str(path))
+        _record_download({**latest, "bytes_done": done}, str(path), source)
         finished = _set_job(
             job_id,
             status="completed",
