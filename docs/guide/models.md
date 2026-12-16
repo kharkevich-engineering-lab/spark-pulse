@@ -70,6 +70,8 @@ keep_after_start:
 
 A copy narrowed this way is recorded as a filtered download is: its marker names the patterns for the revision, presence reads **verified** (filtered) here and on the nodes, replication ships exactly the kept files, and a deploy still finds the model present. It is the same state a download with patterns leaves, reached by deleting instead of by not fetching. Deleting the same files by hand does not do this: the copy then reads *partial* for good.
 
+A copy is judged by the files on disk against the revision's file list, not by its marker alone. A copy that holds every file is whole even when an earlier one-file download left a marker naming less, and it is narrowed as a whole copy. An older download kept no file list inside the copy; the one the control plane stored for the same revision is used, and is written into the copy when it is narrowed. With no file list anywhere, nothing is deleted.
+
 What is removed, exactly:
 
 - only files of one revision, the one the control node's copy is at (`refs/main`), and only those the revision's manifest lists and no pattern matches;

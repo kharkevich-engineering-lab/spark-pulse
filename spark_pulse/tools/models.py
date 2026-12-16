@@ -1449,14 +1449,19 @@ def _store_manifest(
     the copy (``scope``: a node id, or the control plane) and the revision.
     """
     repo = store_repo(model, scope)
-    (repo / "trees").mkdir(parents=True, exist_ok=True)
+    _write_manifest(repo, commit, trees)
     (repo / "refs").mkdir(parents=True, exist_ok=True)
-    (repo / "trees" / f"{commit}.json").write_text(
-        json.dumps(trees, indent=1), encoding="utf-8"
-    )
     if ref:
         (repo / "refs" / ref).parent.mkdir(parents=True, exist_ok=True)
         (repo / "refs" / ref).write_text(commit, encoding="utf-8")
+
+
+def _write_manifest(repo: Path, commit: str, trees: dict[str, Any]) -> None:
+    """Write ``trees/<commit>.json`` under ``repo``, in the hub cache's format."""
+    (repo / "trees").mkdir(parents=True, exist_ok=True)
+    (repo / "trees" / f"{commit}.json").write_text(
+        json.dumps(trees, indent=1), encoding="utf-8"
+    )
 
 
 def _run_node_download(job_id: str, source: dict[str, Any], target: Any) -> None:
@@ -3538,13 +3543,13 @@ def _narrow_local(
             "", NARROW_SKIPPED, "which revision the copy holds could not be told"
         )
         return row, None, None, None
-    manifest = hub_cache.read_manifest(repo, commit)
+    manifest, in_entry = _narrow_manifest(model_id, repo, commit)
     if manifest is None:
         row = _narrow_row(
             "",
             NARROW_SKIPPED,
-            f"the copy has no readable manifest for {commit}, so nothing says "
-            "which files the patterns keep",
+            f"no manifest for {commit} is held, in the copy or in the control "
+            "plane's own store, so nothing says which files the patterns keep",
         )
         return row, commit, None, None
     keep = hub_cache.filter_manifest(manifest, patterns)
@@ -3564,34 +3569,31 @@ def _narrow_local(
     ):
         return _narrow_row("", NARROW_UNCHANGED), commit, manifest, keep
 
-    report = hub_cache.verify_snapshot(repo, commit)
-    if report["state"] != hub_cache.STATE_VERIFIED or report["evidence"] not in (
-        hub_cache.EVIDENCE_MANIFEST,
-        hub_cache.EVIDENCE_HASHES,
-    ):
-        row = _narrow_row(
-            "",
-            NARROW_SKIPPED,
-            f"the copy is {report['state']} ({report['reason']}); only a "
-            "verified copy is narrowed",
-        )
-        return row, commit, manifest, keep
-    held = (
-        hub_cache.filter_manifest(manifest, report.get("allow_patterns"))
-        if report.get("filtered")
-        else manifest
+    recorded = hub_cache.marker_patterns(marker, commit)
+    held, refusal = _held_files(
+        manifest,
+        keep,
+        recorded,
+        lambda allow: hub_cache.verify_against(
+            repo, commit, manifest, allow_patterns=allow
+        ),
     )
-    lacking = sorted(set(keep) - set(held))
-    if lacking:
-        row = _narrow_row("", NARROW_SKIPPED, _filter_lacks(lacking))
-        return row, commit, manifest, keep
+    if held is None:
+        return _narrow_row("", NARROW_SKIPPED, refusal), commit, manifest, keep
 
-    payload = _narrow_marker(model_id, commit, keep, patterns, report["evidence"])
+    payload = _narrow_marker(
+        model_id, commit, keep, patterns, hub_cache.EVIDENCE_MANIFEST
+    )
     going = len(held) - len(keep)
     if not going and not interrupted:
         # Nothing to delete: the filter is recorded so the next start reads
         # one marker, and no event says a copy was narrowed.
-        hub_cache.write_marker(repo, payload)
+        try:
+            _keep_manifest(repo, commit, manifest, in_entry)
+            hub_cache.write_marker(repo, payload)
+        except OSError as exc:
+            row = _narrow_row("", NARROW_FAILED, _scrub_error(exc))
+            return row, commit, manifest, keep
         return _narrow_row("", NARROW_UNCHANGED), commit, manifest, keep
 
     reason = proceed() if proceed is not None else None
@@ -3604,6 +3606,7 @@ def _narrow_local(
         # The filter first: a copy interrupted between two files is then a
         # filtered copy with files left over, which the next run finishes,
         # and never a partial one.
+        _keep_manifest(repo, commit, manifest, in_entry)
         hub_cache.write_marker(repo, {**payload, hub_cache.MARKER_NARROWING: True})
         removed = hub_cache.narrow_snapshot(repo, commit, set(keep))
         hub_cache.write_marker(repo, payload)
@@ -3620,6 +3623,80 @@ def _narrow_local(
     if notify is not None:
         notify("finished", dict(row))
     return row, commit, manifest, keep
+
+
+def _narrow_manifest(
+    model_id: str, repo: str, commit: str
+) -> tuple[dict[str, dict[str, Any]] | None, bool]:
+    """``(manifest, whether the copy itself holds it)`` for this machine's copy.
+
+    The copy's own ``trees/<commit>.json`` first. An older download, and a
+    filtered one, left none there, while the control plane kept the same
+    revision's manifest in its store (for this copy or for a node's): a
+    manifest is the revision's file list whichever machine it was stored for
+    (:func:`_stored_manifest_of`). The hub is never asked on the way to a
+    deletion; with no manifest anywhere there is nothing to narrow by.
+    """
+    manifest = hub_cache.read_manifest(repo, commit)
+    if manifest is not None:
+        return manifest, True
+    return _stored_manifest_of(model_id, commit), False
+
+
+def _keep_manifest(
+    repo: str, commit: str, manifest: dict[str, dict[str, Any]], in_entry: bool
+) -> None:
+    """Put the manifest a copy was narrowed by into the copy, when it had none.
+
+    A narrowed copy is judged by its filter over its manifest from then on:
+    by the verifier, by presence and by a pull to another node, all of which
+    read ``trees/<commit>.json`` out of the entry. Written with the store's
+    own writer, in the hub cache's format, before the marker.
+    """
+    if in_entry:
+        return
+    _write_manifest(
+        Path(repo),
+        commit,
+        {"format_version": hub_cache.TREE_CACHE_FORMAT_VERSION, "files": manifest},
+    )
+
+
+def _held_files(
+    manifest: dict[str, dict[str, Any]],
+    keep: dict[str, dict[str, Any]],
+    recorded: list[str] | None,
+    verify: Callable[[list[str] | None], dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]] | None, str]:
+    """``(the files a copy verifiably holds, "")``, or ``(None, why not)``.
+
+    ``verify(filter)`` judges the copy against the manifest narrowed by a
+    filter, ``None`` for the whole revision. The whole revision is asked
+    first, whatever the copy's marker says: a marker can name a filter
+    narrower than what is on disk (a one-file download made after the whole
+    revision was already here), and such a copy is whole. Only when it is not
+    whole does the marker's own filter decide, and then every file to keep has
+    to be inside it.
+    """
+    whole = verify(None)
+    if whole["state"] == hub_cache.STATE_VERIFIED:
+        return manifest, ""
+    if recorded is None:
+        return None, (
+            f"the copy is {whole['state']} ({whole['reason']}); only a "
+            "verified copy is narrowed"
+        )
+    report = verify(recorded)
+    if report["state"] != hub_cache.STATE_VERIFIED or not report.get("filtered"):
+        return None, (
+            f"the copy is {report['state']} ({report['reason']}); only a "
+            "verified copy is narrowed"
+        )
+    held = hub_cache.filter_manifest(manifest, recorded)
+    lacking = sorted(set(keep) - set(held))
+    if lacking:
+        return None, _filter_lacks(lacking)
+    return held, ""
 
 
 def _no_match(patterns: list[str], commit: str) -> str:
@@ -3700,7 +3777,7 @@ def narrow_pending(
     if not patterns or not os.path.isdir(repo):
         return unknown
     commit = hub_cache.resolve_commit(repo, revision)
-    manifest = hub_cache.read_manifest(repo, commit) if commit else None
+    manifest = _narrow_manifest(model_id, repo, commit)[0] if commit else None
     if commit is None or manifest is None:
         return unknown
     marker = hub_cache.read_marker(repo)
@@ -3713,6 +3790,11 @@ def narrow_pending(
     if not keep:
         return unknown
     held = hub_cache.filter_manifest(manifest, recorded) if recorded else manifest
+    if set(keep) - set(held):
+        # The marker names less than is to be kept: either it under-describes
+        # a whole copy, which is what the figure assumes, or the narrowing
+        # will be refused. The disk is not walked to tell a plan which.
+        held = manifest
     return {"pending": True, "bytes": max(0, _bytes_going(held, keep))}
 
 
@@ -3771,30 +3853,29 @@ def _narrow_node(
         return _narrow_row(node, NARROW_UNCHANGED, revision=commit)
     files = _listed_files(listing)
     filtered_by = recorded if recorded is not None else stored_patterns
-    report = hub_cache.verify_listing(
-        files,
-        commit=commit,
-        present=True,
-        manifest=manifest,
-        require_manifest=True,
-        allow_patterns=filtered_by,
+    # The listing and the manifest decide, not the marker alone: a node whose
+    # marker names a narrower filter while every file is there holds the
+    # whole revision.
+    held, refusal = _held_files(
+        manifest,
+        keep,
+        filtered_by,
+        lambda allow: hub_cache.verify_listing(
+            files,
+            commit=commit,
+            present=True,
+            manifest=manifest,
+            require_manifest=True,
+            allow_patterns=allow,
+        ),
     )
-    if report["state"] != hub_cache.STATE_VERIFIED:
-        return _narrow_row(
-            node,
-            NARROW_SKIPPED,
-            f"its copy is {report['state']} ({report['reason']}); only a "
-            "verified copy is narrowed. Deleting the model from this node "
-            "lets the next deploy send it the narrowed copy",
-        )
-    held = (
-        hub_cache.filter_manifest(manifest, filtered_by)
-        if report.get("filtered")
-        else manifest
-    )
-    lacking = sorted(set(keep) - set(held))
-    if lacking:
-        return _narrow_row(node, NARROW_SKIPPED, _filter_lacks(lacking))
+    if held is None:
+        if "filter that leaves out" not in refusal:
+            refusal += (
+                ". Deleting the model from this node lets the next deploy "
+                "send it the narrowed copy"
+            )
+        return _narrow_row(node, NARROW_SKIPPED, refusal)
     if len(held) == len(keep):
         return _narrow_row(node, NARROW_UNCHANGED, revision=commit)
     if _lacks_prune(node):

@@ -51,8 +51,7 @@ class PruningNodeService(LoopbackNodeService):
     The listing hands the node's marker over, as the agent's does. The prune
     does what the agent's does, in its order: refuse with nothing changed
     unless every kept path is there, write the marker, then remove the rest of
-    the revision and the blobs nothing links (:func:`hub_cache.
-    narrow_snapshot`, the same rules on the same layout). The Rust one is
+    the revision and the blobs no snapshot links. The Rust one is
     tested beside its source; this stands for it so the control plane's side
     is asserted over real files.
     """
@@ -95,11 +94,29 @@ class PruningNodeService(LoopbackNodeService):
         marker = repo / ".spark-pulse" / "replica.json"
         marker.parent.mkdir(exist_ok=True)
         marker.write_text(marker_json)
-        removed = hub_cache.narrow_snapshot(str(repo), revision, set(keep))
+        # As the agent does, and with no manifest: it is told what to keep.
+        going = [
+            p
+            for p in snapshot.rglob("*")
+            if not p.is_dir() and str(p.relative_to(snapshot)) not in keep
+        ]
+        for path in going:
+            path.unlink()
+        linked = {
+            p.resolve()
+            for p in (repo / "snapshots").rglob("*")
+            if p.is_symlink() and not p.is_dir()
+        }
+        freed = blobs = 0
+        for blob in (repo / "blobs").iterdir():
+            if blob.resolve() not in linked:
+                freed += blob.stat().st_size
+                blob.unlink()
+                blobs += 1
         return pb.SnapshotPruning(
-            files_removed=len(removed["removed"]),
-            blobs_removed=len(removed["removed"]) - len(removed["shared"]),
-            freed_bytes=removed["freed_bytes"],
+            files_removed=len(going),
+            blobs_removed=blobs,
+            freed_bytes=freed,
             files_kept=len(keep),
         )
 
@@ -408,6 +425,233 @@ class TestTheCopyOnTheControlNode:
         assert said[0][1]["bytes_expected"] == GONE_BYTES
         assert said[1][1]["freed_bytes"] == GONE_BYTES
         assert said[1][1]["state"] == models_tool.NARROW_NARROWED
+
+
+# ── A copy as older downloads left it ────────────────────────────────────────
+
+#: What a one-file download made after the whole revision was already here
+#: left on the marker: a filter far narrower than what is on disk.
+STALE = ["config.json"]
+
+
+def _strip_manifest(entry: Path) -> dict:
+    """Take ``trees/`` out of a cache entry, as an older download left it."""
+    import shutil
+
+    trees = json.loads((entry / "trees" / f"{SAMPLE_COMMIT}.json").read_text())
+    shutil.rmtree(entry / "trees")
+    return trees
+
+
+def _stale_marker(entry: Path) -> None:
+    hub_cache.write_marker(
+        str(entry),
+        {
+            "revision": SAMPLE_COMMIT,
+            "allow_patterns": STALE,
+            "files": 1,
+            "evidence": hub_cache.EVIDENCE_DOWNLOAD,
+        },
+    )
+
+
+@pytest.fixture
+def storeless(repo) -> Path:
+    """The control node's copy with no manifest in it, and none in the store."""
+    _strip_manifest(repo)
+    return repo
+
+
+@pytest.fixture
+def stored(repo) -> Path:
+    """The same copy, with the revision's manifest kept in the control plane's
+    store for *another* copy, as presence leaves it for a node."""
+    trees = _strip_manifest(repo)
+    models_tool._store_manifest(SAMPLE_MODEL, SAMPLE_COMMIT, "main", trees, "spark-2")
+    return repo
+
+
+class TestACopyWithNoManifestOfItsOwn:
+    def test_it_is_narrowed_by_the_manifest_the_store_holds_for_the_revision(
+        self, stored
+    ):
+        result = _narrow()
+
+        row = result["copies"][0]
+        assert row["state"] == models_tool.NARROW_NARROWED, row["reason"]
+        assert row["freed_bytes"] == GONE_BYTES
+        assert _snapshot_names(stored) == KEPT
+
+    def test_the_manifest_is_put_into_the_copy_with_the_filter(self, stored):
+        """From then on the verifier, presence and a pull read it there."""
+        _narrow()
+
+        assert hub_cache.read_manifest(str(stored), SAMPLE_COMMIT).keys() == (
+            SAMPLE_FILES.keys()
+        )
+        report = hub_cache.verify_snapshot(str(stored))
+        assert report["state"] == hub_cache.STATE_VERIFIED
+        assert report["evidence"] == hub_cache.EVIDENCE_MANIFEST
+        assert report["filtered"] is True
+        assert report["files_expected"] == len(KEPT)
+
+    def test_a_truncated_file_is_caught_by_that_manifest(self, stored):
+        """Judged against the stored manifest, not on structure alone."""
+        truncate(blob_for(stored, SAMPLE_COMMIT, "tokenizer.json"), 3)
+
+        result = _narrow()
+
+        row = result["copies"][0]
+        assert row["state"] == models_tool.NARROW_SKIPPED
+        assert "partial" in row["reason"]
+        assert _snapshot_names(stored) == set(SAMPLE_FILES)
+        assert not (stored / "trees").exists(), "a refused copy is left as it was"
+
+    def test_with_no_manifest_anywhere_nothing_is_deleted_and_the_hub_is_not_asked(
+        self, storeless
+    ):
+        with patch.object(
+            models_tool, "_hub_manifest", side_effect=AssertionError("asked the hub")
+        ):
+            result = _narrow()
+
+        row = result["copies"][0]
+        assert row["state"] == models_tool.NARROW_SKIPPED
+        assert "no manifest" in row["reason"]
+        assert _snapshot_names(storeless) == set(SAMPLE_FILES)
+
+    def test_a_second_narrowing_touches_nothing(self, stored):
+        _narrow()
+
+        with patch.object(
+            hub_cache, "narrow_snapshot", side_effect=AssertionError("deleted")
+        ):
+            again = _narrow()
+
+        assert again["copies"][0]["state"] == models_tool.NARROW_UNCHANGED
+
+    def test_the_plan_is_told_how_much_would_go(self, stored):
+        assert models_tool.narrow_pending(SAMPLE_MODEL, KEEP) == {
+            "pending": True,
+            "bytes": GONE_BYTES,
+        }
+        assert not (stored / "trees").exists(), "asking writes nothing"
+
+
+class TestAMarkerThatSaysLessThanTheCopyHolds:
+    def test_a_whole_copy_under_a_stale_narrower_marker_is_narrowed(self, repo):
+        """The files on disk and the manifest decide, not the marker alone."""
+        _stale_marker(repo)
+
+        result = _narrow()
+
+        row = result["copies"][0]
+        assert row["state"] == models_tool.NARROW_NARROWED, row["reason"]
+        assert row["freed_bytes"] == GONE_BYTES
+        assert _snapshot_names(repo) == KEPT
+
+    def test_the_new_marker_replaces_the_stale_one(self, repo):
+        _stale_marker(repo)
+
+        _narrow()
+
+        marker = hub_cache.read_marker(str(repo))
+        assert marker["allow_patterns"] == KEEP
+        assert marker["files"] == len(KEPT)
+        assert hub_cache.verify_snapshot(str(repo))["files_expected"] == len(KEPT)
+
+    def test_a_copy_that_is_not_whole_under_such_a_marker_is_still_left_alone(
+        self, repo
+    ):
+        _stale_marker(repo)
+        (repo / "snapshots" / SAMPLE_COMMIT / "tokenizer.json").unlink()
+
+        result = _narrow()
+
+        row = result["copies"][0]
+        assert row["state"] == models_tool.NARROW_SKIPPED
+        assert "filter that leaves out" in row["reason"]
+        assert GONE in _snapshot_names(repo)
+        assert hub_cache.read_marker(str(repo))["allow_patterns"] == STALE
+
+    def test_the_plan_figure_assumes_the_copy_is_whole(self, repo):
+        _stale_marker(repo)
+
+        assert models_tool.narrow_pending(SAMPLE_MODEL, KEEP) == {
+            "pending": True,
+            "bytes": GONE_BYTES,
+        }
+
+    def test_the_copy_the_cluster_holds_no_manifest_and_a_stale_marker(self, stored):
+        """Both at once: 49 files, no ``trees/``, a marker naming one file."""
+        _stale_marker(stored)
+
+        result = _narrow()
+
+        assert result["copies"][0]["state"] == models_tool.NARROW_NARROWED
+        assert _snapshot_names(stored) == KEPT
+        assert hub_cache.read_marker(str(stored))["allow_patterns"] == KEEP
+
+
+@requires_rsync
+class TestSuchACopyOnTheControlNodeAndOnANode:
+    @pytest.fixture
+    def as_on_the_cluster(self, repo, nodes):
+        """Control node and node both hold every file, neither holds a
+        manifest in its entry, and both carry the stale one-file marker."""
+        _replicate_whole(nodes, "n1")
+        trees = _strip_manifest(repo)
+        models_tool._store_manifest(
+            SAMPLE_MODEL, SAMPLE_COMMIT, "main", trees, "spark-2"
+        )
+        _stale_marker(repo)
+        there = nodes.node_repo("n1")
+        _strip_manifest(there)
+        _stale_marker(there)
+        return there
+
+    def test_both_copies_are_narrowed(self, repo, as_on_the_cluster, agents, pruned):
+        result = _narrow(nodes=["n1"], services=agents)
+
+        control, node = result["copies"]
+        assert control["state"] == models_tool.NARROW_NARROWED, control["reason"]
+        assert node["state"] == models_tool.NARROW_NARROWED, node["reason"]
+        assert node["freed_bytes"] == GONE_BYTES
+        assert pruned[0]["keep"] == sorted(KEPT)
+        assert _snapshot_names(repo) == KEPT
+        assert _snapshot_names(as_on_the_cluster) == KEPT
+
+    def test_presence_then_reads_both_verified_by_the_new_filter(
+        self, repo, as_on_the_cluster, agents
+    ):
+        _narrow(nodes=["n1"], services=agents)
+
+        answer = models_tool.presence(SAMPLE_MODEL, ["n1"], services=agents)
+
+        assert answer["revision"] == SAMPLE_COMMIT
+        assert answer["local"] is True
+        assert answer["local_state"] == hub_cache.STATE_VERIFIED
+        assert answer["local_filtered"] is True
+        assert answer["local_report"]["allow_patterns"] == KEEP
+        assert answer["local_report"]["files_expected"] == len(KEPT)
+        node = answer["nodes"][0]
+        assert node["state"] == hub_cache.STATE_VERIFIED
+        assert node["filtered"] is True
+        assert node["files_expected"] == len(KEPT)
+
+    def test_a_node_missing_a_file_under_its_stale_marker_is_left_alone(
+        self, repo, as_on_the_cluster, agents, pruned
+    ):
+        (as_on_the_cluster / "snapshots" / SAMPLE_COMMIT / "tokenizer.json").unlink()
+
+        result = _narrow(nodes=["n1"], services=agents)
+
+        control, node = result["copies"]
+        assert control["state"] == models_tool.NARROW_NARROWED
+        assert node["state"] == models_tool.NARROW_SKIPPED
+        assert "filter that leaves out" in node["reason"]
+        assert pruned == []
+        assert GONE in _snapshot_names(as_on_the_cluster)
 
 
 # ── The layout rules, on their own ───────────────────────────────────────────

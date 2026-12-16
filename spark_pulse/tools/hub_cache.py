@@ -437,6 +437,38 @@ def verify_snapshot(
     )
 
 
+def verify_against(
+    repo: str,
+    commit: str,
+    manifest: dict[str, dict[str, Any]],
+    *,
+    allow_patterns: list[str] | None = None,
+    deep: bool = False,
+) -> dict[str, Any]:
+    """Judge one revision of a cache entry against a manifest the caller holds.
+
+    :func:`verify_snapshot` reads the manifest out of the entry and the filter
+    off the entry's marker. Neither is always there to read, or to believe: an
+    older download left no ``trees/<commit>.json`` in the entry while the
+    control plane kept the same revision's manifest elsewhere, and a marker
+    can name a filter narrower than what is on disk (a one-file download made
+    after the whole revision was already here). This takes both from the
+    caller: ``manifest`` is the revision's file list wherever it was kept, and
+    ``allow_patterns`` the filter to judge by, ``None`` for the whole revision
+    whatever the marker says.
+    """
+    snapshot = os.path.join(repo, "snapshots", commit)
+    report = _blank_report(STATE_PARTIAL, "", commit)
+    report["marker"] = read_marker(repo)
+    if not os.path.isdir(snapshot):
+        report["state"] = STATE_ABSENT
+        report["reason"] = f"no snapshot directory for {commit}"
+        return report
+    return _verify_against_manifest(
+        manifest, snapshot, commit, report, deep, allow_patterns=allow_patterns
+    )
+
+
 def _apply_filter(
     manifest: dict[str, dict[str, Any]],
     allow_patterns: list[str] | None,
