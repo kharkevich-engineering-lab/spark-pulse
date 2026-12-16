@@ -837,6 +837,10 @@ impl Executor {
                         let removal = attempt!(blocking!(snapshots::remove(&req)));
                         return ok!(Outcome::Removal(removal));
                     }
+                    Op::PruneSnapshot(req) => {
+                        let pruning = attempt!(blocking!(snapshots::prune(&req)));
+                        return ok!(Outcome::SnapshotPruning(pruning));
+                    }
                     Op::TerminateProcess(req) => {
                         let termination = blocking!(processes::terminate(&req));
                         return ok!(Outcome::Termination(termination));
@@ -944,6 +948,10 @@ impl Executor {
             Op::RemoveSnapshot(req) => {
                 let removal = attempt!(blocking!(snapshots::remove(&req)));
                 ok!(Outcome::Removal(removal))
+            }
+            Op::PruneSnapshot(req) => {
+                let pruning = attempt!(blocking!(snapshots::prune(&req)));
+                ok!(Outcome::SnapshotPruning(pruning))
             }
             Op::TerminateProcess(req) => {
                 let termination = blocking!(processes::terminate(&req));

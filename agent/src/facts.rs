@@ -1019,6 +1019,8 @@ pub const CAPABILITIES: &[&str] = &[
     "hub_space",
     // `DownloadSnapshot.peer`: pull a snapshot from another node's listener (#313).
     "peer_pull",
+    // `PruneSnapshot`: cut one revision down to a list of kept files.
+    "prune_snapshot",
 ];
 
 /// Describe this machine. Never fails.

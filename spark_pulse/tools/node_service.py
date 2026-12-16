@@ -582,6 +582,7 @@ NODE_MACHINE_METHODS: tuple[str, ...] = (
     "get_node_stats",
     "list_snapshot",
     "remove_snapshot",
+    "prune_snapshot",
     "download_snapshot",
     "serve_snapshot",
     "stop_serve",
