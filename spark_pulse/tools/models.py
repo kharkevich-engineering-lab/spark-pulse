@@ -2903,6 +2903,26 @@ def _stored_copy(
     return commit, manifest, patterns
 
 
+def _stored_manifest_of(model: str, commit: str) -> dict[str, Any] | None:
+    """The manifest of ``commit`` from any copy's store, or ``None``.
+
+    A manifest is the revision's file list, the same whichever machine it was
+    stored for, so the one kept for another copy proves this one too. The
+    filter is not: it stays with the copy it narrowed. This is what is left
+    to judge by when the hub no longer has the revision (a repository whose
+    history was rewritten answers "revision not found" for it).
+    """
+    try:
+        scopes = sorted(p for p in manifest_store().iterdir() if p.is_dir())
+    except OSError:
+        return None
+    for scope in scopes:
+        found = hub_cache.read_manifest(str(scope / repo_dir_name(model)), commit)
+        if found is not None:
+            return found
+    return None
+
+
 def _fetch_manifest_once(
     model: str, scope: str, revision: str | None
 ) -> tuple[str, dict[str, Any], list[str] | None] | None:
@@ -2999,6 +3019,12 @@ def presence(
     # narrow it; a full copy known here keeps judging the node against the
     # full manifest.
     allow_patterns = local_report.get("allow_patterns")
+    if allow_patterns is None and commit:
+        # The report names the filter only when it had a manifest to narrow.
+        # The marker beside the copy records it either way, for this revision.
+        allow_patterns = hub_cache.marker_patterns(
+            hub_cache.read_marker(str(repo_path)), str(commit)
+        )
     local = (commit, manifest, require_manifest, allow_patterns)
     seen: dict[str, str] = {}
     # Where the *node* keeps it: ``~/…`` when this machine's cache is under its
@@ -3010,13 +3036,30 @@ def presence(
 
         commit, manifest, require_manifest, allow_patterns = local
         filter_unknown = False
+        # The revision to judge the node by: the one asked for, else the one
+        # this machine holds. A copy here whose manifest is not in the cache
+        # (a filtered download leaves none) still says which revision the
+        # nodes were sent; without it the store and the hub are asked for
+        # ``main``, and a repository that has moved since is then judged by a
+        # revision no machine holds.
+        held = revision or (str(commit) if commit else None)
+        # The filter this machine knows is the expectation there too; a
+        # manifest read from the store or fetched for the node must not
+        # replace it with "unknown".
+        known_patterns = allow_patterns
         if commit is None or manifest is None:
             # No copy on this machine: a model downloaded onto this node (#287)
             # left its manifest and marker in the store, keyed by the node.
             scope = _scope_of(node)
-            found = _stored_copy(model_id, scope, revision)
+            found = _stored_copy(model_id, scope, held)
             if found is not None:
                 commit, manifest, allow_patterns = found
+                if known_patterns is not None:
+                    allow_patterns = known_patterns
+            elif held and commit:
+                # Held here at a revision this node's store has no manifest
+                # for: the one stored for another copy is the same file list.
+                manifest = _stored_manifest_of(model_id, held)
             # Nothing stored: the copy is unverifiable, never judged against
             # nothing, and the hub is not asked until a node shows it has files.
             require_manifest = True
@@ -3031,9 +3074,11 @@ def presence(
         except Exception as exc:  # noqa: BLE001 — a node that cannot be asked
             return _presence_entry(node, None, error=str(exc)[:500])
         if (commit is None or manifest is None) and _listed_files(listing):
-            found = _fetch_manifest_once(model_id, _scope_of(node), revision)
+            found = _fetch_manifest_once(model_id, _scope_of(node), held)
             if found is not None:
                 commit, manifest, allow_patterns = found
+                if known_patterns is not None:
+                    allow_patterns = known_patterns
                 seen[node] = str(commit)
         if commit and manifest is not None and (local[0] is None or local[1] is None):
             filter_unknown = _filter_unknown(model_id, _scope_of(node), str(commit))
