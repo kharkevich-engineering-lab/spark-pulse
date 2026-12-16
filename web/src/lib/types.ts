@@ -583,7 +583,7 @@ export interface Settings {
   /** The `doctor:` block: the health sweep's interval. */
   doctor?: DoctorSettings;
   /** The `models:` block: where a model download runs. */
-  models?: { download_on?: string; replicate_via?: string };
+  models?: { download_on?: string; replicate_via?: string; narrow_after_start?: boolean };
   /** The `image_registry:` block: where the registry runs (`control`, `off`, a node id; empty is the default). */
   image_registry?: { host?: string };
   /** The `mod:` block. */

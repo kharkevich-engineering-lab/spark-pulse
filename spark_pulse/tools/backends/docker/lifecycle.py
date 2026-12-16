@@ -68,6 +68,7 @@ from spark_pulse.tools.backends.docker import (
     compaction,
     images,
     memory_gate,
+    narrowing,
     planning,
     replication,
     state,
@@ -1493,12 +1494,25 @@ def start(
             f"{plan_obj.recipe_id} is serving on port {plan_obj.port}",
             {"port": plan_obj.port, "readiness_url": plan_obj.readiness_url},
         )
-        return (
-            state._update_record(
-                dep_id, status="running", ready_at=state._now(), error_message=None
-            )
-            or record
+        ready = state._update_record(
+            dep_id, status="running", ready_at=state._now(), error_message=None
         )
+    _after_ready(plan_obj, ready)
+    return ready or record
+
+
+def _after_ready(plan_obj: state.DeployPlan, ready: dict[str, Any] | None) -> None:
+    """What follows the write of ``ready_at``, from both places it is written.
+
+    Called outside the lifecycle lock and only when that write landed (a
+    record deleted in the meantime answers ``None``). Today that is one thing:
+    a recipe that says which files of its model a run still reads has the
+    rest deleted, in the background (:mod:`narrowing`). Nothing here can
+    change the run or raise into it.
+    """
+    if ready is None or not ready.get("ready_at"):
+        return
+    narrowing.after_ready(plan_obj)
 
 
 def create_deployment(
@@ -1574,7 +1588,7 @@ def create_deployment(
         with _lifecycle_lock(dep_id):
             if _is_torn_down(dep_id):
                 return
-            state._update_record(
+            ready = state._update_record(
                 dep_id, status="running", ready_at=state._now(), error_message=None
             )
             state.publish_event(
@@ -1583,6 +1597,7 @@ def create_deployment(
                 f"{plan_obj.recipe_id} is serving on port {plan_obj.port}",
                 {"port": plan_obj.port},
             )
+        _after_ready(plan_obj, ready)
 
     if images._image_missing(services, plan_obj) or copies:
         record = persist_planned_record(plan_obj, "pulling")

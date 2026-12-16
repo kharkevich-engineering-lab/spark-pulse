@@ -1006,7 +1006,11 @@
     "replicateViaHint": "How a model reaches a node from another. Automatic uses the agents when both support it and falls back to SSH with a note; the others force one way.",
     "replicateViaAuto": "Automatic",
     "replicateViaPull": "Agents only",
-    "replicateViaRsync": "SSH (rsync)"
+    "replicateViaRsync": "SSH (rsync)",
+    "narrowAfterStart": "Delete files a run no longer reads",
+    "narrowAfterStartHint": "A recipe may list the files of its model a run still reads after its first start (keep_after_start). When allowed, the rest are deleted from the run's nodes and the control node once the run is ready. Forbidden deletes nothing, whatever a recipe says.",
+    "narrowAfterStartOn": "Allowed",
+    "narrowAfterStartOff": "Forbidden"
   },
   "mcp": {
     "status": "Server status",

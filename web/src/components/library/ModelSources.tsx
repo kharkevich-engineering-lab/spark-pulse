@@ -35,6 +35,7 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
   const [draft, setDraft] = useState<ModelSource[] | null>(null);
   const [downloadDraft, setDownloadDraft] = useState<string | null>(null);
   const [viaDraft, setViaDraft] = useState<string | null>(null);
+  const [narrowDraft, setNarrowDraft] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,11 +61,14 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
   const downloadOn = downloadDraft ?? savedDownloadOn;
   const savedVia = settings?.models?.replicate_via ?? "auto";
   const via = viaDraft ?? savedVia;
+  const savedNarrow = settings?.models?.narrow_after_start ?? true;
+  const narrow = narrowDraft ?? savedNarrow;
   const sourcesDirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(saved);
   const dirty =
     sourcesDirty ||
     (downloadDraft !== null && downloadDraft !== savedDownloadOn) ||
-    (viaDraft !== null && viaDraft !== savedVia);
+    (viaDraft !== null && viaDraft !== savedVia) ||
+    (narrowDraft !== null && narrowDraft !== savedNarrow);
   const peers = (nodes ?? []).filter((n) => !n.is_control_plane);
   // A saved `node:<id>` whose node has since been removed stays selectable, as
   // what it is, rather than the select silently showing another value.
@@ -80,15 +84,23 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
     setError(null);
     try {
       if (draft && sourcesDirty) await saveModelSources(draft);
-      const models: { download_on?: string; replicate_via?: string } = {};
+      const models: {
+        download_on?: string;
+        replicate_via?: string;
+        narrow_after_start?: boolean;
+      } = {};
       if (downloadDraft !== null && downloadDraft !== savedDownloadOn) {
         models.download_on = downloadDraft;
       }
       if (viaDraft !== null && viaDraft !== savedVia) models.replicate_via = viaDraft;
+      if (narrowDraft !== null && narrowDraft !== savedNarrow) {
+        models.narrow_after_start = narrowDraft;
+      }
       if (Object.keys(models).length > 0) await updateSettings({ models });
       setDraft(null);
       setDownloadDraft(null);
       setViaDraft(null);
+      setNarrowDraft(null);
       await Promise.all([refetch(), refetchSettings()]);
     } catch (e) {
       setError(e instanceof Error ? e.message : t("common.unknownError"));
@@ -187,6 +199,16 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
             <option value="rsync">{t("models.replicateViaRsync")}</option>
           </Select>
         </SettingRow>
+        <SettingRow label={t("models.narrowAfterStart")} hint={t("models.narrowAfterStartHint")}>
+          <Select
+            aria-label={t("models.narrowAfterStart")}
+            value={narrow ? "on" : "off"}
+            onChange={(e) => setNarrowDraft(e.target.value === "on")}
+          >
+            <option value="on">{t("models.narrowAfterStartOn")}</option>
+            <option value="off">{t("models.narrowAfterStartOff")}</option>
+          </Select>
+        </SettingRow>
       </SettingsSection>
 
       <SourcesSaveBar
@@ -198,6 +220,7 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
           setDraft(null);
           setDownloadDraft(null);
           setViaDraft(null);
+          setNarrowDraft(null);
           setError(null);
         }}
       />

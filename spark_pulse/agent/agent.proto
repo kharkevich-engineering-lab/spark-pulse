@@ -255,6 +255,7 @@ message Command {
     DownloadSnapshot download_snapshot = 44;
     ServeSnapshot serve_snapshot = 45;
     StopServe stop_serve = 46;
+    PruneSnapshot prune_snapshot = 47;
   }
   // 33 was RunHostProbe, a shell line the control plane chose and the agent ran
   // under /bin/sh. Removed (#366): nothing sends a node a command to run.
@@ -298,6 +299,7 @@ message CommandResult {
     Diagnosis diagnosis = 30;
     SnapshotTransfer snapshot_transfer = 31;
     SnapshotServed snapshot_served = 32;
+    SnapshotPruning snapshot_pruning = 33;
   }
   reserved 20;
   reserved "host_probe";
@@ -492,6 +494,47 @@ message RemoveSnapshot {
   string repo_path = 1;
   // Empty removes the repository and every revision in it.
   string revision = 2;
+}
+
+// Cut one revision of a model down to the files named, on this node.
+//
+// For a model whose engine reads its large files once: the control plane holds
+// the manifest and has already decided what stays, so this agent matches no
+// pattern and judges nothing. It refuses, changing nothing, unless the
+// revision's snapshot is there, `keep_paths` names at least one file and every
+// path it names is in the snapshot and leads to bytes. Then, in this order:
+// the marker is written (so a run cut short leaves a filtered copy the next
+// run finishes, never a partial one), every other entry of that revision's
+// snapshot is unlinked, and the blobs no snapshot of any revision of this
+// repository links any more are removed. Nothing outside the repository is
+// ever deleted, and a link is unlinked, never followed. Running it again with
+// the same arguments changes nothing.
+//
+// An agent that lists `prune_snapshot` in `NodeFacts.capabilities` answers it.
+message PruneSnapshot {
+  // `~/...` or absolute; a `models--*` entry directly inside a `hub`.
+  string repo_path = 1;
+  // The commit. Required: one plain name, never a ref to resolve.
+  string revision = 2;
+  // Repo-relative paths of the files to keep, exactly as the snapshot holds them.
+  repeated string keep_paths = 3;
+  // The completion marker to record (`<repo>/.spark-pulse/replica.json`),
+  // naming the filter the kept files answer to. Required.
+  string marker_json = 4;
+}
+
+message SnapshotPruning {
+  // Snapshot entries of the revision that were unlinked.
+  uint32 files_removed = 1;
+  // Blobs removed because no snapshot of any revision links them any more.
+  uint32 blobs_removed = 2;
+  // Bytes those removals gave back, each blob counted once.
+  uint64 freed_bytes = 3;
+  // Snapshot entries of the revision that remain.
+  uint32 files_kept = 4;
+  // When the repository is a link in the hub: the directory it names, which
+  // is where the files were removed. Empty otherwise.
+  string resolved_path = 5;
 }
 
 // One file of a snapshot the control plane wants on a node: what the hub

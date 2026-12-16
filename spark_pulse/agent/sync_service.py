@@ -415,6 +415,14 @@ class AgentNodeService:
         """Delete a model snapshot from the node."""
         return self._run(self.ops.remove_snapshot(repo_path, revision))
 
+    def prune_snapshot(
+        self, repo_path: str, revision: str, keep_paths: list[str], marker_json: str
+    ) -> Any:
+        """Cut one revision of a model down to the files named."""
+        return self._run(
+            self.ops.prune_snapshot(repo_path, revision, keep_paths, marker_json)
+        )
+
     def download_snapshot(
         self,
         repo_path: str,

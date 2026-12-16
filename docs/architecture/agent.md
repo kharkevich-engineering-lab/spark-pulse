@@ -65,6 +65,7 @@ And what the *machine* answers, which has no Docker equivalent:
 | `CheckNode` | The pre-flight's node-local checks — runtime, GPU, memory, memory shape, ports, interfaces, disk — read **and judged** on the node, one typed finding per check. |
 | `Diagnose` | The doctor's reads — unit, linger, Docker socket, disk, clock, sudoers, fabric and its counters, engine-cache ownership, the node clean-ups — as typed readings, `light` or `full` tier. |
 | `ListSnapshot`, `RemoveSnapshot` | The files of one model snapshot (path, resolved size, symlink, does it resolve, optionally sha256); delete a revision or a repository. |
+| `PruneSnapshot` | Cut one revision down to the files the control plane names, for a recipe's `keep_after_start`: refuse with nothing changed unless every kept path is in the snapshot, write the completion marker, unlink the revision's other entries, then remove the blobs no revision's snapshot links. A link is unlinked, never followed; a repository that is a link in the hub is pruned where it really is. An agent lists `prune_snapshot` in its capabilities when it answers this. |
 | `DownloadSnapshot` | Fetch a snapshot file by file from the Hub, or from a peer's listener, hashing each against the manifest the control plane sent. |
 | `ServeSnapshot`, `StopServe` | Serve one snapshot to one peer over mTLS, for one ticket. See [Model transfer](model-transfer.md). |
 | `ScanCache`, `CleanCache` | Measure and empty the engine caches under the agent user's home. |

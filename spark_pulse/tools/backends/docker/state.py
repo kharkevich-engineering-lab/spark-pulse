@@ -326,6 +326,11 @@ class DeployPlan:
     #: ``{repo, patterns, present, lacking}`` each, as the intent resolved
     #: them. :attr:`model_present` stays the model's alone.
     downloads: list[dict[str, Any]] = field(default_factory=list)
+    #: The recipe's ``keep_after_start``: the files of the model this run
+    #: still reads once it has started. Every other file of the model is
+    #: deleted from the run's nodes and the control node after the run has
+    #: become ready (:mod:`narrowing`). Empty keeps everything.
+    keep_after_start: list[str] = field(default_factory=list)
     #: The model the readiness answer has to name, where the readiness path
     #: *is* the engine's model listing (vLLM's ``/v1/models``). A 200 there
     #: says only that *a* server holds the port; this is what makes it ours.

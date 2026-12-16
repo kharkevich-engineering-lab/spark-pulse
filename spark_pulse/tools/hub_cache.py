@@ -437,6 +437,38 @@ def verify_snapshot(
     )
 
 
+def verify_against(
+    repo: str,
+    commit: str,
+    manifest: dict[str, dict[str, Any]],
+    *,
+    allow_patterns: list[str] | None = None,
+    deep: bool = False,
+) -> dict[str, Any]:
+    """Judge one revision of a cache entry against a manifest the caller holds.
+
+    :func:`verify_snapshot` reads the manifest out of the entry and the filter
+    off the entry's marker. Neither is always there to read, or to believe: an
+    older download left no ``trees/<commit>.json`` in the entry while the
+    control plane kept the same revision's manifest elsewhere, and a marker
+    can name a filter narrower than what is on disk (a one-file download made
+    after the whole revision was already here). This takes both from the
+    caller: ``manifest`` is the revision's file list wherever it was kept, and
+    ``allow_patterns`` the filter to judge by, ``None`` for the whole revision
+    whatever the marker says.
+    """
+    snapshot = os.path.join(repo, "snapshots", commit)
+    report = _blank_report(STATE_PARTIAL, "", commit)
+    report["marker"] = read_marker(repo)
+    if not os.path.isdir(snapshot):
+        report["state"] = STATE_ABSENT
+        report["reason"] = f"no snapshot directory for {commit}"
+        return report
+    return _verify_against_manifest(
+        manifest, snapshot, commit, report, deep, allow_patterns=allow_patterns
+    )
+
+
 def _apply_filter(
     manifest: dict[str, dict[str, Any]],
     allow_patterns: list[str] | None,
@@ -946,6 +978,128 @@ def marker_payload(
         "verified_at": _now(),
         "source": source,
     }
+
+
+# ── Narrowing a copy to the files a run still reads ─────────────────────────
+
+#: On a marker whose filter is being applied by :func:`narrow_snapshot`: the
+#: filter is recorded before the first file goes, so a copy interrupted half
+#: way is a filtered copy with files left over, never a ``partial`` one. The
+#: key is dropped when the last file has gone.
+MARKER_NARROWING = "narrowing"
+
+
+def _link_target(path: str) -> str | None:
+    """Where a symlink leads, one hop, as a normalised absolute path."""
+    try:
+        target = os.readlink(path)
+    except OSError:
+        return None
+    if not os.path.isabs(target):
+        target = os.path.join(os.path.dirname(path), target)
+    return os.path.normpath(target)
+
+
+def _linked_blobs(repo: str, skip: set[str]) -> set[str]:
+    """Every blob some snapshot of ``repo`` links, bar the entries in ``skip``.
+
+    All snapshots, not one: the cache stores a blob once and links it from
+    each revision that has the file, so a blob is only free to go when no
+    revision's snapshot leads to it.
+    """
+    linked: set[str] = set()
+    snapshots = os.path.join(repo, "snapshots")
+    for root, _dirs, names in os.walk(snapshots):
+        for name in names:
+            path = os.path.join(root, name)
+            if path in skip:
+                continue
+            target = _link_target(path)
+            if target is not None:
+                linked.add(target)
+    return linked
+
+
+def narrow_snapshot(repo: str, commit: str, keep: set[str]) -> dict[str, Any]:
+    """Delete from one revision every manifest file that is not in ``keep``.
+
+    The caller decides what is kept and has verified the copy; this only
+    removes, and only inside ``repo``:
+
+    * a snapshot entry of ``commit`` the manifest lists and ``keep`` does not
+      is unlinked — another revision's snapshot is never opened for writing,
+      and a file the manifest does not list is left where it is;
+    * the blob it led to goes with it only when it sits directly in this
+      entry's ``blobs/`` and no snapshot entry of any revision still links
+      it. A blob that is itself a link (a shared blob store) is unlinked, and
+      the bytes it names are left.
+
+    Returns ``{"removed": [...paths], "freed_bytes": n, "shared": [...paths
+    whose blob another snapshot still links]}``. Raises ``ValueError`` when
+    there is no manifest for the revision or ``keep`` names no file of it:
+    both mean the caller is about to delete a model.
+    """
+    manifest = read_manifest(repo, commit)
+    if manifest is None:
+        raise ValueError(f"no manifest (trees/{commit}.json) to narrow against")
+    if not keep or not (set(manifest) & set(keep)):
+        raise ValueError("nothing of the revision would be kept")
+    snapshot = os.path.join(repo, "snapshots", commit)
+    blobs = os.path.normpath(os.path.join(repo, "blobs"))
+    going = [
+        os.path.join(snapshot, rel)
+        for rel in sorted(manifest)
+        if rel not in keep and os.path.lexists(os.path.join(snapshot, rel))
+    ]
+    linked = _linked_blobs(repo, set(going))
+    removed: list[str] = []
+    shared: list[str] = []
+    gone: set[str] = set()
+    freed = 0
+    for path in going:
+        rel = os.path.relpath(path, snapshot)
+        target = _link_target(path)
+        if target is None:
+            # A plain file in the snapshot (a copy that lost its links).
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                size = 0
+            os.unlink(path)
+            freed += size
+            removed.append(rel)
+            continue
+        os.unlink(path)
+        removed.append(rel)
+        if os.path.dirname(target) != blobs:
+            continue
+        if target in linked:
+            shared.append(rel)
+            continue
+        if target in gone:
+            # Two entries of this revision led to one blob, and it went with
+            # the first.
+            continue
+        gone.add(target)
+        try:
+            size = 0 if os.path.islink(target) else os.path.getsize(target)
+            os.unlink(target)
+        except FileNotFoundError:
+            continue
+        freed += size
+    _prune_empty_dirs(snapshot)
+    return {"removed": removed, "freed_bytes": freed, "shared": shared}
+
+
+def _prune_empty_dirs(snapshot: str) -> None:
+    """Drop directories of the snapshot that narrowing left empty."""
+    for root, _dirs, _names in os.walk(snapshot, topdown=False):
+        if root == snapshot:
+            continue
+        try:
+            os.rmdir(root)
+        except OSError:
+            pass
 
 
 # ── Script entry point (this file also runs on a worker node) ────────────────
