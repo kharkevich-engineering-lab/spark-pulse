@@ -1005,16 +1005,25 @@ def _link_target(path: str) -> str | None:
     return os.path.normpath(target)
 
 
-def _linked_blobs(repo: str, skip: set[str]) -> set[str]:
-    """Every blob some snapshot of ``repo`` links, bar the entries in ``skip``.
+def _raise(error: OSError) -> None:
+    raise error
+
+
+def _linked_blobs(repo: str, skip: set[str]) -> tuple[set[str], set[str]]:
+    """What some snapshot of ``repo`` links, bar the entries in ``skip``.
 
     All snapshots, not one: the cache stores a blob once and links it from
     each revision that has the file, so a blob is only free to go when no
-    revision's snapshot leads to it.
+    revision's snapshot leads to it. Two sets: each link's one-hop target as
+    written, and the file it finally resolves to, so a link spelled another
+    way (an absolute path through a home that is itself a link) still keeps
+    its blob. Raises ``OSError`` when any part of a snapshot cannot be read:
+    a revision that was not seen protects nothing, so nothing may go.
     """
     linked: set[str] = set()
+    resolved: set[str] = set()
     snapshots = os.path.join(repo, "snapshots")
-    for root, _dirs, names in os.walk(snapshots):
+    for root, _dirs, names in os.walk(snapshots, onerror=_raise):
         for name in names:
             path = os.path.join(root, name)
             if path in skip:
@@ -1022,7 +1031,8 @@ def _linked_blobs(repo: str, skip: set[str]) -> set[str]:
             target = _link_target(path)
             if target is not None:
                 linked.add(target)
-    return linked
+                resolved.add(os.path.realpath(path))
+    return linked, resolved
 
 
 def narrow_snapshot(repo: str, commit: str, keep: set[str]) -> dict[str, Any]:
@@ -1064,7 +1074,9 @@ def narrow_snapshot(repo: str, commit: str, keep: set[str]) -> dict[str, Any]:
         for rel in sorted(manifest)
         if rel not in keep and os.path.lexists(os.path.join(snapshot, rel))
     ]
-    linked = _linked_blobs(repo, set(going))
+    # Read before the first unlink: a snapshot that cannot be read raises
+    # here, with nothing removed.
+    linked, resolved = _linked_blobs(repo, set(going))
     removed: list[str] = []
     shared: list[str] = []
     gone: set[str] = set()
@@ -1086,7 +1098,7 @@ def narrow_snapshot(repo: str, commit: str, keep: set[str]) -> dict[str, Any]:
         removed.append(rel)
         if os.path.dirname(target) != blobs:
             continue
-        if target in linked:
+        if target in linked or os.path.realpath(target) in resolved:
             shared.append(rel)
             continue
         if target in gone:
