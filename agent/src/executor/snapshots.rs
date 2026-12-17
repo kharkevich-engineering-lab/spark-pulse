@@ -1,7 +1,8 @@
 //! Model snapshots on this node's disk.
 //!
-//! Deliberately only two operations, and neither of them decides anything:
-//! list what is there, and delete it. Whether a listing *means* the model is
+//! Deliberately few operations, and none of them decides anything: list what
+//! is there, delete it, and cut one revision down to the files it is told to
+//! keep. Whether a listing *means* the model is
 //! verified, partial or absent is the control plane's question — it holds the
 //! manifest, it knows the revision that was asked for, and `hub_cache` already
 //! answers it from exactly this input.
@@ -15,7 +16,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::proto::{ListSnapshot, RemoveSnapshot, SnapshotFile, SnapshotListing, SnapshotRemoval};
+use crate::proto::{
+    ListSnapshot, PruneSnapshot, RemoveSnapshot, SnapshotFile, SnapshotListing, SnapshotPruning,
+    SnapshotRemoval,
+};
 
 use super::OpError;
 
@@ -340,6 +344,321 @@ fn size_on_disk(path: &Path) -> u64 {
         .flatten()
         .map(|entry| size_on_disk(&entry.path()))
         .sum()
+}
+
+// ── Pruning one revision to the files a run still reads ─────────────────────
+
+/// Cut one revision down to `keep_paths`, and remove the blobs nothing links.
+///
+/// The steps, in the order that makes an interruption harmless:
+///
+/// 1. **Refuse, changing nothing**, unless the repository is a `models--*`
+///    entry of a hub, the revision's snapshot is a real directory, the marker
+///    is there to write, and every kept path is an entry of the snapshot that
+///    leads to bytes. The control plane resolved the paths from its manifest;
+///    nothing is matched or guessed here.
+/// 2. **Write the marker.** From this point the copy says it holds only the
+///    kept files, so stopping anywhere below leaves a filtered copy with
+///    files left over, which the next run finishes — never a partial one.
+/// 3. **Unlink** every other entry of that revision's snapshot. Another
+///    revision's snapshot is read, never written.
+/// 4. **Remove the blobs no snapshot entry of any revision links.** All of
+///    them, not only this run's: that is what finishes a run cut short
+///    between 3 and 4. A download in flight (`*.incomplete`) and its lock are
+///    left, and a blob that is itself a link is unlinked, never followed.
+///
+/// A repository that is a link in the hub (a model moved to another disk) is
+/// pruned where it really is — the blobs live there — and the reply names
+/// that directory. Every path removed is built from the resolved repository
+/// and a name read out of it, so nothing outside it can be named.
+pub fn prune(request: &PruneSnapshot) -> Result<SnapshotPruning, OpError> {
+    prune_with(request, || Ok(()))
+}
+
+/// [`prune`], with a call made after the marker is written and before the
+/// first file goes. An error from it stops the run there, which is how the
+/// tests stand in for a process that died at that point.
+fn prune_with(
+    request: &PruneSnapshot,
+    before_removing: impl FnOnce() -> Result<(), OpError>,
+) -> Result<SnapshotPruning, OpError> {
+    let refuse = |why: String| OpError::new("ValueError", why);
+    if request.repo_path.trim().is_empty() {
+        return Err(refuse("repo_path is required".into()));
+    }
+    if !super::serve::revision_ok(&request.revision) {
+        return Err(refuse(
+            "revision is required, and must be one plain name, not a path".into(),
+        ));
+    }
+    if request.keep_paths.is_empty() {
+        return Err(refuse(
+            "keep_paths is empty: that would delete the whole revision".into(),
+        ));
+    }
+    if request.marker_json.trim().is_empty() {
+        return Err(refuse(
+            "marker_json is required: a pruned copy without its marker is a partial one".into(),
+        ));
+    }
+    if request.marker_json.len() as u64 > MARKER_LIMIT {
+        return Err(refuse(format!(
+            "marker_json is over {MARKER_LIMIT} bytes, more than a marker is read back at"
+        )));
+    }
+    let mut keep = std::collections::BTreeSet::new();
+    for raw in &request.keep_paths {
+        let path = Path::new(raw);
+        let plain = !raw.is_empty()
+            && path
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !plain {
+            return Err(refuse(format!(
+                "keep path {raw:?} is not a plain path inside the snapshot"
+            )));
+        }
+        keep.insert(path.to_path_buf());
+    }
+
+    let named = super::cache::expand(&request.repo_path, super::cache::home_dir().as_deref())
+        .map_err(|message| OpError::new("ValueError", message))?;
+    let (named, resolved) = confine_resolved(&named, &request.repo_path)?;
+    let Some(repo) = resolved else {
+        return Err(refuse(format!(
+            "there is no repository at {}",
+            named.display()
+        )));
+    };
+    let entry_is_link = fs::symlink_metadata(&named)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    let snapshot = repo.join("snapshots").join(&request.revision);
+    let is_real_dir = fs::symlink_metadata(&snapshot)
+        .map(|m| m.is_dir() && !m.file_type().is_symlink())
+        .unwrap_or(false);
+    if !is_real_dir {
+        return Err(refuse(format!(
+            "there is no snapshot of revision {} at {}",
+            request.revision,
+            repo.display()
+        )));
+    }
+
+    let mut entries = Vec::new();
+    snapshot_entries(&snapshot, &snapshot, &mut entries).map_err(|error| {
+        OpError::new(
+            "RuntimeError",
+            format!("could not read {}: {error}", snapshot.display()),
+        )
+    })?;
+    let present: std::collections::BTreeSet<&Path> = entries.iter().map(PathBuf::as_path).collect();
+    for path in &keep {
+        if !present.contains(path.as_path()) {
+            return Err(refuse(format!(
+                "{} is to be kept and is not in the snapshot; nothing was removed",
+                path.display()
+            )));
+        }
+        // `exists` follows the link: an entry whose blob is gone is not a
+        // file this copy has, and pruning around it would bless a broken copy.
+        if !snapshot.join(path).exists() {
+            return Err(refuse(format!(
+                "{} is to be kept and its link leads nowhere; nothing was removed",
+                path.display()
+            )));
+        }
+    }
+
+    // 2. The marker, before anything goes. Left alone when it already says
+    // exactly this, so a second run writes nothing at all.
+    let marker = repo.join(".spark-pulse").join("replica.json");
+    if fs::read_to_string(&marker).ok().as_deref() != Some(request.marker_json.as_str()) {
+        write_marker(&marker, &request.marker_json)?;
+    }
+    before_removing()?;
+
+    // 3. The revision's other entries.
+    let io = |path: &Path, error: std::io::Error| {
+        OpError::new(
+            "RuntimeError",
+            format!("could not remove {}: {error}", path.display()),
+        )
+    };
+    let mut freed = 0_u64;
+    let mut files_removed = 0_u32;
+    for relative in entries.iter().filter(|e| !keep.contains(e.as_path())) {
+        let path = snapshot.join(relative);
+        let meta = fs::symlink_metadata(&path).map_err(|e| io(&path, e))?;
+        fs::remove_file(&path).map_err(|e| io(&path, e))?;
+        if !meta.file_type().is_symlink() {
+            // A plain file in the snapshot (a copy that lost its links).
+            freed += meta.len();
+        }
+        files_removed += 1;
+    }
+    remove_empty_dirs(&snapshot, &snapshot);
+
+    // 4. The blobs nothing links any more.
+    let blobs = repo.join("blobs");
+    let linked = linked_blobs(&repo, &blobs);
+    let mut blobs_removed = 0_u32;
+    if let Ok(found) = fs::read_dir(&blobs) {
+        for entry in found.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.ends_with(".incomplete") || name.ends_with(".lock") {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() || linked.protects(&path) {
+                continue;
+            }
+            fs::remove_file(&path).map_err(|e| io(&path, e))?;
+            if !meta.file_type().is_symlink() {
+                freed += meta.len();
+            }
+            blobs_removed += 1;
+        }
+    }
+
+    Ok(SnapshotPruning {
+        files_removed,
+        blobs_removed,
+        freed_bytes: freed,
+        files_kept: keep.len() as u32,
+        resolved_path: if entry_is_link {
+            repo.to_string_lossy().to_string()
+        } else {
+            String::new()
+        },
+    })
+}
+
+/// Every entry of a snapshot, relative to it. A link is an entry whatever it
+/// names (a directory included) and is never descended into.
+fn snapshot_entries(root: &Path, dir: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.is_dir() && !meta.file_type().is_symlink() {
+            snapshot_entries(root, &path, found)?;
+        } else {
+            found.push(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
+        }
+    }
+    Ok(())
+}
+
+/// Directories of a snapshot that pruning left with nothing in them.
+fn remove_empty_dirs(root: &Path, dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let real_dir = fs::symlink_metadata(&path)
+            .map(|m| m.is_dir() && !m.file_type().is_symlink())
+            .unwrap_or(false);
+        if real_dir {
+            remove_empty_dirs(root, &path);
+        }
+    }
+    if dir != root {
+        // Fails, harmlessly, on a directory that still holds something.
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+/// What the snapshot entries of *any* revision of a repository lead to.
+struct LinkedBlobs {
+    /// One hop, read lexically: an entry is `../../blobs/<name>`, and only
+    /// names directly inside `blobs` are kept here.
+    lexical: std::collections::BTreeSet<PathBuf>,
+    /// Every entry followed to the file it finally names. A link spelled any
+    /// other way (an absolute path through a home that is itself a link, a
+    /// chain of links) still reaches the same file, so a blob is kept when
+    /// it resolves to one of these, whatever the lexical reading made of it.
+    resolved: std::collections::BTreeSet<PathBuf>,
+}
+
+impl LinkedBlobs {
+    /// Whether the blob at `path` is still led to by some entry.
+    fn protects(&self, path: &Path) -> bool {
+        self.lexical.contains(path)
+            || fs::canonicalize(path).is_ok_and(|real| self.resolved.contains(&real))
+    }
+}
+
+/// The blobs of `repo` some snapshot entry of *any* revision links.
+fn linked_blobs(repo: &Path, blobs: &Path) -> LinkedBlobs {
+    let mut linked = LinkedBlobs {
+        lexical: std::collections::BTreeSet::new(),
+        resolved: std::collections::BTreeSet::new(),
+    };
+    let snapshots = repo.join("snapshots");
+    let Ok(revisions) = fs::read_dir(&snapshots) else {
+        return linked;
+    };
+    for revision in revisions.flatten() {
+        let root = revision.path();
+        let mut entries = Vec::new();
+        let real_dir = fs::symlink_metadata(&root)
+            .map(|m| m.is_dir() && !m.file_type().is_symlink())
+            .unwrap_or(false);
+        if !real_dir || snapshot_entries(&root, &root, &mut entries).is_err() {
+            continue;
+        }
+        for relative in entries {
+            let entry = root.join(&relative);
+            let Ok(target) = fs::read_link(&entry) else {
+                continue;
+            };
+            if let Ok(real) = fs::canonicalize(&entry) {
+                linked.resolved.insert(real);
+            }
+            let base = entry.parent().unwrap_or(&root);
+            let target = normalize(&base.join(target));
+            if target.parent() == Some(blobs) {
+                linked.lexical.insert(target);
+            }
+        }
+    }
+    linked
+}
+
+/// A path with its `.` and `..` folded away, without touching the disk.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Write beside the marker and rename over it: a reader sees the old marker
+/// or the new one, never half of either.
+fn write_marker(marker: &Path, content: &str) -> Result<(), OpError> {
+    let io = |path: &Path, error: std::io::Error| {
+        OpError::new(
+            "RuntimeError",
+            format!("could not write {}: {error}", path.display()),
+        )
+    };
+    let dir = marker.parent().unwrap_or(marker);
+    fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+    let tmp = dir.join(".replica.json.tmp");
+    fs::write(&tmp, content).map_err(|e| io(&tmp, e))?;
+    fs::rename(&tmp, marker).map_err(|e| io(marker, e))
 }
 
 #[cfg(test)]
@@ -672,5 +991,422 @@ mod tests {
         assert!(removal.removed);
         assert!(!named.exists());
         assert!(moved.join("blobs/x.incomplete").exists());
+    }
+
+    // ── prune ────────────────────────────────────────────────────────────
+
+    const MARKER: &str = "{\"allow_patterns\": [\"*.json\"], \"revision\": \"rev\"}";
+
+    /// A hub entry with one revision: each file a blob and a relative link.
+    fn hub_entry(tmp: &Path, name: &str, revision: &str, files: &[(&str, &[u8])]) -> PathBuf {
+        let root = tmp.join("hub").join(name);
+        add_revision(&root, revision, files);
+        root
+    }
+
+    fn add_revision(root: &Path, revision: &str, files: &[(&str, &[u8])]) {
+        let blobs = root.join("blobs");
+        fs::create_dir_all(&blobs).unwrap();
+        for (path, data) in files {
+            let blob = format!("blob-{}-{}", data.len(), data.first().copied().unwrap_or(0));
+            fs::write(blobs.join(&blob), data).unwrap();
+            let link = root.join("snapshots").join(revision).join(path);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            let depth = Path::new(path).components().count() + 1;
+            let up = "../".repeat(depth);
+            unix_fs::symlink(format!("{up}blobs/{blob}"), &link).unwrap();
+        }
+    }
+
+    fn pruning(root: &Path, revision: &str, keep: &[&str]) -> PruneSnapshot {
+        PruneSnapshot {
+            repo_path: root.to_string_lossy().to_string(),
+            revision: revision.into(),
+            keep_paths: keep.iter().map(|k| k.to_string()).collect(),
+            marker_json: MARKER.into(),
+        }
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut found: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        found.sort();
+        found
+    }
+
+    const PACK: &[(&str, &[u8])] = &[
+        ("config.json", b"{\"a\": 1}"),
+        ("shard-1.safetensors", &[1u8; 4096]),
+        ("shard-2.safetensors", &[2u8; 8192]),
+    ];
+
+    #[test]
+    fn pruning_keeps_the_named_files_and_removes_the_rest_with_their_blobs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(tmp.path(), "models--o--n", "rev", PACK);
+
+        let done = prune(&pruning(
+            &root,
+            "rev",
+            &["config.json", "shard-1.safetensors"],
+        ))
+        .unwrap();
+
+        assert_eq!(done.files_removed, 1);
+        assert_eq!(done.blobs_removed, 1);
+        assert_eq!(done.freed_bytes, 8192, "the blob once, not the link too");
+        assert_eq!(done.files_kept, 2);
+        assert_eq!(done.resolved_path, "");
+        let snapshot = root.join("snapshots/rev");
+        assert_eq!(names(&snapshot), ["config.json", "shard-1.safetensors"]);
+        assert_eq!(fs::read(snapshot.join("config.json")).unwrap(), PACK[0].1);
+        assert_eq!(
+            fs::read(snapshot.join("shard-1.safetensors")).unwrap(),
+            PACK[1].1
+        );
+        assert_eq!(names(&root.join("blobs")).len(), 2);
+        assert_eq!(marker_of(&root), MARKER);
+    }
+
+    #[test]
+    fn a_kept_file_linked_through_another_spelling_of_the_path_keeps_its_blob() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(tmp.path(), "models--o--n", "rev", PACK);
+        // The kept shard's link is absolute and goes through a link to the
+        // hub (a home directory that is itself a link): read lexically it
+        // names nothing inside this repository's blobs.
+        let alias = tmp.path().join("alias");
+        unix_fs::symlink(tmp.path().join("hub"), &alias).unwrap();
+        let link = root.join("snapshots/rev/shard-1.safetensors");
+        let blob = names(&root.join("blobs"))
+            .into_iter()
+            .find(|name| name.starts_with("blob-4096-"))
+            .unwrap();
+        fs::remove_file(&link).unwrap();
+        unix_fs::symlink(alias.join("models--o--n/blobs").join(&blob), &link).unwrap();
+
+        let done = prune(&pruning(
+            &root,
+            "rev",
+            &["config.json", "shard-1.safetensors"],
+        ))
+        .unwrap();
+
+        assert_eq!(done.blobs_removed, 1, "only the shard that was let go");
+        assert!(root.join("blobs").join(&blob).exists());
+        assert_eq!(fs::read(&link).unwrap(), PACK[1].1);
+    }
+
+    #[test]
+    fn a_blob_another_revision_still_links_stays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(tmp.path(), "models--o--n", "rev", PACK);
+        // The older revision has the same second shard, and a file of its own.
+        add_revision(&root, "older", &[PACK[2], ("old-only.bin", &[9u8; 100])]);
+
+        let done = prune(&pruning(&root, "rev", &["config.json"])).unwrap();
+
+        assert_eq!(done.files_removed, 2);
+        assert_eq!(done.blobs_removed, 1, "only the shard nothing else links");
+        assert_eq!(done.freed_bytes, 4096);
+        let older = root.join("snapshots/older");
+        assert_eq!(names(&older), ["old-only.bin", "shard-2.safetensors"]);
+        assert_eq!(
+            fs::read(older.join("shard-2.safetensors")).unwrap(),
+            PACK[2].1
+        );
+        assert_eq!(fs::read(older.join("old-only.bin")).unwrap(), [9u8; 100]);
+    }
+
+    #[test]
+    fn pruning_twice_changes_nothing_the_second_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(tmp.path(), "models--o--n", "rev", PACK);
+        let request = pruning(&root, "rev", &["config.json"]);
+        prune(&request).unwrap();
+        let marker = marker_path(&root);
+        let written = fs::metadata(&marker).unwrap().modified().unwrap();
+        let before = (
+            names(&root.join("snapshots/rev")),
+            names(&root.join("blobs")),
+        );
+
+        let again = prune(&request).unwrap();
+
+        assert_eq!(again.files_removed, 0);
+        assert_eq!(again.blobs_removed, 0);
+        assert_eq!(again.freed_bytes, 0);
+        assert_eq!(again.files_kept, 1);
+        assert_eq!(
+            (
+                names(&root.join("snapshots/rev")),
+                names(&root.join("blobs"))
+            ),
+            before
+        );
+        assert_eq!(fs::metadata(&marker).unwrap().modified().unwrap(), written);
+    }
+
+    #[test]
+    fn a_kept_path_that_is_not_there_refuses_with_nothing_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(tmp.path(), "models--o--n", "rev", PACK);
+
+        let error = prune(&pruning(&root, "rev", &["config.json", "tokenizer.json"])).unwrap_err();
+
+        assert!(
+            error.message.contains("tokenizer.json"),
+            "{}",
+            error.message
+        );
+        assert_eq!(names(&root.join("snapshots/rev")).len(), 3);
+        assert_eq!(names(&root.join("blobs")).len(), 3);
+        assert_eq!(marker_of(&root), "", "no marker was written either");
+    }
+
+    #[test]
+    fn a_kept_path_whose_blob_is_gone_refuses_with_nothing_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(tmp.path(), "models--o--n", "rev", PACK);
+        let blob = fs::canonicalize(root.join("snapshots/rev/config.json")).unwrap();
+        fs::remove_file(blob).unwrap();
+
+        let error = prune(&pruning(&root, "rev", &["config.json"])).unwrap_err();
+
+        assert!(error.message.contains("leads nowhere"), "{}", error.message);
+        assert_eq!(names(&root.join("snapshots/rev")).len(), 3);
+        assert_eq!(marker_of(&root), "");
+    }
+
+    #[test]
+    fn an_empty_keep_list_refuses_with_nothing_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(tmp.path(), "models--o--n", "rev", PACK);
+
+        let error = prune(&pruning(&root, "rev", &[])).unwrap_err();
+
+        assert!(error.message.contains("keep_paths is empty"));
+        assert_eq!(names(&root.join("snapshots/rev")).len(), 3);
+        assert_eq!(names(&root.join("blobs")).len(), 3);
+        assert_eq!(marker_of(&root), "");
+    }
+
+    #[test]
+    fn what_cannot_be_a_pruning_is_refused_before_anything_is_touched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(tmp.path(), "models--o--n", "rev", PACK);
+        let good = pruning(&root, "rev", &["config.json"]);
+        let refused = |request: PruneSnapshot| {
+            assert!(prune(&request).is_err());
+            assert_eq!(names(&root.join("snapshots/rev")).len(), 3);
+            assert_eq!(marker_of(&root), "");
+        };
+        // No revision, a revision that is a path, one that is not there.
+        for revision in ["", "..", "a/b", "gone"] {
+            refused(PruneSnapshot {
+                revision: revision.into(),
+                ..good.clone()
+            });
+        }
+        // A kept path that climbs, is absolute or is empty.
+        for keep in ["../older/x", "/etc/passwd", "", "a/../config.json"] {
+            refused(PruneSnapshot {
+                keep_paths: vec![keep.into()],
+                ..good.clone()
+            });
+        }
+        // No marker, a marker too large to be read back.
+        refused(PruneSnapshot {
+            marker_json: "  ".into(),
+            ..good.clone()
+        });
+        refused(PruneSnapshot {
+            marker_json: "x".repeat(MARKER_LIMIT as usize + 1),
+            ..good.clone()
+        });
+        // Not a models--* entry of a hub, and one that does not exist.
+        for path in ["~", "/tmp", "relative/models--o--n"] {
+            refused(PruneSnapshot {
+                repo_path: path.into(),
+                ..good.clone()
+            });
+        }
+        refused(PruneSnapshot {
+            repo_path: tmp
+                .path()
+                .join("hub/models--o--gone")
+                .to_string_lossy()
+                .to_string(),
+            ..good.clone()
+        });
+    }
+
+    #[test]
+    fn the_marker_is_written_before_the_first_file_goes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(tmp.path(), "models--o--n", "rev", PACK);
+        let request = pruning(&root, "rev", &["config.json"]);
+
+        // The process dies between the marker and the first unlink.
+        let cut = prune_with(&request, || Err(OpError::new("RuntimeError", "killed")));
+
+        assert!(cut.is_err());
+        assert_eq!(marker_of(&root), MARKER);
+        assert_eq!(names(&root.join("snapshots/rev")).len(), 3, "nothing went");
+        assert_eq!(names(&root.join("blobs")).len(), 3);
+
+        // And the next run finishes it.
+        let done = prune(&request).unwrap();
+        assert_eq!(done.files_removed, 2);
+        assert_eq!(done.blobs_removed, 2);
+        assert_eq!(names(&root.join("snapshots/rev")), ["config.json"]);
+    }
+
+    #[test]
+    fn a_run_cut_short_after_the_links_went_has_its_blobs_removed_by_the_next() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(tmp.path(), "models--o--n", "rev", PACK);
+        // What a run killed between the unlink and the blob leaves behind.
+        fs::remove_file(root.join("snapshots/rev/shard-2.safetensors")).unwrap();
+
+        let done = prune(&pruning(&root, "rev", &["config.json"])).unwrap();
+
+        assert_eq!(done.files_removed, 1);
+        assert_eq!(done.blobs_removed, 2, "the orphan too");
+        assert_eq!(done.freed_bytes, 4096 + 8192);
+        assert_eq!(names(&root.join("blobs")).len(), 1);
+    }
+
+    #[test]
+    fn a_download_in_flight_is_not_a_blob_nothing_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(tmp.path(), "models--o--n", "rev", PACK);
+        fs::write(root.join("blobs/abc.incomplete"), [0u8; 64]).unwrap();
+        fs::write(root.join("blobs/abc.lock"), "").unwrap();
+
+        prune(&pruning(&root, "rev", &["config.json"])).unwrap();
+
+        assert!(root.join("blobs/abc.incomplete").exists());
+        assert!(root.join("blobs/abc.lock").exists());
+    }
+
+    #[test]
+    fn files_in_folders_are_pruned_and_an_emptied_folder_goes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(
+            tmp.path(),
+            "models--o--n",
+            "rev",
+            &[
+                ("config.json", b"{}"),
+                ("vae/config.json", b"{\"v\": 1}"),
+                ("unet/weights.safetensors", &[5u8; 512]),
+            ],
+        );
+
+        let done = prune(&pruning(&root, "rev", &["config.json", "vae/config.json"])).unwrap();
+
+        assert_eq!(done.files_removed, 1);
+        assert_eq!(done.freed_bytes, 512);
+        let snapshot = root.join("snapshots/rev");
+        assert!(!snapshot.join("unet").exists());
+        assert_eq!(
+            fs::read(snapshot.join("vae/config.json")).unwrap(),
+            b"{\"v\": 1}"
+        );
+    }
+
+    #[test]
+    fn a_link_that_leaves_the_repository_is_unlinked_and_never_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(tmp.path(), "models--o--n", "rev", PACK);
+        // An entry that points at somebody else's file, and a blob that is a
+        // link into a shared store.
+        let precious = tmp.path().join("precious.bin");
+        fs::write(&precious, [7u8; 1000]).unwrap();
+        unix_fs::symlink(&precious, root.join("snapshots/rev/stray.bin")).unwrap();
+        let shared = tmp.path().join("shared-blob");
+        fs::write(&shared, [8u8; 2000]).unwrap();
+        let blob = fs::canonicalize(root.join("snapshots/rev/shard-2.safetensors")).unwrap();
+        fs::remove_file(&blob).unwrap();
+        unix_fs::symlink(&shared, &blob).unwrap();
+
+        let done = prune(&pruning(
+            &root,
+            "rev",
+            &["config.json", "shard-1.safetensors"],
+        ))
+        .unwrap();
+
+        assert_eq!(done.files_removed, 2);
+        assert_eq!(done.blobs_removed, 1);
+        assert_eq!(done.freed_bytes, 0, "a link gives nothing back");
+        assert_eq!(fs::read(&precious).unwrap(), [7u8; 1000]);
+        assert_eq!(fs::read(&shared).unwrap(), [8u8; 2000]);
+        assert!(fs::symlink_metadata(&blob).is_err(), "the link itself went");
+    }
+
+    #[test]
+    fn a_repository_that_is_a_link_is_pruned_where_it_really_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The model was moved to another disk and linked back into the hub.
+        let moved = hub_entry(&tmp.path().join("disk2"), "models--o--n", "rev", PACK);
+        let moved = fs::canonicalize(moved).unwrap();
+        let hub = tmp.path().join("hub");
+        fs::create_dir_all(&hub).unwrap();
+        let named = hub.join("models--o--n");
+        unix_fs::symlink(&moved, &named).unwrap();
+        let beside = moved.parent().unwrap().join("models--o--other");
+        fs::create_dir_all(beside.join("blobs")).unwrap();
+        fs::write(beside.join("blobs/x"), "x").unwrap();
+
+        let done = prune(&pruning(&named, "rev", &["config.json"])).unwrap();
+
+        assert_eq!(done.files_removed, 2);
+        assert_eq!(done.blobs_removed, 2);
+        assert_eq!(done.freed_bytes, 4096 + 8192, "the space is really back");
+        assert_eq!(done.resolved_path, moved.to_string_lossy());
+        assert!(fs::symlink_metadata(&named)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(names(&moved.join("snapshots/rev")), ["config.json"]);
+        assert_eq!(names(&moved.join("blobs")).len(), 1);
+        assert_eq!(marker_of(&named), MARKER, "read back through the link");
+        assert!(
+            beside.join("blobs/x").exists(),
+            "its neighbour is untouched"
+        );
+    }
+
+    #[test]
+    fn a_repository_link_that_leads_through_another_link_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let moved = hub_entry(&tmp.path().join("disk2"), "models--o--n", "rev", PACK);
+        let hub = tmp.path().join("hub");
+        fs::create_dir_all(&hub).unwrap();
+        unix_fs::symlink(&moved, tmp.path().join("hop")).unwrap();
+        unix_fs::symlink(tmp.path().join("hop"), hub.join("models--o--n")).unwrap();
+
+        let error = prune(&pruning(&hub.join("models--o--n"), "rev", &["config.json"]));
+
+        assert!(error.is_err());
+        assert_eq!(names(&moved.join("snapshots/rev")).len(), 3);
+        assert_eq!(names(&moved.join("blobs")).len(), 3);
+    }
+
+    #[test]
+    fn a_snapshot_directory_that_is_a_link_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(tmp.path(), "models--o--n", "rev", PACK);
+        unix_fs::symlink(root.join("snapshots/rev"), root.join("snapshots/alias")).unwrap();
+
+        let error = prune(&pruning(&root, "alias", &["config.json"]));
+
+        assert!(error.is_err());
+        assert_eq!(names(&root.join("snapshots/rev")).len(), 3);
     }
 }

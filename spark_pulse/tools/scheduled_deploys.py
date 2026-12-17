@@ -125,6 +125,17 @@ JOBS_KEY = "_download_jobs"
 #: Where the terminal state of each of those jobs is kept as it lands.
 STATES_KEY = "_job_states"
 
+#: Where a request keeps the repositories its jobs fetch beside the model:
+#: the ones the recipe's ``downloads`` names that were missing. An entry that
+#: has any is settled by its jobs' states alone, since the model being here
+#: says nothing about them.
+EXTRAS_KEY = "_extra_repos"
+
+
+def extras_of(entry: dict[str, Any]) -> list[str]:
+    """The repositories an entry's jobs fetch beside its model."""
+    return [str(r) for r in (entry.get("request") or {}).get(EXTRAS_KEY) or [] if r]
+
 
 def jobs_of(entry: dict[str, Any]) -> list[str]:
     """Every download job an entry waits on: the first, then any others."""
@@ -141,15 +152,21 @@ def schedule(
     download_job_id: str,
     request: dict[str, Any],
     download_job_ids: list[str] | None = None,
+    extra_repos: list[str] | None = None,
 ) -> dict[str, Any]:
     """Record that ``request`` should be deployed once ``model`` is here.
 
     A multi-node run whose control node cannot take the download has one job
-    per node (``download_job_ids``); the deploy waits for all of them.
+    per node (``download_job_ids``); the deploy waits for all of them. So it
+    does for the jobs that fetch the repositories the recipe's ``downloads``
+    names (``extra_repos``), which may be the only jobs when the model itself
+    is already here.
     """
     request = dict(request)
     if download_job_ids and len(download_job_ids) > 1:
         request[JOBS_KEY] = list(download_job_ids)
+    if extra_repos:
+        request[EXTRAS_KEY] = list(extra_repos)
     entry = ScheduledDeploy(
         id=uuid.uuid4().hex[:12],
         model=model,
@@ -196,9 +213,14 @@ def for_model(model: str) -> list[dict[str, Any]]:
 
     What the Models page asks so a download can say what it is *for* — a
     progress bar with no purpose attached is the thing this feature exists to
-    stop showing.
+    stop showing. A schedule also waits on the repositories its recipe's
+    ``downloads`` names, so it answers for those too.
     """
-    return [e for e in listing(active_only=True) if e["model"] == model]
+    return [
+        e
+        for e in listing(active_only=True)
+        if e["model"] == model or model in extras_of(e)
+    ]
 
 
 def cancel(entry_id: str, *, cancel_download: bool = True) -> dict[str, Any] | None:
@@ -225,8 +247,10 @@ def cancel(entry_id: str, *, cancel_download: bool = True) -> dict[str, Any] | N
         # Only when nothing else is waiting on the same download: two
         # deployments behind one model is a normal thing to ask for, and the
         # first cancellation must not take the second one's bytes with it.
+        # Asked of every active schedule, not only this model's: a job that
+        # fetches a repository two recipes both name is shared across models.
         for job_id in jobs_of(stored):
-            others = [e for e in for_model(stored["model"]) if job_id in jobs_of(e)]
+            others = [e for e in listing(active_only=True) if job_id in jobs_of(e)]
             if others:
                 continue
             try:
@@ -442,7 +466,11 @@ def reconcile() -> int:
                 if seen:
                     entry = record_job_state(entry["id"], job_id, seen) or entry
                     states = states_of(entry)
-        if len(jobs) > 1:
+        extras = extras_of(entry)
+        if len(jobs) > 1 or extras:
+            # Decided by the jobs alone. With a job that fetches another
+            # repository the model's presence below would be the wrong
+            # question: the model can be here while that job still runs.
             if all(states.get(j) == "completed" for j in jobs):
                 _spawn_deploy(entry)
                 settled += 1
@@ -452,7 +480,12 @@ def reconcile() -> int:
                 _finish(
                     entry["id"],
                     STATUS_FAILED,
-                    error="a node's download this was waiting on is no longer running",
+                    error=(
+                        "a download this was waiting on is no longer running"
+                        if extras
+                        else "a node's download this was waiting on is no "
+                        "longer running"
+                    ),
                 )
                 settled += 1
             continue

@@ -15,6 +15,7 @@ import os
 import re
 import threading
 import time
+from types import SimpleNamespace
 from pathlib import Path
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -4923,3 +4924,1138 @@ class TestRankStopGrace:
             ("spark-pulse-x-r0-g1", state.RANK_STOP_SECONDS),
             ("spark-pulse-x-r0-g0", state.RANK_STOP_SECONDS),
         ]
+
+
+# ── Copying the run's files to its nodes before it starts ───────────────────
+
+docker_replication = importlib.import_module(
+    "spark_pulse.tools.backends.docker.replication"
+)
+
+#: A second repository a recipe's ``downloads`` names beside its model.
+EXTRA_REPO = "Qwen/Qwen3-8B-original"
+V1_TP2_WITH_EXTRA = {
+    **V1_TP2,
+    "id": "qwen3-8b-tp2-extra",
+    "downloads": [{"repo": EXTRA_REPO, "patterns": ["*.safetensors"]}],
+}
+MODEL_BYTES = 16_000_000_000
+
+
+class NodeCopies:
+    """What each node holds, and the copies that were asked for.
+
+    Stands where ``tools.models`` answers presence and replicates: ``lacking``
+    maps a repository to the nodes that are not verified, ``unasked`` to the
+    nodes whose agent cannot be asked, and a copy that succeeds makes the node
+    hold the repository. Each copy is written into the fleet's journal, so its
+    place among the container calls can be read back.
+    """
+
+    def __init__(self, journal: list, lacking=None, unasked=None, failing=None):
+        self.journal = journal
+        self.lacking = {repo: set(nodes) for repo, nodes in (lacking or {}).items()}
+        self.unasked = {repo: set(nodes) for repo, nodes in (unasked or {}).items()}
+        self.failing = failing or {}
+        self.asked: list[tuple[str, list[str]]] = []
+        self.copied: list[tuple[str, list[str]]] = []
+        self.hold: threading.Event | None = None
+        self.began = threading.Event()
+
+    def presence(self, repo, nodes, **_kwargs):
+        self.asked.append((repo, list(nodes)))
+        rows = []
+        for node in nodes:
+            absent = node in self.lacking.get(repo, ())
+            error = (
+                "agent is not connected" if node in self.unasked.get(repo, ()) else None
+            )
+            rows.append(
+                {
+                    "node": node,
+                    "state": "absent" if absent or error else "verified",
+                    "present": not (absent or error),
+                    "bytes_expected": 0 if absent or error else MODEL_BYTES,
+                    "error": error,
+                }
+            )
+        return {
+            "model": repo,
+            "local": True,
+            "local_state": "verified",
+            "local_report": {"state": "verified", "bytes_expected": MODEL_BYTES},
+            "nodes": rows,
+        }
+
+    def replicate(self, repo, nodes, **_kwargs):
+        self.copied.append((repo, list(nodes)))
+        self.journal.append(("replicate", ",".join(nodes), repo))
+        self.began.set()
+        if self.hold is not None:
+            assert self.hold.wait(timeout=5), "the test never released the copy"
+        results = []
+        for node in nodes:
+            error = self.failing.get((repo, node))
+            if not error:
+                self.lacking.get(repo, set()).discard(node)
+            results.append(
+                {
+                    "node": node,
+                    "ok": not error,
+                    "error": error,
+                    "bytes_done": 0 if error else MODEL_BYTES,
+                    "bytes_total": MODEL_BYTES,
+                    "skipped": False,
+                    "transfer_via": "pull",
+                    "warnings": [],
+                }
+            )
+        return {"model": repo, "results": results, "ok": True, "warnings": []}
+
+    @contextmanager
+    def installed(self):
+        with (
+            patch.object(tools.models, "presence", side_effect=self.presence),
+            patch.object(
+                tools.models, "replicate_to_nodes", side_effect=self.replicate
+            ),
+        ):
+            yield self
+
+
+@contextmanager
+def _fleet_services(fleet):
+    """Every rank of a ``create_deployment`` reaches the fleet's own nodes, and
+    readiness answers at once."""
+    with (
+        patch.object(docker_state, "rank_services", return_value=fleet.services),
+        patch.object(docker_lifecycle, "_wait_ready", return_value=None),
+    ):
+        yield
+
+
+def _settled(dep_id: str, statuses: tuple[str, ...], timeout: float = 5.0) -> dict:
+    """The record once it has reached one of ``statuses``."""
+    deadline = time.monotonic() + timeout
+    record: dict = {}
+    while time.monotonic() < deadline:
+        record = nr.get_deployment(dep_id) or {}
+        if record.get("status") in statuses:
+            break
+        time.sleep(0.02)
+    for thread in threading.enumerate():
+        if thread.name == f"native-deploy-{dep_id}":
+            thread.join(timeout=timeout)
+    return nr.get_deployment(dep_id) or record
+
+
+def _events_of(dep_id: str) -> list[tuple[str, str]]:
+    from spark_pulse.tools import event_log
+
+    return [
+        (str(e["type"]), str(e["message"]))
+        for e in event_log.history(dep_id, limit=200)["events"]
+    ]
+
+
+class TestTheRunsFilesAreCopiedToItsNodesFirst:
+    """A node of the run that lacks the model is sent it before any rank starts.
+
+    It used to be a pre-flight warning and a manual ``POST …/sync``; a deploy
+    made without it launched a worker with nothing to load.
+    """
+
+    def test_a_worker_without_the_model_is_copied_to_before_any_rank_starts(
+        self, native, fleet
+    ):
+        copies = NodeCopies(fleet.journal, lacking={"Qwen/Qwen3-8B": {PAIR[1]}})
+        copies.hold = threading.Event()
+
+        with _fleet_services(fleet), copies.installed():
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            dep_id = record["id"]
+            try:
+                # The POST is back while the copy runs, and the record says
+                # what it is waiting for.
+                assert record["status"] == "pulling"
+                assert copies.began.wait(timeout=5), "the copy never began"
+                waiting = nr.get_deployment(dep_id)
+                assert waiting["status"] == "pulling"
+                assert waiting["copying"] == [
+                    {
+                        "repo": "Qwen/Qwen3-8B",
+                        "node": PAIR[1],
+                        "bytes_expected": MODEL_BYTES,
+                    }
+                ]
+                assert f"Qwen/Qwen3-8B to {PAIR[1]} is still being copied" in (
+                    native.get_logs(dep_id)
+                )
+                assert fleet.verbs("run_container") == []
+            finally:
+                copies.hold.set()
+            settled = _settled(dep_id, ("running", "error", "stopped"))
+
+        assert settled["status"] == "running"
+        assert not settled.get("copying")
+        assert copies.copied == [("Qwen/Qwen3-8B", [PAIR[1]])]
+        kinds = [kind for kind, _node, _name in fleet.journal]
+        assert kinds.index("replicate") < kinds.index("run_container")
+        assert len(fleet.verbs("run_container")) == 2
+
+    def test_the_copy_is_announced_when_it_starts_and_when_it_lands(
+        self, native, fleet
+    ):
+        copies = NodeCopies(fleet.journal, lacking={"Qwen/Qwen3-8B": {PAIR[1]}})
+
+        with _fleet_services(fleet), copies.installed():
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR, wait=True)
+
+        assert record["status"] == "running"
+        events = dict(_events_of(record["id"]))
+        assert events["model.replication.started"] == (
+            f"copying Qwen/Qwen3-8B to {PAIR[1]} (16.0 GB)"
+        )
+        assert events["model.replication.verified"] == (
+            f"copied Qwen/Qwen3-8B to {PAIR[1]} (16.0 GB)"
+        )
+
+    def test_a_repository_the_recipe_names_is_copied_too_each_once(self, native, fleet):
+        copies = NodeCopies(
+            fleet.journal,
+            lacking={"Qwen/Qwen3-8B": {PAIR[1]}, EXTRA_REPO: {PAIR[0], PAIR[1]}},
+        )
+
+        with (
+            patch.dict(RECIPES, {V1_TP2_WITH_EXTRA["id"]: V1_TP2_WITH_EXTRA}),
+            _fleet_services(fleet),
+            copies.installed(),
+        ):
+            CATALOGUE.append({"id": EXTRA_REPO, "source": "hf", "path": "/m/extra"})
+            try:
+                record = native.create_deployment(
+                    "qwen3-8b-tp2-extra", nodes=PAIR, wait=True
+                )
+            finally:
+                CATALOGUE.pop()
+
+        assert record["status"] == "running"
+        assert copies.copied == [
+            ("Qwen/Qwen3-8B", [PAIR[1]]),
+            (EXTRA_REPO, [PAIR[0], PAIR[1]]),
+        ]
+
+    def test_only_the_repository_a_node_lacks_is_copied(self, native, fleet):
+        copies = NodeCopies(fleet.journal, lacking={EXTRA_REPO: {PAIR[1]}})
+
+        with (
+            patch.dict(RECIPES, {V1_TP2_WITH_EXTRA["id"]: V1_TP2_WITH_EXTRA}),
+            _fleet_services(fleet),
+            copies.installed(),
+        ):
+            CATALOGUE.append({"id": EXTRA_REPO, "source": "hf", "path": "/m/extra"})
+            try:
+                native.create_deployment("qwen3-8b-tp2-extra", nodes=PAIR, wait=True)
+            finally:
+                CATALOGUE.pop()
+
+        assert copies.copied == [(EXTRA_REPO, [PAIR[1]])]
+
+    def test_nodes_that_already_hold_everything_start_as_they_always_did(
+        self, native, fleet
+    ):
+        copies = NodeCopies(fleet.journal)
+
+        with _fleet_services(fleet), copies.installed():
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            dep_id = record["id"]
+            settled = _settled(dep_id, ("running", "error", "stopped"))
+
+        # Started inline: no "pulling" record, no deploy thread, no copy.
+        assert record["status"] == "starting"
+        assert settled["status"] == "running"
+        assert copies.copied == []
+        assert "copying" not in settled
+        assert not record.get("warnings")
+        assert [kind for kind, _n, _name in fleet.journal].count("replicate") == 0
+
+    def test_a_node_slow_to_say_what_it_holds_does_not_hold_up_the_create(
+        self, native, fleet
+    ):
+        def _slow(_plan):
+            time.sleep(0.5)
+            return [], []
+
+        with (
+            _fleet_services(fleet),
+            patch.object(docker_lifecycle, "ASK_NODES_SECONDS", 0.05),
+            patch.object(docker_replication, "needed", side_effect=_slow),
+        ):
+            began = time.monotonic()
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            returned_after = time.monotonic() - began
+            settled = _settled(record["id"], ("running", "error", "stopped"))
+
+        assert returned_after < 0.4
+        # The start moved to the background and took the answer there.
+        assert record["status"] == "pulling"
+        assert settled["status"] == "running"
+
+    def test_a_run_on_the_control_node_alone_asks_nothing(self, native, docker):
+        copies = NodeCopies([], lacking={"Qwen/Qwen3-8B": {""}})
+
+        with _one_service(docker), copies.installed():
+            with patch.object(docker_lifecycle, "_wait_ready", return_value=None):
+                record = native.create_deployment("qwen3-8b")
+                _settled(record["id"], ("running", "error", "stopped"))
+
+        assert record["status"] == "starting"
+        assert copies.asked == []
+        assert copies.copied == []
+
+    def test_a_repository_the_control_node_does_not_hold_is_not_asked_about(
+        self, native, fleet
+    ):
+        """Present on the strength of the nodes' own copies: nothing to copy from."""
+        copies = NodeCopies(fleet.journal, lacking={"Qwen/Qwen3-8B": {PAIR[1]}})
+        plan = native.plan("qwen3-8b-tp2", nodes=PAIR, solo=False)
+
+        with (
+            copies.installed(),
+            patch.object(tools.models, "get_model", return_value=None),
+        ):
+            assert docker_replication.needed(plan) == ([], [])
+
+        assert copies.asked == []
+
+    def test_a_failed_copy_starts_no_rank_and_names_the_repository_and_node(
+        self, native, fleet
+    ):
+        copies = NodeCopies(
+            fleet.journal,
+            lacking={"Qwen/Qwen3-8B": {PAIR[1]}},
+            failing={("Qwen/Qwen3-8B", PAIR[1]): "DiskFull: no space left on device"},
+        )
+
+        with _fleet_services(fleet), copies.installed():
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            assert record["status"] == "pulling"
+            settled = _settled(record["id"], ("running", "error", "stopped"))
+
+        assert settled["status"] == "error"
+        assert settled["error_message"].startswith(
+            f"could not copy Qwen/Qwen3-8B to {PAIR[1]}: "
+            "DiskFull: no space left on device"
+        )
+        assert fleet.verbs("run_container") == []
+        assert not settled.get("copying")
+        kinds = [kind for kind, _message in _events_of(record["id"])]
+        assert "model.replication.failed" in kinds
+        assert "deployment_error" in kinds
+
+    def test_a_copy_that_cannot_start_fails_the_run_the_same_way(self, native, fleet):
+        copies = NodeCopies(fleet.journal, lacking={"Qwen/Qwen3-8B": {PAIR[1]}})
+
+        with (
+            _fleet_services(fleet),
+            copies.installed(),
+            patch.object(
+                tools.models,
+                "replicate_to_nodes",
+                side_effect=ValueError("Local copy of Qwen/Qwen3-8B is partial"),
+            ),
+        ):
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR, wait=True)
+
+        assert record["status"] == "error"
+        assert record["error_message"].startswith(
+            f"could not copy Qwen/Qwen3-8B to {PAIR[1]}: Local copy of"
+        )
+        assert fleet.verbs("run_container") == []
+
+    def test_a_node_that_cannot_be_asked_does_not_hold_the_run_back(
+        self, native, fleet
+    ):
+        copies = NodeCopies(fleet.journal, unasked={"Qwen/Qwen3-8B": {PAIR[1]}})
+
+        with _fleet_services(fleet), copies.installed():
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            settled = _settled(record["id"], ("running", "error", "stopped"))
+
+        assert record["status"] == "starting"
+        assert settled["status"] == "running"
+        assert copies.copied == []
+        assert any(
+            f"could not ask {PAIR[1]} whether Qwen/Qwen3-8B is there "
+            "(agent is not connected)" in warning
+            for warning in settled["warnings"]
+        )
+
+    def test_a_presence_that_raises_is_a_warning_not_a_refusal(self, native, fleet):
+        with (
+            _fleet_services(fleet),
+            patch.object(
+                tools.models, "presence", side_effect=RuntimeError("no registry")
+            ),
+            patch.object(tools.models, "replicate_to_nodes") as replicate,
+        ):
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR, wait=True)
+
+        assert record["status"] == "running"
+        replicate.assert_not_called()
+        assert any("no registry" in warning for warning in record["warnings"])
+
+    def test_a_stop_during_the_copy_starts_no_rank(self, native, fleet):
+        copies = NodeCopies(fleet.journal, lacking={"Qwen/Qwen3-8B": {PAIR[1]}})
+        copies.hold = threading.Event()
+
+        with _fleet_services(fleet), copies.installed():
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            dep_id = record["id"]
+            try:
+                assert copies.began.wait(timeout=5), "the copy never began"
+                assert docker_replication.is_active(dep_id)
+                stopped = native.stop_deployment(dep_id, services=fleet.services)
+                assert stopped["status"] == "stopped"
+            finally:
+                copies.hold.set()
+            settled = _settled(dep_id, ("stopped", "running", "error"))
+
+        assert settled["status"] == "stopped"
+        assert settled.get("error_message") is None
+        assert not settled.get("copying")
+        assert fleet.verbs("run_container") == []
+        assert not docker_replication.is_active(dep_id)
+
+    def test_a_delete_during_the_copy_leaves_no_record_and_no_container(
+        self, native, fleet
+    ):
+        copies = NodeCopies(fleet.journal, lacking={"Qwen/Qwen3-8B": {PAIR[1]}})
+        copies.hold = threading.Event()
+
+        with _fleet_services(fleet), copies.installed():
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            dep_id = record["id"]
+            try:
+                assert copies.began.wait(timeout=5), "the copy never began"
+                assert native.delete_deployment(dep_id, services=fleet.services)
+            finally:
+                copies.hold.set()
+            _settled(dep_id, ("stopped", "running", "error"), timeout=1.0)
+
+        assert nr.get_deployment(dep_id) is None
+        assert fleet.verbs("run_container") == []
+
+    def test_a_missing_image_and_a_missing_model_are_both_fetched_on_one_thread(
+        self, native, fleet
+    ):
+        """The image first, then the files, then the ranks."""
+        copies = NodeCopies(fleet.journal, lacking={"Qwen/Qwen3-8B": {PAIR[1]}})
+        image_ref = native.plan("qwen3-8b-tp2", nodes=PAIR, solo=False).container.image
+        _forget_image(fleet.nodes[PAIR[1]], image_ref)
+        worker = fleet.nodes[PAIR[1]]
+
+        def _pull(ref, progress=None, cancel=None, **_kwargs):
+            fleet.journal.append(("pull_image", PAIR[1], ref))
+            worker.client.images.add(ref)
+            return {"image_ref": ref, "percent": 100.0}
+
+        with (
+            _fleet_services(fleet),
+            copies.installed(),
+            patch.object(worker, "pull_image", side_effect=_pull),
+            patch.object(docker_images, "_registry_copy", return_value=""),
+        ):
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            assert record["status"] == "pulling"
+            settled = _settled(record["id"], ("running", "error", "stopped"))
+
+        assert settled["status"] == "running", settled.get("error_message")
+        kinds = [kind for kind, _node, _name in fleet.journal]
+        assert (
+            kinds.index("pull_image")
+            < kinds.index("replicate")
+            < kinds.index("run_container")
+        )
+
+    def test_an_rpc_worker_loads_nothing_so_nothing_is_copied_to_it(self, native):
+        plan = native.plan("qwen3-8b-tp2", nodes=PAIR, solo=False)
+        assert docker_replication.loading_peers(plan) == PAIR
+
+        plan.rpc_port = 50052
+        assert docker_replication.loading_peers(plan) == [PAIR[0]]
+
+    def test_the_control_node_is_never_a_destination(self, native):
+        control = next(
+            n.address for n in tools.node_registry.list_nodes() if n.is_control_plane
+        )
+        plan = native.plan("qwen3-8b-tp2", nodes=PAIR, solo=False)
+        plan.rank_plans[0].node = control
+
+        assert docker_replication.loading_peers(plan) == [PAIR[1]]
+
+
+# ── The model is narrowed once the run is ready ──────────────────────────────
+
+
+@pytest.fixture
+def narrowing_allowed(monkeypatch):
+    """``models.narrow_after_start`` is off by default; these runs turn it on."""
+    monkeypatch.setattr(
+        type(config), "models_narrow_after_start", property(lambda _s: True)
+    )
+
+
+docker_narrowing = importlib.import_module(
+    "spark_pulse.tools.backends.docker.narrowing"
+)
+
+KEEP = ["*.json", "model-00043-of-00043.safetensors"]
+V2_KEEPS = {**V2_RECIPE, "id": "pack-keeps", "keep_after_start": list(KEEP)}
+V2_KEEPS_PAIR = {
+    **V2_KEEPS,
+    "id": "pack-keeps-pair",
+    "defaults": {"port": 30000, "tensor_parallel": 2},
+}
+V2_KEEPS_WITH_EXTRA = {
+    **V2_KEEPS_PAIR,
+    "id": "pack-keeps-extra",
+    "downloads": [{"repo": EXTRA_REPO, "patterns": []}],
+}
+KEEPING = (V2_KEEPS, V2_KEEPS_PAIR, V2_KEEPS_WITH_EXTRA)
+
+
+def _fleet_or_first(fleet):
+    """The fleet's node for an address, and its first node for a solo run."""
+    return lambda address: fleet.nodes.get(address) or fleet.nodes[NODES[0]]
+
+
+@contextmanager
+def _ready_at_once(fleet):
+    """As ``_fleet_services``, for runs that name no node as well."""
+    with (
+        patch.object(
+            docker_state, "rank_services", return_value=_fleet_or_first(fleet)
+        ),
+        patch.object(docker_lifecycle, "_wait_ready", return_value=None),
+    ):
+        yield
+
+
+class Narrowing:
+    """Stands where ``tools.models.narrow_model`` deletes: what it was asked,
+    and an answer of the caller's choosing."""
+
+    def __init__(self, rows=None, error: Exception | None = None):
+        self.calls: list[dict] = []
+        self.rows = rows
+        self.error = error
+        self.stop_reasons: list = []
+
+    def __call__(self, model, patterns, nodes=None, proceed=None, notify=None, **_kw):
+        self.calls.append(
+            {"model": model, "patterns": list(patterns), "nodes": list(nodes or [])}
+        )
+        if self.error is not None:
+            raise self.error
+        if proceed is not None:
+            self.stop_reasons.append(proceed())
+        rows = self.rows
+        if rows is None:
+            rows = [
+                {"node": node, "state": "narrowed", "freed_bytes": 5 * 10**9}
+                for node in ["", *(nodes or [])]
+            ]
+        for row in rows:
+            if row["state"] == "narrowed" and notify is not None:
+                notify("started", {**row, "bytes_expected": row["freed_bytes"]})
+                notify("finished", dict(row))
+        return {"model": model, "copies": rows, "freed_bytes": 0}
+
+    @contextmanager
+    def installed(self):
+        with (
+            patch.dict(RECIPES, {r["id"]: r for r in KEEPING}),
+            patch.object(tools.models, "narrow_model", side_effect=self),
+        ):
+            yield self
+
+
+def _watched(dep_id: str, timeout: float = 5.0) -> dict:
+    """The record once the run's watcher and any narrowing it began are done."""
+    record = _settled(dep_id, ("running", "error", "stopped"), timeout)
+    for thread in threading.enumerate():
+        if thread.name in (f"native-ready-{dep_id}", f"native-deploy-{dep_id}"):
+            thread.join(timeout=timeout)
+    assert docker_narrowing.wait(dep_id, timeout), "the narrowing never ended"
+    return nr.get_deployment(dep_id) or record
+
+
+class TestTheModelIsNarrowedOnceTheRunIsReady:
+    """A recipe's ``keep_after_start`` deletes the rest of its model, and only
+    after a run of it has answered."""
+
+    @pytest.fixture(autouse=True)
+    def _allowed(self, narrowing_allowed):
+        pass
+
+    def test_the_plan_carries_what_the_recipe_keeps(self, native):
+        with Narrowing().installed():
+            assert native.plan("pack-keeps").keep_after_start == KEEP
+        assert native.plan("generic").keep_after_start == []
+
+    def test_a_run_asked_to_serve_another_model_keeps_all_of_it(self, native):
+        """The patterns name files of the recipe's own model."""
+        with Narrowing().installed():
+            plan = native.plan("pack-keeps", model=IMAGE_MODEL)
+
+        assert plan.model == IMAGE_MODEL
+        assert plan.keep_after_start == []
+
+    def test_nothing_happens_for_a_recipe_without_the_key(self, native, fleet):
+        narrowing = Narrowing()
+
+        with _ready_at_once(fleet), narrowing.installed():
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            settled = _watched(record["id"])
+
+        assert settled["status"] == "running"
+        assert narrowing.calls == []
+        assert not [k for k, _m in _events_of(record["id"]) if "narrow" in k]
+
+    def test_the_model_is_narrowed_after_the_watcher_sees_the_run_ready(
+        self, native, fleet
+    ):
+        narrowing = Narrowing()
+
+        with _ready_at_once(fleet), narrowing.installed():
+            record = native.create_deployment("pack-keeps-pair", nodes=PAIR)
+            settled = _watched(record["id"])
+            peers = docker_replication.loading_peers(
+                native.plan("pack-keeps-pair", nodes=PAIR, solo=False)
+            )
+
+        assert settled["status"] == "running"
+        assert settled["ready_at"]
+        assert narrowing.calls == [
+            {"model": "Qwen/Qwen3-8B", "patterns": KEEP, "nodes": peers}
+        ]
+        assert peers, "a pair has a node that is not the control node"
+
+    def test_the_waiting_start_narrows_it_too(self, native, fleet):
+        narrowing = Narrowing()
+
+        with _ready_at_once(fleet), narrowing.installed():
+            record = native.create_deployment("pack-keeps-pair", nodes=PAIR, wait=True)
+            assert docker_narrowing.wait(record["id"], 5)
+
+        assert record["status"] == "running"
+        assert len(narrowing.calls) == 1
+
+    def test_each_copy_is_announced_when_it_starts_and_when_it_ends(
+        self, native, fleet
+    ):
+        narrowing = Narrowing(
+            rows=[{"node": "", "state": "narrowed", "freed_bytes": 190 * 10**9}]
+        )
+
+        with _ready_at_once(fleet), narrowing.installed():
+            record = native.create_deployment("pack-keeps", wait=True)
+            assert docker_narrowing.wait(record["id"], 5)
+
+        events = dict(_events_of(record["id"]))
+        assert events["model.narrow.started"] == (
+            "narrowing Qwen/Qwen3-8B on the control node to "
+            "*.json, model-00043-of-00043.safetensors"
+        )
+        assert events["model.narrow.completed"] == (
+            "narrowed Qwen/Qwen3-8B on the control node: 190.0 GB freed"
+        )
+        assert "model.narrow.skipped" not in events
+
+    def test_nothing_happens_before_the_run_is_ready(self, native, fleet):
+        """Launched is not ready: the watcher has not seen an answer yet."""
+        narrowing = Narrowing()
+        release = threading.Event()
+
+        def _never_yet(*_args, **_kwargs):
+            assert release.wait(timeout=5)
+
+        with (
+            patch.object(
+                docker_state, "rank_services", return_value=_fleet_or_first(fleet)
+            ),
+            patch.object(docker_lifecycle, "_wait_ready", side_effect=_never_yet),
+            narrowing.installed(),
+        ):
+            record = native.create_deployment("pack-keeps")
+            try:
+                assert record["status"] == "starting"
+                time.sleep(0.1)
+                assert narrowing.calls == []
+            finally:
+                release.set()
+            _watched(record["id"])
+
+        assert len(narrowing.calls) == 1
+
+    def test_a_run_that_never_becomes_ready_deletes_nothing(self, native, fleet):
+        narrowing = Narrowing()
+
+        with (
+            patch.object(
+                docker_state, "rank_services", return_value=_fleet_or_first(fleet)
+            ),
+            patch.object(
+                docker_lifecycle,
+                "_wait_ready",
+                side_effect=nr.NativeRuntimeError("the engine exited"),
+            ),
+            narrowing.installed(),
+        ):
+            record = native.create_deployment("pack-keeps-pair", nodes=PAIR)
+            settled = _watched(record["id"])
+            waited = native.create_deployment("pack-keeps-pair", nodes=PAIR, wait=True)
+            assert docker_narrowing.wait(waited["id"], 5)
+
+        assert settled["status"] == "error"
+        assert waited["status"] == "error"
+        assert narrowing.calls == []
+
+    def test_a_run_stopped_while_it_was_starting_deletes_nothing(self, native, fleet):
+        narrowing = Narrowing()
+        release = threading.Event()
+
+        def _held(*_args, **_kwargs):
+            assert release.wait(timeout=5)
+
+        with (
+            patch.object(
+                docker_state, "rank_services", return_value=_fleet_or_first(fleet)
+            ),
+            patch.object(docker_lifecycle, "_wait_ready", side_effect=_held),
+            narrowing.installed(),
+        ):
+            record = native.create_deployment("pack-keeps-pair", nodes=PAIR)
+            native.stop_deployment(record["id"])
+            release.set()
+            settled = _watched(record["id"])
+
+        assert settled["status"] == "stopped"
+        assert narrowing.calls == []
+
+    def test_a_hook_called_for_a_run_that_is_not_ready_does_nothing(
+        self, native, fleet
+    ):
+        """The last line of defence, whoever calls it."""
+        narrowing = Narrowing()
+
+        with _ready_at_once(fleet), narrowing.installed():
+            plan = native.plan("pack-keeps")
+            native.persist_planned_record(plan, "starting")
+            assert docker_narrowing.run(plan) is None
+
+        assert narrowing.calls == []
+
+    def test_a_repository_the_recipes_downloads_names_is_never_narrowed(
+        self, native, fleet
+    ):
+        narrowing = Narrowing()
+        copies = NodeCopies(fleet.journal)
+
+        with _ready_at_once(fleet), copies.installed(), narrowing.installed():
+            CATALOGUE.append({"id": EXTRA_REPO, "source": "hf", "path": "/m/extra"})
+            try:
+                record = native.create_deployment("pack-keeps-extra", nodes=PAIR)
+                _watched(record["id"])
+            finally:
+                CATALOGUE.pop()
+
+        assert [call["model"] for call in narrowing.calls] == ["Qwen/Qwen3-8B"]
+
+    def test_a_run_that_reads_the_model_as_another_repository_defers_it(self):
+        """Its ``downloads``, or a draft its recipe names: still a reader."""
+        records = [
+            {
+                "id": "extra",
+                "status": "running",
+                "model": "acme/other",
+                "downloads": [{"repo": "Qwen/Qwen3-8B", "patterns": []}],
+            },
+            {
+                "id": "intent",
+                "status": "starting",
+                "model": "acme/other",
+                "intent": {
+                    "recipe": {
+                        "model": "acme/other",
+                        "downloads": [{"repo": "Qwen/Qwen3-8B"}],
+                    }
+                },
+            },
+            {"id": "unrelated", "status": "running", "model": "acme/other"},
+        ]
+        with patch.object(tools.deployment_records, "load", return_value=records):
+            users = docker_narrowing.others_using("Qwen/Qwen3-8B", "me")
+
+        assert users == ["extra", "intent"]
+
+    def test_a_lost_lease_while_reporting_a_failure_does_not_kill_the_thread(self):
+        from spark_pulse.tools import leadership
+
+        plan = SimpleNamespace(deployment_id="d1", model="Qwen/Qwen3-8B")
+        with (
+            patch.object(docker_narrowing, "run", side_effect=RuntimeError("boom")),
+            patch.object(
+                docker_narrowing,
+                "_warn",
+                side_effect=leadership.NotLeader("the lease moved"),
+            ),
+        ):
+            docker_narrowing._guarded(plan)  # returns; nothing escapes
+
+    def test_another_run_of_the_same_model_defers_it(self, native, fleet):
+        narrowing = Narrowing()
+
+        with _ready_at_once(fleet), narrowing.installed():
+            other = native.create_deployment("qwen3-8b", wait=True)
+            assert other["status"] == "running"
+            record = native.create_deployment("pack-keeps", nodes=PAIR[1:])
+            settled = _watched(record["id"])
+
+        assert narrowing.calls == []
+        assert settled["status"] == "running"
+        events = dict(_events_of(record["id"]))
+        assert other["id"] in events["model.narrow.skipped"]
+        assert any(other["id"] in w for w in settled["warnings"])
+
+    def test_a_finished_run_of_the_same_model_does_not_defer_it(self, native, fleet):
+        narrowing = Narrowing()
+
+        with _ready_at_once(fleet), narrowing.installed():
+            other = native.create_deployment("qwen3-8b", wait=True)
+            native.stop_deployment(other["id"])
+            record = native.create_deployment("pack-keeps", nodes=PAIR[1:])
+            _watched(record["id"])
+
+        assert len(narrowing.calls) == 1
+
+    def test_a_run_of_another_model_does_not_defer_it(self, native, fleet):
+        narrowing = Narrowing()
+
+        with _ready_at_once(fleet), narrowing.installed():
+            other = native.create_deployment("flux2-klein-image", wait=True)
+            assert other["status"] == "running"
+            record = native.create_deployment("pack-keeps", nodes=PAIR[1:])
+            _watched(record["id"])
+
+        assert len(narrowing.calls) == 1
+
+    def test_the_question_is_asked_again_before_each_copy_is_touched(
+        self, native, fleet
+    ):
+        """A run of the model that began meanwhile stops the next deletion."""
+        narrowing = Narrowing()
+
+        with _ready_at_once(fleet), narrowing.installed():
+            record = native.create_deployment("pack-keeps", wait=True)
+            assert docker_narrowing.wait(record["id"], 5)
+            assert narrowing.stop_reasons == [None]
+            native.create_deployment("qwen3-8b", nodes=PAIR[1:], wait=True)
+            reason = docker_narrowing._stop_reason("Qwen/Qwen3-8B", record["id"])
+
+        assert "uses Qwen/Qwen3-8B too" in reason
+
+    def test_a_run_that_does_not_say_which_model_it_uses_defers_it(self, native, fleet):
+        """An adopted container: what it reads is unknown, not another model."""
+        narrowing = Narrowing()
+
+        with _ready_at_once(fleet), narrowing.installed():
+            adopted = native.plan("flux2-klein-image")
+            native.persist_planned_record(adopted, "starting")
+            docker_state._update_record(
+                adopted.deployment_id,
+                status="running",
+                ready_at=docker_state._now(),
+                model="",
+                intent=None,
+                params={},
+            )
+            record = native.create_deployment("pack-keeps", nodes=PAIR[1:])
+            settled = _watched(record["id"])
+
+        assert narrowing.calls == []
+        assert any(adopted.deployment_id in w for w in settled["warnings"])
+
+    def test_a_control_plane_that_is_not_the_leader_does_nothing(self, native, fleet):
+        from spark_pulse.tools import leadership
+
+        narrowing = Narrowing()
+
+        with (
+            _ready_at_once(fleet),
+            narrowing.installed(),
+            patch.object(leadership, "is_leader", return_value=False),
+        ):
+            plan = native.plan("pack-keeps")
+            native.persist_planned_record(plan, "starting")
+            docker_state._update_record(
+                plan.deployment_id, status="running", ready_at=docker_state._now()
+            )
+            assert docker_narrowing.run(plan) is None
+
+        assert narrowing.calls == []
+        assert not [k for k, _m in _events_of(plan.deployment_id) if "narrow" in k]
+
+    def test_a_failure_while_narrowing_leaves_the_run_running_with_a_warning(
+        self, native, fleet
+    ):
+        narrowing = Narrowing(error=OSError("the disk went read-only"))
+
+        with _ready_at_once(fleet), narrowing.installed():
+            record = native.create_deployment("pack-keeps-pair", nodes=PAIR)
+            settled = _watched(record["id"])
+
+        assert settled["status"] == "running"
+        assert settled["ready_at"]
+        assert not settled.get("error_message")
+        events = dict(_events_of(record["id"]))
+        assert "the disk went read-only" in events["model.narrow.skipped"]
+        assert "deployment_error" not in events
+        assert any("the disk went read-only" in w for w in settled["warnings"])
+
+    def test_a_copy_that_was_refused_is_a_warning_naming_the_node_and_why(
+        self, native, fleet
+    ):
+        narrowing = Narrowing(
+            rows=[
+                {"node": "", "state": "narrowed", "freed_bytes": 10**9},
+                {
+                    "node": PAIR[1],
+                    "state": "skipped",
+                    "reason": "its copy is partial (2 file(s) missing)",
+                    "freed_bytes": 0,
+                },
+            ]
+        )
+
+        with _ready_at_once(fleet), narrowing.installed():
+            record = native.create_deployment("pack-keeps-pair", nodes=PAIR)
+            settled = _watched(record["id"])
+
+        assert settled["status"] == "running"
+        events = dict(_events_of(record["id"]))
+        assert events["model.narrow.skipped"] == (
+            f"narrowing Qwen/Qwen3-8B on {PAIR[1]} skipped: "
+            "its copy is partial (2 file(s) missing)"
+        )
+        assert "model.narrow.completed" in events
+
+    def test_with_the_setting_off_nothing_is_narrowed_and_the_run_is_told_nothing(
+        self, native, fleet
+    ):
+        """The operator's own choice is not a warning on every run."""
+        narrowing = Narrowing()
+
+        with (
+            _ready_at_once(fleet),
+            narrowing.installed(),
+            patch.object(
+                type(config), "models_narrow_after_start", property(lambda _s: False)
+            ),
+        ):
+            record = native.create_deployment("pack-keeps-pair", nodes=PAIR)
+            settled = _watched(record["id"])
+            plan = native.plan("pack-keeps")
+
+        assert settled["status"] == "running"
+        assert narrowing.calls == []
+        assert not [k for k, _m in _events_of(record["id"]) if "narrow" in k]
+        assert not [w for w in settled["warnings"] if "keep_after_start" in w]
+        # The plan still shows what the recipe asks for.
+        assert plan.keep_after_start == KEEP
+        assert not [w for w in plan.warnings if "keep_after_start" in w]
+
+    def test_turning_the_setting_off_meanwhile_stops_the_next_copy(self, native):
+        with patch.object(
+            type(config), "models_narrow_after_start", property(lambda _s: False)
+        ):
+            reason = docker_narrowing._stop_reason("Qwen/Qwen3-8B", "any")
+
+        assert "narrow_after_start" in reason
+
+    def test_the_plan_warns_of_the_deletion_while_a_copy_is_not_narrowed_yet(
+        self, native
+    ):
+        pending = {"pending": True, "bytes": 190 * 10**9}
+
+        with (
+            Narrowing().installed(),
+            patch.object(tools.models, "narrow_pending", return_value=pending) as asked,
+        ):
+            plan = native.plan("pack-keeps")
+
+        asked.assert_called_once_with("Qwen/Qwen3-8B", KEEP)
+        said = [w for w in plan.warnings if "keep_after_start" in w]
+        assert said == [
+            "once this run is ready, every file of Qwen/Qwen3-8B that matches "
+            "none of *.json, model-00043-of-00043.safetensors is deleted from "
+            "the run's nodes and the control node, about 190.0 GB on each (the "
+            "recipe's keep_after_start); the model has to be downloaded again "
+            "to get them back"
+        ]
+
+    def test_the_plan_says_no_figure_when_the_size_is_not_known(self, native):
+        with (
+            Narrowing().installed(),
+            patch.object(
+                tools.models,
+                "narrow_pending",
+                return_value={"pending": True, "bytes": None},
+            ),
+        ):
+            plan = native.plan("pack-keeps")
+
+        said = [w for w in plan.warnings if "keep_after_start" in w]
+        assert len(said) == 1 and "about" not in said[0]
+
+    def test_the_plan_does_not_warn_once_the_copy_is_narrowed(self, native):
+        with (
+            Narrowing().installed(),
+            patch.object(
+                tools.models,
+                "narrow_pending",
+                return_value={"pending": False, "bytes": 0},
+            ),
+        ):
+            plan = native.plan("pack-keeps")
+
+        assert plan.keep_after_start == KEEP
+        assert not [w for w in plan.warnings if "keep_after_start" in w]
+
+    def test_a_plan_of_a_recipe_without_the_key_asks_and_says_nothing(self, native):
+        with patch.object(tools.models, "narrow_pending") as asked:
+            plan = native.plan("qwen3-8b")
+
+        asked.assert_not_called()
+        assert not [w for w in plan.warnings if "keep_after_start" in w]
+
+    def test_a_warning_that_cannot_be_worked_out_never_fails_the_plan(self, native):
+        with (
+            Narrowing().installed(),
+            patch.object(
+                tools.models, "narrow_pending", side_effect=OSError("unreadable")
+            ),
+        ):
+            plan = native.plan("pack-keeps")
+
+        assert len([w for w in plan.warnings if "keep_after_start" in w]) == 1
+
+    def test_narrowing_and_the_copy_stage_never_run_on_one_repository_at_once(
+        self, native, fleet
+    ):
+        """It holds the copy stage's own lock on the repository."""
+        held: list[bool] = []
+
+        def _narrow(model, patterns, **_kwargs):
+            held.append(docker_replication._repo_lock(model).locked())
+            return {"model": model, "copies": []}
+
+        with (
+            _ready_at_once(fleet),
+            patch.dict(RECIPES, {V2_KEEPS["id"]: V2_KEEPS}),
+            patch.object(tools.models, "narrow_model", side_effect=_narrow),
+        ):
+            record = native.create_deployment("pack-keeps", wait=True)
+            assert docker_narrowing.wait(record["id"], 5)
+
+        assert held == [True]
+        assert not docker_replication._repo_lock("Qwen/Qwen3-8B").locked()
+
+
+class TestNarrowingInSimulation:
+    """The whole path with nothing patched but the engine's answer: simulation's
+    own ``narrow_model`` stands for the deletions."""
+
+    @pytest.fixture(autouse=True)
+    def _allowed(self, narrowing_allowed):
+        pass
+
+    @pytest.fixture(autouse=True)
+    def _fresh(self):
+        tools.models._narrowed.clear()
+        yield
+        tools.models._narrowed.clear()
+
+    def test_a_run_of_another_recipe_is_refused_on_a_copy_cut_down_for_this_one(
+        self, native, fleet
+    ):
+        """It would start on files that are gone: the plan says so, and the
+        start fails naming the way back, instead of the engine failing at load."""
+        with (
+            _ready_at_once(fleet),
+            patch.dict(RECIPES, {V2_KEEPS["id"]: V2_KEEPS, "generic": V2_RECIPE}),
+            patch.object(tools.models, "_revision_of", return_value="rev1"),
+        ):
+            first = native.create_deployment("pack-keeps", wait=True)
+            assert docker_narrowing.wait(first["id"], 5)
+            native.stop_deployment(first["id"])
+            plan = native.plan("generic")
+            other = native.create_deployment("generic", wait=True)
+            again = native.create_deployment("pack-keeps", wait=True)
+            assert docker_narrowing.wait(again["id"], 5)
+
+        assert any("cut down" in w for w in plan.warnings)
+        assert other["status"] == "error"
+        assert "cut down to *.json" in other["error_message"]
+        assert "Download the model again" in other["error_message"]
+        # The recipe the copy was cut down for still starts on it.
+        assert again["status"] == "running"
+
+    def test_a_run_started_while_its_model_is_narrowed_waits_for_it(
+        self, native, fleet
+    ):
+        lock = docker_replication._repo_lock("Qwen/Qwen3-8B")
+        with (
+            _ready_at_once(fleet),
+            patch.dict(RECIPES, {"generic": V2_RECIPE}),
+        ):
+            lock.acquire()
+            try:
+                record = native.create_deployment("generic")
+                time.sleep(0.3)
+                held = nr.get_deployment(record["id"])["status"]
+            finally:
+                lock.release()
+            settled = _watched(record["id"])
+
+        assert record["status"] == "pulling"
+        assert held == "pulling", "it started while the files were being deleted"
+        assert settled["status"] == "running"
+
+    def test_the_first_ready_run_narrows_and_the_second_finds_nothing_to_do(
+        self, native, fleet
+    ):
+        with (
+            _ready_at_once(fleet),
+            patch.dict(RECIPES, {V2_KEEPS["id"]: V2_KEEPS}),
+            patch.object(tools.models, "_revision_of", return_value="rev1"),
+            patch.dict(CATALOGUE[0], {"size_bytes": 200 * 10**9}),
+        ):
+            first = native.create_deployment("pack-keeps", wait=True)
+            assert docker_narrowing.wait(first["id"], 5)
+            native.stop_deployment(first["id"])
+            second = native.create_deployment("pack-keeps", wait=True)
+            assert docker_narrowing.wait(second["id"], 5)
+
+        assert first["status"] == "running"
+        assert second["status"] == "running"
+        kinds = [kind for kind, _message in _events_of(first["id"])]
+        assert kinds.count("model.narrow.started") == 1
+        assert kinds.count("model.narrow.completed") == 1
+        again = [kind for kind, _message in _events_of(second["id"])]
+        assert not [kind for kind in again if "narrow" in kind]
+        # And the second start had nothing to copy: it never went to pulling.
+        assert "model.replication.started" not in again
+        assert [w for w in first["warnings"] if "keep_after_start" in w]
+        assert not [w for w in second["warnings"] if "keep_after_start" in w]

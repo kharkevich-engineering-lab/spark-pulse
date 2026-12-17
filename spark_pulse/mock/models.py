@@ -37,6 +37,10 @@ from spark_pulse.tools.models import (  # noqa: F401 — shared constants/helper
     EVENT_REPLICATION_STARTED,
     EVENT_REPLICATION_VERIFIED,
     EVENT_STARTED,
+    NARROW_NARROWED,
+    NARROW_SKIPPED,
+    NARROW_UNCHANGED,
+    NARROW_FAILED,
     OFFLINE_ENV,
     TERMINAL_STATES,
     TOKEN_ENV_KEYS,
@@ -991,3 +995,92 @@ def delete_model(
     }
     publish_event(EVENT_DELETED, model_id, result)
     return result
+
+
+# ── Narrowing ────────────────────────────────────────────────────────────────
+
+#: What a simulated narrowing left: model -> the patterns its copies were cut
+#: down to. A second narrowing to the same patterns then changes nothing, as
+#: the real one finds the filter on each copy's marker.
+_narrowed: dict[str, list[str]] = {}
+
+#: The share of a simulated model that narrowing frees: the engines this is
+#: for keep the small files and one shard of a pack.
+_NARROW_FREES = 0.95
+
+
+def narrow_model(
+    model_id: str,
+    patterns: list[str],
+    nodes: list[str] | None = None,
+    revision: str | None = None,
+    ssh_user: str | None = None,
+    services: Any | None = None,
+    proceed: Any = None,
+    notify: Any = None,
+) -> dict[str, Any]:
+    """Simulated narrowing, in the real function's shape: a row per copy."""
+    patterns = [str(p) for p in patterns or [] if str(p).strip()]
+    entry = get_model(model_id)
+    targets = ["", *dict.fromkeys(str(n) for n in nodes or [] if n)]
+
+    def _row(node: str, state: str, reason: str = "", freed: int = 0) -> dict:
+        return {
+            "node": node,
+            "state": state,
+            "reason": reason,
+            "freed_bytes": freed,
+            "files_removed": 40 if freed else 0,
+        }
+
+    result: dict[str, Any] = {
+        "model": model_id,
+        "revision": _revision_of(model_id) if entry is not None else None,
+        "patterns": patterns,
+        "copies": [],
+        "freed_bytes": 0,
+    }
+    if entry is None or not patterns:
+        why = "no patterns were given" if entry else "the control node holds no copy"
+        result["copies"] = [_row(node, NARROW_SKIPPED, why) for node in targets]
+        return result
+    if sorted(_narrowed.get(model_id) or []) == sorted(patterns):
+        result["copies"] = [_row(node, NARROW_UNCHANGED) for node in targets]
+        return result
+    freed = int(int(entry.get("size_bytes") or 0) * _NARROW_FREES)
+    for node in targets:
+        reason = proceed() if proceed is not None else None
+        if reason:
+            result["copies"].append(_row(node, NARROW_SKIPPED, reason))
+            continue
+        row = _row(node, NARROW_NARROWED, freed=freed)
+        if notify is not None:
+            notify("started", dict(row, bytes_expected=freed))
+            notify("finished", dict(row))
+        result["copies"].append(row)
+    if all(r["state"] == NARROW_NARROWED for r in result["copies"]):
+        _narrowed[model_id] = list(patterns)
+    result["freed_bytes"] = sum(r["freed_bytes"] for r in result["copies"])
+    return result
+
+
+def narrowed_to(model_id: str) -> list[str] | None:
+    """The patterns a simulated narrowing cut the model down to, if any."""
+    patterns = _narrowed.get(model_id)
+    return list(patterns) if patterns else None
+
+
+def narrow_pending(
+    model_id: str,
+    patterns: list[str],
+    revision: str | None = None,
+) -> dict[str, Any]:
+    """What a simulated narrowing would still delete from the copy here."""
+    patterns = [str(p) for p in patterns or [] if str(p).strip()]
+    entry = get_model(model_id)
+    if entry is None or not patterns:
+        return {"pending": True, "bytes": None}
+    if sorted(_narrowed.get(model_id) or []) == sorted(patterns):
+        return {"pending": False, "bytes": 0}
+    size = int(entry.get("size_bytes") or 0)
+    return {"pending": True, "bytes": int(size * _NARROW_FREES) or None}

@@ -1667,6 +1667,48 @@ class MockDockerService(DockerService):
             self.snapshot_markers.pop(repo_path, None)
         return pb.SnapshotRemoval(removed=True, freed_bytes=freed, paths=paths)
 
+    def prune_snapshot(
+        self, repo_path: str, revision: str, keep_paths: Any, marker_json: str
+    ) -> Any:
+        """Cut one revision down to the files named, as the agent would.
+
+        The same refusals, with nothing changed: no such revision, nothing to
+        keep, no marker, or a kept path the snapshot does not hold.
+        """
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent.errors import NodeOperationError
+
+        def _refuse(why: str) -> NodeOperationError:
+            return NodeOperationError(self.address or "local", "ValueError", why)
+
+        repo_path = self._expand(repo_path)
+        keep = [str(path) for path in keep_paths or []]
+        files = (self.snapshots.get(repo_path) or {}).get(revision)
+        if files is None:
+            raise _refuse(f"there is no snapshot of revision {revision}")
+        if not keep:
+            raise _refuse("keep_paths is empty: that would delete the whole revision")
+        if not str(marker_json or "").strip():
+            raise _refuse("marker_json is required")
+        held = {name for name, _size in files}
+        for path in keep:
+            if path not in held:
+                raise _refuse(
+                    f"{path} is to be kept and is not in the snapshot; "
+                    "nothing was removed"
+                )
+        self.snapshot_markers[repo_path] = str(marker_json)
+        going = [(name, size) for name, size in files if name not in keep]
+        self.snapshots[repo_path][revision] = [
+            (name, size) for name, size in files if name in keep
+        ]
+        return pb.SnapshotPruning(
+            files_removed=len(going),
+            blobs_removed=len(going),
+            freed_bytes=sum(size for _name, size in going),
+            files_kept=len(keep),
+        )
+
     def copy_to_container(
         self,
         container: str,

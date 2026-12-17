@@ -99,6 +99,128 @@ class TestPublishedSchemas:
             with pytest.raises(RecipeValidationError):
                 parse_recipe(doc)
 
+    DOWNLOADS = [
+        {
+            "repo": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "patterns": [
+                "model-00047-of-00048.safetensors",
+                "model-00048-of-00048.safetensors",
+            ],
+        },
+        {"repo": "org/whole-repository"},
+    ]
+
+    def _with_downloads(self, downloads):
+        return {
+            "recipe_version": "2",
+            "name": "flash",
+            "model": "org/flash-quantised",
+            "downloads": downloads,
+        }
+
+    def test_a_recipe_may_name_other_repositories_a_run_needs(self, validator):
+        """`downloads`: a repository id and, optionally, which of its files.
+        The payload carries them, and is unchanged for a recipe that names none."""
+        doc = self._with_downloads(self.DOWNLOADS)
+        assert list(validator.iter_errors(doc)) == []
+        payload = to_payload(parse_recipe(doc), "flash", "flash")
+        assert payload["downloads"] == [
+            self.DOWNLOADS[0],
+            {"repo": "org/whole-repository", "patterns": []},
+        ]
+
+        silent = {k: v for k, v in doc.items() if k != "downloads"}
+        assert "downloads" not in to_payload(parse_recipe(silent), "flash", "flash")
+
+    @pytest.mark.parametrize(
+        "downloads",
+        [
+            pytest.param([{"patterns": ["*.safetensors"]}], id="no-repo"),
+            pytest.param([{"repo": "not-a-repository-id"}], id="repo-without-owner"),
+            pytest.param(
+                [{"repo": "org/name", "patterns": "*.safetensors"}],
+                id="patterns-not-a-list",
+            ),
+            pytest.param([{"repo": "org/name", "patterns": [""]}], id="empty-pattern"),
+            pytest.param(
+                [{"repo": "org/name", "revision": "main"}], id="an-unknown-field"
+            ),
+            pytest.param(["org/name"], id="item-not-a-mapping"),
+            pytest.param({"repo": "org/name"}, id="not-a-list"),
+        ],
+    )
+    def test_a_malformed_downloads_is_refused_by_both(self, downloads, validator):
+        doc = self._with_downloads(downloads)
+        assert list(validator.iter_errors(doc))
+        with pytest.raises(RecipeValidationError):
+            parse_recipe(doc)
+
+    def test_the_published_repository_pattern_is_the_parsers(self):
+        from spark_pulse.tools.recipe_schema import REPO_ID_PATTERN
+
+        published = load_schema("2")["properties"]["downloads"]["items"]
+        assert published["properties"]["repo"]["pattern"] == REPO_ID_PATTERN
+
+    KEEP = ["*.json", "*.jinja", "model-00043-of-00043.safetensors"]
+
+    def _keeping(self, keep):
+        return {
+            "recipe_version": "2",
+            "name": "flash",
+            "model": "org/flash-quantised",
+            "keep_after_start": keep,
+        }
+
+    def test_a_recipe_may_say_which_files_a_run_still_reads_after_it_started(
+        self, validator
+    ):
+        """`keep_after_start`: globs over the model's files. The payload carries
+        them, and is unchanged for a recipe that keeps everything."""
+        doc = self._keeping(self.KEEP)
+        assert list(validator.iter_errors(doc)) == []
+        parsed = parse_recipe(doc)
+        assert parsed.keep_after_start == self.KEEP
+        assert to_payload(parsed, "flash", "flash")["keep_after_start"] == self.KEEP
+
+        silent = {k: v for k, v in doc.items() if k != "keep_after_start"}
+        assert parse_recipe(silent).keep_after_start is None
+        assert "keep_after_start" not in to_payload(
+            parse_recipe(silent), "flash", "flash"
+        )
+
+    @pytest.mark.parametrize(
+        "keep",
+        [
+            pytest.param([], id="an-empty-list-would-keep-nothing"),
+            pytest.param(None, id="no-value"),
+            pytest.param("*.json", id="not-a-list"),
+            pytest.param(["*.json", ""], id="empty-pattern"),
+            pytest.param(["*.json", 43], id="pattern-not-a-string"),
+            pytest.param({"patterns": ["*.json"]}, id="a-mapping"),
+        ],
+    )
+    def test_a_malformed_keep_after_start_is_refused_by_both(self, keep, validator):
+        doc = self._keeping(keep)
+        assert list(validator.iter_errors(doc))
+        with pytest.raises(RecipeValidationError):
+            parse_recipe(doc)
+
+    def test_the_schema_says_plainly_that_the_key_deletes_files(self):
+        described = load_schema("2")["properties"]["keep_after_start"]["description"]
+        assert "DELETED" in described
+        assert "downloaded again" in described
+
+    def test_a_v1_recipe_never_carries_the_key(self):
+        """v1 is a verbatim command; nothing about it is narrowed."""
+        doc = {
+            "name": "old",
+            "model": "org/old",
+            "container": "vllm-node",
+            "command": "vllm serve org/old --port {port}",
+            "keep_after_start": self.KEEP,
+        }
+        assert "keep_after_start" not in to_payload(parse_recipe(doc), "old", "old")
+
 
 # ── Version dispatch ─────────────────────────────────────────────────────────
 

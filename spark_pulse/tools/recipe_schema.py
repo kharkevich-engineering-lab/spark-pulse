@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Literal, Union, get_args
+from typing import Annotated, Any, Literal, Union, get_args
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -31,6 +31,7 @@ __all__ = [
     "RecipeConstraints",
     "RecipeParams",
     "EngineSpec",
+    "RecipeDownload",
     "Recipe",
     "RecipeError",
     "RecipeValidationError",
@@ -50,6 +51,10 @@ __all__ = [
 SCHEMA_DIR = Path(__file__).resolve().parent.parent / "schemas"
 
 SUPPORTED_VERSIONS = ("1", "2")
+
+#: A Hugging Face repository id, ``owner/name``: what ``downloads[].repo``
+#: must be, here and in the published schema.
+REPO_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$"
 
 #: Engines a v1 recipe can run on. v1 command templates are vLLM flags.
 V1_ENGINES = ["vllm"]
@@ -299,6 +304,18 @@ class EngineSpec(BaseModel):
         return " ".join(self.args)
 
 
+class RecipeDownload(BaseModel):
+    """One other repository a run needs on its nodes beside its model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The repository id, ``owner/name``.
+    repo: str = Field(pattern=REPO_ID_PATTERN)
+    #: Which of its files, as globs (a download's ``allow_patterns``). Empty
+    #: is the whole repository.
+    patterns: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list)
+
+
 class RecipeV2(BaseModel):
     """The structured, multi-engine recipe format."""
 
@@ -318,6 +335,19 @@ class RecipeV2(BaseModel):
     constraints: RecipeConstraints = Field(default_factory=RecipeConstraints)
     params: RecipeParams = Field(default_factory=RecipeParams)
     engines: dict[str, EngineSpec] = Field(default_factory=dict)
+    #: Other repositories a run needs on its nodes beside ``model``: the
+    #: control plane downloads them with the model, and the engine finds them
+    #: in the Hugging Face cache. Engine-neutral, so it sits at the top level.
+    downloads: list[RecipeDownload] = Field(default_factory=list)
+    #: The files of ``model`` a run still reads once it has started, as globs
+    #: (a download's ``allow_patterns``). Every other file of the model is
+    #: DELETED from the run's nodes and the control node after the run has
+    #: become ready once. ``None`` — the key left out — keeps everything;
+    #: written, it names at least one pattern, because an empty list would
+    #: keep nothing.
+    keep_after_start: (
+        Annotated[list[Annotated[str, Field(min_length=1)]], Field(min_length=1)] | None
+    ) = None
     command: str | None = None
 
     @model_validator(mode="before")
@@ -331,6 +361,13 @@ class RecipeV2(BaseModel):
             # default, not a request for a kind called ``None``.
             if data.get("serves") is None:
                 data.pop("serves", None)
+            # ``keep_after_start:`` with no value is not "keep everything":
+            # the key deletes files, so what it means has to be written out.
+            if "keep_after_start" in data and data["keep_after_start"] is None:
+                raise ValueError(
+                    "keep_after_start: name at least one pattern, or leave the "
+                    "key out to keep every file of the model"
+                )
             engine = data.get("engine")
             if isinstance(engine, str) and "/" in engine:
                 name, _, variant = engine.partition("/")

@@ -72,9 +72,59 @@ def get_scheduled(entry_id: str) -> dict[str, Any]:
     return _with_run(entry)
 
 
+def _start_downloads(repo: str, **kwargs: Any) -> list[dict[str, Any]]:
+    """Start the jobs that fetch ``repo``, a refusal worded as an HTTP answer."""
+    try:
+        return tools.models.start_downloads(repo, **kwargs)
+    except tools.models.DownloadInProgress as exc:
+        raise HTTPException(
+            status_code=409, detail={"message": str(exc), "job": exc.job}
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 — disk, network, hub all land here
+        logger.exception("could not start the download of %s", repo)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+def _start_all(
+    req: dict,
+    plan: dict[str, Any],
+    model: str,
+    model_present: bool,
+    missing: list[dict[str, Any]],
+    run_nodes: list[str],
+    jobs: list[dict[str, Any]],
+) -> None:
+    """Start the model's jobs and each missing extra's, into ``jobs`` as they
+    start, so a refusal half way leaves the caller the ones to call off."""
+    if not model_present:
+        # Only the files this run reads: a GGUF repository holds every
+        # packing, and the recipe names one. Empty patterns are the whole
+        # repository.
+        jobs += _start_downloads(
+            model,
+            source=req.get("source"),
+            revision=req.get("revision"),
+            allow_patterns=list(plan.get("model_patterns") or []) or None,
+            run_nodes=run_nodes,
+        )
+    for extra in missing:
+        # No revision: the request's is the model's.
+        jobs += _start_downloads(
+            str(extra["repo"]),
+            source=req.get("source"),
+            allow_patterns=list(extra.get("patterns") or []) or None,
+            run_nodes=run_nodes,
+        )
+
+
 @router.post("")
 def schedule_deploy(req: dict) -> dict[str, Any]:
-    """Start the model download, and deploy this request when it finishes.
+    """Start the downloads a run is missing, and deploy this request after them.
+
+    The model, and any repository the recipe's ``downloads`` names that is not
+    here; the deployment waits for every one of the jobs.
 
     The body is a create body — the same one that just came back with a
     missing model — so the client re-sends what it already had rather than
@@ -115,7 +165,17 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
             detail="this recipe does not name a model, so there is nothing to "
             "download; deploy it directly",
         )
-    if plan.get("model_present", True):
+    model_present = bool(plan.get("model_present", True))
+    # The other repositories the recipe's ``downloads`` names, as the plan
+    # resolved them; the ones not here are fetched beside the model.
+    missing = [
+        extra
+        for extra in plan.get("downloads") or []
+        if isinstance(extra, dict)
+        and extra.get("repo")
+        and not extra.get("present", True)
+    ]
+    if model_present and not missing:
         raise HTTPException(
             status_code=409,
             detail={
@@ -124,35 +184,29 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
             },
         )
 
-    # Only the files this run reads: a GGUF repository holds every packing,
-    # and the recipe names one. Empty patterns are the whole repository.
-    patterns = list(plan.get("model_patterns") or []) or None
+    # Where the run lands: its own nodes, or for a solo run the control node,
+    # so a `download_on: node:<peer>` pin cannot put the model on a machine
+    # the run will not use (#392).
+    run_nodes = run_intent.landing_nodes(list(plan.get("nodes") or []))
+    jobs: list[dict[str, Any]] = []
+    # A job this request starts is ours to call off if a later one refuses; a
+    # job that was already running (a retry gets it back) belongs to somebody else.
+    already = {str(j.get("id") or "") for j in tools.models.list_downloads()}
     try:
-        jobs = tools.models.start_downloads(
-            model,
-            source=req.get("source"),
-            revision=req.get("revision"),
-            allow_patterns=patterns,
-            # Where the run lands: its own nodes, or for a solo run the control
-            # node, so a `download_on: node:<peer>` pin cannot put the model on
-            # a machine the run will not use (#392).
-            run_nodes=run_intent.landing_nodes(list(plan.get("nodes") or [])),
-        )
-    except tools.models.DownloadInProgress as exc:
-        raise HTTPException(
-            status_code=409, detail={"message": str(exc), "job": exc.job}
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001 — disk, network, hub all land here
-        logger.exception("could not start the download of %s", model)
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        _start_all(req, plan, model, model_present, missing, run_nodes, jobs)
+    except HTTPException:
+        for started in jobs:
+            job_id = str(started.get("id") or "")
+            if job_id and job_id not in already:
+                tools.models.cancel_download(job_id)
+        raise
 
     job = jobs[0]
     entry = tools.scheduled_deploys.schedule(
         model=model,
         download_job_id=str(job.get("id") or ""),
         download_job_ids=[str(j.get("id") or "") for j in jobs],
+        extra_repos=[str(extra["repo"]) for extra in missing],
         request={
             "recipe_id": recipe_id,
             "name": req.get("name") or recipe_id,

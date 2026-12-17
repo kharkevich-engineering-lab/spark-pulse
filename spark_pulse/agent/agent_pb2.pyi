@@ -185,7 +185,7 @@ class PullProgress(_message.Message):
     def __init__(self, ref: _Optional[str] = ..., status: _Optional[str] = ..., layers: _Optional[int] = ..., bytes_done: _Optional[int] = ..., bytes_total: _Optional[int] = ..., percent: _Optional[float] = ...) -> None: ...
 
 class Command(_message.Message):
-    __slots__ = ("command_id", "epoch", "timeout_seconds", "run_container", "ensure_directories", "stop_container", "get_container_status", "exec_in_container", "copy_to_container", "copy_dir_to_container", "get_logs", "list_managed_containers", "get_container_by_deployment", "get_container_by_recipe", "image_exists", "image_info", "list_images", "pull_image", "remove_image", "get_facts", "get_node_stats", "list_snapshot", "remove_snapshot", "terminate_process", "configure_fabric", "install_bundle", "scan_cache", "clean_cache", "compact_memory", "probe_outbound", "invoke_helper", "get_helper_status", "get_host_events", "probe_serve_process", "check_node", "diagnose", "download_snapshot", "serve_snapshot", "stop_serve")
+    __slots__ = ("command_id", "epoch", "timeout_seconds", "run_container", "ensure_directories", "stop_container", "get_container_status", "exec_in_container", "copy_to_container", "copy_dir_to_container", "get_logs", "list_managed_containers", "get_container_by_deployment", "get_container_by_recipe", "image_exists", "image_info", "list_images", "pull_image", "remove_image", "get_facts", "get_node_stats", "list_snapshot", "remove_snapshot", "terminate_process", "configure_fabric", "install_bundle", "scan_cache", "clean_cache", "compact_memory", "probe_outbound", "invoke_helper", "get_helper_status", "get_host_events", "probe_serve_process", "check_node", "diagnose", "download_snapshot", "serve_snapshot", "stop_serve", "prune_snapshot")
     COMMAND_ID_FIELD_NUMBER: _ClassVar[int]
     EPOCH_FIELD_NUMBER: _ClassVar[int]
     TIMEOUT_SECONDS_FIELD_NUMBER: _ClassVar[int]
@@ -225,6 +225,7 @@ class Command(_message.Message):
     DOWNLOAD_SNAPSHOT_FIELD_NUMBER: _ClassVar[int]
     SERVE_SNAPSHOT_FIELD_NUMBER: _ClassVar[int]
     STOP_SERVE_FIELD_NUMBER: _ClassVar[int]
+    PRUNE_SNAPSHOT_FIELD_NUMBER: _ClassVar[int]
     command_id: str
     epoch: int
     timeout_seconds: float
@@ -264,10 +265,11 @@ class Command(_message.Message):
     download_snapshot: DownloadSnapshot
     serve_snapshot: ServeSnapshot
     stop_serve: StopServe
-    def __init__(self, command_id: _Optional[str] = ..., epoch: _Optional[int] = ..., timeout_seconds: _Optional[float] = ..., run_container: _Optional[_Union[RunContainer, _Mapping]] = ..., ensure_directories: _Optional[_Union[EnsureDirectories, _Mapping]] = ..., stop_container: _Optional[_Union[StopContainer, _Mapping]] = ..., get_container_status: _Optional[_Union[GetContainerStatus, _Mapping]] = ..., exec_in_container: _Optional[_Union[ExecInContainer, _Mapping]] = ..., copy_to_container: _Optional[_Union[CopyToContainer, _Mapping]] = ..., copy_dir_to_container: _Optional[_Union[CopyDirToContainer, _Mapping]] = ..., get_logs: _Optional[_Union[GetLogs, _Mapping]] = ..., list_managed_containers: _Optional[_Union[ListManagedContainers, _Mapping]] = ..., get_container_by_deployment: _Optional[_Union[GetContainerByDeployment, _Mapping]] = ..., get_container_by_recipe: _Optional[_Union[GetContainerByRecipe, _Mapping]] = ..., image_exists: _Optional[_Union[ImageExists, _Mapping]] = ..., image_info: _Optional[_Union[ImageInfo, _Mapping]] = ..., list_images: _Optional[_Union[ListImages, _Mapping]] = ..., pull_image: _Optional[_Union[PullImage, _Mapping]] = ..., remove_image: _Optional[_Union[RemoveImage, _Mapping]] = ..., get_facts: _Optional[_Union[GetFacts, _Mapping]] = ..., get_node_stats: _Optional[_Union[GetNodeStats, _Mapping]] = ..., list_snapshot: _Optional[_Union[ListSnapshot, _Mapping]] = ..., remove_snapshot: _Optional[_Union[RemoveSnapshot, _Mapping]] = ..., terminate_process: _Optional[_Union[TerminateProcess, _Mapping]] = ..., configure_fabric: _Optional[_Union[ConfigureFabric, _Mapping]] = ..., install_bundle: _Optional[_Union[InstallBundle, _Mapping]] = ..., scan_cache: _Optional[_Union[ScanCache, _Mapping]] = ..., clean_cache: _Optional[_Union[CleanCache, _Mapping]] = ..., compact_memory: _Optional[_Union[CompactMemory, _Mapping]] = ..., probe_outbound: _Optional[_Union[ProbeOutbound, _Mapping]] = ..., invoke_helper: _Optional[_Union[InvokeHelper, _Mapping]] = ..., get_helper_status: _Optional[_Union[GetHelperStatus, _Mapping]] = ..., get_host_events: _Optional[_Union[GetHostEvents, _Mapping]] = ..., probe_serve_process: _Optional[_Union[ProbeServeProcess, _Mapping]] = ..., check_node: _Optional[_Union[CheckNode, _Mapping]] = ..., diagnose: _Optional[_Union[Diagnose, _Mapping]] = ..., download_snapshot: _Optional[_Union[DownloadSnapshot, _Mapping]] = ..., serve_snapshot: _Optional[_Union[ServeSnapshot, _Mapping]] = ..., stop_serve: _Optional[_Union[StopServe, _Mapping]] = ...) -> None: ...
+    prune_snapshot: PruneSnapshot
+    def __init__(self, command_id: _Optional[str] = ..., epoch: _Optional[int] = ..., timeout_seconds: _Optional[float] = ..., run_container: _Optional[_Union[RunContainer, _Mapping]] = ..., ensure_directories: _Optional[_Union[EnsureDirectories, _Mapping]] = ..., stop_container: _Optional[_Union[StopContainer, _Mapping]] = ..., get_container_status: _Optional[_Union[GetContainerStatus, _Mapping]] = ..., exec_in_container: _Optional[_Union[ExecInContainer, _Mapping]] = ..., copy_to_container: _Optional[_Union[CopyToContainer, _Mapping]] = ..., copy_dir_to_container: _Optional[_Union[CopyDirToContainer, _Mapping]] = ..., get_logs: _Optional[_Union[GetLogs, _Mapping]] = ..., list_managed_containers: _Optional[_Union[ListManagedContainers, _Mapping]] = ..., get_container_by_deployment: _Optional[_Union[GetContainerByDeployment, _Mapping]] = ..., get_container_by_recipe: _Optional[_Union[GetContainerByRecipe, _Mapping]] = ..., image_exists: _Optional[_Union[ImageExists, _Mapping]] = ..., image_info: _Optional[_Union[ImageInfo, _Mapping]] = ..., list_images: _Optional[_Union[ListImages, _Mapping]] = ..., pull_image: _Optional[_Union[PullImage, _Mapping]] = ..., remove_image: _Optional[_Union[RemoveImage, _Mapping]] = ..., get_facts: _Optional[_Union[GetFacts, _Mapping]] = ..., get_node_stats: _Optional[_Union[GetNodeStats, _Mapping]] = ..., list_snapshot: _Optional[_Union[ListSnapshot, _Mapping]] = ..., remove_snapshot: _Optional[_Union[RemoveSnapshot, _Mapping]] = ..., terminate_process: _Optional[_Union[TerminateProcess, _Mapping]] = ..., configure_fabric: _Optional[_Union[ConfigureFabric, _Mapping]] = ..., install_bundle: _Optional[_Union[InstallBundle, _Mapping]] = ..., scan_cache: _Optional[_Union[ScanCache, _Mapping]] = ..., clean_cache: _Optional[_Union[CleanCache, _Mapping]] = ..., compact_memory: _Optional[_Union[CompactMemory, _Mapping]] = ..., probe_outbound: _Optional[_Union[ProbeOutbound, _Mapping]] = ..., invoke_helper: _Optional[_Union[InvokeHelper, _Mapping]] = ..., get_helper_status: _Optional[_Union[GetHelperStatus, _Mapping]] = ..., get_host_events: _Optional[_Union[GetHostEvents, _Mapping]] = ..., probe_serve_process: _Optional[_Union[ProbeServeProcess, _Mapping]] = ..., check_node: _Optional[_Union[CheckNode, _Mapping]] = ..., diagnose: _Optional[_Union[Diagnose, _Mapping]] = ..., download_snapshot: _Optional[_Union[DownloadSnapshot, _Mapping]] = ..., serve_snapshot: _Optional[_Union[ServeSnapshot, _Mapping]] = ..., stop_serve: _Optional[_Union[StopServe, _Mapping]] = ..., prune_snapshot: _Optional[_Union[PruneSnapshot, _Mapping]] = ...) -> None: ...
 
 class CommandResult(_message.Message):
-    __slots__ = ("command_id", "failure", "container", "strings", "boolean", "status", "exec", "text", "containers", "image", "images", "pull", "facts", "stats", "snapshot", "removal", "termination", "fabric", "bundle_installed", "cache_scan", "cache_clean", "memory_compaction", "outbound", "helper_answer", "helper_status", "host_events", "serve_probe", "node_checks", "diagnosis", "snapshot_transfer", "snapshot_served")
+    __slots__ = ("command_id", "failure", "container", "strings", "boolean", "status", "exec", "text", "containers", "image", "images", "pull", "facts", "stats", "snapshot", "removal", "termination", "fabric", "bundle_installed", "cache_scan", "cache_clean", "memory_compaction", "outbound", "helper_answer", "helper_status", "host_events", "serve_probe", "node_checks", "diagnosis", "snapshot_transfer", "snapshot_served", "snapshot_pruning")
     COMMAND_ID_FIELD_NUMBER: _ClassVar[int]
     FAILURE_FIELD_NUMBER: _ClassVar[int]
     CONTAINER_FIELD_NUMBER: _ClassVar[int]
@@ -299,6 +301,7 @@ class CommandResult(_message.Message):
     DIAGNOSIS_FIELD_NUMBER: _ClassVar[int]
     SNAPSHOT_TRANSFER_FIELD_NUMBER: _ClassVar[int]
     SNAPSHOT_SERVED_FIELD_NUMBER: _ClassVar[int]
+    SNAPSHOT_PRUNING_FIELD_NUMBER: _ClassVar[int]
     command_id: str
     failure: CommandFailure
     container: ContainerRef
@@ -330,7 +333,8 @@ class CommandResult(_message.Message):
     diagnosis: Diagnosis
     snapshot_transfer: SnapshotTransfer
     snapshot_served: SnapshotServed
-    def __init__(self, command_id: _Optional[str] = ..., failure: _Optional[_Union[CommandFailure, _Mapping]] = ..., container: _Optional[_Union[ContainerRef, _Mapping]] = ..., strings: _Optional[_Union[StringList, _Mapping]] = ..., boolean: _Optional[_Union[BoolValue, _Mapping]] = ..., status: _Optional[_Union[ContainerStatus, _Mapping]] = ..., exec: _Optional[_Union[ExecOutcome, _Mapping]] = ..., text: _Optional[_Union[StringValue, _Mapping]] = ..., containers: _Optional[_Union[ContainerList, _Mapping]] = ..., image: _Optional[_Union[ImageRef, _Mapping]] = ..., images: _Optional[_Union[ImageList, _Mapping]] = ..., pull: _Optional[_Union[PullOutcome, _Mapping]] = ..., facts: _Optional[_Union[NodeFacts, _Mapping]] = ..., stats: _Optional[_Union[NodeStats, _Mapping]] = ..., snapshot: _Optional[_Union[SnapshotListing, _Mapping]] = ..., removal: _Optional[_Union[SnapshotRemoval, _Mapping]] = ..., termination: _Optional[_Union[ProcessTermination, _Mapping]] = ..., fabric: _Optional[_Union[FabricResult, _Mapping]] = ..., bundle_installed: _Optional[_Union[BundleInstalled, _Mapping]] = ..., cache_scan: _Optional[_Union[CacheScan, _Mapping]] = ..., cache_clean: _Optional[_Union[CacheClean, _Mapping]] = ..., memory_compaction: _Optional[_Union[MemoryCompaction, _Mapping]] = ..., outbound: _Optional[_Union[OutboundReach, _Mapping]] = ..., helper_answer: _Optional[_Union[HelperAnswer, _Mapping]] = ..., helper_status: _Optional[_Union[HelperStatus, _Mapping]] = ..., host_events: _Optional[_Union[HostEvents, _Mapping]] = ..., serve_probe: _Optional[_Union[ServeProcessProbe, _Mapping]] = ..., node_checks: _Optional[_Union[NodeChecks, _Mapping]] = ..., diagnosis: _Optional[_Union[Diagnosis, _Mapping]] = ..., snapshot_transfer: _Optional[_Union[SnapshotTransfer, _Mapping]] = ..., snapshot_served: _Optional[_Union[SnapshotServed, _Mapping]] = ...) -> None: ...
+    snapshot_pruning: SnapshotPruning
+    def __init__(self, command_id: _Optional[str] = ..., failure: _Optional[_Union[CommandFailure, _Mapping]] = ..., container: _Optional[_Union[ContainerRef, _Mapping]] = ..., strings: _Optional[_Union[StringList, _Mapping]] = ..., boolean: _Optional[_Union[BoolValue, _Mapping]] = ..., status: _Optional[_Union[ContainerStatus, _Mapping]] = ..., exec: _Optional[_Union[ExecOutcome, _Mapping]] = ..., text: _Optional[_Union[StringValue, _Mapping]] = ..., containers: _Optional[_Union[ContainerList, _Mapping]] = ..., image: _Optional[_Union[ImageRef, _Mapping]] = ..., images: _Optional[_Union[ImageList, _Mapping]] = ..., pull: _Optional[_Union[PullOutcome, _Mapping]] = ..., facts: _Optional[_Union[NodeFacts, _Mapping]] = ..., stats: _Optional[_Union[NodeStats, _Mapping]] = ..., snapshot: _Optional[_Union[SnapshotListing, _Mapping]] = ..., removal: _Optional[_Union[SnapshotRemoval, _Mapping]] = ..., termination: _Optional[_Union[ProcessTermination, _Mapping]] = ..., fabric: _Optional[_Union[FabricResult, _Mapping]] = ..., bundle_installed: _Optional[_Union[BundleInstalled, _Mapping]] = ..., cache_scan: _Optional[_Union[CacheScan, _Mapping]] = ..., cache_clean: _Optional[_Union[CacheClean, _Mapping]] = ..., memory_compaction: _Optional[_Union[MemoryCompaction, _Mapping]] = ..., outbound: _Optional[_Union[OutboundReach, _Mapping]] = ..., helper_answer: _Optional[_Union[HelperAnswer, _Mapping]] = ..., helper_status: _Optional[_Union[HelperStatus, _Mapping]] = ..., host_events: _Optional[_Union[HostEvents, _Mapping]] = ..., serve_probe: _Optional[_Union[ServeProcessProbe, _Mapping]] = ..., node_checks: _Optional[_Union[NodeChecks, _Mapping]] = ..., diagnosis: _Optional[_Union[Diagnosis, _Mapping]] = ..., snapshot_transfer: _Optional[_Union[SnapshotTransfer, _Mapping]] = ..., snapshot_served: _Optional[_Union[SnapshotServed, _Mapping]] = ..., snapshot_pruning: _Optional[_Union[SnapshotPruning, _Mapping]] = ...) -> None: ...
 
 class CommandFailure(_message.Message):
     __slots__ = ("type", "message")
@@ -573,6 +577,32 @@ class RemoveSnapshot(_message.Message):
     repo_path: str
     revision: str
     def __init__(self, repo_path: _Optional[str] = ..., revision: _Optional[str] = ...) -> None: ...
+
+class PruneSnapshot(_message.Message):
+    __slots__ = ("repo_path", "revision", "keep_paths", "marker_json")
+    REPO_PATH_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    KEEP_PATHS_FIELD_NUMBER: _ClassVar[int]
+    MARKER_JSON_FIELD_NUMBER: _ClassVar[int]
+    repo_path: str
+    revision: str
+    keep_paths: _containers.RepeatedScalarFieldContainer[str]
+    marker_json: str
+    def __init__(self, repo_path: _Optional[str] = ..., revision: _Optional[str] = ..., keep_paths: _Optional[_Iterable[str]] = ..., marker_json: _Optional[str] = ...) -> None: ...
+
+class SnapshotPruning(_message.Message):
+    __slots__ = ("files_removed", "blobs_removed", "freed_bytes", "files_kept", "resolved_path")
+    FILES_REMOVED_FIELD_NUMBER: _ClassVar[int]
+    BLOBS_REMOVED_FIELD_NUMBER: _ClassVar[int]
+    FREED_BYTES_FIELD_NUMBER: _ClassVar[int]
+    FILES_KEPT_FIELD_NUMBER: _ClassVar[int]
+    RESOLVED_PATH_FIELD_NUMBER: _ClassVar[int]
+    files_removed: int
+    blobs_removed: int
+    freed_bytes: int
+    files_kept: int
+    resolved_path: str
+    def __init__(self, files_removed: _Optional[int] = ..., blobs_removed: _Optional[int] = ..., freed_bytes: _Optional[int] = ..., files_kept: _Optional[int] = ..., resolved_path: _Optional[str] = ...) -> None: ...
 
 class SnapshotEntry(_message.Message):
     __slots__ = ("path", "size_bytes", "sha256", "git_sha1")

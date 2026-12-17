@@ -17,6 +17,7 @@ from __future__ import annotations
 import importlib
 import threading
 import time
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -30,10 +31,29 @@ RECIPE = "bundled/qwen2.5-0.5b-instruct"
 #: A model no simulated Spark has in its catalogue.
 ABSENT = "nobody/never-downloaded"
 
+#: A second repository a recipe's ``downloads`` names, absent the same way,
+#: and the two files of it the run reads.
+EXTRA = "nobody/original-checkpoint"
+SHARDS = ["model-00047-of-00048.safetensors", "model-00048-of-00048.safetensors"]
+
 
 @pytest.fixture
 def client():
     return TestClient(create_app())
+
+
+@pytest.fixture
+def names_another_repository(monkeypatch):
+    """The recipe, naming a second repository under ``downloads``."""
+    get_recipe = tools.recipes.get_recipe
+
+    def with_downloads(recipe_id):
+        recipe = get_recipe(recipe_id)
+        if recipe is not None and recipe_id == RECIPE:
+            recipe = {**recipe, "downloads": [{"repo": EXTRA, "patterns": SHARDS}]}
+        return recipe
+
+    monkeypatch.setattr(tools.recipes, "get_recipe", with_downloads)
 
 
 @pytest.fixture(autouse=True)
@@ -335,6 +355,227 @@ class TestTheDownloadFinishing:
         assert "called-off" not in names
 
 
+# ── A recipe that needs a second repository ─────────────────────────────────
+
+
+@pytest.mark.usefixtures("names_another_repository")
+class TestARecipeThatNamesAnotherRepository:
+    """``downloads``: repositories a run needs on its nodes beside its model.
+
+    They are held to the model's own presence rule, fetched by the same offer
+    and waited for by the same record.
+    """
+
+    def test_a_create_names_the_repository_when_only_it_is_missing(self, client):
+        response = client.post(
+            "/api/deployments", json={"recipe_id": RECIPE, "skip_preflight": True}
+        )
+
+        assert response.status_code == 400
+        detail = response.json()["detail"]
+        assert detail["missing_model"]["model"] == EXTRA
+        assert detail["missing_model"]["recipe_id"] == RECIPE
+        assert EXTRA in detail["message"]
+        assert "the recipe's downloads names" in detail["message"]
+
+    def test_a_create_names_the_model_first_when_both_are_missing(self, client):
+        response = client.post(
+            "/api/deployments",
+            json={"recipe_id": RECIPE, "model": ABSENT, "skip_preflight": True},
+        )
+
+        assert response.json()["detail"]["missing_model"]["model"] == ABSENT
+
+    def test_the_preview_says_which_repository_is_missing(self, client):
+        """``model_present`` stays the model's alone; the rest is listed."""
+        plan = client.post("/api/deployments/plan", json={"recipe_id": RECIPE}).json()
+
+        assert plan["model_present"] is True
+        assert [
+            (d["repo"], d["patterns"], d["present"]) for d in plan["downloads"]
+        ] == [(EXTRA, SHARDS, False)]
+        assert any(EXTRA in w for w in plan["warnings"])
+
+    def test_a_recipe_that_names_none_plans_an_empty_list(self, client, monkeypatch):
+        monkeypatch.undo()
+        plan = client.post("/api/deployments/plan", json={"recipe_id": RECIPE}).json()
+
+        assert plan["downloads"] == []
+
+    def test_both_missing_start_two_downloads_and_it_waits_for_both(self, client):
+        tools.models.add_finish_listener(scheduled_deploys.on_download_finished)
+        response = client.post(
+            "/api/scheduled-deploys",
+            json={
+                "recipe_id": RECIPE,
+                "name": "both",
+                "model": ABSENT,
+                "revision": "abc123",
+            },
+        )
+
+        assert response.status_code == 200, response.text
+        entry = response.json()
+        jobs = entry["downloads"]
+        assert [j["model"] for j in jobs] == [ABSENT, EXTRA]
+        assert entry["download"] == jobs[0]
+        assert jobs[1]["allow_patterns"] == SHARDS
+        # The request's revision is the model's, not the other repository's.
+        assert [j["revision"] for j in jobs] == ["abc123", None]
+        assert scheduled_deploys.jobs_of(entry) == [j["id"] for j in jobs]
+
+        _complete(jobs[0]["id"], ABSENT)
+        assert scheduled_deploys.get(entry["id"])["status"] == "waiting"
+
+        _complete(jobs[1]["id"], EXTRA)
+        assert scheduled_deploys.get(entry["id"])["status"] == "done"
+        names = [d["name"] for d in tools.deploy_dispatch.list_deployments()]
+        assert "both" in names
+
+    def test_a_refused_download_calls_off_the_ones_this_request_started(self, client):
+        """The model's job started, the other repository's was refused: no
+        schedule is recorded, so nothing would ever wait on the first."""
+        real = tools.models.start_downloads
+
+        def _refuse_the_extra(repo, **kwargs):
+            if repo == EXTRA:
+                raise ValueError("refused for the test")
+            return real(repo, **kwargs)
+
+        with patch.object(tools.models, "start_downloads", _refuse_the_extra):
+            response = client.post(
+                "/api/scheduled-deploys",
+                json={"recipe_id": RECIPE, "model": ABSENT},
+            )
+
+        assert response.status_code == 400
+        jobs = [j for j in tools.models.list_downloads() if j["model"] == ABSENT]
+        # A queued job is cancelled at once; a running one is asked to stop.
+        assert jobs and all(
+            j["status"] == "cancelled" or j.get("cancel_requested") for j in jobs
+        )
+        assert scheduled_deploys.listing() == []
+
+    def test_a_job_that_was_already_running_is_not_called_off(self, client):
+        before = tools.models.start_downloads(ABSENT)
+        real = tools.models.start_downloads
+
+        def _refuse_the_extra(repo, **kwargs):
+            if repo == EXTRA:
+                raise ValueError("refused for the test")
+            return real(repo, **kwargs)
+
+        with patch.object(tools.models, "start_downloads", _refuse_the_extra):
+            response = client.post(
+                "/api/scheduled-deploys",
+                json={"recipe_id": RECIPE, "model": ABSENT},
+            )
+
+        assert response.status_code == 400
+        kept = tools.models.get_download(before[0]["id"])
+        assert kept["status"] != "cancelled" and not kept.get("cancel_requested")
+
+    def test_with_the_model_here_only_the_repository_is_downloaded(self, client):
+        tools.models.add_finish_listener(scheduled_deploys.on_download_finished)
+        response = client.post(
+            "/api/scheduled-deploys", json={"recipe_id": RECIPE, "name": "extra-only"}
+        )
+
+        assert response.status_code == 200, response.text
+        entry = response.json()
+        assert [j["model"] for j in entry["downloads"]] == [EXTRA]
+        assert entry["download"]["allow_patterns"] == SHARDS
+        assert entry["download_job_id"] == entry["download"]["id"]
+        assert entry["model"] != EXTRA
+
+        _complete(entry["download_job_id"], EXTRA)
+
+        assert scheduled_deploys.get(entry["id"])["status"] == "done"
+        names = [d["name"] for d in tools.deploy_dispatch.list_deployments()]
+        assert "extra-only" in names
+
+    def test_with_everything_here_there_is_nothing_to_wait_for(self, client):
+        tools.models._record_downloaded(EXTRA, 1_000)
+
+        response = client.post("/api/scheduled-deploys", json={"recipe_id": RECIPE})
+
+        assert response.status_code == 409
+        assert "already here" in response.json()["detail"]["message"]
+
+    def test_one_failed_download_settles_it(self, client):
+        entry = client.post(
+            "/api/scheduled-deploys", json={"recipe_id": RECIPE, "model": ABSENT}
+        ).json()
+
+        scheduled_deploys.on_download_finished(
+            {"id": entry["downloads"][1]["id"], "status": "failed", "error": "gated"}
+        )
+
+        settled = scheduled_deploys.get(entry["id"])
+        assert settled["status"] == "failed"
+        assert "gated" in settled["error"]
+
+    def test_the_schedule_answers_for_the_repository_it_waits_on(self, client):
+        entry = client.post("/api/scheduled-deploys", json={"recipe_id": RECIPE}).json()
+
+        assert [e["id"] for e in scheduled_deploys.for_model(EXTRA)] == [entry["id"]]
+
+    def test_a_restart_does_not_deploy_while_the_repository_downloads(self, client):
+        """The model being here says nothing about the other repository: a
+        record whose only job fetches it is settled by that job, never by the
+        catalogue's answer for the model."""
+        entry = client.post(
+            "/api/scheduled-deploys", json={"recipe_id": RECIPE, "name": "restarted"}
+        ).json()
+        assert tools.models.get_model(entry["model"]) is not None
+
+        assert scheduled_deploys.reconcile() == 0
+        assert scheduled_deploys.get(entry["id"])["status"] == "waiting"
+
+        # It lands while nothing is listening; the next reconcile reads the job.
+        tools.models._record_downloaded(EXTRA, 1_000)
+        tools.models._set_job(entry["download_job_id"], status="completed")
+
+        assert scheduled_deploys.reconcile() == 1
+        assert _settles(entry["id"]) == "done"
+
+    def test_a_repository_download_that_died_with_the_process_is_reported(self):
+        present = tools.models.list_models()[0]["id"]
+        entry = scheduled_deploys.schedule(
+            model=present,
+            download_job_id="gone",
+            extra_repos=[EXTRA],
+            request={"recipe_id": RECIPE, "model": present},
+        )
+
+        assert scheduled_deploys.reconcile() == 1
+
+        settled = scheduled_deploys.get(entry["id"])
+        assert settled["status"] == "failed"
+        assert "no longer running" in settled["error"]
+
+    def test_a_download_two_models_share_outlives_one_cancellation(self, monkeypatch):
+        """Two recipes with different models may name the same repository, and
+        then share its job; the first cancellation must leave it running."""
+        cancelled: list[str] = []
+        monkeypatch.setattr(tools.models, "cancel_download", cancelled.append)
+        first, second = (
+            scheduled_deploys.schedule(
+                model=model,
+                download_job_id="shared",
+                extra_repos=[EXTRA],
+                request={"recipe_id": RECIPE, "model": model},
+            )
+            for model in ("org/one", "org/two")
+        )
+
+        scheduled_deploys.cancel(first["id"])
+        assert cancelled == []
+
+        scheduled_deploys.cancel(second["id"])
+        assert cancelled == ["shared"]
+
+
 # ── Calling it off ──────────────────────────────────────────────────────────
 
 
@@ -519,6 +760,87 @@ def _complete(job_id: str, model: str) -> None:
     tools.models._record_downloaded(model, 1_000)
     job = tools.models._set_job(job_id, status="completed", bytes_done=1_000)
     tools.models._publish_job(tools.models.EVENT_COMPLETED, job)
+
+
+# ── The run it starts copies to its nodes first ─────────────────────────────
+
+
+class TestTheScheduledRunCopiesToItsNodesFirst:
+    """The download landed on the control node and the run spans two nodes.
+
+    The copy is a step of the Docker backend's start, so the deploy a finished
+    download triggers makes it like any other: there is one implementation,
+    and this holds the scheduled path to it.
+    """
+
+    def test_the_worker_is_sent_the_model_before_any_rank_is_created(
+        self, client, monkeypatch
+    ):
+        lifecycle = importlib.import_module(
+            "spark_pulse.tools.backends.docker.lifecycle"
+        )
+        nodes = {
+            n.is_control_plane: n.address for n in tools.node_registry.list_nodes()
+        }
+        control, worker = nodes[True], nodes[False]
+        order: list[tuple[str, str]] = []
+
+        def presence(model, asked, **_kwargs):
+            return {
+                "model": model,
+                "local": True,
+                "local_state": "verified",
+                "local_report": {"state": "verified", "bytes_expected": 1_000},
+                "nodes": [
+                    {"node": n, "state": "absent", "present": False, "error": None}
+                    for n in asked
+                ],
+            }
+
+        def replicate(model, to, **_kwargs):
+            order.append(("copy", f"{model} to {','.join(to)}"))
+            return {
+                "model": model,
+                "ok": True,
+                "warnings": [],
+                "results": [{"node": n, "ok": True, "bytes_done": 1_000} for n in to],
+            }
+
+        create_rank = lifecycle._create_rank
+
+        def creating(service, plan_obj, rank_plan, warnings):
+            order.append(("create", rank_plan.node))
+            return create_rank(service, plan_obj, rank_plan, warnings)
+
+        monkeypatch.setattr(tools.models, "presence", presence)
+        monkeypatch.setattr(tools.models, "replicate_to_nodes", replicate)
+        monkeypatch.setattr(lifecycle, "_create_rank", creating)
+        tools.models.add_finish_listener(scheduled_deploys.on_download_finished)
+
+        entry = client.post(
+            "/api/scheduled-deploys",
+            json={
+                "recipe_id": RECIPE,
+                "name": "spans-two",
+                "model": ABSENT,
+                "nodes": [control, worker],
+                "params": {"tensor_parallel": 2},
+            },
+        ).json()
+        _complete(entry["download_job_id"], ABSENT)
+
+        settled = scheduled_deploys.get(entry["id"])
+        assert settled["status"] == "done", settled.get("error")
+        dep_id = settled["deployment_id"]
+        for thread in threading.enumerate():
+            if thread.name == f"native-deploy-{dep_id}":
+                thread.join(timeout=10)
+
+        assert order[0] == ("copy", f"{ABSENT} to {worker}")
+        assert [kind for kind, _ in order].count("copy") == 1
+        assert {node for kind, node in order if kind == "create"} == {control, worker}
+        record = tools.deploy_dispatch.get_deployment(dep_id)
+        assert record["status"] in ("starting", "running"), record.get("error_message")
 
 
 # ── What the run it started is doing ────────────────────────────────────────

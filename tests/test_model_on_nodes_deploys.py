@@ -181,3 +181,54 @@ def test_a_pinned_peer_does_not_take_a_solo_runs_download():
         probes=_Probes(),
     )
     assert [t.kind for t in targets] == [download_target.KIND_CONTROL]
+
+
+# ── A repository the recipe's ``downloads`` names is held to the same rule ──
+
+EXTRA = "nobody/node-only-extra"
+
+
+@pytest.fixture
+def names_another_repository(monkeypatch):
+    get_recipe = tools.recipes.get_recipe
+
+    def with_downloads(recipe_id):
+        recipe = get_recipe(recipe_id)
+        if recipe is not None and recipe_id == RECIPE:
+            recipe = {**recipe, "downloads": [{"repo": EXTRA}]}
+        return recipe
+
+    monkeypatch.setattr(tools.recipes, "get_recipe", with_downloads)
+
+
+def _plan_with_extra(nodes, allow_missing_model=True):
+    return tools.deploy_dispatch.plan_deployment(
+        recipe_id=RECIPE,
+        nodes=nodes,
+        params={"tensor_parallel": len(nodes)},
+        allow_missing_model=allow_missing_model,
+    )
+
+
+@pytest.mark.usefixtures("names_another_repository")
+def test_a_named_repository_on_every_node_of_the_run_is_present(peers):
+    _hold(EXTRA, peers[0], peers[1])
+    plan = _plan_with_extra(peers[:2], allow_missing_model=False)
+    assert plan["downloads"] == [
+        {"repo": EXTRA, "patterns": [], "present": True, "lacking": []}
+    ]
+
+
+@pytest.mark.usefixtures("names_another_repository")
+def test_a_named_repository_on_some_nodes_only_names_the_lacking(peers):
+    _hold(EXTRA, peers[0])
+    plan = _plan_with_extra(peers[:2])
+    assert plan["model_present"] is True
+    assert plan["downloads"] == [
+        {"repo": EXTRA, "patterns": [], "present": False, "lacking": [peers[1]]}
+    ]
+    with pytest.raises(tools.native_runtime.MissingModelError) as caught:
+        _plan_with_extra(peers[:2], allow_missing_model=False)
+    assert caught.value.model == EXTRA
+    assert f"repository '{EXTRA}'" in str(caught.value)
+    assert peers[1] in str(caught.value)

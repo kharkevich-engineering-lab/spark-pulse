@@ -407,6 +407,77 @@ class TestTheDiskSizeIsWhatARunDownloads:
             "bytes": None,
         }
 
+    SHARDS = ["model-00047-of-00048.safetensors", "model-00048-of-00048.safetensors"]
+
+    def test_a_repository_the_recipe_names_is_added_with_its_patterns(self):
+        recipe = {
+            "model": "org/model",
+            "downloads": [
+                {"repo": "org/original", "patterns": self.SHARDS},
+                {"repo": "org/whole"},
+            ],
+        }
+        assert recipe_fit.download_plan(recipe)[1:] == [
+            {"role": "extra", "repo": "org/original", "patterns": self.SHARDS},
+            {"role": "extra", "repo": "org/whole", "patterns": []},
+        ]
+
+    def test_naming_the_models_own_repository_adds_nothing(self):
+        recipe = {"model": "org/model", "downloads": [{"repo": "org/model"}]}
+        assert [p["role"] for p in recipe_fit.download_plan(recipe)] == ["model"]
+
+    def test_a_malformed_item_adds_nothing(self):
+        for downloads in (
+            ["org/original"],
+            [{"patterns": self.SHARDS}],
+            [{"repo": "not-a-repository-id"}],
+            [{"repo": None}],
+            {"repo": "org/original"},
+            "org/original",
+        ):
+            recipe = {"model": "org/model", "downloads": downloads}
+            assert [p["role"] for p in recipe_fit.download_plan(recipe)] == ["model"]
+
+    def test_a_draft_and_a_named_repository_are_each_listed_once(self):
+        recipe = {
+            "model": "org/model",
+            "args": "--speculative-model org/draft",
+            "downloads": [
+                {"repo": "org/draft"},
+                {"repo": "org/original", "patterns": self.SHARDS},
+                {"repo": "org/original"},
+            ],
+        }
+        assert [(p["role"], p["repo"]) for p in recipe_fit.download_plan(recipe)] == [
+            ("model", "org/model"),
+            ("draft", "org/draft"),
+            ("extra", "org/original"),
+        ]
+
+    def test_a_named_repository_is_part_of_the_size(self, monkeypatch):
+        hub = {**self.HUB, ("org/original", tuple(self.SHARDS)): 9 * GB}
+        self._hub(monkeypatch, hub)
+        recipe = {
+            "model": "org/model",
+            "downloads": [{"repo": "org/original", "patterns": self.SHARDS}],
+        }
+        found = recipe_fit.download_fields(recipe)
+        assert found["download_bytes"] == 25 * GB
+        assert found["download_parts"][1] == {
+            "role": "extra",
+            "repo": "org/original",
+            "bytes": 9 * GB,
+        }
+
+    def test_a_named_repository_nobody_could_size_leaves_the_total_unknown(
+        self, monkeypatch
+    ):
+        self._hub(monkeypatch)
+        recipe = {"model": "org/model", "downloads": [{"repo": "org/gated"}]}
+        found = recipe_fit.download_fields(recipe)
+        assert found["download_bytes"] is None
+        assert found["download_parts"][1]["bytes"] is None
+
     def test_the_listing_carries_the_size_and_not_the_plan(self, monkeypatch):
         self._hub(monkeypatch)
         listed = recipe_fit.annotate(

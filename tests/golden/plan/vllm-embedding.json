@@ -65,6 +65,7 @@
   },
   "created_at": "<CREATED_AT>",
   "deployment_id": "golden-vllm-embedding",
+  "downloads": [],
   "engine": "vllm",
   "extra_args": [],
   "generation": 1,
@@ -125,6 +126,7 @@
     "variant": "default"
   },
   "intent_hash": "5254dc691943d37514e9e6c14289b2220c73bff06298550ea687cc3cff661541",
+  "keep_after_start": [],
   "launch_command": "vllm serve Qwen/Qwen3-8B --host 0.0.0.0 --port 30000 --runner pooling --nnodes 1 --node-rank 0 --master-addr 127.0.0.1 --master-port 29501",
   "memory_budget": [
     {

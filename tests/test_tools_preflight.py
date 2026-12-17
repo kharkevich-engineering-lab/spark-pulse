@@ -15,6 +15,7 @@ a machine that is not a Spark and has no peer.
 
 from __future__ import annotations
 
+import importlib
 from typing import Any
 
 import pytest
@@ -637,8 +638,97 @@ def test_a_partial_model_warns_and_names_what_is_missing():
     assert check["status"] == STATUS_WARN
     assert "spark-02" in check["observed"]
     assert "model-00040-of-00042.safetensors" in check["observed"]
-    assert "replicate" in check["remedy"]
+    assert "/sync" in check["remedy"]
     assert check["delay_bytes"] > 0
+
+
+def _pair_report(**presence: Any) -> dict[str, Any]:
+    return run(
+        targets=[CONTROL, PEER],
+        plan=make_plan(nodes=[CONTROL.address, PEER.address], node_count=2),
+        services={
+            CONTROL.id: FakeService(image_present()),
+            PEER.id: FakeService(image_present()),
+        },
+        presence=model_presence_factory(**presence),
+    )
+
+
+def test_a_model_the_deploy_will_copy_says_so_instead_of_asking_for_a_sync():
+    """The control node holds it and the worker does not: the deploy copies it
+    before any rank starts, so the remedy is nothing to do, and a wait."""
+    report = _pair_report(peer_state="absent")
+
+    check = check_of(report, preflight.CHECK_MODEL, "spark-02")
+    assert check["status"] == STATUS_WARN
+    assert check["observed"] == (
+        f"{MODEL} is not on spark-02; the deploy copies 14.9 GB from the "
+        "control node before any rank starts"
+    )
+    assert "Nothing to do first" in check["remedy"]
+    assert "Replicate before deploying" not in check["remedy"]
+    assert "must be copied first" not in check["observed"]
+    # Still a wait, and still counted as one.
+    assert check["delay_bytes"] == MODEL_BYTES
+    assert report["verdict"] == VERDICT_SLOW
+
+
+def test_a_partial_model_the_deploy_will_finish_says_so():
+    report = _pair_report(
+        peer_state="partial", missing=["model-00040-of-00042.safetensors"]
+    )
+
+    check = check_of(report, preflight.CHECK_MODEL, "spark-02")
+    assert check["status"] == STATUS_WARN
+    assert check["observed"].endswith("; the deploy sends what is missing first")
+    assert "the deploy finishes it before any rank starts" in check["remedy"]
+    assert "so finish it first" not in check["remedy"]
+
+
+def test_a_model_the_control_node_cannot_send_still_has_to_be_copied_by_hand():
+    """No verified copy here means the deploy has nothing to copy from."""
+    report = _pair_report(local_state="absent", peer_state="absent")
+
+    check = check_of(report, preflight.CHECK_MODEL, "spark-02")
+    assert check["status"] == STATUS_WARN
+    assert "must be copied first" in check["observed"]
+    assert "the deploy copies" not in check["observed"]
+    assert "download it here first" in check["remedy"]
+
+
+def test_a_node_that_could_not_be_asked_is_not_promised_a_copy():
+    """The deploy only warns about such a node and copies nothing to it."""
+    report = _pair_report(peer_state="absent", peer_error="agent not connected")
+
+    check = check_of(report, preflight.CHECK_MODEL, "spark-02")
+    assert check["status"] == preflight.STATUS_FAIL
+    assert "the deploy copies" not in check["observed"]
+    real = importlib.import_module("spark_pulse.tools.preflight")
+    rows, _largest = real._model_rows(
+        [CONTROL, PEER],
+        make_plan(nodes=[CONTROL.address, PEER.address], node_count=2),
+        model_presence_factory(peer_state="absent", peer_error="not connected"),
+    )
+    assert rows[PEER.id]["copied_by_deploy"] is False
+
+
+def test_an_rpc_worker_is_not_promised_a_copy_it_will_not_get():
+    """Only rank zero loads on an engine whose workers serve over RPC, so the
+    deploy copies nothing to the others."""
+    report = run(
+        targets=[CONTROL, PEER],
+        plan=make_plan(
+            nodes=[CONTROL.address, PEER.address], node_count=2, rpc_port=50052
+        ),
+        services={
+            CONTROL.id: FakeService(image_present()),
+            PEER.id: FakeService(image_present()),
+        },
+        presence=model_presence_factory(peer_state="absent"),
+    )
+
+    check = check_of(report, preflight.CHECK_MODEL, "spark-02")
+    assert "the deploy copies" not in check["observed"]
 
 
 def test_an_absent_model_warns_with_the_bytes_that_must_move():

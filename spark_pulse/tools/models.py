@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from spark_pulse.agent.leadership import LeadershipError
 from spark_pulse.config import config
 from spark_pulse.tools import hub_cache
 from spark_pulse.tools.events import DeploymentEvent, EventType
@@ -1233,10 +1234,33 @@ def _download_plan(
     return snapshot or str(hub_dir() / repo_dir_name(job["model"]))
 
 
-def _record_download(job: dict[str, Any], snapshot_path: str) -> None:
-    """Record an ``allow_patterns`` download beside the cache entry it made.
+def _keep_hub_manifest(
+    job: dict[str, Any], source: dict[str, Any], repo: str, commit: str
+) -> None:
+    """Put the revision's manifest into the entry a download just made.
 
-    Only a filtered one. A download of the whole revision needs no marker:
+    Files fetched one by one (:func:`_download_plan`) leave no
+    ``trees/<commit>.json``; only ``snapshot_download`` writes it. Without it
+    the copy to another node has no hashes to check against and goes over SSH,
+    and a node's copy is never ``verified``. The bytes have landed, so a hub
+    that does not answer now is a line in the log and not a failed download.
+    """
+    if hub_cache.read_manifest(repo, commit) is not None:
+        return
+    try:
+        manifest = _hub_manifest(str(job["model"]), source, commit, None)
+        _write_manifest(Path(repo), commit, manifest["trees"])
+    except (ManifestError, OSError) as exc:
+        logger.warning("could not keep the manifest of %s: %s", job["model"], exc)
+
+
+def _record_download(
+    job: dict[str, Any], snapshot_path: str, source: dict[str, Any]
+) -> None:
+    """Record a finished download beside the cache entry it made.
+
+    The manifest always (:func:`_keep_hub_manifest`), the marker only for an
+    ``allow_patterns`` download. The whole revision needs no marker:
     the manifest already says what should be there. A filtered one is a
     deliberate subset — one GGUF quantisation out of nine — and nothing on
     disk said so, so the verifier counted the eight nobody asked for as
@@ -1245,13 +1269,15 @@ def _record_download(job: dict[str, Any], snapshot_path: str) -> None:
     reads it back and expects what was asked for.
     """
     patterns = list(job.get("allow_patterns") or [])
-    if not patterns:
-        return
     repo = str(hub_dir() / repo_dir_name(job["model"]))
     commit = os.path.basename(snapshot_path.rstrip("/"))
     if not hub_cache.is_commit_hash(commit):
         commit = hub_cache.resolve_commit(repo, job.get("revision") or None) or ""
     if not commit:
+        return
+    _keep_hub_manifest(job, source, repo, commit)
+    if not patterns:
+        _forget_filter(repo, commit)
         return
     try:
         hub_cache.write_marker(
@@ -1330,7 +1356,7 @@ def _run_download(
         # reads the snapshot next, and a filtered download read before its
         # filter is recorded is judged against the whole revision (partial).
         latest = get_download(job_id) or job
-        _record_download({**latest, "bytes_done": done}, str(path))
+        _record_download({**latest, "bytes_done": done}, str(path), source)
         finished = _set_job(
             job_id,
             status="completed",
@@ -1390,6 +1416,23 @@ def _node_record(node_id: str) -> Any:
     raise ValueError(f"node {node_id!r} is no longer registered")
 
 
+def _forget_filter(repo: str, commit: str) -> None:
+    """Drop the filter an earlier marker recorded for a revision now whole.
+
+    A download of the whole revision has no filter. A marker left by a
+    filtered download of it, or by narrowing it to the files a run still
+    reads (:func:`narrow_model`), would go on telling the verifier, the nodes'
+    presence and replication that a subset is all there is to expect.
+    """
+    marker = hub_cache.read_marker(repo)
+    if hub_cache.marker_patterns(marker, commit) is None:
+        return
+    try:
+        Path(hub_cache.marker_path(repo)).unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("could not clear the download marker for %s: %s", repo, exc)
+
+
 CONTROL_SCOPE = "control"
 
 
@@ -1430,14 +1473,19 @@ def _store_manifest(
     the copy (``scope``: a node id, or the control plane) and the revision.
     """
     repo = store_repo(model, scope)
-    (repo / "trees").mkdir(parents=True, exist_ok=True)
+    _write_manifest(repo, commit, trees)
     (repo / "refs").mkdir(parents=True, exist_ok=True)
-    (repo / "trees" / f"{commit}.json").write_text(
-        json.dumps(trees, indent=1), encoding="utf-8"
-    )
     if ref:
         (repo / "refs" / ref).parent.mkdir(parents=True, exist_ok=True)
         (repo / "refs" / ref).write_text(commit, encoding="utf-8")
+
+
+def _write_manifest(repo: Path, commit: str, trees: dict[str, Any]) -> None:
+    """Write ``trees/<commit>.json`` under ``repo``, in the hub cache's format."""
+    (repo / "trees").mkdir(parents=True, exist_ok=True)
+    (repo / "trees" / f"{commit}.json").write_text(
+        json.dumps(trees, indent=1), encoding="utf-8"
+    )
 
 
 def _run_node_download(job_id: str, source: dict[str, Any], target: Any) -> None:
@@ -2903,6 +2951,26 @@ def _stored_copy(
     return commit, manifest, patterns
 
 
+def _stored_manifest_of(model: str, commit: str) -> dict[str, Any] | None:
+    """The manifest of ``commit`` from any copy's store, or ``None``.
+
+    A manifest is the revision's file list, the same whichever machine it was
+    stored for, so the one kept for another copy proves this one too. The
+    filter is not: it stays with the copy it narrowed. This is what is left
+    to judge by when the hub no longer has the revision (a repository whose
+    history was rewritten answers "revision not found" for it).
+    """
+    try:
+        scopes = sorted(p for p in manifest_store().iterdir() if p.is_dir())
+    except OSError:
+        return None
+    for scope in scopes:
+        found = hub_cache.read_manifest(str(scope / repo_dir_name(model)), commit)
+        if found is not None:
+            return found
+    return None
+
+
 def _fetch_manifest_once(
     model: str, scope: str, revision: str | None
 ) -> tuple[str, dict[str, Any], list[str] | None] | None:
@@ -2999,6 +3067,12 @@ def presence(
     # narrow it; a full copy known here keeps judging the node against the
     # full manifest.
     allow_patterns = local_report.get("allow_patterns")
+    if allow_patterns is None and commit:
+        # The report names the filter only when it had a manifest to narrow.
+        # The marker beside the copy records it either way, for this revision.
+        allow_patterns = hub_cache.marker_patterns(
+            hub_cache.read_marker(str(repo_path)), str(commit)
+        )
     local = (commit, manifest, require_manifest, allow_patterns)
     seen: dict[str, str] = {}
     # Where the *node* keeps it: ``~/…`` when this machine's cache is under its
@@ -3010,13 +3084,30 @@ def presence(
 
         commit, manifest, require_manifest, allow_patterns = local
         filter_unknown = False
+        # The revision to judge the node by: the one asked for, else the one
+        # this machine holds. A copy here whose manifest is not in the cache
+        # (a filtered download leaves none) still says which revision the
+        # nodes were sent; without it the store and the hub are asked for
+        # ``main``, and a repository that has moved since is then judged by a
+        # revision no machine holds.
+        held = revision or (str(commit) if commit else None)
+        # The filter this machine knows is the expectation there too; a
+        # manifest read from the store or fetched for the node must not
+        # replace it with "unknown".
+        known_patterns = allow_patterns
         if commit is None or manifest is None:
             # No copy on this machine: a model downloaded onto this node (#287)
             # left its manifest and marker in the store, keyed by the node.
             scope = _scope_of(node)
-            found = _stored_copy(model_id, scope, revision)
+            found = _stored_copy(model_id, scope, held)
             if found is not None:
                 commit, manifest, allow_patterns = found
+                if known_patterns is not None:
+                    allow_patterns = known_patterns
+            elif held and commit:
+                # Held here at a revision this node's store has no manifest
+                # for: the one stored for another copy is the same file list.
+                manifest = _stored_manifest_of(model_id, held)
             # Nothing stored: the copy is unverifiable, never judged against
             # nothing, and the hub is not asked until a node shows it has files.
             require_manifest = True
@@ -3031,9 +3122,11 @@ def presence(
         except Exception as exc:  # noqa: BLE001 — a node that cannot be asked
             return _presence_entry(node, None, error=str(exc)[:500])
         if (commit is None or manifest is None) and _listed_files(listing):
-            found = _fetch_manifest_once(model_id, _scope_of(node), revision)
+            found = _fetch_manifest_once(model_id, _scope_of(node), held)
             if found is not None:
                 commit, manifest, allow_patterns = found
+                if known_patterns is not None:
+                    allow_patterns = known_patterns
                 seen[node] = str(commit)
         if commit and manifest is not None and (local[0] is None or local[1] is None):
             filter_unknown = _filter_unknown(model_id, _scope_of(node), str(commit))
@@ -3289,3 +3382,618 @@ def delete_model(
     }
     publish_event(EVENT_DELETED, model_id, result)
     return result
+
+
+# ── Narrowing a model to the files a run still reads ─────────────────────────
+
+NARROW_NARROWED = "narrowed"
+NARROW_UNCHANGED = "unchanged"
+NARROW_SKIPPED = "skipped"
+NARROW_FAILED = "failed"
+#: No copy of the model there at all: nothing to narrow and nothing to warn of.
+NARROW_ABSENT = "absent"
+
+#: What an agent lists in ``NodeFacts.capabilities`` when it answers
+#: ``PruneSnapshot``.
+CAP_PRUNE_SNAPSHOT = "prune_snapshot"
+
+#: How an agent older than an operation answers it: the field is unknown to
+#: it, so the command arrives with nothing in it.
+_NO_OP = "command carries no op"
+
+
+def _same_filter(recorded: list[str] | None, patterns: list[str]) -> bool:
+    return recorded is not None and sorted(set(recorded)) == sorted(set(patterns))
+
+
+def _narrow_row(node: str, state: str, reason: str = "", **fields: Any) -> dict:
+    return {
+        "node": node,
+        "state": state,
+        "reason": reason,
+        "freed_bytes": 0,
+        "files_removed": 0,
+        **fields,
+    }
+
+
+def narrow_model(
+    model_id: str,
+    patterns: list[str],
+    nodes: list[str] | None = None,
+    revision: str | None = None,
+    ssh_user: str | None = None,
+    services: Any | None = None,
+    proceed: Callable[[], str | None] | None = None,
+    notify: Callable[[str, dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Delete the files of one revision that match none of ``patterns``.
+
+    For a model whose engine reads its large files once (it writes its own
+    weight file from them at a node's first start): the copy here, and the
+    copy on each node named, is cut down to the files the patterns admit and
+    the filter is recorded on the copy's marker exactly as a filtered download
+    records its own, so the verifier, presence and replication go on calling
+    the copy ``verified``.
+
+    Nothing is deleted from a copy unless every one of these holds, and each
+    refusal is a ``skipped`` row saying which did not:
+
+    * the patterns admit at least one file of the revision;
+    * the copy verifies against its manifest, whole or by the filter its own
+      marker records, and that set contains every file the patterns admit;
+    * no download of the model is running;
+    * ``proceed()``, asked before each copy is touched, names no reason to
+      stop.
+
+    **Here** the files are removed by :func:`hub_cache.narrow_snapshot`. **On
+    a node** its agent does the same to its own copy (``PruneSnapshot``): it
+    is sent the exact paths to keep, resolved here from the patterns against
+    the manifest, and the marker to record; it writes the marker, unlinks the
+    revision's other entries and removes the blobs no revision still links. A
+    node whose agent is older than that operation is skipped and says so.
+
+    Which revision, and by which manifest: this machine's copy when it holds
+    one (the revision its ``refs/main`` names), and then a node is touched
+    only when that copy was narrowed, because presence judges the nodes by
+    this copy's filter. When this machine holds no copy, each node is judged
+    by the manifest kept for it in the store (a model downloaded on the
+    node), and a node with none is skipped: nothing would say which files
+    the patterns keep.
+
+    A copy whose marker already names this filter for this revision is
+    ``unchanged`` and costs one marker read here, one listing on a node.
+
+    ``notify(event, row)`` is called with ``started`` just before a copy is
+    touched and ``finished`` when it has been. Returns ``{model, revision,
+    patterns, copies, freed_bytes}``, a row per copy, this machine's first
+    with ``node: ""``. Never raises for a copy that could not be narrowed.
+    """
+    patterns = [str(p) for p in patterns or [] if str(p).strip()]
+    result: dict[str, Any] = {
+        "model": model_id,
+        "revision": None,
+        "patterns": patterns,
+        "copies": [],
+        "freed_bytes": 0,
+    }
+    peers = _narrow_peers(nodes)
+
+    def _finish() -> dict[str, Any]:
+        result["freed_bytes"] = sum(int(r["freed_bytes"]) for r in result["copies"])
+        return result
+
+    def _skip_all(reason: str) -> dict[str, Any]:
+        result["copies"] = [
+            _narrow_row(node, NARROW_SKIPPED, reason) for node in ["", *peers]
+        ]
+        return _finish()
+
+    if not patterns:
+        return _skip_all("no patterns were given")
+    running = _active_downloads_for(model_id)
+    if running:
+        return _skip_all(f"download {running[0].get('id')} of it is still running")
+
+    local, commit, manifest, _keep = _narrow_local(
+        model_id, patterns, revision, proceed, notify
+    )
+    result["revision"] = commit
+    result["copies"].append(local)
+    if local["state"] in (NARROW_SKIPPED, NARROW_FAILED):
+        # Presence judges a node by the copy here: narrowing the nodes past a
+        # copy that stayed as it was would make each of them read partial and
+        # be sent the wider set again at the next deploy.
+        why = (
+            f"the copy on the control node was not narrowed ({local['reason']}), "
+            "and the nodes' copies are judged by that one"
+        )
+        result["copies"].extend(_narrow_row(n, NARROW_SKIPPED, why) for n in peers)
+        return _finish()
+    here = (commit, manifest) if local["state"] != NARROW_ABSENT else None
+    resolve = _node_services(services)
+    for node in peers:
+        try:
+            row = _narrow_node(
+                model_id, node, patterns, here, revision, resolve, proceed, notify
+            )
+        except LeadershipError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — one node never fails the rest
+            row = _narrow_row(node, NARROW_FAILED, _scrub_error(exc))
+        result["copies"].append(row)
+        if result["revision"] is None and row.get("revision"):
+            result["revision"] = row["revision"]
+    return _finish()
+
+
+def _narrow_peers(nodes: list[str] | None) -> list[str]:
+    """The nodes named, without this machine and without repeats."""
+    from spark_pulse import tools
+
+    peers: list[str] = []
+    for node in nodes or []:
+        node = str(node or "").strip()
+        if not node or node in peers:
+            continue
+        try:
+            if tools.node_service.is_local_address(node):
+                continue
+        except Exception:  # noqa: BLE001 — cannot tell: a peer, and asked
+            pass
+        peers.append(node)
+    return peers
+
+
+def _narrow_local(
+    model_id: str,
+    patterns: list[str],
+    revision: str | None,
+    proceed: Callable[[], str | None] | None,
+    notify: Callable[[str, dict[str, Any]], None] | None,
+) -> tuple[
+    dict[str, Any],
+    str | None,
+    dict[str, dict[str, Any]] | None,
+    dict[str, dict[str, Any]] | None,
+]:
+    """Narrow this machine's copy. ``(row, commit, manifest, kept files)``."""
+    repo = str(local_repo_path(model_id))
+    if not os.path.isdir(repo):
+        return _narrow_row("", NARROW_ABSENT), None, None, None
+    commit = hub_cache.resolve_commit(repo, revision)
+    if commit is None:
+        row = _narrow_row(
+            "", NARROW_SKIPPED, "which revision the copy holds could not be told"
+        )
+        return row, None, None, None
+    manifest, in_entry = _narrow_manifest(model_id, repo, commit)
+    if manifest is None:
+        row = _narrow_row(
+            "",
+            NARROW_SKIPPED,
+            f"no manifest for {commit} is held, in the copy or in the control "
+            "plane's own store, so nothing says which files the patterns keep",
+        )
+        return row, commit, None, None
+    keep = hub_cache.filter_manifest(manifest, patterns)
+    if not keep:
+        row = _narrow_row("", NARROW_SKIPPED, _no_match(patterns, commit))
+        return row, commit, manifest, None
+
+    marker = hub_cache.read_marker(repo)
+    interrupted = isinstance(marker, dict) and bool(
+        marker.get(hub_cache.MARKER_NARROWING)
+    )
+    if (
+        isinstance(marker, dict)
+        and str(marker.get("revision") or "") == commit
+        and _same_filter(hub_cache.marker_patterns(marker, commit), patterns)
+        and not interrupted
+    ):
+        return _narrow_row("", NARROW_UNCHANGED), commit, manifest, keep
+
+    recorded = hub_cache.marker_patterns(marker, commit)
+    held, refusal = _held_files(
+        manifest,
+        keep,
+        recorded,
+        lambda allow: hub_cache.verify_against(
+            repo, commit, manifest, allow_patterns=allow
+        ),
+    )
+    if held is None:
+        return _narrow_row("", NARROW_SKIPPED, refusal), commit, manifest, keep
+
+    payload = _narrow_marker(
+        model_id, commit, keep, patterns, hub_cache.EVIDENCE_MANIFEST
+    )
+    going = len(held) - len(keep)
+    if not going and not interrupted:
+        # Nothing to delete: the filter is recorded so the next start reads
+        # one marker, and no event says a copy was narrowed.
+        try:
+            _keep_manifest(repo, commit, manifest, in_entry)
+            hub_cache.write_marker(repo, payload)
+        except OSError as exc:
+            row = _narrow_row("", NARROW_FAILED, _scrub_error(exc))
+            return row, commit, manifest, keep
+        return _narrow_row("", NARROW_UNCHANGED), commit, manifest, keep
+
+    reason = proceed() if proceed is not None else None
+    if reason:
+        return _narrow_row("", NARROW_SKIPPED, reason), commit, manifest, keep
+    row = _narrow_row("", NARROW_NARROWED)
+    if notify is not None:
+        notify("started", dict(row, bytes_expected=_bytes_going(held, keep)))
+    try:
+        # The filter first: a copy interrupted between two files is then a
+        # filtered copy with files left over, which the next run finishes,
+        # and never a partial one.
+        _keep_manifest(repo, commit, manifest, in_entry)
+        hub_cache.write_marker(repo, {**payload, hub_cache.MARKER_NARROWING: True})
+        removed = hub_cache.narrow_snapshot(repo, commit, set(keep))
+        hub_cache.write_marker(repo, payload)
+    except Exception as exc:  # noqa: BLE001 — the copy stays; the caller is told
+        row = _narrow_row("", NARROW_FAILED, _scrub_error(exc))
+    else:
+        row["freed_bytes"] = int(removed["freed_bytes"])
+        row["files_removed"] = len(removed["removed"])
+        if removed["shared"]:
+            row["reason"] = (
+                f"{len(removed['shared'])} file(s) share their bytes with "
+                "another revision, which keeps them"
+            )
+    if notify is not None:
+        notify("finished", dict(row))
+    return row, commit, manifest, keep
+
+
+def _narrow_manifest(
+    model_id: str, repo: str, commit: str
+) -> tuple[dict[str, dict[str, Any]] | None, bool]:
+    """``(manifest, whether the copy itself holds it)`` for this machine's copy.
+
+    The copy's own ``trees/<commit>.json`` first. An older download, and a
+    filtered one, left none there, while the control plane kept the same
+    revision's manifest in its store (for this copy or for a node's): a
+    manifest is the revision's file list whichever machine it was stored for
+    (:func:`_stored_manifest_of`). The hub is never asked on the way to a
+    deletion; with no manifest anywhere there is nothing to narrow by.
+    """
+    manifest = hub_cache.read_manifest(repo, commit)
+    if manifest is not None:
+        return manifest, True
+    return _stored_manifest_of(model_id, commit), False
+
+
+def _keep_manifest(
+    repo: str, commit: str, manifest: dict[str, dict[str, Any]], in_entry: bool
+) -> None:
+    """Put the manifest a copy was narrowed by into the copy, when it had none.
+
+    A narrowed copy is judged by its filter over its manifest from then on:
+    by the verifier, by presence and by a pull to another node, all of which
+    read ``trees/<commit>.json`` out of the entry. Written with the store's
+    own writer, in the hub cache's format, before the marker.
+    """
+    if in_entry:
+        return
+    _write_manifest(
+        Path(repo),
+        commit,
+        {"format_version": hub_cache.TREE_CACHE_FORMAT_VERSION, "files": manifest},
+    )
+
+
+def _held_files(
+    manifest: dict[str, dict[str, Any]],
+    keep: dict[str, dict[str, Any]],
+    recorded: list[str] | None,
+    verify: Callable[[list[str] | None], dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]] | None, str]:
+    """``(the files a copy verifiably holds, "")``, or ``(None, why not)``.
+
+    ``verify(filter)`` judges the copy against the manifest narrowed by a
+    filter, ``None`` for the whole revision. The whole revision is asked
+    first, whatever the copy's marker says: a marker can name a filter
+    narrower than what is on disk (a one-file download made after the whole
+    revision was already here), and such a copy is whole. Only when it is not
+    whole does the marker's own filter decide, and then every file to keep has
+    to be inside it.
+    """
+    whole = verify(None)
+    if whole["state"] == hub_cache.STATE_VERIFIED:
+        return manifest, ""
+    if recorded is None:
+        return None, (
+            f"the copy is {whole['state']} ({whole['reason']}); only a "
+            "verified copy is narrowed"
+        )
+    report = verify(recorded)
+    if report["state"] != hub_cache.STATE_VERIFIED or not report.get("filtered"):
+        return None, (
+            f"the copy is {report['state']} ({report['reason']}); only a "
+            "verified copy is narrowed"
+        )
+    held = hub_cache.filter_manifest(manifest, recorded)
+    lacking = sorted(set(keep) - set(held))
+    if lacking:
+        return None, _filter_lacks(lacking)
+    return held, ""
+
+
+def _no_match(patterns: list[str], commit: str) -> str:
+    return (
+        f"the patterns ({', '.join(patterns)}) match no file of {commit}; "
+        "nothing was deleted"
+    )
+
+
+def _filter_lacks(lacking: list[str]) -> str:
+    return (
+        f"the copy was made with a filter that leaves out {len(lacking)} "
+        f"file(s) the patterns keep ({lacking[0]}); download the model "
+        "again first"
+    )
+
+
+def _narrow_marker(
+    model_id: str,
+    commit: str,
+    keep: dict[str, dict[str, Any]],
+    patterns: list[str],
+    evidence: str,
+) -> dict[str, Any]:
+    """The marker a narrowed copy carries: a filtered download's own, and a
+    flag that says the files outside the filter were deleted, not skipped."""
+    return {
+        **hub_cache.marker_payload(
+            model_id,
+            commit,
+            {
+                "bytes_present": hub_cache.manifest_bytes(keep),
+                "files_present": len(keep),
+                "evidence": evidence,
+            },
+            source=_control_hostname(),
+            allow_patterns=patterns,
+        ),
+        hub_cache.MARKER_NARROWED: True,
+    }
+
+
+def narrowed_to(model_id: str) -> list[str] | None:
+    """The patterns the copy here was narrowed to by ``keep_after_start``.
+
+    ``None`` when there is no copy, when it was never narrowed (a filtered
+    download is not), or when its marker names another revision than the one
+    the copy is at. One marker read; no node is asked.
+    """
+    repo = str(local_repo_path(model_id))
+    if not os.path.isdir(repo):
+        return None
+    marker = hub_cache.read_marker(repo)
+    if not isinstance(marker, dict) or not marker.get(hub_cache.MARKER_NARROWED):
+        return None
+    return hub_cache.marker_patterns(marker, hub_cache.resolve_commit(repo, None))
+
+
+def _bytes_going(held: dict[str, dict[str, Any]], keep: dict[str, Any]) -> int:
+    return hub_cache.manifest_bytes(held) - hub_cache.manifest_bytes(keep)
+
+
+def _lacks_prune(node: str) -> bool:
+    """Whether ``node``'s agent said which operations it answers, without this one.
+
+    An agent that sent no list, or a node nothing is known about, is not
+    judged here: it is asked, and an agent too old answers that it was sent
+    nothing.
+    """
+    capabilities = list(getattr(_facts_of(node), "capabilities", None) or [])
+    return bool(capabilities) and CAP_PRUNE_SNAPSHOT not in capabilities
+
+
+def _agent_too_old(node: str) -> str:
+    return (
+        f"the agent on {node} is older than this control plane and cannot "
+        "remove single files of a model; update the agent (Nodes, then "
+        "Update agent) and the next start narrows its copy"
+    )
+
+
+def narrow_pending(
+    model_id: str,
+    patterns: list[str],
+    revision: str | None = None,
+) -> dict[str, Any]:
+    """What narrowing this machine's copy would delete, touching nothing.
+
+    ``{"pending": bool, "bytes": int | None}``: ``pending`` is false when the
+    copy's marker already names this filter, and true otherwise, also when it
+    cannot be told (no copy here, no manifest); ``bytes`` is how much the
+    copy here would give back, ``None`` when unknown. A marker and a manifest
+    read, nothing more, and no node is asked.
+    """
+    patterns = [str(p) for p in patterns or [] if str(p).strip()]
+    unknown = {"pending": True, "bytes": None}
+    repo = str(local_repo_path(model_id))
+    if not patterns or not os.path.isdir(repo):
+        return unknown
+    commit = hub_cache.resolve_commit(repo, revision)
+    manifest = _narrow_manifest(model_id, repo, commit)[0] if commit else None
+    if commit is None or manifest is None:
+        return unknown
+    marker = hub_cache.read_marker(repo)
+    recorded = hub_cache.marker_patterns(marker, commit)
+    if _same_filter(recorded, patterns) and not (
+        isinstance(marker, dict) and marker.get(hub_cache.MARKER_NARROWING)
+    ):
+        return {"pending": False, "bytes": 0}
+    keep = hub_cache.filter_manifest(manifest, patterns)
+    if not keep:
+        return unknown
+    held = hub_cache.filter_manifest(manifest, recorded) if recorded else manifest
+    if set(keep) - set(held):
+        # The marker names less than is to be kept: either it under-describes
+        # a whole copy, which is what the figure assumes, or the narrowing
+        # will be refused. The disk is not walked to tell a plan which.
+        held = manifest
+    return {"pending": True, "bytes": max(0, _bytes_going(held, keep))}
+
+
+def _narrow_node(
+    model_id: str,
+    node: str,
+    patterns: list[str],
+    here: tuple[str | None, dict[str, dict[str, Any]] | None] | None,
+    revision: str | None,
+    resolve: Callable[[Any], Any],
+    proceed: Callable[[], str | None] | None,
+    notify: Callable[[str, dict[str, Any]], None] | None,
+    ssh_user: str | None = None,
+) -> dict[str, Any]:
+    """Narrow one node's copy through its agent's ``PruneSnapshot``."""
+    from spark_pulse import tools
+
+    scope = _scope_of(node)
+    stored = _stored_copy(model_id, scope, revision if here is None else here[0])
+    stored_patterns: list[str] | None = None
+    if here is not None:
+        commit, manifest = here
+    elif stored is not None:
+        # No copy on this machine: a model downloaded on the node left its
+        # manifest in the store, keyed by the node.
+        commit, manifest, stored_patterns = stored
+    else:
+        return _narrow_row(
+            node,
+            NARROW_SKIPPED,
+            "the control node holds no copy of it and no manifest was kept "
+            "for this node's, so nothing says which files the patterns keep",
+        )
+    if not commit or manifest is None:
+        return _narrow_row(
+            node, NARROW_SKIPPED, "no manifest of the revision is held here"
+        )
+    keep = hub_cache.filter_manifest(manifest, patterns)
+    if not keep:
+        return _narrow_row(node, NARROW_SKIPPED, _no_match(patterns, commit))
+
+    remote_dir = node_repo_dir(model_id, node)
+    try:
+        service = resolve(tools.node_service.node_for(node, ssh_user=ssh_user or ""))
+        listing = service.list_snapshot(remote_dir, commit, False)
+    except LeadershipError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — a node that cannot be asked
+        return _narrow_row(
+            node, NARROW_SKIPPED, f"the node could not be asked ({_scrub_error(exc)})"
+        )
+    if not listing.present:
+        return _narrow_row(node, NARROW_ABSENT, revision=commit)
+    recorded = _node_marker_patterns(getattr(listing, "marker_json", ""), commit)
+    files = _listed_files(listing)
+
+    def _verify(allow: list[str] | None) -> dict[str, Any]:
+        return hub_cache.verify_listing(
+            files,
+            commit=commit,
+            present=True,
+            manifest=manifest,
+            require_manifest=True,
+            allow_patterns=allow,
+        )
+
+    if _same_filter(recorded, patterns):
+        # The agent writes the marker before the first file goes, so a marker
+        # that already names this filter is also what a prune cut short leaves
+        # (a crash, an error half way). The listing says which: files of the
+        # manifest outside the filter are still there.
+        leftovers = sorted(
+            str(entry["path"])
+            for entry in files
+            if entry["path"] in manifest and entry["path"] not in keep
+        )
+        if not leftovers:
+            return _narrow_row(node, NARROW_UNCHANGED, revision=commit)
+        if _verify(patterns)["state"] != hub_cache.STATE_VERIFIED:
+            return _narrow_row(
+                node,
+                NARROW_SKIPPED,
+                "an earlier narrowing of this copy stopped half way and the "
+                "files it keeps do not verify. Deleting the model from this "
+                "node lets the next deploy send it the narrowed copy",
+            )
+        held: dict[str, dict[str, Any]] | None = {
+            **keep,
+            **{path: manifest[path] for path in leftovers},
+        }
+    else:
+        filtered_by = recorded if recorded is not None else stored_patterns
+        # The listing and the manifest decide, not the marker alone: a node
+        # whose marker names a narrower filter while every file is there
+        # holds the whole revision.
+        held, refusal = _held_files(manifest, keep, filtered_by, _verify)
+        if held is None:
+            if "filter that leaves out" not in refusal:
+                refusal += (
+                    ". Deleting the model from this node lets the next deploy "
+                    "send it the narrowed copy"
+                )
+            return _narrow_row(node, NARROW_SKIPPED, refusal)
+        if len(held) == len(keep):
+            return _narrow_row(node, NARROW_UNCHANGED, revision=commit)
+    if _lacks_prune(node):
+        return _narrow_row(node, NARROW_SKIPPED, _agent_too_old(node))
+    reason = proceed() if proceed is not None else None
+    if reason:
+        return _narrow_row(node, NARROW_SKIPPED, reason)
+
+    # The agent removes every entry it is not told to keep. A file the
+    # manifest does not list is the operator's own, and is kept, as it is on
+    # this machine.
+    strays = [
+        str(entry["path"])
+        for entry in files
+        if entry["path"] not in manifest and entry.get("resolved", True)
+    ]
+    payload = _narrow_marker(
+        model_id, commit, keep, patterns, hub_cache.EVIDENCE_MANIFEST
+    )
+    row = _narrow_row(node, NARROW_NARROWED, revision=commit)
+    if notify is not None:
+        notify("started", dict(row, bytes_expected=_bytes_going(held, keep)))
+    try:
+        pruned = service.prune_snapshot(
+            remote_dir,
+            commit,
+            sorted([*keep, *strays]),
+            json.dumps(payload, sort_keys=True),
+        )
+    except LeadershipError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — the agent refuses with nothing changed
+        if _NO_OP in str(exc) or isinstance(exc, AttributeError):
+            row = _narrow_row(node, NARROW_SKIPPED, _agent_too_old(node))
+        else:
+            row = _narrow_row(node, NARROW_FAILED, _scrub_error(exc))
+    else:
+        row["freed_bytes"] = int(pruned.freed_bytes)
+        row["files_removed"] = int(pruned.files_removed)
+        where = str(getattr(pruned, "resolved_path", "") or "")
+        if where:
+            row["reason"] = f"the node keeps this model at {where}"
+        if stored is not None:
+            # The filter this side judges the node by when it holds no copy.
+            try:
+                hub_cache.write_marker(
+                    str(store_marker_repo(model_id, scope, commit)), payload
+                )
+            except OSError as exc:
+                logger.warning(
+                    "could not record the filter of %s on %s: %s", model_id, node, exc
+                )
+    if notify is not None:
+        notify("finished", dict(row))
+    return row

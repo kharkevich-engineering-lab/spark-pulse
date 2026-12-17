@@ -863,6 +863,20 @@ class _Config:
         text = str(raw if raw is not None else "auto").strip().lower()
         return text if text in ("auto", "rsync", "pull") else "auto"
 
+    @property
+    def models_narrow_after_start(self) -> bool:
+        """Whether a recipe's ``keep_after_start`` may delete files of its model.
+
+        Off by default. A recipe can arrive from a collection that updates
+        itself, so what it says may be deleted is not the operator's word; this
+        switch is. Only ``true`` reads as on: absent, or anything else written
+        by hand, is off, because the careful reading of an unclear answer to
+        "may files be deleted" is no.
+        """
+        block = self._data.get("models")
+        raw = block.get("narrow_after_start") if isinstance(block, dict) else None
+        return raw is True
+
     # ── Mod Settings ───────────────────────────────────────────────────────
 
     @property

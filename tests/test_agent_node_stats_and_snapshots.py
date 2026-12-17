@@ -66,6 +66,30 @@ class TestTheCommandsExist:
 
         assert command.remove_snapshot.revision == ""
 
+    def test_a_pruning_names_one_revision_the_paths_to_keep_and_the_marker(self):
+        command = pb.Command(
+            command_id="c4",
+            prune_snapshot=pb.PruneSnapshot(
+                repo_path=REPO,
+                revision="abc",
+                keep_paths=["config.json", "shard-2.safetensors"],
+                marker_json='{"allow_patterns": ["*.json"]}',
+            ),
+        )
+
+        assert command.WhichOneof("op") == "prune_snapshot"
+        assert list(command.prune_snapshot.keep_paths) == [
+            "config.json",
+            "shard-2.safetensors",
+        ]
+        result = pb.CommandResult(
+            command_id="c4",
+            snapshot_pruning=pb.SnapshotPruning(
+                files_removed=1, blobs_removed=1, freed_bytes=8192, files_kept=2
+            ),
+        )
+        assert result.WhichOneof("outcome") == "snapshot_pruning"
+
     def test_each_result_has_a_place_to_land(self):
         for outcome in ("stats", "snapshot", "removal"):
             result = pb.CommandResult(command_id="c")
@@ -177,6 +201,55 @@ class TestSnapshots:
 
         assert removal.removed is False
         assert removal.freed_bytes == 0
+
+    def test_pruning_keeps_the_named_files_of_one_revision(self, node):
+        node.snapshots[REPO] = {
+            "abc": [("config.json", 10), ("a.safetensors", 4096), ("b.bin", 8192)],
+            "def": [("b.bin", 8192)],
+        }
+
+        pruning = node.prune_snapshot(
+            REPO, "abc", ["config.json", "a.safetensors"], '{"allow_patterns": ["x"]}'
+        )
+
+        assert pruning.files_removed == 1
+        assert pruning.freed_bytes == 8192
+        assert pruning.files_kept == 2
+        listing = node.list_snapshot(REPO, "abc")
+        assert [f.path for f in listing.files] == ["config.json", "a.safetensors"]
+        assert listing.marker_json == '{"allow_patterns": ["x"]}'
+        assert node.list_snapshot(REPO, "def").present is True
+
+    def test_pruning_again_changes_nothing(self, node):
+        node.snapshots[REPO] = {"abc": [("config.json", 10), ("b.bin", 8192)]}
+        node.prune_snapshot(REPO, "abc", ["config.json"], "{}")
+
+        again = node.prune_snapshot(REPO, "abc", ["config.json"], "{}")
+
+        assert again.files_removed == 0
+        assert again.freed_bytes == 0
+
+    @pytest.mark.parametrize(
+        ("revision", "keep", "marker"),
+        [
+            pytest.param("gone", ["config.json"], "{}", id="no-such-revision"),
+            pytest.param("abc", [], "{}", id="nothing-to-keep"),
+            pytest.param("abc", ["missing.json"], "{}", id="a-kept-path-not-there"),
+            pytest.param("abc", ["config.json"], " ", id="no-marker"),
+        ],
+    )
+    def test_a_pruning_that_is_refused_changes_nothing(
+        self, node, revision, keep, marker
+    ):
+        from spark_pulse.agent.errors import NodeOperationError
+
+        node.snapshots[REPO] = {"abc": [("config.json", 10), ("b.bin", 8192)]}
+
+        with pytest.raises(NodeOperationError):
+            node.prune_snapshot(REPO, revision, keep, marker)
+
+        assert len(node.list_snapshot(REPO, "abc").files) == 2
+        assert node.list_snapshot(REPO, "abc").marker_json == ""
 
 
 class TestEveryNodeAnswersTheSameWay:

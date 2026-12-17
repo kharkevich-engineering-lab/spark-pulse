@@ -105,7 +105,7 @@ _MOD_NETWORK_POLICIES = ("allow", "warn", "deny")
 
 #: The keys the `models:` block may carry: where a download runs, and how a
 #: model is copied from one node to another.
-_ALLOWED_MODELS_KEYS = frozenset({"download_on", "replicate_via"})
+_ALLOWED_MODELS_KEYS = frozenset({"download_on", "replicate_via", "narrow_after_start"})
 
 _REPLICATE_VIA = ("auto", "rsync", "pull")
 
@@ -391,6 +391,7 @@ def _settings_response() -> dict:
         "models": {
             "download_on": config.models_download_on,
             "replicate_via": config.models_replicate_via,
+            "narrow_after_start": config.models_narrow_after_start,
         },
         "memory": {
             "compact_before_launch": config.memory_compact_before_launch,
@@ -486,6 +487,16 @@ def update_settings(req: dict):
                     f"{', '.join(_REPLICATE_VIA)}",
                 )
             block["replicate_via"] = via
+        if "narrow_after_start" in block:
+            # null clears the field back to its default, which is off.
+            allowed = block["narrow_after_start"]
+            allowed = False if allowed is None else allowed
+            if not isinstance(allowed, bool):
+                raise HTTPException(
+                    status_code=400,
+                    detail="models.narrow_after_start must be true or false",
+                )
+            block["narrow_after_start"] = allowed
         incoming["models"] = block
     if "memory" in incoming:
         block = _checked_block("memory", incoming["memory"], _ALLOWED_MEMORY_KEYS)

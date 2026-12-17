@@ -17,7 +17,7 @@ from spark_pulse.engines import (
     Topology,
     get_registry,
 )
-from spark_pulse.tools.backends.docker import state
+from spark_pulse.tools.backends.docker import narrowing, state
 from spark_pulse.tools.docker import (
     ContainerMetadata,
 )
@@ -585,7 +585,7 @@ def realise(
         intent.intent_hash(),
         claim_bytes=claim_bytes,
     )
-    return state.DeployPlan(
+    planned = state.DeployPlan(
         deployment_id=dep_id,
         recipe_id=str(recipe.get("id") or recipe_id),
         recipe_name=str(recipe.get("name") or recipe_id),
@@ -622,6 +622,14 @@ def realise(
         model_source=model_source,
         model_path=model_file,
         model_patterns=engine_obj.model_patterns(recipe),
+        downloads=[dict(d) for d in intent.downloads],
+        # The patterns name files of the recipe's own model: a run asked to
+        # serve another model keeps all of that one.
+        keep_after_start=(
+            [str(p) for p in recipe.get("keep_after_start") or []]
+            if intent.model == str(recipe.get("model") or "")
+            else []
+        ),
         served_model=served_model,
         gpu_memory_utilization=fraction,
         compact_before_launch=config.memory_compact_before_launch,
@@ -632,3 +640,14 @@ def realise(
         intent=intent.to_dict(),
         intent_hash=intent.intent_hash(),
     )
+    # Said before the fact: a recipe that has the rest of its model deleted
+    # once the run is ready says so on the preview and on the run.
+    deletes = narrowing.plan_warning(planned)
+    if deletes and deletes not in planned.warnings:
+        planned.warnings.append(deletes)
+    # And a copy another recipe already cut down: the start refuses it, so
+    # the preview says so first.
+    narrowed = narrowing.conflict(planned)
+    if narrowed and narrowed not in planned.warnings:
+        planned.warnings.append(narrowed)
+    return planned

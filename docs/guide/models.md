@@ -39,6 +39,12 @@ Now the node lists its snapshot through its agent and the verdict is reached on 
 
 ## Replicating to other nodes
 
+**A deploy replicates for itself.** When a run lands on a node other than the control node, the deploy asks that node whether it holds a verified copy of the model, and of each repository the recipe's `downloads` names, and copies what is missing from the control node before any container is created. You press Deploy and nothing else. The run reads *Pulling* while the bytes move, its timeline says which repository is going to which node and when it landed, and the request has already returned. A copy that fails ends the run in *error*, naming the repository, the node and the reason, with nothing started; stopping or removing the run while it copies starts nothing either, though a transfer already under way is left to finish as a copy of the model on that node.
+
+Three limits. Only what the control node holds verified is copied: a repository that is on every node of the run and not on the control node is already present and is left alone. A node that could not be asked does not hold the deploy back: the run carries a warning and starts as it would have before. And an engine whose workers serve over RPC (llama.cpp) loads the model on rank zero only, so only that node is sent it.
+
+**Replicate** on the Models page (`POST /api/models/{id}/sync`) makes the same copy ahead of time, which is worth doing for a large model when you would rather not wait for it at deploy time. How the bytes travel is the same either way:
+
 Replication goes through the agents when both support it. The control plane mints a ticket naming the two nodes, the revision and the files, and the control node's agent serves exactly those files on one short-lived port, fabric addresses first. The node's agent dials it over mutual TLS (the certificate must chain to the cluster CA and name the source node), pulls eight files at a time, checks every file against the manifest as it lands and resumes a partial file. A transfer cut short by a network blip carries on from what already landed. The node's own listing is then verified here, and the result says `transfer_via: pull` with the address it used. No SSH is involved, so this works for a node that joined without it.
 
 **Copy between nodes** (`models.replicate_via`, in Sources) chooses: *Automatic* (the default) uses the agents and falls back to rsync over SSH, with a warning on the result, for an agent that predates the capability; *Agents only* never falls back; *SSH (rsync)* always uses SSH.
@@ -50,6 +56,33 @@ The rsync route copies the whole cache entry — blobs, snapshots, refs and tree
 After the transfer the node's copy is verified against the manifest, and only then renamed into place. A verified replica gets a completion marker recording the revision, the byte count and when it was proven.
 
 Your Hugging Face token never leaves the control plane, except to a node told to download from the Hub, which is handed it for that job and keeps it out of every log line, progress frame and error. Worker containers are handed `HF_HUB_OFFLINE=1`, so a worker missing a file fails loudly instead of quietly re-downloading it over the uplink from every node at once.
+
+## A model narrowed after its first start
+
+**A recipe can have the control plane delete most of a model.** A v2 recipe's `keep_after_start` lists the files of its model a run still reads once it has started; after a run of that recipe has become ready, every other file of the model is deleted from the control node and from the run's nodes. The whole model has to be downloaded again if those files are ever needed.
+
+```yaml
+keep_after_start:
+  - "*.json"
+  - "*.jinja"
+  - model-00043-of-00043.safetensors
+```
+
+A copy narrowed this way is recorded as a filtered download is: its marker names the patterns for the revision, presence reads **verified** (filtered) here and on the nodes, replication ships exactly the kept files, and a deploy still finds the model present. It is the same state a download with patterns leaves, reached by deleting instead of by not fetching. Deleting the same files by hand does not do this: the copy then reads *partial* for good.
+
+A copy is judged by the files on disk against the revision's file list, not by its marker alone. A copy that holds every file is whole even when an earlier one-file download left a marker naming less, and it is narrowed as a whole copy. An older download kept no file list inside the copy; the one the control plane stored for the same revision is used, and is written into the copy when it is narrowed. With no file list anywhere, nothing is deleted.
+
+What is removed, exactly:
+
+- only files of one revision, the one the control node's copy is at (`refs/main`), and only those the revision's manifest lists and no pattern matches;
+- a file's bytes only when no other revision of the model on that machine still links them;
+- never another revision, another model, or a repository the recipe's `downloads` names.
+
+Nothing is removed when the patterns match no file, when a copy does not verify, or while another deployment that is not stopped reads the model (as its model or a repository its recipe names) or a download of it is running. A deletion that a node stopped half way is finished by the next ready run, and a run of another recipe is refused on a copy cut down for this one. A node's copy is narrowed in place by the node's own agent, which is sent the exact files to keep; nothing is copied, and another revision of the model on that node keeps every file and every byte it uses. A node whose agent is older than the control plane is skipped with a warning that says to update it. A model held only on the nodes is narrowed there by the file list kept when it was downloaded.
+
+*Delete files a run no longer reads* in Sources (`models.narrow_after_start`) is off by default: until it is turned on, no recipe deletes anything. [Deploying](deploying.md#files-a-run-stops-reading-after-its-first-start) has the rules in full.
+
+To get the whole model back, take `keep_after_start` out of the recipe and download the model again without patterns. That download makes the control node's copy whole and drops the filter; the next deploy then copies the whole model to the run's nodes. With the key still in the recipe, the next ready run narrows it again. A node whose copy was left alone because it was *partial* can be settled by deleting the model from that node: the next deploy sends it the narrowed copy.
 
 ## Where a model is, on the row
 

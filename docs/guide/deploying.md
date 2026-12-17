@@ -8,7 +8,8 @@ flowchart TD
   P --> F{"Pre-flight<br/>per node"}
   F -->|blocked| X["Refused, with the reason<br/>and what to do about it"]
   F -->|"passes, or you skip it"| C["Create the record"]
-  C --> G["Start every rank<br/>through its node's agent"]
+  C --> W["Pull the image, copy the model<br/>to each node that lacks them"]
+  W --> G["Start every rank<br/>through its node's agent"]
   G --> S["Running<br/>· ranks · metrics · log"]
 ```
 
@@ -18,7 +19,9 @@ flowchart TD
 
 **Pre-flight** then asks each node the questions a deploy would otherwise discover the hard way: is Docker there, is the image there, is the port free, is there disk, is there memory. A *blocked* verdict refuses the create — every condition it blocks on is one the deploy would hit anyway, minutes later, with a container already pulled and a worse error. **Deploy anyway** (`skip_preflight` in the API) is there for when you have judged the report wrong.
 
-A pre-flight is honest about the difference between a wait and a failure: an image that is not on a node yet is a **delay**, not a block, and the report says how many bytes have to move first.
+A pre-flight is honest about the difference between a wait and a failure: an image that is not on a node yet is a **delay**, not a block, and the report says how many bytes have to move first. A model the control node holds and another node of the run lacks is the same kind of delay, and the report says the deploy copies it.
+
+**What a node lacks is fetched before anything starts.** The engine image is pulled on each node that does not have it, and then the model, and any repository the recipe's `downloads` names, is copied from the control node to each node of the run without a verified copy ([replication](models.md#replicating-to-other-nodes)). Both happen in the background: the create returns at once, the run reads *Pulling*, and its timeline names what is moving. Only then are the ranks created. If the copy fails the run ends in *error* with the repository, the node and the reason, and no rank was started.
 
 ## Ports
 
@@ -92,6 +95,72 @@ sequenceDiagram
 ```
 
 The waiting deployment is recorded, so a restart in the middle of a 26 GB download does not lose it: reconciliation at startup settles anything the completion hook could not. Where the download runs follows **Download on** ([models](models.md#downloading)); with it on *Automatic*, a multi-node run the control node cannot serve downloads on each of its nodes that lacks the model.
+
+### Other repositories a run needs
+
+Some engines read files from a second repository beside the model: the original checkpoint's last shards next to a quantised pack, for example. A v2 recipe names them with a top-level `downloads:`, whatever its engine:
+
+```yaml
+recipe_version: "2"
+name: DeepSeek V4.1 Flash, quantised
+model: example-org/DeepSeek-V4.1-Flash-quantised
+downloads:
+  - repo: deepseek-ai/DeepSeek-V4.1-Flash-1214
+    patterns:
+      - model-00047-of-00048.safetensors
+      - model-00048-of-00048.safetensors
+```
+
+`repo` is the repository id, `owner/name`. `patterns` says which of its files, as globs; without it, or with an empty list, the whole repository is taken.
+
+A deploy holds each of these to the rule the model is held to: present when the control plane's catalogue has it, or when every node of the run does. If one is missing the create comes back with the same `detail.missing_model`, naming that repository, and **Download and deploy** fetches everything that is missing: the model if it is not here, and each missing repository narrowed to its patterns. The deployment waits for all of the downloads; if one fails or is cancelled, nothing is deployed and the record says why. The plan lists them as `downloads`, each with `present` and the nodes that lack it, while `model_present` stays the model's own answer.
+
+The control plane only puts the files on the nodes. A repository the control node holds is copied to each node of the run that lacks it when the run is deployed, as the model is. They land in the Hugging Face cache, which every engine container already mounts, and the engine finds them there by repository id as it finds the model. A recipe's disk size on the Recipes page counts them.
+
+### Files a run stops reading after its first start
+
+**`keep_after_start` deletes files of the model, once you allow it.** Nothing is deleted until *Delete files a run no longer reads* is turned on (below). With it on, a v2 recipe that carries the key has every file of its `model` that matches none of the listed patterns deleted from the run's nodes and from the control node, once a run of the recipe has become ready. If the engine ever needs those files again, the whole model has to be downloaded again.
+
+It is for an engine that reads the model's large files only once: at a node's first start it writes a weight file of its own from them, into its own cache, and from then on opens only the small files and perhaps one shard. The rest of the pack would otherwise sit unused on every node.
+
+```yaml
+recipe_version: "2"
+name: DeepSeek V4.1 Flash, quantised
+model: example-org/DeepSeek-V4.1-Flash-quantised
+keep_after_start:
+  - "*.json"
+  - "*.jinja"
+  - model-00043-of-00043.safetensors
+```
+
+The patterns are globs over the model's file names, the same as a download's `allow_patterns`. The list has at least one pattern; leave the key out to keep everything. It applies to `model` only, never to a repository under `downloads`, and not at all when a deploy names another model than the recipe's.
+
+**When.** After the run has answered its readiness check, in the background. A run that fails, is stopped before it is ready or never answers deletes nothing. The run does not wait for it and cannot be failed by it: a deletion that is refused or goes wrong is a warning on the run's timeline (`model.narrow.skipped`) and on the run, and the run keeps serving.
+
+**What is deleted.** For the revision the control node's copy is at (`refs/main`), the files outside the patterns are removed from the control node's copy and from the copy on each other node of the run that loads the model. A node's own agent does it there: it is told exactly which files to keep, records the patterns first, removes the other files of that revision and then the bytes no revision of the model on that node still uses. A file whose bytes another revision still uses keeps them, a file the model's manifest does not list is left where it is, and nothing is copied. The run's timeline says when each copy starts and how much it freed (`model.narrow.started`, `model.narrow.completed`). Each copy then records the patterns the way a filtered download does, so the Models page reads *verified* and the next deploy starts at once with nothing to copy and nothing to delete.
+
+A model that is only on the nodes (downloaded there, with no copy on the control node) is narrowed there too, by the file list the control plane kept when it was downloaded.
+
+**Said before it happens.** The deploy preview and the run carry a warning that names the model and the patterns and, when the size is known, about how much each copy gives back. It stops appearing once the control node's copy is narrowed.
+
+**Turning it on.** *Delete files a run no longer reads* on the Models page's Sources section (`models.narrow_after_start`) is off by default, because a recipe can come from a collection that updates itself and the recipe alone should not decide what is deleted. Off, nothing is deleted whatever a recipe says, and a run is told nothing about it; the plan still lists the recipe's `keep_after_start`.
+
+**What stops it.** Each of these leaves the copy as it is and says so in a warning on the run:
+
+- the patterns match no file of the model (a typo would otherwise delete all of it);
+- the copy does not verify, or was downloaded with a filter that already lacks a file the patterns keep;
+- another deployment that is not stopped reads the same repository, as its model or as a repository its recipe's `downloads` or arguments name, or does not say which model it uses: the model is narrowed after a start that finds no other run of it;
+- a download of the model is running;
+- the control node holds a copy that could not be narrowed: the nodes are then left alone too, because their copies are judged by that one;
+- a node's agent is older than this control plane: update the agent (Nodes, then Update agent) and the next start narrows that node's copy. The other nodes are narrowed meanwhile;
+- a node cannot be asked, or holds the model with no file list kept for it here;
+- this control plane is not the leader.
+
+**Cut short.** A node's agent records the patterns before it removes the first file, so a deletion stopped half way (a crash, a restart) leaves the patterns recorded over files that are still there. The next ready run finds those files and finishes the job.
+
+**Other runs of the model.** A run of the same model that starts while its files are being deleted waits until the deletion is done. Once the control node's copy has been cut down, a run of a recipe that keeps different files, or all of them, is refused before it starts, and the deploy preview says so: it would otherwise start on files that are gone. Download the model again to deploy it that way.
+
+**Getting the whole model back.** Remove `keep_after_start` from the recipe first, or the next ready run deletes the files again. Then download the model again on the Models page, without patterns: the copy on the control node is whole again and no longer filtered, and the next deploy copies the whole model to each node of the run.
 
 ## One machine or several
 

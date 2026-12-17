@@ -57,6 +57,7 @@
   },
   "created_at": "<CREATED_AT>",
   "deployment_id": "golden-llama-rpc-pair",
+  "downloads": [],
   "engine": "llama-cpp",
   "extra_args": [],
   "generation": 1,
@@ -120,6 +121,7 @@
     "variant": "prism"
   },
   "intent_hash": "cfe6bab75c096c2b84938357b32d20bfd4d2644a9afacf36802c632f8c691261",
+  "keep_after_start": [],
   "launch_command": "llama-server --metrics -m /home/spark/.cache/huggingface/hub/models--PrismML--Bonsai-2-27B-GGUF/snapshots/abc123def456/bonsai-q4.gguf --host 0.0.0.0 --port 8080 --rpc 10.0.0.2:50052",
   "memory_budget": [
     {

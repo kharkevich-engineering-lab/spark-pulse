@@ -71,6 +71,7 @@
   },
   "created_at": "<CREATED_AT>",
   "deployment_id": "golden-vllm-pair",
+  "downloads": [],
   "engine": "vllm",
   "extra_args": [],
   "generation": 1,
@@ -134,6 +135,7 @@
     "variant": "default"
   },
   "intent_hash": "7024578e55f35241885ff1fc6b428d8189caba82432fa9ab4ad9ff81ca97b192",
+  "keep_after_start": [],
   "launch_command": "vllm serve Qwen/Qwen3-8B --port 8000 --tensor-parallel-size 2 --nnodes 2 --node-rank 0 --master-addr 10.0.0.1 --master-port 29501",
   "memory_budget": [
     {

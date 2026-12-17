@@ -450,6 +450,29 @@ class NodeOperations:
         )
         return await self._call(command, "removal")
 
+    async def prune_snapshot(
+        self,
+        repo_path: str,
+        revision: str,
+        keep_paths: Iterable[str],
+        marker_json: str,
+    ) -> pb.SnapshotPruning:
+        """Cut one revision down to ``keep_paths`` and record ``marker_json``.
+
+        The agent refuses, changing nothing, unless every kept path is in the
+        snapshot. It writes the marker first, unlinks the revision's other
+        entries, then removes the blobs no revision's snapshot links.
+        """
+        command = self.hub.new_command(
+            prune_snapshot=pb.PruneSnapshot(
+                repo_path=repo_path,
+                revision=revision,
+                keep_paths=[str(path) for path in keep_paths],
+                marker_json=marker_json,
+            )
+        )
+        return await self._call(command, "snapshot_pruning")
+
     async def download_snapshot(
         self,
         repo_path: str,

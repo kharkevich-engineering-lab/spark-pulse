@@ -55,6 +55,7 @@
   },
   "created_at": "<CREATED_AT>",
   "deployment_id": "golden-llama-hf-cache-workstation",
+  "downloads": [],
   "engine": "llama-cpp",
   "extra_args": [],
   "generation": 1,
@@ -108,6 +109,7 @@
     "variant": "default"
   },
   "intent_hash": "6f09a9d600bcb481582c178ce629bead8006c4e0d36fc78c6033bf73176a3692",
+  "keep_after_start": [],
   "launch_command": "llama-server --metrics -m /home/spark/.cache/huggingface/hub/models--PrismML--Bonsai-2-27B-GGUF/snapshots/abc123def456/bonsai-q8.gguf --host 0.0.0.0 --port 8080",
   "memory_budget": [
     {

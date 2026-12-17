@@ -526,9 +526,10 @@ def download_plan(recipe: dict[str, Any]) -> list[dict[str, Any]]:
 
     The model's weight files as its engine narrows them (one GGUF, or one
     format of weights); a draft model named by the arguments, when it is a
-    repository other than the model; and a vision projector the arguments
-    name, as a file of the model's repository. Each entry is
-    ``{role, repo, patterns}``.
+    repository other than the model; a vision projector the arguments
+    name, as a file of the model's repository; and each repository the
+    recipe's ``downloads`` names (role ``extra``), unless it is the model or
+    one already listed. Each entry is ``{role, repo, patterns}``.
     """
     model = str(recipe.get("model") or "")
     if not model:
@@ -554,6 +555,24 @@ def download_plan(recipe: dict[str, Any]) -> list[dict[str, Any]]:
             plan.append(
                 {"role": "mmproj", "repo": model, "patterns": [name, f"*/{name}"]}
             )
+    declared = recipe.get("downloads")
+    for item in declared if isinstance(declared, (list, tuple)) else []:
+        repo = item.get("repo") if isinstance(item, dict) else None
+        if not isinstance(repo, str) or not _REPO.match(repo) or repo in seen:
+            continue
+        seen.add(repo)
+        patterns = item.get("patterns")
+        plan.append(
+            {
+                "role": "extra",
+                "repo": repo,
+                "patterns": (
+                    [str(p) for p in patterns if p]
+                    if isinstance(patterns, (list, tuple))
+                    else []
+                ),
+            }
+        )
     return plan
 
 
