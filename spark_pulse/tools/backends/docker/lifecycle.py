@@ -57,7 +57,8 @@ import socket
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -505,6 +506,11 @@ def _liveness_dead(
 #: a socket before it does anything else; a second between asks is cheap
 #: against the alternative, which is a run that quietly uses one GPU.
 RPC_READY_TIMEOUT = 90.0
+
+#: How long a create waits on its own thread for the run's nodes to say which
+#: files they lack. A healthy pair answers in well under it and starts inline
+#: as before; a node slower than this moves the start to the background.
+ASK_NODES_SECONDS = 3.0
 RPC_READY_INTERVAL = 1.0
 #: A worker one hop away either answers this connect or is not up yet.
 RPC_PROBE_TIMEOUT = 2.0
@@ -1323,6 +1329,20 @@ def start(
         logger.exception("the pull phase of %s failed", dep_id)
         return _fail(f"could not pull image {spec.image}: {exc}")
 
+    # A narrowing of the model may be deleting files right now. The record
+    # above is written, so one that asks about other runs from here on sees
+    # this one and stops; one already deleting is waited out. Then a copy
+    # another recipe cut down is refused rather than started on.
+    try:
+        narrowed = narrowing.settle(plan_obj)
+    except Exception as exc:  # noqa: BLE001 — the same rule as the phases below
+        logger.exception("could not check the model of %s", dep_id)
+        return _fail(f"could not check the model of {dep_id}: {exc}")
+    if _teardown_requested(dep_id):
+        return _cancelled_before_create()
+    if narrowed:
+        return _fail(narrowed)
+
     # The image first, the files second: what comes from outside the cluster
     # is the likelier failure, and it is found before tens of gigabytes move
     # between nodes. Outside the lifecycle lock, as the pull is, so a stop is
@@ -1541,7 +1561,11 @@ def create_deployment(
     copy of the model, or of a repository the recipe's ``downloads`` names, is
     sent one from the control node before any rank is created
     (:mod:`replication`), on that same background thread and under that same
-    ``pulling`` record, after the image.
+    ``pulling`` record, after the image. Asking the nodes what they hold is
+    itself slow when one of them is, so the caller waits for the answer only
+    :data:`ASK_NODES_SECONDS`; past that the start moves to that thread and
+    takes the answer there. So does a run whose model is being narrowed: its
+    start waits that out (:func:`narrowing.settle`).
     """
     plan_obj = planning.plan(
         recipe_id,
@@ -1555,12 +1579,28 @@ def create_deployment(
         name=name,
         allow_missing_model=allow_missing_model,
     )
-    copies, unasked = replication.needed(plan_obj)
-    for note in unasked:
-        if note not in plan_obj.warnings:
-            plan_obj.warnings.append(note)
+
+    def _copies() -> list[replication.Copy]:
+        copies, unasked = replication.needed(plan_obj)
+        for note in unasked:
+            if note not in plan_obj.warnings:
+                plan_obj.warnings.append(note)
+        return copies
+
     if wait:
-        return start(plan_obj, wait=True, copies=copies)
+        return start(plan_obj, wait=True, copies=_copies())
+
+    # ``needed`` never raises, so the future always ends with a list.
+    asked: Future[list[replication.Copy]] = Future()
+    threading.Thread(
+        target=lambda: asked.set_result(_copies()),
+        name=f"native-ask-{plan_obj.deployment_id}",
+        daemon=True,
+    ).start()
+    try:
+        copies: list[replication.Copy] | None = asked.result(ASK_NODES_SECONDS)
+    except FutureTimeout:
+        copies = None
 
     services = state.rank_services()
 
@@ -1599,18 +1639,28 @@ def create_deployment(
             )
         _after_ready(plan_obj, ready)
 
-    if images._image_missing(services, plan_obj) or copies:
+    if (
+        copies is None
+        or copies
+        or narrowing.busy(plan_obj.model)
+        or images._image_missing(services, plan_obj)
+    ):
         record = persist_planned_record(plan_obj, "pulling")
 
         def _pull_then_start() -> None:
             dep_id = plan_obj.deployment_id
             try:
+                lacking = copies if copies is not None else asked.result()
+                if _teardown_requested(dep_id):
+                    # Stopped while the nodes were asked: start() would write
+                    # the record over the stop's.
+                    return
                 started = start(
                     plan_obj,
                     services=services,
                     wait=False,
                     initial_status="pulling",
-                    copies=copies,
+                    copies=lacking,
                 )
             except NotLeader as exc:
                 logger.warning("the background start of %s stops: %s", dep_id, exc)

@@ -488,9 +488,9 @@ def update_settings(req: dict):
                 )
             block["replicate_via"] = via
         if "narrow_after_start" in block:
-            # null clears the field back to its default, which is on.
+            # null clears the field back to its default, which is off.
             allowed = block["narrow_after_start"]
-            allowed = True if allowed is None else allowed
+            allowed = False if allowed is None else allowed
             if not isinstance(allowed, bool):
                 raise HTTPException(
                     status_code=400,

@@ -1008,7 +1008,7 @@
     "replicateViaPull": "Agents only",
     "replicateViaRsync": "SSH (rsync)",
     "narrowAfterStart": "Delete files a run no longer reads",
-    "narrowAfterStartHint": "A recipe may list the files of its model a run still reads after its first start (keep_after_start). When allowed, the rest are deleted from the run's nodes and the control node once the run is ready. Forbidden deletes nothing, whatever a recipe says.",
+    "narrowAfterStartHint": "A recipe may list the files of its model a run still reads after its first start (keep_after_start). When allowed, the rest are deleted from the run's nodes and the control node once the run is ready. Forbidden, the default, deletes nothing, whatever a recipe says.",
     "narrowAfterStartOn": "Allowed",
     "narrowAfterStartOff": "Forbidden"
   },

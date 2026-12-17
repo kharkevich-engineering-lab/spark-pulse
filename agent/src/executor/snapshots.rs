@@ -514,7 +514,7 @@ fn prune_with(
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
-            if meta.is_dir() || linked.contains(&path) {
+            if meta.is_dir() || linked.protects(&path) {
                 continue;
             }
             fs::remove_file(&path).map_err(|e| io(&path, e))?;
@@ -573,13 +573,32 @@ fn remove_empty_dirs(root: &Path, dir: &Path) {
     }
 }
 
+/// What the snapshot entries of *any* revision of a repository lead to.
+struct LinkedBlobs {
+    /// One hop, read lexically: an entry is `../../blobs/<name>`, and only
+    /// names directly inside `blobs` are kept here.
+    lexical: std::collections::BTreeSet<PathBuf>,
+    /// Every entry followed to the file it finally names. A link spelled any
+    /// other way (an absolute path through a home that is itself a link, a
+    /// chain of links) still reaches the same file, so a blob is kept when
+    /// it resolves to one of these, whatever the lexical reading made of it.
+    resolved: std::collections::BTreeSet<PathBuf>,
+}
+
+impl LinkedBlobs {
+    /// Whether the blob at `path` is still led to by some entry.
+    fn protects(&self, path: &Path) -> bool {
+        self.lexical.contains(path)
+            || fs::canonicalize(path).is_ok_and(|real| self.resolved.contains(&real))
+    }
+}
+
 /// The blobs of `repo` some snapshot entry of *any* revision links.
-///
-/// One hop, read lexically: an entry is `../../blobs/<name>`, and the blob it
-/// names is what must stay. Only names directly inside `blobs` count, so a
-/// link that leads anywhere else protects nothing here and deletes nothing.
-fn linked_blobs(repo: &Path, blobs: &Path) -> std::collections::BTreeSet<PathBuf> {
-    let mut linked = std::collections::BTreeSet::new();
+fn linked_blobs(repo: &Path, blobs: &Path) -> LinkedBlobs {
+    let mut linked = LinkedBlobs {
+        lexical: std::collections::BTreeSet::new(),
+        resolved: std::collections::BTreeSet::new(),
+    };
     let snapshots = repo.join("snapshots");
     let Ok(revisions) = fs::read_dir(&snapshots) else {
         return linked;
@@ -598,10 +617,13 @@ fn linked_blobs(repo: &Path, blobs: &Path) -> std::collections::BTreeSet<PathBuf
             let Ok(target) = fs::read_link(&entry) else {
                 continue;
             };
+            if let Ok(real) = fs::canonicalize(&entry) {
+                linked.resolved.insert(real);
+            }
             let base = entry.parent().unwrap_or(&root);
             let target = normalize(&base.join(target));
             if target.parent() == Some(blobs) {
-                linked.insert(target);
+                linked.lexical.insert(target);
             }
         }
     }
@@ -1047,6 +1069,35 @@ mod tests {
         );
         assert_eq!(names(&root.join("blobs")).len(), 2);
         assert_eq!(marker_of(&root), MARKER);
+    }
+
+    #[test]
+    fn a_kept_file_linked_through_another_spelling_of_the_path_keeps_its_blob() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(tmp.path(), "models--o--n", "rev", PACK);
+        // The kept shard's link is absolute and goes through a link to the
+        // hub (a home directory that is itself a link): read lexically it
+        // names nothing inside this repository's blobs.
+        let alias = tmp.path().join("alias");
+        unix_fs::symlink(tmp.path().join("hub"), &alias).unwrap();
+        let link = root.join("snapshots/rev/shard-1.safetensors");
+        let blob = names(&root.join("blobs"))
+            .into_iter()
+            .find(|name| name.starts_with("blob-4096-"))
+            .unwrap();
+        fs::remove_file(&link).unwrap();
+        unix_fs::symlink(alias.join("models--o--n/blobs").join(&blob), &link).unwrap();
+
+        let done = prune(&pruning(
+            &root,
+            "rev",
+            &["config.json", "shard-1.safetensors"],
+        ))
+        .unwrap();
+
+        assert_eq!(done.blobs_removed, 1, "only the shard that was let go");
+        assert!(root.join("blobs").join(&blob).exists());
+        assert_eq!(fs::read(&link).unwrap(), PACK[1].1);
     }
 
     #[test]

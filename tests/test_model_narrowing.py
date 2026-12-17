@@ -658,6 +658,38 @@ class TestSuchACopyOnTheControlNodeAndOnANode:
 
 
 class TestNarrowSnapshot:
+    def test_a_manifest_key_that_leaves_the_snapshot_is_refused_first(self, repo):
+        path = hub_cache.manifest_path(str(repo), SAMPLE_COMMIT)
+        data = json.loads(Path(path).read_text())
+        outside = repo.parent / "outside.bin"
+        outside.write_bytes(b"not a model file")
+        data["files"]["../../../outside.bin"] = {"size": 16}
+        Path(path).write_text(json.dumps(data))
+
+        with pytest.raises(ValueError, match="not a path inside the snapshot"):
+            hub_cache.narrow_snapshot(str(repo), SAMPLE_COMMIT, KEPT)
+
+        assert outside.exists()
+        assert _snapshot_names(repo) == set(SAMPLE_FILES)
+
+    def test_narrowing_flags_the_marker_and_narrowed_to_reads_it(self, repo):
+        assert models_tool.narrowed_to(SAMPLE_MODEL) is None
+
+        _narrow()
+
+        marker = hub_cache.read_marker(str(repo))
+        assert marker[hub_cache.MARKER_NARROWED] is True
+        assert models_tool.narrowed_to(SAMPLE_MODEL) == KEEP
+
+    def test_a_filtered_download_is_not_a_narrowed_copy(self, repo):
+        hub_cache.write_marker(
+            str(repo),
+            hub_cache.marker_payload(
+                SAMPLE_MODEL, SAMPLE_COMMIT, {}, allow_patterns=KEEP
+            ),
+        )
+        assert models_tool.narrowed_to(SAMPLE_MODEL) is None
+
     def test_keeping_nothing_of_the_revision_is_refused(self, repo):
         with pytest.raises(ValueError, match="nothing of the revision"):
             hub_cache.narrow_snapshot(str(repo), SAMPLE_COMMIT, {"not-in-it.bin"})
@@ -771,6 +803,59 @@ class TestTheCopiesOnTheNodes:
             assert (there / "snapshots" / SAMPLE_COMMIT / name).read_bytes() == (
                 SAMPLE_FILES[name]
             )
+
+    def test_a_prune_cut_short_on_a_node_is_finished_by_the_next_one(
+        self, repo, nodes, agents, pruned
+    ):
+        """The agent records the filter before the first file goes, so a prune
+        stopped there leaves a marker that already names it over every file.
+        The listing, not the marker, says there is still work to do."""
+        _replicate_whole(nodes, "n1")
+        there = nodes.node_repo("n1")
+        hub_cache.write_marker(
+            str(there),
+            hub_cache.marker_payload(
+                SAMPLE_MODEL, SAMPLE_COMMIT, {}, allow_patterns=KEEP
+            ),
+        )
+        assert GONE in _snapshot_names(there)
+
+        node = _narrow(nodes=["n1"], services=agents)["copies"][1]
+
+        assert node["state"] == models_tool.NARROW_NARROWED
+        assert len(pruned) == 1
+        assert _snapshot_names(there) == KEPT
+        assert len(_blob_names(there)) == len(KEPT)
+
+    def test_a_finished_prune_is_left_alone(self, repo, nodes, agents, pruned):
+        _replicate_whole(nodes, "n1")
+        _narrow(nodes=["n1"], services=agents)
+        pruned.clear()
+
+        node = _narrow(nodes=["n1"], services=agents)["copies"][1]
+
+        assert node["state"] == models_tool.NARROW_UNCHANGED
+        assert pruned == []
+
+    def test_a_cut_short_prune_whose_kept_files_are_broken_is_left_alone(
+        self, repo, nodes, agents, pruned
+    ):
+        _replicate_whole(nodes, "n1")
+        there = nodes.node_repo("n1")
+        hub_cache.write_marker(
+            str(there),
+            hub_cache.marker_payload(
+                SAMPLE_MODEL, SAMPLE_COMMIT, {}, allow_patterns=KEEP
+            ),
+        )
+        truncate(blob_for(there, SAMPLE_COMMIT, "config.json"), 2)
+
+        node = _narrow(nodes=["n1"], services=agents)["copies"][1]
+
+        assert node["state"] == models_tool.NARROW_SKIPPED
+        assert "stopped half way" in node["reason"]
+        assert pruned == []
+        assert GONE in _snapshot_names(there)
 
     def test_the_nodes_marker_records_the_same_filter(self, repo, nodes, agents):
         _replicate_whole(nodes, "n1")

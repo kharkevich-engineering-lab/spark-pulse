@@ -867,16 +867,14 @@ class _Config:
     def models_narrow_after_start(self) -> bool:
         """Whether a recipe's ``keep_after_start`` may delete files of its model.
 
-        On by default: the recipe key is the opt-in, and this is the switch an
-        operator turns off to forbid that deletion on every node. Anything but
-        a boolean reads as on only when it is absent; a value written by hand
-        that is not ``true`` or ``false`` reads as off, because the careful
-        reading of an unclear answer to "may files be deleted" is no.
+        Off by default. A recipe can arrive from a collection that updates
+        itself, so what it says may be deleted is not the operator's word; this
+        switch is. Only ``true`` reads as on: absent, or anything else written
+        by hand, is off, because the careful reading of an unclear answer to
+        "may files be deleted" is no.
         """
         block = self._data.get("models")
         raw = block.get("narrow_after_start") if isinstance(block, dict) else None
-        if raw is None:
-            return True
         return raw is True
 
     # ── Mod Settings ───────────────────────────────────────────────────────

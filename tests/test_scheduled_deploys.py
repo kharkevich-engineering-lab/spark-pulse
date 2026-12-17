@@ -17,6 +17,7 @@ from __future__ import annotations
 import importlib
 import threading
 import time
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -430,6 +431,49 @@ class TestARecipeThatNamesAnotherRepository:
         assert scheduled_deploys.get(entry["id"])["status"] == "done"
         names = [d["name"] for d in tools.deploy_dispatch.list_deployments()]
         assert "both" in names
+
+    def test_a_refused_download_calls_off_the_ones_this_request_started(self, client):
+        """The model's job started, the other repository's was refused: no
+        schedule is recorded, so nothing would ever wait on the first."""
+        real = tools.models.start_downloads
+
+        def _refuse_the_extra(repo, **kwargs):
+            if repo == EXTRA:
+                raise ValueError("refused for the test")
+            return real(repo, **kwargs)
+
+        with patch.object(tools.models, "start_downloads", _refuse_the_extra):
+            response = client.post(
+                "/api/scheduled-deploys",
+                json={"recipe_id": RECIPE, "model": ABSENT},
+            )
+
+        assert response.status_code == 400
+        jobs = [j for j in tools.models.list_downloads() if j["model"] == ABSENT]
+        # A queued job is cancelled at once; a running one is asked to stop.
+        assert jobs and all(
+            j["status"] == "cancelled" or j.get("cancel_requested") for j in jobs
+        )
+        assert scheduled_deploys.listing() == []
+
+    def test_a_job_that_was_already_running_is_not_called_off(self, client):
+        before = tools.models.start_downloads(ABSENT)
+        real = tools.models.start_downloads
+
+        def _refuse_the_extra(repo, **kwargs):
+            if repo == EXTRA:
+                raise ValueError("refused for the test")
+            return real(repo, **kwargs)
+
+        with patch.object(tools.models, "start_downloads", _refuse_the_extra):
+            response = client.post(
+                "/api/scheduled-deploys",
+                json={"recipe_id": RECIPE, "model": ABSENT},
+            )
+
+        assert response.status_code == 400
+        kept = tools.models.get_download(before[0]["id"])
+        assert kept["status"] != "cancelled" and not kept.get("cancel_requested")
 
     def test_with_the_model_here_only_the_repository_is_downloaded(self, client):
         tools.models.add_finish_listener(scheduled_deploys.on_download_finished)

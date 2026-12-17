@@ -296,7 +296,7 @@ class TestDownloadsOnANode:
         assert client.get("/api/settings").json()["models"] == {
             "download_on": "control",
             "replicate_via": "auto",
-            "narrow_after_start": True,
+            "narrow_after_start": False,
         }
         bad = client.put("/api/settings", json={"models": {"download_on": "elsewhere"}})
         assert bad.status_code == 400 and "control, auto or node" in bad.text
@@ -321,17 +321,15 @@ class TestDownloadsOnANode:
                 "/api/settings", json={"models": {"narrow_after_start": bad}}
             )
             assert refused.status_code == 400 and "true or false" in refused.text
-        off = client.put(
-            "/api/settings", json={"models": {"narrow_after_start": False}}
-        )
-        assert off.status_code == 200
+        on = client.put("/api/settings", json={"models": {"narrow_after_start": True}})
+        assert on.status_code == 200
         assert (
-            client.get("/api/settings").json()["models"]["narrow_after_start"] is False
+            client.get("/api/settings").json()["models"]["narrow_after_start"] is True
         )
         cleared = client.put(
             "/api/settings", json={"models": {"narrow_after_start": None}}
         )
-        assert cleared.json()["models"]["narrow_after_start"] is True
+        assert cleared.json()["models"]["narrow_after_start"] is False
 
     def test_replicate_via_is_validated_and_reported(self, client):
         bad = client.put("/api/settings", json={"models": {"replicate_via": "ftp"}})

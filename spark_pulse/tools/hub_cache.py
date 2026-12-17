@@ -988,6 +988,11 @@ def marker_payload(
 #: key is dropped when the last file has gone.
 MARKER_NARROWING = "narrowing"
 
+#: On the marker of a copy that :func:`narrow_snapshot` (or a node's agent)
+#: cut down for a recipe's ``keep_after_start``, as opposed to a filtered
+#: download: the copy once held files a run of another recipe may need.
+MARKER_NARROWED = "narrowed_after_start"
+
 
 def _link_target(path: str) -> str | None:
     """Where a symlink leads, one hop, as a normalised absolute path."""
@@ -1037,13 +1042,21 @@ def narrow_snapshot(repo: str, commit: str, keep: set[str]) -> dict[str, Any]:
     Returns ``{"removed": [...paths], "freed_bytes": n, "shared": [...paths
     whose blob another snapshot still links]}``. Raises ``ValueError`` when
     there is no manifest for the revision or ``keep`` names no file of it:
-    both mean the caller is about to delete a model.
+    both mean the caller is about to delete a model. Raises it too, before
+    anything is removed, for a manifest key that is not a plain relative path
+    (absolute, ``..``, empty parts): the agent refuses the same.
     """
     manifest = read_manifest(repo, commit)
     if manifest is None:
         raise ValueError(f"no manifest (trees/{commit}.json) to narrow against")
     if not keep or not (set(manifest) & set(keep)):
         raise ValueError("nothing of the revision would be kept")
+    for rel in manifest:
+        if not _plain_relative(rel):
+            raise ValueError(
+                f"the manifest names {rel!r}, which is not a path inside the "
+                "snapshot; nothing was removed"
+            )
     snapshot = os.path.join(repo, "snapshots", commit)
     blobs = os.path.normpath(os.path.join(repo, "blobs"))
     going = [
@@ -1089,6 +1102,13 @@ def narrow_snapshot(repo: str, commit: str, keep: set[str]) -> dict[str, Any]:
         freed += size
     _prune_empty_dirs(snapshot)
     return {"removed": removed, "freed_bytes": freed, "shared": shared}
+
+
+def _plain_relative(rel: str) -> bool:
+    """Whether ``rel`` names something inside a directory and nowhere else."""
+    if not rel or rel.startswith("/") or "\\" in rel:
+        return False
+    return all(part not in ("", ".", "..") for part in rel.split("/"))
 
 
 def _prune_empty_dirs(snapshot: str) -> None:

@@ -15,6 +15,7 @@ a machine that is not a Spark and has no peer.
 
 from __future__ import annotations
 
+import importlib
 from typing import Any
 
 import pytest
@@ -693,6 +694,22 @@ def test_a_model_the_control_node_cannot_send_still_has_to_be_copied_by_hand():
     assert "must be copied first" in check["observed"]
     assert "the deploy copies" not in check["observed"]
     assert "download it here first" in check["remedy"]
+
+
+def test_a_node_that_could_not_be_asked_is_not_promised_a_copy():
+    """The deploy only warns about such a node and copies nothing to it."""
+    report = _pair_report(peer_state="absent", peer_error="agent not connected")
+
+    check = check_of(report, preflight.CHECK_MODEL, "spark-02")
+    assert check["status"] == preflight.STATUS_FAIL
+    assert "the deploy copies" not in check["observed"]
+    real = importlib.import_module("spark_pulse.tools.preflight")
+    rows, _largest = real._model_rows(
+        [CONTROL, PEER],
+        make_plan(nodes=[CONTROL.address, PEER.address], node_count=2),
+        model_presence_factory(peer_state="absent", peer_error="not connected"),
+    )
+    assert rows[PEER.id]["copied_by_deploy"] is False
 
 
 def test_an_rpc_worker_is_not_promised_a_copy_it_will_not_get():

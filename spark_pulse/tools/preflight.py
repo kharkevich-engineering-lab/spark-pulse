@@ -2627,7 +2627,11 @@ def _model_rows(
         # node whose rank loads the model: all of them, except the workers of
         # an engine that serves over RPC, which load nothing.
         loads = not plan.get("rpc_port") or 0 in target.ranks
-        row["copied_by_deploy"] = local_state == "verified" and loads
+        # A node that could not be asked is not copied to: the deploy only
+        # warns (``replication._needed``), so the check must not promise it.
+        row["copied_by_deploy"] = (
+            local_state == "verified" and loads and not row.get("error")
+        )
         rows[target.id] = row
 
     largest = max(
