@@ -1008,7 +1008,7 @@
     "replicateViaPull": "Agents seulement",
     "replicateViaRsync": "Par SSH (rsync)",
     "narrowAfterStart": "Supprimer les fichiers qu'une exécution ne lit plus",
-    "narrowAfterStartHint": "Une recette peut lister les fichiers de son modèle qu'une exécution lit encore après son premier démarrage (keep_after_start). Si c'est autorisé, les autres sont supprimés des nœuds de l'exécution et du nœud de contrôle une fois l'exécution prête. Interdit ne supprime rien, quoi que dise une recette.",
+    "narrowAfterStartHint": "Une recette peut lister les fichiers de son modèle qu'une exécution lit encore après son premier démarrage (keep_after_start). Si c'est autorisé, les autres sont supprimés des nœuds de l'exécution et du nœud de contrôle une fois l'exécution prête. Interdit, le réglage par défaut, ne supprime rien, quoi que dise une recette.",
     "narrowAfterStartOn": "Autorisé",
     "narrowAfterStartOff": "Interdit"
   },

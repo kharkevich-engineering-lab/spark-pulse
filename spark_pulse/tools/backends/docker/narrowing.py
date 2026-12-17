@@ -20,8 +20,15 @@ The rules:
   warning on the run's timeline and on its record; the run keeps serving.
 * **Only the model.** Never a repository the recipe's ``downloads`` names.
 * **Not while another run uses the model.** Any other deployment that is not
-  finished and names the same model defers it to the next ready, and the
-  question is asked again before each copy is touched.
+  finished and reads the same repository (as its model, a repository its
+  recipe's ``downloads`` names, or a draft or projector its arguments name)
+  defers it to the next ready, and the question is asked again before each
+  copy is touched.
+* **No run starts beside it.** A run's start writes its record and then
+  waits for the repository's lock (:func:`settle`), so a narrowing either saw
+  the record and stopped, or finishes before the run reads a file. A run of
+  another recipe is then refused on a copy narrowed to patterns that are not
+  its own, rather than started on files that are gone.
 * **Only the leader.** A process that is not the leader does nothing.
 * **Only when the operator allows it.** With ``models.narrow_after_start``
   off nothing is deleted anywhere and nothing is said on the run: that is the
@@ -107,7 +114,12 @@ def _guarded(plan_obj: state.DeployPlan) -> None:
         logger.warning("narrowing for %s stops: %s", dep_id, exc)
     except Exception as exc:  # noqa: BLE001 — the run keeps serving whatever this was
         logger.exception("narrowing the model of %s failed", dep_id)
-        _warn(dep_id, plan_obj.model, "", f"narrowing {plan_obj.model} failed: {exc}")
+        try:
+            _warn(
+                dep_id, plan_obj.model, "", f"narrowing {plan_obj.model} failed: {exc}"
+            )
+        except LeadershipError as lost:
+            logger.warning("narrowing for %s stops: %s", dep_id, lost)
     finally:
         with _threads_lock:
             if _threads.get(dep_id) is threading.current_thread():
@@ -125,10 +137,32 @@ def _model_of(record: dict[str, Any]) -> str:
     ).strip()
 
 
+def _repos_of(record: dict[str, Any]) -> set[str]:
+    """Every other repository a record's run reads beside its model: the ones
+    its recipe's ``downloads`` names and a draft or projector its arguments
+    name (``recipe_fit.download_plan``, the rule the plan sized them by)."""
+    repos = {
+        str(d.get("repo") or "").strip().lower()
+        for d in record.get("downloads") or []
+        if isinstance(d, dict)
+    }
+    recipe = (record.get("intent") or {}).get("recipe")
+    if isinstance(recipe, dict):
+        try:
+            parts = tools.recipe_fit.download_plan(recipe)
+        except Exception as exc:  # noqa: BLE001 — what it reads stays the model
+            logger.debug("could not read the repositories of %s: %s", record, exc)
+            parts = []
+        repos |= {str(p.get("repo") or "").strip().lower() for p in parts}
+    repos.discard("")
+    return repos
+
+
 def others_using(model: str, deployment_id: str) -> list[str]:
     """Ids of the other deployments, not finished, that may be reading ``model``.
 
-    One that names the model, and one that names none at all (an adopted
+    One that names it as its model or as any other repository it reads
+    (:func:`_repos_of`), and one that names no model at all (an adopted
     container): what it reads is unknown, and unknown is not "another model".
     Raises when the records cannot be read, for the same reason.
     """
@@ -140,9 +174,55 @@ def others_using(model: str, deployment_id: str) -> list[str]:
         if str(record.get("status") or "") in FINISHED:
             continue
         named = _model_of(record).lower()
-        if named == wanted or named in ("", "unknown"):
+        if named == wanted or named in ("", "unknown") or wanted in _repos_of(record):
             users.append(str(record.get("id")))
     return users
+
+
+def busy(model: str) -> bool:
+    """Whether a narrowing (or a copy) holds ``model``'s repository now."""
+    model = str(model or "").strip()
+    return bool(model) and replication._repo_lock(model).locked()
+
+
+def conflict(plan_obj: state.DeployPlan) -> str | None:
+    """Why this run cannot start on the copy here, or ``None``.
+
+    A copy a recipe's ``keep_after_start`` narrowed holds only that recipe's
+    files: a run whose recipe keeps other files (or all of them) would start
+    on files that are gone. Reads one marker; asks no node; never raises.
+    """
+    model = str(plan_obj.model or "").strip()
+    if not model or model == "unknown":
+        return None
+    try:
+        recorded = tools.models.narrowed_to(model)
+    except Exception as exc:  # noqa: BLE001 — unknown is not a refusal
+        logger.debug("could not read how %s was narrowed: %s", model, exc)
+        return None
+    if not recorded or sorted(set(recorded)) == sorted(set(patterns_of(plan_obj))):
+        return None
+    return (
+        f"{model} was cut down to {', '.join(recorded)} by another recipe's "
+        "keep_after_start, and this run may read files that are gone. Download "
+        "the model again without patterns (Models), then deploy again"
+    )
+
+
+def settle(plan_obj: state.DeployPlan) -> str | None:
+    """Wait out a narrowing of the run's model, then say whether it may start.
+
+    Called by the start after its record is written, so a narrowing that asks
+    about other runs from then on sees this one and stops; one already
+    deleting holds the lock until it is done. Returns :func:`conflict`'s
+    reason, or ``None``.
+    """
+    model = str(plan_obj.model or "").strip()
+    if not model or model == "unknown":
+        return None
+    with replication._repo_lock(model):
+        pass
+    return conflict(plan_obj)
 
 
 def _stop_reason(model: str, deployment_id: str) -> str | None:

@@ -3745,18 +3745,38 @@ def _narrow_marker(
     patterns: list[str],
     evidence: str,
 ) -> dict[str, Any]:
-    """The marker a narrowed copy carries: a filtered download's own."""
-    return hub_cache.marker_payload(
-        model_id,
-        commit,
-        {
-            "bytes_present": hub_cache.manifest_bytes(keep),
-            "files_present": len(keep),
-            "evidence": evidence,
-        },
-        source=_control_hostname(),
-        allow_patterns=patterns,
-    )
+    """The marker a narrowed copy carries: a filtered download's own, and a
+    flag that says the files outside the filter were deleted, not skipped."""
+    return {
+        **hub_cache.marker_payload(
+            model_id,
+            commit,
+            {
+                "bytes_present": hub_cache.manifest_bytes(keep),
+                "files_present": len(keep),
+                "evidence": evidence,
+            },
+            source=_control_hostname(),
+            allow_patterns=patterns,
+        ),
+        hub_cache.MARKER_NARROWED: True,
+    }
+
+
+def narrowed_to(model_id: str) -> list[str] | None:
+    """The patterns the copy here was narrowed to by ``keep_after_start``.
+
+    ``None`` when there is no copy, when it was never narrowed (a filtered
+    download is not), or when its marker names another revision than the one
+    the copy is at. One marker read; no node is asked.
+    """
+    repo = str(local_repo_path(model_id))
+    if not os.path.isdir(repo):
+        return None
+    marker = hub_cache.read_marker(repo)
+    if not isinstance(marker, dict) or not marker.get(hub_cache.MARKER_NARROWED):
+        return None
+    return hub_cache.marker_patterns(marker, hub_cache.resolve_commit(repo, None))
 
 
 def _bytes_going(held: dict[str, dict[str, Any]], keep: dict[str, Any]) -> int:
@@ -3873,35 +3893,57 @@ def _narrow_node(
     if not listing.present:
         return _narrow_row(node, NARROW_ABSENT, revision=commit)
     recorded = _node_marker_patterns(getattr(listing, "marker_json", ""), commit)
-    if _same_filter(recorded, patterns):
-        return _narrow_row(node, NARROW_UNCHANGED, revision=commit)
     files = _listed_files(listing)
-    filtered_by = recorded if recorded is not None else stored_patterns
-    # The listing and the manifest decide, not the marker alone: a node whose
-    # marker names a narrower filter while every file is there holds the
-    # whole revision.
-    held, refusal = _held_files(
-        manifest,
-        keep,
-        filtered_by,
-        lambda allow: hub_cache.verify_listing(
+
+    def _verify(allow: list[str] | None) -> dict[str, Any]:
+        return hub_cache.verify_listing(
             files,
             commit=commit,
             present=True,
             manifest=manifest,
             require_manifest=True,
             allow_patterns=allow,
-        ),
-    )
-    if held is None:
-        if "filter that leaves out" not in refusal:
-            refusal += (
-                ". Deleting the model from this node lets the next deploy "
-                "send it the narrowed copy"
+        )
+
+    if _same_filter(recorded, patterns):
+        # The agent writes the marker before the first file goes, so a marker
+        # that already names this filter is also what a prune cut short leaves
+        # (a crash, an error half way). The listing says which: files of the
+        # manifest outside the filter are still there.
+        leftovers = sorted(
+            str(entry["path"])
+            for entry in files
+            if entry["path"] in manifest and entry["path"] not in keep
+        )
+        if not leftovers:
+            return _narrow_row(node, NARROW_UNCHANGED, revision=commit)
+        if _verify(patterns)["state"] != hub_cache.STATE_VERIFIED:
+            return _narrow_row(
+                node,
+                NARROW_SKIPPED,
+                "an earlier narrowing of this copy stopped half way and the "
+                "files it keeps do not verify. Deleting the model from this "
+                "node lets the next deploy send it the narrowed copy",
             )
-        return _narrow_row(node, NARROW_SKIPPED, refusal)
-    if len(held) == len(keep):
-        return _narrow_row(node, NARROW_UNCHANGED, revision=commit)
+        held: dict[str, dict[str, Any]] | None = {
+            **keep,
+            **{path: manifest[path] for path in leftovers},
+        }
+    else:
+        filtered_by = recorded if recorded is not None else stored_patterns
+        # The listing and the manifest decide, not the marker alone: a node
+        # whose marker names a narrower filter while every file is there
+        # holds the whole revision.
+        held, refusal = _held_files(manifest, keep, filtered_by, _verify)
+        if held is None:
+            if "filter that leaves out" not in refusal:
+                refusal += (
+                    ". Deleting the model from this node lets the next deploy "
+                    "send it the narrowed copy"
+                )
+            return _narrow_row(node, NARROW_SKIPPED, refusal)
+        if len(held) == len(keep):
+            return _narrow_row(node, NARROW_UNCHANGED, revision=commit)
     if _lacks_prune(node):
         return _narrow_row(node, NARROW_SKIPPED, _agent_too_old(node))
     reason = proceed() if proceed is not None else None

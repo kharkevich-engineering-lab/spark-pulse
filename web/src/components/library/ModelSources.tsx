@@ -61,7 +61,7 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
   const downloadOn = downloadDraft ?? savedDownloadOn;
   const savedVia = settings?.models?.replicate_via ?? "auto";
   const via = viaDraft ?? savedVia;
-  const savedNarrow = settings?.models?.narrow_after_start ?? true;
+  const savedNarrow = settings?.models?.narrow_after_start ?? false;
   const narrow = narrowDraft ?? savedNarrow;
   const sourcesDirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(saved);
   const dirty =

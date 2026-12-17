@@ -645,4 +645,9 @@ def realise(
     deletes = narrowing.plan_warning(planned)
     if deletes and deletes not in planned.warnings:
         planned.warnings.append(deletes)
+    # And a copy another recipe already cut down: the start refuses it, so
+    # the preview says so first.
+    narrowed = narrowing.conflict(planned)
+    if narrowed and narrowed not in planned.warnings:
+        planned.warnings.append(narrowed)
     return planned

@@ -52,7 +52,7 @@ Both `control_plane` keys, and the lease holder and term, are reported by `GET /
 models:
   download_on: control   # control, auto, or node:<id>
   replicate_via: auto    # auto, rsync, or pull
-  narrow_after_start: true   # false forbids deleting files a run no longer reads
+  narrow_after_start: false  # true lets a recipe's keep_after_start delete files
 model_sources:
   - name: hf
     type: hf_hub          # or local_path
@@ -64,7 +64,7 @@ model_sources:
 
 `replicate_via` says how a model reaches a node from another. `auto` (the default) pulls through the two agents when both can, and falls back to rsync over SSH, saying so. `rsync` is always SSH. `pull` is always the agents and reports its failure. A value that is none of them reads as `auto`. See [Models and replication](../guide/models.md) and [Model transfer](../architecture/model-transfer.md).
 
-`narrow_after_start` says whether a recipe's `keep_after_start` may delete files. On (the default), a recipe that lists the files of its model a run still reads has the rest deleted from the run's nodes and the control node once a run of it is ready. Off, nothing is deleted on any machine whatever a recipe says, and no run is warned about it. Absent reads as on; anything written that is not `true` reads as off. See [Deploying](../guide/deploying.md#files-a-run-stops-reading-after-its-first-start).
+`narrow_after_start` says whether a recipe's `keep_after_start` may delete files. Off (the default), nothing is deleted on any machine whatever a recipe says, and no run is warned about it. On, a recipe that lists the files of its model a run still reads has the rest deleted from the run's nodes and the control node once a run of it is ready. Only `true` reads as on. See [Deploying](../guide/deploying.md#files-a-run-stops-reading-after-its-first-start).
 
 `model_sources` is edited on the Models page's Sources section, not through `PUT /api/settings`. Every distinct `hf_hub` endpoint is one the agents check when a setting reads reachability.
 

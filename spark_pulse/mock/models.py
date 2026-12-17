@@ -1064,6 +1064,12 @@ def narrow_model(
     return result
 
 
+def narrowed_to(model_id: str) -> list[str] | None:
+    """The patterns a simulated narrowing cut the model down to, if any."""
+    patterns = _narrowed.get(model_id)
+    return list(patterns) if patterns else None
+
+
 def narrow_pending(
     model_id: str,
     patterns: list[str],

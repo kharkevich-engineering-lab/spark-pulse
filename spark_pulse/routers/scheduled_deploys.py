@@ -87,6 +87,38 @@ def _start_downloads(repo: str, **kwargs: Any) -> list[dict[str, Any]]:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+def _start_all(
+    req: dict,
+    plan: dict[str, Any],
+    model: str,
+    model_present: bool,
+    missing: list[dict[str, Any]],
+    run_nodes: list[str],
+    jobs: list[dict[str, Any]],
+) -> None:
+    """Start the model's jobs and each missing extra's, into ``jobs`` as they
+    start, so a refusal half way leaves the caller the ones to call off."""
+    if not model_present:
+        # Only the files this run reads: a GGUF repository holds every
+        # packing, and the recipe names one. Empty patterns are the whole
+        # repository.
+        jobs += _start_downloads(
+            model,
+            source=req.get("source"),
+            revision=req.get("revision"),
+            allow_patterns=list(plan.get("model_patterns") or []) or None,
+            run_nodes=run_nodes,
+        )
+    for extra in missing:
+        # No revision: the request's is the model's.
+        jobs += _start_downloads(
+            str(extra["repo"]),
+            source=req.get("source"),
+            allow_patterns=list(extra.get("patterns") or []) or None,
+            run_nodes=run_nodes,
+        )
+
+
 @router.post("")
 def schedule_deploy(req: dict) -> dict[str, Any]:
     """Start the downloads a run is missing, and deploy this request after them.
@@ -157,25 +189,17 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
     # the run will not use (#392).
     run_nodes = run_intent.landing_nodes(list(plan.get("nodes") or []))
     jobs: list[dict[str, Any]] = []
-    if not model_present:
-        # Only the files this run reads: a GGUF repository holds every
-        # packing, and the recipe names one. Empty patterns are the whole
-        # repository.
-        jobs += _start_downloads(
-            model,
-            source=req.get("source"),
-            revision=req.get("revision"),
-            allow_patterns=list(plan.get("model_patterns") or []) or None,
-            run_nodes=run_nodes,
-        )
-    for extra in missing:
-        # No revision: the request's is the model's.
-        jobs += _start_downloads(
-            str(extra["repo"]),
-            source=req.get("source"),
-            allow_patterns=list(extra.get("patterns") or []) or None,
-            run_nodes=run_nodes,
-        )
+    # A job this request starts is ours to call off if a later one refuses; a
+    # job that was already running (a retry gets it back) belongs to somebody else.
+    already = {str(j.get("id") or "") for j in tools.models.list_downloads()}
+    try:
+        _start_all(req, plan, model, model_present, missing, run_nodes, jobs)
+    except HTTPException:
+        for started in jobs:
+            job_id = str(started.get("id") or "")
+            if job_id and job_id not in already:
+                tools.models.cancel_download(job_id)
+        raise
 
     job = jobs[0]
     entry = tools.scheduled_deploys.schedule(

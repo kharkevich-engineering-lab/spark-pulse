@@ -215,11 +215,12 @@ describe("ModelSources", () => {
     const user = userEvent.setup();
     render(<ModelSources />);
     const select = await screen.findByLabelText("Delete files a run no longer reads");
-    expect(select).toHaveValue("on");
-    await user.selectOptions(select, "off");
+    // Off until the operator turns it on: a recipe's say-so is not enough.
+    expect(select).toHaveValue("off");
+    await user.selectOptions(select, "on");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(updateSettings).toHaveBeenCalledWith({ models: { narrow_after_start: false } }),
+      expect(updateSettings).toHaveBeenCalledWith({ models: { narrow_after_start: true } }),
     );
     expect(saveModelSources).not.toHaveBeenCalled();
   });

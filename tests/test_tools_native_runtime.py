@@ -15,6 +15,7 @@ import os
 import re
 import threading
 import time
+from types import SimpleNamespace
 from pathlib import Path
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -5178,6 +5179,28 @@ class TestTheRunsFilesAreCopiedToItsNodesFirst:
         assert not record.get("warnings")
         assert [kind for kind, _n, _name in fleet.journal].count("replicate") == 0
 
+    def test_a_node_slow_to_say_what_it_holds_does_not_hold_up_the_create(
+        self, native, fleet
+    ):
+        def _slow(_plan):
+            time.sleep(0.5)
+            return [], []
+
+        with (
+            _fleet_services(fleet),
+            patch.object(docker_lifecycle, "ASK_NODES_SECONDS", 0.05),
+            patch.object(docker_replication, "needed", side_effect=_slow),
+        ):
+            began = time.monotonic()
+            record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
+            returned_after = time.monotonic() - began
+            settled = _settled(record["id"], ("running", "error", "stopped"))
+
+        assert returned_after < 0.4
+        # The start moved to the background and took the answer there.
+        assert record["status"] == "pulling"
+        assert settled["status"] == "running"
+
     def test_a_run_on_the_control_node_alone_asks_nothing(self, native, docker):
         copies = NodeCopies([], lacking={"Qwen/Qwen3-8B": {""}})
 
@@ -5374,6 +5397,15 @@ class TestTheRunsFilesAreCopiedToItsNodesFirst:
 
 # ── The model is narrowed once the run is ready ──────────────────────────────
 
+
+@pytest.fixture
+def narrowing_allowed(monkeypatch):
+    """``models.narrow_after_start`` is off by default; these runs turn it on."""
+    monkeypatch.setattr(
+        type(config), "models_narrow_after_start", property(lambda _s: True)
+    )
+
+
 docker_narrowing = importlib.import_module(
     "spark_pulse.tools.backends.docker.narrowing"
 )
@@ -5462,6 +5494,10 @@ def _watched(dep_id: str, timeout: float = 5.0) -> dict:
 class TestTheModelIsNarrowedOnceTheRunIsReady:
     """A recipe's ``keep_after_start`` deletes the rest of its model, and only
     after a run of it has answered."""
+
+    @pytest.fixture(autouse=True)
+    def _allowed(self, narrowing_allowed):
+        pass
 
     def test_the_plan_carries_what_the_recipe_keeps(self, native):
         with Narrowing().installed():
@@ -5636,6 +5672,47 @@ class TestTheModelIsNarrowedOnceTheRunIsReady:
                 CATALOGUE.pop()
 
         assert [call["model"] for call in narrowing.calls] == ["Qwen/Qwen3-8B"]
+
+    def test_a_run_that_reads_the_model_as_another_repository_defers_it(self):
+        """Its ``downloads``, or a draft its recipe names: still a reader."""
+        records = [
+            {
+                "id": "extra",
+                "status": "running",
+                "model": "acme/other",
+                "downloads": [{"repo": "Qwen/Qwen3-8B", "patterns": []}],
+            },
+            {
+                "id": "intent",
+                "status": "starting",
+                "model": "acme/other",
+                "intent": {
+                    "recipe": {
+                        "model": "acme/other",
+                        "downloads": [{"repo": "Qwen/Qwen3-8B"}],
+                    }
+                },
+            },
+            {"id": "unrelated", "status": "running", "model": "acme/other"},
+        ]
+        with patch.object(tools.deployment_records, "load", return_value=records):
+            users = docker_narrowing.others_using("Qwen/Qwen3-8B", "me")
+
+        assert users == ["extra", "intent"]
+
+    def test_a_lost_lease_while_reporting_a_failure_does_not_kill_the_thread(self):
+        from spark_pulse.tools import leadership
+
+        plan = SimpleNamespace(deployment_id="d1", model="Qwen/Qwen3-8B")
+        with (
+            patch.object(docker_narrowing, "run", side_effect=RuntimeError("boom")),
+            patch.object(
+                docker_narrowing,
+                "_warn",
+                side_effect=leadership.NotLeader("the lease moved"),
+            ),
+        ):
+            docker_narrowing._guarded(plan)  # returns; nothing escapes
 
     def test_another_run_of_the_same_model_defers_it(self, native, fleet):
         narrowing = Narrowing()
@@ -5901,10 +5978,60 @@ class TestNarrowingInSimulation:
     own ``narrow_model`` stands for the deletions."""
 
     @pytest.fixture(autouse=True)
+    def _allowed(self, narrowing_allowed):
+        pass
+
+    @pytest.fixture(autouse=True)
     def _fresh(self):
         tools.models._narrowed.clear()
         yield
         tools.models._narrowed.clear()
+
+    def test_a_run_of_another_recipe_is_refused_on_a_copy_cut_down_for_this_one(
+        self, native, fleet
+    ):
+        """It would start on files that are gone: the plan says so, and the
+        start fails naming the way back, instead of the engine failing at load."""
+        with (
+            _ready_at_once(fleet),
+            patch.dict(RECIPES, {V2_KEEPS["id"]: V2_KEEPS, "generic": V2_RECIPE}),
+            patch.object(tools.models, "_revision_of", return_value="rev1"),
+        ):
+            first = native.create_deployment("pack-keeps", wait=True)
+            assert docker_narrowing.wait(first["id"], 5)
+            native.stop_deployment(first["id"])
+            plan = native.plan("generic")
+            other = native.create_deployment("generic", wait=True)
+            again = native.create_deployment("pack-keeps", wait=True)
+            assert docker_narrowing.wait(again["id"], 5)
+
+        assert any("cut down" in w for w in plan.warnings)
+        assert other["status"] == "error"
+        assert "cut down to *.json" in other["error_message"]
+        assert "Download the model again" in other["error_message"]
+        # The recipe the copy was cut down for still starts on it.
+        assert again["status"] == "running"
+
+    def test_a_run_started_while_its_model_is_narrowed_waits_for_it(
+        self, native, fleet
+    ):
+        lock = docker_replication._repo_lock("Qwen/Qwen3-8B")
+        with (
+            _ready_at_once(fleet),
+            patch.dict(RECIPES, {"generic": V2_RECIPE}),
+        ):
+            lock.acquire()
+            try:
+                record = native.create_deployment("generic")
+                time.sleep(0.3)
+                held = nr.get_deployment(record["id"])["status"]
+            finally:
+                lock.release()
+            settled = _watched(record["id"])
+
+        assert record["status"] == "pulling"
+        assert held == "pulling", "it started while the files were being deleted"
+        assert settled["status"] == "running"
 
     def test_the_first_ready_run_narrows_and_the_second_finds_nothing_to_do(
         self, native, fleet
