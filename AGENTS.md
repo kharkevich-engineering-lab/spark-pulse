@@ -5,5 +5,6 @@ Spark Pulse is a FastAPI + React control plane and CLI for deploying and monitor
 This file used to carry a full architecture writeup. It drifted out of date with nothing to catch it, which is worse than no writeup at all, so it has been cut down to a pointer:
 
 - **[`CLAUDE.md`](CLAUDE.md)** — the authoritative, maintained guide to this repo's architecture, commands, and conventions. Read it first, whether you are a person or an agent.
+- **[`docs/reference/internals.md`](docs/reference/internals.md)** — how each part is built, one section per area; `CLAUDE.md` is the short version and points into it.
 - **[`docs/`](docs/)** — the user-facing documentation site (published at the GitHub Pages URL in `README.md`), covering the product tour, the agent protocol, and the configuration/CLI/API/MCP reference. It stays honest because `scripts/check-docs-links.py` fails CI on a broken or orphaned page.
 - **[`README.md`](README.md)** — the project's public-facing summary and feature list.
