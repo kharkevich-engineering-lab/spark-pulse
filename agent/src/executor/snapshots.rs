@@ -470,6 +470,18 @@ fn prune_with(
         }
     }
 
+    // What every other entry of every revision leads to, read before anything
+    // goes: a revision that cannot be read protects nothing, so the prune is
+    // refused with nothing changed rather than taking its blobs with it.
+    let blobs = repo.join("blobs");
+    let going: std::collections::BTreeSet<PathBuf> = entries
+        .iter()
+        .filter(|e| !keep.contains(e.as_path()))
+        .map(|e| snapshot.join(e))
+        .collect();
+    let linked = linked_blobs(&repo, &blobs, &going)
+        .map_err(|message| refuse(format!("{message}; nothing was removed")))?;
+
     // 2. The marker, before anything goes. Left alone when it already says
     // exactly this, so a second run writes nothing at all.
     let marker = repo.join(".spark-pulse").join("replica.json");
@@ -500,8 +512,6 @@ fn prune_with(
     remove_empty_dirs(&snapshot, &snapshot);
 
     // 4. The blobs nothing links any more.
-    let blobs = repo.join("blobs");
-    let linked = linked_blobs(&repo, &blobs);
     let mut blobs_removed = 0_u32;
     if let Ok(found) = fs::read_dir(&blobs) {
         for entry in found.flatten() {
@@ -593,27 +603,48 @@ impl LinkedBlobs {
     }
 }
 
-/// The blobs of `repo` some snapshot entry of *any* revision links.
-fn linked_blobs(repo: &Path, blobs: &Path) -> LinkedBlobs {
+/// The blobs of `repo` some snapshot entry of *any* revision links, bar the
+/// entries in `skip` (the ones this prune removes).
+///
+/// Fails closed: any revision that cannot be read is an error, never a
+/// revision that links nothing. Only a revision that is not a real directory
+/// (a stray file, a link) or that vanished while it was read is passed over.
+fn linked_blobs(
+    repo: &Path,
+    blobs: &Path,
+    skip: &std::collections::BTreeSet<PathBuf>,
+) -> Result<LinkedBlobs, String> {
     let mut linked = LinkedBlobs {
         lexical: std::collections::BTreeSet::new(),
         resolved: std::collections::BTreeSet::new(),
     };
     let snapshots = repo.join("snapshots");
-    let Ok(revisions) = fs::read_dir(&snapshots) else {
-        return linked;
-    };
-    for revision in revisions.flatten() {
-        let root = revision.path();
-        let mut entries = Vec::new();
-        let real_dir = fs::symlink_metadata(&root)
-            .map(|m| m.is_dir() && !m.file_type().is_symlink())
-            .unwrap_or(false);
-        if !real_dir || snapshot_entries(&root, &root, &mut entries).is_err() {
+    let unreadable =
+        |path: &Path, error: std::io::Error| format!("could not read {}: {error}", path.display());
+    let revisions = fs::read_dir(&snapshots).map_err(|e| unreadable(&snapshots, e))?;
+    for revision in revisions {
+        let root = revision.map_err(|e| unreadable(&snapshots, e))?.path();
+        let meta = match fs::symlink_metadata(&root) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(unreadable(&root, error)),
+        };
+        if !meta.is_dir() || meta.file_type().is_symlink() {
             continue;
+        }
+        let mut entries = Vec::new();
+        match snapshot_entries(&root, &root, &mut entries) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !root.exists() => {
+                continue;
+            }
+            Err(error) => return Err(unreadable(&root, error)),
         }
         for relative in entries {
             let entry = root.join(&relative);
+            if skip.contains(&entry) {
+                continue;
+            }
             let Ok(target) = fs::read_link(&entry) else {
                 continue;
             };
@@ -627,7 +658,7 @@ fn linked_blobs(repo: &Path, blobs: &Path) -> LinkedBlobs {
             }
         }
     }
-    linked
+    Ok(linked)
 }
 
 /// A path with its `.` and `..` folded away, without touching the disk.
@@ -1098,6 +1129,40 @@ mod tests {
         assert_eq!(done.blobs_removed, 1, "only the shard that was let go");
         assert!(root.join("blobs").join(&blob).exists());
         assert_eq!(fs::read(&link).unwrap(), PACK[1].1);
+    }
+
+    #[test]
+    fn a_revision_that_cannot_be_read_refuses_the_prune_with_nothing_removed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // SAFETY: geteuid never fails.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root reads a mode-000 directory; the case cannot be made
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = hub_entry(tmp.path(), "models--o--n", "rev", PACK);
+        add_revision(&root, "older", &[PACK[2]]);
+        let older = root.join("snapshots/older");
+        fs::set_permissions(&older, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let refused = prune(&pruning(&root, "rev", &["config.json"]));
+        fs::set_permissions(&older, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let error = refused.expect_err("an unread revision protects nothing");
+        assert!(
+            error.message.contains("nothing was removed"),
+            "{}",
+            error.message
+        );
+        assert_eq!(names(&root.join("blobs")).len(), 3, "no blob went");
+        assert_eq!(
+            names(&root.join("snapshots/rev")),
+            ["config.json", "shard-1.safetensors", "shard-2.safetensors"]
+        );
+        assert_eq!(
+            fs::read(older.join("shard-2.safetensors")).unwrap(),
+            PACK[2].1
+        );
     }
 
     #[test]

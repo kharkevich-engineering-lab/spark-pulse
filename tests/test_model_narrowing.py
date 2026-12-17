@@ -690,6 +690,39 @@ class TestNarrowSnapshot:
         )
         assert models_tool.narrowed_to(SAMPLE_MODEL) is None
 
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
+    def test_a_revision_that_cannot_be_read_removes_nothing(self, repo):
+        """A revision that was not read protects nothing, so nothing may go."""
+        older = repo / "snapshots" / OTHER_COMMIT
+        older.mkdir()
+        older.chmod(0o000)
+        try:
+            with pytest.raises(OSError):
+                hub_cache.narrow_snapshot(str(repo), SAMPLE_COMMIT, KEPT)
+        finally:
+            older.chmod(0o755)
+
+        assert _snapshot_names(repo) == set(SAMPLE_FILES)
+        assert len(_blob_names(repo)) == len(SAMPLE_FILES)
+
+    def test_a_blob_linked_through_another_spelling_of_its_path_stays(
+        self, tmp_path, repo
+    ):
+        """Another revision links the shard by an absolute path through a link
+        to the hub: read as written it names nothing in ``blobs``."""
+        blob = blob_for(repo, SAMPLE_COMMIT, GONE)
+        alias = tmp_path / "alias"
+        alias.symlink_to(repo.parent)
+        older = repo / "snapshots" / OTHER_COMMIT
+        older.mkdir()
+        (older / GONE).symlink_to(alias / repo.name / "blobs" / blob.name)
+
+        removed = hub_cache.narrow_snapshot(str(repo), SAMPLE_COMMIT, KEPT)
+
+        assert removed["removed"] == [GONE]
+        assert removed["shared"] == [GONE]
+        assert (older / GONE).read_bytes() == SAMPLE_FILES[GONE]
+
     def test_keeping_nothing_of_the_revision_is_refused(self, repo):
         with pytest.raises(ValueError, match="nothing of the revision"):
             hub_cache.narrow_snapshot(str(repo), SAMPLE_COMMIT, {"not-in-it.bin"})

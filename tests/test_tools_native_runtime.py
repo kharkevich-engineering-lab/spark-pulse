@@ -6012,6 +6012,47 @@ class TestNarrowingInSimulation:
         # The recipe the copy was cut down for still starts on it.
         assert again["status"] == "running"
 
+    def test_a_second_run_of_the_recipe_that_cut_it_down_warns_of_nothing(
+        self, native, fleet
+    ):
+        """The first is still running, so narrowing defers; but there is
+        nothing left to narrow, and a warning would never clear."""
+        with (
+            _ready_at_once(fleet),
+            patch.dict(RECIPES, {V2_KEEPS["id"]: V2_KEEPS}),
+            patch.object(tools.models, "_revision_of", return_value="rev1"),
+        ):
+            first = native.create_deployment("pack-keeps", wait=True)
+            assert docker_narrowing.wait(first["id"], 5)
+            second = native.create_deployment("pack-keeps", wait=True)
+            assert docker_narrowing.wait(second["id"], 5)
+            settled = nr.get_deployment(second["id"])
+
+        assert second["status"] == "running"
+        kinds = [kind for kind, _message in _events_of(second["id"])]
+        assert "model.narrow.skipped" not in kinds
+        assert not [w for w in settled.get("warnings") or [] if "not narrowed" in w]
+
+    def test_a_wait_for_a_narrowing_keeps_the_run_alive_and_yields_to_a_stop(self):
+        plan = SimpleNamespace(
+            deployment_id="waiting", model="Qwen/Qwen3-8B", keep_after_start=[]
+        )
+        lock = docker_replication._repo_lock("Qwen/Qwen3-8B")
+        stamps: list[str] = []
+        polls = iter([False, False, True])
+        lock.acquire()
+        try:
+            with (
+                patch.object(docker_replication, "LOCK_POLL_SECONDS", 0.01),
+                patch.object(docker_state, "touch_progress", side_effect=stamps.append),
+            ):
+                answer = docker_narrowing.settle(plan, lambda: next(polls))
+        finally:
+            lock.release()
+
+        assert answer is None
+        assert stamps == ["waiting"] * 3, "each poll says the run is alive"
+
     def test_a_run_started_while_its_model_is_narrowed_waits_for_it(
         self, native, fleet
     ):

@@ -1334,7 +1334,7 @@ def start(
     # this one and stops; one already deleting is waited out. Then a copy
     # another recipe cut down is refused rather than started on.
     try:
-        narrowed = narrowing.settle(plan_obj)
+        narrowed = narrowing.settle(plan_obj, lambda: _teardown_requested(dep_id))
     except Exception as exc:  # noqa: BLE001 — the same rule as the phases below
         logger.exception("could not check the model of %s", dep_id)
         return _fail(f"could not check the model of {dep_id}: {exc}")

@@ -31,8 +31,9 @@ The rules:
   its own, rather than started on files that are gone.
 * **Only the leader.** A process that is not the leader does nothing.
 * **Only when the operator allows it.** With ``models.narrow_after_start``
-  off nothing is deleted anywhere and nothing is said on the run: that is the
-  operator's own choice, and the plan still shows what the recipe asks for.
+  off nothing is deleted anywhere and nothing is said on the run or in the
+  plan's warnings: the plan carries the recipe's ``keep_after_start`` as a
+  field and nothing more.
 * **Never beside a copy.** It holds the copy stage's lock on the repository
   (:func:`replication._repo_lock`) for as long as it runs.
 """
@@ -41,7 +42,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any
+from typing import Any, Callable
 
 from spark_pulse import tools
 from spark_pulse.agent.leadership import LeadershipError
@@ -209,19 +210,28 @@ def conflict(plan_obj: state.DeployPlan) -> str | None:
     )
 
 
-def settle(plan_obj: state.DeployPlan) -> str | None:
+def settle(
+    plan_obj: state.DeployPlan, cancelled: Callable[[], bool] = lambda: False
+) -> str | None:
     """Wait out a narrowing of the run's model, then say whether it may start.
 
     Called by the start after its record is written, so a narrowing that asks
     about other runs from then on sees this one and stops; one already
-    deleting holds the lock until it is done. Returns :func:`conflict`'s
-    reason, or ``None``.
+    deleting holds the lock until it is done, which can be many minutes. The
+    wait stamps the record's progress each poll, so the reconciler does not
+    settle a waiting run as abandoned, and gives up as soon as ``cancelled``
+    says a stop or delete came (the caller then sees the teardown). Returns
+    :func:`conflict`'s reason, or ``None``.
     """
     model = str(plan_obj.model or "").strip()
     if not model or model == "unknown":
         return None
-    with replication._repo_lock(model):
-        pass
+    lock = replication._repo_lock(model)
+    while not lock.acquire(timeout=replication.LOCK_POLL_SECONDS):
+        state.touch_progress(plan_obj.deployment_id)
+        if cancelled():
+            return None
+    lock.release()
     return conflict(plan_obj)
 
 
@@ -267,6 +277,11 @@ def run(plan_obj: state.DeployPlan) -> dict[str, Any] | None:
         return None
     reason = _stop_reason(model, dep_id)
     if reason:
+        if _already_narrowed(model, patterns):
+            # Another run of the same recipe already had it cut down: there is
+            # nothing left to do, so nothing to warn about.
+            logger.debug("%s: %s is already narrowed (%s)", dep_id, model, reason)
+            return None
         _warn(dep_id, model, "", f"{model} was not narrowed: {reason}")
         return None
 
@@ -322,6 +337,15 @@ def run(plan_obj: state.DeployPlan) -> dict[str, Any] | None:
                 f"narrowing {model} on {_where(row)} {verb}: {row.get('reason')}",
             )
     return result
+
+
+def _already_narrowed(model: str, patterns: list[str]) -> bool:
+    """Whether the copy here was cut down to exactly these patterns."""
+    try:
+        recorded = tools.models.narrowed_to(model)
+    except Exception:  # noqa: BLE001 — unknown reads as "not yet"
+        return False
+    return bool(recorded) and sorted(set(recorded)) == sorted(set(patterns))
 
 
 def _where(row: dict[str, Any]) -> str:
