@@ -1095,19 +1095,11 @@ def history(
 # ── The poller ───────────────────────────────────────────────────────────────
 
 
-def leader_gate() -> bool:
-    """Whether this process should poll nodes now.
-
-    The seam for the leader lease (#284): under HA only the leader runs the
-    loop. Until that merges every replica is the only one, so this is always
-    true. When ``leadership.register_loop`` exists, the sampler registers with
-    it instead of starting its own thread and this function goes.
-    """
-    return True
-
-
 class EventSampler:
-    """One thread polling every registered node's event ring on a timer."""
+    """One thread polling every registered node's event ring on a timer.
+
+    A leader loop: ``app._register_leader_loops`` starts and stops it with the
+    lease, so only the leader polls."""
 
     def __init__(self, interval: float = POLL_INTERVAL_SECONDS) -> None:
         self._interval = interval
@@ -1155,8 +1147,7 @@ class EventSampler:
         while not self._stop.is_set():
             began = time.monotonic()
             try:
-                if leader_gate():
-                    self.poll_once()
+                self.poll_once()
             except Exception as exc:  # noqa: BLE001 — one bad sweep is not the last
                 logger.warning("Node events sweep failed: %s", exc)
             self._stop.wait(max(0.0, self._interval - (time.monotonic() - began)))

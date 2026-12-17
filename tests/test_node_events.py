@@ -462,10 +462,6 @@ def test_a_container_event_is_attributed_to_its_run():
     assert node_events.history("n1")["events"][0]["run_id"] == "run-9"
 
 
-def test_the_gate_is_open_until_the_leader_lease_exists():
-    assert node_events.leader_gate() is True
-
-
 def test_the_sweep_polls_every_registered_node_through_the_switch():
     sampler = node_events.EventSampler()
     records = tools.node_stats._registry_nodes()
