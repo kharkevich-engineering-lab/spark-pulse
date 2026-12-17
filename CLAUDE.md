@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Guidance for Claude Code in this repository. This page holds the rules and the traps. How each part is built is in **`docs/reference/internals.md`** (one section per area, the same headings as below). Read the section for the area you are changing before you change it.
+Guidance for Claude Code in this repository. This page holds the rules and the traps. How each part is built is in **`docs/reference/internals.md`** (organised by area). Read the section for the area you are changing before you change it.
 
 Spark Pulse is a FastAPI + React control plane and CLI for NVIDIA DGX Spark. It is compatible with [spark-vllm-docker](https://github.com/eugr/spark-vllm-docker): its recipe and mod *formats*, its engine images and its fabric addressing scheme are interchangeable. It runs a cluster its own way, through an agent on every node (`docs/upstream-cluster-parity.md`). No checkout of upstream is read: recipes come from the bundled set, OCI collections and `~/.config/spark-pulse`.
 
@@ -12,6 +12,7 @@ pip install -e ".[dev]"                 # Python (>=3.10; scripts default to pyt
 cd web && npm install                   # Frontend
 
 # Backend tests (pytest-env forces SIMULATION_MODE=1, asyncio_mode=auto, strict run-state transitions)
+pytest                                  # all (CI's job; locally run what you touched)
 pytest tests/test_tools_recipes.py      # one file
 pytest tests/test_tools_recipes.py::test_list_recipes_parses_valid_and_skips_bad_yaml
 
@@ -68,7 +69,7 @@ When one of these tests fails, fix the change, not the test. A ratchet's allowli
 
 - **The simulation switch.** `spark_pulse/tools/__init__.py` reads `SIMULATION_MODE` once at import and re-exports either `tools.<x>` or `mock.<x>`. Always go through the package (`from spark_pulse import tools; tools.native_runtime...`). A module the switch swaps needs a same-named twin in `mock/` and an entry in both `__init__` lists. `tests/test_mock_contract.py` is the source of truth.
 - **Agents execute, the control plane coordinates.** Anything on a node (a container, an image, a GPU reading, a snapshot, a process) is reached through that node's agent, the control node included (over loopback; `service_for` has no local branch). `tests/test_no_local_operations.py` holds every module under `tools/` to it; `./scripts/check-agent-only.sh` prints what is still excused.
-- **No shell to nodes.** The control plane sends typed ops (`CheckNode`, `Diagnose`, …), never a command line; the agent never runs `sh -c` (`tests/test_no_shell_to_nodes.py`). Root work goes through the helper's declared actions (`InvokeHelper`), never ad-hoc sudo.
+- **No shell to nodes.** The control plane sends typed ops (`CheckNode`, `Diagnose`, …), never a command line (`tests/test_no_shell_to_nodes.py`). A new `sh -c` in the agent needs a stated reason. Root work goes to the helper's declared actions (`InvokeHelper`) first; the narrow `sudo -n` drop-ins and SSH with sudo are the documented fallback, then a printed line for a human.
 - **Only the backends call the runtime.** Nothing outside `native_runtime`, its mock twin and `tools/backends/docker/` calls the runtime's lifecycle functions or words its findings (`tests/test_run_backends.py`). `tools/deploy_dispatch.py` is the single entry point for routers, MCP, the reconciler and recovery.
 - **`intent.py` imports nothing about execution** (`tests/test_tools_native_runtime.py`).
 - **Every `/api` route is an MCP tool or excluded with a reason** (`mcp_tools.EXCLUDED_ROUTES`; `tests/test_mcp.py` checks against the OpenAPI schema).
