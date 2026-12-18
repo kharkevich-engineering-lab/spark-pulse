@@ -148,8 +148,10 @@ fn file_names_say_what_they_hold() {
             "{name}: the file name must end in -{role}"
         );
         assert!(
-            stem.starts_with("gb10-") || stem.starts_with("rtx3060-"),
-            "{name}: expected a gb10- or rtx3060- prefix"
+            ["gb10-", "rtx3060-", "rtx4090l-"]
+                .iter()
+                .any(|prefix| stem.starts_with(prefix)),
+            "{name}: expected a gb10-, rtx3060- or rtx4090l- prefix"
         );
     }
 }
@@ -184,6 +186,88 @@ fn the_gb10_fixtures_say_memory_is_not_supported_and_processes_and_xid_are_ok() 
     }
 }
 
+/// A discrete card answers what a GB10 cannot: its own memory, the memory
+/// clock, PCIe throughput and BAR1 (the RTX 4090 Laptop dumps, #484). ECC is
+/// NotSupported on a GeForce card, as on the GB10.
+#[test]
+fn the_discrete_fixtures_answer_memory_clock_and_pcie() {
+    let discrete: Vec<_> = fixtures()
+        .into_iter()
+        .filter(|(n, _)| n.starts_with("rtx"))
+        .collect();
+    assert!(!discrete.is_empty(), "no discrete-card fixture");
+    for (name, doc) in &discrete {
+        for ok in [
+            "memory_info_v1",
+            "memory_info_v2",
+            "bar1_memory_info",
+            "clock_memory_mhz",
+            "max_clock_memory_mhz",
+            "pcie_throughput_tx_kbs",
+            "pcie_throughput_rx_kbs",
+            "running_compute_processes",
+        ] {
+            assert_eq!(
+                call(doc, ok).map(|c| c["status"].as_str().unwrap()),
+                Some("ok"),
+                "{name}: {ok}"
+            );
+        }
+        // Under WSL2 the driver supports no event type at all (below).
+        let xid = if name.contains("-wsl-") {
+            "error"
+        } else {
+            "ok"
+        };
+        assert_eq!(
+            call(doc, "event_register_critical_xid_error").map(|c| c["status"].as_str().unwrap()),
+            Some(xid),
+            "{name}: event_register_critical_xid_error"
+        );
+        let total = call(doc, "memory_info_v2").unwrap()["value"]["total"]
+            .as_u64()
+            .unwrap();
+        assert!(total > 0, "{name}: a discrete card reports its memory");
+        assert_eq!(
+            call(doc, "ecc_mode").map(|c| c["status"].as_str().unwrap()),
+            Some("error"),
+            "{name}: ecc_mode"
+        );
+    }
+}
+
+/// The same card under WSL2 (#484): the Windows driver keeps events and
+/// processes to itself. No event type is supported, and the process lists
+/// answer `ok` and are empty although a vLLM engine was serving.
+#[test]
+fn the_wsl_fixtures_have_no_events_and_no_processes() {
+    let wsl: Vec<_> = fixtures()
+        .into_iter()
+        .filter(|(n, _)| n.contains("-wsl-"))
+        .collect();
+    assert!(!wsl.is_empty(), "no WSL fixture");
+    for (name, doc) in &wsl {
+        let events = call(doc, "supported_event_types").unwrap();
+        assert_eq!(events["value"]["bits"].as_u64(), Some(0), "{name}");
+        for list in ["running_compute_processes", "running_graphics_processes"] {
+            let c = call(doc, list).unwrap();
+            assert_eq!(c["status"].as_str(), Some("ok"), "{name}: {list}");
+            assert_eq!(
+                c["value"].as_array().map(Vec::len),
+                Some(0),
+                "{name}: {list}"
+            );
+        }
+        let used = call(doc, "memory_info_v2").unwrap()["value"]["used"]
+            .as_u64()
+            .unwrap();
+        assert!(
+            used > 3 << 30,
+            "{name}: an engine held memory while the lists were empty"
+        );
+    }
+}
+
 fn call<'a>(d: &'a Value, name: &str) -> Option<&'a Value> {
     d["calls"]
         .as_array()
@@ -193,7 +277,7 @@ fn call<'a>(d: &'a Value, name: &str) -> Option<&'a Value> {
 }
 
 #[test]
-fn every_call_the_matrix_names_is_in_every_gb10_fixture() {
+fn every_call_the_matrix_names_is_in_every_fixture() {
     let doc = std::fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../docs/research/nvml-support-matrix.md"),
     )
@@ -211,7 +295,7 @@ fn every_call_the_matrix_names_is_in_every_gb10_fixture() {
         }
     }
     assert!(named.len() > 20, "the matrix names its calls: {named:?}");
-    for (name, d) in fixtures().iter().filter(|(n, _)| n.starts_with("gb10-")) {
+    for (name, d) in fixtures().iter() {
         for n in &named {
             assert!(
                 call(d, n).is_some(),

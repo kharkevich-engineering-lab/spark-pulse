@@ -1,0 +1,457 @@
+{
+  "build": {
+    "arch": "x86_64",
+    "target_env": "gnu"
+  },
+  "calls": [
+    {
+      "call": "driver_version",
+      "micros": 106,
+      "status": "ok",
+      "value": "620.70.06"
+    },
+    {
+      "call": "cuda_driver_version",
+      "micros": 365,
+      "status": "ok",
+      "value": 13050
+    },
+    {
+      "call": "device_count",
+      "micros": 196,
+      "status": "ok",
+      "value": 1
+    },
+    {
+      "call": "name",
+      "micros": 276,
+      "status": "ok",
+      "value": "NVIDIA GeForce RTX 4090 Laptop GPU"
+    },
+    {
+      "call": "uuid",
+      "micros": 306,
+      "status": "ok",
+      "value": "GPU-redacted"
+    },
+    {
+      "call": "architecture",
+      "micros": 203,
+      "status": "ok",
+      "value": "Ada"
+    },
+    {
+      "call": "cuda_compute_capability",
+      "micros": 206,
+      "status": "ok",
+      "value": {
+        "major": 8,
+        "minor": 9
+      }
+    },
+    {
+      "call": "memory_info_v1",
+      "micros": 290,
+      "status": "ok",
+      "value": {
+        "free": 13366657024,
+        "total": 17171480576,
+        "used": 3804823552
+      }
+    },
+    {
+      "call": "memory_info_v2",
+      "micros": 463,
+      "status": "ok",
+      "value": {
+        "free": 13366657024,
+        "reserved": 399310848,
+        "total": 17171480576,
+        "used": 3405512704
+      }
+    },
+    {
+      "call": "bar1_memory_info",
+      "micros": 331,
+      "status": "ok",
+      "value": {
+        "free": 17139826688,
+        "total": 17179869184,
+        "used": 40042496
+      }
+    },
+    {
+      "call": "utilization_rates",
+      "micros": 172,
+      "status": "ok",
+      "value": {
+        "gpu": 0,
+        "memory": 0
+      }
+    },
+    {
+      "call": "temperature_gpu_c",
+      "micros": 233,
+      "status": "ok",
+      "value": 44
+    },
+    {
+      "call": "fan_speed_percent",
+      "detail": "a supplied argument was invalid",
+      "error_code": "InvalidArg",
+      "micros": 286,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "power_usage_mw",
+      "micros": 142,
+      "status": "ok",
+      "value": 20278
+    },
+    {
+      "call": "power_limit_mw",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 736,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "enforced_power_limit_mw",
+      "micros": 146,
+      "status": "ok",
+      "value": 80000
+    },
+    {
+      "call": "total_energy_consumption_mj",
+      "micros": 2249,
+      "status": "ok",
+      "value": 24936622
+    },
+    {
+      "call": "clock_graphics_mhz",
+      "micros": 147,
+      "status": "ok",
+      "value": 1455
+    },
+    {
+      "call": "clock_sm_mhz",
+      "micros": 118,
+      "status": "ok",
+      "value": 1455
+    },
+    {
+      "call": "clock_video_mhz",
+      "micros": 52,
+      "status": "ok",
+      "value": 1410
+    },
+    {
+      "call": "clock_memory_mhz",
+      "micros": 112,
+      "status": "ok",
+      "value": 7001
+    },
+    {
+      "call": "max_clock_graphics_mhz",
+      "micros": 2526,
+      "status": "ok",
+      "value": 3105
+    },
+    {
+      "call": "max_clock_sm_mhz",
+      "micros": 1641,
+      "status": "ok",
+      "value": 3105
+    },
+    {
+      "call": "max_clock_video_mhz",
+      "micros": 1670,
+      "status": "ok",
+      "value": 2415
+    },
+    {
+      "call": "max_clock_memory_mhz",
+      "micros": 1916,
+      "status": "ok",
+      "value": 9001
+    },
+    {
+      "call": "performance_state",
+      "micros": 165,
+      "status": "ok",
+      "value": "Three"
+    },
+    {
+      "call": "supported_clocks_event_reasons",
+      "micros": 198,
+      "status": "ok",
+      "value": {
+        "hex": "0x7ff",
+        "mask": 2047
+      }
+    },
+    {
+      "call": "current_clocks_event_reasons",
+      "micros": 225,
+      "status": "ok",
+      "value": {
+        "hex": "0x24",
+        "mask": 36
+      }
+    },
+    {
+      "call": "ecc_mode",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 1837,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "ecc_errors_corrected_aggregate",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 533,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "ecc_errors_uncorrected_aggregate",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 161,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "pcie_link_gen",
+      "micros": 526,
+      "status": "ok",
+      "value": 4
+    },
+    {
+      "call": "pcie_link_width",
+      "micros": 260,
+      "status": "ok",
+      "value": 16
+    },
+    {
+      "call": "pcie_throughput_tx_kbs",
+      "micros": 20707,
+      "status": "ok",
+      "value": 488
+    },
+    {
+      "call": "pcie_throughput_rx_kbs",
+      "micros": 21132,
+      "status": "ok",
+      "value": 390
+    },
+    {
+      "call": "nvlink_link0_active",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 545,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "c2c_mode_info",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 216,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "persistence_mode",
+      "micros": 405,
+      "status": "ok",
+      "value": false
+    },
+    {
+      "call": "compute_mode",
+      "micros": 249,
+      "status": "ok",
+      "value": "Default"
+    },
+    {
+      "call": "accounting_mode",
+      "micros": 254,
+      "status": "ok",
+      "value": false
+    },
+    {
+      "call": "running_compute_processes",
+      "micros": 779,
+      "status": "ok",
+      "value": [
+        {
+          "pid": 1484,
+          "used_gpu_memory_bytes": 14610432
+        },
+        {
+          "pid": 51132,
+          "used_gpu_memory_bytes": 3321888768
+        }
+      ]
+    },
+    {
+      "call": "running_graphics_processes",
+      "micros": 1108,
+      "status": "ok",
+      "value": [
+        {
+          "pid": 1308,
+          "used_gpu_memory_bytes": 4677632
+        },
+        {
+          "pid": 1484,
+          "used_gpu_memory_bytes": 14610432
+        }
+      ]
+    },
+    {
+      "call": "process_utilization",
+      "micros": 1779,
+      "status": "ok",
+      "value": [
+        {
+          "dec": 0,
+          "enc": 0,
+          "mem": 0,
+          "pid": 51132,
+          "sm": 1
+        }
+      ]
+    },
+    {
+      "call": "supported_event_types",
+      "micros": 271,
+      "status": "ok",
+      "value": {
+        "bits": 412,
+        "names": [
+          "CRITICAL_XID_ERROR",
+          "PSTATE_CHANGE",
+          "CLOCK_CHANGE"
+        ]
+      }
+    },
+    {
+      "call": "event_register_critical_xid_error",
+      "micros": 1658,
+      "status": "ok",
+      "value": {
+        "registered": true
+      }
+    },
+    {
+      "call": "event_register_single_bit_ecc_error",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 245,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "event_register_double_bit_ecc_error",
+      "detail": "the requested operation is not available on the target device",
+      "error_code": "NotSupported",
+      "micros": 456,
+      "status": "error",
+      "value": null
+    },
+    {
+      "call": "event_register_pstate_change",
+      "micros": 1504,
+      "status": "ok",
+      "value": {
+        "registered": true
+      }
+    },
+    {
+      "call": "event_register_clock_change",
+      "micros": 1404,
+      "status": "ok",
+      "value": {
+        "registered": true
+      }
+    },
+    {
+      "call": "event_wait",
+      "micros": 745021,
+      "status": "ok",
+      "value": {
+        "event": "EventTypes(CLOCK_CHANGE)",
+        "registered": [
+          "CRITICAL_XID_ERROR",
+          "PSTATE_CHANGE",
+          "CLOCK_CHANGE"
+        ],
+        "skipped": [
+          {
+            "error_code": "NotSupported",
+            "type": "SINGLE_BIT_ECC_ERROR"
+          },
+          {
+            "error_code": "NotSupported",
+            "type": "DOUBLE_BIT_ECC_ERROR"
+          }
+        ],
+        "timed_out": false
+      }
+    }
+  ],
+  "cost": {
+    "first_poll_micros": 11663,
+    "init_micros": 8697,
+    "steady_poll_max_micros": 3227,
+    "steady_poll_median_micros": 1883,
+    "steady_poll_micros": 1841
+  },
+  "device_index": 0,
+  "driver": {
+    "cuda": 13050,
+    "version": "620.70.06"
+  },
+  "euid": 1000,
+  "host": "redacted",
+  "init": {
+    "micros": 8697,
+    "ok": true
+  },
+  "init_missing_library": {
+    "detail": "a libloading error occurred: libnvidia-ml-absent.so.9: cannot open shared object file: No such file or directory",
+    "error_code": "LibloadingError",
+    "micros": 90,
+    "ok": false
+  },
+  "kernel": "7.3.4-3-MANJARO",
+  "lib": "libnvidia-ml.so.1",
+  "nvidia_smi_compute_apps": {
+    "exit_code": 0,
+    "micros": 21262,
+    "ok": true,
+    "raw": "1484, 13\n51132, 3168\n",
+    "rows": [
+      {
+        "pid": 1484,
+        "used_gpu_memory_mib": 13
+      },
+      {
+        "pid": 51132,
+        "used_gpu_memory_mib": 3168
+      }
+    ],
+    "stderr": ""
+  },
+  "role": "user",
+  "schema_version": 1,
+  "tool": "nvml_dump",
+  "transcribed": false,
+  "try_set": false,
+  "uid": 1000
+}

@@ -324,6 +324,40 @@ fn a_gb10_sample_has_clocks_energy_pstate_and_throttle_reasons() {
     }
 }
 
+/// #484: a discrete card (an RTX 4090 Laptop GPU, x86_64, driver 620) answers
+/// what a GB10 cannot: its own memory, the memory clock and the PCIe link.
+/// ECC is NotSupported on a GeForce card: absent, as on the GB10.
+#[test]
+fn a_discrete_sample_has_memory_memory_clock_and_pcie() {
+    for name in ["rtx4090l-laptop-user.json", "rtx4090l-laptop-root.json"] {
+        let f = fixture(name);
+        let s = sample(&one(f.clone())).unwrap();
+        let g = &s.gpus[0];
+        let rec = Recorded(f);
+        let mem = rec.call("memory_info_v2").unwrap();
+        assert_eq!(g.name, "NVIDIA GeForce RTX 4090 Laptop GPU", "{name}");
+        assert_eq!(g.memory_total_bytes, mem["total"].as_u64(), "{name}");
+        assert!(g.memory_used_bytes.is_some(), "{name}");
+        assert!(g.memory_free_bytes.is_some(), "{name}");
+        assert_eq!(
+            g.mem_clock_mhz,
+            rec.call("clock_memory_mhz")
+                .unwrap()
+                .as_u64()
+                .map(|v| v as u32),
+            "{name}"
+        );
+        assert_eq!(g.mem_clock_max_mhz, Some(9001), "{name}");
+        assert_eq!(g.pcie_width, Some(16), "{name}");
+        assert!(g.pcie_gen.is_some_and(|gen| gen >= 1), "{name}");
+        assert_eq!(g.ecc_corrected, None, "{name}");
+        assert_eq!(g.ecc_uncorrected, None, "{name}");
+        assert!(g.power_watts.is_some_and(|w| w > 0.0), "{name}");
+        assert!(s.driver_version.starts_with("620."), "{name}");
+        assert!(s.problems.is_empty(), "{name}: {:?}", s.problems);
+    }
+}
+
 #[test]
 fn the_pstate_is_read_as_its_number() {
     let s = sample(&one(fixture("gb10-spark-a-user.json"))).unwrap();
