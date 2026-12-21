@@ -67,6 +67,11 @@ export function wasBusy(samples: EngineMetricSample[]): boolean {
   );
 }
 
+/** Whether any reading in the window says something of the engine's requests. */
+export function reportsRequests(samples: EngineMetricSample[]): boolean {
+  return samples.some((s) => [s.running, s.waiting, s.completed_total, s.generation_tokens_per_second].some((n) => n != null));
+}
+
 export function engineSeries(window: EngineMetricsWindow, t: Translator["t"]): HealthSeries[] {
   const s = window.samples;
   const breaks = resetBreaks(s);
@@ -154,8 +159,10 @@ export default function EngineMetricsPanel({ window: w, loading = false }: Engin
   const latest = samples[samples.length - 1];
   const resets = samples.filter((s) => s.counter_reset).length;
   // A window with no request in it is one sentence, not five flat lines.
-  const idle = samples.length >= DRAW_MIN_SAMPLES && !wasBusy(samples);
-  const minutes = latest ? Math.max(1, Math.round((latest.t - samples[0].t) / 60)) : 0;
+  // It is said only of an engine that reports its requests, and of a minute or
+  // more: a missing reading is unknown, and twenty quiet seconds are not idle.
+  const minutes = latest ? Math.floor((latest.t - samples[0].t) / 60) : 0;
+  const idle = samples.length >= DRAW_MIN_SAMPLES && minutes >= 1 && reportsRequests(samples) && !wasBusy(samples);
 
   return (
     <Section

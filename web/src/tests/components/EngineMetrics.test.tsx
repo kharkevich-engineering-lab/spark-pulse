@@ -11,7 +11,7 @@
 import { describe, expect, it } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import EngineMetricsPanel, { engineSeries, wasBusy } from "@/components/EngineMetrics";
+import EngineMetricsPanel, { engineSeries, reportsRequests, wasBusy } from "@/components/EngineMetrics";
 import { translatorFor } from "@/lib/i18n";
 
 /** The series name themselves through the dictionary, so the helper takes a
@@ -202,6 +202,18 @@ describe("a window nothing was asked in", () => {
     expect(screen.getByTestId("engine-metrics-idle")).toHaveTextContent("Idle: no requests in the last 60 minutes.");
     expect(screen.queryByRole("img")).toBeNull();
     expect(screen.getByText("Requests finished").parentElement).toHaveTextContent("9");
+  });
+
+  it("waits for a minute of quiet before it says so", () => {
+    const quick = [0, 5, 10, 15].map((s) => at({ t: T0 + s }));
+    render(<EngineMetricsPanel window={window({ samples: quick })} />);
+    expect(screen.queryByTestId("engine-metrics-idle")).toBeNull();
+  });
+
+  it("does not call an engine idle that says nothing of its requests", () => {
+    const silent = { running: null, waiting: null, completed_total: null, generation_tokens_per_second: null };
+    expect(reportsRequests([at(silent), at(silent)])).toBe(false);
+    expect(reportsRequests([at(silent), at({ ...silent, running: 0 })])).toBe(true);
   });
 
   it("is not idle once a request ran, waited, wrote or finished between two readings", () => {
