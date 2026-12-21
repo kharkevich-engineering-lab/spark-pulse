@@ -68,6 +68,9 @@ dev = [
     "pytest-env>=1.6.0",
     "httpx>=0.28",
     "oidc-provider-mock>=0.4.0",
+    # authlib 1.10 dropped `request.redirect_uri`, which the mock provider above
+    # still reads (0.4.8). Only the tests are held back; the package is not.
+    "authlib<1.10",
     "jsonschema>=4.20",
     # ML-DSA (helper trust chain tests and scripts/helper-trust.py, #349); the
     # runtime only needs it at release time, which scripts/release.sh pins too.
