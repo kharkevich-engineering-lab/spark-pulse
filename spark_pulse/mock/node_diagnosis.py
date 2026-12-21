@@ -593,6 +593,9 @@ class _Reads:
         }
         if len(counters) == 2:
             readings.update(counters)
+        knob = self.node.path("/proc/sys/vm/swappiness", "root")
+        if knob.exists():
+            readings["swappiness"] = int(knob.read_text())
         return [_ok("swap", readings)]
 
     def nvme(self) -> list[Finding]:
@@ -680,6 +683,11 @@ class _Reads:
             if "watermark" in also:
                 knob = node.path("/proc/sys/vm/watermark_boost_factor", "root")
                 summary["watermark"] = knob.read_text().strip() if knob.exists() else ""
+            if "swappiness" in also:
+                knob = node.path("/proc/sys/vm/swappiness", "root")
+                summary["swappiness"] = (
+                    knob.read_text().strip() if knob.exists() else ""
+                )
             if "cmdline" in also:
                 cmdline = node.path("/proc/cmdline", "root")
                 summary["cmdline"] = (

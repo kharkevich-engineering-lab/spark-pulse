@@ -113,6 +113,8 @@ class NodeProfile:
     system_units: tuple[tuple[str, int], ...] = ()
     snaps: tuple[str, ...] = ()
     watermark_boost: int | None = None
+    #: ``vm.swappiness``; ``None`` is a node whose file is not there.
+    swappiness: int | None = None
     #: ``/proc/cmdline``; DGX OS boots with ``splash``.
     cmdline: str = "BOOT_IMAGE=/boot/vmlinuz root=/dev/nvme0n1p2 ro quiet splash"
     #: The kernel and GPU stack the node reports, for the doctor's Spark-only
@@ -318,6 +320,7 @@ SPARK = NodeProfile(
     ),
     snaps=("firefox", "snapd-desktop-integration", "gnome-42-2204", "bare", "core22"),
     watermark_boost=15000,
+    swappiness=60,
 )
 
 #: The lab desktop, as its agent reported it on 2026-11-13.
@@ -373,6 +376,7 @@ WORKSTATION = NodeProfile(
     ),
     snaps=("firefox", "snapd-desktop-integration", "bare", "core22"),
     watermark_boost=15000,
+    swappiness=60,
 )
 
 #: A Spark with no route to the internet: the Hub and every registry refuse it

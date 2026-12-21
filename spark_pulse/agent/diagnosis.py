@@ -237,8 +237,8 @@ def tuning_request(tuning_ids: Iterable[str]) -> list[tuple[str, list[str], list
         tuning = node_tuning.tuning_for(tuning_id)
         if tuning is None:
             continue
-        if tuning.id == "watermark_boost":
-            asked.append((tuning.id, [], ["watermark"]))
+        if tuning.sysctl is not None:
+            asked.append((tuning.id, [], [tuning.sysctl.read]))
         elif tuning.advisory:
             asked.append((tuning.id, [], ["cmdline"]))
         else:

@@ -63,21 +63,17 @@ describe("NodeDoctor", () => {
   });
 
   it("diagnoses on open, worst first, and says who can fix each", async () => {
-    const user = userEvent.setup();
     render(<NodeDoctor node={node()} onChanged={() => {}} />);
     const findings = await screen.findByTestId("doctor-findings");
-    const rows = within(findings).getAllByRole("row");
-    // Header, a group header, the broken one, the warning, then the fold.
-    expect(rows[1]).toHaveTextContent("Other");
-    expect(rows[2]).toHaveTextContent("docker-socket");
-    expect(rows[2]).toHaveTextContent("Fixable from here");
-    expect(rows[3]).toHaveTextContent("disk");
-    expect(rows[3]).toHaveTextContent("Needs someone on that node");
+    const [first, second] = within(screen.getByTestId("doctor-problems")).getAllByRole("listitem");
+    expect(first).toHaveTextContent("Docker access");
+    expect(first).toHaveTextContent("Fixable from here");
+    expect(second).toHaveTextContent("Disk space");
+    expect(second).toHaveTextContent("Needs someone on that node");
     expect(screen.getByText("2 to look at")).toBeInTheDocument();
-    // The remedy is one hover away, not a paragraph under every check.
-    expect(findings).not.toHaveTextContent("usermod -aG docker spark");
-    await user.click(within(rows[2]).getByRole("button", { name: "How to fix" }));
-    expect(screen.getByRole("tooltip")).toHaveTextContent("usermod -aG docker spark");
+    // How to fix it is in plain sight, under what was found.
+    expect(first).toHaveTextContent("How to fix: usermod -aG docker spark");
+    expect(findings).toBeInTheDocument();
     expect(fetchNodeDoctor).toHaveBeenCalledWith("peer");
     // Diagnosis alone never repairs.
     expect(treatNode).not.toHaveBeenCalled();
@@ -144,7 +140,7 @@ describe("NodeDoctor", () => {
     // Nothing is forced until the operator confirms what it stops.
     expect(treatNode).toHaveBeenCalledTimes(1);
     const dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveTextContent("Force docker-socket on gx10-b90f?");
+    expect(dialog).toHaveTextContent("Force Docker access on gx10-b90f?");
     await user.click(within(dialog).getByRole("button", { name: "Restart anyway" }));
     await waitFor(() =>
       expect(treatNode).toHaveBeenLastCalledWith("peer", undefined, { force: ["docker-socket"] }),
@@ -191,13 +187,49 @@ describe("NodeDoctor", () => {
     );
     render(<NodeDoctor node={node()} onChanged={() => {}} />);
     await screen.findByTestId("doctor-findings");
-    expect(screen.getByText(/SSH fallback needs this password/)).toBeInTheDocument();
+    expect(screen.getByText(/only if the helper cannot do it/)).toBeInTheDocument();
+  });
+
+  it("explains the repair that needs the password outright over one that may", async () => {
+    vi.mocked(fetchNodeDoctor).mockResolvedValue(
+      report({
+        repairs_plan: [
+          {
+            check: "tuning-bluetooth",
+            repair: "set-tuning",
+            transport: "helper",
+            needs_ssh: false,
+            needs_password: false,
+            disruptive: false,
+            reversible: true,
+            needs_reboot: false,
+            line: "",
+            fallback_needs_password: true,
+          },
+          {
+            check: "docker-socket",
+            repair: "add-docker-group",
+            transport: "ssh",
+            needs_ssh: true,
+            needs_password: true,
+            disruptive: false,
+            reversible: true,
+            needs_reboot: false,
+            line: "",
+          },
+        ],
+      }),
+    );
+    render(<NodeDoctor node={node()} onChanged={() => {}} />);
+    await screen.findByTestId("doctor-findings");
+    expect(screen.getByText(/such as adding the docker group/)).toBeInTheDocument();
+    expect(screen.queryByText(/only if the helper cannot do it/)).toBeNull();
   });
 
   it("says nothing of a fallback password when the plan names none", async () => {
     render(<NodeDoctor node={node()} onChanged={() => {}} />);
     await screen.findByTestId("doctor-findings");
-    expect(screen.queryByText(/SSH fallback needs this password/)).toBeNull();
+    expect(screen.queryByText(/only if the helper cannot do it/)).toBeNull();
   });
 
   it("shows no repair button when nothing is fixable here", async () => {
@@ -675,19 +707,18 @@ describe("NodeDoctor", () => {
       );
       render(<NodeDoctor node={node()} onChanged={() => {}} />);
       const findings = await screen.findByTestId("doctor-findings");
-      const rows = within(findings).getAllByRole("row");
-      const order = rows.map((r) => r.getAttribute("data-testid"));
-      // Broken groups first (host before runtime by the catalogue's order), inside host the broken one first.
-      expect(order.slice(1, 8)).toEqual([
-        "doctor-group-runtime",
+      const order = within(screen.getByTestId("doctor-problems"))
+        .getAllByRole("listitem")
+        .map((r) => r.getAttribute("data-testid"));
+      // Broken before warnings, and with a category kept together.
+      expect(order).toEqual([
         "doctor-check-docker-socket",
-        "doctor-group-host",
         "doctor-check-disk",
         "doctor-check-clock",
-        "doctor-group-gpu",
         "doctor-check-persistence",
       ]);
-      expect(within(screen.getByTestId("doctor-group-host")).getByText("(2)")).toBeInTheDocument();
+      // A check this build has no words for keeps its id.
+      expect(screen.getByTestId("doctor-check-persistence")).toHaveTextContent("persistence");
       // What passed stays folded, and is grouped when opened.
       expect(within(findings).queryByTestId("doctor-group-fabric")).toBeNull();
       await userEvent.setup().click(within(findings).getByRole("button", { name: /more check/ }));
@@ -746,10 +777,10 @@ describe("NodeDoctor", () => {
       );
       render(<NodeDoctor node={node()} onChanged={() => {}} />);
       await screen.findByTestId("doctor-findings");
-      expect(screen.getByTestId("doctor-reboot-banner")).toHaveTextContent("cma-signature");
-      expect(screen.getByTestId("doctor-reboot-banner")).not.toHaveTextContent("docker-socket");
+      expect(screen.getByTestId("doctor-reboot-banner")).toHaveTextContent("Kernel memory pool");
+      expect(screen.getByTestId("doctor-reboot-banner")).not.toHaveTextContent("Docker access");
       await user.click(screen.getByRole("button", { name: "Repair what is fixable" }));
-      await waitFor(() => expect(screen.getByTestId("doctor-reboot-banner")).toHaveTextContent("docker-socket"));
+      await waitFor(() => expect(screen.getByTestId("doctor-reboot-banner")).toHaveTextContent("Docker access"));
     });
 
     it("clears the reboot banner once the node has booted since", async () => {
@@ -792,7 +823,7 @@ describe("NodeDoctor", () => {
       await screen.findByTestId("doctor-findings");
       await user.click(screen.getByRole("button", { name: "Repair what is fixable" }));
       // Read twice a few seconds apart is one boot: the banner stays.
-      await waitFor(() => expect(screen.getByTestId("doctor-reboot-banner")).toHaveTextContent("docker-socket"));
+      await waitFor(() => expect(screen.getByTestId("doctor-reboot-banner")).toHaveTextContent("Docker access"));
       await user.click(screen.getByRole("button", { name: "Apply" }));
       // A later boot time is a reboot: nothing is owed any more.
       await waitFor(() => expect(screen.queryByTestId("doctor-reboot-banner")).toBeNull());

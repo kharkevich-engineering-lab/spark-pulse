@@ -638,6 +638,7 @@ export type NodeTuningId =
   | "dgx_dashboard"
   | "fwupd_refresh"
   | "watermark_boost"
+  | "swappiness"
   | "splash";
 
 export const NODE_TUNING_IDS: NodeTuningId[] = [
@@ -648,6 +649,7 @@ export const NODE_TUNING_IDS: NodeTuningId[] = [
   "dgx_dashboard",
   "fwupd_refresh",
   "watermark_boost",
+  "swappiness",
   "splash",
 ];
 

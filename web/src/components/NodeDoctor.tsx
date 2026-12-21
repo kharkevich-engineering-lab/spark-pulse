@@ -2,20 +2,22 @@
  *
  * `spark_pulse/agent/doctor.py`'s face. It was a modal, then a prose list in a
  * panel beside the node list — a paragraph per check, the passing ones among
- * them, which made a two-problem node a long scroll. It is a table now, at the
- * foot of the node's page: problems first, everything that passed or was not
- * looked at folded into one row, and each remedy one hover away. Findings sit
- * under their category, the worst status in each header. It mounts
+ * them, which made a two-problem node a long scroll. Now each problem is an
+ * entry with its name in words, what was found and how to fix it in plain
+ * sight, worst first; the button that repairs them and the password it may
+ * need come right after. Everything that passed or was not looked at is folded
+ * into one row, grouped by category when opened. It mounts
  * when the operator runs the checks and diagnoses then; "Repair what is
  * fixable" is the one button that changes anything, and it acts only on the
  * `fixable-here` findings.
  */
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Wrench } from "lucide-react";
 import { fetchNodeDoctor, treatNode } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { formatSize } from "@/lib/utils";
+import { checkName } from "@/lib/doctorChecks";
+import { cn, formatSize } from "@/lib/utils";
 import {
   Button,
   ConfirmModal,
@@ -59,7 +61,7 @@ export interface FindingGroup {
 }
 
 /** Findings under their category: the worst group first, and inside a group
- *  the worst finding first. */
+ *  the worst finding first. The problems are listed in this order too. */
 export function groupFindings(findings: DoctorFinding[]): FindingGroup[] {
   const groups = new Map<string, DoctorFinding[]>();
   for (const f of findings) {
@@ -78,46 +80,58 @@ export function groupFindings(findings: DoctorFinding[]): FindingGroup[] {
 function GroupHeader({ group }: { group: FindingGroup }) {
   const { t } = useI18n();
   return (
-    <tr className="border-b border-line bg-bg2" data-testid={`doctor-group-${group.category}`}>
-      <td colSpan={3} className="px-3 py-1.5 text-[12.5px] font-medium">
-        <span className="inline-flex items-center gap-2">
-          <NodeState state={STATUS_STATE[group.worst]} dotOnly />
-          {t(`nodes.doctor.category.${group.category}`)}
-          <span className="font-normal text-muted">({group.items.length})</span>
-        </span>
-      </td>
-    </tr>
+    <p className="flex items-center gap-2 border-b border-line bg-bg2 px-3 py-1.5 text-[12.5px] font-medium" data-testid={`doctor-group-${group.category}`}>
+      {t(`nodes.doctor.category.${group.category}`)}
+      <span className="font-normal text-muted">({group.items.length})</span>
+    </p>
   );
 }
 
-function FindingRow({ f }: { f: DoctorFinding }) {
+const WHO: Record<string, string> = {
+  "fixable-here": "nodes.doctor.fixable",
+  "needs-a-decision": "nodes.doctor.decision",
+  "needs-a-human-on-that-machine": "nodes.doctor.human",
+};
+
+/** Commands keep their columns and their font; a sentence reads as one. */
+const isCommand = (remedy: string) => remedy.includes("\n") || remedy.startsWith("sudo ");
+
+function Problem({ f }: { f: DoctorFinding }) {
   const { t } = useI18n();
-  const label: Record<string, string> = {
-    "fixable-here": t("nodes.doctor.fixable"),
-    "needs-a-decision": t("nodes.doctor.decision"),
-    "needs-a-human-on-that-machine": t("nodes.doctor.human"),
-  };
-  const problem = f.status === "warn" || f.status === "broken";
   return (
-    <Tr data-testid={`doctor-check-${f.check}`} muted={!problem}>
-      <Td className="whitespace-nowrap font-medium">
-        <span className="inline-flex items-center gap-2">
+    <li className="space-y-1 border-b border-line px-3 py-2.5 last:border-b-0" data-testid={`doctor-check-${f.check}`}>
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13px]">
+        <span className="inline-flex items-center gap-2 font-medium">
           <NodeState state={STATUS_STATE[f.status]} dotOnly />
-          {f.check}
+          {checkName(t, f.check)}
         </span>
-      </Td>
-      <Td className="whitespace-nowrap text-[12.5px] text-muted">{problem ? (label[f.verdict] ?? "") : ""}</Td>
-      <Td className="text-[13px]">
-        <span className="inline-flex items-start gap-1">
-          <span className="min-w-0">{f.detail}</span>
-          {problem && f.remedy && (
-            <InfoTip label={t("nodesPage.howToFix")}>
-              <span className="whitespace-pre-line break-words font-mono text-[12px]">{f.remedy}</span>
-            </InfoTip>
-          )}
-        </span>
-      </Td>
-    </Tr>
+        {checkName(t, f.check) !== f.check && <span className="font-mono text-[12px] text-muted">{f.check}</span>}
+        {WHO[f.verdict] && <span className="ml-auto text-[12.5px] text-muted">{t(WHO[f.verdict])}</span>}
+      </div>
+      <p className="break-words text-[13px]">{f.detail}</p>
+      {f.remedy && (
+        <div className="text-[13px] text-muted">
+          <span className="font-medium">{t("nodes.doctor.label", { label: t("nodesPage.howToFix") })} </span>
+          <span className={cn("whitespace-pre-line break-words", isCommand(f.remedy) && "font-mono text-[12px]")}>{f.remedy}</span>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function PassedRow({ f }: { f: DoctorFinding }) {
+  const { t } = useI18n();
+  return (
+    <li
+      className="grid grid-cols-1 gap-x-3 border-b border-line px-3 py-1.5 text-[12.5px] text-muted last:border-b-0 min-[640px]:grid-cols-[11rem_minmax(0,1fr)]"
+      data-testid={`doctor-check-${f.check}`}
+    >
+      <span className="inline-flex items-center gap-2 text-text" title={f.check}>
+        <NodeState state={STATUS_STATE[f.status]} dotOnly />
+        {checkName(t, f.check)}
+      </span>
+      <span className="break-words">{f.detail}</span>
+    </li>
   );
 }
 
@@ -261,6 +275,7 @@ function TuningSection({
                 <Tr key={f.check} data-testid={`doctor-tuning-${info.id}`} muted={state === "notPresent"}>
                   <Td className="font-medium">
                     <span className="block">{t(`nodeCleanup.items.${info.id}.name`)}</span>
+                    <span className="block text-[12.5px] font-normal text-muted">{t(`nodeCleanup.items.${info.id}.help`)}</span>
                     {state === "notApplied" && info.memory_bytes ? (
                       <span className="block text-[12.5px] font-normal text-muted">
                         {t("nodeCleanup.doctor.holds", { size: formatSize(info.memory_bytes) })}
@@ -322,55 +337,47 @@ function TuningSection({
 }
 
 function Findings({ report }: { report: DoctorReport }) {
-  const { t, plural } = useI18n();
+  const { plural } = useI18n();
   const [showRest, setShowRest] = useState(false);
   const listed = report.findings.filter((f) => !f.tuning);
   const isProblem = (f: DoctorFinding) => f.status === "warn" || f.status === "broken";
-  const problems = groupFindings(listed.filter(isProblem));
+  const problems = groupFindings(listed.filter(isProblem)).flatMap((g) => g.items);
+  problems.sort((a, b) => RANK[a.status] - RANK[b.status]);
   const rest = listed.filter((f) => !isProblem(f));
   return (
     <div data-testid="doctor-findings" className="overflow-hidden rounded-md border border-line">
-      <Table>
-        <THead>
-          <Th>{t("nodes.doctor.colCheck")}</Th>
-          <Th>{t("nodes.doctor.colWho")}</Th>
-          <Th>{t("nodes.doctor.colFound")}</Th>
-        </THead>
-        <tbody>
-          {problems.map((g) => (
-            <Fragment key={g.category}>
-              <GroupHeader group={g} />
-              {g.items.map((f) => (
-                <FindingRow key={f.check} f={f} />
-              ))}
-            </Fragment>
+      {problems.length > 0 && (
+        <ul data-testid="doctor-problems">
+          {problems.map((f) => (
+            <Problem key={f.check} f={f} />
           ))}
-          {rest.length > 0 && (
-            <tr className="border-b border-line last:border-b-0">
-              <td colSpan={3} className="px-3 py-1.5">
-                <button
-                  type="button"
-                  onClick={() => setShowRest((v) => !v)}
-                  aria-expanded={showRest}
-                  className="inline-flex items-center gap-1 text-[12.5px] text-muted hover:text-text"
-                >
-                  {showRest ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-                  {plural("nodes.doctor.moreChecks", rest.length)}
-                </button>
-              </td>
-            </tr>
+        </ul>
+      )}
+      {rest.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setShowRest((v) => !v)}
+          aria-expanded={showRest}
+          className={cn(
+            "flex w-full items-center gap-1 px-3 py-2 text-left text-[12.5px] text-muted hover:text-text",
+            problems.length > 0 && "border-t border-line",
           )}
-          {showRest &&
-            groupFindings(rest).map((g) => (
-              <Fragment key={g.category}>
-                <GroupHeader group={g} />
-                {g.items.map((f) => (
-                  <FindingRow key={f.check} f={f} />
-                ))}
-              </Fragment>
-            ))}
-        </tbody>
-      </Table>
+        >
+          {showRest ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+          {plural("nodes.doctor.moreChecks", rest.length)}
+        </button>
+      )}
+      {showRest &&
+        groupFindings(rest).map((g) => (
+          <div key={g.category} className="border-t border-line">
+            <GroupHeader group={g} />
+            <ul>
+              {g.items.map((f) => (
+                <PassedRow key={f.check} f={f} />
+              ))}
+            </ul>
+          </div>
+        ))}
     </div>
   );
 }
@@ -644,15 +651,66 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed, onInstallHelp
               data-testid="doctor-reboot-banner"
               className="rounded-md border border-line bg-bg2 px-3 py-2 text-[13px] text-warn"
             >
-              {t("nodes.doctor.rebootBanner", { checks: pendingReboot.join(", ") })}
+              {t("nodes.doctor.rebootBanner", { checks: pendingReboot.map((c) => checkName(t, c)).join(", ") })}
             </p>
           )}
 
           <Findings report={report} />
 
-          <KernelFixSection findings={faults} node={node} busy={changing} onChange={change} />
+          {(passwordWanted || canRepair || canInstall) && (
+            <div className="flex flex-wrap items-end gap-3" data-testid="doctor-actions">
+              {passwordWanted && (
+                <div className="w-full min-[520px]:w-72">
+                  <Field
+                    label={t("nodes.doctor.sudoPassword")}
+                    hint={t(
+                      // A repair that needs it outright is the one to explain.
+                      (plan ?? []).some((p) => p.fallback_needs_password) && !(plan ?? []).some((p) => p.needs_password)
+                        ? "nodes.doctor.sudoFallbackNote"
+                        : "nodes.doctor.sudoNote",
+                    )}
+                  >
+                    {(control) => (
+                      <Input
+                        {...control}
+                        type="password"
+                        autoComplete="off"
+                        value={sudoPassword}
+                        onChange={(e) => setSudoPassword(e.target.value)}
+                        disabled={busy}
+                      />
+                    )}
+                  </Field>
+                </div>
+              )}
+              {canRepair && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={Wrench}
+                  loading={repairing}
+                  disabled={busy}
+                  onClick={repair}
+                  className="w-full min-[520px]:w-auto"
+                >
+                  {repairing ? t("nodes.doctor.repairing") : t("nodes.doctor.repair")}
+                </Button>
+              )}
+              {canInstall && (
+                <Button
+                  size="sm"
+                  icon={Wrench}
+                  disabled={busy}
+                  onClick={onInstallHelper}
+                  className="w-full min-[520px]:w-auto"
+                >
+                  {t("nodes.doctor.installHelper")}
+                </Button>
+              )}
+            </div>
+          )}
 
-          {tunings.length > 0 && <TuningSection findings={tunings} busy={changing ?? (repairing ? "" : null)} onChange={change} />}
+          <ErrorLine>{error}</ErrorLine>
 
           {report.repairs.length > 0 && (
             <div data-testid="doctor-repairs">
@@ -669,7 +727,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed, onInstallHelp
                           {t(`nodes.doctor.via.${r.via}`)}
                         </span>
                       )}
-                      {r.check}: {r.detail}
+                      {t("nodes.doctor.label", { label: checkName(t, r.check) })} {r.detail}
                     </span>
                     {r.decision && !r.applied && (
                       <Button
@@ -694,67 +752,17 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed, onInstallHelp
               open
               onClose={() => setForcing(null)}
               onConfirm={() => void force(forcing)}
-              title={t("nodes.doctor.force.confirmTitle", { check: forcing, node: node.name })}
+              title={t("nodes.doctor.force.confirmTitle", { check: checkName(t, forcing), node: node.name })}
               message={t("nodes.doctor.force.confirmBody")}
               confirmLabel={t("nodes.doctor.force.button")}
               confirmVariant="danger"
             />
           )}
 
-          {passwordWanted && (
-            <div className="space-y-3">
-              <Field
-                label={t("nodes.doctor.sudoPassword")}
-                hint={
-                  (report.repairs_plan ?? []).some((p) => p.fallback_needs_password)
-                    ? `${t("nodes.doctor.sudoNote")} ${t("nodes.doctor.sudoFallbackNote")}`
-                    : t("nodes.doctor.sudoNote")
-                }
-              >
-                {(control) => (
-                  <Input
-                    {...control}
-                    type="password"
-                    autoComplete="off"
-                    value={sudoPassword}
-                    onChange={(e) => setSudoPassword(e.target.value)}
-                    disabled={busy}
-                  />
-                )}
-              </Field>
-            </div>
-          )}
+          <KernelFixSection findings={faults} node={node} busy={changing} onChange={change} />
 
-          {(canRepair || canInstall) && (
-            <div className="space-y-3">
-              {canRepair && (
-              <Button
-                size="sm"
-                variant="primary"
-                icon={Wrench}
-                loading={repairing}
-                disabled={busy}
-                onClick={repair}
-                className="w-full min-[520px]:w-auto"
-              >
-                {repairing ? t("nodes.doctor.repairing") : t("nodes.doctor.repair")}
-              </Button>
-              )}
-              {canInstall && (
-                <Button
-                  size="sm"
-                  icon={Wrench}
-                  disabled={busy}
-                  onClick={onInstallHelper}
-                  className="w-full min-[520px]:w-auto"
-                >
-                  {t("nodes.doctor.installHelper")}
-                </Button>
-              )}
-            </div>
-          )}
+          {tunings.length > 0 && <TuningSection findings={tunings} busy={changing ?? (repairing ? "" : null)} onChange={change} />}
 
-          <ErrorLine>{error}</ErrorLine>
         </div>
       )}
 

@@ -2,8 +2,9 @@
 
 On unified memory every MiB a background service holds is a MiB the model
 cannot have. DGX OS ships a full desktop, a print server, a package daemon, a
-dashboard whose update check peaks near 850 MiB, and a kernel setting that can
-hide up to 0.87 GiB of ``MemAvailable``. This module is the catalogue of those,
+dashboard whose update check peaks near 850 MiB, a kernel setting that can
+hide up to 0.87 GiB of ``MemAvailable``, and one that swaps an idle engine out
+while file cache is still held. This module is the catalogue of those,
 in one place and pure: the doctor reads a node against it, the settings router
 validates the operator's selection against it, and the sudoers drop-in is
 rendered from the same command lists, so the three cannot disagree about what a
@@ -15,9 +16,9 @@ Three rules that hold the design:
   selected in Settings and nothing else, and it changes a node only when a
   request names a tuning. Selecting one is "check this", never "do this".
 * **Every tuning can be undone.** :func:`restore_commands` is the exact inverse
-  of :func:`apply_commands`. The one value that is not recorded — the kernel's
-  watermark boost — goes back to :data:`WATERMARK_BOOST_DEFAULT`, the kernel's
-  own default, because the node's earlier value is not kept anywhere.
+  of :func:`apply_commands`. A kernel setting goes back to the kernel's own
+  default (:attr:`Sysctl.default`), because the node's earlier value is not
+  kept anywhere.
 * **A unit that is not on the node is "not present", never a finding.** The
   catalogue lists what DGX OS ships; another machine ships less.
 
@@ -44,10 +45,8 @@ __all__ = [
     "RM",
     "TUNINGS",
     "TUNING_IDS",
-    "WATERMARK_BOOST_FILE",
-    "WATERMARK_BOOST_PATH",
-    "WATERMARK_BOOST_DEFAULT",
     "SNAP_NAMES_COMMAND",
+    "Sysctl",
     "Tuning",
     "UnitReading",
     "check_name",
@@ -61,7 +60,7 @@ __all__ = [
     "operator_lines",
     "advisory_lines",
     "CMDLINE_PATH",
-    "WATERMARK_BOOST_CONF",
+    "tee_input",
     "CATALOGUE_JSON_PATH",
     "catalogue_json",
 ]
@@ -74,12 +73,7 @@ SYSCTL = "/usr/sbin/sysctl"
 TEE = "/usr/bin/tee"
 RM = "/usr/bin/rm"
 
-WATERMARK_BOOST_PATH = "/proc/sys/vm/watermark_boost_factor"
 CMDLINE_PATH = "/proc/cmdline"
-WATERMARK_BOOST_FILE = "/etc/sysctl.d/90-watermark-boost.conf"
-#: The kernel's default, and what restore writes back: the node's own earlier
-#: value is not recorded anywhere, so the one the kernel ships stands in for it.
-WATERMARK_BOOST_DEFAULT = 15000
 
 SNAP_NAMES_COMMAND = "snap list 2>/dev/null"
 
@@ -89,13 +83,37 @@ _GRAPHICAL = "graphical.target"
 
 
 @dataclass(frozen=True)
+class Sysctl:
+    """One kernel setting a tuning lowers: written now, and kept over a reboot
+    by a drop-in of its own."""
+
+    key: str
+    value: int
+    #: The kernel's default, and what restore writes back.
+    default: int
+    file: str
+    #: What the agent's read calls it (``TuningRead.also``).
+    read: str
+
+    @property
+    def path(self) -> str:
+        return "/proc/sys/" + self.key.replace(".", "/")
+
+    @property
+    def conf(self) -> str:
+        """The drop-in's one line, which ``tee`` is fed on stdin."""
+        return f"{self.key} = {self.value}\n"
+
+
+@dataclass(frozen=True)
 class Tuning:
     """One thing the doctor can look at and, when asked, change."""
 
     id: str
     #: The units this disables, in the order they are stopped. Empty for the
-    #: sysctl.
+    #: sysctls.
     units: tuple[str, ...] = ()
+    sysctl: Sysctl | None = None
     #: Units stopped (not disabled) as part of applying, when they are there.
     stop_units: tuple[str, ...] = ()
     #: What it frees, what it costs, and how it is undone: one line each, for
@@ -170,11 +188,32 @@ TUNINGS: tuple[Tuning, ...] = (
     ),
     Tuning(
         id="watermark_boost",
+        sysctl=Sysctl(
+            key="vm.watermark_boost_factor",
+            value=0,
+            default=15000,
+            file="/etc/sysctl.d/90-watermark-boost.conf",
+            read="watermark",
+        ),
         frees="up to 0.87 GiB of MemAvailable the kernel holds back after "
         "fragmentation",
         loses="nothing measurable on a node that serves models",
-        undo=f"remove {WATERMARK_BOOST_FILE} and set the value back to "
-        f"{WATERMARK_BOOST_DEFAULT}",
+        undo="remove /etc/sysctl.d/90-watermark-boost.conf and set the value "
+        "back to 15000",
+    ),
+    Tuning(
+        id="swappiness",
+        sysctl=Sysctl(
+            key="vm.swappiness",
+            value=10,
+            default=60,
+            file="/etc/sysctl.d/90-swappiness.conf",
+            read="swappiness",
+        ),
+        frees="engine memory the kernel would swap out while it still holds "
+        "file cache",
+        loses="file cache goes first, so a model may be read from disk again",
+        undo="remove /etc/sysctl.d/90-swappiness.conf and set the value back to 60",
     ),
     Tuning(
         id="splash",
@@ -211,8 +250,8 @@ def probe_commands(tuning: Tuning) -> list[str]:
     says ``not-found`` and the exit status is 0 — which is what makes "not
     present" a reading and not an error.
     """
-    if tuning.id == "watermark_boost":
-        return [f"cat {WATERMARK_BOOST_PATH} 2>/dev/null"]
+    if tuning.sysctl is not None:
+        return [f"cat {tuning.sysctl.path} 2>/dev/null"]
     if tuning.id == "splash":
         return [f"cat {CMDLINE_PATH} 2>/dev/null"]
     units = " ".join((*tuning.units, *tuning.stop_units))
@@ -310,11 +349,8 @@ def apply_commands(tuning: Tuning, present: tuple[str, ...] | None = None) -> li
     """
     if tuning.advisory:
         return []
-    if tuning.id == "watermark_boost":
-        return [
-            f"{TEE} {WATERMARK_BOOST_FILE}",
-            f"{SYSCTL} -w vm.watermark_boost_factor=0",
-        ]
+    if (knob := tuning.sysctl) is not None:
+        return [f"{TEE} {knob.file}", f"{SYSCTL} -w {knob.key}={knob.value}"]
     units = tuple(u for u in tuning.units if present is None or u in present)
     commands: list[str] = []
     if tuning.id == "desktop":
@@ -332,11 +368,8 @@ def restore_commands(
     """The inverse of :func:`apply_commands`, in the order that brings it back."""
     if tuning.advisory:
         return []
-    if tuning.id == "watermark_boost":
-        return [
-            f"{RM} -f {WATERMARK_BOOST_FILE}",
-            f"{SYSCTL} -w vm.watermark_boost_factor={WATERMARK_BOOST_DEFAULT}",
-        ]
+    if (knob := tuning.sysctl) is not None:
+        return [f"{RM} -f {knob.file}", f"{SYSCTL} -w {knob.key}={knob.default}"]
     units = tuple(u for u in tuning.units if present is None or u in present)
     commands: list[str] = []
     if tuning.id == "desktop":
@@ -346,8 +379,13 @@ def restore_commands(
     return commands
 
 
-#: What :func:`apply_commands` feeds ``tee`` on stdin.
-WATERMARK_BOOST_CONF = "vm.watermark_boost_factor = 0\n"
+def tee_input(command: str) -> str | None:
+    """What a ``tee`` command of :func:`apply_commands` is fed on stdin, by the
+    drop-in it writes; ``None`` for any other command."""
+    for tuning in TUNINGS:
+        if tuning.sysctl and command == f"{TEE} {tuning.sysctl.file}":
+            return tuning.sysctl.conf
+    return None
 
 
 def sudoers_commands() -> list[str]:
@@ -379,10 +417,9 @@ def operator_lines(commands: list[str]) -> list[str]:
     absolute path dropped, and ``tee`` given the line it is fed on stdin."""
     lines: list[str] = []
     for command in commands:
-        if command.startswith(f"{TEE} "):
+        if (body := tee_input(command)) is not None:
             target = command.split(" ", 1)[1]
-            body = WATERMARK_BOOST_CONF.strip()
-            lines.append(f"echo '{body}' | sudo tee {target}")
+            lines.append(f"echo '{body.strip()}' | sudo tee {target}")
             continue
         argv0, _, rest = command.partition(" ")
         lines.append(f"sudo {argv0.rsplit('/', 1)[-1]} {rest}".rstrip())
@@ -414,8 +451,7 @@ def catalogue_json() -> str:
         for command in commands:
             argv = shlex.split(command)
             unit = argv[-1] if argv[0] == SYSTEMCTL and argv[-1] in named else None
-            stdin = WATERMARK_BOOST_CONF if argv[0] == TEE else None
-            out.append({"argv": argv, "unit": unit, "stdin": stdin})
+            out.append({"argv": argv, "unit": unit, "stdin": tee_input(command)})
         return out
 
     document = {

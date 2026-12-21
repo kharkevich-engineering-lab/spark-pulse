@@ -539,6 +539,7 @@ describe("SettingsPage memory tab", () => {
               "dgx_dashboard",
               "fwupd_refresh",
               "watermark_boost",
+              "swappiness",
               "splash",
             ],
           }),

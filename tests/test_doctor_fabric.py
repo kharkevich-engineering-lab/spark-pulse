@@ -208,14 +208,14 @@ def test_a_node_with_no_rdma_hardware_produces_nothing(tmp_path):
 def test_with_no_baseline_zero_counters_are_ok(tmp_path):
     finding = check("fabric-errors", node_of(tmp_path), CheckContext(fabric=RECORD))
     assert finding.status == "ok"
-    assert "no baseline yet" in finding.detail
+    assert "every error counter reads zero" in finding.detail
 
 
 def test_with_no_baseline_nonzero_absolutes_are_a_note_not_a_green_ok(tmp_path):
     node = node_of(tmp_path).with_rdma_counter("link_downed", 4)
     finding = check("fabric-errors", node, CheckContext(fabric=RECORD))
     assert finding.status == "unknown"
-    assert "no baseline yet" in finding.detail
+    assert "no recent reading to compare with" in finding.detail
     assert "rocep1s0f0/1/counters/link_downed=4" in finding.detail
     assert finding.readings["rocep1s0f0/1/counters/link_downed"] == 4.0
 
@@ -263,8 +263,10 @@ def test_only_the_hard_link_errors_are_judged_and_everything_else_is_reported(tm
 def test_an_empty_previous_reading_is_no_baseline(tmp_path):
     node = node_of(tmp_path).with_rdma_counter("link_downed", 2)
     finding = check("fabric-errors", node, CheckContext(fabric=RECORD, previous={}))
-    assert finding.status == "unknown" and "no baseline yet" in finding.detail
-    assert "#271" in finding.detail
+    assert (
+        finding.status == "unknown"
+        and "no recent reading to compare with" in finding.detail
+    )
 
 
 def test_a_negative_delta_is_a_counter_reset_and_unknown(tmp_path):

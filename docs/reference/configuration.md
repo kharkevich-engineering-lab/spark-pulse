@@ -115,7 +115,7 @@ memory:
 | `check_before_launch` | After the pull, asks each node again whether the memory the run claims is free; short, it drops the page cache and waits up to `launch_wait_seconds` before failing with the numbers and the holders. |
 | `lazy_nccl_communicators` | Experimental. Ranks of a multi-node run get `TORCH_DIST_USE_NCCL2=0`. |
 | `stall_event_ms` | A single reclaim or compaction stall at least this long is a node event of its own; shorter ones are only counted. Needs the helper's eBPF probe. |
-| `node_tuning` | Which node clean-ups the doctor checks: `desktop`, `bluetooth`, `printing`, `snapd`, `dgx_dashboard`, `fwupd_refresh`, `watermark_boost`, `splash`. Checking is all it does; a node changes only when an operator applies one from its doctor. |
+| `node_tuning` | Which node clean-ups the doctor checks: `desktop`, `bluetooth`, `printing`, `snapd`, `dgx_dashboard`, `fwupd_refresh`, `watermark_boost`, `swappiness`, `splash`. Checking is all it does; a node changes only when an operator applies one from its doctor. |
 
 See [Monitoring](../guide/monitoring.md) and [the doctor](../guide/doctor.md).
 

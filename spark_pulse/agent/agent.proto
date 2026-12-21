@@ -1100,7 +1100,7 @@ message TuningRead {
   // The units whose state is read (`systemctl show`), in the order asked.
   repeated string units = 2;
   // What else it needs: `default_target` (systemd's), `watermark` (the
-  // kernel's vm.watermark_boost_factor), `cmdline` (/proc/cmdline) or `snaps`.
+  // kernel's vm.watermark_boost_factor), `swappiness` (vm.swappiness), `cmdline` (/proc/cmdline) or `snaps`.
   repeated string also = 3;
 }
 

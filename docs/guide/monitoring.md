@@ -78,6 +78,7 @@ Switching one on means *check this*. It adds a finding to each node's doctor, an
 | `dgx_dashboard` | `dgx-dashboard.service`, `dgx-dashboard-admin.service` | the dashboard, whose update check peaks near 850 MiB and wakes fwupd and PackageKit | the dashboard page | `enable --now` each unit |
 | `fwupd_refresh` | `fwupd-refresh.timer`, and a `stop` of `fwupd.service` | the daily firmware metadata refresh | automatic firmware update checks; run `fwupdmgr` by hand | `enable --now fwupd-refresh.timer` |
 | `watermark_boost` | `vm.watermark_boost_factor` | up to 0.87 GiB of `MemAvailable` the kernel holds back after fragmentation | nothing measurable on a node that serves models | remove the file, set 15000 |
+| `swappiness` | `vm.swappiness`, set to 10 | engine memory the kernel would swap out while it still holds file cache | file cache goes first, so a model may be read from disk again | remove the file, set 60 |
 | `splash` | `splash` on the kernel command line (`/proc/cmdline`) | the boot splash | the graphical boot screen | add `splash` back, `update-grub`, reboot |
 
 Notes on the items that need care:
@@ -85,6 +86,7 @@ Notes on the items that need care:
 - **The desktop and snapd ask first.** The node page puts a confirmation in front of both. The desktop's names the text console; snapd's lists every snap that would stop updating, read from `snap list`. Check that list first. On the node this was written from every snap was a desktop application, and Docker, the NVIDIA driver and Tailscale came from apt, so none of them were affected.
 - **fwupd stays installed.** It delivers EC, UEFI, ConnectX-7 and NVMe firmware. Only the refresh timer is disabled. The running `fwupd.service` is stopped with `systemctl stop fwupd.service`, a stop with no disable, and `fwupdmgr` starts it again on demand, so undoing the item has nothing to put back for it.
 - **The watermark boost** is written to `/etc/sysctl.d/90-watermark-boost.conf` and applied with `sysctl -w`. Restore removes the file and sets the kernel's default, 15000. The node's earlier value is not recorded, so a node that had a custom one gets the default back.
+- **Swappiness** works the same way through `/etc/sysctl.d/90-swappiness.conf`, and goes back to the kernel's default, 60. A value of 10 or less counts as applied, whoever set it. The doctor offers it on a node that is swapping even when it is not selected here, because it is the setting for that. It stops the kernel choosing an idle engine over file cache; it does not make memory, so a node that keeps swapping needs a smaller run.
 - **What is left alone.** `avahi-daemon`, `ModemManager`, `wpa_supplicant`, `udisks2`, `upower` and `multipathd` hold 2 to 25 MiB each. Several are how a node is found or reached (mDNS, Wi-Fi), and the saving is not worth a node that cannot be reached afterwards.
 - **`splash` is advice only.** The doctor reads `/proc/cmdline` and, when `splash` is there, says so, with no Apply and no Restore, because the fix is a GRUB edit and a reboot. The finding gives the steps: edit `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub` to drop `splash`, run `sudo update-grub`, reboot. To go back, add `splash` to that line, run `sudo update-grub` and reboot. It has no sudoers line.
 - **No packages are removed.** Disabling `gdm3` and the graphical target is the reversible equivalent of uninstalling GNOME: nothing is deleted, and Restore brings the desktop back.
@@ -100,6 +102,10 @@ How it is applied follows how the doctor repairs anything ([how a repair picks i
 <user> ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.watermark_boost_factor=0
 <user> ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.watermark_boost_factor=15000
 <user> ALL=(root) NOPASSWD: /usr/bin/rm -f /etc/sysctl.d/90-watermark-boost.conf
+<user> ALL=(root) NOPASSWD: /usr/bin/tee /etc/sysctl.d/90-swappiness.conf
+<user> ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.swappiness=10
+<user> ALL=(root) NOPASSWD: /usr/bin/rm -f /etc/sysctl.d/90-swappiness.conf
+<user> ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.swappiness=60
 <user> ALL=(root) NOPASSWD: /usr/bin/systemctl stop fwupd.service
 ```
 

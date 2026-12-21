@@ -612,6 +612,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -1311,6 +1339,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -1966,6 +2022,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -2673,6 +2757,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -3328,6 +3440,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -4035,6 +4175,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -4222,7 +4390,7 @@
    "category": "fabric",
    "channel": "agent",
    "check": "fabric-errors",
-   "detail": "no baseline yet; every error counter reads zero (a climb cannot be detected until the sweep stores readings, #271)",
+   "detail": "every error counter reads zero",
    "install": false,
    "remedy": "",
    "status": "ok",
@@ -4758,6 +4926,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -4945,7 +5141,7 @@
    "category": "fabric",
    "channel": "agent",
    "check": "fabric-errors",
-   "detail": "no baseline yet; every error counter reads zero (a climb cannot be detected until the sweep stores readings, #271)",
+   "detail": "every error counter reads zero",
    "install": false,
    "remedy": "",
    "status": "ok",
@@ -5509,6 +5705,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -6172,6 +6396,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -6879,6 +7131,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -7066,7 +7346,7 @@
    "category": "fabric",
    "channel": "agent",
    "check": "fabric-errors",
-   "detail": "no baseline yet; every error counter reads zero (a climb cannot be detected until the sweep stores readings, #271)",
+   "detail": "every error counter reads zero",
    "install": false,
    "remedy": "",
    "status": "ok",
@@ -7602,6 +7882,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -7789,7 +8097,7 @@
    "category": "fabric",
    "channel": "agent",
    "check": "fabric-errors",
-   "detail": "no baseline yet; every error counter reads zero (a climb cannot be detected until the sweep stores readings, #271)",
+   "detail": "every error counter reads zero",
    "install": false,
    "remedy": "",
    "status": "ok",
@@ -8353,6 +8661,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -9016,6 +9352,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -9723,6 +10087,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -10378,6 +10770,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -11085,6 +11505,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -11740,6 +12188,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -12447,6 +12923,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -13102,6 +13606,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -13809,6 +14341,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -14464,6 +15024,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -15171,6 +15759,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -15826,6 +16442,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -16533,6 +17177,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -17188,6 +17860,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -17895,6 +18595,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -18550,6 +19278,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -19257,6 +20013,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -19912,6 +20696,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -20619,6 +21431,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -21274,6 +22114,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -21981,6 +22849,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -22636,6 +23532,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -23343,6 +24267,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -23998,6 +24950,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -24705,6 +25685,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -25360,6 +26368,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -26067,6 +27103,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -26726,6 +27790,34 @@
     "units": []
    },
    "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
   },
   {
    "category": "",
@@ -27429,6 +28521,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -28088,6 +29208,34 @@
     "units": []
    },
    "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
   },
   {
    "category": "",
@@ -28791,6 +29939,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -29446,6 +30622,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -30153,6 +31357,34 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -30808,6 +32040,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -31507,6 +32767,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -32215,6 +33503,35 @@
      "sudo reboot"
     ],
     "units": []
+   },
+   "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "engine memory the kernel would swap out while it still holds file cache. It costs: file cache goes first, so a model may be read from disk again.",
+   "install": false,
+   "remedy": "run: echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf && sudo sysctl -w vm.swappiness=10",
+   "status": "warn",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": true,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": [],
+    "value": 60
    },
    "verdict": "needs-a-human-on-that-machine"
   },
@@ -32964,6 +34281,35 @@
   {
    "category": "",
    "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "engine memory the kernel would swap out while it still holds file cache. It costs: file cache goes first, so a model may be read from disk again.",
+   "install": false,
+   "remedy": "run: echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf && sudo sysctl -w vm.swappiness=10",
+   "status": "warn",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": true,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": [],
+    "value": 60
+   },
+   "verdict": "fixable-here"
+  },
+  {
+   "category": "",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "up to 0.87 GiB of MemAvailable the kernel holds back after fragmentation. It costs: nothing measurable on a node that serves models.",
    "install": false,
@@ -33620,6 +34966,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -34319,6 +35693,34 @@
      "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
      "sudo update-grub",
      "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
     ],
     "units": []
    },
@@ -35032,6 +36434,35 @@
      "sudo reboot"
     ],
     "units": []
+   },
+   "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "engine memory the kernel would swap out while it still holds file cache. It costs: file cache goes first, so a model may be read from disk again.",
+   "install": false,
+   "remedy": "run: echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf && sudo sysctl -w vm.swappiness=10",
+   "status": "warn",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": true,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": [],
+    "value": 60
    },
    "verdict": "needs-a-human-on-that-machine"
   },
@@ -35782,6 +37213,35 @@
     "units": []
    },
    "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-swappiness",
+   "detail": "engine memory the kernel would swap out while it still holds file cache. It costs: file cache goes first, so a model may be read from disk again.",
+   "install": false,
+   "remedy": "run: echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf && sudo sysctl -w vm.swappiness=10",
+   "status": "warn",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=10"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "swappiness",
+    "memory_bytes": null,
+    "present": true,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-swappiness.conf",
+     "sudo sysctl -w vm.swappiness=60"
+    ],
+    "units": [],
+    "value": 60
+   },
+   "verdict": "fixable-here"
   },
   {
    "category": "",
