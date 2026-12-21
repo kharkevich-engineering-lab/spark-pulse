@@ -607,7 +607,6 @@
       "sudoFallbackNote": "Un nettoyage passe d'abord par l'assistant. Si l'assistant ne peut pas le faire, le repli SSH a besoin de ce mot de passe.",
       "diagnoseFailed": "Impossible de diagnostiquer le nœud",
       "installHelper": "Installer l'assistant",
-      "installingHelper": "Installation de l'assistant, puis nouvelle vérification…",
       "repairFailed": "La réparation a échoué",
       "rebootBanner": "En attente d'un redémarrage : {checks}. Le médecin ne redémarre jamais un nœud.",
       "via": {
@@ -1859,13 +1858,34 @@
       "actions": "Sans lui, ce nœud renonce à la compaction mémoire par l'assistant et aux réparations root.",
       "caches": "Sans lui, ce nœud ne peut pas rendre les caches des moteurs à l'opérateur par l'assistant."
     },
-    "installHere": "Lancez ceci sur le nœud de contrôle pour l'installer.",
-    "installJoined": "Relancez la commande join du nœud avec --helper pour l'installer.",
     "outOfDate": "Périmé : ce n'est pas l'assistant que ce plan de contrôle fournit.",
     "newer": "Plus récent que l'assistant que ce plan de contrôle fournit.",
-    "installDoctor": "Lancez les vérifications pour voir s'il peut être installé par SSH.",
-    "copyCommand": "Copier la commande {command}",
-    "failed": "Impossible de lire l'assistant : {error}"
+    "failed": "Impossible de lire l'assistant : {error}",
+    "install": {
+      "install": "Installer",
+      "reinstall": "Réinstaller",
+      "title": "Installer l'assistant sur {node}",
+      "intro": "Place les services root de l'assistant sur le nœud par SSH. L'agent et les exécutions ne sont pas touchés.",
+      "storedLogin": "Connexion en tant que {user} avec la clé du plan de contrôle.",
+      "otherLogin": "Autre identifiant",
+      "user": "Utilisateur SSH",
+      "userHint": "Tout utilisateur du nœud ayant sudo.",
+      "password": "Mot de passe SSH",
+      "passwordHint": "Utilisé pour cette installation, conservé nulle part.",
+      "sudoHint": "Conservé nulle part. Laissez vide si sudo n'en demande pas.",
+      "sudoHintLogin": "Seulement s'il diffère du mot de passe SSH.",
+      "force": "Remplacer l'assistant installé",
+      "forceHint": "Même s'il est à jour ou plus récent.",
+      "running": "Installation en cours, jusqu'à une minute.",
+      "failed": "Impossible d'installer l'assistant",
+      "downgrade": "Activez « Remplacer l'assistant installé » pour installer la version plus ancienne.",
+      "status": {
+        "installed": "Version {version} installée",
+        "unchanged": "Déjà installé et en bon état",
+        "skipped": "Non installé",
+        "failed": "L'installation a échoué"
+      }
+    }
   },
   "doctorHistory": {
     "heading": "Historique du médecin",

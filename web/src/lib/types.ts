@@ -1672,6 +1672,23 @@ export interface InstallAgentRequest {
   control_host?: string;
 }
 
+/** The helper's own install: the agent install's login, and whether to replace
+ *  a helper that is current or newer. */
+export interface InstallHelperRequest
+  extends Pick<InstallAgentRequest, "username" | "auth" | "host_key_fingerprint" | "password" | "sudo_password" | "port"> {
+  force_helper?: boolean;
+}
+
+export interface HelperInstallResult {
+  status: "installed" | "unchanged" | "skipped" | "failed";
+  reason: string;
+  /** Why the installer refused, as an id (`downgrade`, …), or empty. */
+  refused: string;
+  version: string;
+  notes: string[];
+  concessions: InstallConcession[];
+}
+
 /** Something the install went ahead without, and what that costs. */
 export interface InstallConcession {
   capability: string;

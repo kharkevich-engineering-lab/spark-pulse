@@ -3,18 +3,15 @@
  * `serve` and `actions` are separate root services and a node can have one
  * running and the other stopped, so each is its own line. A helper that is not
  * there is an explained absence, never drawn as an error: the node still runs
- * engines, it just gives up what the helper does. For the control node the
- * command that installs it is here, with a copy button.
+ * engines, it just gives up what the helper does. Installing it is the section's
+ * button (`HelperInstallDialog`).
  */
 
-import { Check, Copy } from "lucide-react";
-import { useCopy } from "@/hooks/useCopy";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { ClusterNode, HelperUnit, HelperUnitState, NodeHelper } from "@/lib/types";
-import { Code, ErrorLine, Spinner, TONE_TEXT } from "@/ui";
+import { ErrorLine, Spinner, TONE_TEXT } from "@/ui";
 import type { StatusTone } from "@/ui";
-
 
 const TONE: Record<HelperUnitState, StatusTone> = {
   RUNNING: "good",
@@ -46,28 +43,8 @@ const LOSES: Record<HelperUnit["unit"], string> = {
   CACHES: "helper.loses.caches",
 };
 
-function CopyCommand({ command }: { command: string }) {
-  const t = useT();
-  const { state, copy } = useCopy();
-  const copied = state === "copied";
-  return (
-    <span className="inline-flex items-center gap-2">
-      <Code>{command}</Code>
-      <button
-        type="button"
-        onClick={() => void copy(command)}
-        aria-label={t("helper.copyCommand", { command })}
-        className="flex shrink-0 items-center gap-1.5 text-[13px] text-muted transition-colors hover:text-text"
-      >
-        {copied ? <Check size={13} className="text-good" /> : <Copy size={13} />}
-        {copied ? t("common.copied") : state === "failed" ? t("common.copyFailed") : t("common.copy")}
-      </button>
-    </span>
-  );
-}
-
 export interface HelperChipProps {
-  node: Pick<ClusterNode, "id" | "is_control_plane" | "ssh_user">;
+  node: Pick<ClusterNode, "id">;
   /** `null` while the read is in flight. */
   helper: NodeHelper | null;
   error?: string | null;
@@ -80,10 +57,6 @@ export default function HelperChip({ node, helper, error }: HelperChipProps) {
     return error ? <ErrorLine>{t("helper.failed", { error })}</ErrorLine> : <Spinner size="sm" label={t("common.loading")} />;
   }
 
-  // Not there, or there and out of date: either is put right by an install.
-  const missing = helper.units.filter(
-    (u) => (u.state !== "RUNNING" && u.state !== "UNKNOWN") || (u.state === "RUNNING" && u.currency === "out_of_date"),
-  );
   return (
     <div data-testid={`node-helper-${node.id}`} className="space-y-2 text-[12.5px]">
       <ErrorLine>{error ? t("helper.failed", { error }) : null}</ErrorLine>
@@ -103,15 +76,6 @@ export default function HelperChip({ node, helper, error }: HelperChipProps) {
         </div>
       ))}
       {helper.reason && <p className="text-muted">{helper.reason}</p>}
-      {missing.length > 0 &&
-        (helper.install_command ? (
-          <div className="space-y-1">
-            <p className="text-muted">{t("helper.installHere")}</p>
-            <CopyCommand command={helper.install_command} />
-          </div>
-        ) : (
-          <p className="text-muted">{node.ssh_user ? t("helper.installDoctor") : t("helper.installJoined")}</p>
-        ))}
     </div>
   );
 }

@@ -27,6 +27,7 @@ import logging
 import re
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -631,6 +632,14 @@ _passes_running: set[str] = set()
 def _node_lock(node_id: str) -> threading.Lock:
     with _lock:
         return _node_locks.setdefault(node_id, threading.Lock())
+
+
+def claim_helper(node_id: str) -> Callable[[], None] | None:
+    """Hold off the helper's own update of ``node_id`` while an operator
+    reinstalls it over SSH: the release to call when done, or ``None`` when an
+    update (or another reinstall) is running."""
+    lock = _node_lock(node_id)
+    return lock.release if lock.acquire(blocking=False) else None
 
 
 def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:

@@ -3123,6 +3123,22 @@ async def _repair_facts(
     return doctor_repairs.RepairFacts(user=user, foreign_dirs=foreign, error=failed)
 
 
+async def agent_user_of(server: ControlPlaneServer, node_id: str) -> str:
+    """The account the node's agent runs as, as the agent says it; ``""`` when
+    it could not be asked."""
+    try:
+        reads = await _asker(server, node_id)(
+            diagnosis.DiagnoseRequest(checks=["agent_identity"])
+        )
+        who = reads["agent_identity"]
+        return who.text("user") if who.reachable and who.status == "ok" else ""
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - unknown is an answer here
+        logger.info("the agent user of %s could not be read", node_id, exc_info=True)
+        return ""
+
+
 async def _helper_detail(
     row: doctor_repairs.RepairAction,
     reply: Any,

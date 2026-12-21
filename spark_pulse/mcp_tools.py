@@ -1833,6 +1833,11 @@ EXCLUDED_ROUTES: dict[str, str] = {
     "POST /api/nodes/{node_id}/deny": (
         "the other half of the operator's approval decision, kept with admit"
     ),
+    "POST /api/nodes/{node_id}/helper/install": (
+        "it takes a login and a sudo password to put a root service on a "
+        "node: the operator's to type in the browser. treat_node "
+        "installs the helper where no secret is needed"
+    ),
     "GET /api/mcp/tools": (
         "the Settings page's copy of this catalogue; a client reads it with "
         "tools/list"

@@ -746,6 +746,26 @@ const CASES: Case[] = [
     method: "GET",
   },
   {
+    name: "installNodeHelper",
+    call: () =>
+      api.installNodeHelper("node-1", {
+        username: "spark",
+        auth: "control_plane_key",
+        sudo_password: "hunter2",
+        host_key_fingerprint: "SHA256:abc",
+        force_helper: true,
+      }),
+    path: "/api/nodes/node-1/helper/install",
+    method: "POST",
+    body: {
+      username: "spark",
+      auth: "control_plane_key",
+      sudo_password: "hunter2",
+      host_key_fingerprint: "SHA256:abc",
+      force_helper: true,
+    },
+  },
+  {
     name: "installNodeAgent",
     call: () =>
       api.installNodeAgent("node-1", {

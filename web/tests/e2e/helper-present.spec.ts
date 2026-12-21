@@ -57,3 +57,21 @@ test("the probes' events and the stall times are on the page", async ({ page, re
   await expect(page.getByTestId("node-stalls-unavailable")).toHaveCount(0);
   await expectNoCrash(page);
 });
+
+test("the helper can be reinstalled from the page, and the host key is shown first", async ({ page, request }) => {
+  const id = await peerId(request);
+  await page.route(`**/api/nodes/${id}/host-key*`, (route) =>
+    route.fulfill({ json: { host: "10.0.0.2", port: 22, algorithm: "ssh-ed25519", fingerprint: "SHA256:shown-first" } }),
+  );
+  await page.route(`**/api/nodes/${id}/helper/install`, (route) =>
+    route.fulfill({ json: { status: "installed", reason: "", refused: "", version: "9.9.9", notes: [], concessions: [] } }),
+  );
+  await gotoPage(page, `/cluster/${id}`);
+  await page.getByRole("button", { name: "Reinstall", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: /^Install the helper on/ });
+  await expect(dialog).toContainText("SHA256:shown-first");
+  await dialog.getByLabel("sudo password").fill("secret");
+  await dialog.getByRole("button", { name: "Reinstall" }).click();
+  await expect(dialog.getByTestId("helper-install-result")).toContainText("Installed 9.9.9");
+  await expectNoCrash(page);
+});
