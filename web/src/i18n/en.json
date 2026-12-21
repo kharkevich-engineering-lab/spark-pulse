@@ -437,7 +437,9 @@
       "no_sample": "No sample has been taken yet.",
       "agent_old": "The node's agent is too old to report pressure. Update it.",
       "no_data": "The node answered with no pressure data."
-    }
+    },
+    "about": "About these figures",
+    "volatileCaption": "Read from the node's /proc and held in the control plane's memory only. Restarting Spark Pulse loses this window."
   },
   "nodeEvents": {
     "heading": "Events",

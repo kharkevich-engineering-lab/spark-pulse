@@ -21,7 +21,7 @@ import { useSharedNodeHealth } from "@/hooks/useNodeHealth";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import type { ClusterNode, FabricResponse, NodeHelper, NodeFinding, NodeOutbound, NodeSignalsWindow, NodeStats } from "@/lib/types";
-import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadge, Section, Spinner, Skeleton, Toggle } from "@/ui";
+import { Button, DetailHeader, EmptyState, ErrorLine, InfoTip, NodeState as NodeStateBadge, Section, Spinner, Skeleton, Toggle } from "@/ui";
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
 import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
@@ -160,7 +160,7 @@ export default function NodeDetailPage() {
   const [findings, setFindings] = useState<NodeFinding[]>([]);
   // One connection: the deployments hook already holds the stream the sweep's
   // frames arrive on.
-  const { health, refetch: refetchHealth } = useSharedNodeHealth(id, nodeHealth);
+  const { health, loading: healthLoading, refetch: refetchHealth } = useSharedNodeHealth(id, nodeHealth);
   const [fabric, setFabric] = useState<FabricResponse | null>(null);
   const [fabricError, setFabricError] = useState<string | null>(null);
   // The helper is one cheap read of what the node's agent finds.
@@ -348,7 +348,11 @@ export default function NodeDetailPage() {
 
         {live && <NodeCharts stats={live} history={history} />}
 
-        <Section title={t("pressure.heading")}>
+        <Section
+          title={t("pressure.heading")}
+          className="overflow-visible"
+          actions={<InfoTip label={t("pressure.about")}>{t("pressure.volatileCaption")}</InfoTip>}
+        >
           <ErrorLine>{signalsError}</ErrorLine>
           <NodePressure window={signals} loading={signalsLoading} />
         </Section>
@@ -409,7 +413,8 @@ export default function NodeDetailPage() {
           </div>
 
           <div className="min-w-0 space-y-3">
-            {problems === 0 && findingsSection}
+            {/* Not before the sweep has answered: "nothing found" would be a guess. */}
+            {problems === 0 && !healthLoading && findingsSection}
             {live && hasStorage && <NodeStorage stats={live} />}
             {live && <NodeGpu stats={live} />}
             <Section
