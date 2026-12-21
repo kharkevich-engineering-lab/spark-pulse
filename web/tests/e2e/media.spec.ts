@@ -292,15 +292,13 @@ test("shows a picture run the requests it finished, and no language-model gauges
 
   // An image engine counts requests. The sampler sweeps every five seconds,
   // so the first reading is a moment away.
-  await expect(detail.getByText("Finished", { exact: true })).toBeVisible({ timeout: 30_000 });
-  await expect(detail.getByText("Running", { exact: true }).last()).toBeVisible();
-  await expect(detail.getByText("Queued", { exact: true })).toBeVisible();
-  // It has no KV cache and nothing to preempt: cells that could only ever
-  // read a dash are not drawn for it.
-  await expect(detail.getByText("KV cache", { exact: true })).toHaveCount(0);
-  await expect(detail.getByText("Preemptions", { exact: true })).toHaveCount(0);
-  // Its "running" may include what waits its turn, and the cell says so.
-  await expect(detail.getByTitle(/may count the ones waiting their turn/)).toBeVisible();
+  const metrics = detail.getByTestId("engine-metrics");
+  await expect(metrics.getByText("Requests finished", { exact: true })).toBeVisible({ timeout: 30_000 });
+  // It has no KV cache, no tokens and nothing to preempt: figures that could
+  // only ever read a dash are not drawn for it.
+  await expect(metrics.getByText("KV cache used", { exact: true })).toHaveCount(0);
+  await expect(metrics.getByText(/tokens/i)).toHaveCount(0);
+  await expect(metrics.getByText("Preemptions", { exact: true })).toHaveCount(0);
   await expectNoCrash(page);
 });
 
