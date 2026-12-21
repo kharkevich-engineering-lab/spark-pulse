@@ -26,7 +26,7 @@ describe("NodeLive pieces", () => {
   it("says what is not reported rather than drawing zeros", () => {
     render(
       <>
-        <NodeStatStrip node={NODE} interfaces="eth0" stats={stats()} layout={null} loading={false} />
+        <NodeStatStrip node={NODE} stats={stats()} layout={null} loading={false} />
         <NodeStorage stats={stats()} />
         <NodeProcesses stats={stats()} onChanged={() => {}} />
       </>,
@@ -40,9 +40,9 @@ describe("NodeLive pieces", () => {
   });
 
   it("waits, then says the node could not be asked, when the stats do not name it", () => {
-    const { rerender } = render(<NodeStatStrip node={NODE} interfaces="" stats={undefined} layout={null} loading />);
+    const { rerender } = render(<NodeStatStrip node={NODE} stats={undefined} layout={null} loading />);
     expect(screen.getByRole("status")).toBeInTheDocument();
-    rerender(<NodeStatStrip node={NODE} interfaces="" stats={undefined} layout={null} loading={false} />);
+    rerender(<NodeStatStrip node={NODE} stats={undefined} layout={null} loading={false} />);
     expect(screen.getByText("Could not be asked")).toBeInTheDocument();
   });
 
@@ -50,7 +50,6 @@ describe("NodeLive pieces", () => {
     render(
       <NodeStatStrip
         node={NODE}
-        interfaces=""
         layout={null}
         loading={false}
         stats={stats({
@@ -75,10 +74,10 @@ describe("NodeLive pieces", () => {
         memory_supported: false, temperature: 40, utilization: 10, power_draw: 46.5, power_limit: limit,
       }) as never;
     const { rerender } = render(
-      <NodeStatStrip node={NODE} interfaces="" stats={stats({ gpu: [gpu(170)] })} layout={null} loading={false} />,
+      <NodeStatStrip node={NODE} stats={stats({ gpu: [gpu(170)] })} layout={null} loading={false} />,
     );
     expect(screen.getByText("47 / 170 W")).toBeInTheDocument();
-    rerender(<NodeStatStrip node={NODE} interfaces="" stats={stats({ gpu: [gpu(null)] })} layout={null} loading={false} />);
+    rerender(<NodeStatStrip node={NODE} stats={stats({ gpu: [gpu(null)] })} layout={null} loading={false} />);
     expect(screen.getByText("47 W")).toBeInTheDocument();
   });
 
@@ -91,13 +90,13 @@ describe("NodeLive pieces", () => {
     const two = stats({ gpu: [gpu(0, {}), gpu(1, { temperature: null })] });
     const history = {
       "n|u0": [
-        { label: "GPU utilization", unit: "%", color: "red", samples: [] },
-        { label: "Temperature", unit: "°C", color: "blue", samples: [] },
+        { label: "GPU utilization", unit: "%", samples: [] },
+        { label: "Temperature", unit: "°C", samples: [] },
       ],
     };
     render(
       <>
-        <NodeStatStrip node={NODE} interfaces="" stats={two} layout={null} loading={false} />
+        <NodeStatStrip node={NODE} stats={two} layout={null} loading={false} />
         <NodeCharts stats={two} history={history} />
       </>,
     );
@@ -117,7 +116,7 @@ describe("NodeLive pieces", () => {
         { kind: "system", id: "", label: "", mb: 100, color: "var(--color-line)" },
       ],
     } as never;
-    render(<NodeStatStrip node={NODE} interfaces="" stats={stats()} layout={layout} loading={false} />);
+    render(<NodeStatStrip node={NODE} stats={stats()} layout={layout} loading={false} />);
     expect(screen.getByRole("listitem")).toHaveTextContent("qwen");
   });
 
@@ -132,7 +131,7 @@ describe("NodeLive pieces", () => {
   };
 
   it("says how much of the free memory is in large blocks", () => {
-    render(<NodeStatStrip node={NODE} interfaces="" stats={stats({ memory_shape: SHAPE })} layout={null} loading={false} />);
+    render(<NodeStatStrip node={NODE} stats={stats({ memory_shape: SHAPE })} layout={null} loading={false} />);
     const cell = screen.getByTestId("memory-shape-n");
     expect(cell).toHaveTextContent("50%");
     expect(cell).toHaveTextContent("1.0 GB of 2.0 GB in blocks of 2 MiB or more · largest 32.0 MB");
@@ -141,7 +140,7 @@ describe("NodeLive pieces", () => {
 
   it("warns when the free memory is shredded", () => {
     const shredded = { ...SHAPE, contiguous_percent: 12, fragmented: true };
-    render(<NodeStatStrip node={NODE} interfaces="" stats={stats({ memory_shape: shredded })} layout={null} loading={false} />);
+    render(<NodeStatStrip node={NODE} stats={stats({ memory_shape: shredded })} layout={null} loading={false} />);
     expect(screen.getByText("Fragmented. Compact it before the next run.")).toBeInTheDocument();
     expect(screen.getByText("12%")).toHaveClass("text-warn");
   });
@@ -151,7 +150,7 @@ describe("NodeLive pieces", () => {
       memory_shape: SHAPE,
       gpu: [{ index: 0, gpu: "0", uuid: "u", name: "G", memory_supported: true, memory_total: 12288, memory_used: 100 } as never],
     });
-    render(<NodeStatStrip node={NODE} interfaces="" stats={discrete} layout={null} loading={false} />);
+    render(<NodeStatStrip node={NODE} stats={discrete} layout={null} loading={false} />);
     expect(screen.queryByTestId("memory-shape-n")).toBeNull();
   });
 
@@ -166,10 +165,10 @@ describe("NodeLive pieces", () => {
       { t: 15000, value: 3 },
     ];
     render(
-      <NodeCharts stats={one} history={{ "n|u": [{ label: "GPU utilization", unit: "%", color: "red", samples }] }} />,
+      <NodeCharts stats={one} history={{ "n|u": [{ label: "GPU utilization", unit: "%", samples }] }} />,
     );
     expect(screen.getByRole("img", { name: /^GPU utilization/ })).toBeInTheDocument();
-    expect(screen.getByText(/now 3%/)).toBeInTheDocument();
+    expect(screen.getByTestId("sparkline-value")).toHaveTextContent("3%");
   });
 
   it("renders nothing for an unreachable node's charts, processes and storage", () => {

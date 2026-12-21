@@ -14,7 +14,7 @@ import { translate, useI18n, type Language } from "@/lib/i18n";
 import { killGpuProcess } from "@/lib/api";
 import { cn, formatSize } from "@/lib/utils";
 import { formatMb, type MemoryLayout } from "@/lib/memoryLayout";
-import { AlertModal, ConfirmModal, IconButton, NodeState, Section, Spinner, Table, THead, Th, Tr, Td } from "@/ui";
+import { AlertModal, ConfirmModal, IconButton, NodeState, READING, Section, Spinner, Stat, StatStrip, Table, THead, Th, Tr, Td } from "@/ui";
 import { HealthHistoryChart, type HealthSeries } from "@/components/HealthHistoryChart";
 import { MemoryBar } from "@/components/overview/NodeCard";
 import { seriesKey } from "@/hooks/useGpuHistory";
@@ -59,24 +59,6 @@ export function NodeUnreachable({ stats }: { stats: NodeStats }) {
   );
 }
 
-/** One cell of the strip: a small label over a reading. */
-function Cell({ label, children, wide, testId }: { label: string; children: React.ReactNode; wide?: boolean; testId?: string }) {
-  return (
-    <div
-      data-testid={testId}
-      className={cn(
-        "min-w-0 border-l border-t border-line px-4 py-3",
-        wide ? "flex-[2_1_280px]" : "flex-[1_1_120px]",
-      )}
-    >
-      <p className="mb-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted">{label}</p>
-      {children}
-    </div>
-  );
-}
-
-const READING = "font-mono text-[15px] tabular-nums";
-
 /** Several GPUs read as one value each, in order: "12% · 30%". */
 function perGpu(stats: NodeStats, pick: (g: NodeStats["gpu"][number]) => string | null): string {
   const values = stats.gpu.map(pick).filter((v): v is string => v !== null);
@@ -84,22 +66,16 @@ function perGpu(stats: NodeStats, pick: (g: NodeStats["gpu"][number]) => string 
 }
 
 /** Everything the node reports right now, as one strip across the page.
- *
- * Cells share the width and wrap on a narrow screen; the hairlines between
- * them are each cell's own left and top borders, pulled one pixel out of the
- * frame, so a wrapped row never leaves a hole. A node that did not answer
+ * A node that did not answer
  * keeps the strip — what the registry knows still holds — and says why in
  * place of its readings. */
 export function NodeStatStrip({
   node,
-  interfaces,
   stats,
   layout,
   loading,
 }: {
   node: ClusterNode;
-  /** The node's interfaces, as the registry summarises them. */
-  interfaces: string;
   stats?: NodeStats;
   layout: MemoryLayout | null;
   loading: boolean;
@@ -114,9 +90,8 @@ export function NodeStatStrip({
   const hottest = gpus.reduce<number | null>((max, g) => (g.temperature == null ? max : Math.max(max ?? g.temperature, g.temperature)), null);
 
   return (
-    <div className="overflow-hidden rounded-md border border-line bg-surface" data-testid={`node-strip-${node.id}`}>
-      <div className="-ml-px -mt-px flex flex-wrap">
-        <Cell label={t("nodesPage.memory")} wide>
+    <StatStrip data-testid={`node-strip-${node.id}`}>
+        <Stat label={t("nodesPage.memory")} width="wide">
           {!stats ? (
             loading ? <Spinner size="sm" label={t("common.loading")} /> : <p className="text-[13px] text-muted">{t("monitoring.unreachable")}</p>
           ) : !stats.reachable ? (
@@ -149,17 +124,17 @@ export function NodeStatStrip({
           ) : (
             <p className="text-[13px] text-muted">{t("overview.memoryUnknown")}</p>
           )}
-        </Cell>
+        </Stat>
         {gpus.length > 0 && stats && (
           <>
-            <Cell label={t("monitoring.gpuUtilization")} testId={`gpu-${stats.id}-${gpus[0].gpu}`}>
+            <Stat label={t("monitoring.gpuUtilization")} data-testid={`gpu-${stats.id}-${gpus[0].gpu}`}>
               <p className={READING}>{perGpu(stats, (g) => (g.utilization != null ? `${g.utilization}%` : null))}</p>
               <p className="truncate text-[12px] text-muted">{gpus.map((g) => g.name || g.gpu).join(" · ")}</p>
-            </Cell>
-            <Cell label={t("monitoring.temperature")}>
+            </Stat>
+            <Stat label={t("monitoring.temperature")}>
               <p className={cn(READING, tempTone(hottest))}>{perGpu(stats, (g) => (g.temperature != null ? `${g.temperature}°C` : null))}</p>
-            </Cell>
-            <Cell label={t("nodesPage.power")}>
+            </Stat>
+            <Stat label={t("nodesPage.power")}>
               <p className={READING}>
                 {perGpu(stats, (g) =>
                   g.power_draw != null
@@ -167,9 +142,9 @@ export function NodeStatStrip({
                     : null,
                 )}
               </p>
-            </Cell>
+            </Stat>
             {gpuMemory.length > 0 && (
-              <Cell label={t("monitoring.memory")}>
+              <Stat label={t("monitoring.memory")}>
                 {gpuMemory.map((g) => (
                   <Labelled
                     key={g.uuid || g.gpu}
@@ -178,12 +153,12 @@ export function NodeStatStrip({
                     percent={g.memory_total > 0 ? (g.memory_used / g.memory_total) * 100 : 0}
                   />
                 ))}
-              </Cell>
+              </Stat>
             )}
           </>
         )}
         {shape && (
-          <Cell label={t("nodesPage.memoryShape")} testId={`memory-shape-${node.id}`}>
+          <Stat label={t("nodesPage.memoryShape")} width="roomy" data-testid={`memory-shape-${node.id}`}>
             <p className={cn(READING, shape.fragmented && "text-warn")}>{`${Math.round(shape.contiguous_percent)}%`}</p>
             <p className="text-[12px] text-muted">
               {t("nodesPage.memoryShapeDetail", {
@@ -193,14 +168,14 @@ export function NodeStatStrip({
               })}
             </p>
             {shape.fragmented && <p className="text-[12px] text-warn">{t("nodesPage.memoryShapeFragmented")}</p>}
-          </Cell>
+          </Stat>
         )}
         {stats?.reachable && gpus.length === 0 && (
-          <Cell label={t("monitoring.gpuUtilization")}>
+          <Stat label={t("monitoring.gpuUtilization")}>
             <p className="text-[13px] text-muted">{t("nodesPage.noGpu")}</p>
-          </Cell>
+          </Stat>
         )}
-        <Cell label={t("nodesPage.agent")}>
+        <Stat label={t("nodesPage.agent")}>
           <p className={cn("text-[13px]", node.agent?.current === false && "text-warn")}>
             {node.agent?.version
               ? `${t("nodes.agentVersion", { version: node.agent.version })} · ${
@@ -214,12 +189,8 @@ export function NodeStatStrip({
               {runtime.rootless && ` · ${t("nodes.rootless")}`}
             </p>
           )}
-        </Cell>
-        <Cell label={t("nodesPage.interfaces")}>
-          <p className="break-words font-mono text-[13px]">{interfaces}</p>
-        </Cell>
-      </div>
-    </div>
+        </Stat>
+    </StatStrip>
   );
 }
 
@@ -235,7 +206,7 @@ export function NodeCharts({ stats, history }: { stats: NodeStats; history: Reco
           <div key={gpu.uuid || gpu.gpu} className="grid gap-3 min-[900px]:grid-cols-2">
             {series.map((one) => (
               <Section key={one.label} title={one.label} meta={stats.gpu.length > 1 ? gpu.name || gpu.gpu : undefined}>
-                <HealthHistoryChart bare tall series={[one]} />
+                <HealthHistoryChart tall series={[one]} />
               </Section>
             ))}
           </div>

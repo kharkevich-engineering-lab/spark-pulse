@@ -7,8 +7,8 @@
  * command that installs it is here, with a copy button.
  */
 
-import { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
+import { useCopy } from "@/hooks/useCopy";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { ClusterNode, HelperUnit, HelperUnitState, NodeHelper } from "@/lib/types";
@@ -48,30 +48,19 @@ const LOSES: Record<HelperUnit["unit"], string> = {
 
 function CopyCommand({ command }: { command: string }) {
   const t = useT();
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(command);
-      setCopied(true);
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Clipboard refused: the command is on screen to select.
-    }
-  };
+  const { state, copy } = useCopy();
+  const copied = state === "copied";
   return (
     <span className="inline-flex items-center gap-2">
       <Code>{command}</Code>
       <button
         type="button"
-        onClick={copy}
+        onClick={() => void copy(command)}
         aria-label={t("helper.copyCommand", { command })}
         className="flex shrink-0 items-center gap-1.5 text-[13px] text-muted transition-colors hover:text-text"
       >
         {copied ? <Check size={13} className="text-good" /> : <Copy size={13} />}
-        {copied ? t("common.copied") : t("common.copy")}
+        {copied ? t("common.copied") : state === "failed" ? t("common.copyFailed") : t("common.copy")}
       </button>
     </span>
   );

@@ -242,7 +242,7 @@ class TestSimulatedEngine:
 
         (sample,) = sampler.snapshot("dep-1")["samples"]
 
-        assert sample["completed_total"] is None
+        assert sample["completed_total"] == 0
         assert sample["kv_fraction"] is not None
         assert sample["generation_tokens_total"] is not None
 

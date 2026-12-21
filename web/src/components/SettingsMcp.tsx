@@ -31,6 +31,7 @@
 import { useState } from "react";
 import { Check, ChevronDown, Copy, Globe, Lock, Plug } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { useCopy } from "@/hooks/useCopy";
 import { useQuery } from "@/hooks/useQuery";
 import { fetchMcpGrants, fetchMcpTools, revokeMcpGrant, type McpGrant } from "@/lib/api";
 import { Button, Code, EmptyState, ErrorLine, Spinner } from "@/ui";
@@ -46,23 +47,19 @@ export const MCP_PROTOCOL_VERSION = "2026-07-28";
 
 function CodeBlock({ code, label }: { code: string; label: string }) {
   const { t } = useI18n();
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    await navigator.clipboard.writeText(code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
+  const { state, copy } = useCopy();
+  const copied = state === "copied";
   return (
     <div className="overflow-hidden rounded-md border border-line bg-surface">
       <div className="flex items-center justify-between gap-3 border-b border-line bg-bg px-4 py-2">
         <span className="font-mono text-[12.5px] text-muted">{label}</span>
         <button
           type="button"
-          onClick={copy}
+          onClick={() => void copy(code)}
           className="flex shrink-0 items-center gap-1.5 text-[13px] text-muted transition-colors hover:text-text"
         >
           {copied ? <Check size={13} className="text-good" /> : <Copy size={13} />}
-          {copied ? t("common.copied") : t("common.copy")}
+          {copied ? t("common.copied") : state === "failed" ? t("common.copyFailed") : t("common.copy")}
         </button>
       </div>
       <pre className="overflow-x-auto p-4 font-mono text-[12.5px] leading-relaxed">

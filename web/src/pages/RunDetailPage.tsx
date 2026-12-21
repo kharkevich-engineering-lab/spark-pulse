@@ -6,8 +6,9 @@
  * tall box, with the list it was opened from squeezed beside it. So a run has
  * an address, a back link, and three tabs, none of them long:
  *
- * - **Overview** — how it is doing (the latest benchmark, how long it has
- *   served), what it is made of, where its ranks are, the engine's metrics.
+ * - **Overview** — how it is doing (how long it has served, the latest
+ *   benchmark, the engine's metrics), what it is made of and where its ranks
+ *   are, beside what it just did.
  * - **Logs** — the stream, in a terminal-sized box: a log is the one thing
  *   that is allowed a scroll of its own.
  * - **Events** — the stored timeline, with the live frames merged onto it.
@@ -42,7 +43,10 @@ import {
   DetailHeader,
   EmptyState,
   ErrorLine,
+  READING,
   Section,
+  Stat,
+  StatStrip,
   StatusBadge,
   Tabs,
   isSettling,
@@ -108,17 +112,6 @@ function hostKindOf(e: DeploymentEvent): string {
 
 const TABS = ["overview", "logs", "events"] as const;
 type DetailTab = (typeof TABS)[number];
-
-function Figure({ label, value, busy }: { label: string; value: string; busy?: boolean }) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted">{label}</dt>
-      <dd className={busy ? "animate-pulse font-mono text-[15px] tabular-nums text-blue2" : "font-mono text-[15px] tabular-nums"}>
-        {value}
-      </dd>
-    </div>
-  );
-}
 
 export default function RunDetailPage() {
   const { id = "" } = useParams();
@@ -363,20 +356,18 @@ export default function RunDetailPage() {
           />
         }
         subtitle={
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {run.engine && (
-                <Chip title={run.image_ref || undefined}>
-                  {run.engine}
-                  {run.variant ? `/${run.variant}` : ""}
-                </Chip>
-              )}
-              {run.model && <Chip title={run.model}>{run.model}</Chip>}
-              <ServesChip serves={run.serves} />
-              <Chip>{placement(run, t("runs.thisNode"))}</Chip>
-            </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {run.engine && (
+              <Chip title={run.image_ref || undefined}>
+                {run.engine}
+                {run.variant ? `/${run.variant}` : ""}
+              </Chip>
+            )}
+            {run.model && <Chip title={run.model}>{run.model}</Chip>}
+            <ServesChip serves={run.serves} />
+            <Chip>{placement(run, t("runs.thisNode"))}</Chip>
             {url && live && (
-              <div className="flex flex-wrap items-center gap-1.5">
+              <span className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <Endpoint url={url} />
                 <CurlExample
                   url={url}
@@ -384,7 +375,7 @@ export default function RunDetailPage() {
                   serves={run.serves}
                   engine={run.engine}
                 />
-              </div>
+              </span>
             )}
           </div>
         }
@@ -448,22 +439,26 @@ export default function RunDetailPage() {
       />
 
       {tab === "overview" && (
-        // The figures and details on the left, the run's latest events beside
-        // them: what it is and what it just did, read without changing tab.
-        <div className="grid grid-cols-1 items-start gap-3 min-[1200px]:grid-cols-[minmax(0,1fr)_400px]">
-        <div className="min-w-0 space-y-3">
+        // Top to bottom: how it is doing, across the page, then what it is
+        // made of beside what it just did.
+        <div className="space-y-3">
           <ErrorLine>{run.error_message}</ErrorLine>
-          <Section>
-            <dl className="grid grid-cols-3 gap-4 border-b border-line pb-3">
-              <Figure
-                label={t("runs.throughput")}
-                value={throughputOf(benchmark, t)}
-                busy={measuring}
-              />
-              <Figure label={t("runs.firstToken")} value={latency != null ? `${latency.toFixed(1)} ms` : "—"} />
-              <Figure label={live ? t("runs.serving") : t("runs.ended")} value={runTiming(run, t)} />
-            </dl>
-            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 pt-3 text-[13px] min-[900px]:grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)] min-[900px]:gap-x-6">
+          <StatStrip data-testid="run-figures">
+            <Stat label={live ? t("runs.serving") : t("runs.ended")}>
+              <p className={READING}>{runTiming(run, t)}</p>
+            </Stat>
+            <Stat label={t("runs.throughput")}>
+              <p className={cn(READING, measuring && "animate-pulse text-blue2")}>{throughputOf(benchmark, t)}</p>
+            </Stat>
+            <Stat label={t("runs.firstToken")}>
+              <p className={READING}>{latency != null ? `${latency.toFixed(1)} ms` : "—"}</p>
+            </Stat>
+          </StatStrip>
+          <EngineMetricsPanel window={metrics} loading={metricsLoading} />
+          <div className="grid grid-cols-1 items-start gap-3 min-[1100px]:grid-cols-2">
+            <div className="min-w-0 space-y-3">
+          <Section title={t("runs.details")}>
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[13px]">
               <dt className="text-muted">{t("runs.recipe")}</dt>
               <dd className="truncate font-mono">{run.recipe_id}</dd>
               {run.engine && (
@@ -478,7 +473,7 @@ export default function RunDetailPage() {
               {run.image_ref && (
                 <>
                   <dt className="text-muted">{t("runs.image")}</dt>
-                  <dd className="truncate font-mono" title={run.image_ref}>
+                  <dd className="break-all font-mono">
                     {run.image_ref}
                   </dd>
                 </>
@@ -504,10 +499,8 @@ export default function RunDetailPage() {
               <RankList ranks={ranks?.ranks ?? run.ranks} orphans={ranks?.orphans ?? run.orphans} />
             </Section>
           )}
-          <Section>
-            <EngineMetricsPanel window={metrics} loading={metricsLoading} />
-          </Section>
-        </div>
+            </div>
+            <div className="min-w-0 space-y-3">
         <Section
           flush
           title={t("runs.recentEvents")}
@@ -521,11 +514,11 @@ export default function RunDetailPage() {
           data-testid="run-recent-events"
         >
           {timeline.events.length === 0 ? (
-            <p className="px-3 py-3 text-[12.5px] text-muted">{historyLoading ? t("common.loading") : t("runs.noEvents")}</p>
+            <p className="px-4 py-3 text-[12.5px] text-muted">{historyLoading ? t("common.loading") : t("runs.noEvents")}</p>
           ) : (
             <ol className="divide-y divide-line">
               {timeline.events.slice(0, RECENT_EVENTS).map((e) => (
-                <li key={e.event_id} className="flex gap-3 px-3 py-1.5 text-[12.5px]">
+                <li key={e.event_id} className="flex gap-3 px-4 py-1.5 text-[12.5px]">
                   <span className="w-11 shrink-0 font-mono tabular-nums text-muted">{clockOf(e.timestamp)}</span>
                   <span
                     title={e.message}
@@ -543,11 +536,11 @@ export default function RunDetailPage() {
         </Section>
         <Section flush title={t("runs.hostEvents")} data-testid="run-host-events">
           {hostEvents.length === 0 ? (
-            <p className="px-3 py-3 text-[12.5px] text-muted">{historyLoading ? t("common.loading") : t("runs.noHostEvents")}</p>
+            <p className="px-4 py-3 text-[12.5px] text-muted">{historyLoading ? t("common.loading") : t("runs.noHostEvents")}</p>
           ) : (
             <ol className="divide-y divide-line">
               {hostEvents.slice(0, RECENT_EVENTS).map((e) => (
-                <li key={e.event_id} className="flex flex-wrap gap-x-3 px-3 py-1.5 text-[12.5px]">
+                <li key={e.event_id} className="flex flex-wrap gap-x-3 px-4 py-1.5 text-[12.5px]">
                   <span className="w-11 shrink-0 font-mono tabular-nums text-muted">{clockOf(e.timestamp)}</span>
                   <span className="shrink-0 rounded bg-surface px-1.5 font-mono text-[11.5px] text-muted">
                     {t(`runs.hostKind.${hostKindOf(e).replace(/[^a-z_]/g, "_")}`)}
@@ -564,6 +557,8 @@ export default function RunDetailPage() {
             </ol>
           )}
         </Section>
+            </div>
+          </div>
         </div>
       )}
 

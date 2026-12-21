@@ -50,8 +50,8 @@ export function useGpuHistory(nodes: NodeStats[]): Record<string, HealthSeries[]
       const of = (pick: (s: GPUSample) => number | null) =>
         samples.filter((s) => pick(s) !== null).map((s) => ({ t: s.t, value: pick(s) as number }));
       out[key] = [
-        { label: t("monitoring.gpuUtilization"), unit: "%", color: "var(--color-primary)", samples: of((s) => s.utilization) },
-        { label: t("monitoring.temperature"), unit: "°C", color: "var(--color-warning)", samples: of((s) => s.temperature) },
+        { label: t("monitoring.gpuUtilization"), unit: "%", max: 100, samples: of((s) => s.utilization) },
+        { label: t("monitoring.temperature"), unit: "°C", max: 100, samples: of((s) => s.temperature) },
       ];
     }
     return out;

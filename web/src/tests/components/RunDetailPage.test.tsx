@@ -910,7 +910,7 @@ describe("RunDetailPage engine metrics", () => {
           preemptions_per_second: 0.2,
           counter_reset: false,
         },
-      ],
+      ].flatMap((s) => [s, { ...s, t: s.t + 1 }]),
       ...over,
     };
   }
@@ -937,8 +937,8 @@ describe("RunDetailPage engine metrics", () => {
 
     await waitFor(() => expect(fetchEngineMetrics).toHaveBeenCalledWith("m1"));
     const row = within(screen.getByTestId("run-detail-m1"));
-    expect(await row.findByText("Queued")).toBeInTheDocument();
-    expect(row.getByText("Queued").parentElement).toHaveTextContent("12");
+    expect(await row.findByText("Queue depth")).toBeInTheDocument();
+    expect(row.getByText("Queue depth").parentElement).toHaveTextContent("12");
   });
 
   it("shows the reason instead of a chart when the engine publishes nothing", async () => {
@@ -957,7 +957,7 @@ describe("RunDetailPage engine metrics", () => {
     expect(
       await screen.findByText("SGLang serves /metrics only with --enable-metrics."),
     ).toBeInTheDocument();
-    expect(screen.queryByText("Queued")).toBeNull();
+    expect(screen.queryByText("Queue depth")).toBeNull();
   });
 
   it("stops saying it is reading when the read fails, and invents nothing", async () => {
@@ -967,7 +967,7 @@ describe("RunDetailPage engine metrics", () => {
     await expand("metrics job");
 
     expect(await screen.findByText("No engine metrics yet.")).toBeInTheDocument();
-    expect(screen.queryByText("Queued")).toBeNull();
+    expect(screen.queryByText("Queue depth")).toBeNull();
   });
 
   it("does not show one row's window against another", async () => {
@@ -977,12 +977,12 @@ describe("RunDetailPage engine metrics", () => {
     vi.mocked(fetchEngineMetrics).mockResolvedValue(metricsWindow());
     show();
     await expand("metrics job");
-    await screen.findByText("Queued");
+    await screen.findByText("Queue depth");
 
     await expand("other metrics job");
 
     const other = within(screen.getByTestId("run-detail-m2"));
-    expect(other.queryByText("Queued")).toBeNull();
+    expect(other.queryByText("Queue depth")).toBeNull();
   });
 });
 

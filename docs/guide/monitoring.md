@@ -146,6 +146,8 @@ The agent honours `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from its own enviro
 
 Separately, a sampler scrapes each running deployment's own `/metrics` — Prometheus text — every five seconds into a ring of 720 readings: one hour, in memory, lost on restart. `GET /api/deployments/{id}/metrics` returns that window with an `available` / `reason` / `detail` triple, so a deployment publishing nothing (SGLang without `--enable-metrics`, an unreachable endpoint, a body nothing recognises) says which of those it is instead of showing an empty chart.
 
+A run's page draws the window as small charts, or says *Idle* when nothing was asked of the engine in it.
+
 Token throughput is differenced from counters. A counter that goes backwards is an engine restart, so that interval's rate is `null` — never a negative spike.
 
 There are no percentiles: both engines publish histograms only, and inventing a p99 from a histogram bucket would be making one up.

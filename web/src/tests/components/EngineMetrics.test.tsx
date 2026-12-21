@@ -9,8 +9,9 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
-import EngineMetricsPanel, { engineSeries } from "@/components/EngineMetrics";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import EngineMetricsPanel, { engineSeries, wasBusy } from "@/components/EngineMetrics";
 import { translatorFor } from "@/lib/i18n";
 
 /** The series name themselves through the dictionary, so the helper takes a
@@ -87,7 +88,7 @@ describe("when the engine publishes nothing", () => {
     expect(screen.getByText("Engine metrics unavailable")).toBeInTheDocument();
     expect(screen.getByText(/--enable-metrics/)).toBeInTheDocument();
     expect(screen.queryByRole("img")).toBeNull();
-    expect(screen.queryByText("Running")).toBeNull();
+    expect(screen.queryByText("Requests running")).toBeNull();
   });
 
   it("still says something when the backend gave no sentence", () => {
@@ -114,24 +115,24 @@ describe("when the engine publishes nothing", () => {
   });
 });
 
-describe("the live gauges", () => {
-  it("shows the newest reading of each one", () => {
+describe("the charts", () => {
+  const valueOf = (label: string) => within(screen.getByText(label).parentElement!).getByTestId("sparkline-value");
+
+  it("heads each one with its newest reading, the KV fraction as a percentage", () => {
     render(<EngineMetricsPanel window={window()} />);
 
-    expect(screen.getByText("Running").parentElement).toHaveTextContent("4");
-    expect(screen.getByText("Queued").parentElement).toHaveTextContent("7");
-    expect(screen.getByText("Preemptions").parentElement).toHaveTextContent("3");
+    expect(valueOf("Requests running")).toHaveTextContent("4");
+    expect(valueOf("Queue depth")).toHaveTextContent("7");
+    expect(valueOf("KV cache used")).toHaveTextContent("42%");
+    expect(valueOf("Output tokens/s")).toHaveTextContent("19");
+    expect(screen.getByText("Requests running").parentElement).toHaveAttribute(
+      "title",
+      expect.stringContaining("decoding right now"),
+    );
   });
 
-  it("shows the KV fraction as a percentage, which is a change of unit", () => {
-    render(<EngineMetricsPanel window={window()} />);
-
-    expect(screen.getByText("KV cache").parentElement).toHaveTextContent("42.0%");
-  });
-
-  /** An image engine counts requests, not tokens: no KV cache, nothing to
-   *  preempt, and a count of what it finished in their place. */
-  it("fits an image run: finished requests, and no cells it could never fill", () => {
+  /** An image engine counts requests, not tokens: no KV cache, no tokens. */
+  it("fits an image run: finished requests, and no figure it could never fill", () => {
     const image = sample({
       kv_fraction: null,
       prompt_tokens_total: null,
@@ -142,106 +143,79 @@ describe("the live gauges", () => {
       preemptions_per_second: null,
       completed_total: 7,
     });
-    const w = window({ samples: [image, { ...image, t: T0 + 5, completed_total: 8 }] });
+    const w = window({ samples: [0, 5, 10, 15].map((s) => ({ ...image, t: T0 + s, completed_total: s ? 8 : 7 })) });
     render(<EngineMetricsPanel window={w} />);
 
-    expect(screen.getByText("Finished").parentElement).toHaveTextContent("8");
-    expect(screen.getByText("Running").parentElement).toHaveTextContent("2");
+    expect(screen.getByText("Requests finished").parentElement).toHaveTextContent("8");
     // Not "decoding": a request counter may count the jobs waiting their turn.
-    expect(screen.getByText("Running").parentElement).toHaveAttribute(
+    expect(screen.getByText("Requests running").parentElement).toHaveAttribute(
       "title",
       expect.stringContaining("taken and not finished"),
     );
-    expect(screen.queryByText("KV cache")).toBeNull();
     expect(screen.queryByText("Preemptions")).toBeNull();
-    // The charts follow what was published: requests and queue, no tokens.
     expect(engineSeries(w, T).map((s) => s.label)).toEqual(["Requests running", "Queue depth"]);
   });
 
-  it("keeps every cell for an engine that counts tokens, and adds none", () => {
-    render(<EngineMetricsPanel window={window()} />);
-
-    expect(screen.getByText("KV cache")).toBeInTheDocument();
-    expect(screen.getByText("Preemptions")).toBeInTheDocument();
-    expect(screen.queryByText("Finished")).toBeNull();
-    expect(screen.getByText("Running").parentElement).toHaveAttribute(
-      "title",
-      expect.stringContaining("decoding right now"),
-    );
-  });
-
-  it("shows an em dash rather than a zero for a number the engine did not give", () => {
-    render(
-      <EngineMetricsPanel
-        window={window({
-          samples: [
-            sample(),
-            sample({
-              t: T0 + 5,
-              running: null,
-              waiting: null,
-              kv_fraction: null,
-              preemptions_total: null,
-            }),
-          ],
-        })}
-      />,
-    );
-
-    expect(screen.getByText("Running").parentElement).toHaveTextContent("—");
-    expect(screen.getByText("KV cache").parentElement).toHaveTextContent("—");
-    expect(screen.getByText("Preemptions").parentElement).toHaveTextContent("—");
-  });
-
-  it("counts the samples and names the cadence", () => {
-    render(<EngineMetricsPanel window={window()} />);
-
-    expect(screen.getByText("4 samples, every 5s")).toBeInTheDocument();
-  });
-
-  it("does not pluralise a single sample", () => {
-    render(<EngineMetricsPanel window={window({ samples: [sample()] })} />);
-
-    expect(screen.getByText("1 sample, every 5s")).toBeInTheDocument();
-  });
-});
-
-describe("the chart", () => {
   it("will not draw a line from one sample, and says why", () => {
     render(<EngineMetricsPanel window={window({ samples: [sample()] })} />);
 
-    expect(
-      screen.getByText(
-        "One sample so far — a second is needed before a rate or a line exists.",
-      ),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/^1 of 4 samples so far/)).toBeInTheDocument();
     expect(screen.queryByRole("img")).toBeNull();
   });
 
-  it("draws the gauges and the differenced rates once there is a shape to show", () => {
+  it("says behind its tip that the window is memory only, and why there are no percentiles", async () => {
     render(<EngineMetricsPanel window={window()} />);
 
-    expect(screen.getByRole("heading", { name: "Recent load" })).toBeInTheDocument();
-    expect(screen.getByText("Requests running")).toBeInTheDocument();
-    expect(screen.getByText("Queue depth")).toBeInTheDocument();
-    expect(screen.getByText("KV cache used")).toBeInTheDocument();
-    expect(screen.getByText("Output tokens/s")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "About these figures" }));
+    expect(screen.getByText(/Restarting Spark Pulse loses this window/)).toBeInTheDocument();
+    expect(screen.getByText(/Latency percentiles are not shown/)).toBeInTheDocument();
+  });
+});
+
+describe("the totals", () => {
+  it("counts what the engine has done since it started, shortening a long count", () => {
+    const samples = window().samples.map((s) => ({ ...s, completed_total: 1163, prompt_tokens_total: 606_532_087 }));
+    render(<EngineMetricsPanel window={window({ samples })} />);
+
+    const totals = screen.getByTestId("engine-metrics-totals");
+    expect(totals).toHaveTextContent("Requests finished1,163");
+    expect(totals).toHaveTextContent("Prompt tokens606.5M");
+    expect(totals).toHaveTextContent("Preemptions3");
   });
 
-  it("says out loud that the window is memory only", () => {
-    render(<EngineMetricsPanel window={window()} />);
+  it("leaves out what the engine does not count, and itself when that is everything", () => {
+    const none = { completed_total: null, prompt_tokens_total: null, generation_tokens_total: null, preemptions_total: null };
+    const { rerender } = render(<EngineMetricsPanel window={window()} />);
+    expect(screen.queryByText("Requests finished")).toBeNull();
+    rerender(<EngineMetricsPanel window={window({ samples: window().samples.map((s) => ({ ...s, ...none })) })} />);
+    expect(screen.queryByTestId("engine-metrics-totals")).toBeNull();
+  });
+});
 
-    expect(
-      screen.getByText(/Restarting Spark Pulse loses this window/),
-    ).toBeInTheDocument();
+describe("a window nothing was asked in", () => {
+  const quiet = { running: 0, waiting: 0, kv_fraction: 0, generation_tokens_per_second: 0, prompt_tokens_per_second: 0, completed_total: 9 };
+  const at = (over: Partial<EngineMetricSample>, i = 0) => sample({ ...quiet, t: T0 + i * 1200, ...over });
+
+  it("is one sentence, not five lines at zero", () => {
+    render(<EngineMetricsPanel window={window({ samples: [0, 1, 2, 3].map((i) => at({}, i)) })} />);
+
+    expect(screen.getByTestId("engine-metrics-idle")).toHaveTextContent("Idle: no requests in the last 60 minutes.");
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.getByText("Requests finished").parentElement).toHaveTextContent("9");
   });
 
-  it("says why there are no percentiles rather than inventing one", () => {
-    render(<EngineMetricsPanel window={window()} />);
+  it("is not idle once a request ran, waited, wrote or finished between two readings", () => {
+    expect(wasBusy([at({}), at({})])).toBe(false);
+    expect(wasBusy([at({}), at({ running: 1 })])).toBe(true);
+    expect(wasBusy([at({}), at({ waiting: 1 })])).toBe(true);
+    expect(wasBusy([at({}), at({ generation_tokens_per_second: 3 })])).toBe(true);
+    expect(wasBusy([at({}), at({ completed_total: 10 })])).toBe(true);
+  });
 
-    expect(
-      screen.getByText(/Latency percentiles are not shown/),
-    ).toBeInTheDocument();
+  it("does not take a health check's prompt token for a request, unless nothing better is counted", () => {
+    expect(wasBusy([at({}), at({ prompt_tokens_per_second: 0.2 })])).toBe(false);
+    const uncounted = { completed_total: null };
+    expect(wasBusy([at(uncounted), at({ ...uncounted, prompt_tokens_per_second: 40 })])).toBe(true);
   });
 });
 

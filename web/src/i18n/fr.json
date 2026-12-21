@@ -31,6 +31,7 @@
     "yes": "oui",
     "copy": "Copier",
     "copied": "Copié",
+    "copyFailed": "Copie impossible",
     "disable": "Désactiver",
     "enable": "Activer"
   },
@@ -232,15 +233,11 @@
     "transferFirst": "{moved} doivent être transférés vers {nodes} avant le départ"
   },
   "health": {
-    "notEnoughHistory": "Pas encore assez d'historique",
-    "collecting": "Collecte en cours…",
-    "title": "Historique de santé",
     "nothingYet": "Rien n'est arrivé sur le flux depuis l'ouverture de cette page.",
     "samplesSoFar": {
       "one": "{count} échantillon sur {needed} jusqu'ici ; la courbe s'affiche dès qu'elle a une forme à montrer.",
       "other": "{count} échantillons sur {needed} jusqu'ici ; la courbe s'affiche dès qu'elle a une forme à montrer."
     },
-    "nowLowPeak": "maintenant {now} · min {low} · max {peak}",
     "now": "maintenant {value}",
     "samplesOver": {
       "one": "{count} échantillon sur les {span} passées",
@@ -253,7 +250,10 @@
     "gapsNoMeasurement": {
       "one": "{count} trou sans mesure",
       "other": "{count} trous sans mesure"
-    }
+    },
+    "lowPeak": "min {low} · max {peak}",
+    "ago": "il y a {span}",
+    "nowLabel": "maintenant"
   },
   "cluster": {
     "heading": "Nœuds"
@@ -387,36 +387,35 @@
     "unavailable": "Métriques du moteur indisponibles",
     "unreadable": "Le moteur n'a rien publié que cette version sache lire.",
     "heading": "Métriques du moteur",
-    "recentLoad": "Charge récente",
     "reading": "Lecture des métriques du moteur…",
     "noneYet": "Aucune métrique de moteur pour l'instant.",
-    "oneSample": "Un seul échantillon pour l'instant — il en faut un deuxième pour obtenir un taux ou une courbe.",
     "requestsRunning": "Requêtes en cours",
     "queueDepth": "Profondeur de la file",
     "kvUsed": "Cache KV utilisé",
     "outputTokens": "Jetons produits/s",
     "promptTokens": "Jetons d'invite/s",
-    "running": "En cours",
     "runningHint": "Requêtes que le moteur décode en ce moment.",
     "runningRequestsHint": "Requêtes que le moteur a prises et n'a pas terminées. Un moteur qui produit une image, un clip, une phrase ou une chanson à la fois peut aussi y compter celles qui attendent leur tour.",
-    "queued": "En file",
     "queuedHint": "Requêtes acceptées mais pas encore lancées. Une file profonde est le signe le plus clair que le modèle est saturé.",
-    "kvCache": "Cache KV",
     "kvCacheHint": "Le remplissage du cache KV. Près de 100 %, le moteur commence à préempter.",
-    "finished": "Terminées",
-    "finishedHint": "Requêtes terminées depuis le dernier démarrage du moteur, quelle qu'en soit l'issue. La requête de mise en chauffe que le moteur s'envoie n'est pas comptée. Un cumul, pas un débit.",
+    "finished": "Requêtes terminées",
+    "finishedHint": "Requêtes terminées depuis le dernier démarrage du moteur, quelle qu'en soit l'issue. Un cumul, pas un débit.",
     "preemptions": "Préemptions",
     "preemptionsHint": "Requêtes évincées puis relancées depuis le dernier démarrage du moteur. Cumulé, pas un débit.",
-    "sampleCount": {
-      "one": "{count} échantillon, toutes les {seconds} s",
-      "other": "{count} échantillons, toutes les {seconds} s"
-    },
     "counterResets": {
       "one": "Les compteurs du moteur ont redémarré {count} fois dans cette fenêtre. Les débits de jetons sur ces intervalles sont inconnus plutôt que nuls : les courbes s'interrompent là.",
       "other": "Les compteurs du moteur ont redémarré {count} fois dans cette fenêtre. Les débits de jetons sur ces intervalles sont inconnus plutôt que nuls : les courbes s'interrompent là."
     },
     "volatileCaption": "Lu sur le point de terminaison /metrics du moteur et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre ; rien ici n'est écrit sur disque.",
-    "noPercentiles": "Les centiles de latence ne sont pas affichés : les deux moteurs publient des histogrammes et aucun centile pré-calculé, donc un p95 honnête demande que Prometheus interroge ce même point de terminaison."
+    "noPercentiles": "Les centiles de latence ne sont pas affichés : les deux moteurs publient des histogrammes et aucun centile pré-calculé, donc un p95 honnête demande que Prometheus interroge ce même point de terminaison.",
+    "promptTotal": "Jetons d'invite",
+    "outputTotal": "Jetons produits",
+    "sinceStart": "Depuis le démarrage du moteur",
+    "about": "À propos de ces chiffres",
+    "idle": {
+      "one": "Au repos : aucune requête depuis une minute.",
+      "other": "Au repos : aucune requête depuis {count} minutes."
+    }
   },
   "pressure": {
     "heading": "Pression",
@@ -427,8 +426,8 @@
     "noneYet": "Aucun échantillon de pression pour l'instant.",
     "unavailable": "Pression mémoire indisponible",
     "unreadable": "L'agent du nœud n'a pas répondu.",
-    "reclaimStallMs": "Temps de récupération directe (ms par minute)",
-    "compactionStallMs": "Temps de compaction (ms par minute)",
+    "reclaimStallMs": "Récupération directe (ms/min)",
+    "compactionStallMs": "Compactage (ms/min)",
     "stallsUnavailable": "Durées de blocage indisponibles : {reason}",
     "compactionUnavailable": "Le temps de compaction n'est pas mesuré : {reason}",
     "stallsDegraded": "Sonde de blocages dégradée : {reason}",
@@ -438,8 +437,7 @@
       "no_sample": "Aucun échantillon n'a encore été pris.",
       "agent_old": "L'agent du nœud est trop ancien pour signaler la pression. Mettez-le à jour.",
       "no_data": "Le nœud a répondu sans données de pression."
-    },
-    "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre."
+    }
   },
   "nodeEvents": {
     "heading": "Événements",
@@ -1427,7 +1425,8 @@
     "decisionClaim": "Le client demande à être remboursé.",
     "copyCurlDecision": "Copier un curl qui pose deux questions sur un message à cette exécution",
     "copyCurlDecisionTitle": "Copier un curl prêt à lancer : un choix et une question oui/non sur un message au support, avec des probabilités en réponse",
-    "copyCurlSongJobTitle": "Copier un extrait prêt à lancer : une tâche de chanson de 30 s lancée, suivie jusqu'à la fin et enregistrée dans song.wav (nécessite jq ; la première chanson charge les modèles et prend plus de temps)"
+    "copyCurlSongJobTitle": "Copier un extrait prêt à lancer : une tâche de chanson de 30 s lancée, suivie jusqu'à la fin et enregistrée dans song.wav (nécessite jq ; la première chanson charge les modèles et prend plus de temps)",
+    "details": "Détails"
   },
   "library": {
     "cacheUnreachable": "Injoignable",
@@ -1713,7 +1712,6 @@
     "hostAndDisk": "Mémoire hôte et disque",
     "diskFree": "{free} libres · {percent} % utilisés",
     "howToFix": "Comment corriger",
-    "interfaces": "Interfaces réseau",
     "agent": "Agent (nœud)",
     "colNode": "Nœud",
     "colState": "État",

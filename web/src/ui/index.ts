@@ -31,6 +31,9 @@ export type { NodeScopedDialogProps, NodePresenceLike, NodeScopeVerb } from "./N
 export { NodeState } from "./NodeState";
 export type { NodeCondition, NodeStateProps } from "./NodeState";
 
+export { READING, Stat, StatStrip } from "./StatStrip";
+export type { StatProps } from "./StatStrip";
+
 export { PageHeader } from "./PageHeader";
 export type { PageHeaderProps } from "./PageHeader";
 

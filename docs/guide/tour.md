@@ -32,7 +32,7 @@ One list of runs, under three pills: **Live** is what is still serving, **Finish
 
 A row is the name and *one* status badge; then the engine, the model, where its ranks landed and the port; then the throughput and first-token time from its latest benchmark, how long it has been serving (or when it ended and how long it lasted), and the actions as labelled buttons. While a change is being applied the badge says *Stopping…* or *Deleting*, because a run being torn down is still running until a node says otherwise.
 
-A run's name opens its page (`/jobs/:id`), with the actions in its header and three tabs. **Overview** has the figures, the resolved engine, image and container, the ranks when there are several or one is unhealthy, the engine's own metrics (requests running, queue depth, KV-cache use, preemptions) and the latest events. **Logs** is the log, streamed. **Events** is the run's stored timeline, so a run that finished before the page was opened still shows what happened. The metrics window is an hour of five-second samples, held in memory and gone on restart; retention is Prometheus's job.
+A run's name opens its page (`/jobs/:id`), with the actions in its header and three tabs. **Overview** opens with the figures and the engine's own metrics (requests running, queue depth, KV-cache use, tokens a second), then the resolved engine, image and container and the ranks when there are several or one is unhealthy, beside the latest events. **Logs** is the log, streamed. **Events** is the run's stored timeline, so a run that finished before the page was opened still shows what happened. The metrics window is an hour of five-second samples, held in memory and gone on restart; retention is Prometheus's job.
 
 ## Benchmarks
 
@@ -65,17 +65,18 @@ What is *running* on these nodes is on Runs; this page is about the nodes.
 A node's name opens its page (`/cluster/:id`), read top to bottom:
 
 - **The stat strip**: memory used of the total, cut by run; GPU utilization, temperature and power; the container runtime; and **Contiguous free**, how much free memory is in blocks of 2 MiB or more.
+- **Findings**, when there are any: what the health sweep and the fleet diagnostic say about this node.
 - **Charts** of each GPU's utilization and temperature since the page was opened (up to an hour, kept in the browser only).
-- **GPU**: clocks against their maxima, the performance state, ECC, energy, the PCIe link and the driver, where NVML answers. A throttle fault is a chip here and a line in Findings.
 - **Pressure**: memory pressure and reclaim stalls over the last hour.
-- **Events**: what the host reported, GPU Xid errors and throttling, OOM kills, reclaim stalls, RDMA registration failures.
-- **Doctor history**, opened on request.
-- **GPU processes** beside the disks. A process names the run holding it; anything else is *untracked*.
-- **Fabric ports** beside **Findings**, what the health sweep and the fleet diagnostic say about this node.
+- **GPU processes**. A process names the run holding it; anything else is *untracked*.
+- **Host memory and disk**.
+- **GPU**: clocks against their maxima, the performance state, ECC, energy, the PCIe link and the driver, where NVML answers. A throttle fault is a chip here and a line in Findings.
+- **Fabric ports**, with the node's interfaces.
 - **Helper**: each of the privileged helper's units and its state.
 - **Schedulable**: off keeps new runs off this node and leaves the ones already on it alone. The server refuses to switch off the last node that takes runs, and says why beside the switch.
 - **Internet**: whether the node reaches the Hugging Face Hub and the image registries, with **Check now**.
-- **Doctor**: **Run checks** logs into the node, so it runs only when asked.
+- **Doctor**: **Run checks** logs into the node, so it runs only when asked. **Show history** lists what it found and repaired before.
+- **Events**: what the host reported, GPU Xid errors and throttling, OOM kills, reclaim stalls, RDMA registration failures.
 
 Three things the page is careful about:
 
