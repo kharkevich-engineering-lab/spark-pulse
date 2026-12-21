@@ -627,6 +627,8 @@ def note_bundle_pushed(node: Any) -> None:
 
 _node_locks: dict[str, threading.Lock] = {}
 _passes_running: set[str] = set()
+#: Nodes whose helper an operator is reinstalling over SSH right now.
+_reinstalling: set[str] = set()
 
 
 def _node_lock(node_id: str) -> threading.Lock:
@@ -639,12 +641,27 @@ def claim_helper(node_id: str) -> Callable[[], None] | None:
     reinstalls it over SSH: the release to call when done, or ``None`` when an
     update (or another reinstall) is running."""
     lock = _node_lock(node_id)
-    return lock.release if lock.acquire(blocking=False) else None
+    if not lock.acquire(blocking=False):
+        return None
+    with _lock:
+        _reinstalling.add(node_id)
+
+    def release() -> None:
+        with _lock:
+            _reinstalling.discard(node_id)
+        lock.release()
+
+    return release
 
 
 def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
     """:func:`_update_helper` under the node's own lock: the sweep, the update
-    route's pass and a retry never decide and push for one node at once."""
+    route's pass and a retry never decide and push for one node at once. A node
+    whose helper an operator is reinstalling is left to the next pass, so one
+    slow login does not hold up the helpers of every node after it."""
+    with _lock:
+        if node.id in _reinstalling:
+            return {"node_id": node.id, "state": "pending", "pushed": False}
     with _node_lock(node.id):
         return _update_helper(node, repush=repush)
 
@@ -903,6 +920,7 @@ def reset() -> None:
             table.clear()
         _passes_running.clear()
         _node_locks.clear()
+        _reinstalling.clear()
         for keyed in (_restaged, _current_for, _repushed, _reported_unavailable):
             keyed.clear()
 

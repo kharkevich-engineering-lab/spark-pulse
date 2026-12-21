@@ -29,7 +29,7 @@ function helper(state: HelperUnitState, currency: HelperUnit["currency"] = "curr
     detail: "",
     currency,
   });
-  return { units: [unit("SERVE"), unit("ACTIONS"), unit("CACHES")], reason: "", install_command: "" };
+  return { units: [unit("SERVE"), unit("ACTIONS"), unit("CACHES")], reason: "" };
 }
 
 const result = (over: Partial<HelperInstallResult> = {}): HelperInstallResult => ({
