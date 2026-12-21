@@ -1,5 +1,6 @@
-import { HealthHistoryChart, type HealthSeries } from "@/components/HealthHistoryChart";
+import { DRAW_MIN_SAMPLES, HealthHistoryChart, type HealthSeries } from "@/components/HealthHistoryChart";
 import { useI18n, type Translator } from "@/lib/i18n";
+import { InfoTip, Section } from "@/ui";
 import type { EngineMetricsWindow, EngineMetricSample } from "@/lib/types";
 
 /**
@@ -23,13 +24,9 @@ import type { EngineMetricsWindow, EngineMetricSample } from "@/lib/types";
  *   carries no value and the chart breaks and shades the interval.
  */
 
-/** Two samples is the least that can be drawn as a line. */
-const MIN_SAMPLES = 2;
-
 interface EngineMetricsPanelProps {
   window: EngineMetricsWindow | null;
   loading?: boolean;
-  className?: string;
 }
 
 /** Epoch seconds from the backend; the chart's axis is milliseconds. */
@@ -52,6 +49,29 @@ function resetBreaks(samples: EngineMetricSample[]): number[] {
   return samples.filter((s) => s.counter_reset).map((s) => s.t * 1000);
 }
 
+/** Whether the engine counts tokens. An image server counts requests only: it
+ *  has no KV cache and nothing to preempt. */
+function countsTokens(s: EngineMetricSample | undefined): boolean {
+  return !s || (s.completed_total ?? null) === null || s.prompt_tokens_total !== null || s.generation_tokens_total !== null;
+}
+
+/** Whether anything was asked of the engine in this window. The prompt rate
+ *  counts only for an engine that counts no requests: SGLang's own health
+ *  checks move its prompt counter by a token now and then. */
+export function wasBusy(samples: EngineMetricSample[]): boolean {
+  const finished = samples.map((s) => s.completed_total ?? null).filter((n): n is number => n !== null);
+  return (
+    samples.some((s) => (s.running ?? 0) > 0 || (s.waiting ?? 0) > 0 || (s.generation_tokens_per_second ?? 0) > 0) ||
+    finished.some((n) => n !== finished[0]) ||
+    (finished.length === 0 && samples.some((s) => (s.prompt_tokens_per_second ?? 0) > 0))
+  );
+}
+
+/** Whether any reading in the window says something of the engine's requests. */
+export function reportsRequests(samples: EngineMetricSample[]): boolean {
+  return samples.some((s) => [s.running, s.waiting, s.completed_total, s.generation_tokens_per_second].some((n) => n != null));
+}
+
 export function engineSeries(window: EngineMetricsWindow, t: Translator["t"]): HealthSeries[] {
   const s = window.samples;
   const breaks = resetBreaks(s);
@@ -59,13 +79,15 @@ export function engineSeries(window: EngineMetricsWindow, t: Translator["t"]): H
     {
       label: t("engineMetrics.requestsRunning"),
       unit: "",
-      color: "var(--color-primary)",
+      // A request counter is not decoding anything, and vLLM-Omni's gauge is
+      // every job it has accepted: the hint says what the figure can mean.
+      hint: t(countsTokens(s[s.length - 1]) ? "engineMetrics.runningHint" : "engineMetrics.runningRequestsHint"),
       samples: points(s, (x) => x.running),
     },
     {
       label: t("engineMetrics.queueDepth"),
       unit: "",
-      color: "var(--color-warning)",
+      hint: t("engineMetrics.queuedHint"),
       samples: points(s, (x) => x.waiting),
     },
     {
@@ -73,95 +95,47 @@ export function engineSeries(window: EngineMetricsWindow, t: Translator["t"]): H
       // change of unit, not of value.
       label: t("engineMetrics.kvUsed"),
       unit: "%",
-      color: "var(--color-success)",
+      max: 100,
+      hint: t("engineMetrics.kvCacheHint"),
       samples: points(s, (x) => x.kv_fraction, 100),
     },
     {
       label: t("engineMetrics.outputTokens"),
       unit: "",
-      color: "var(--color-primary)",
       samples: points(s, (x) => x.generation_tokens_per_second),
       breaks,
     },
     {
       label: t("engineMetrics.promptTokens"),
       unit: "",
-      color: "var(--color-text-muted)",
       samples: points(s, (x) => x.prompt_tokens_per_second),
       breaks,
     },
   ].filter((series) => series.samples.length > 0);
 }
 
-/** The newest value of each gauge — the "is it struggling right now" row. */
-function LiveGauges({ latest }: { latest: EngineMetricSample }) {
-  const { t } = useI18n();
-  // An engine that counts requests rather than tokens — an image server — has
-  // no KV cache and nothing to preempt. Two cells that could only ever read
-  // "—" are left out for it, and what it does publish takes their place.
-  const finished = latest.completed_total ?? null;
-  const countsTokens =
-    finished === null || latest.prompt_tokens_total !== null || latest.generation_tokens_total !== null;
-  const cells: { label: string; value: string; title: string }[] = [
-    {
-      label: t("engineMetrics.running"),
-      value: latest.running === null ? "—" : String(latest.running),
-      // A request counter is not decoding anything, and vLLM-Omni's gauge is
-      // every job it has accepted: the hint says what the figure can mean.
-      title: t(countsTokens ? "engineMetrics.runningHint" : "engineMetrics.runningRequestsHint"),
-    },
-    {
-      label: t("engineMetrics.queued"),
-      value: latest.waiting === null ? "—" : String(latest.waiting),
-      title: t("engineMetrics.queuedHint"),
-    },
-    ...(finished === null
-      ? []
-      : [
-          {
-            label: t("engineMetrics.finished"),
-            value: String(finished),
-            title: t("engineMetrics.finishedHint"),
-          },
-        ]),
-    ...(countsTokens ? tokenCells(latest, t) : []),
-  ];
-  return <GaugeGrid cells={cells} />;
-}
-
-/** The two cells only an engine with a KV cache can fill. */
-function tokenCells(latest: EngineMetricSample, t: Translator["t"]) {
-  return [
-    {
-      label: t("engineMetrics.kvCache"),
-      value:
-        latest.kv_fraction === null
-          ? "—"
-          : `${(latest.kv_fraction * 100).toFixed(1)}%`,
-      title: t("engineMetrics.kvCacheHint"),
-    },
-    {
-      label: t("engineMetrics.preemptions"),
-      value:
-        latest.preemptions_total === null ? "—" : String(latest.preemptions_total),
-      title: t("engineMetrics.preemptionsHint"),
-    },
-  ];
-}
-
-function GaugeGrid({ cells }: { cells: { label: string; value: string; title: string }[] }) {
+/** What the engine has done since it started: counters, not rates. */
+function Totals({ latest }: { latest: EngineMetricSample }) {
+  const { t, language } = useI18n();
+  const count = (n: number) =>
+    new Intl.NumberFormat(language, { maximumFractionDigits: 1, notation: n >= 100_000 ? "compact" : "standard" }).format(n);
+  const items = [
+    { label: t("engineMetrics.finished"), value: latest.completed_total, title: t("engineMetrics.finishedHint") },
+    { label: t("engineMetrics.promptTotal"), value: latest.prompt_tokens_total },
+    { label: t("engineMetrics.outputTotal"), value: latest.generation_tokens_total },
+    { label: t("engineMetrics.preemptions"), value: latest.preemptions_total, title: t("engineMetrics.preemptionsHint") },
+  ].filter((i): i is typeof i & { value: number } => i.value != null);
+  if (items.length === 0) return null;
   return (
-    <div
-      className="grid gap-2 text-sm"
-      style={{ gridTemplateColumns: "repeat(auto-fill, minmax(8rem, 1fr))" }}
-    >
-      {cells.map((cell) => (
-        <div key={cell.label} className="p-2 rounded bg-bg" title={cell.title}>
-          <span className="text-text-muted text-xs">{cell.label}</span>
-          <p className="font-mono">{cell.value}</p>
+    <dl className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[12.5px]" data-testid="engine-metrics-totals">
+      <dt className="text-muted">{t("engineMetrics.sinceStart")}</dt>
+      {items.map((i) => (
+        <div key={i.label} className="flex items-baseline gap-1.5" title={i.title}>
+          <dt className="text-muted">{i.label}</dt>
+          <dd className="font-mono tabular-nums">{count(i.value)}</dd>
         </div>
       ))}
-    </div>
+    </dl>
   );
 }
 
@@ -179,65 +153,50 @@ function Unavailable({ window: w }: { window: EngineMetricsWindow }) {
   );
 }
 
-export default function EngineMetricsPanel({
-  window: w,
-  loading = false,
-  className = "",
-}: EngineMetricsPanelProps) {
+export default function EngineMetricsPanel({ window: w, loading = false }: EngineMetricsPanelProps) {
   const { t, plural } = useI18n();
-  if (!w) {
-    return (
-      <div className={`text-xs text-text-muted ${className}`}>
-        {loading ? t("engineMetrics.reading") : t("engineMetrics.noneYet")}
-      </div>
-    );
-  }
-
-  if (!w.available) {
-    return (
-      <div className={className}>
-        <Unavailable window={w} />
-      </div>
-    );
-  }
-
-  const latest = w.samples[w.samples.length - 1];
-  const series = engineSeries(w, t);
-  const resets = w.samples.filter((s) => s.counter_reset).length;
+  const samples = w?.available ? w.samples : [];
+  const latest = samples[samples.length - 1];
+  const resets = samples.filter((s) => s.counter_reset).length;
+  // A window with no request in it is one sentence, not five flat lines.
+  // It is said only of an engine that reports its requests, and of a minute or
+  // more: a missing reading is unknown, and twenty quiet seconds are not idle.
+  const minutes = latest ? Math.floor((latest.t - samples[0].t) / 60) : 0;
+  const idle = samples.length >= DRAW_MIN_SAMPLES && minutes >= 1 && reportsRequests(samples) && !wasBusy(samples);
 
   return (
-    <div className={`space-y-3 ${className}`}>
-      <div className="flex items-baseline justify-between gap-3">
-        <h4 className="text-sm font-semibold">{t("engineMetrics.heading")}</h4>
-        <span className="text-xs text-text-muted">
-          {plural("engineMetrics.sampleCount", w.samples.length, {
-            seconds: w.sample_interval_seconds,
-          })}
-        </span>
-      </div>
-
-      {latest && <LiveGauges latest={latest} />}
-
-      {resets > 0 && (
-        <p
-          data-testid="engine-metrics-reset"
-          className="text-xs text-warning"
-        >
-          {plural("engineMetrics.counterResets", resets)}
-        </p>
-      )}
-
-      {w.samples.length < MIN_SAMPLES ? (
-        <p className="text-xs text-text-muted">{t("engineMetrics.oneSample")}</p>
+    <Section
+      title={t("engineMetrics.heading")}
+      actions={
+        <InfoTip label={t("engineMetrics.about")}>
+          <span className="block">{t("engineMetrics.volatileCaption")}</span>
+          <span className="mt-2 block">{t("engineMetrics.noPercentiles")}</span>
+        </InfoTip>
+      }
+      className="overflow-visible"
+      data-testid="engine-metrics"
+    >
+      {!w ? (
+        <p className="text-[12.5px] text-muted">{loading ? t("engineMetrics.reading") : t("engineMetrics.noneYet")}</p>
+      ) : !w.available ? (
+        <Unavailable window={w} />
       ) : (
-        <HealthHistoryChart
-          title={t("engineMetrics.recentLoad")}
-          caption={t("engineMetrics.volatileCaption")}
-          series={series}
-        />
+        <div className="space-y-4">
+          {resets > 0 && (
+            <p data-testid="engine-metrics-reset" className="text-[12.5px] text-warning">
+              {plural("engineMetrics.counterResets", resets)}
+            </p>
+          )}
+          {idle ? (
+            <p data-testid="engine-metrics-idle" className="text-[14px]">
+              {plural("engineMetrics.idle", minutes)}
+            </p>
+          ) : (
+            <HealthHistoryChart series={engineSeries(w, t)} />
+          )}
+          {latest && <Totals latest={latest} />}
+        </div>
       )}
-
-      <p className="text-[13px] text-muted">{t("engineMetrics.noPercentiles")}</p>
-    </div>
+    </Section>
   );
 }

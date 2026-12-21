@@ -18,6 +18,7 @@ import {
   listCustomMods,
   saveCustomModFiles,
 } from "@/lib/api";
+import { useCopy } from "@/hooks/useCopy";
 import { useQuery } from "@/hooks/useQuery";
 import type { CustomModInfo, ModDetail, ModFileMap, ModSummary } from "@/lib/types";
 import {
@@ -80,7 +81,8 @@ function ModDrawer({ modId, onClose }: { modId: string; onClose: () => void }) {
   const [detail, setDetail] = useState<ModDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const { state: copyState, copy } = useCopy();
+  const copied = copyState === "copied";
 
   useEffect(() => {
     setLoading(true);
@@ -93,9 +95,7 @@ function ModDrawer({ modId, onClose }: { modId: string; onClose: () => void }) {
 
   const copyScript = async () => {
     if (!detail?.script) return;
-    await navigator.clipboard.writeText(detail.script);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    await copy(detail.script);
   };
 
   return (
@@ -145,7 +145,7 @@ function ModDrawer({ modId, onClose }: { modId: string; onClose: () => void }) {
                 className="flex items-center gap-1.5 text-[12px] text-muted transition-colors hover:text-text"
               >
                 {copied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
-                {copied ? t("common.copied") : t("common.copy")}
+                {copied ? t("common.copied") : copyState === "failed" ? t("common.copyFailed") : t("common.copy")}
               </button>
             </div>
             <pre className="overflow-x-auto whitespace-pre rounded-md border border-line bg-bg p-4 font-mono text-[12px] leading-relaxed">

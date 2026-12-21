@@ -52,33 +52,30 @@ export function pressureSeries(w: NodeSignalsWindow, t: Translator["t"]): Health
     {
       label: t("pressure.someAvg10"),
       unit: "%",
-      color: "var(--color-warning)",
+      max: 100,
       samples: points(s, (x) => x.psi_some_avg10),
     },
     {
       label: t("pressure.fullAvg10"),
       unit: "%",
-      color: "var(--color-danger)",
+      max: 100,
       samples: points(s, (x) => x.psi_full_avg10),
     },
     {
       label: t("pressure.reclaimStalls"),
       unit: "",
-      color: "var(--color-primary)",
       samples: points(s, (x) => x.reclaim_stalls_per_minute),
       breaks,
     },
     {
       label: t("pressure.reclaimStallMs"),
-      unit: "ms",
-      color: "var(--color-danger)",
+      unit: "",
       samples: points(s, (x) => x.reclaim_stall_ms_per_min ?? null),
       breaks,
     },
     {
       label: t("pressure.compactionStallMs"),
-      unit: "ms",
-      color: "var(--color-info)",
+      unit: "",
       samples: points(s, (x) => x.compaction_stall_ms_per_min ?? null),
       breaks,
     },
@@ -116,7 +113,7 @@ export default function NodePressure({ window: w, loading = false }: NodePressur
         </div>
       )}
       {series.length > 0 && (
-        <HealthHistoryChart bare series={series} caption={t("pressure.volatileCaption")} />
+        <HealthHistoryChart series={series} />
       )}
       {!reason && w.stalls && !w.stalls.available && (
         <p data-testid="node-stalls-unavailable" className="text-[12.5px] text-muted">

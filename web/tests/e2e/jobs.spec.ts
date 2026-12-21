@@ -171,18 +171,15 @@ test("shows the engine's own metrics for a running run", async ({ page, request 
   await gotoPage(page, "/jobs");
   const row = await openRun(page, deployment.id);
 
-  // Up to one backend sweep plus one UI poll before the first window arrives.
-  await expect(row.getByText("Queued", { exact: true })).toBeVisible({ timeout: 20_000 });
-  await expect(row.getByText("KV cache", { exact: true })).toBeVisible();
+  // A chart needs four samples: three backend sweeps and one UI poll.
+  await expect(row.getByText("Queue depth", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(row.getByText("KV cache used", { exact: true })).toBeVisible();
   await expect(row.getByText("Preemptions", { exact: true })).toBeVisible();
 
   // The window is memory only, and the page says so rather than implying that
-  // anything here survives a restart of the control plane. The caption sits on
-  // the chart, and a chart needs two samples — so this is one sampler sweep
-  // and one UI poll further out than the gauges above.
-  await expect(row.getByText(/Restarting Spark Pulse loses this window/)).toBeVisible({
-    timeout: 20_000,
-  });
+  // anything here survives a restart of the control plane.
+  await row.getByRole("button", { name: "About these figures" }).click();
+  await expect(row.getByText(/Restarting Spark Pulse loses this window/)).toBeVisible();
   // And it says why it shows no percentile, rather than inventing one from a
   // histogram bucket.
   await expect(row.getByText(/Latency percentiles are not shown/)).toBeVisible();

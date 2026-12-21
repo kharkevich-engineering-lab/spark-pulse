@@ -72,7 +72,9 @@ export function DetailHeader({ backTo, backLabel, title, badge, subtitle, action
         {backLabel}
       </Link>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <div className="min-w-0 flex-1">
+        {/* The basis sends the buttons to a row of their own on a phone, rather
+            than squeezing the title and its chips into what they leave. */}
+        <div className="min-w-0 flex-[1_1_280px]">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
             <h1 className="min-w-0 break-words text-[20px] font-bold leading-tight tracking-[-0.02em]">{title}</h1>
             {badge}

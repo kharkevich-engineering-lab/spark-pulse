@@ -2,13 +2,13 @@
  *
  * It was a panel beside the node list, then five tabs — and every tab left
  * most of a wide screen empty, one half-width card beside nothing. A node is
- * one page now, read top to bottom: a strip of what it reports right now, its
- * GPU history side by side, the processes holding it beside its disks, its
- * cables beside what is wrong with it, and the doctor last, run on request.
- * A row with only one thing in it gives that thing the whole width.
+ * one page now, read top to bottom: a strip of what it reports right now, what
+ * is wrong with it, its GPU history and memory pressure across the page, then
+ * two columns — processes, the doctor and its links beside its disks, GPU and
+ * helper — and last what its host reported.
  */
 
-import { Children, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Globe, RefreshCw, Server, Stethoscope } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
@@ -20,9 +20,8 @@ import { useGpuHistory } from "@/hooks/useGpuHistory";
 import { useSharedNodeHealth } from "@/hooks/useNodeHealth";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
-import { cn } from "@/lib/utils";
 import type { ClusterNode, FabricResponse, NodeHelper, NodeFinding, NodeOutbound, NodeSignalsWindow, NodeStats } from "@/lib/types";
-import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadge, Section, Spinner, Skeleton, Toggle } from "@/ui";
+import { Button, DetailHeader, EmptyState, ErrorLine, InfoTip, NodeState as NodeStateBadge, Section, Spinner, Skeleton, Toggle } from "@/ui";
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
 import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
@@ -34,24 +33,6 @@ import NodeSweep, { sweepProblems, sweepSpeaks } from "@/components/nodes/NodeSw
 import NodeRole from "@/components/nodes/NodeRole";
 import HelperChip from "@/components/nodes/HelperChip";
 import NodeGpu, { gpuThrottleFindings } from "@/components/nodes/NodeGpu";
-
-/** Two things side by side at a wide width, or the one that is there across
- *  all of it — never a half-width section beside a hole. */
-function Row({ wide = false, children }: { wide?: boolean; children: React.ReactNode }) {
-  const present = Children.toArray(children).filter(Boolean);
-  if (present.length === 0) return null;
-  return (
-    <div
-      className={cn(
-        "grid items-start gap-3",
-        present.length > 1 &&
-          (wide ? "min-[1100px]:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]" : "min-[1100px]:grid-cols-2"),
-      )}
-    >
-      {present}
-    </div>
-  );
-}
 
 /** The agent's stale window: twice its ten-minute interval. */
 const REACH_STALE_MS = 20 * 60 * 1000;
@@ -178,7 +159,7 @@ export default function NodeDetailPage() {
   const [findings, setFindings] = useState<NodeFinding[]>([]);
   // One connection: the deployments hook already holds the stream the sweep's
   // frames arrive on.
-  const { health, refetch: refetchHealth } = useSharedNodeHealth(id, nodeHealth);
+  const { health, loading: healthLoading, refetch: refetchHealth } = useSharedNodeHealth(id, nodeHealth);
   const [fabric, setFabric] = useState<FabricResponse | null>(null);
   const [fabricError, setFabricError] = useState<string | null>(null);
   // The helper is one cheap read of what the node's agent finds.
@@ -190,6 +171,7 @@ export default function NodeDetailPage() {
   // The doctor is asked when somebody asks: it logs into the machine.
   const [checksRun, setChecksRun] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const doctorRef = useRef<HTMLDivElement>(null);
 
   // The node's memory pressure, polled while the page is open. A missed poll
   // keeps the last window.
@@ -310,6 +292,31 @@ export default function NodeDetailPage() {
   const reachable = live?.reachable ?? false;
   const hasStorage = reachable && live !== undefined && (live.cpu.total > 0 || live.disk.length > 0);
 
+  const problems = nodeFindings.length + sweepProblems(health).length;
+  const interfaces = interfaceSummary(node);
+  const findingsSection = (
+    <Section title={t("nodesPage.findings")} meta={problems > 0 ? String(problems) : undefined}>
+      <NodeSweep
+        nodeId={node.id}
+        health={health}
+        onOpenDoctor={() => {
+          setChecksRun((n) => n + 1);
+          // The doctor is further down the page than the button that opens it.
+          doctorRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+        }}
+      />
+      {nodeFindings.length > 0 ? (
+        <div className="space-y-1.5" data-testid={`node-finding-${node.id}`}>
+          {nodeFindings.map((finding) => (
+            <FindingLine key={finding.code} finding={finding} />
+          ))}
+        </div>
+      ) : (
+        !sweepSpeaks(health) && <p className="text-[12.5px] text-muted">{t("nodesPage.noFindings")}</p>
+      )}
+    </Section>
+  );
+
   return (
     <div data-testid={`node-detail-${node.id}`}>
       <DetailHeader
@@ -332,97 +339,91 @@ export default function NodeDetailPage() {
       <ErrorLine>{actions.error}</ErrorLine>
 
       <div className="space-y-3">
-        <NodeStatStrip node={node} interfaces={interfaceSummary(node)} stats={live} layout={layout} loading={stats.loading} />
+        <NodeStatStrip node={node} stats={live} layout={layout} loading={stats.loading} />
+
+        {/* Something wrong is read first; nothing wrong is a line at the side. */}
+        {problems > 0 && findingsSection}
 
         {live && <NodeCharts stats={live} history={history} />}
 
-        {live && <NodeGpu stats={live} />}
-
-        <Section title={t("pressure.heading")}>
+        <Section
+          title={t("pressure.heading")}
+          className="overflow-visible"
+          actions={<InfoTip label={t("pressure.about")}>{t("pressure.volatileCaption")}</InfoTip>}
+        >
           <ErrorLine>{signalsError}</ErrorLine>
           <NodePressure window={signals} loading={signalsLoading} />
         </Section>
 
+        <div className="grid grid-cols-1 items-start gap-3 min-[1100px]:grid-cols-[minmax(0,5fr)_minmax(0,3fr)]">
+          <div className="min-w-0 space-y-3">
+            {live && reachable && <NodeProcesses stats={live} onChanged={stats.refresh} />}
+
+            <div ref={doctorRef} className="scroll-mt-16">
+              <Section
+                title={t("fleet.doctorSection")}
+                actions={
+                  <>
+                    <Button size="sm" variant="ghost" aria-expanded={historyOpen} onClick={() => setHistoryOpen((v) => !v)}>
+                      {historyOpen ? t("doctorHistory.hide") : t("doctorHistory.show")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      icon={checksRun > 0 ? RefreshCw : Stethoscope}
+                      onClick={() => setChecksRun((n) => n + 1)}
+                    >
+                      {checksRun > 0 ? t("nodesPage.runChecksAgain") : t("nodesPage.runChecks")}
+                    </Button>
+                  </>
+                }
+              >
+                {checksRun > 0 ? (
+                  <NodeDoctor key={checksRun} node={node} onChanged={reload} onDiagnosed={refetchHelper} />
+                ) : (
+                  <p className="text-[12.5px] text-muted">{t("nodesPage.checksIdle")}</p>
+                )}
+                {historyOpen && (
+                  <div className="mt-4 border-t border-line pt-4">
+                    <h3 className="mb-2 text-[13px]">{t("doctorHistory.heading")}</h3>
+                    <NodeDoctorHistory nodeId={node.id} refreshKey={checksRun} />
+                  </div>
+                )}
+              </Section>
+            </div>
+
+            <Section
+              title={t("fleet.fabricPorts")}
+              description={interfaces === "—" ? undefined : <span className="break-words font-mono">{interfaces}</span>}
+            >
+              <ErrorLine>{fabricError}</ErrorLine>
+              {fabric || fabricError ? (
+                <NodeFabricPorts
+                  node={fabric?.nodes.find((n) => n.node_id === node.id)}
+                  plan={fabric?.plan?.nodes.find((n) => n.node_id === node.id)}
+                />
+              ) : (
+                <Spinner size="sm" label={t("common.loading")} />
+              )}
+            </Section>
+
+            <NodeReach key={node.id} node={node} />
+            <NodeScheduling node={node} onChanged={reload} />
+          </div>
+
+          <div className="min-w-0 space-y-3">
+            {/* Not before the sweep has answered: "nothing found" would be a guess. */}
+            {problems === 0 && !healthLoading && findingsSection}
+            {live && hasStorage && <NodeStorage stats={live} />}
+            {live && <NodeGpu stats={live} />}
+            <Section title={t("helper.title")}>
+              <HelperChip node={node} helper={helper} error={helperError} />
+            </Section>
+          </div>
+        </div>
+
+        {/* A table with a sentence in every row: it needs the page's width. */}
         <Section title={t("nodeEvents.heading")}>
           <NodeEvents nodeId={node.id} />
-        </Section>
-
-        <Section
-          title={t("doctorHistory.heading")}
-          actions={
-            <Button size="sm" aria-expanded={historyOpen} onClick={() => setHistoryOpen((v) => !v)}>
-              {historyOpen ? t("doctorHistory.hide") : t("doctorHistory.show")}
-            </Button>
-          }
-        >
-          {historyOpen && <NodeDoctorHistory nodeId={node.id} refreshKey={checksRun} />}
-        </Section>
-
-        {live && reachable && (
-          <Row wide>
-            <NodeProcesses stats={live} onChanged={stats.refresh} />
-            {hasStorage && <NodeStorage stats={live} />}
-          </Row>
-        )}
-
-        <Row>
-          <Section title={t("fleet.fabricPorts")}>
-            <ErrorLine>{fabricError}</ErrorLine>
-            {fabric || fabricError ? (
-              <NodeFabricPorts
-                node={fabric?.nodes.find((n) => n.node_id === node.id)}
-                plan={fabric?.plan?.nodes.find((n) => n.node_id === node.id)}
-              />
-            ) : (
-              <Spinner size="sm" label={t("common.loading")} />
-            )}
-          </Section>
-          <Section
-            title={t("nodesPage.findings")}
-            meta={
-              nodeFindings.length + sweepProblems(health).length > 0
-                ? String(nodeFindings.length + sweepProblems(health).length)
-                : undefined
-            }
-          >
-            <NodeSweep nodeId={node.id} health={health} onOpenDoctor={() => setChecksRun((n) => n + 1)} />
-            {nodeFindings.length > 0 ? (
-              <div className="space-y-1.5" data-testid={`node-finding-${node.id}`}>
-                {nodeFindings.map((finding) => (
-                  <FindingLine key={finding.code} finding={finding} />
-                ))}
-              </div>
-            ) : (
-              !sweepSpeaks(health) && <p className="text-[12.5px] text-muted">{t("nodesPage.noFindings")}</p>
-            )}
-          </Section>
-        </Row>
-
-        <Section title={t("helper.title")}>
-          <HelperChip node={node} helper={helper} error={helperError} />
-        </Section>
-
-        <NodeScheduling node={node} onChanged={reload} />
-
-        <NodeReach key={node.id} node={node} />
-
-        <Section
-          title={t("fleet.doctorSection")}
-          actions={
-            <Button
-              size="sm"
-              icon={checksRun > 0 ? RefreshCw : Stethoscope}
-              onClick={() => setChecksRun((n) => n + 1)}
-            >
-              {checksRun > 0 ? t("nodesPage.runChecksAgain") : t("nodesPage.runChecks")}
-            </Button>
-          }
-        >
-          {checksRun > 0 ? (
-            <NodeDoctor key={checksRun} node={node} onChanged={reload} onDiagnosed={refetchHelper} />
-          ) : (
-            <p className="text-[12.5px] text-muted">{t("nodesPage.checksIdle")}</p>
-          )}
         </Section>
       </div>
 

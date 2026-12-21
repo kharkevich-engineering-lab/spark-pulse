@@ -30,6 +30,7 @@
 
 import { Link } from "react-router-dom";
 import { useState } from "react";
+import { useCopy } from "@/hooks/useCopy";
 import { useI18n } from "@/lib/i18n";
 import { runBenchmark } from "@/lib/api";
 import { Button, ErrorLine, Field, Input, Modal, Select } from "@/ui";
@@ -63,7 +64,7 @@ export interface BenchmarkLauncherProps {
 }
 
 export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = true, tool }: BenchmarkLauncherProps) {
-  const [copied, setCopied] = useState(false);
+  const { state: copyState, copy } = useCopy();
   const { t } = useI18n();
   const [types, setTypes] = useState<string[]>(DEFAULT_TYPES);
   const [contextLength, setContextLength] = useState(DEFAULT_CONTEXT);
@@ -213,18 +214,13 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
             <p>{t("benchmarking.toolMissing")}</p>
             <button
               type="button"
-              onClick={() => {
-                void navigator.clipboard?.writeText(missing.install).then(() => {
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1800);
-                });
-              }}
+              onClick={() => void copy(missing.install)}
               aria-label={t("benchmarking.copyInstall", { command: missing.install })}
               className="block w-full rounded-sm border border-line bg-bg px-3 py-2 text-left font-mono text-[13px] text-text hover:border-blue2"
             >
-              {copied ? t("benchmarking.installCopied") : missing.install}
+              {copyState === "copied" ? t("benchmarking.installCopied") : missing.install}
             </button>
-            <p className="text-[13px] text-muted">{t("benchmarking.toolMissingHint")}</p>
+            <p className="text-[13px] text-muted">{copyState === "failed" ? t("common.copyFailed") : t("benchmarking.toolMissingHint")}</p>
           </div>
         )}
         {!enabled && (

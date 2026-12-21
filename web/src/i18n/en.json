@@ -31,6 +31,7 @@
     "yes": "yes",
     "copy": "Copy",
     "copied": "Copied",
+    "copyFailed": "Could not copy",
     "disable": "Disable",
     "enable": "Enable"
   },
@@ -232,15 +233,11 @@
     "transferFirst": "{moved} has to transfer to {nodes} before this starts"
   },
   "health": {
-    "notEnoughHistory": "Not enough history yet",
-    "collecting": "Collecting…",
-    "title": "Health history",
     "nothingYet": "Nothing has arrived on the stream since this page was opened.",
     "samplesSoFar": {
       "one": "{count} of {needed} samples so far; the line starts once there is a shape to show.",
       "other": "{count} of {needed} samples so far; the line starts once there is a shape to show."
     },
-    "nowLowPeak": "now {now} · low {low} · peak {peak}",
     "now": "now {value}",
     "samplesOver": {
       "one": "{count} sample over the last {span}",
@@ -253,7 +250,10 @@
     "gapsNoMeasurement": {
       "one": "{count} gap with no measurement",
       "other": "{count} gaps with no measurement"
-    }
+    },
+    "lowPeak": "low {low} · peak {peak}",
+    "ago": "{span} ago",
+    "nowLabel": "now"
   },
   "cluster": {
     "heading": "Nodes"
@@ -387,36 +387,35 @@
     "unavailable": "Engine metrics unavailable",
     "unreadable": "The engine published nothing this build could read.",
     "heading": "Engine metrics",
-    "recentLoad": "Recent load",
     "reading": "Reading the engine's metrics…",
     "noneYet": "No engine metrics yet.",
-    "oneSample": "One sample so far — a second is needed before a rate or a line exists.",
     "requestsRunning": "Requests running",
     "queueDepth": "Queue depth",
     "kvUsed": "KV cache used",
     "outputTokens": "Output tokens/s",
     "promptTokens": "Prompt tokens/s",
-    "running": "Running",
     "runningHint": "Requests the engine is decoding right now.",
     "runningRequestsHint": "Requests the engine has taken and not finished. An engine that makes one picture, clip, phrase or song at a time may count the ones waiting their turn here as well.",
-    "queued": "Queued",
     "queuedHint": "Requests accepted but not yet running. A deep queue is the clearest sign the model is saturated.",
-    "kvCache": "KV cache",
     "kvCacheHint": "How full the KV cache is. Near 100% the engine starts preempting.",
-    "finished": "Finished",
-    "finishedHint": "Requests finished since the engine last started, whatever their outcome. The warm-up request an engine sends itself is not counted. Cumulative, not a rate.",
+    "finished": "Requests finished",
+    "finishedHint": "Requests finished since the engine last started, whatever their outcome. Cumulative, not a rate.",
     "preemptions": "Preemptions",
     "preemptionsHint": "Requests evicted and restarted since the engine last started. Cumulative, not a rate.",
-    "sampleCount": {
-      "one": "{count} sample, every {seconds}s",
-      "other": "{count} samples, every {seconds}s"
-    },
     "counterResets": {
       "one": "The engine's counters restarted {count} time in this window. Token rates across those intervals are unknown rather than zero, so the lines break there.",
       "other": "The engine's counters restarted {count} times in this window. Token rates across those intervals are unknown rather than zero, so the lines break there."
     },
     "volatileCaption": "Read from the engine's own /metrics endpoint and held in the control plane's memory only. Restarting Spark Pulse loses this window; nothing here is written to disk.",
-    "noPercentiles": "Latency percentiles are not shown: both engines publish histograms and no pre-computed percentile, so an honest p95 needs Prometheus querying this same endpoint."
+    "noPercentiles": "Latency percentiles are not shown: both engines publish histograms and no pre-computed percentile, so an honest p95 needs Prometheus querying this same endpoint.",
+    "promptTotal": "Prompt tokens",
+    "outputTotal": "Output tokens",
+    "sinceStart": "Since the engine started",
+    "about": "About these figures",
+    "idle": {
+      "one": "Idle: no requests in the last minute.",
+      "other": "Idle: no requests in the last {count} minutes."
+    }
   },
   "pressure": {
     "heading": "Pressure",
@@ -427,8 +426,8 @@
     "noneYet": "No pressure samples yet.",
     "unavailable": "Memory pressure unavailable",
     "unreadable": "The node's agent did not answer.",
-    "reclaimStallMs": "Direct reclaim time (ms per minute)",
-    "compactionStallMs": "Compaction time (ms per minute)",
+    "reclaimStallMs": "Direct reclaim (ms/min)",
+    "compactionStallMs": "Compaction (ms/min)",
     "stallsUnavailable": "Stall times unavailable: {reason}",
     "compactionUnavailable": "Compaction time is not measured: {reason}",
     "stallsDegraded": "Stall probe degraded: {reason}",
@@ -439,6 +438,7 @@
       "agent_old": "The node's agent is too old to report pressure. Update it.",
       "no_data": "The node answered with no pressure data."
     },
+    "about": "About these figures",
     "volatileCaption": "Read from the node's /proc and held in the control plane's memory only. Restarting Spark Pulse loses this window."
   },
   "nodeEvents": {
@@ -1427,7 +1427,8 @@
     "decisionClaim": "The customer is asking for money back.",
     "copyCurlDecision": "Copy a curl that asks this run two questions about a message",
     "copyCurlDecisionTitle": "Copy a ready-to-run curl: a choice and a yes/no question about one support message, answered with probabilities",
-    "copyCurlSongJobTitle": "Copy a ready-to-run snippet: a 30 s song job released, polled until it is done and saved as song.wav (needs jq; the first song loads the models and takes longer)"
+    "copyCurlSongJobTitle": "Copy a ready-to-run snippet: a 30 s song job released, polled until it is done and saved as song.wav (needs jq; the first song loads the models and takes longer)",
+    "details": "Details"
   },
   "library": {
     "cacheUnreachable": "Could not ask",
@@ -1713,7 +1714,6 @@
     "hostAndDisk": "Host memory and disk",
     "diskFree": "{free} free · {percent}% used",
     "howToFix": "How to fix",
-    "interfaces": "Interfaces",
     "agent": "Agent",
     "colNode": "Node",
     "colState": "State",

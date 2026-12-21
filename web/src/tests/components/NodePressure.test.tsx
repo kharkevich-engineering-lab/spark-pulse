@@ -136,11 +136,11 @@ describe("NodePressure", () => {
       ),
     });
     const labels = pressureSeries(w, T).map((s) => s.label);
-    expect(labels).toContain("Direct reclaim time (ms per minute)");
-    expect(labels).toContain("Compaction time (ms per minute)");
+    expect(labels).toContain("Direct reclaim (ms/min)");
+    expect(labels).toContain("Compaction (ms/min)");
     // A node without the probe has no such series, and the page says why.
     const off = win({ stalls: { available: false, reason: "this kernel has no BTF" } });
-    expect(pressureSeries(off, T).map((s) => s.label)).not.toContain("Compaction time (ms per minute)");
+    expect(pressureSeries(off, T).map((s) => s.label)).not.toContain("Compaction (ms/min)");
     render(<NodePressure window={off} />);
     expect(screen.getByTestId("node-stalls-unavailable")).toHaveTextContent(
       "Stall times unavailable: this kernel has no BTF",

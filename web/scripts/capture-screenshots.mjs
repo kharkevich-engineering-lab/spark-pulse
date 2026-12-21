@@ -73,6 +73,8 @@ const SHOTS = [
     path: "/cluster",
     settle: "[data-testid=node-registry]",
     expand: '[data-testid=node-registry] a[href^="/cluster/"]',
+    // The GPU charts start with the page and need four samples.
+    ready: '[role=img][aria-label^="GPU utilization"]',
     fullPage: true,
   },
   // The Library pages, each its own shot: a reader looking for "where are my
@@ -127,6 +129,7 @@ for (const shot of SHOTS) {
     if (shot.expand) {
       await page.click(shot.expand);
       await page.waitForTimeout(1_200);
+      if (shot.ready) await page.waitForSelector(shot.ready, { timeout: 40_000 });
     }
     // Long enough for the fade-ins every card runs on mount, and for the
     // second render when a page's slower query lands.

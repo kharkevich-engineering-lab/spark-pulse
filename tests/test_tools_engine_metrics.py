@@ -275,7 +275,48 @@ class TestNames:
         assert reading.completed_total == 1.0
         assert reading.generation_tokens_total is None
 
-    def test_a_language_engine_reports_no_finished_requests(self):
+    def test_sglang_tokens_are_read_while_they_are_made(self):
+        """`generation_tokens_total` moves only when a request finishes, so a
+        long answer read as 0 tokens/s and then as one false spike."""
+
+        def scrape(decode, compute, finished):
+            return em.parse_prometheus_text(
+                'sglang:num_running_reqs{tp_rank="0"} 1.0\n'
+                f'sglang:prompt_tokens_total{{is_streaming="true"}} {finished}\n'
+                f'sglang:generation_tokens_total{{is_streaming="true"}} {finished}\n'
+                f'sglang:realtime_tokens_total{{mode="prefill_compute"}} {compute}\n'
+                'sglang:realtime_tokens_total{mode="prefill_cache"} 100\n'
+                f'sglang:realtime_tokens_total{{mode="decode"}} {decode}\n'
+                'sglang:num_requests_total{is_streaming="true"} 7\n'
+            )
+
+        before = em.read_families(scrape(500, 20, 40), "sglang")
+        after = em.read_families(scrape(750, 70, 40), "sglang")
+        rated = em.with_rates(
+            em.Reading(**{**after.to_dict(), "t": 105.0}),
+            em.Reading(**{**before.to_dict(), "t": 100.0}),
+        )
+
+        assert after.prompt_tokens_total == 170.0
+        assert after.completed_total == 7.0
+        assert rated.generation_tokens_per_second == 50.0
+        assert rated.prompt_tokens_per_second == 10.0
+
+    def test_an_sglang_without_the_live_counter_reads_the_older_ones(self):
+        reading = em.read_families(em.parse_prometheus_text(SGLANG_BODY), "sglang")
+        assert reading.prompt_tokens_total == 90.0
+        assert reading.generation_tokens_total == 45.0
+
+    def test_a_vllm_run_counts_its_finished_requests(self):
+        text = (
+            "vllm:num_requests_running 0\n"
+            'vllm:request_success_total{finished_reason="stop"} 4\n'
+            'vllm:request_success_total{finished_reason="length"} 2\n'
+        )
+        reading = em.read_families(em.parse_prometheus_text(text), "vllm")
+        assert reading.completed_total == 6.0
+
+    def test_an_engine_that_counts_no_finished_requests_says_so(self):
         text = "vllm:num_requests_running 1\nvllm:prompt_tokens_total 10\n"
         reading = em.read_families(em.parse_prometheus_text(text), "vllm")
         assert reading.completed_total is None

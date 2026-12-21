@@ -26,9 +26,15 @@ differenced from its counters:
 | `running` | `vllm:num_requests_running` | `sglang:num_running_reqs` | `llamacpp:requests_processing` |
 | `waiting` | `vllm:num_requests_waiting` | `sglang:num_queue_reqs` | `llamacpp:requests_deferred` |
 | `kv_fraction` (0–1) | `vllm:kv_cache_usage_perc` (`gpu_cache_usage_perc` before v0.12.0) | `sglang:token_usage` | — |
-| `prompt_tokens_total` | `vllm:prompt_tokens_total` | `sglang:prompt_tokens_total` | `llamacpp:prompt_tokens_total` |
-| `generation_tokens_total` | `vllm:generation_tokens_total` | `sglang:generation_tokens_total` | `llamacpp:tokens_predicted_total` |
+| `prompt_tokens_total` | `vllm:prompt_tokens_total` | `sglang:realtime_tokens_total{mode="prefill_compute"}` + `{mode="prefill_cache"}` (`sglang:prompt_tokens_total` before it existed) | `llamacpp:prompt_tokens_total` |
+| `generation_tokens_total` | `vllm:generation_tokens_total` | `sglang:realtime_tokens_total{mode="decode"}` (`sglang:generation_tokens_total` before it existed) | `llamacpp:tokens_predicted_total` |
 | `preemptions_total` | `vllm:num_preemptions_total` | `sglang:num_retracted_reqs` | — |
+| `completed_total` | `vllm:request_success_total` | `sglang:num_requests_total` | — |
+
+SGLang's `prompt_tokens_total` and `generation_tokens_total` move only when a
+request *finishes*. Read off a running engine, a 900-token answer that took 20
+seconds was 0 tokens a second throughout and then all 900 in one interval.
+`realtime_tokens_total` moves while the tokens are made, so it is read first.
 
 llama-server publishes no KV-usage gauge and does not preempt, so two of the
 six have no name to map. They stay `None` rather than being read off a metric
@@ -55,14 +61,13 @@ not mean the same on both. SGLang Diffusion's is requests dispatched and not
 completed. vLLM-Omni's is every request it has accepted and not finished:
 four video jobs sent together read 4 while one is being made, and nothing it
 publishes at v0.34.0 counts the one executing, so the figure is passed on and
-the panel's hint says so. It is `null`
-for an engine that counts tokens. The names were read from the sources of
+the panel's hint says so. The names were read from the sources of
 SGLang v1.0.0 (`multimodal_gen/runtime/observability/metrics.py`) and
 vLLM-Omni v0.34.0 (`vllm_omni/metrics/`), not off a running instance. Nothing
 else is mapped: both publish latency only as histograms, vLLM-Omni's token
 counters are left alone because it is launched here for pictures, and there
 is no KV cache or preemption to report. For such a run the panel shows
-running, queued and finished, and leaves out the two cells it could never
+running, queued and finished, and leaves out the figures it could never
 fill.
 
 The audio kinds are read the same way, by engine:
@@ -85,13 +90,14 @@ The hint on "running" names pictures, clips, phrases and songs: an engine
 that makes one at a time may count the ones waiting their turn.
 
 `GET /api/deployments/{id}/metrics` returns the window (MCP
-`get_deployment_metrics`). A run's page, on its Overview tab, shows the newest reading as a row of gauges and the window behind them as
-sparklines.
+`get_deployment_metrics`). A run's page, on its Overview tab, shows one small chart per reading, headed by the newest value (the one under
+the pointer while a chart is hovered), and under them the counters since the engine started. A window nobody asked
+anything in is one sentence, *Idle: no requests in the last 60 minutes*, not five lines at zero.
 
 ## What is deliberately not collected
 
 **No persistence.** The window lives in one process and nowhere else.
-Restarting Spark Pulse loses it, and the UI says so on the chart rather than
+Restarting Spark Pulse loses it, and the UI says so behind the panel's tip rather than
 implying a history that survives. There is no database, no file, no retention
 policy, no migration and no corruption-recovery path — because there is nothing
 on disk to recover. If you want to know what happened last Tuesday, see
@@ -127,6 +133,10 @@ the chart breaks the line and shades the interval instead of drawing a cliff.
 timestamp, not its index. A silence — a browser reconnect, a sampler that could
 not reach the engine — is drawn as wide as it was long, with the stroke cut and
 the interval shaded. Nothing is interpolated across it.
+
+**A small change is drawn small.** The y axis starts at zero and ends at a round
+number above the peak, or at 100 for a percentage. Scaled to its own low and
+peak, 37.9 → 38 tokens a second was a cliff.
 
 ## When there is nothing to show
 

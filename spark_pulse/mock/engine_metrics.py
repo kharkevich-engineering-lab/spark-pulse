@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 from spark_pulse.tools.engine_metrics import (
+    Labelled as Labelled,
     ALL_METRICS as ALL_METRICS,
     AVAILABLE as AVAILABLE,
     REASON_DETAIL as REASON_DETAIL,
@@ -72,6 +73,9 @@ vllm:generation_tokens_total{{engine="0",model_name="{model}"}} {generation}
 # HELP vllm:num_preemptions_total Cumulative number of preemptions.
 # TYPE vllm:num_preemptions_total counter
 vllm:num_preemptions_total{{engine="0",model_name="{model}"}} {preemptions}
+# HELP vllm:request_success_total Count of successfully processed requests.
+# TYPE vllm:request_success_total counter
+vllm:request_success_total{{engine="0",finished_reason="stop",model_name="{model}"}} {finished}
 # HELP vllm:e2e_request_latency_seconds End-to-end request latency.
 # TYPE vllm:e2e_request_latency_seconds histogram
 vllm:e2e_request_latency_seconds_bucket{{le="1.0",model_name="{model}"}} 12
@@ -97,6 +101,7 @@ def render_vllm_body(tick: int, model: str = "sim/model") -> str:
         prompt=1000 + tick * 340,
         generation=500 + tick * 190,
         preemptions=tick // 20,
+        finished=tick // 2,
     )
 
 

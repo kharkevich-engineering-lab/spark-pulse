@@ -25,9 +25,9 @@ import { StatusBadge, Button, isSettling } from "@/ui";
 import { benchmarkKind, formatDuration, formatSize, servesChat } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 import ServesChip from "./ServesChip";
+import { useCopy } from "@/hooks/useCopy";
 import { isLiveRun } from "@/hooks/useDeployments";
 import { Check, Flame, Square, Terminal, Trash2, X } from "lucide-react";
-import { useState } from "react";
 import type { BenchmarkResult, Deployment } from "@/lib/types";
 import type { PullProgress } from "@/lib/operations";
 
@@ -284,21 +284,6 @@ export function shellQuote(text: string): string {
   return `'${text.replace(/'/g, "'\\''")}'`;
 }
 
-/** Copy `text`, and say on the control what happened for a moment. */
-function useCopy() {
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
-  const copy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setState("copied");
-    } catch {
-      setState("failed");
-    }
-    setTimeout(() => setState("idle"), 1800);
-  };
-  return { state, copy };
-}
-
 /** Label and tooltip of the copy button, per kind of run. */
 const CURL_LABELS: Record<CurlKind, [label: string, title: string]> = {
   chat: ["runs.copyCurl", "runs.copyCurlTitle"],
@@ -361,7 +346,7 @@ export function CurlExample({
  *  The whole chip is the button — a separate copy icon beside it was a second
  *  target for one action — and the answer is on the chip itself for a moment:
  *  it turns green and says "Copied to clipboard", where the operator is
- *  already looking. A clipboard that refuses (a non-secure origin) says so
+ *  already looking. A clipboard that refuses says so
  *  the same way, and the address stays selectable. */
 export function Endpoint({ url }: { url: string }) {
   const t = useT();

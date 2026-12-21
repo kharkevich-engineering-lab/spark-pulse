@@ -221,8 +221,21 @@ def parse_prometheus_text(text: str) -> dict[str, list[Series]]:
     return families
 
 
+@dataclass(frozen=True)
+class Labelled:
+    """A metric read only where ``label`` is one of ``values``."""
+
+    name: str
+    label: str
+    values: tuple[str, ...]
+
+
+#: One candidate name for a quantity: the whole metric, or some of its series.
+Name = str | Labelled
+
+
 def _first_present(
-    families: dict[str, list[Series]], names: Iterable[str]
+    families: dict[str, list[Series]], names: Iterable[Name]
 ) -> list[Series] | None:
     """The first of ``names`` the endpoint actually published.
 
@@ -232,13 +245,20 @@ def _first_present(
     adding them would double-count the same quantity.
     """
     for name in names:
-        series = families.get(name)
+        if isinstance(name, Labelled):
+            series = [
+                s
+                for s in families.get(name.name, [])
+                if s.labels.get(name.label) in name.values
+            ]
+        else:
+            series = families.get(name, [])
         if series:
             return series
     return None
 
 
-def _sum(families: dict[str, list[Series]], names: Iterable[str]) -> float | None:
+def _sum(families: dict[str, list[Series]], names: Iterable[Name]) -> float | None:
     """Total across label sets — right for counters and for request counts."""
     series = _first_present(families, names)
     if series is None:
@@ -248,7 +268,7 @@ def _sum(families: dict[str, list[Series]], names: Iterable[str]) -> float | Non
 
 def _sum_without(
     families: dict[str, list[Series]],
-    names: Iterable[str],
+    names: Iterable[Name],
     skip: Iterable[tuple[str, str]],
 ) -> float | None:
     """``_sum`` over the label sets that carry none of the ``skip`` pairs.
@@ -269,7 +289,7 @@ def _sum_without(
     )
 
 
-def _max(families: dict[str, list[Series]], names: Iterable[str]) -> float | None:
+def _max(families: dict[str, list[Series]], names: Iterable[Name]) -> float | None:
     """Highest across label sets — right for a fraction, which cannot be added."""
     series = _first_present(families, names)
     if series is None:
@@ -286,18 +306,17 @@ class MetricNames:
 
     Each field is a tuple of candidates, newest first, because both engines
     have renamed metrics inside the version range an operator can pin.
-    ``completed`` is the one an image server has in place of token counters:
-    requests finished since it started. Empty for the language engines, which
-    are read as they always were.
+    ``completed`` is requests finished since the engine started: the one count
+    an image server has in place of token counters.
     """
 
-    running: tuple[str, ...]
-    waiting: tuple[str, ...]
-    kv_fraction: tuple[str, ...]
-    prompt_tokens: tuple[str, ...]
-    generation_tokens: tuple[str, ...]
-    preemptions: tuple[str, ...]
-    completed: tuple[str, ...] = ()
+    running: tuple[Name, ...]
+    waiting: tuple[Name, ...]
+    kv_fraction: tuple[Name, ...]
+    prompt_tokens: tuple[Name, ...]
+    generation_tokens: tuple[Name, ...]
+    preemptions: tuple[Name, ...]
+    completed: tuple[Name, ...] = ()
     #: ``(label, value)`` pairs whose series are left out of ``completed``:
     #: requests the engine made itself, which nobody asked for.
     completed_skip: tuple[tuple[str, str], ...] = ()
@@ -313,17 +332,32 @@ VLLM_METRICS = MetricNames(
     prompt_tokens=("vllm:prompt_tokens_total",),
     generation_tokens=("vllm:generation_tokens_total",),
     preemptions=("vllm:num_preemptions_total",),
+    completed=("vllm:request_success_total",),
 )
 
 #: SGLang. ``token_usage`` is its fraction-shaped KV gauge, and a *retracted*
 #: request is its name for what vLLM calls a preemption.
+#: ``prompt_tokens_total`` and ``generation_tokens_total`` move only when a
+#: request *finishes*: a rate differenced from them reads 0 for the whole of an
+#: answer and then its every token in one interval. ``realtime_tokens_total``
+#: moves while tokens are made, so it is read first; the others are what an
+#: image from before it existed has.
 SGLANG_METRICS = MetricNames(
     running=("sglang:num_running_reqs",),
     waiting=("sglang:num_queue_reqs",),
     kv_fraction=("sglang:token_usage",),
-    prompt_tokens=("sglang:prompt_tokens_total",),
-    generation_tokens=("sglang:generation_tokens_total",),
+    prompt_tokens=(
+        Labelled(
+            "sglang:realtime_tokens_total", "mode", ("prefill_compute", "prefill_cache")
+        ),
+        "sglang:prompt_tokens_total",
+    ),
+    generation_tokens=(
+        Labelled("sglang:realtime_tokens_total", "mode", ("decode",)),
+        "sglang:generation_tokens_total",
+    ),
     preemptions=("sglang:num_retracted_reqs",),
+    completed=("sglang:num_requests_total",),
 )
 
 #: llama.cpp, which publishes under ``llamacpp:`` and counts different things.
@@ -431,8 +465,7 @@ class Reading:
     prompt_tokens_total: float | None = None
     generation_tokens_total: float | None = None
     preemptions_total: float | None = None
-    #: Requests finished since the engine started. Published by the image
-    #: engines only; ``None`` for an engine that counts tokens instead.
+    #: Requests finished since the engine started.
     completed_total: float | None = None
     prompt_tokens_per_second: float | None = None
     generation_tokens_per_second: float | None = None

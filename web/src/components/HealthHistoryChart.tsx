@@ -1,13 +1,8 @@
-/** The health history sparklines.
- *
- * There was a `HealthBadge` at the top of this file: a coloured dot with a word
- * beside it, whose four states a row cast out of the deployment's own status
- * with three `as any`s. Its one caller put it *next to* `StatusBadge`, so every
- * row said its status twice in two vocabularies. The badge is gone and
- * `StatusBadge` is the one status; the chart, which nothing duplicates, stays.
- */
+/** Small charts of recent readings: one series each, on its own axis. */
 
+import { useState } from "react";
 import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 
 // ── Health History Chart ─────────────────────────────────────────────────────
 //
@@ -35,8 +30,11 @@ export interface HealthSeries {
   label: string;
   /** Rendered straight after the number: "%", "°C", "" for a count. */
   unit: string;
-  /** Any CSS colour; the page passes its theme variables. */
-  color: string;
+  /** What the figure means, on hover. */
+  hint?: string;
+  /** The least the axis reaches: 100 for a share of something, so 12% is
+   *  drawn low rather than filling the plot. A higher reading extends it. */
+  max?: number;
   samples: HealthSample[];
   /**
    * Instants the line must not be drawn *into*, on top of the gaps inferred
@@ -50,16 +48,9 @@ export interface HealthSeries {
 
 interface HealthHistoryChartProps {
   series: HealthSeries[];
-  /** Heading above the sparklines. */
-  title?: string;
-  /** One line saying where the numbers came from and how long they last. */
-  caption?: string;
   className?: string;
-  /** Inside a panel section that already names it: no frame, no heading, and
-   *  a one-line placeholder rather than a dashed box. */
-  bare?: boolean;
-  /** One series in a section that already names it: a taller line, and no
-   *  label of its own beside the figures. */
+  /** One series in a section that already names it: a taller plot, and no
+   *  label of its own. */
   tall?: boolean;
 }
 
@@ -123,6 +114,41 @@ function xFor(t: number, first: number, spanMs: number): number {
   return spanMs === 0 ? 0 : ((t - first) / spanMs) * VIEW_W;
 }
 
+/** The axis top for a peak: the next round number at or above it. */
+export function axisTop(peak: number, atLeast = 0): number {
+  const wanted = Math.max(peak, atLeast);
+  if (wanted <= 0) return 1;
+  const magnitude = 10 ** Math.floor(Math.log10(wanted));
+  const step = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((n) => n * magnitude >= wanted * 0.9999) ?? 10;
+  return step * magnitude;
+}
+
+const FLOOR = VIEW_H - VIEW_PAD;
+
+/** The stretches of line between gaps, as view-box points.
+ *
+ * The axis starts at zero and ends at `top`. It used to run from the series'
+ * own low to its own peak, which drew 37.9 → 38 tok/s as a cliff and a steady
+ * zero as a line across the middle: the shape said nothing about the size. */
+function stretches(samples: HealthSample[], breaks: number[], top: number): [number, number][][] {
+  if (samples.length < MIN_SAMPLES) return [];
+  const first = samples[0].t;
+  const spanMs = samples[samples.length - 1].t - first;
+  const broken = new Set(sparklineBreaks(samples, breaks));
+  const out: [number, number][][] = [];
+  samples.forEach((s, i) => {
+    if (i === 0 || broken.has(i)) out.push([]);
+    const share = Math.max(0, Math.min(1, s.value / top));
+    out[out.length - 1].push([xFor(s.t, first, spanMs), FLOOR - share * (FLOOR - VIEW_PAD)]);
+  });
+  return out;
+}
+
+const line = (points: [number, number][]) =>
+  points.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(2)},${y.toFixed(2)}`).join(" ");
+
+const peakOf = (samples: HealthSample[]) => Math.max(...samples.map((s) => s.value));
+
 /**
  * The polyline for one series, spaced by time and broken at every gap.
  *
@@ -130,27 +156,27 @@ function xFor(t: number, first: number, spanMs: number): number {
  * the x of every point is its own timestamp, so the width of the hole is the
  * length of the silence.
  */
-export function sparklinePath(samples: HealthSample[], breaks: number[] = []): string {
-  if (samples.length < MIN_SAMPLES) return "";
-  const values = samples.map((s) => s.value);
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  // A flat series has no range to scale against; draw it down the middle
-  // rather than dividing by zero or pinning it to the floor.
-  const span = max - min;
-  const mid = VIEW_H / 2;
-  const usable = VIEW_H - VIEW_PAD * 2;
-  const first = samples[0].t;
-  const spanMs = samples[samples.length - 1].t - first;
-  const broken = new Set(sparklineBreaks(samples, breaks));
-  return samples
-    .map((s, i) => {
-      const x = xFor(s.t, first, spanMs);
-      const y = span === 0 ? mid : VIEW_H - VIEW_PAD - ((s.value - min) / span) * usable;
-      const move = i === 0 || broken.has(i);
-      return `${move ? "M" : "L"}${x.toFixed(2)},${y.toFixed(2)}`;
-    })
+export function sparklinePath(samples: HealthSample[], breaks: number[] = [], top = axisTop(peakOf(samples))): string {
+  return stretches(samples, breaks, top).map(line).join(" ");
+}
+
+/** The wash under the line, closed down to zero and cut at the same gaps. */
+export function sparklineArea(samples: HealthSample[], breaks: number[] = [], top = axisTop(peakOf(samples))): string {
+  return stretches(samples, breaks, top)
+    .filter((points) => points.length > 1)
+    .map((points) => `${line(points)} L${points[points.length - 1][0].toFixed(2)},${FLOOR} L${points[0][0].toFixed(2)},${FLOOR} Z`)
     .join(" ");
+}
+
+/** The sample nearest a position along the plot, 0 at its left, 1 at its right. */
+export function nearestSample(samples: HealthSample[], share: number): number {
+  const first = samples[0].t;
+  const at = first + share * (samples[samples.length - 1].t - first);
+  let best = 0;
+  samples.forEach((s, i) => {
+    if (Math.abs(s.t - at) < Math.abs(samples[best].t - at)) best = i;
+  });
+  return best;
 }
 
 /** The x extent of each gap, so it can be shaded rather than merely absent. */
@@ -177,134 +203,140 @@ function formatSpan(ms: number): string {
   return `${Math.round(ms / 360_000) / 10} h`;
 }
 
-function formatValue(value: number, unit: string): string {
-  const rounded = Math.round(value * 10) / 10;
-  return `${rounded}${unit}`;
+function formatValue(value: number, unit: string, language: string): string {
+  const big = Math.abs(value) >= 10_000;
+  return `${new Intl.NumberFormat(language, {
+    maximumFractionDigits: 1,
+    notation: big ? "compact" : "standard",
+  }).format(value)}${unit}`;
 }
 
 function Sparkline({ series, tall = false }: { series: HealthSeries; tall?: boolean }) {
-  const { t, plural } = useI18n();
-  const values = series.samples.map((s) => s.value);
+  const { t, plural, language } = useI18n();
+  // The reading under the pointer. It takes the place of the latest one in the
+  // figure above the plot, where the reader is already looking.
+  const [held, setHeld] = useState<number | null>(null);
+  const { samples, unit } = series;
+  const show = (value: number) => formatValue(value, unit, language);
+  const values = samples.map((s) => s.value);
   const latest = values[values.length - 1];
-  const low = Math.min(...values);
   const peak = Math.max(...values);
-  const spanMs = series.samples[series.samples.length - 1].t - series.samples[0].t;
+  const low = Math.min(...values);
+  const top = axisTop(peak, series.max);
+  const spanMs = samples[samples.length - 1].t - samples[0].t;
   const span = formatSpan(spanMs);
-  const bands = sparklineGapBands(series.samples, series.breaks);
-  const gapNote =
-    bands.length === 0 ? "" : `, ${plural("health.gapsMeasured", bands.length)}`;
+  const bands = sparklineGapBands(samples, series.breaks);
+  const gapNote = bands.length === 0 ? "" : `, ${plural("health.gapsMeasured", bands.length)}`;
+  const point = held === null ? null : samples[Math.min(held, samples.length - 1)];
 
   return (
-    <div className="space-y-1">
-      <div className={`flex items-baseline gap-3 text-xs ${tall ? "justify-end" : "justify-between"}`}>
-        {!tall && <span className="font-medium">{series.label}</span>}
-        <span className="text-text-muted font-mono">
-          {t("health.nowLowPeak", {
-            now: formatValue(latest, series.unit),
-            low: formatValue(low, series.unit),
-            peak: formatValue(peak, series.unit),
-          })}
+    <div className="flex min-w-0 flex-col" title={series.hint}>
+      {!tall && <p className="text-[12.5px] text-muted">{series.label}</p>}
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <span className="font-mono text-[18px] tabular-nums" data-testid="sparkline-value">
+          {show(point ? point.value : latest)}
+        </span>
+        <span className="font-mono text-[12px] tabular-nums text-muted">
+          {t("health.lowPeak", { low: show(low), peak: show(peak) })}
         </span>
       </div>
-      <svg
-        viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-        preserveAspectRatio="none"
-        className={tall ? "w-full h-24" : "w-full h-10"}
-        role="img"
-        aria-label={`${series.label}, ${plural("health.samplesOver", series.samples.length, {
-          span,
-        })}, ${t("health.now", { value: formatValue(latest, series.unit) })}${gapNote}`}
+      <div
+        data-testid="sparkline-plot"
+        className={cn("mt-auto pt-1.5", tall ? "h-24" : "h-16")}
+        onPointerMove={(e) => {
+          const box = e.currentTarget.getBoundingClientRect();
+          if (box.width > 0) setHeld(nearestSample(samples, (e.clientX - box.left) / box.width));
+        }}
+        onPointerLeave={() => setHeld(null)}
       >
-        {bands.map((band, i) => (
-          <rect
-            key={i}
-            data-testid="sparkline-gap"
-            x={band.x}
-            y={0}
-            width={band.width}
-            height={VIEW_H}
-            fill="var(--color-text-muted)"
-            opacity="0.12"
+        <svg
+          viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
+          preserveAspectRatio="none"
+          className="h-full w-full text-primary"
+          role="img"
+          aria-label={`${series.label}, ${plural("health.samplesOver", samples.length, { span })}, ${t("health.now", {
+            value: show(latest),
+          })}${gapNote}`}
+        >
+          {bands.map((band, i) => (
+            <rect
+              key={i}
+              data-testid="sparkline-gap"
+              x={band.x}
+              y={0}
+              width={band.width}
+              height={VIEW_H}
+              fill="var(--color-text-muted)"
+              opacity="0.12"
+            />
+          ))}
+          <path d={sparklineArea(samples, series.breaks, top)} fill="currentColor" opacity="0.14" />
+          <line x1={0} x2={VIEW_W} y1={FLOOR} y2={FLOOR} stroke="var(--line)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+          <path
+            d={sparklinePath(samples, series.breaks, top)}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            vectorEffect="non-scaling-stroke"
           />
-        ))}
-        <path
-          d={sparklinePath(series.samples, series.breaks)}
-          fill="none"
-          stroke={series.color}
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          vectorEffect="non-scaling-stroke"
-        />
-      </svg>
-      <p className="text-[13px] text-muted">
-        {plural("health.samplesOver", series.samples.length, { span })}
-        {bands.length > 0 && ` · ${plural("health.gapsNoMeasurement", bands.length)}`}
+          {point && (
+            <line
+              data-testid="sparkline-crosshair"
+              x1={xFor(point.t, samples[0].t, spanMs)}
+              x2={xFor(point.t, samples[0].t, spanMs)}
+              y1={0}
+              y2={VIEW_H}
+              stroke="var(--color-text-muted)"
+              strokeWidth="1"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+        </svg>
+      </div>
+      <p className="mt-1 flex justify-between gap-2 text-[11.5px] text-muted">
+        <span>{point ? new Date(point.t).toLocaleTimeString(language) : t("health.ago", { span })}</span>
+        {bands.length > 0 && <span>{plural("health.gapsNoMeasurement", bands.length)}</span>}
+        <span>{t("health.nowLabel")}</span>
       </p>
     </div>
   );
 }
 
-export function HealthHistoryChart({
-  series,
-  title,
-  caption,
-  className = "",
-  bare = false,
-  tall = false,
-}: HealthHistoryChartProps) {
+/** Columns by how many charts there are, so a row is never left with a hole:
+ *  the odd one out takes the width that remains. Static classes, because
+ *  Tailwind reads them out of the source. */
+function columnsFor(count: number): string {
+  if (count >= 5)
+    return "@[300px]:grid-cols-2 @[300px]:[&>*:last-child:nth-child(odd)]:col-span-2 @[900px]:grid-cols-5 @[900px]:[&>*:last-child:nth-child(odd)]:col-span-1";
+  if (count === 4) return "@[300px]:grid-cols-2 @[820px]:grid-cols-4";
+  if (count === 3) return "@[640px]:grid-cols-3";
+  if (count === 2) return "@[300px]:grid-cols-2";
+  return "";
+}
+
+export function HealthHistoryChart({ series, className, tall = false }: HealthHistoryChartProps) {
   const { t, plural } = useI18n();
   const drawable = series.filter((s) => s.samples.length >= DRAW_MIN_SAMPLES);
   const collected = series.reduce((most, s) => Math.max(most, s.samples.length), 0);
 
-  if (drawable.length === 0 && bare) {
+  if (drawable.length === 0) {
     return (
-      <p className={`text-[12.5px] text-muted ${className}`}>
+      <p className={cn("text-[12.5px] text-muted", className)}>
         {collected === 0
           ? t("health.nothingYet")
           : plural("health.samplesSoFar", collected, { needed: DRAW_MIN_SAMPLES })}
       </p>
     );
   }
-
-  if (drawable.length === 0) {
-    return (
-      <div
-        className={`p-6 rounded-md border border-dashed border-border flex flex-col items-center justify-center text-center ${className}`}
-      >
-        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-text-muted mb-2">
-          <path d="M3 3v18h18" strokeLinecap="round" strokeLinejoin="round" />
-          <path d="M7 16l4-8 4 4 4-6" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <span className="text-sm text-text-muted">{t(collected === 0 ? "health.notEnoughHistory" : "health.collecting")}</span>
-        <span className="text-[13px] text-muted mt-1">
-          {collected === 0
-            ? t("health.nothingYet")
-            : plural("health.samplesSoFar", collected, { needed: DRAW_MIN_SAMPLES })}
-        </span>
-      </div>
-    );
-  }
-
-  if (bare) {
-    return (
-      <div className={`@container grid grid-cols-1 gap-4 @[560px]:grid-cols-2 ${className}`}>
+  // The container is the wrapper: a container query never applies to the
+  // element that declares the container.
+  return (
+    <div className={cn("@container", className)}>
+      <div className={cn("grid grid-cols-1 gap-x-5 gap-y-5", columnsFor(drawable.length))}>
         {drawable.map((s) => (
           <Sparkline key={s.label} series={s} tall={tall} />
-        ))}
-      </div>
-    );
-  }
-
-  return (
-    <div className={`@container rounded-sm border border-border p-4 space-y-4 ${className}`}>
-      <div>
-        <h4 className="text-sm font-semibold">{title ?? t("health.title")}</h4>
-        {caption && <p className="text-xs text-text-muted mt-0.5">{caption}</p>}
-      </div>
-      <div className="grid grid-cols-1 gap-4 @[560px]:grid-cols-2 @[960px]:grid-cols-3">
-        {drawable.map((s) => (
-          <Sparkline key={s.label} series={s} />
         ))}
       </div>
     </div>
