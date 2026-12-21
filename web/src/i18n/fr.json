@@ -437,7 +437,9 @@
       "no_sample": "Aucun échantillon n'a encore été pris.",
       "agent_old": "L'agent du nœud est trop ancien pour signaler la pression. Mettez-le à jour.",
       "no_data": "Le nœud a répondu sans données de pression."
-    }
+    },
+    "about": "À propos de ces chiffres",
+    "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre."
   },
   "nodeEvents": {
     "heading": "Événements",

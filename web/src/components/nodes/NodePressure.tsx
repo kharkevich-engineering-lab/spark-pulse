@@ -52,11 +52,13 @@ export function pressureSeries(w: NodeSignalsWindow, t: Translator["t"]): Health
     {
       label: t("pressure.someAvg10"),
       unit: "%",
+      max: 100,
       samples: points(s, (x) => x.psi_some_avg10),
     },
     {
       label: t("pressure.fullAvg10"),
       unit: "%",
+      max: 100,
       samples: points(s, (x) => x.psi_full_avg10),
     },
     {

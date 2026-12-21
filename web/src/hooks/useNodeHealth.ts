@@ -62,7 +62,7 @@ export function useNodeHealthChanged(onChange: (nodeId: string) => void): void {
 
 function useHealthRead(id: string) {
   const read = useCallback(() => fetchNodeHealth(id), [id]);
-  const { data, refetch } = useQuery<NodeHealth>(read);
+  const { data, loading, refetch } = useQuery<NodeHealth>(read);
   const onChange = useCallback(
     (nodeId: string) => {
       if (nodeId === id) refetch();
@@ -71,7 +71,8 @@ function useHealthRead(id: string) {
   );
   // A node's reading carries its id, so a page that moves to another node never
   // shows the last one's findings under the new heading.
-  return { health: data && data.node_id === id ? data : null, refetch, onChange };
+  const health = data && data.node_id === id ? data : null;
+  return { health, loading: loading && health === null, refetch, onChange };
 }
 
 export function useNodeHealth(id: string): { health: NodeHealth | null; refetch: () => void } {
@@ -84,10 +85,10 @@ export function useNodeHealth(id: string): { health: NodeHealth | null; refetch:
 export function useSharedNodeHealth(
   id: string,
   feed: NodeHealthFeed,
-): { health: NodeHealth | null; refetch: () => void } {
-  const { health, refetch, onChange } = useHealthRead(id);
+): { health: NodeHealth | null; loading: boolean; refetch: () => void } {
+  const { health, loading, refetch, onChange } = useHealthRead(id);
   useEffect(() => feed.subscribe(onChange), [feed, onChange]);
-  return { health, refetch };
+  return { health, loading, refetch };
 }
 
 export default useNodeHealth;

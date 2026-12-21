@@ -10,9 +10,18 @@ export type CopyState = "idle" | "copied" | "failed";
 export function useCopy() {
   const [state, setState] = useState<CopyState>("idle");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearTimeout(timer.current);
+    };
+  }, []);
   const copy = useCallback(async (text: string) => {
     const done = await copyText(text);
+    // A dialog may have closed while the clipboard was asked.
+    if (!mounted.current) return done;
     clearTimeout(timer.current);
     setState(done ? "copied" : "failed");
     timer.current = setTimeout(() => setState("idle"), SAID_FOR_MS);
