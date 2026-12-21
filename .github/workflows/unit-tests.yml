@@ -484,6 +484,47 @@ jobs:
           path: spark_pulse/agent/bin/spark-pulse-agent-${{ matrix.target }}
           if-no-files-found: error
 
+  # The agent on a Mac (#516): built, signed ad hoc and tested where it runs.
+  rust-agent-macos:
+    name: Build and test the node agent on macOS
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+          components: clippy
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            agent/target
+            .agent-build-cache
+          key: cargo-macos-${{ hashFiles('agent/Cargo.lock') }}
+          restore-keys: cargo-macos-
+      - name: Install protoc
+        run: brew install protobuf
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+        working-directory: agent
+      - name: Run Rust tests
+        run: cargo test
+        working-directory: agent
+      - name: Build
+        run: TARGET=aarch64-apple-darwin ./scripts/build-agent.sh
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: spark-pulse-agent-aarch64-apple-darwin
+          path: spark_pulse/agent/bin/spark-pulse-agent-aarch64-apple-darwin
+          if-no-files-found: error
+
   # The helper's BPF programs (#255), compiled once here (the object is the
   # same for every architecture) and handed to the jobs that build the helper.
   helper-ebpf:

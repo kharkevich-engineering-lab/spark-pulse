@@ -47,7 +47,7 @@ The rest of `scripts/` builds and checks the node side, and is what CI runs:
 
 | Script | What it does |
 |---|---|
-| `build-agent.sh` | Builds the static musl agent for `TARGET` (default `aarch64-unknown-linux-musl`) in a podman or docker container, natively only, into `spark_pulse/agent/bin/`. |
+| `build-agent.sh` | Builds the static musl agent for `TARGET` (default `aarch64-unknown-linux-musl`) in a podman or docker container, natively only, into `spark_pulse/agent/bin/`. `TARGET=aarch64-apple-darwin` builds the Mac's agent on a Mac with cargo and `protoc`, no container, signed ad hoc unless `CODESIGN_IDENTITY` names a certificate. |
 | `build-helper.sh` | Builds the glibc helper on `ubuntu:22.04` for `TARGET` (default `aarch64-unknown-linux-gnu`), then runs `check-helper-binary.sh` on it. |
 | `build-helper-ebpf.sh` | Compiles the helper's BPF objects into `helper/ebpf/prebuilt/`. |
 | `check-helper-binary.sh` | Fails on a `GLIBC_` symbol above 2.35 or a `libnvidia-ml`/`libbpf` `NEEDED` entry. |

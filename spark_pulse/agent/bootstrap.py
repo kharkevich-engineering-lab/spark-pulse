@@ -88,7 +88,7 @@ from spark_pulse.agent.bootstrap_transport import (
     keypair_from_private_pem,
 )
 from spark_pulse.agent.bundle import (
-    TARGETS,
+    ALL_TARGETS,
     VERIFY_COMMAND,
     AgentBundle,
     MissingAgentBinary,
@@ -1154,7 +1154,7 @@ def _agent_target(
     return (
         (bundle.target if bundle is not None else "")
         or target
-        or target_for_machine(caps.machine)
+        or target_for_machine(caps.machine, caps.system)
     )
 
 
@@ -1636,12 +1636,12 @@ async def _place_agent(
         converge_on = _converge_or_refuse(server, existing, paths, report)
 
     if bundle is None:
-        target = target or target_for_machine(caps.machine)
+        target = target or target_for_machine(caps.machine, caps.system)
         if not target:
             raise MissingAgentBinary(
                 f"{caps.hostname or 'this node'} is {caps.machine or 'of an unknown architecture'}"
                 f", and spark-pulse ships an agent only for "
-                f"{', '.join(sorted(TARGETS))}; nothing was installed"
+                f"{', '.join(sorted(ALL_TARGETS))}; nothing was installed"
             )
         bundle = build_bundle(target=target, cache_dir=server.directory / "bundles")
     report.bundle = {
@@ -1871,7 +1871,7 @@ async def install_sudoers_dropins(
     enrolment. Raises :class:`BootstrapError` when it could not.
     """
     if bundle is None:
-        target = target_for_machine(caps.machine)
+        target = target_for_machine(caps.machine, caps.system)
         if not target:
             raise MissingAgentBinary(
                 f"{caps.machine or 'an unknown architecture'} has no shipped agent "
@@ -2207,7 +2207,7 @@ async def _tear_down_agent(
             )
 
         if bundle is None:
-            target = target_for_machine(caps.machine)
+            target = target_for_machine(caps.machine, caps.system)
             if not target:
                 raise MissingAgentBinary(
                     f"{caps.hostname or 'this node'} is "

@@ -167,6 +167,8 @@ class SimulatedNode(FaultInjectors):
         #: What ``uname -m`` answers: the architecture the installer picks the
         #: agent binary for (#170).
         machine: str = "aarch64",
+        #: What ``uname -s`` answers.
+        system: str = "Linux",
         host_key_blob: bytes | None = None,
         reachable: bool = True,
         permit_root_login: str = "prohibit-password",
@@ -210,6 +212,7 @@ class SimulatedNode(FaultInjectors):
         self.root.mkdir(parents=True, exist_ok=True)
         self.hostname = hostname or host.replace(".", "-")
         self.machine = machine
+        self.system = system
         self.users = users or {}
         self.host_key_blob = host_key_blob or f"ssh-ed25519-blob-{host}".encode()
         self.reachable = reachable
@@ -733,7 +736,7 @@ class SimulatedSession:
     async def _cmd_uname(self, parts, stdin, as_root) -> RunResult:
         if parts[1:] == ["-m"]:
             return RunResult(0, self.node.machine + "\n", "")
-        return RunResult(0, "Linux\n", "")
+        return RunResult(0, self.node.system + "\n", "")
 
     async def _cmd_hostname(self, parts, stdin, as_root) -> RunResult:
         return RunResult(0, self.node.hostname + "\n", "")

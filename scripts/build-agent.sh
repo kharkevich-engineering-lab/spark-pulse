@@ -23,6 +23,34 @@ ENGINE="${CONTAINER_ENGINE:-}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/spark_pulse/agent/bin"
 
+# A Mac's agent (#516) is built on a Mac, with no container: there is no macOS
+# image to build it in. CODESIGN_IDENTITY names a Developer ID for a release;
+# without it the binary is signed ad hoc, which is enough to run it.
+if [[ "$TARGET" == *-apple-darwin ]]; then
+  if [[ "$(uname -s)/$(uname -m)" != "Darwin/arm64" || "$TARGET" != aarch64-* ]]; then
+    echo "build-agent: refusing to build $TARGET here: only aarch64-apple-darwin, on an Apple Silicon Mac." >&2
+    exit 1
+  fi
+  mkdir -p "$OUT"
+  BINARY="$OUT/spark-pulse-agent-$TARGET"
+  CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/.agent-build-cache}"
+  export CARGO_TARGET_DIR MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+  (cd "$ROOT/agent" && cargo build --release --locked --target "$TARGET")
+  # Removed first: replacing a signed Mach-O in place gets the next run killed.
+  rm -f "$BINARY"
+  cp "$CARGO_TARGET_DIR/$TARGET/release/spark-pulse-agent" "$BINARY"
+  chmod 755 "$BINARY"
+  if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+    codesign --force --sign "$CODESIGN_IDENTITY" --identifier com.sparkpulse.agent \
+      --options runtime --timestamp "$BINARY"
+  else
+    codesign --force --sign - --identifier com.sparkpulse.agent "$BINARY"
+  fi
+  "$ROOT/scripts/check-darwin-agent.sh" "$BINARY"
+  "$BINARY" --version
+  exit 0
+fi
+
 if [[ -z "$ENGINE" ]]; then
   for candidate in podman docker; do
     if command -v "$candidate" >/dev/null 2>&1; then ENGINE="$candidate"; break; fi

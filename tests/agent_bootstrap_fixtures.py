@@ -46,6 +46,7 @@ def make_node(
     agent_dials_home: bool = True,
     runner=None,
     machine: str = "aarch64",
+    system: str = "Linux",
     profile=None,
 ) -> SimulatedNode:
     """One point of the matrix, with every dimension named at the call site."""
@@ -61,6 +62,7 @@ def make_node(
         tmp_path / f"node-{host}",
         users={user: account},
         machine=machine,
+        system=system,
         docker_socket_users={user} if docker_socket else set(),
         docker_running=docker_running,
         linger={} if linger is None else {user: linger},

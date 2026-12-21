@@ -95,7 +95,7 @@ def update_node(node: Any) -> dict[str, Any]:
     """
     from spark_pulse.agent.bundle import (
         DEFAULT_TARGET,
-        TARGETS,
+        ALL_TARGETS,
         MissingAgentBinary,
         target_for_platform,
     )
@@ -118,7 +118,7 @@ def update_node(node: Any) -> dict[str, Any]:
     if not target:
         base["detail"] = (
             f"this node is {platform}, and spark-pulse ships an agent only for "
-            f"{', '.join(sorted(TARGETS))}"
+            f"{', '.join(sorted(ALL_TARGETS))}"
         )
         return base
     try:

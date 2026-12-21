@@ -18,7 +18,25 @@ nightly and `bpf-linker`) and then the glibc helper for
 collects them into `spark_pulse/agent/bin/` and runs semantic-release, whose
 `scripts/release.sh` builds the UI, writes the version and builds the wheel.
 
-Both agent binaries are required: `release.sh` stops when either is missing,
+The Mac's agent (`aarch64-apple-darwin`) is built on a macOS runner, signed with
+the owner's Developer ID under the hardened runtime and notarized; a submission
+Apple does not accept fails the release. It needs these repository secrets, and
+until they exist a release ships without it and says so in the log:
+
+| Secret | What it is |
+|---|---|
+| `MACOS_CERTIFICATE_P12` | The Developer ID Application certificate and key, base64 |
+| `MACOS_CERTIFICATE_PASSWORD` | The `.p12` file's password |
+| `MACOS_SIGNING_IDENTITY` | `Developer ID Application: <name> (<team>)` |
+| `MACOS_TEAM_ID` | The team the signature must carry |
+| `MACOS_NOTARY_KEY` | An App Store Connect API key (`.p8`), as text |
+| `MACOS_NOTARY_KEY_ID` | That key's id |
+| `MACOS_NOTARY_ISSUER` | That key's issuer id |
+
+Pull requests have no secrets, so CI signs ad hoc, which arm64 macOS needs to run
+a binary at all. `scripts/check-darwin-agent.sh` checks both kinds.
+
+Both Linux agent binaries are required: `release.sh` stops when either is missing,
 because the wheel would install and then fail to enrol a node of that
 architecture. The helper is not, yet: a missing helper is a warning in the
 log and the wheel ships without it, until signing and its guard land (#299,
