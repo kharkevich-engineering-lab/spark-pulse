@@ -29,7 +29,7 @@ const MEMORY_SYSCTL_PATHS: [&str; 2] = ["/proc/sys/vm/drop_caches", "/proc/sys/v
 /// pins one literal argv per line, so nothing here is a pattern. Kept in step
 /// with `spark_pulse/agent/node_tuning.py`'s catalogue by a Python test that
 /// holds that catalogue to `render sudoers tuning`.
-const TUNING_COMMANDS: [&str; 33] = [
+const TUNING_COMMANDS: [&str; 37] = [
     "/usr/bin/systemctl set-default multi-user.target",
     "/usr/bin/systemctl disable --now gdm3.service",
     "/usr/bin/systemctl set-default graphical.target",
@@ -63,6 +63,10 @@ const TUNING_COMMANDS: [&str; 33] = [
     "/usr/sbin/sysctl -w vm.watermark_boost_factor=0",
     "/usr/bin/rm -f /etc/sysctl.d/90-watermark-boost.conf",
     "/usr/sbin/sysctl -w vm.watermark_boost_factor=15000",
+    "/usr/bin/tee /etc/sysctl.d/90-swappiness.conf",
+    "/usr/sbin/sysctl -w vm.swappiness=10",
+    "/usr/bin/rm -f /etc/sysctl.d/90-swappiness.conf",
+    "/usr/sbin/sysctl -w vm.swappiness=60",
 ];
 
 /// A user name a sudoers rule may be written for: the POSIX portable set, with

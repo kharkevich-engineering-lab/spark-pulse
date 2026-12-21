@@ -54,7 +54,8 @@ def state(node):
     return (
         node.default_target,
         {n: (u.enabled, u.active) for n, u in node.system_units.items()},
-        node.path("/proc/sys/vm/watermark_boost_factor", "root").read_text(),
+        node.path("/proc/sys/vm/watermark_boost_factor", "root").read_text()
+        + node.path("/proc/sys/vm/swappiness", "root").read_text(),
     )
 
 
@@ -103,7 +104,7 @@ def test_every_tuning_round_trips_through_the_simulated_helper(tmp_path, tuning)
         # fwupd itself is stopped and left to start on demand: its timer is back.
         assert after[0] == before[0] and after[2] == before[2]
     elif tuning.id == "watermark_boost":
-        assert after[2] == "15000\n" and after[:2] == before[:2]
+        assert after[2] == "15000\n60\n" and after[:2] == before[:2]
     else:
         assert after == before
 

@@ -175,6 +175,8 @@ class CheckContext:
     #: This check's last stored numeric readings; ``None`` until the sweep
     #: stores them (#271), so a delta check is pure.
     previous: Mapping[str, float] | None = None
+    #: How long ago those were taken, in seconds, when that is known.
+    previous_age: float | None = None
     #: The registry's fabric record for this node, or ``None``.
     fabric: FabricRecord | None = None
     #: The capabilities a running, current helper actions unit serves

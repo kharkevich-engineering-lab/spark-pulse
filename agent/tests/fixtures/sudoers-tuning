@@ -34,3 +34,7 @@ spark ALL=(root) NOPASSWD: /usr/bin/tee /etc/sysctl.d/90-watermark-boost.conf
 spark ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.watermark_boost_factor=0
 spark ALL=(root) NOPASSWD: /usr/bin/rm -f /etc/sysctl.d/90-watermark-boost.conf
 spark ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.watermark_boost_factor=15000
+spark ALL=(root) NOPASSWD: /usr/bin/tee /etc/sysctl.d/90-swappiness.conf
+spark ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.swappiness=10
+spark ALL=(root) NOPASSWD: /usr/bin/rm -f /etc/sysctl.d/90-swappiness.conf
+spark ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.swappiness=60

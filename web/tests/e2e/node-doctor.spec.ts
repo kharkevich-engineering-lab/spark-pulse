@@ -90,11 +90,11 @@ test("the doctor groups findings, shows how a repair ran and offers the password
 
   const findings = page.getByTestId("doctor-findings");
   await expect(findings).toBeVisible();
-  await expect(page.getByTestId("doctor-group-runtime")).toContainText("Container runtime");
-  await expect(page.getByTestId("doctor-group-host")).toContainText("(2)");
+  // Worst first, named in words.
+  await expect(page.getByTestId("doctor-problems").getByRole("listitem").first()).toContainText("Docker access");
   // What passed stays folded, under no header of its own.
   await expect(page.getByTestId("doctor-group-agent")).toHaveCount(0);
-  await expect(page.getByTestId("doctor-reboot-banner")).toContainText("cma-signature");
+  await expect(page.getByTestId("doctor-reboot-banner")).toContainText("Kernel memory pool");
   // The kernel setting can be taken away by a click, which may need SSH.
   await expect(page.getByLabel("sudo password")).toHaveCount(1);
 

@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from spark_pulse.agent import node_tuning
 from spark_pulse.mock import node_signals
 from spark_pulse.mock.node_signals import FaultInjectors, NodeSignals
 from spark_pulse.agent.bootstrap_transport import (
@@ -285,6 +286,10 @@ class SimulatedNode(FaultInjectors):
                 knob = self.path("/proc/sys/vm/watermark_boost_factor", "root")
                 knob.parent.mkdir(parents=True, exist_ok=True)
                 knob.write_text(f"{profile.watermark_boost}\n")
+            if profile.swappiness is not None:
+                knob = self.path("/proc/sys/vm/swappiness", "root")
+                knob.parent.mkdir(parents=True, exist_ok=True)
+                knob.write_text(f"{profile.swappiness}\n")
         #: How many times ``systemctl restart user@<uid>.service`` was run —
         #: the bootstrap applies the docker group by restarting the manager.
         self.user_manager_restarts = 0
@@ -1517,15 +1522,16 @@ class SimulatedSession:
         return RunResult(0, _snap_text(self.node), "")
 
     async def _cmd_sysctl(self, parts, stdin, as_root) -> RunResult:
-        """``sysctl -w key=value``, for the one knob the doctor sets."""
+        """``sysctl -w key=value``, for the settings the doctor changes."""
         if not as_root:
             return RunResult(1, "", "sysctl: permission denied on key")
         if "-w" not in parts or len(parts) < 3:
             return RunResult(1, "", f"sysctl: unsupported: {shlex.join(parts)}")
         key, _, value = parts[-1].partition("=")
-        if key != "vm.watermark_boost_factor" or not value.strip().isdigit():
+        known = {t.sysctl.key for t in node_tuning.TUNINGS if t.sysctl}
+        if key not in known or not value.strip().isdigit():
             return RunResult(1, "", f"sysctl: cannot stat /proc/sys/{key}")
-        knob = self.node.path("/proc/sys/vm/watermark_boost_factor", "root")
+        knob = self.node.path("/proc/sys/" + key.replace(".", "/"), "root")
         knob.parent.mkdir(parents=True, exist_ok=True)
         knob.write_text(value.strip() + "\n")
         return RunResult(0, f"{key} = {value.strip()}\n", "")

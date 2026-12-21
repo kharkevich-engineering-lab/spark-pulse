@@ -592,13 +592,14 @@ def _change_tuning(request: Any, node: Any, consequential: bool) -> Any:
                 elif verb == "stop":
                     unit.active = False
         elif argv[0] == node_tuning.SYSCTL:
-            knob = node.path("/proc/sys/vm/watermark_boost_factor", "root")
+            key, _, value = argv[-1].partition("=")
+            knob = node.path("/proc/sys/" + key.replace(".", "/"), "root")
             knob.parent.mkdir(parents=True, exist_ok=True)
-            knob.write_text(argv[-1].partition("=")[2] + "\n")
+            knob.write_text(value + "\n")
         elif argv[0] == node_tuning.TEE:
             target = node.path(argv[1], "root")
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(node_tuning.WATERMARK_BOOST_CONF)
+            target.write_text(node_tuning.tee_input(command) or "")
         elif argv[0] == node_tuning.RM:
             node.path(argv[-1], "root").unlink(missing_ok=True)
         ran += 1

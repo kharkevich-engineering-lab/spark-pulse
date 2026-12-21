@@ -604,7 +604,7 @@
       "notApplied": "non fait",
       "sudoPassword": "Mot de passe sudo",
       "sudoNote": "Seulement si une réparation demande root, comme ajouter le groupe docker. Conservé nulle part.",
-      "sudoFallbackNote": "Un nettoyage passe d'abord par l'assistant. Si l'assistant ne peut pas le faire, le repli SSH a besoin de ce mot de passe.",
+      "sudoFallbackNote": "Utilisé seulement si l'assistant ne peut pas le faire. Conservé nulle part.",
       "diagnoseFailed": "Impossible de diagnostiquer le nœud",
       "installHelper": "Installer l'assistant",
       "repairFailed": "La réparation a échoué",
@@ -624,9 +624,6 @@
         "identity": "Identité",
         "other": "Autres"
       },
-      "colCheck": "Vérification",
-      "colWho": "Qui corrige",
-      "colFound": "Constat",
       "moreChecks": {
         "one": "{count} autre vérification, réussie ou non examinée",
         "other": "{count} autres vérifications, réussies ou non examinées"
@@ -647,6 +644,45 @@
         "button": "Redémarrer quand même",
         "confirmTitle": "Forcer {check} sur {node} ?",
         "confirmBody": "Le redémarrage arrête toutes les exécutions sur le Docker de ce nœud. Seule la réparation nommée ici est forcée."
+      },
+      "checks": {
+        "unit": "Service de l'agent",
+        "linger": "Démarre sans connexion",
+        "docker_socket": "Accès à Docker",
+        "disk": "Espace disque",
+        "clock": "Horloge",
+        "agent_privilege": "Agent exécuté en root",
+        "fabric_ports": "Ports du réseau rapide",
+        "fabric_mtu": "MTU du réseau rapide",
+        "fabric_errors": "Erreurs du réseau rapide",
+        "fabric_registry": "Enregistrement du réseau rapide",
+        "fabric_peer": "Accès aux pairs",
+        "versions": "Versions installées",
+        "gpu_driver": "Pilote GPU",
+        "gpu_toolkit": "Outils GPU des conteneurs",
+        "gpu_persistence": "Persistance GPU",
+        "gpu_xid": "Erreurs GPU",
+        "time_sync": "Synchronisation de l'heure",
+        "model_disk": "Disque des modèles",
+        "docker_storage": "Stockage des conteneurs",
+        "swap": "Mémoire d'échange",
+        "nvme_health": "État du disque",
+        "kernel_known_issues": "Problèmes connus du noyau",
+        "cma_signature": "Réserve mémoire du noyau",
+        "agent_connection": "Connexion de l'agent",
+        "agent_version": "Version de l'agent",
+        "certificate": "Certificat",
+        "membership": "Appartenance au cluster",
+        "reachability": "Plan de contrôle joignable",
+        "identity": "Identité du nœud",
+        "identity_permissions": "Droits des fichiers d'identité",
+        "trust_bundle": "Certificats de confiance",
+        "trust_bundle_file": "Fichier des certificats de confiance",
+        "helper_serve": "Assistant : lectures et événements",
+        "helper_actions": "Assistant : changements root",
+        "helper_caches": "Assistant : propriété des caches",
+        "fleet_skew": "Versions entre nœuds",
+        "engine_cache_ownership": "Caches des moteurs"
       }
     },
     "updating": "Mise à jour…",
@@ -1805,6 +1841,10 @@
       "watermark_boost": {
         "name": "Watermark boost",
         "help": "Rend jusqu'à 0,87 Gio de mémoire libre. Rien d'autre ne change."
+      },
+      "swappiness": {
+        "name": "Tendance au swap",
+        "help": "Libère le cache de fichiers avant d'évincer un moteur. Un modèle peut être relu du disque."
       },
       "splash": {
         "name": "Écran de démarrage",

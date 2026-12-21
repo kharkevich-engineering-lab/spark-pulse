@@ -6,6 +6,7 @@
  * and says so: stale is never shown as healthy.
  */
 
+import { checkName } from "@/lib/doctorChecks";
 import { useI18n } from "@/lib/i18n";
 import type { DoctorFinding, NodeHealth } from "@/lib/types";
 import { formatDuration } from "@/lib/utils";
@@ -77,7 +78,9 @@ export default function NodeSweep({
       )}
       {listed.map((finding) => (
         <p key={finding.check} role="note" className={`flex items-start gap-1.5 text-[13px] ${TONE[finding.status]}`}>
-          <span className="min-w-0">{finding.detail}</span>
+          <span className="min-w-0">
+            <span className="font-medium">{checkName(t, finding.check)}:</span> {finding.detail}
+          </span>
           {finding.remedy && (
             <InfoTip label={t("nodesPage.howToFix")}>
               <span className="break-words font-mono text-[12px]">{finding.remedy}</span>

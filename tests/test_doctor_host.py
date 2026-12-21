@@ -10,6 +10,8 @@ profiles with the injectors of ``mock/node_signals.py``.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from spark_pulse.agent import diagnosis
@@ -23,6 +25,10 @@ from tests.test_agent_doctor import install
 
 GIB = 1024**3
 HOST_IDS = ("time-sync", "model-disk", "docker-storage", "swap", "nvme-health")
+
+
+def _with(reads: Reads, **values) -> Reads:
+    return replace(reads, values={**reads.values, **values})
 
 
 def _check(check: str, reads: Reads, ctx: CheckContext | None = None):
@@ -291,9 +297,43 @@ def test_a_swap_delta_against_the_previous_reading_is_active_swapping():
     found = _check("swap", reads, CheckContext(previous=before))
     assert found.status == "warn" and found.verdict == dc.NEEDS_HUMAN
     assert "4000 pages in and 7000 out" in found.detail
-    assert "swappiness" in found.remedy
+    assert "lower a run's GPU memory fraction" in found.remedy
     # Stored for the next sweep to difference against.
     assert found.readings == {"pswpin": 5_000.0, "pswpout": 9_000.0}
+
+
+def test_swapping_with_a_high_swappiness_points_at_the_clean_up_that_lowers_it():
+    moved = {"pswpin": 0.0, "pswpout": 0.0}
+    reads = _swap(8 * 1024 * 1024, 300_000, pswpin=0, pswpout=9_000)
+    found = _check("swap", _with(reads, swappiness=60), CheckContext(previous=moved))
+    assert found.verdict == dc.NEEDS_DECISION
+    assert "Swappiness under Node clean-up (now 60)" in found.remedy
+    # Already low: nothing left to set, only memory to give back.
+    low = _check("swap", _with(reads, swappiness=10), CheckContext(previous=moved))
+    assert low.verdict == dc.NEEDS_HUMAN and "Swappiness" not in low.remedy
+
+
+def test_swapping_says_whether_anything_waits_for_it():
+    moved = {"pswpin": 0.0, "pswpout": 0.0}
+    reads = _swap(8 * 1024 * 1024, 300_000, pswpin=0, pswpout=9_000)
+
+    def detail(**extra):
+        return _check(
+            "swap", _with(reads, **extra), CheckContext(previous=moved)
+        ).detail
+
+    assert "Nothing is held up by it yet" in detail(stall_full_avg10="0.00")
+    assert "waiting on memory 32% of the time" in detail(stall_full_avg10="32.10")
+    # A node that did not say is not told that all is well.
+    assert detail().endswith("MiB of swap in use")
+
+
+def test_a_few_pages_over_a_whole_sweep_are_not_swapping():
+    moved = {"pswpin": 0.0, "pswpout": 0.0}
+    reads = _swap(8 * 1024 * 1024, 300_000, pswpin=0, pswpout=9_000)
+    ten_minutes = CheckContext(previous=moved, previous_age=600)
+    assert _check("swap", reads, ten_minutes).status == "ok"
+    assert _check("swap", reads, replace(ten_minutes, previous_age=60)).status == "warn"
 
 
 def test_a_quiet_delta_is_ok_even_with_swap_in_use():
@@ -576,6 +616,25 @@ def test_swap_activity_is_judged_from_the_agents_own_two_samples_without_a_basel
     assert "since the last reading" in evaluate_swap(Reads(values=base), earlier).detail
 
 
+async def test_a_swapping_node_is_offered_swappiness_though_it_was_not_selected(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    profiles.reset()
+    node = make_node(tmp_path, profile=profiles.SPARK)
+    quiet = await _diagnose(agent_server, agent_fleet, agent_bundle, node)
+    assert quiet.get("tuning-swappiness") is None
+
+    node.with_swap(8 * 1024 * 1024, 300_000).with_swap_activity(0, 900_000)
+    swapped = {"swap": {"pswpin": 0.0, "pswpout": 0.0}}
+    monkeypatch.setattr(
+        "spark_pulse.agent.doctor._stored_baseline", lambda _: (swapped, 600.0)
+    )
+    found = await diagnose(agent_server, quiet.node_id, connector=agent_fleet)
+    profiles.reset()
+    assert found.get("swap").status == "warn"
+    assert found.get("tuning-swappiness").tuning["value"] == 60
+
+
 def test_a_request_with_a_swap_baseline_round_trips():
     from spark_pulse.agent import diagnosis as dg
 
@@ -597,9 +656,9 @@ def test_stored_readings_are_a_baseline_only_while_recent(monkeypatch):
 
     monkeypatch.setattr(node_health, "_stored", lambda node_id: Before)
     monkeypatch.setattr(node_health, "_interval", lambda: 300)
-    assert doctor._stored_readings("n")["swap"]["pswpin"] == 1.0
+    assert doctor._stored_baseline("n")[0]["swap"]["pswpin"] == 1.0
     Before.readings_at = time.time() - 4000
-    assert doctor._stored_readings("n") == {}
+    assert doctor._stored_baseline("n") == ({}, None)
     Before.readings_at = None
-    assert doctor._stored_readings("n") == {}
-    assert doctor._stored_readings("") == {}
+    assert doctor._stored_baseline("n") == ({}, None)
+    assert doctor._stored_baseline("") == ({}, None)

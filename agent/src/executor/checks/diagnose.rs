@@ -1899,6 +1899,19 @@ fn swap(env: &Env, on_demand: bool, deadline: Instant) -> CheckFinding {
         readings.push(int("used_kb", areas.iter().map(|a| a.2).sum::<u64>()));
         readings.push(list("areas", &described));
     }
+    if let Ok(swappiness) = read_trim(env.host, "/proc/sys/vm/swappiness").parse::<u64>() {
+        readings.push(int("swappiness", swappiness));
+    }
+    // Whether anything waits for the swapping: absent where the kernel has no
+    // pressure accounting, never zero.
+    if let Some(full) = env
+        .host
+        .read("/proc/pressure/memory")
+        .and_then(|t| crate::executor::stats::parse_psi(&t))
+        .and_then(|p| p.full)
+    {
+        readings.push(text("stall_full_avg10", format!("{:.2}", full.avg10)));
+    }
     if let Some((swapped_in, swapped_out)) = counters {
         readings.push(int("pswpin", swapped_in));
         readings.push(int("pswpout", swapped_out));
@@ -2378,6 +2391,12 @@ fn tunings(env: &Env, requested: &[TuningRead]) -> Vec<CheckFinding> {
             summary.push(text(
                 "watermark",
                 read_trim(env.host, "/proc/sys/vm/watermark_boost_factor"),
+            ));
+        }
+        if wants("swappiness") {
+            summary.push(text(
+                "swappiness",
+                read_trim(env.host, "/proc/sys/vm/swappiness"),
             ));
         }
         if wants("cmdline") {
@@ -3282,18 +3301,28 @@ mod tests {
             "/proc/vmstat",
             "nr_free_pages 1\npswpin 7\npswpout 9\n",
         );
+        write(&root, "/proc/sys/vm/swappiness", "60\n");
+        write(
+            &root,
+            "/proc/pressure/memory",
+            "some avg10=9.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=6.25 avg60=0.00 avg300=0.00 total=1\n",
+        );
         let found = ask(&root, &Table::new(&[]), "swap", |_| {});
         assert!(flag_of(&found[0], "swaps_read") && flag_of(&found[0], "counters_read"));
         assert_eq!(int_of(&found[0], "total_kb"), 8_388_604);
         assert_eq!(int_of(&found[0], "used_kb"), 1024);
         assert_eq!(int_of(&found[0], "pswpin"), 7);
         assert_eq!(int_of(&found[0], "pswpout"), 9);
+        assert_eq!(int_of(&found[0], "swappiness"), 60);
+        assert_eq!(text_of(&found[0], "stall_full_avg10"), "6.25");
         assert_eq!(list_of(&found[0], "areas"), vec!["/swap.img|8388604|1024"]);
 
         let bare = scratch("swap-bare");
         let found = ask(&bare, &Table::new(&[]), "swap", |_| {});
         assert!(!flag_of(&found[0], "swaps_read") && !flag_of(&found[0], "counters_read"));
-        assert!(found[0].readings.iter().all(|r| r.name != "total_kb"));
+        assert!(found[0].readings.iter().all(|r| r.name != "total_kb"
+            && r.name != "swappiness"
+            && r.name != "stall_full_avg10"));
         // One counter without the other is not a reading.
         write(&bare, "/proc/vmstat", "pswpin 1\n");
         let found = ask(&bare, &Table::new(&[]), "swap", |_| {});
@@ -3559,15 +3588,22 @@ mod tests {
         ]);
         let root = scratch("tuning");
         write(&root, "/proc/sys/vm/watermark_boost_factor", "15000\n");
+        write(&root, "/proc/sys/vm/swappiness", "60\n");
         write(&root, "/proc/cmdline", "quiet splash\n");
         let found = ask(&root, &exec, "tunings", |req| {
             req.tunings = vec![TuningRead {
                 id: "desktop".to_string(),
                 units: vec!["bluetooth.service".to_string(), "cups.service".to_string()],
-                also: ["default_target", "watermark", "cmdline", "snaps"]
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect(),
+                also: [
+                    "default_target",
+                    "watermark",
+                    "swappiness",
+                    "cmdline",
+                    "snaps",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             }];
         });
         let units: Vec<&CheckFinding> = found.iter().filter(|f| f.kind == "unit").collect();
@@ -3580,6 +3616,7 @@ mod tests {
         assert!(flag_of(summary, "units_read"));
         assert_eq!(text_of(summary, "default_target"), "graphical.target");
         assert_eq!(text_of(summary, "watermark"), "15000");
+        assert_eq!(text_of(summary, "swappiness"), "60");
         assert_eq!(list_of(summary, "cmdline"), vec!["quiet", "splash"]);
         assert_eq!(list_of(summary, "snaps"), vec!["core22", "snapd"]);
     }

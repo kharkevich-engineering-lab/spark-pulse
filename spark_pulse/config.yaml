@@ -77,7 +77,7 @@ memory:
   # ones are only counted. 100 to 60000.
   stall_event_ms: 500
   # Which node clean-ups the doctor checks (desktop, bluetooth, printing, snapd,
-  # dgx_dashboard, fwupd_refresh, watermark_boost). Checking is all this does:
+  # dgx_dashboard, fwupd_refresh, watermark_boost, swappiness). Checking is all this does:
   # a node is changed only when an operator applies one from its doctor.
   node_tuning: []
 

@@ -604,7 +604,7 @@
       "notApplied": "not done",
       "sudoPassword": "sudo password",
       "sudoNote": "Only if a repair needs root, such as adding the docker group. Kept nowhere.",
-      "sudoFallbackNote": "A clean-up goes through the helper first. If the helper cannot do it, the SSH fallback needs this password.",
+      "sudoFallbackNote": "Used only if the helper cannot do it. Kept nowhere.",
       "diagnoseFailed": "Could not diagnose the node",
       "installHelper": "Install the helper",
       "repairFailed": "The repair failed",
@@ -624,9 +624,6 @@
         "identity": "Identity",
         "other": "Other"
       },
-      "colCheck": "Check",
-      "colWho": "Who fixes it",
-      "colFound": "What it found",
       "moreChecks": {
         "one": "{count} more check, passed or not looked at",
         "other": "{count} more checks, passed or not looked at"
@@ -647,6 +644,45 @@
         "button": "Restart anyway",
         "confirmTitle": "Force {check} on {node}?",
         "confirmBody": "The restart stops every run on this node's Docker. Only the repair named here is forced."
+      },
+      "checks": {
+        "unit": "Agent service",
+        "linger": "Starts without a login",
+        "docker_socket": "Docker access",
+        "disk": "Disk space",
+        "clock": "Clock",
+        "agent_privilege": "Agent runs as root",
+        "fabric_ports": "Fabric ports",
+        "fabric_mtu": "Fabric MTU",
+        "fabric_errors": "Fabric errors",
+        "fabric_registry": "Fabric record",
+        "fabric_peer": "Fabric reachability",
+        "versions": "Versions",
+        "gpu_driver": "GPU driver",
+        "gpu_toolkit": "Container toolkit",
+        "gpu_persistence": "GPU persistence",
+        "gpu_xid": "GPU errors",
+        "time_sync": "Time sync",
+        "model_disk": "Model disk",
+        "docker_storage": "Container storage",
+        "swap": "Swap",
+        "nvme_health": "Drive health",
+        "kernel_known_issues": "Known kernel problems",
+        "cma_signature": "Kernel memory pool",
+        "agent_connection": "Agent connection",
+        "agent_version": "Agent version",
+        "certificate": "Certificate",
+        "membership": "Cluster membership",
+        "reachability": "Control plane reachable",
+        "identity": "Node identity",
+        "identity_permissions": "Identity file permissions",
+        "trust_bundle": "Trusted certificates",
+        "trust_bundle_file": "Trusted certificates file",
+        "helper_serve": "Helper: reads and events",
+        "helper_actions": "Helper: root changes",
+        "helper_caches": "Helper: cache ownership",
+        "fleet_skew": "Versions across nodes",
+        "engine_cache_ownership": "Engine caches"
       }
     },
     "updating": "Updating…",
@@ -1805,6 +1841,10 @@
       "watermark_boost": {
         "name": "Watermark boost",
         "help": "Gives back up to 0.87 GiB of free memory. Nothing else changes."
+      },
+      "swappiness": {
+        "name": "Swappiness",
+        "help": "Drops file cache before swapping an engine out. A model may be read from disk again."
       },
       "splash": {
         "name": "Boot splash",

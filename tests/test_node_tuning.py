@@ -52,6 +52,7 @@ def test_the_catalogue_is_the_eight_items_in_a_fixed_order():
         "dgx_dashboard",
         "fwupd_refresh",
         "watermark_boost",
+        "swappiness",
         "splash",
     ]
     assert node_tuning.check_name("dgx_dashboard") == "tuning-dgx-dashboard"
@@ -239,7 +240,7 @@ def test_the_export_carries_every_command_with_its_unit_and_class():
         ):
             assert [" ".join(s["argv"]) for s in entry[direction]] == commands
     steps = by_id["watermark_boost"]["apply"]
-    assert steps[0]["stdin"] == node_tuning.WATERMARK_BOOST_CONF
+    assert steps[0]["stdin"] == "vm.watermark_boost_factor = 0\n"
     assert by_id["printing"]["apply"][0]["unit"] == "cups.socket"
     assert by_id["desktop"]["apply"][0]["unit"] is None  # set-default names a target
     assert by_id["fwupd_refresh"]["apply"][-1]["unit"] == "fwupd.service"
@@ -543,12 +544,19 @@ async def test_fwupd_itself_is_stopped_but_stays_enabled_and_installed(
     assert node.system_units["fwupd.service"].enabled
 
 
-async def test_the_watermark_boost_is_written_through_tee_and_restored_to_15000(
-    agent_server, agent_fleet, agent_bundle, tmp_path
+@pytest.mark.parametrize(
+    "tuning_id, key, value, default",
+    [
+        ("watermark_boost", "vm.watermark_boost_factor", "0", "15000"),
+        ("swappiness", "vm.swappiness", "10", "60"),
+    ],
+)
+async def test_a_sysctl_is_written_through_tee_and_restored_to_the_kernels_default(
+    agent_server, agent_fleet, agent_bundle, tmp_path, tuning_id, key, value, default
 ):
     node, node_id = await enrolled(agent_server, agent_fleet, agent_bundle, tmp_path)
-    knob = "/proc/sys/vm/watermark_boost_factor"
-    conf = "/etc/sysctl.d/90-watermark-boost.conf"
+    knob = "/proc/sys/" + key.replace(".", "/")
+    conf = node_tuning.tuning_for(tuning_id).sysctl.file
 
     applied = await treat(
         agent_server,
@@ -556,17 +564,17 @@ async def test_the_watermark_boost_is_written_through_tee_and_restored_to_15000(
         access=access(),
         connector=agent_fleet,
         sudo_password_prompt=password_prompt(PASSWORD),
-        tunings=["watermark_boost"],
-        apply=["watermark_boost"],
+        tunings=[tuning_id],
+        apply=[tuning_id],
     )
 
     assert applied.repairs[0].applied, applied.repairs[0].detail
-    assert node.read(conf).decode() == "vm.watermark_boost_factor = 0\n"
-    assert node.read(knob).decode().strip() == "0"
-    assert applied.get("tuning-watermark-boost").tuning["applied"] is True
+    assert node.read(conf).decode() == f"{key} = {value}\n"
+    assert node.read(knob).decode().strip() == value
+    assert applied.get(node_tuning.check_name(tuning_id)).tuning["applied"] is True
     # The file's content travelled on stdin, never in the command line.
     tee = [e for e in node.commands if "tee /etc/sysctl.d" in e["command"]]
-    assert tee and "vm.watermark_boost_factor" not in tee[-1]["command"]
+    assert tee and key not in tee[-1]["command"]
 
     restored = await treat(
         agent_server,
@@ -574,13 +582,22 @@ async def test_the_watermark_boost_is_written_through_tee_and_restored_to_15000(
         access=access(),
         connector=agent_fleet,
         sudo_password_prompt=password_prompt(PASSWORD),
-        tunings=["watermark_boost"],
-        restore=["watermark_boost"],
+        tunings=[tuning_id],
+        restore=[tuning_id],
     )
 
     assert restored.repairs[0].applied, restored.repairs[0].detail
     assert not node.exists(conf)
-    assert node.read(knob).decode().strip() == "15000"
+    assert node.read(knob).decode().strip() == default
+
+
+def test_an_agent_that_cannot_read_a_setting_is_unknown_not_absent():
+    from spark_pulse.agent.doctor import _read_tuning
+    from spark_pulse.agent.doctor_checks import Reads, Row
+
+    old = Reads(rows=(Row(subject="swappiness", kind="summary", values={}),))
+    found = _read_tuning(old, node_tuning.tuning_for("swappiness"), "agent", True)
+    assert found.status == "unknown" and "too old to read vm.swappiness" in found.detail
 
 
 async def test_the_generic_repair_never_applies_a_clean_up(

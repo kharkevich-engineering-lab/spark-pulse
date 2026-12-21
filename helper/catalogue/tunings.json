@@ -386,6 +386,50 @@
       ]
     },
     {
+      "id": "swappiness",
+      "consequential": false,
+      "advisory": false,
+      "apply": [
+        {
+          "argv": [
+            "/usr/bin/tee",
+            "/etc/sysctl.d/90-swappiness.conf"
+          ],
+          "unit": null,
+          "stdin": "vm.swappiness = 10\n"
+        },
+        {
+          "argv": [
+            "/usr/sbin/sysctl",
+            "-w",
+            "vm.swappiness=10"
+          ],
+          "unit": null,
+          "stdin": null
+        }
+      ],
+      "restore": [
+        {
+          "argv": [
+            "/usr/bin/rm",
+            "-f",
+            "/etc/sysctl.d/90-swappiness.conf"
+          ],
+          "unit": null,
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/sbin/sysctl",
+            "-w",
+            "vm.swappiness=60"
+          ],
+          "unit": null,
+          "stdin": null
+        }
+      ]
+    },
+    {
       "id": "splash",
       "consequential": false,
       "advisory": true,

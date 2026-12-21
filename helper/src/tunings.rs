@@ -682,6 +682,7 @@ mod tests {
                 "dgx_dashboard",
                 "fwupd_refresh",
                 "watermark_boost",
+                "swappiness",
                 "splash"
             ]
         );

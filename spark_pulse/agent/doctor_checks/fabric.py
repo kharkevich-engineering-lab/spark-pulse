@@ -351,13 +351,13 @@ def evaluate_errors(reads: Reads, ctx: CheckContext) -> Finding | None:
         if not nonzero:
             return finding(
                 "ok",
-                "no baseline yet; every error counter reads zero (a climb cannot be detected until the sweep stores readings, #271)",
+                "every error counter reads zero",
             )
         # Lifetime totals say nothing about whether they are still climbing,
         # so this is neither a fault nor a clean bill.
         return finding(
             "unknown",
-            "no baseline yet, so a climb cannot be detected until the sweep stores readings (#271); non-zero since boot: "
+            "the health sweep has no recent reading to compare with, so whether these still climb is not known; non-zero since boot: "
             + ", ".join(f"{k}={v:.0f}" for k, v in sorted(nonzero.items())),
         )
     rising: list[str] = []

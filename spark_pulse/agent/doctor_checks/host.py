@@ -26,6 +26,7 @@ from __future__ import annotations
 from spark_pulse.agent.doctor_checks.model import (
     FIXABLE,
     LOW_DISK_BYTES,
+    NEEDS_DECISION,
     NEEDS_HUMAN,
     Check,
     CheckContext,
@@ -56,6 +57,10 @@ LOW_INODE_FRACTION = 0.01
 #: Pages swapped in and out between two readings that make swapping "active":
 #: about 4 MiB. Less is the kernel tidying, not a node under pressure.
 SWAP_ACTIVITY_PAGES = 1000
+
+#: The same over a gap of minutes, as a rate (100 KiB/s): a few MiB written out
+#: once between two sweeps is not a node that is swapping.
+SWAP_PAGES_PER_SECOND = 25
 
 #: A time service that started (or a node that booted) this recently has not
 #: had its first sync yet: that is waiting, not broken.
@@ -270,8 +275,32 @@ def evaluate_docker_storage(reads: Reads, ctx: CheckContext) -> Finding:
 
 SWAP_REMEDY = (
     "memory is short on this node and the GPU shares it: lower a run's GPU "
-    "memory fraction or stop one. The doctor changes neither swap nor swappiness"
+    "memory fraction or stop one"
 )
+
+#: ``vm.swappiness`` above this lets the kernel swap an engine out while it
+#: still holds file cache it could drop: what the clean-up sets it to.
+SWAPPINESS_TARGET = 10
+
+#: The share of the last ten seconds, in percent, every task was stopped waiting
+#: on memory from which swapping is no longer just pages moving.
+SWAP_STALL_PERCENT = 5.0
+
+
+def _swap_stall(reads: Reads) -> str:
+    """Whether anything waits for the swapping, from memory pressure
+    (``full avg10``); empty when the node did not say."""
+    raw = reads.get("stall_full_avg10")
+    try:
+        stalled = float(str(raw))
+    except ValueError:
+        return ""
+    if stalled >= SWAP_STALL_PERCENT:
+        return (
+            f". Work is stopped waiting on memory {stalled:.0f}% of the time: a "
+            "node freezes this way"
+        )
+    return ". Nothing is held up by it yet"
 
 
 def _swap_readings(reads: Reads) -> dict[str, float] | None:
@@ -323,15 +352,25 @@ def evaluate_swap(reads: Reads, ctx: CheckContext) -> Finding:
                 "a swap counter went backwards (the node rebooted since the "
                 "last reading), so there is nothing to compare",
             )
-        if moved_in + moved_out >= SWAP_ACTIVITY_PAGES:
+        threshold = float(SWAP_ACTIVITY_PAGES)
+        if since == "since the last reading" and ctx.previous_age:
+            threshold = max(threshold, SWAP_PAGES_PER_SECOND * ctx.previous_age)
+        if moved_in + moved_out >= threshold:
+            swappiness = reads.get("swappiness")
+            lower = isinstance(swappiness, int) and swappiness > SWAPPINESS_TARGET
             return finding(
                 "warn",
                 f"the node is swapping: {int(moved_in)} pages in and "
                 f"{int(moved_out)} out {since}, with "
-                f"{used // 1024} MiB of swap in use; on unified memory this is "
-                "what a frozen node looks like",
-                verdict=NEEDS_HUMAN,
-                remedy=SWAP_REMEDY,
+                f"{used // 1024} MiB of swap in use" + _swap_stall(reads),
+                verdict=NEEDS_DECISION if lower else NEEDS_HUMAN,
+                remedy=(
+                    f"apply Swappiness under Node clean-up (now {swappiness}): the "
+                    "kernel then drops file cache before it swaps an engine out. "
+                    "If the swapping goes on, " + SWAP_REMEDY
+                    if lower
+                    else SWAP_REMEDY
+                ),
             )
         return finding(
             "ok",

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchNodeDoctorHistory } from "@/lib/api";
+import { checkName } from "@/lib/doctorChecks";
 import { useI18n } from "@/lib/i18n";
 import type { DoctorHistoryEvent, DoctorHistoryWindow } from "@/lib/types";
 import { Button, EmptyRow, ErrorLine, Table, Td, THead, Th, Tr, useSort } from "@/ui";
@@ -52,7 +53,7 @@ const TRIGGERS = ["manual", "mcp", "sweep"];
 /** What the row says, in a line. */
 export function summary(e: DoctorHistoryEvent, t: (key: string) => string): string {
   const parts: string[] = [];
-  if (e.check) parts.push(e.check);
+  if (e.check) parts.push(checkName(t, e.check));
   if (e.status_from || e.status_to) {
     parts.push([e.status_from, e.status_to].filter(Boolean).join(" → "));
   }

@@ -469,7 +469,10 @@ async def _diagnose_core(
         _report_tunings(report, reads, tunings, connected=connected, repairable=False)
         for finding in unanswered.values():
             report.add(finding)
-        for check in _ssh_checks(report):
+        # The control node is never logged into, so what only a login could
+        # look at is not a check it has: "unknown" would never go away there.
+        on_control = getattr(entry, "name", "") == CONTROL_NODE_NAME
+        for check in () if on_control and connected else _ssh_checks(report):
             report.add(
                 Finding(
                     check,
@@ -742,22 +745,30 @@ def _stored_xids(node_id: str) -> tuple[tuple[int, float], ...] | None:
     return tuple(found)
 
 
-def _stored_readings(node_id: str) -> dict[str, dict[str, float]]:
-    """The health sweep's last numeric readings for ``node_id`` when they are
-    recent enough to be a baseline (three sweep intervals), else none. A node
-    never swept, or a table that cannot be read, has no baseline."""
+#: The clean-up the swap finding points at, read on every diagnosis.
+SWAPPINESS = "swappiness"
+
+
+def _stored_baseline(
+    node_id: str,
+) -> tuple[dict[str, dict[str, float]], float | None]:
+    """The health sweep's last numeric readings for ``node_id`` and their age in
+    seconds, when they are recent enough to be a baseline (three sweep
+    intervals), else none. A node never swept, or a table that cannot be read,
+    has no baseline."""
     if not node_id:
-        return {}
+        return {}, None
     try:
         before = tools.node_health._stored(node_id)
         every = tools.node_health._interval()
         if before.readings_at is None or every <= 0:
-            return {}
-        if time.time() - before.readings_at > 3 * every:
-            return {}
-        return dict(before.readings or {})
+            return {}, None
+        age = time.time() - before.readings_at
+        if age > 3 * every:
+            return {}, None
+        return dict(before.readings or {}), age
     except Exception:  # noqa: BLE001 - no baseline is the safe answer
-        return {}
+        return {}, None
 
 
 async def _check_catalogue(
@@ -811,22 +822,22 @@ async def _check_catalogue(
         counters=list(fabric_checks.COUNTER_NAMES),
         cache_dirs=_engine_cache_dirs(),
         model_dir=_model_dir(),
-        tunings=diagnosis.tuning_request(tunings),
+        tunings=diagnosis.tuning_request(dict.fromkeys([*tunings, SWAPPINESS])),
     )
     request.checks = [
         *dict.fromkeys(asked),
         "engine_caches",
-        *(["tunings"] if request.tunings else []),
+        "tunings",
     ]
     # What the sweep last stored for this node: a delta check compares with it,
     # and the swap read then does not take a second sample of its own.
-    previous = await asyncio.to_thread(_stored_readings, getattr(entry, "id", ""))
+    previous, age = await asyncio.to_thread(_stored_baseline, getattr(entry, "id", ""))
     request.swap_baseline = "pswpin" in (previous.get("swap") or {})
     reads = await ask(request)
     unanswered: dict[str, Finding] = {}
     now = _clock_midpoint(request, reads)
     for check in checks:
-        ctx = replace(base, now=now, previous=previous.get(check.id))
+        ctx = replace(base, now=now, previous=previous.get(check.id), previous_age=age)
         found = reads.get(check.read, Reads(reachable=False, error="not asked"))
         finding = evaluate_reads(check, found, ctx, channel="agent")
         if finding is None:
@@ -874,6 +885,7 @@ def judge_light(
     base: CheckContext,
     request: diagnosis.DiagnoseRequest,
     previous: dict[str, dict[str, float]] | None = None,
+    previous_age: float | None = None,
 ) -> list[Finding]:
     """The findings of ``checks`` over the agent's ``reads``. ``previous`` is
     each check's stored numeric readings (:attr:`Finding.readings`), handed to
@@ -884,7 +896,12 @@ def judge_light(
     now = _clock_midpoint(request, reads)
     found: list[Finding] = []
     for check in checks:
-        ctx = replace(base, now=now, previous=(previous or {}).get(check.id))
+        ctx = replace(
+            base,
+            now=now,
+            previous=(previous or {}).get(check.id),
+            previous_age=previous_age,
+        )
         answer = reads.get(check.read, Reads(reachable=False, error="not asked"))
         finding = evaluate_reads(check, answer, ctx, channel="agent")
         if finding is not None:
@@ -1765,9 +1782,19 @@ def _report_tunings(
     (the control node, a peer enrolled without SSH) a finding carries the
     commands to run on that machine instead, and nothing is treated from here.
     """
+    read = reads.get("tunings")
+    swap = report.get("swap")
+    if (
+        swap is not None
+        and swap.status == "warn"
+        and SWAPPINESS not in tunings
+        and swap.verdict == NEEDS_DECISION
+    ):
+        # The node is swapping and this is the setting for it, so it is offered
+        # whether or not the operator selected it.
+        tunings = [*tunings, SWAPPINESS]
     if not tunings:
         return
-    read = reads.get("tunings")
     if not connected or read is None or not read.reachable or read.status != "ok":
         why = (
             read.error
@@ -1831,10 +1858,17 @@ def _read_tuning(
         present = bool(words)
         applied = present and "splash" not in words
         info["cmdline_has_splash"] = "splash" in words
-    elif tuning.id == "watermark_boost":
-        raw = str(summary.get("watermark", "")).strip()
+    elif (knob := tuning.sysctl) is not None:
+        if knob.read not in summary:
+            return Finding(
+                check,
+                "unknown",
+                f"the node's agent is too old to read {knob.key}",
+                channel=channel,
+            )
+        raw = str(summary.get(knob.read, "")).strip()
         present = raw.isdigit()
-        applied = present and int(raw) == 0
+        applied = present and int(raw) <= knob.value
         if present:
             info["value"] = int(raw)
     else:
@@ -2179,11 +2213,7 @@ async def _change_tuning(
     present = tuple(u["name"] for u in info.get("units", []) if u.get("present"))
     done: list[str] = []
     for command in _tuning_commands(tuning, direction, present):
-        stdin = (
-            node_tuning.WATERMARK_BOOST_CONF
-            if command.startswith(f"{node_tuning.TEE} ")
-            else None
-        )
+        stdin = node_tuning.tee_input(command)
         try:
             result = await runner.run(
                 command, why=f"{direction} {tuning.id}", stdin=stdin

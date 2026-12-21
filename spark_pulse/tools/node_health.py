@@ -534,7 +534,16 @@ def sweep_once(
         # "swapping now": its baseline may be at most a sweep and a half old.
         if before.readings_at is None or now - before.readings_at > 1.5 * every:
             old_readings.pop("swap", None)
-        found = doctor.judge_light(checks, reads, base, request, previous=old_readings)
+        found = doctor.judge_light(
+            checks,
+            reads,
+            base,
+            request,
+            previous=old_readings,
+            previous_age=(
+                now - before.readings_at if before.readings_at is not None else None
+            ),
+        )
         for item in fleet:
             if node_id in item.node_ids:
                 found.append(item.finding)
