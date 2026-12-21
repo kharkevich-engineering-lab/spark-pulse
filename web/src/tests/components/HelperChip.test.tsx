@@ -23,7 +23,7 @@ function unit(name: HelperUnit["unit"], state: HelperUnitState, over: Partial<He
 }
 
 function helper(serve: HelperUnitState, actions: HelperUnitState, reason = ""): NodeHelper {
-  return { units: [unit("SERVE", serve), unit("ACTIONS", actions)], reason, install_command: "" };
+  return { units: [unit("SERVE", serve), unit("ACTIONS", actions)], reason };
 }
 
 function show(props: Partial<React.ComponentProps<typeof HelperChip>> & { helper: NodeHelper | null }) {

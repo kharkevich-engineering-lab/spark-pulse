@@ -43,7 +43,6 @@ from spark_pulse.agent import node_tuning
 from spark_pulse.agent import join as agent_join
 from spark_pulse.agent import onboarding
 from spark_pulse.agent.doctor_checks import helper_currency
-from spark_pulse.agent.doctor_checks.helper import CONTROL_REMEDY
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.agent.bootstrap import ExistingIdentity
 from spark_pulse.config import config
@@ -813,8 +812,6 @@ def get_node_helper(node_id: str) -> dict[str, Any]:
     named = {u.unit: u for u in report.units}
     for raw in data["units"]:
         raw["currency"] = helper_currency(named[raw["unit"]], current, shipped)
-    # The control node has no login to install over: the command to run there.
-    data["install_command"] = CONTROL_REMEDY if node.is_control_plane else ""
     return data
 
 
@@ -929,6 +926,7 @@ async def install_node_helper(
         login = onboarding.parse_request(body)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    secrets = [s for s in (login.password, login.sudo_password, login.passphrase) if s]
     release = tools.agent_update.claim_helper(node.id)
     if release is None:
         raise HTTPException(
@@ -945,13 +943,22 @@ async def install_node_helper(
         )
     except UnusableKey as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except HostKeyDeclined as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except AuthFailed as exc:
-        # Not a 401: that is this app's own session, and the page would sign out.
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except BootstrapError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        refused = isinstance(exc, (HostKeyDeclined, AuthFailed))
+        # An attempt at a root install is in the history whether or not it ran.
+        await asyncio.to_thread(
+            tools.doctor_history.record_treat_failure,
+            node.id,
+            f"helper install: {exc}",
+            scrub=secrets,
+            touched=not refused,
+            **_caller(request),
+        )
+        tools.doctor_history.publish(node.id, "helper install failed")
+        # Never a 401 for a refused login: that is this app's own session, and
+        # the page would sign out.
+        status = 409 if isinstance(exc, HostKeyDeclined) else 422 if refused else 502
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
     finally:
         release()
     if outcome["status"] == "installed":
@@ -972,7 +979,7 @@ async def install_node_helper(
                 }
             ]
         },
-        scrub=[s for s in (login.password, login.sudo_password, login.passphrase) if s],
+        scrub=secrets,
         **_caller(request),
     )
     tools.doctor_history.publish(node.id, "helper install")

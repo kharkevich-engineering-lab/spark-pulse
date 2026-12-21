@@ -21,6 +21,7 @@ import pytest
 
 from spark_pulse.agent import onboarding
 from spark_pulse.agent import runtime as agent_runtime
+from spark_pulse.agent.bootstrap import UNIT_NAME
 from spark_pulse.agent.bootstrap_transport import generate_keypair
 from spark_pulse.agent.runtime import ControlPlaneRuntime
 from spark_pulse.app import create_app
@@ -1358,6 +1359,17 @@ def helper_shipped(tmp_path, monkeypatch):
     stand_in.write_bytes(b"#!/bin/sh\nexit 0\n")
     shipped = build_bundle(target=host_target(), binary=stand_in, helper=built)
     monkeypatch.setattr(onboarding, "bundle_factory", lambda: shipped)
+    _agent_runs_as(monkeypatch, USER)
+
+
+def _agent_runs_as(monkeypatch, user):
+    """What the node's agent says of the account it runs as; "" is no answer."""
+    from spark_pulse.agent import doctor
+
+    async def who(_server, _node_id):
+        return user
+
+    monkeypatch.setattr(doctor, "agent_user_of", who)
 
 
 async def _helper_body(client, node_id=PEER_ID, **over):
@@ -1412,12 +1424,7 @@ async def test_the_login_password_stands_in_for_sudo(
 async def test_the_helper_is_told_the_agents_user_not_the_login(
     client, running, fleet_hooks, tmp_path, helper_shipped, monkeypatch
 ):
-    from spark_pulse.agent import doctor
-
-    async def who(_server, _node_id):
-        return "sparky"
-
-    monkeypatch.setattr(doctor, "agent_user_of", who)
+    _agent_runs_as(monkeypatch, "sparky")
     node = fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
     await client.post(
         f"/api/nodes/{PEER_ID}/helper/install", json=await _helper_body(client)
@@ -1440,9 +1447,42 @@ async def test_a_wrong_sudo_password_is_a_failed_install_that_says_so(
     assert not node.exists("/etc/systemd/system/spark-pulse-actions.socket")
 
 
-async def test_a_helper_install_is_refused_before_a_secret_moves(
+async def test_a_silent_agent_is_not_guessed_from_another_sudoers_login(
+    client, running, fleet_hooks, tmp_path, helper_shipped, monkeypatch
+):
+    _agent_runs_as(monkeypatch, "")
+    node = fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+    url = f"/api/nodes/{PEER_ID}/helper/install"
+    body = await _helper_body(client)
+    refused = await client.post(url, json=body)
+    assert refused.status_code == 502
+    assert f"not installed under {USER}" in refused.json()["detail"]
+    assert not node.exists("/etc/systemd/system/spark-pulse-actions.socket")
+
+    # Installed under this login, the login is the agent's user after all.
+    unit = node.path(f"/home/{USER}/.config/systemd/user/{UNIT_NAME}", USER)
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("[Unit]")
+    assert (await client.post(url, json=body)).json()["status"] == "installed"
+
+
+async def test_a_refused_login_is_in_the_history_without_its_secrets(
     client, running, fleet_hooks, tmp_path, helper_shipped
 ):
+    fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+    body = await _helper_body(client, password="mistyped-secret")
+    response = await client.post(f"/api/nodes/{PEER_ID}/helper/install", json=body)
+    assert response.status_code == 422
+    history = (await client.get(f"/api/nodes/{PEER_ID}/doctor/history")).json()
+    (row,) = [e for e in history["events"] if e["kind"] == "treat"]
+    assert "helper install" in row["detail"] and "nothing was changed" in row["detail"]
+    assert "mistyped-secret" not in json.dumps(history)
+
+
+async def test_a_helper_install_is_refused_before_a_secret_moves(
+    client, running, fleet_hooks, tmp_path, helper_shipped, monkeypatch
+):
+    _agent_runs_as(monkeypatch, "")
     node = fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
     url = f"/api/nodes/{PEER_ID}/helper/install"
     body = await _helper_body(client)
@@ -1457,6 +1497,7 @@ async def test_a_helper_install_is_refused_before_a_secret_moves(
     ).status_code == 404
     assert node.commands == []
 
+    _agent_runs_as(monkeypatch, USER)
     # A wrong SSH password is not this app's own 401, which signs the page out.
     wrong = await client.post(url, json={**body, "password": "nope"})
     assert wrong.status_code == 422
@@ -1473,6 +1514,9 @@ async def test_a_reinstall_waits_for_the_helpers_own_update(
     release = agent_update.claim_helper(PEER_ID)
     try:
         assert (await client.post(url, json=body)).status_code == 409
+        # And the updater does not sit waiting for it: the next pass has it.
+        peer = mock_registry.get_node(PEER_ID)
+        assert agent_update.update_helper(peer)["state"] == "pending"
     finally:
         release()
     assert (await client.post(url, json=body)).json()["status"] == "installed"

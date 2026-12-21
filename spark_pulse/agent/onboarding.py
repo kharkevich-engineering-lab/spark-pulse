@@ -203,8 +203,9 @@ async def install_helper_on(
     onboarding nothing is left behind, not even the control plane's key.
     ``agent_user`` is the account the node's agent runs as, which is the only
     one the helper answers: the login may be somebody else with sudo. When it is
-    not known the login user stands in for it, as an onboarding does, except
-    root, which would hand the helper to every root process.
+    not known the login user stands in for it only where the agent is installed
+    under that login; anything else is refused, because a helper bound to the
+    wrong account refuses its own agent.
 
     Returns ``{status, reason, version, notes, concessions}``, ``status`` being
     ``installed``, ``unchanged``, ``skipped`` or ``failed``.
@@ -228,7 +229,14 @@ async def install_helper_on(
     report = InstallReport(host=host, username=request.username)
     try:
         caps = await probe_node(session, username=request.username)
-        paths = await detect_installation(session, caps) or paths_for("user", caps)
+        installed = await detect_installation(session, caps)
+        if not agent_user and (installed is None or installed.scope != "user"):
+            raise BootstrapError(
+                "the agent is not connected and is not installed under "
+                f"{request.username}, so the user it runs as is not known; log in "
+                "as that user, or bring the agent back first"
+            )
+        paths = installed or paths_for("user", caps)
         runner = PrivilegedRunner(
             session, caps, password=request.sudo_password or request.password
         )
