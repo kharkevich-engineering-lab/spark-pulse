@@ -709,7 +709,7 @@ TOOLS: list[Tool] = [
     Tool(
         "get_oci_auto_update",
         "Read recipe auto-update",
-        "The recipe auto-update schedule",
+        "Whether recipe auto-update is on, and whether it replaces local edits",
         "GET",
         "/oci/auto-update/settings",
         read_only=True,
@@ -717,12 +717,11 @@ TOOLS: list[Tool] = [
     Tool(
         "set_oci_auto_update",
         "Change recipe auto-update",
-        "Turn recipe auto-update on or off, or change its schedule",
+        "Turn recipe auto-update on or off",
         "PUT",
         "/oci/auto-update/settings",
         properties={
             "enabled": _b("Whether recipes are updated automatically"),
-            "schedule": _s("When, e.g. daily"),
             "overwrite_local": _b("Whether an update replaces local edits"),
         },
         idempotent=True,

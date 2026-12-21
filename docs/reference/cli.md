@@ -110,10 +110,10 @@ Validates recipe files against the schema — v1 or v2 — and reports what is w
 spark-pulse recipes list [--registry NAME] [--version TAG] [--json] [--dry-run]
 spark-pulse recipes install <collection> [--version TAG] [--registry NAME] [--dry-run]
 spark-pulse recipes update [--collection NAME] [--all] [--registry NAME] [--dry-run]
-spark-pulse recipes auto-update [--enable | --disable | --schedule CRON]
+spark-pulse recipes auto-update [--enable | --disable | --dry-run]
 ```
 
-Recipe collections published as OCI artifacts: list them, install every recipe of one collection, and update what you installed. `auto-update` with no flag runs the update once and installs what it finds, if auto-update is enabled; `--enable` and `--disable` only switch the flag. `--schedule` is applied only without `--enable`/`--disable`, and then the update runs at once anyway; nothing reads the schedule, and all three change only this process's settings, which are gone when it exits. `--dry-run` is accepted but not honoured: it applies updates ([#541](https://github.com/kharkevich-engineering-lab/spark-pulse/issues/541)).
+Recipe collections published as OCI artifacts: list them, install every recipe of one collection, and update what you installed. `auto-update` with no option runs the update once and installs what it finds, if auto-update is enabled. `--dry-run` reports what would be updated, enabled or not, and changes nothing. `--enable` and `--disable` save the switch (in the settings, so it outlasts the command and, in HA, reaches every replica). While it is on, the control plane's background check applies the updates it finds, on its interval (`oci_background_check_interval_seconds`); a recipe with local edits is left alone unless `oci_auto_update_overwrite_local` is on. `--dry-run` cannot be combined with `--enable` or `--disable`.
 
 ## OCI registries
 

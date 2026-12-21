@@ -499,38 +499,33 @@ def get_oci_recipe_meta(recipe_name: str):
 
 @router.get("/auto-update/settings")
 def get_auto_update_settings():
-    """Get auto-update configuration and status."""
+    """Get auto-update configuration."""
     from spark_pulse.config import config
 
-    enabled = getattr(config, "oci_auto_update_enabled", False)
-    schedule = getattr(config, "oci_auto_update_schedule", "0 2 * * *")
-    overwrite = getattr(config, "oci_auto_update_overwrite_local", False)
-
     return {
-        "enabled": enabled,
-        "schedule": schedule,
-        "overwrite_local": overwrite,
+        "enabled": config.oci_auto_update_enabled,
+        "overwrite_local": config.oci_auto_update_overwrite_local,
     }
 
 
 @router.put("/auto-update/settings")
 def update_auto_update_settings(body: dict):
-    """Update auto-update configuration."""
+    """Update auto-update configuration.
+
+    Saved through the config store, so it survives a restart and, in HA, every
+    replica sees it.
+    """
     from spark_pulse.config import config
 
-    # Update config values
+    changes = {}
     if "enabled" in body:
-        config.oci_auto_update_enabled = bool(body["enabled"])
-    if "schedule" in body:
-        config.oci_auto_update_schedule = body["schedule"]
+        changes["oci_auto_update_enabled"] = bool(body["enabled"])
     if "overwrite_local" in body:
-        config.oci_auto_update_overwrite_local = bool(body["overwrite_local"])
+        changes["oci_auto_update_overwrite_local"] = bool(body["overwrite_local"])
+    if changes:
+        config.update(**changes)
 
-    return {
-        "enabled": config.oci_auto_update_enabled,
-        "schedule": config.oci_auto_update_schedule,
-        "overwrite_local": config.oci_auto_update_overwrite_local,
-    }
+    return get_auto_update_settings()
 
 
 @router.post("/auto-update/run")

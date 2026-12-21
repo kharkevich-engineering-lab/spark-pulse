@@ -788,14 +788,12 @@ class TestAutoUpdate:
         from spark_pulse.config import config
 
         monkeypatch.setitem(config._data, "oci_auto_update_enabled", True)
-        monkeypatch.setitem(config._data, "oci_auto_update_schedule", "15 3 * * *")
         monkeypatch.setitem(config._data, "oci_auto_update_overwrite_local", True)
 
         response = client.get("/api/oci/auto-update/settings")
         assert response.status_code == 200
         assert response.json() == {
             "enabled": True,
-            "schedule": "15 3 * * *",
             "overwrite_local": True,
         }
 
@@ -803,7 +801,6 @@ class TestAutoUpdate:
         from spark_pulse.config import config
 
         monkeypatch.setitem(config._data, "oci_auto_update_enabled", False)
-        monkeypatch.setitem(config._data, "oci_auto_update_schedule", "0 2 * * *")
         monkeypatch.setitem(config._data, "oci_auto_update_overwrite_local", False)
 
         response = client.put(
@@ -812,10 +809,22 @@ class TestAutoUpdate:
         assert response.status_code == 200
         assert response.json() == {
             "enabled": False,
-            "schedule": "0 2 * * *",
             "overwrite_local": True,
         }
         assert config.oci_auto_update_overwrite_local is True
+
+    def test_settings_changes_go_through_the_config_store(self, client):
+        from spark_pulse.config import config
+
+        with patch.object(config, "update") as update:
+            response = client.put(
+                "/api/oci/auto-update/settings",
+                json={"enabled": True, "overwrite_local": True},
+            )
+        assert response.status_code == 200
+        update.assert_called_once_with(
+            oci_auto_update_enabled=True, oci_auto_update_overwrite_local=True
+        )
 
     def test_a_manual_run_persists_its_log(self, client):
         result = {"updated": 1, "log": ["updated spark-recipes"]}

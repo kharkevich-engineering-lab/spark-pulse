@@ -571,27 +571,69 @@ class TestRecipesUpdate:
 
 
 class TestRecipesAutoUpdate:
-    def test_enable_sets_the_config_flag(self, runner, monkeypatch):
+    def test_enable_persists_through_config_update(self, runner):
         from spark_pulse.config import config
 
-        monkeypatch.setitem(config._data, "oci_auto_update_enabled", False)
-        with patch(f"{OCI}.run_auto_update") as run:
+        with (
+            patch(f"{OCI}.run_auto_update") as run,
+            patch.object(config, "update") as update,
+        ):
             result = runner.invoke(main, ["recipes", "auto-update", "--enable"])
         assert result.exit_code == 0
         assert "Auto-update enabled." in result.output
-        assert config.oci_auto_update_enabled is True
+        update.assert_called_once_with(oci_auto_update_enabled=True)
         run.assert_not_called()
 
-    def test_disable_clears_the_config_flag(self, runner, monkeypatch):
+    def test_disable_persists_through_config_update(self, runner):
         from spark_pulse.config import config
 
-        monkeypatch.setitem(config._data, "oci_auto_update_enabled", True)
-        with patch(f"{OCI}.run_auto_update") as run:
+        with (
+            patch(f"{OCI}.run_auto_update") as run,
+            patch.object(config, "update") as update,
+        ):
             result = runner.invoke(main, ["recipes", "auto-update", "--disable"])
         assert result.exit_code == 0
         assert "Auto-update disabled." in result.output
-        assert config.oci_auto_update_enabled is False
+        update.assert_called_once_with(oci_auto_update_enabled=False)
         run.assert_not_called()
+
+    def test_enable_survives_a_reload_of_the_settings(self, runner):
+        from spark_pulse.config import config
+
+        result = runner.invoke(main, ["recipes", "auto-update", "--enable"])
+        assert result.exit_code == 0
+        config._data = {}
+        config._load()
+        assert config.oci_auto_update_enabled is True
+
+    def test_schedule_is_gone(self, runner):
+        result = runner.invoke(main, ["recipes", "auto-update", "--schedule", "x"])
+        assert result.exit_code != 0
+
+    def test_dry_run_passes_through_and_says_nothing_changed(self, runner):
+        payload = {
+            "log": ["pack: 1.0 -> 2.0"],
+            "updated": 0,
+            "dry_run": True,
+            "would_update": 1,
+        }
+        with patch(f"{OCI}.run_auto_update", return_value=payload) as run:
+            result = runner.invoke(main, ["recipes", "auto-update", "--dry-run"])
+        assert result.exit_code == 0
+        run.assert_called_once_with(dry_run=True)
+        assert "1 collection(s) would be updated; nothing changed." in result.output
+
+    def test_dry_run_with_enable_is_refused(self, runner):
+        result = runner.invoke(
+            main, ["recipes", "auto-update", "--dry-run", "--enable"]
+        )
+        assert result.exit_code == 2
+
+    def test_enable_and_disable_together_are_refused(self, runner):
+        result = runner.invoke(
+            main, ["recipes", "auto-update", "--enable", "--disable"]
+        )
+        assert result.exit_code == 2
 
     def test_a_skipped_run_reports_the_reason(self, runner):
         with patch(
@@ -602,21 +644,15 @@ class TestRecipesAutoUpdate:
         assert result.exit_code == 0
         assert "Auto-update skipped: disabled" in result.output
 
-    def test_a_run_prints_the_log_and_the_count(self, runner, monkeypatch):
-        from spark_pulse.config import config
-
-        monkeypatch.setitem(config._data, "oci_auto_update_schedule", "0 2 * * *")
+    def test_a_run_prints_the_log_and_the_count(self, runner):
         payload = {
             "log": ["checking spark-recipes", "updated spark-recipes"],
             "updated": 2,
         }
-        with patch(f"{OCI}.run_auto_update", return_value=payload):
-            result = runner.invoke(
-                main, ["recipes", "auto-update", "--schedule", "30 4 * * *"]
-            )
+        with patch(f"{OCI}.run_auto_update", return_value=payload) as run:
+            result = runner.invoke(main, ["recipes", "auto-update"])
         assert result.exit_code == 0
-        assert "Schedule set to: 30 4 * * *" in result.output
-        assert config.oci_auto_update_schedule == "30 4 * * *"
+        run.assert_called_once_with(dry_run=False)
         assert "checking spark-recipes" in result.output
         assert "2 recipe(s) updated." in result.output
 

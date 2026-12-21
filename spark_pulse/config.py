@@ -530,18 +530,6 @@ class _Config:
             == "true"
         )
 
-    @oci_auto_update_enabled.setter
-    def oci_auto_update_enabled(self, value: bool) -> None:
-        self._data["oci_auto_update_enabled"] = value
-
-    @property
-    def oci_auto_update_schedule(self) -> str:
-        return str(self._data.get("oci_auto_update_schedule", "0 2 * * *"))
-
-    @oci_auto_update_schedule.setter
-    def oci_auto_update_schedule(self, value: str) -> None:
-        self._data["oci_auto_update_schedule"] = value
-
     @property
     def oci_auto_update_overwrite_local(self) -> bool:
         return (
@@ -551,10 +539,6 @@ class _Config:
             ).lower()
             == "true"
         )
-
-    @oci_auto_update_overwrite_local.setter
-    def oci_auto_update_overwrite_local(self, value: bool) -> None:
-        self._data["oci_auto_update_overwrite_local"] = value
 
     @property
     def oci_cache_ttl_seconds(self) -> int:

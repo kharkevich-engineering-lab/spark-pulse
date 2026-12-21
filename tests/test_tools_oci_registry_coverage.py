@@ -1331,6 +1331,28 @@ class TestRunAutoUpdate:
             }
         check.assert_not_called()
 
+    def test_dry_run_reports_and_changes_nothing(self, env, monkeypatch):
+        monkeypatch.setattr(oci, "config", self._config())
+        with (
+            patch.object(oci, "check_updates", return_value=[self._update()]),
+            patch.object(oci, "apply_updates") as apply,
+        ):
+            result = oci.run_auto_update(dry_run=True)
+        apply.assert_not_called()
+        assert result["success"] is True and result["updated"] == 0
+        assert result["dry_run"] is True and result["would_update"] == 1
+        assert any("pack: 1.0.0 -> 2.0.0" in ln for ln in result["log"])
+
+    def test_dry_run_reports_even_when_disabled(self, env, monkeypatch):
+        monkeypatch.setattr(oci, "config", self._config(enabled=False))
+        with (
+            patch.object(oci, "check_updates", return_value=[self._update()]),
+            patch.object(oci, "apply_updates") as apply,
+        ):
+            result = oci.run_auto_update(dry_run=True)
+        apply.assert_not_called()
+        assert result["would_update"] == 1
+
     def test_no_updates_available(self, env, monkeypatch):
         monkeypatch.setattr(oci, "config", self._config())
         with patch.object(oci, "check_updates", return_value=[]):

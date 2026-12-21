@@ -112,7 +112,7 @@ The switch beside a badge enables or disables the engine, next to the image it g
 
 Recipe collections published as OCI artifacts are a **source** of recipes, beside the bundled set and your own directory. Their recipes sit in the one catalogue with the installed ones: *Available* (Install), *Update* (Update), *Local* for one edited here (updating asks first, because it overwrites the edits), *Removed upstream* for one the newest version no longer ships. **Update all** leaves local edits alone and says how many it skipped. Uninstalling is a row action, with every other way a recipe leaves.
 
-Recipes ▸ Sources lists each registry with whether it answers — an unreachable registry is why a collection's recipes are missing, and the fix sits beside the symptom — its collection and version, Test, Enable, Edit and Remove, and the schedule auto-update runs on.
+Recipes ▸ Sources lists each registry with whether it answers — an unreachable registry is why a collection's recipes are missing, and the fix sits beside the symptom — its collection and version, Test, Enable, Edit and Remove, and the auto-update switch.
 
 ## Settings
 
