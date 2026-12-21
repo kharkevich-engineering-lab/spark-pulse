@@ -190,6 +190,42 @@ describe("NodeDoctor", () => {
     expect(screen.getByText(/only if the helper cannot do it/)).toBeInTheDocument();
   });
 
+  it("explains the repair that needs the password outright over one that may", async () => {
+    vi.mocked(fetchNodeDoctor).mockResolvedValue(
+      report({
+        repairs_plan: [
+          {
+            check: "tuning-bluetooth",
+            repair: "set-tuning",
+            transport: "helper",
+            needs_ssh: false,
+            needs_password: false,
+            disruptive: false,
+            reversible: true,
+            needs_reboot: false,
+            line: "",
+            fallback_needs_password: true,
+          },
+          {
+            check: "docker-socket",
+            repair: "add-docker-group",
+            transport: "ssh",
+            needs_ssh: true,
+            needs_password: true,
+            disruptive: false,
+            reversible: true,
+            needs_reboot: false,
+            line: "",
+          },
+        ],
+      }),
+    );
+    render(<NodeDoctor node={node()} onChanged={() => {}} />);
+    await screen.findByTestId("doctor-findings");
+    expect(screen.getByText(/such as adding the docker group/)).toBeInTheDocument();
+    expect(screen.queryByText(/only if the helper cannot do it/)).toBeNull();
+  });
+
   it("says nothing of a fallback password when the plan names none", async () => {
     render(<NodeDoctor node={node()} onChanged={() => {}} />);
     await screen.findByTestId("doctor-findings");

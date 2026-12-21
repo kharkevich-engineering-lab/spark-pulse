@@ -322,8 +322,12 @@ def test_swapping_says_whether_anything_waits_for_it():
             "swap", _with(reads, **extra), CheckContext(previous=moved)
         ).detail
 
-    assert "Nothing is held up by it yet" in detail(stall_full_avg10="0.00")
-    assert "waiting on memory 32% of the time" in detail(stall_full_avg10="32.10")
+    assert "Nothing was held up by it in the last 10 s" in detail(
+        stall_full_avg10="0.00"
+    )
+    assert "waiting on memory for 32% of the last 10 s" in detail(
+        stall_full_avg10="32.10"
+    )
     # A node that did not say is not told that all is well.
     assert detail().endswith("MiB of swap in use")
 
@@ -332,7 +336,9 @@ def test_a_few_pages_over_a_whole_sweep_are_not_swapping():
     moved = {"pswpin": 0.0, "pswpout": 0.0}
     reads = _swap(8 * 1024 * 1024, 300_000, pswpin=0, pswpout=9_000)
     ten_minutes = CheckContext(previous=moved, previous_age=600)
-    assert _check("swap", reads, ten_minutes).status == "ok"
+    slow = _check("swap", reads, ten_minutes)
+    # What did move is said, not rounded down to nothing.
+    assert slow.status == "ok" and "only 9000 pages swapped" in slow.detail
     assert _check("swap", reads, replace(ten_minutes, previous_age=60)).status == "warn"
 
 
@@ -340,7 +346,8 @@ def test_a_quiet_delta_is_ok_even_with_swap_in_use():
     reads = _swap(8 * 1024 * 1024, 4 * 1024 * 1024, pswpin=1_010, pswpout=2_020)
     before = {"pswpin": 1_000.0, "pswpout": 2_000.0}
     found = _check("swap", reads, CheckContext(previous=before))
-    assert found.status == "ok" and "no swapping since the last reading" in found.detail
+    assert found.status == "ok"
+    assert "only 30 pages swapped since the last reading" in found.detail
 
 
 def test_a_counter_that_went_backwards_is_unknown_not_a_comparison():
@@ -630,9 +637,16 @@ async def test_a_swapping_node_is_offered_swappiness_though_it_was_not_selected(
         "spark_pulse.agent.doctor._stored_baseline", lambda _: (swapped, 600.0)
     )
     found = await diagnose(agent_server, quiet.node_id, connector=agent_fleet)
-    profiles.reset()
     assert found.get("swap").status == "warn"
     assert found.get("tuning-swappiness").tuning["value"] == 60
+
+    # Applied, and no longer swapping: the way back is still there.
+    monkeypatch.undo()
+    node.path("/proc/sys/vm/swappiness", "root").write_text("10\n")
+    after = await diagnose(agent_server, quiet.node_id, connector=agent_fleet)
+    profiles.reset()
+    assert after.get("swap").status == "ok"
+    assert after.get("tuning-swappiness").tuning["applied"] is True
 
 
 def test_a_request_with_a_swap_baseline_round_trips():

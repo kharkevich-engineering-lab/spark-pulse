@@ -1034,6 +1034,11 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
         assert found.channels == ["agent"]
         assert found.get("agent-connection").status == "ok"
         assert found.get("membership").status == "ok"
+        # It is never logged into, so what only a login reads is not a check it
+        # has: "unknown" would stand there for good.
+        from spark_pulse.agent.doctor import SSH_ONLY
+
+        assert not {f.check for f in found.findings} & set(SSH_ONLY)
         # The runtime is whatever this machine runs — Docker on CI, rootless
         # Podman on a desktop — and the run backend checked it through the
         # agent. Its health is the host's, not this test's (#168).

@@ -297,10 +297,10 @@ def _swap_stall(reads: Reads) -> str:
         return ""
     if stalled >= SWAP_STALL_PERCENT:
         return (
-            f". Work is stopped waiting on memory {stalled:.0f}% of the time: a "
-            "node freezes this way"
+            f". Work was stopped waiting on memory for {stalled:.0f}% of the last "
+            "10 s: a node freezes this way"
         )
-    return ". Nothing is held up by it yet"
+    return ". Nothing was held up by it in the last 10 s"
 
 
 def _swap_readings(reads: Reads) -> dict[str, float] | None:
@@ -330,8 +330,11 @@ def evaluate_swap(reads: Reads, ctx: CheckContext) -> Finding:
     before = ctx.previous
     moved: tuple[float, float] | None = None
     since = "since the last reading"
+    threshold = float(SWAP_ACTIVITY_PAGES)
     if now is not None and before and "pswpin" in before and "pswpout" in before:
         moved = (now["pswpin"] - before["pswpin"], now["pswpout"] - before["pswpout"])
+        # Over the minutes between two sweeps it is the rate that says it.
+        threshold = max(threshold, SWAP_PAGES_PER_SECOND * (ctx.previous_age or 0))
     else:
         # No stored baseline: the agent sampled the counters twice itself,
         # a few seconds apart, within this one read (an on-demand run).
@@ -352,9 +355,6 @@ def evaluate_swap(reads: Reads, ctx: CheckContext) -> Finding:
                 "a swap counter went backwards (the node rebooted since the "
                 "last reading), so there is nothing to compare",
             )
-        threshold = float(SWAP_ACTIVITY_PAGES)
-        if since == "since the last reading" and ctx.previous_age:
-            threshold = max(threshold, SWAP_PAGES_PER_SECOND * ctx.previous_age)
         if moved_in + moved_out >= threshold:
             swappiness = reads.get("swappiness")
             lower = isinstance(swappiness, int) and swappiness > SWAPPINESS_TARGET
@@ -372,10 +372,15 @@ def evaluate_swap(reads: Reads, ctx: CheckContext) -> Finding:
                     else SWAP_REMEDY
                 ),
             )
+        quiet = (
+            f"only {int(moved_in + moved_out)} pages swapped"
+            if moved_in + moved_out
+            else "no swapping"
+        )
         return finding(
             "ok",
             (
-                f"no swapping {since} ({used // 1024} MiB of "
+                f"{quiet} {since} ({used // 1024} MiB of "
                 f"{total // 1024} MiB in use)"
                 if total
                 else "no swap is configured, and nothing was swapped"

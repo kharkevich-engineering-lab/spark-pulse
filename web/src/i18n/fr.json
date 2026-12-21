@@ -683,7 +683,8 @@
         "helper_caches": "Assistant : propriété des caches",
         "fleet_skew": "Versions entre nœuds",
         "engine_cache_ownership": "Caches des moteurs"
-      }
+      },
+      "label": "{label} :"
     },
     "updating": "Mise à jour…",
     "updateFailed": "Échec de la mise à jour",

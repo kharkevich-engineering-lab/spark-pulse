@@ -79,7 +79,7 @@ export default function NodeSweep({
       {listed.map((finding) => (
         <p key={finding.check} role="note" className={`flex items-start gap-1.5 text-[13px] ${TONE[finding.status]}`}>
           <span className="min-w-0">
-            <span className="font-medium">{checkName(t, finding.check)}:</span> {finding.detail}
+            <span className="font-medium">{t("nodes.doctor.label", { label: checkName(t, finding.check) })}</span> {finding.detail}
           </span>
           {finding.remedy && (
             <InfoTip label={t("nodesPage.howToFix")}>

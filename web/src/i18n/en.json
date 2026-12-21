@@ -683,7 +683,8 @@
         "helper_caches": "Helper: cache ownership",
         "fleet_skew": "Versions across nodes",
         "engine_cache_ownership": "Engine caches"
-      }
+      },
+      "label": "{label}:"
     },
     "updating": "Updating…",
     "updateFailed": "Update failed",

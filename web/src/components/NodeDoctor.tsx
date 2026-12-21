@@ -111,7 +111,7 @@ function Problem({ f }: { f: DoctorFinding }) {
       <p className="break-words text-[13px]">{f.detail}</p>
       {f.remedy && (
         <div className="text-[13px] text-muted">
-          <span className="font-medium">{t("nodesPage.howToFix")}: </span>
+          <span className="font-medium">{t("nodes.doctor.label", { label: t("nodesPage.howToFix") })} </span>
           <span className={cn("whitespace-pre-line break-words", isCommand(f.remedy) && "font-mono text-[12px]")}>{f.remedy}</span>
         </div>
       )}
@@ -664,7 +664,8 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed, onInstallHelp
                   <Field
                     label={t("nodes.doctor.sudoPassword")}
                     hint={t(
-                      (report.repairs_plan ?? []).some((p) => p.fallback_needs_password)
+                      // A repair that needs it outright is the one to explain.
+                      (plan ?? []).some((p) => p.fallback_needs_password) && !(plan ?? []).some((p) => p.needs_password)
                         ? "nodes.doctor.sudoFallbackNote"
                         : "nodes.doctor.sudoNote",
                     )}
@@ -726,7 +727,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed, onInstallHelp
                           {t(`nodes.doctor.via.${r.via}`)}
                         </span>
                       )}
-                      {checkName(t, r.check)}: {r.detail}
+                      {t("nodes.doctor.label", { label: checkName(t, r.check) })} {r.detail}
                     </span>
                     {r.decision && !r.applied && (
                       <Button

@@ -1768,6 +1768,23 @@ def _has_sudo_path(caps: NodeCapabilities) -> bool:
 # rest of the doctor uses, and changed only when a request names one.
 
 
+def _swappiness_matters(report: DoctorReport, read: Reads | None) -> bool:
+    """Whether swappiness is shown though the operator did not select it: the
+    node is swapping and this is the setting for it, or it has been applied,
+    and whoever applied it needs the way back."""
+    swap = report.get("swap")
+    if swap is not None and swap.status == "warn" and swap.verdict == NEEDS_DECISION:
+        return True
+    tuning = node_tuning.tuning_for(SWAPPINESS)
+    if read is None or tuning is None or tuning.sysctl is None:
+        return False
+    return any(
+        str(row.values.get(tuning.sysctl.read, "")) == str(tuning.sysctl.value)
+        for row in read.rows_of("summary")
+        if row.subject == SWAPPINESS
+    )
+
+
 def _report_tunings(
     report: DoctorReport,
     reads: dict[str, Reads],
@@ -1783,15 +1800,7 @@ def _report_tunings(
     commands to run on that machine instead, and nothing is treated from here.
     """
     read = reads.get("tunings")
-    swap = report.get("swap")
-    if (
-        swap is not None
-        and swap.status == "warn"
-        and SWAPPINESS not in tunings
-        and swap.verdict == NEEDS_DECISION
-    ):
-        # The node is swapping and this is the setting for it, so it is offered
-        # whether or not the operator selected it.
+    if SWAPPINESS not in tunings and _swappiness_matters(report, read):
         tunings = [*tunings, SWAPPINESS]
     if not tunings:
         return
