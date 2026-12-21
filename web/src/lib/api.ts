@@ -639,7 +639,7 @@ export async function fetchImagePresence(ref: string, nodes: string[]): Promise<
 
 // ── Node registry ────────────────────────────────────────────────────────────
 
-import type { AddNodeRequest, AgentUpdateResult, ClusterNode, DiscoverNodesResult, DoctorReport, FabricApplyRequest, FabricApplyResponse, FabricResponse, InstallAgentRequest, InstallReport, JoinToken, JoinTokenRequest, NodeFinding, NodeHostKey, NodeOutbound } from "@/lib/types";
+import type { AddNodeRequest, AgentUpdateResult, ClusterNode, DiscoverNodesResult, DoctorReport, FabricApplyRequest, FabricApplyResponse, FabricResponse, InstallAgentRequest, InstallHelperRequest, HelperInstallResult, InstallReport, JoinToken, JoinTokenRequest, NodeFinding, NodeHostKey, NodeOutbound } from "@/lib/types";
 
 export async function fetchNodes(signal?: AbortSignal): Promise<ClusterNode[]> {
   return json<ClusterNode[]>("/nodes", { signal });
@@ -746,6 +746,12 @@ export async function fetchNodeHostKey(id: string, port = 22): Promise<NodeHostK
  * waiting for it to dial home — which is tens of seconds, not a round trip. */
 export async function installNodeAgent(id: string, body: InstallAgentRequest): Promise<InstallReport> {
   return json<InstallReport>(`/nodes/${encodeURIComponent(id)}/install`, { method: "POST", body: JSON.stringify(body) });
+}
+
+/** Install or reinstall the privileged helper over one SSH login. The secrets
+ * in `body` are used for this call and kept nowhere. */
+export async function installNodeHelper(id: string, body: InstallHelperRequest): Promise<HelperInstallResult> {
+  return json<HelperInstallResult>(`/nodes/${encodeURIComponent(id)}/helper/install`, { method: "POST", body: JSON.stringify(body) });
 }
 
 // ── The ConnectX fabric ─────────────────────────────────────────────────────

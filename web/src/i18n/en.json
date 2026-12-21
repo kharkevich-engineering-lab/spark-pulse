@@ -609,7 +609,6 @@
       "sudoFallbackNote": "A clean-up goes through the helper first. If the helper cannot do it, the SSH fallback needs this password.",
       "diagnoseFailed": "Could not diagnose the node",
       "installHelper": "Install the helper",
-      "installingHelper": "Installing the helper, then checking again…",
       "repairFailed": "The repair failed",
       "rebootBanner": "Waiting on a reboot: {checks}. The doctor never reboots a node.",
       "via": {
@@ -1861,13 +1860,34 @@
       "actions": "Without it this node gives up memory compaction through the helper and the root repairs.",
       "caches": "Without it this node cannot give the engine caches back to the operator through the helper."
     },
-    "installHere": "Run this on the control node to install it.",
-    "installJoined": "Re-run the node's join command with --helper to install it.",
     "outOfDate": "Out of date: not the helper this control plane ships.",
     "newer": "Newer than the helper this control plane ships.",
-    "installDoctor": "Run the doctor to see whether it can be installed over SSH.",
-    "copyCommand": "Copy the command {command}",
-    "failed": "Could not read the helper: {error}"
+    "failed": "Could not read the helper: {error}",
+    "install": {
+      "install": "Install",
+      "reinstall": "Reinstall",
+      "title": "Install the helper on {node}",
+      "intro": "Puts the helper's root services on the node over SSH. The agent and the runs are not touched.",
+      "storedLogin": "Logs in as {user} with the control plane's key.",
+      "otherLogin": "Use another login",
+      "user": "SSH user",
+      "userHint": "Any user on the node with sudo.",
+      "password": "SSH password",
+      "passwordHint": "Used for this install and kept nowhere.",
+      "sudoHint": "Kept nowhere. Leave blank if sudo asks for none.",
+      "sudoHintLogin": "Only if it differs from the SSH password.",
+      "force": "Replace the installed helper",
+      "forceHint": "Even one that is current or newer.",
+      "running": "Installing. This takes up to a minute.",
+      "failed": "Could not install the helper",
+      "downgrade": "Turn on “Replace the installed helper” to install the older one.",
+      "status": {
+        "installed": "Installed {version}",
+        "unchanged": "Already installed and healthy",
+        "skipped": "Not installed",
+        "failed": "The install failed"
+      }
+    }
   },
   "doctorHistory": {
     "heading": "Doctor history",

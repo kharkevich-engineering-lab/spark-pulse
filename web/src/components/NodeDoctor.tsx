@@ -398,9 +398,11 @@ interface Props {
   onChanged: () => void;
   /** The diagnosis came back: what it read of the helper is current. */
   onDiagnosed?: () => void;
+  /** Open the helper's install, which asks for its own login. */
+  onInstallHelper?: () => void;
 }
 
-export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
+export default function NodeDoctor({ node, onChanged, onDiagnosed, onInstallHelper }: Props) {
   const { t } = useI18n();
   const [held, setHeld] = useState<{ nodeId: string; report: DoctorReport } | null>(null);
   // A report of another node is not this node's: it is never shown or acted on.
@@ -425,7 +427,6 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const diagnoseInFlight = useRef(false);
   const [diagnosing, setDiagnosing] = useState(true);
   const [repairing, setRepairing] = useState(false);
-  const [installing, setInstalling] = useState(false);
   const [changing, setChanging] = useState<string | null>(null);
   const [forcing, setForcing] = useState<string | null>(null);
   const [sudoPassword, setSudoPassword] = useState("");
@@ -471,7 +472,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const loading = diagnosing || (!report && !error);
 
   // One action at a time: each of them diagnoses again when it is done.
-  const busy = repairing || installing || changing !== null;
+  const busy = repairing || changing !== null;
 
   // The callback is the page's, new on every render of it: kept out of the
   // deps so a re-render of the page never diagnoses again.
@@ -566,22 +567,6 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
     }
   };
 
-  /** Install the privileged helper. The repair above never does: it runs only
-   *  when this is asked for by name, as a clean-up does. */
-  const installHelper = async () => {
-    if (busy) return;
-    setInstalling(true);
-    setError(null);
-    try {
-      taken(await treatNode(node.id, sudoPassword || undefined, { apply: ["helper"] }));
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t("nodes.doctor.repairFailed"));
-    } finally {
-      setInstalling(false);
-    }
-  };
-
   /** Apply or restore one clean-up. Naming it is the only way one changes. */
   const change = async (id: string, direction: "apply" | "restore") => {
     if (busy) return;
@@ -605,11 +590,12 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const fixable = faults.filter((f) => f.verdict === "fixable-here" && f.status !== "ok" && !f.install);
   const problems = faults.filter((f) => f.status === "warn" || f.status === "broken");
   const canRepair = fixable.length > 0 && !node.is_control_plane;
-  const canInstall = faults.some((f) => f.install) && !node.is_control_plane;
+  const canInstall =
+    onInstallHelper !== undefined &&
+    faults.some((f) => f.install || (f.check.startsWith("helper-") && f.status === "warn"));
   const canChange = tunings.some((f) => f.tuning?.can_treat && f.tuning.present);
   // The password is asked for only when the plan has an SSH step that needs
-  // one (installing the helper is SSH by nature: nothing else can reach root
-  // before it is there). A control plane too old to send a plan asks as it did.
+  // one. A control plane too old to send a plan asks as it did.
   const plan = report?.repairs_plan;
   // A clean-up or a kernel setting named by a click rides the same call, so
   // either being on offer asks too: its plan entry is not in `repairs_plan`.
@@ -618,7 +604,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
     return fix !== null && (fix.state !== "offered" || f.verdict === "needs-a-decision");
   });
   const needsPassword =
-    (plan === undefined ? canRepair : plan.some((p) => p.needs_password || p.fallback_needs_password)) || canInstall || canChange || kernelOffered;
+    (plan === undefined ? canRepair : plan.some((p) => p.needs_password || p.fallback_needs_password)) || canChange || kernelOffered;
   if (report && needsPassword && !passwordWanted) setPasswordWantedFor(node.id);
   // A reboot is owed for what was just fixed and for a setting written and waiting.
   const pendingReboot = [
@@ -666,7 +652,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
 
           <KernelFixSection findings={faults} node={node} busy={changing} onChange={change} />
 
-          {tunings.length > 0 && <TuningSection findings={tunings} busy={changing ?? (repairing || installing ? "" : null)} onChange={change} />}
+          {tunings.length > 0 && <TuningSection findings={tunings} busy={changing ?? (repairing ? "" : null)} onChange={change} />}
 
           {report.repairs.length > 0 && (
             <div data-testid="doctor-repairs">
@@ -739,7 +725,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
             </div>
           )}
 
-          {(canRepair || canChange || canInstall) && (
+          {(canRepair || canInstall) && (
             <div className="space-y-3">
               {canRepair && (
               <Button
@@ -758,12 +744,11 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
                 <Button
                   size="sm"
                   icon={Wrench}
-                  loading={installing}
                   disabled={busy}
-                  onClick={installHelper}
+                  onClick={onInstallHelper}
                   className="w-full min-[520px]:w-auto"
                 >
-                  {installing ? t("nodes.doctor.installingHelper") : t("nodes.doctor.installHelper")}
+                  {t("nodes.doctor.installHelper")}
                 </Button>
               )}
             </div>

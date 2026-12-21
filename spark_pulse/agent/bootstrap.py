@@ -1174,12 +1174,14 @@ async def _install_helper(
     bundle: AgentBundle | None,
     target: str,
     force_helper: bool = False,
+    agent_user: str = "",
 ) -> None:
     """Install the helper's root units after the agent (#250, #361), recording
     the outcome on ``report.helper``: the agent's own ``install-helper`` is
     uploaded with the bundle and run as root. Never raises: a node with no
     root, or an architecture with no helper build, is ``skipped`` with the
-    reason."""
+    reason. ``agent_user`` is the one account the helper will answer, the login
+    user when it is empty."""
     cost = "no eBPF telemetry or privileged repairs on this node"
     force_hint = (
         "; pass force_helper in the install request (or run `spark-pulse "
@@ -1207,7 +1209,14 @@ async def _install_helper(
             skipped(f"the agent bundle ships without the helper: {bundle.helper_error}")
             return
         outcome = await _run_helper_installer(
-            session, runner, caps, paths, report, bundle, force_helper
+            session,
+            runner,
+            caps,
+            paths,
+            report,
+            bundle,
+            force_helper,
+            agent_user or caps.user,
         )
     except Exception as exc:  # incl. a dead transport
         skipped(str(exc) or type(exc).__name__, "failed")
@@ -1239,6 +1248,7 @@ async def _run_helper_installer(
     report: InstallReport,
     bundle: AgentBundle,
     force: bool,
+    agent_user: str,
 ) -> dict[str, Any]:
     """Upload the agent and the bundle it will read, run ``install-helper`` as
     root and read its report. The bundle is held to the digest computed here by
@@ -1279,7 +1289,7 @@ async def _run_helper_installer(
                 shlex.join(
                     helper_agent.install_argv(
                         copy,
-                        agent_user=caps.user,
+                        agent_user=agent_user,
                         bundle=bundle_path,
                         bundle_sha256=hashlib.sha256(bundle.data).hexdigest(),
                         force=force,

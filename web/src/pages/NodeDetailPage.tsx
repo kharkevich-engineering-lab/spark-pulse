@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Globe, RefreshCw, Server, Stethoscope } from "lucide-react";
+import { Globe, RefreshCw, Server, Stethoscope, Wrench } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { fetchFabric, fetchNodeDiagnostics, fetchNodeHelper, fetchNodeSignals, fetchNodes, probeNodeOutbound, updateNode } from "@/lib/api";
 import { isSchedulable } from "@/lib/nodeRole";
@@ -32,6 +32,7 @@ import NodeDoctor from "@/components/NodeDoctor";
 import NodeSweep, { sweepProblems, sweepSpeaks } from "@/components/nodes/NodeSweep";
 import NodeRole from "@/components/nodes/NodeRole";
 import HelperChip from "@/components/nodes/HelperChip";
+import HelperInstallDialog, { helperNeedsInstall } from "@/components/nodes/HelperInstallDialog";
 import NodeGpu, { gpuThrottleFindings } from "@/components/nodes/NodeGpu";
 
 /** The agent's stale window: twice its ten-minute interval. */
@@ -171,6 +172,7 @@ export default function NodeDetailPage() {
   // The doctor is asked when somebody asks: it logs into the machine.
   const [checksRun, setChecksRun] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [installingHelper, setInstallingHelper] = useState(false);
   const doctorRef = useRef<HTMLDivElement>(null);
 
   // The node's memory pressure, polled while the page is open. A missed poll
@@ -378,7 +380,7 @@ export default function NodeDetailPage() {
                 }
               >
                 {checksRun > 0 ? (
-                  <NodeDoctor key={checksRun} node={node} onChanged={reload} onDiagnosed={refetchHelper} />
+                  <NodeDoctor key={checksRun} node={node} onChanged={reload} onDiagnosed={refetchHelper} onInstallHelper={() => setInstallingHelper(true)} />
                 ) : (
                   <p className="text-[12.5px] text-muted">{t("nodesPage.checksIdle")}</p>
                 )}
@@ -415,11 +417,29 @@ export default function NodeDetailPage() {
             {problems === 0 && !healthLoading && findingsSection}
             {live && hasStorage && <NodeStorage stats={live} />}
             {live && <NodeGpu stats={live} />}
-            <Section title={t("helper.title")}>
+            <Section
+              title={t("helper.title")}
+              actions={
+                helper && (
+                  <Button size="sm" icon={Wrench} onClick={() => setInstallingHelper(true)}>
+                    {t(helperNeedsInstall(helper) ? "helper.install.install" : "helper.install.reinstall")}
+                  </Button>
+                )
+              }
+            >
               <HelperChip node={node} helper={helper} error={helperError} />
             </Section>
           </div>
         </div>
+
+        {installingHelper && (
+          <HelperInstallDialog
+            node={node}
+            helper={helper}
+            onClose={() => setInstallingHelper(false)}
+            onInstalled={refetchHelper}
+          />
+        )}
 
         {/* A table with a sentence in every row: it needs the page's width. */}
         <Section title={t("nodeEvents.heading")}>

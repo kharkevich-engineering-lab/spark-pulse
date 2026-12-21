@@ -43,7 +43,6 @@ from spark_pulse.agent import node_tuning
 from spark_pulse.agent import join as agent_join
 from spark_pulse.agent import onboarding
 from spark_pulse.agent.doctor_checks import helper_currency
-from spark_pulse.agent.doctor_checks.helper import CONTROL_REMEDY
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.agent.bootstrap import ExistingIdentity
 from spark_pulse.config import config
@@ -690,7 +689,7 @@ async def node_host_key(node_id: str, port: int = Query(22, ge=1, le=65535)):
     Nothing is sent to the node here — no username, no secret — so this is
     safe to call on an address that turns out to be the wrong machine.
     """
-    node = _peer_or_404(node_id)
+    node = _reachable_or_404(node_id)
     try:
         key = await onboarding.host_key_of(node.address, port)
     except Unreachable as exc:
@@ -813,8 +812,6 @@ def get_node_helper(node_id: str) -> dict[str, Any]:
     named = {u.unit: u for u in report.units}
     for raw in data["units"]:
         raw["currency"] = helper_currency(named[raw["unit"]], current, shipped)
-    # The control node has no login to install over: the command to run there.
-    data["install_command"] = CONTROL_REMEDY if node.is_control_plane else ""
     return data
 
 
@@ -882,7 +879,8 @@ async def install_node_agent(node_id: str, body: dict[str, Any] = Body(...)):
     except ExistingIdentity as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except AuthFailed as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+        # Not a 401: that is this app's own session, and the page would sign out.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Unreachable as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except BootstrapError as exc:
@@ -897,6 +895,97 @@ async def install_node_agent(node_id: str, body: dict[str, Any] = Body(...)):
     return report
 
 
+@router.post("/{node_id}/helper/install")
+async def install_node_helper(
+    node_id: str, request: Request, body: dict[str, Any] = Body(...)
+) -> dict[str, Any]:
+    """Install or reinstall the privileged helper on a node over SSH.
+
+    For a helper that is missing, stopped, or cannot update itself, on any node
+    including the control node. The body is the agent install's
+    (``username``, ``auth``, its secret, ``sudo_password``, and the
+    ``host_key_fingerprint`` the operator confirmed); the login password is
+    tried for sudo when no ``sudo_password`` is given. ``force_helper``
+    reinstalls over a current or newer helper. Secrets are used for this call
+    and kept nowhere. Answers ``{status, reason, refused, version, notes,
+    concessions}``: ``installed``, ``unchanged``, ``skipped`` or ``failed``.
+    """
+    node = _reachable_or_404(node_id)
+    if tools.node_registry.is_inert_control(node):
+        raise HTTPException(
+            status_code=409,
+            detail="this control plane runs no agent of its own (control-only), "
+            "so there is nothing a helper would serve",
+        )
+    runtime = agent_runtime.current()
+    if runtime is None:
+        raise HTTPException(
+            status_code=503, detail="the agent transport is not running"
+        )
+    try:
+        login = onboarding.parse_request(body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    secrets = [s for s in (login.password, login.sudo_password, login.passphrase) if s]
+    release = tools.agent_update.claim_helper(node.id)
+    if release is None:
+        raise HTTPException(
+            status_code=409,
+            detail="this node's helper is being updated right now; try again shortly",
+        )
+    try:
+        target = runtime.control_node_id if node.is_control_plane else node.id
+        outcome = await onboarding.install_helper_on(
+            runtime.server,
+            login,
+            host=node.address,
+            agent_user=await node_doctor.agent_user_of(runtime.server, target),
+        )
+    except UnusableKey as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except BootstrapError as exc:
+        refused = isinstance(exc, (HostKeyDeclined, AuthFailed))
+        # An attempt at a root install is in the history whether or not it ran.
+        await asyncio.to_thread(
+            tools.doctor_history.record_treat_failure,
+            node.id,
+            f"helper install: {exc}",
+            scrub=secrets,
+            touched=not refused,
+            **_caller(request),
+        )
+        tools.doctor_history.publish(node.id, "helper install failed")
+        # Never a 401 for a refused login: that is this app's own session, and
+        # the page would sign out.
+        status = 409 if isinstance(exc, HostKeyDeclined) else 422 if refused else 502
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    finally:
+        release()
+    if outcome["status"] == "installed":
+        # What the updater remembered was about the helper that was replaced.
+        tools.agent_update.forget_node(node.id)
+    await asyncio.to_thread(
+        tools.doctor_history.record_treat,
+        node.id,
+        {
+            "repairs": [
+                {
+                    "check": "helper",
+                    "action": "install the helper",
+                    "applied": outcome["status"] in ("installed", "unchanged"),
+                    "detail": f"helper {outcome['status']}"
+                    + (f": {outcome['reason']}" if outcome["reason"] else ""),
+                    "via": "ssh",
+                }
+            ]
+        },
+        scrub=secrets,
+        **_caller(request),
+    )
+    tools.doctor_history.publish(node.id, "helper install")
+    return outcome
+
+
 def _refuse_awaiting(node: Any) -> None:
     """An awaiting node has no standing yet: nothing is done to it but admit
     or deny (an install would hand an unadmitted identity a second way in)."""
@@ -907,19 +996,25 @@ def _refuse_awaiting(node: Any) -> None:
         )
 
 
-def _peer_or_404(node_id: str) -> Any:
+def _reachable_or_404(node_id: str) -> Any:
+    """An admitted node with an address to log in to, the control node included."""
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
     _refuse_awaiting(node)
-    if node.is_control_plane:
+    if not node.address:
+        raise HTTPException(status_code=400, detail=f"{node.name} has no address")
+    return node
+
+
+def _peer_or_404(node_id: str) -> Any:
+    node = tools.node_registry.get_node(node_id)
+    if node is not None and node.is_control_plane:
         raise HTTPException(
             status_code=400,
             detail="the control node runs its own agent; there is nothing to install",
         )
-    if not node.address:
-        raise HTTPException(status_code=400, detail=f"{node.name} has no address")
-    return node
+    return _reachable_or_404(node_id)
 
 
 def _is_loopback(host: str) -> bool:

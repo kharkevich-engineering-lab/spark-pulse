@@ -21,6 +21,7 @@ import pytest
 
 from spark_pulse.agent import onboarding
 from spark_pulse.agent import runtime as agent_runtime
+from spark_pulse.agent.bootstrap import UNIT_NAME
 from spark_pulse.agent.bootstrap_transport import generate_keypair
 from spark_pulse.agent.runtime import ControlPlaneRuntime
 from spark_pulse.app import create_app
@@ -108,12 +109,10 @@ async def test_an_unreachable_node_is_a_502_from_the_host_key_on(
     assert "cannot reach" in response.json()["detail"]
 
 
-async def test_the_control_node_has_nothing_to_install(client, running, fleet_hooks):
-    response = await client.get(f"/api/nodes/{CONTROL_ID}/host-key")
-    assert response.status_code == 400
-    assert "its own agent" in response.json()["detail"]
+async def test_the_control_node_has_no_agent_to_install(client, running, fleet_hooks):
     response = await client.post(f"/api/nodes/{CONTROL_ID}/install", json={})
     assert response.status_code == 400
+    assert "its own agent" in response.json()["detail"]
 
 
 async def test_an_unknown_node_is_a_404(client, running, fleet_hooks):
@@ -327,7 +326,7 @@ async def test_a_host_key_that_changed_is_refused_before_any_secret_moves(
     assert node.commands == [] and node.uploads == []
 
 
-async def test_a_wrong_password_is_a_401_and_nothing_ran(
+async def test_a_wrong_password_is_a_422_and_nothing_ran(
     client, running, fleet_hooks, tmp_path
 ):
     node = fleet_hooks.add(peer_node(tmp_path))
@@ -341,7 +340,7 @@ async def test_a_wrong_password_is_a_401_and_nothing_ran(
             "host_key_fingerprint": fingerprint,
         },
     )
-    assert response.status_code == 401
+    assert response.status_code == 422
     assert "refused the credentials" in response.json()["detail"]
     assert node.commands == []
 
@@ -364,7 +363,7 @@ async def test_a_key_that_cannot_be_read_is_a_400_that_says_why(
     assert "not an OpenSSH or PEM private key" in response.json()["detail"]
 
 
-async def test_a_key_the_node_does_not_know_is_a_401(
+async def test_a_key_the_node_does_not_know_is_a_422(
     client, running, fleet_hooks, tmp_path
 ):
     fleet_hooks.add(peer_node(tmp_path))
@@ -378,7 +377,7 @@ async def test_a_key_the_node_does_not_know_is_a_401(
             "host_key_fingerprint": fingerprint,
         },
     )
-    assert response.status_code == 401
+    assert response.status_code == 422
 
 
 @pytest.mark.parametrize(
@@ -1342,3 +1341,182 @@ async def test_a_reading_arriving_during_a_pending_write_is_written_after_it(
             break
         await asyncio.sleep(0.05)
     assert written == ["first", "second"]
+
+
+# ── The helper, on its own (POST /helper/install) ────────────────────────────
+
+
+@pytest.fixture
+def helper_shipped(tmp_path, monkeypatch):
+    """This control plane ships a helper for the simulated node's platform."""
+    from spark_pulse.agent import bootstrap
+    from spark_pulse.agent.bundle import build_bundle, host_target
+
+    built = tmp_path / "helper"
+    built.write_bytes(b"fake helper")
+    monkeypatch.setattr(bootstrap, "helper_binary", lambda _target: built)
+    stand_in = tmp_path / "agent"
+    stand_in.write_bytes(b"#!/bin/sh\nexit 0\n")
+    shipped = build_bundle(target=host_target(), binary=stand_in, helper=built)
+    monkeypatch.setattr(onboarding, "bundle_factory", lambda: shipped)
+    _agent_runs_as(monkeypatch, USER)
+
+
+def _agent_runs_as(monkeypatch, user):
+    """What the node's agent says of the account it runs as; "" is no answer."""
+    from spark_pulse.agent import doctor
+
+    async def who(_server, _node_id):
+        return user
+
+    monkeypatch.setattr(doctor, "agent_user_of", who)
+
+
+async def _helper_body(client, node_id=PEER_ID, **over):
+    key = await client.get(f"/api/nodes/{node_id}/host-key")
+    assert key.status_code == 200, key.text
+    return {
+        "username": USER,
+        "auth": "password",
+        "password": PASSWORD,
+        "sudo_password": SUDO_PASSWORD,
+        "host_key_fingerprint": key.json()["fingerprint"],
+        **over,
+    }
+
+
+@pytest.mark.parametrize("node_id", [PEER_ID, CONTROL_ID])
+async def test_the_helper_is_installed_over_ssh_on_any_node_and_leaves_no_secret(
+    client, running, fleet_hooks, tmp_path, helper_shipped, node_id
+):
+    host = mock_registry.get_node(node_id).address
+    node = fleet_hooks.add(make_node(tmp_path, host=host, sudo_password=SUDO_PASSWORD))
+    response = await client.post(
+        f"/api/nodes/{node_id}/helper/install", json=await _helper_body(client, node_id)
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "installed"
+    assert node.exists("/etc/systemd/system/spark-pulse-actions.socket")
+    # The agent was not touched, and no key was left to log in with later.
+    assert not node.exists(f"/home/{USER}/.ssh/authorized_keys")
+
+    history = (await client.get(f"/api/nodes/{node_id}/doctor/history")).json()
+    repair = next(e for e in history["events"] if e["kind"] == "repair")
+    assert (repair["check"], repair["via"], repair["applied"]) == (
+        "helper",
+        "ssh",
+        True,
+    )
+    for text in (response.text, json.dumps(history)):
+        assert PASSWORD not in text and SUDO_PASSWORD not in text
+
+
+async def test_the_login_password_stands_in_for_sudo(
+    client, running, fleet_hooks, tmp_path, helper_shipped
+):
+    fleet_hooks.add(peer_node(tmp_path, sudo_password=PASSWORD))
+    body = await _helper_body(client)
+    del body["sudo_password"]
+    response = await client.post(f"/api/nodes/{PEER_ID}/helper/install", json=body)
+    assert response.json()["status"] == "installed", response.text
+
+
+async def test_the_helper_is_told_the_agents_user_not_the_login(
+    client, running, fleet_hooks, tmp_path, helper_shipped, monkeypatch
+):
+    _agent_runs_as(monkeypatch, "sparky")
+    node = fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+    await client.post(
+        f"/api/nodes/{PEER_ID}/helper/install", json=await _helper_body(client)
+    )
+    ran = [str(c) for c in node.commands if "--agent-user" in str(c)]
+    assert ran and all("--agent-user sparky" in c for c in ran)
+
+
+async def test_a_wrong_sudo_password_is_a_failed_install_that_says_so(
+    client, running, fleet_hooks, tmp_path, helper_shipped
+):
+    node = fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+    response = await client.post(
+        f"/api/nodes/{PEER_ID}/helper/install",
+        json=await _helper_body(client, sudo_password="nope"),
+    )
+    body = response.json()
+    assert response.status_code == 200 and body["status"] == "failed"
+    assert "password" in body["reason"]
+    assert not node.exists("/etc/systemd/system/spark-pulse-actions.socket")
+
+
+async def test_a_silent_agent_is_not_guessed_from_another_sudoers_login(
+    client, running, fleet_hooks, tmp_path, helper_shipped, monkeypatch
+):
+    _agent_runs_as(monkeypatch, "")
+    node = fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+    url = f"/api/nodes/{PEER_ID}/helper/install"
+    body = await _helper_body(client)
+    refused = await client.post(url, json=body)
+    assert refused.status_code == 502
+    assert f"not installed under {USER}" in refused.json()["detail"]
+    assert not node.exists("/etc/systemd/system/spark-pulse-actions.socket")
+
+    # Installed under this login, the login is the agent's user after all.
+    unit = node.path(f"/home/{USER}/.config/systemd/user/{UNIT_NAME}", USER)
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("[Unit]")
+    assert (await client.post(url, json=body)).json()["status"] == "installed"
+
+
+async def test_a_refused_login_is_in_the_history_without_its_secrets(
+    client, running, fleet_hooks, tmp_path, helper_shipped
+):
+    fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+    body = await _helper_body(client, password="mistyped-secret")
+    response = await client.post(f"/api/nodes/{PEER_ID}/helper/install", json=body)
+    assert response.status_code == 422
+    history = (await client.get(f"/api/nodes/{PEER_ID}/doctor/history")).json()
+    (row,) = [e for e in history["events"] if e["kind"] == "treat"]
+    assert "helper install" in row["detail"] and "nothing was changed" in row["detail"]
+    assert "mistyped-secret" not in json.dumps(history)
+
+
+async def test_a_helper_install_is_refused_before_a_secret_moves(
+    client, running, fleet_hooks, tmp_path, helper_shipped, monkeypatch
+):
+    _agent_runs_as(monkeypatch, "")
+    node = fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+    url = f"/api/nodes/{PEER_ID}/helper/install"
+    body = await _helper_body(client)
+
+    changed = await client.post(url, json={**body, "host_key_fingerprint": "SHA256:x"})
+    assert changed.status_code == 409 and "host key" in changed.json()["detail"]
+    root = await client.post(url, json={**body, "username": "root"})
+    assert root.status_code == 502 and "not as root" in root.json()["detail"]
+    assert (await client.post(url, json={})).status_code == 400
+    assert (
+        await client.post("/api/nodes/nope/helper/install", json=body)
+    ).status_code == 404
+    assert node.commands == []
+
+    _agent_runs_as(monkeypatch, USER)
+    # A wrong SSH password is not this app's own 401, which signs the page out.
+    wrong = await client.post(url, json={**body, "password": "nope"})
+    assert wrong.status_code == 422
+
+
+async def test_a_reinstall_waits_for_the_helpers_own_update(
+    client, running, fleet_hooks, tmp_path, helper_shipped
+):
+    from spark_pulse.tools import agent_update
+
+    fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+    url = f"/api/nodes/{PEER_ID}/helper/install"
+    body = await _helper_body(client)
+    release = agent_update.claim_helper(PEER_ID)
+    try:
+        assert (await client.post(url, json=body)).status_code == 409
+        # And the updater does not sit waiting for it: the next pass has it.
+        peer = mock_registry.get_node(PEER_ID)
+        assert agent_update.update_helper(peer)["state"] == "pending"
+    finally:
+        release()
+    assert (await client.post(url, json=body)).json()["status"] == "installed"

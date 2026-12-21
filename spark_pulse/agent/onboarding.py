@@ -33,8 +33,15 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from spark_pulse.agent.bootstrap import (
+    BootstrapError,
+    InstallReport,
+    PrivilegedRunner,
+    _install_helper,
     control_plane_keypair,
+    detect_installation,
     install_agent,
+    paths_for,
+    probe_node,
 )
 from spark_pulse.agent.bootstrap_transport import (
     AsyncSSHConnector,
@@ -54,6 +61,7 @@ __all__ = [
     "connector_factory",
     "OnboardRequest",
     "host_key_of",
+    "install_helper_on",
     "onboard",
     "parse_request",
 ]
@@ -152,6 +160,114 @@ async def host_key_of(
     return await connector.host_key(host, port)
 
 
+def _confirmed(request: OnboardRequest, host: str, offered: HostKey) -> bool:
+    """Whether the node offers the key the operator confirmed; raises if not."""
+    expected = request.host_key_fingerprint
+    if offered.fingerprint == expected:
+        return True
+    raise HostKeyDeclined(
+        f"{host}:{request.port} now offers host key {offered.fingerprint}, "
+        f"not the {expected} that was confirmed; nothing was sent. Fetch the "
+        "host key again and check the machine before trusting it."
+    )
+
+
+async def _login_key(
+    server: ControlPlaneServer, request: OnboardRequest
+) -> bytes | None:
+    """The private key to log in with, or ``None`` for a password login."""
+    if request.auth == "key":
+        assert request.private_key is not None  # parse_request guarantees it
+        return keypair_from_private_pem(
+            request.private_key, passphrase=request.passphrase
+        ).private_openssh
+    if request.auth == "control_plane_key":
+        keypair = await asyncio.to_thread(control_plane_keypair, server)
+        return keypair.private_openssh
+    return None
+
+
+async def install_helper_on(
+    server: ControlPlaneServer,
+    request: OnboardRequest,
+    *,
+    host: str,
+    agent_user: str = "",
+    connector: Connector | None = None,
+    bundle: AgentBundle | None = None,
+) -> dict[str, Any]:
+    """Install or reinstall the privileged helper on ``host`` over one SSH login.
+
+    The way back when the helper cannot update itself, on any node, the control
+    node included: the agent and its enrolment are not touched. Unlike an
+    onboarding nothing is left behind, not even the control plane's key.
+    ``agent_user`` is the account the node's agent runs as, which is the only
+    one the helper answers: the login may be somebody else with sudo. When it is
+    not known the login user stands in for it only where the agent is installed
+    under that login; anything else is refused, because a helper bound to the
+    wrong account refuses its own agent.
+
+    Returns ``{status, reason, version, notes, concessions}``, ``status`` being
+    ``installed``, ``unchanged``, ``skipped`` or ``failed``.
+    """
+    if not agent_user and request.username == "root":
+        raise BootstrapError(
+            "the agent is not connected, so the user it runs as is not known; "
+            "log in as that user, not as root"
+        )
+    connector = connector or connector_factory()
+    host_key = await connector.host_key(host, request.port)
+    _confirmed(request, host, host_key)
+    session = await connector.connect(
+        host,
+        request.username,
+        port=request.port,
+        password=request.password,
+        private_key=await _login_key(server, request),
+        host_key=host_key,
+    )
+    report = InstallReport(host=host, username=request.username)
+    try:
+        caps = await probe_node(session, username=request.username)
+        installed = await detect_installation(session, caps)
+        if not agent_user and (installed is None or installed.scope != "user"):
+            raise BootstrapError(
+                "the agent is not connected and is not installed under "
+                f"{request.username}, so the user it runs as is not known; log in "
+                "as that user, or bring the agent back first"
+            )
+        paths = installed or paths_for("user", caps)
+        runner = PrivilegedRunner(
+            session, caps, password=request.sudo_password or request.password
+        )
+        try:
+            await _install_helper(
+                session,
+                runner,
+                caps,
+                paths,
+                report,
+                bundle or bundle_factory(),
+                "",
+                request.force_helper,
+                agent_user,
+            )
+        finally:
+            runner.drop()
+    finally:
+        await session.close()
+    outcome = report.helper or {"status": "failed", "reason": "no outcome"}
+    data = report.to_dict()
+    return {
+        "status": str(outcome.get("status") or "failed"),
+        "reason": str(outcome.get("reason") or ""),
+        "refused": str(outcome.get("refused") or ""),
+        "version": str(outcome.get("version") or ""),
+        "notes": data["steps"],
+        "concessions": data["concessions"],
+    }
+
+
 async def onboard(
     server: ControlPlaneServer,
     request: OnboardRequest,
@@ -169,16 +285,9 @@ async def onboard(
     added and the agent that enrols are one node. The returned dict is
     :class:`InstallReport` as a dict, with nothing secret in it.
     """
-    expected = request.host_key_fingerprint
 
     async def confirm(offered: HostKey) -> bool:
-        if offered.fingerprint == expected:
-            return True
-        raise HostKeyDeclined(
-            f"{host}:{request.port} now offers host key {offered.fingerprint}, "
-            f"not the {expected} that was confirmed; nothing was sent. Fetch the "
-            "host key again and check the machine before trusting it."
-        )
+        return _confirmed(request, host, offered)
 
     async def password(_question: str) -> str | None:
         return request.password
@@ -186,15 +295,7 @@ async def onboard(
     async def sudo_password(_question: str) -> str | None:
         return request.sudo_password
 
-    private_key: bytes | None = None
-    if request.auth == "key":
-        assert request.private_key is not None  # parse_request guarantees it
-        private_key = keypair_from_private_pem(
-            request.private_key, passphrase=request.passphrase
-        ).private_openssh
-    elif request.auth == "control_plane_key":
-        keypair = await asyncio.to_thread(control_plane_keypair, server)
-        private_key = keypair.private_openssh
+    private_key = await _login_key(server, request)
 
     report = await install_agent(
         server,

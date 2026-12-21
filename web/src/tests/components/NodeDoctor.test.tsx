@@ -473,40 +473,31 @@ describe("NodeDoctor", () => {
       ...over,
     });
 
-    it("is installed by its own button, never by the repair, and only by name", async () => {
+    it("opens the helper's own install, never the repair", async () => {
       const user = userEvent.setup();
       vi.mocked(fetchNodeDoctor).mockResolvedValue(report({ findings: [helperFinding()] }));
-      vi.mocked(treatNode).mockResolvedValue(report({ findings: [helperFinding({ status: "ok", install: false })] }));
       const onDiagnosed = vi.fn();
-      render(<NodeDoctor node={node()} onChanged={() => {}} onDiagnosed={onDiagnosed} />);
+      const onInstallHelper = vi.fn();
+      render(<NodeDoctor node={node()} onChanged={() => {}} onDiagnosed={onDiagnosed} onInstallHelper={onInstallHelper} />);
       await screen.findByTestId("doctor-findings");
       await waitFor(() => expect(onDiagnosed).toHaveBeenCalled());
       // The repair button is for faults a repair fixes; this one is the helper's.
       expect(screen.queryByRole("button", { name: "Repair what is fixable" })).toBeNull();
       await user.click(screen.getByRole("button", { name: "Install the helper" }));
-      await waitFor(() => expect(treatNode).toHaveBeenCalledWith("peer", undefined, { apply: ["helper"] }));
+      expect(onInstallHelper).toHaveBeenCalled();
+      expect(treatNode).not.toHaveBeenCalled();
     });
 
-    it("is not offered on the control node, or where nothing can install it", async () => {
-      vi.mocked(fetchNodeDoctor).mockResolvedValue(report({ findings: [helperFinding()] }));
-      const { unmount } = render(<NodeDoctor node={node({ is_control_plane: true })} onChanged={() => {}} />);
-      await screen.findByTestId("doctor-findings");
-      expect(screen.queryByRole("button", { name: "Install the helper" })).toBeNull();
+    it("is offered on the control node too, and not for a helper that is fine", async () => {
+      const human = helperFinding({ install: false, verdict: "needs-a-human-on-that-machine" });
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(report({ findings: [human] }));
+      const { unmount } = render(<NodeDoctor node={node({ is_control_plane: true })} onChanged={() => {}} onInstallHelper={() => {}} />);
+      expect(await screen.findByRole("button", { name: "Install the helper" })).toBeInTheDocument();
       unmount();
-      vi.mocked(fetchNodeDoctor).mockResolvedValue(report({ findings: [helperFinding({ install: false, verdict: "needs-a-human-on-that-machine" })] }));
-      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(report({ findings: [helperFinding({ status: "ok", install: false })] }));
+      render(<NodeDoctor node={node()} onChanged={() => {}} onInstallHelper={() => {}} />);
       await screen.findByTestId("doctor-findings");
       expect(screen.queryByRole("button", { name: "Install the helper" })).toBeNull();
-    });
-
-    it("says so when the install fails", async () => {
-      const user = userEvent.setup();
-      vi.mocked(fetchNodeDoctor).mockResolvedValue(report({ findings: [helperFinding()] }));
-      vi.mocked(treatNode).mockRejectedValue(new Error("no root"));
-      render(<NodeDoctor node={node()} onChanged={() => {}} />);
-      await screen.findByTestId("doctor-findings");
-      await user.click(screen.getByRole("button", { name: "Install the helper" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("no root");
     });
   });
 
@@ -574,11 +565,11 @@ describe("NodeDoctor", () => {
     );
     let finish: (r: DoctorReport) => void = () => {};
     vi.mocked(treatNode).mockReturnValue(new Promise((resolve) => (finish = resolve)));
-    render(<NodeDoctor node={node()} onChanged={() => {}} />);
+    render(<NodeDoctor node={node()} onChanged={() => {}} onInstallHelper={() => {}} />);
     await screen.findByTestId("doctor-findings");
 
-    await user.click(screen.getByRole("button", { name: "Install the helper" }));
-    expect(screen.getByRole("button", { name: /Repair|Repairing/ })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Repair what is fixable" }));
+    expect(screen.getByRole("button", { name: "Install the helper" })).toBeDisabled();
     expect(screen.getByLabelText("sudo password")).toBeDisabled();
     await user.click(screen.getByRole("button", { name: /Repair|Repairing/ }));
     expect(treatNode).toHaveBeenCalledTimes(1);
