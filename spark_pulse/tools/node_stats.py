@@ -100,6 +100,13 @@ def _gpu(stat: Any) -> dict[str, Any]:
             if stat.HasField("working_set_bytes")
             else None
         ),
+        # Null when unread, unlike ``memory_used``, which is 0 for a pool that is
+        # not the GPU's own.
+        "working_set_used": (
+            stat.memory_used_bytes // MIB
+            if stat.HasField("working_set_bytes") and stat.HasField("memory_used_bytes")
+            else None
+        ),
         "wired_limit_mb": (
             stat.wired_limit_mb if stat.HasField("wired_limit_mb") else None
         ),
@@ -253,7 +260,11 @@ def _mac_pressure(stats: Any) -> dict[str, Any] | None:
         ),
         "wired": pressure.wired_bytes // MIB,
         "compressed": pressure.compressed_bytes // MIB,
-        "swap_used": pressure.swap_used_bytes // MIB,
+        "swap_used": (
+            pressure.swap_used_bytes // MIB
+            if pressure.HasField("swap_used_bytes")
+            else None
+        ),
     }
 
 

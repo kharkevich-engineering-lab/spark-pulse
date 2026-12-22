@@ -96,7 +96,10 @@ function rows(gpu: GPUStats, t: Translator["t"]): [React.ReactNode, React.ReactN
     out.push([
       t("nodeGpu.workingSet"),
       <span className="font-mono tabular-nums">
-        {t("nodeGpu.workingSetOf", { used: formatMb(gpu.memory_used), limit: formatMb(gpu.working_set) })}
+        {t("nodeGpu.workingSetOf", {
+          used: gpu.working_set_used != null ? formatMb(gpu.working_set_used) : "—",
+          limit: formatMb(gpu.working_set),
+        })}
       </span>,
     ]);
   }

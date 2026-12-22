@@ -184,7 +184,7 @@ export function NodeStatStrip({
               {t("nodesPage.memoryPressureDetail", {
                 wired: formatMb(pressure.wired),
                 compressed: formatMb(pressure.compressed),
-                swap: formatMb(pressure.swap_used),
+                swap: pressure.swap_used != null ? formatMb(pressure.swap_used) : "—",
               })}
             </p>
           </Stat>

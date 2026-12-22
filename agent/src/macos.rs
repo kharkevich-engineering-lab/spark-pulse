@@ -668,7 +668,12 @@ fn shares(before: &GpuTimes, now: &GpuTimes, elapsed: Duration) -> Vec<GpuUser> 
 /// health sweep both ask, and a share of a few milliseconds says nothing.
 const SHARE_WINDOW: Duration = Duration::from_secs(1);
 
-/// [`shares`] since the last call. The first has nothing to compare with.
+/// An older reading is no baseline: averaged over the minutes nobody was
+/// looking, a GPU that is busy now would read as nearly idle.
+const SHARE_BASELINE_MAX: Duration = Duration::from_secs(30);
+
+/// [`shares`] since the last call. The first, and one long after the last, has
+/// nothing to compare with.
 pub fn gpu_users() -> Vec<GpuUser> {
     struct Last {
         at: Instant,
@@ -686,6 +691,7 @@ pub fn gpu_users() -> Vec<GpuUser> {
     let at = Instant::now();
     let users = last
         .as_ref()
+        .filter(|last| at.duration_since(last.at) <= SHARE_BASELINE_MAX)
         .map(|last| shares(&last.times, &times, at.duration_since(last.at)))
         .unwrap_or_default();
     *last = Some(Last {
