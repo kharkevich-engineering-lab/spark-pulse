@@ -88,14 +88,10 @@ def _is_mac(address: str) -> bool:
         if tools.node_service.is_local_address(address):
             record = tools.node_registry.self_node()
         else:
-            record = next(
-                (
-                    node
-                    for node in tools.node_registry.list_nodes()
-                    if address == node.address or address in node.fabric_addresses
-                ),
-                None,
-            )
+            # registry-all: which machine an address is; nothing is placed by it.
+            nodes = tools.node_registry.list_nodes()
+            named = (n for n in nodes if address in (n.address, *n.fabric_addresses))
+            record = next(named, None)
         return record is not None and tools.node_facts.is_mac(record.id)
     except Exception as exc:  # noqa: BLE001 — a registry that cannot be read
         logger.warning("could not tell whether %r is a Mac: %s", address, exc)
