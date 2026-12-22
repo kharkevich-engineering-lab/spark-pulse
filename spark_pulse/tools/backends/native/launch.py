@@ -9,6 +9,7 @@ them (the memory gate, the copies, readiness, teardown) is the same code.
 from __future__ import annotations
 
 import logging
+import re
 import shlex
 from typing import Any
 
@@ -28,6 +29,12 @@ BACKEND_NAME = "launchd"
 _ENGINES = "/Library/Caches/spark-pulse/engines/"
 
 
+#: The container's home where a path starts, with or without more after it.
+_CONTAINER_HOME = re.compile(
+    rf"(?<![\w./~-]){re.escape(state.CONTAINER_HOME)}(?:/|(?![\w./-]))"
+)
+
+
 def _name(plan_obj: state.DeployPlan) -> str:
     return f"{plan_obj.engine}-{plan_obj.variant}"
 
@@ -42,7 +49,7 @@ def installed(service: Any, plan_obj: state.DeployPlan) -> Any:
 
 def _at_home(text: str) -> str:
     """A container path of the operator's home, as ``~``; the launch expands it."""
-    return text.replace(state.CONTAINER_HOME + "/", "~/")
+    return _CONTAINER_HOME.sub("~/", text)
 
 
 def adapt(plan_obj: state.DeployPlan, engine_env: dict[str, str], service: Any) -> None:
@@ -170,7 +177,7 @@ def launch(service: Any, plan_obj: state.DeployPlan, rank_plan: state.RankPlan) 
     where = rank_plan.node or "this machine"
     if not engine.present:
         raise NativeRuntimeError(f"the engine is no longer on {where}")
-    home, under_home, _rest = str(engine.path).partition(_ENGINES)
+    home, under_home, _rest = str(engine.path).rpartition(_ENGINES)
     if not under_home:
         raise NativeRuntimeError(f"{where} keeps its engines at {engine.path}")
     spec = rank_plan.container

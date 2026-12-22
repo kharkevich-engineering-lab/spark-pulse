@@ -778,9 +778,11 @@ def _wait_ready(
             except Exception as exc:  # pragma: no cover - transport specific
                 logger.debug("could not check rank %s: %s", rank_plan.rank, exc)
                 continue
-            if status.get("status") in ("created", "unknown"):
-                # Not up yet (launchd answers before the engine runs), or the
-                # node did not say. Neither is an exit; the deadline decides.
+            reported = status.get("status")
+            if reported == "unknown" or (reported == "created" and plan_obj.artifact):
+                # The node did not say, or launchd answered before the engine
+                # runs. Neither is an exit; the deadline decides. A container
+                # was started before this, so one still "created" has failed.
                 continue
             if not status.get("running"):
                 raise NativeRuntimeError(

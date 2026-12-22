@@ -123,3 +123,7 @@ def test_the_macs_home_is_put_where_the_home_is_named():
     assert launch._expanded("--model=~/a", home) == "--model=/Users/me/a"
     assert launch._expanded("a~/b", home) == "a~/b"
     assert launch._at_home(state.HF_CACHE_IN_CONTAINER) == "~/.cache/huggingface"
+    assert launch._at_home("--dir /home/spark --x=/home/spark") == "--dir ~/ --x=~/"
+    for other in ("/home/sparky/a", "/mnt/home/spark/a", "/home/spark.old"):
+        assert launch._at_home(other) == other
+    assert launch._expanded("~/", home) == "/Users/me/"

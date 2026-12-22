@@ -157,6 +157,7 @@ def _plan():
         rank_plans=[rank],
         readiness_url="http://mini:1/health",
         served_model="",
+        artifact={"entry": "llama-server"},
     )
 
 
@@ -175,6 +176,20 @@ def test_an_engine_not_up_yet_has_not_exited(mac, monkeypatch):
     )
     lifecycle._wait_ready(state.rank_services(), _plan(), timeout=5, interval=0)
     assert seen == ["created", "unknown", "running"]
+
+
+def test_a_container_still_created_has_failed(mac, monkeypatch):
+    """Docker started it before the wait, so it is not about to come up."""
+    monkeypatch.setattr(
+        mac,
+        "get_native_status",
+        lambda _name: {"status": "created", "running": False, "state": {}},
+    )
+    plan = _plan()
+    plan.artifact = None
+    monkeypatch.setattr(lifecycle, "probe_ready", lambda *_a, **_kw: False)
+    with pytest.raises(NativeRuntimeError, match="exited before"):
+        lifecycle._wait_ready(state.rank_services(), plan, timeout=5, interval=0)
 
 
 def test_an_engine_killed_while_starting_says_memory(mac):
