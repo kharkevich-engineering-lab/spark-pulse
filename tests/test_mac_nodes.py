@@ -85,8 +85,12 @@ def test_only_a_mac_gets_the_build(mac):
     assert intent._mac_build(_engine(), "r", SOLO, []) is None
 
 
-def test_a_mac_is_no_capacity(mac):
-    assert mac.id not in {n.id for n in recipe_fit.fleet() or []}
+def test_a_mac_counts_only_when_it_is_named(mac):
+    """The Recipes page judges a recipe on it; an unnamed run never lands there."""
+    listed = {n.id: n for n in recipe_fit.fleet() or []}
+    assert listed[mac.id].platform == "darwin/arm64"
+    assert mac.id not in {n.id for n in recipe_fit.platforms_of([])}
+    assert [n.id for n in recipe_fit.platforms_of([mac.address])] == [mac.id]
 
 
 def test_a_mac_is_left_out_of_the_fabric_plan(mac):

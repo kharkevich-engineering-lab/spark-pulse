@@ -140,10 +140,10 @@ class TestOneNode:
         assert block["gpu"][0]["working_set_used"] == 1024
         assert block["gpu"][0]["wired_limit_mb"] == 0
         assert block["processes"][0]["gpu_percent"] == 41.5
-        # The pool a run is fitted into is the host's, as on a DGX Spark.
+        # The pool a run is fitted into is what the GPU may use of the host's.
         memory = node_stats.node_memory(service)
         assert memory.model == node_stats.MEMORY_UNIFIED
-        assert memory.total_bytes == 16 * gib
+        assert memory.total_bytes == 12 * gib
 
     def test_what_a_mac_could_not_read_is_unknown_not_zero(self):
         stats = pb.NodeStats(mac_pressure=pb.MacPressure(wired_bytes=node_stats.MIB))
