@@ -54,6 +54,8 @@ __all__ = [
     "AgentBundle",
     "DEFAULT_TARGET",
     "MissingAgentBinary",
+    "ALL_TARGETS",
+    "DARWIN_TARGETS",
     "TARGETS",
     "VERIFY_COMMAND",
     "bundle_binary",
@@ -80,13 +82,20 @@ __all__ = [
 #: its own libc and cannot be broken by the node's.
 DEFAULT_TARGET = "aarch64-unknown-linux-musl"
 
-#: Every target a release ships, by the architecture ``uname -m`` names (#170).
+#: Every Linux target a release ships, by the architecture ``uname -m`` names (#170).
 #: aarch64 is the Spark; x86_64 is a workstation with a discrete GPU, as a
 #: node or as the control plane itself.
 TARGETS = {
     "aarch64": "aarch64-unknown-linux-musl",
     "x86_64": "x86_64-unknown-linux-musl",
 }
+
+#: The Mac's target (#516), by the same names. Apple Silicon only.
+DARWIN_TARGETS = {"aarch64": "aarch64-apple-darwin"}
+
+#: Every target an agent can be packaged for. Whether this control plane has the
+#: binary is :func:`agent_binary`'s to say.
+ALL_TARGETS = (*TARGETS.values(), *DARWIN_TARGETS.values())
 
 #: Other spellings of the same two architectures: ``arm64`` is what macOS and
 #: Debian call aarch64, and ``amd64`` is OCI's and Debian's x86_64.
@@ -118,26 +127,29 @@ def helper_target_for_agent_target(target: str) -> str:
     return HELPER_TARGETS.get(arch, "") if "-linux-" in f"-{rest}" else ""
 
 
-def target_for_machine(machine: str) -> str:
-    """The bundle target for a node whose ``uname -m`` is ``machine``.
+def target_for_machine(machine: str, system: str = "Linux") -> str:
+    """The bundle target for a node whose ``uname -m`` is ``machine`` and whose
+    ``uname -s`` is ``system``: an Apple Silicon Mac and a Debian Spark can both
+    say ``arm64``.
 
     Empty for an architecture no release ships, which the caller reports
     rather than replacing with the Spark's target: a binary for the wrong
     architecture installs and then cannot execute. Pure.
     """
-    return TARGETS.get(_MACHINE_ALIASES.get(machine, machine), "")
+    table = {"Linux": TARGETS, "Darwin": DARWIN_TARGETS}.get(system, {})
+    return table.get(_MACHINE_ALIASES.get(machine, machine), "")
 
 
 def target_for_platform(platform: str) -> str:
-    """The bundle target for an OCI platform the agent reports (``linux/arm64``).
+    """The bundle target for a platform the agent reports (``linux/arm64``,
+    ``darwin/arm64``).
 
     Empty when the platform is unknown (an older agent says nothing) or not
     one a release ships. Pure.
     """
     os_name, _, arch = platform.partition("/")
-    if os_name != "linux":
-        return ""
-    return target_for_machine(arch.partition("/")[0])
+    system = {"linux": "Linux", "darwin": "Darwin"}.get(os_name, "")
+    return target_for_machine(arch.partition("/")[0], system)
 
 
 #: Where a built binary is looked for. Package data, so a wheel can carry one;

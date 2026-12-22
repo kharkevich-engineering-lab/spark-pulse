@@ -1024,7 +1024,7 @@ class TestInstallHelper:
     ):
         from spark_pulse.agent import bundle as bundle_module
 
-        monkeypatch.setattr(bundle_module, "target_for_machine", lambda _m: None)
+        monkeypatch.setattr(bundle_module, "target_for_machine", lambda *_: None)
         result = self.invoke(runner, env)
         assert result.exit_code == 1
         assert "ships no agent for" in result.stderr
@@ -1089,7 +1089,7 @@ sys.exit(0 if report["ok"] else 1)
         monkeypatch.setattr(bundle_module, "bundle_binary", lambda _b: agent)
         monkeypatch.setattr(bundle_module, "helper_binary", lambda _t: binary)
         monkeypatch.setattr(
-            bundle_module, "target_for_machine", lambda _m: shipped.target
+            bundle_module, "target_for_machine", lambda *_: shipped.target
         )
         monkeypatch.setattr(helper_agent, "control_agent_user", lambda *a: "")
         return types.SimpleNamespace(binary=binary, record=record, home=tmp_path)
@@ -1515,7 +1515,7 @@ class TestInstallRoles:
         monkeypatch.setattr(cli.Path, "home", lambda: tmp_path)
         monkeypatch.setattr(os, "geteuid", lambda: 1000)
         monkeypatch.setattr(bundle, "agent_binary", lambda _t: binary)
-        monkeypatch.setattr(bundle, "target_for_machine", lambda _m: "t-musl")
+        monkeypatch.setattr(bundle, "target_for_machine", lambda *_: "t-musl")
         seen = []
 
         def fake_run(argv, **_):
@@ -1621,7 +1621,7 @@ class TestInstallRolesReinstall:
         monkeypatch.setattr(cli.Path, "home", lambda: tmp_path)
         monkeypatch.setattr(os, "geteuid", lambda: 1000)
         monkeypatch.setattr(bundle, "agent_binary", lambda _t: binary)
-        monkeypatch.setattr(bundle, "target_for_machine", lambda _m: "t-musl")
+        monkeypatch.setattr(bundle, "target_for_machine", lambda *_: "t-musl")
 
         def hang(argv, **_):
             raise subprocess.TimeoutExpired(argv, 1800)

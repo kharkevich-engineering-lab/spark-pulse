@@ -559,7 +559,7 @@ def _install_agent_role(
             err=True,
         )
         sys.exit(2)
-    target = target_for_machine(platform.machine())
+    target = target_for_machine(platform.machine(), platform.system())
     if not target:
         click.echo(
             f"Error: this package ships no agent for {platform.machine()}.", err=True
@@ -721,7 +721,7 @@ def install_helper(apply_, force, agent_user, binary, sudo_password_stdin):
             err=True,
         )
         sys.exit(1)
-    target = target_for_machine(platform.machine())
+    target = target_for_machine(platform.machine(), platform.system())
     if not target:
         click.echo(
             "Error: this package ships no agent for "

@@ -94,8 +94,8 @@ def update_node(node: Any) -> dict[str, Any]:
     caller iterating nodes is never stopped by one.
     """
     from spark_pulse.agent.bundle import (
+        ALL_TARGETS,
         DEFAULT_TARGET,
-        TARGETS,
         MissingAgentBinary,
         target_for_platform,
     )
@@ -118,7 +118,7 @@ def update_node(node: Any) -> dict[str, Any]:
     if not target:
         base["detail"] = (
             f"this node is {platform}, and spark-pulse ships an agent only for "
-            f"{', '.join(sorted(TARGETS))}"
+            f"{', '.join(sorted(ALL_TARGETS))}"
         )
         return base
     try:

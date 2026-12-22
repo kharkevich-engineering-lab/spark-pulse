@@ -979,6 +979,20 @@ async def test_the_probe_records_the_nodes_architecture(agent_fleet, tmp_path):
     caps = await probe_node(session, username=USER)
     assert caps.machine == "x86_64"
     assert caps.to_dict()["machine"] == "x86_64"
+    assert caps.system == "Linux"
+
+
+async def test_a_mac_is_refused_before_anything_is_shipped_to_it(
+    agent_server, agent_fleet, tmp_path, monkeypatch
+):
+    """An Apple Silicon Mac answers ``arm64``, as a Linux machine can."""
+    monkeypatch.setattr(
+        bootstrap, "build_bundle", lambda **_: pytest.fail("nothing to build")
+    )
+    node = make_node(tmp_path, machine="arm64", system="Darwin")
+    with pytest.raises(bootstrap.BootstrapError, match="is a Mac"):
+        await do_install(agent_server, agent_fleet, node, None)
+    assert _installer_commands(node, "install") == []
 
 
 # ── The agent's own installer: the JSON contract ────────────────────────────
