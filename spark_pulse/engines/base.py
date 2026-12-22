@@ -171,6 +171,10 @@ class EngineVerification(BaseModel):
     notes: str = ""
 
 
+#: The platforms of nodes that run no container and that an agent is built for.
+ARTIFACT_PLATFORMS = frozenset({"darwin/arm64"})
+
+
 class EngineArtifact(BaseModel):
     """An engine as a program to download, for a node that runs no container.
 
@@ -183,7 +187,8 @@ class EngineArtifact(BaseModel):
 
     #: A gzipped tar. The one kind there is.
     kind: Literal["archive"] = "archive"
-    url: str = Field(pattern=r"^https://[^\s/]+/\S+$")
+    #: Without a login in it: the URL is shown by the API.
+    url: str = Field(pattern=r"^https://[^\s/@]+/\S+$")
     #: Of the archive, lower-case hex.
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     #: Of the archive, in bytes.
@@ -252,13 +257,18 @@ class EngineSpec(BaseModel):
             return {}
         kept: dict[str, Any] = {}
         for platform, artifact in value.items():
-            if not str(platform).startswith("darwin/"):
+            if platform not in ARTIFACT_PLATFORMS:
                 logger.warning("Ignoring an engine's artifact for %s", platform)
                 continue
             try:
                 kept[str(platform)] = EngineArtifact.model_validate(artifact)
             except ValidationError as exc:
-                logger.warning("Ignoring an engine's %s artifact: %s", platform, exc)
+                # Never the values: a URL can carry a token.
+                wrong = "; ".join(
+                    f"{'.'.join(map(str, error['loc'])) or 'artifact'}: {error['type']}"
+                    for error in exc.errors(include_input=False)
+                )
+                logger.warning("Ignoring an engine's %s artifact: %s", platform, wrong)
         return kept
 
     @property

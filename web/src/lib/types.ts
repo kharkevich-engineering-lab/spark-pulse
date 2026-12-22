@@ -926,7 +926,7 @@ export interface EngineDetail extends EngineSummary {
   arch: string[];
   gpu_arch: string[];
   /** Builds for nodes that run no container, by platform (`darwin/arm64`). */
-  artifacts?: Record<string, EngineArtifact>;
+  artifacts: Record<string, EngineArtifact>;
 }
 
 export interface EngineArtifact {
