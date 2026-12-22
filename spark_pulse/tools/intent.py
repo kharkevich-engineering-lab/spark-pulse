@@ -481,6 +481,11 @@ def _resolve_image(
                 engine_obj = registry.engine(spec.engine, spec.variant)
                 return engine_obj, spec.engine, spec.variant, spec.image_ref
     image_ref = engine_obj.default_image()
+    if not image_ref and engine_obj.spec.artifacts:
+        raise NativeRuntimeError(
+            f"engine '{engine_name}/{variant}' runs only on a Mac: it is a program "
+            "for macOS and has no container image. Name a Mac for this run"
+        )
     if not image_ref:
         raise NativeRuntimeError(
             f"engine '{engine_name}/{variant}' declares no image; "

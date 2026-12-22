@@ -25,6 +25,7 @@ from pydantic import (
     Field,
     ValidationError,
     field_validator,
+    model_validator,
 )
 
 logger = logging.getLogger(__name__)
@@ -242,6 +243,14 @@ class EngineSpec(BaseModel):
     source: str = "index"
     """Where this spec came from: the index reference it was read from, or
     ``simulation`` for simulation's fixed index."""
+
+    @model_validator(mode="after")
+    def _no_image_no_platforms(self) -> EngineSpec:
+        """An engine that is only a download has no image for any platform,
+        whatever ``arch`` says or defaults to."""
+        if self.artifacts and not self.image:
+            self.arch = []
+        return self
 
     @field_validator("artifacts", mode="before")
     @classmethod
