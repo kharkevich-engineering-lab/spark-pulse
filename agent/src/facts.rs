@@ -265,16 +265,16 @@ pub fn interfaces() -> (Vec<NetworkInterface>, Vec<String>) {
         #[cfg(not(target_os = "macos"))]
         let (mtu, is_up) = sysfs_link(&name);
         #[cfg(target_os = "macos")]
-        let kind = crate::macos::interface_kind(&name);
+        let kind = crate::macos::interface_kind(&name).unwrap_or_else(|| classify_interface(&name));
         #[cfg(not(target_os = "macos"))]
-        let kind: Option<&str> = None;
+        let kind = classify_interface(&name);
         let (ip, prefix_length) = ipv4_for(&name).unwrap_or_default();
         found.push(NetworkInterface {
             ip,
             prefix_length,
             mtu,
             is_up,
-            r#type: kind.unwrap_or(classify_interface(&name)).to_string(),
+            r#type: kind.to_string(),
             name,
         });
     }
