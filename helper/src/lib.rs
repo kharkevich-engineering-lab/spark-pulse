@@ -14,6 +14,7 @@ pub mod ebpf;
 pub mod gpu;
 pub mod gpu_events;
 pub mod kernel;
+pub mod mac;
 pub mod proto;
 pub mod repairs;
 pub mod sensor;
@@ -102,6 +103,13 @@ fn serve(unit: Unit) -> i32 {
             return 2;
         }
     };
+    if unit == Unit::Actions && catalogue::HOST_PLATFORM == proto::Platform::Darwin {
+        match mac::reapply_wired_limit(&catalogue::Env::for_config(&config)) {
+            Some(Ok(mb)) => eprintln!("spark-pulse-helper: GPU wired limit set to {mb} MB"),
+            Some(Err(e)) => eprintln!("spark-pulse-helper: GPU wired limit not applied: {e}"),
+            None => {}
+        }
+    }
     // Under systemd the `.socket` unit owns the socket and hands it over.
     if std::env::var_os("LISTEN_FDS").is_some() {
         return match server::Server::from_activation(
@@ -240,13 +248,18 @@ pub fn registry_json() -> String {
             let unit = Unit::try_from(s.unit).map(|u| u.as_str_name()).unwrap_or("?");
             let registered = timeouts.iter().find(|(n, _)| *n == s.name);
             format!(
-                "{{\"name\":{},\"capability\":{},\"unit\":{},\"capabilities\":[{}],\"write_paths\":[{}],\"disruptive\":{},\"registered\":{},\"timeout_seconds\":{}}}",
+                "{{\"name\":{},\"capability\":{},\"unit\":{},\"capabilities\":[{}],\"write_paths\":[{}],\"disruptive\":{},\"platform\":{},\"registered\":{},\"timeout_seconds\":{}}}",
                 json_string(s.name),
                 json_string(s.capability),
                 json_string(unit),
                 list(s.capabilities),
                 list(s.write_paths),
                 s.disruptive,
+                json_string(
+                    proto::Platform::try_from(s.platform)
+                        .map(|p| p.as_str_name())
+                        .unwrap_or("?")
+                ),
                 registered.is_some(),
                 registered.map(|(_, t)| t.to_string()).unwrap_or_else(|| "null".into()),
             )

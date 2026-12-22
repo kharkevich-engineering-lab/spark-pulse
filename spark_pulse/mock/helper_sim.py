@@ -106,6 +106,12 @@ def reset() -> None:
     _nodes.clear()
 
 
+def _platform(profile: Any) -> str:
+    """The catalogue's name for the platform a profile's node runs."""
+    darwin = profile.platform.startswith("darwin/")
+    return helper_registry.DARWIN if darwin else helper_registry.LINUX
+
+
 def capabilities_for(unit: int, profile: Any) -> list[str]:
     """What a running helper on this unit reports: the profile's list, else
     the capability of every action it hosts that has a handler."""
@@ -114,7 +120,7 @@ def capabilities_for(unit: int, profile: Any) -> list[str]:
     name = helper_pb2.Unit.Name(unit)
     capabilities = [
         a.capability
-        for a in helper_registry.hosted_by(name)
+        for a in helper_registry.hosted_by(name, _platform(profile))
         if a.name in _HANDLERS or a.name in ("Hello", "Ping")
     ]
     # The probes are the serve unit's, and are capabilities of their own.
@@ -217,6 +223,14 @@ def dispatch(unit: int, request: bytes, profile: Any, node: Any | None) -> bytes
             helper_pb2.Failure(
                 kind=helper_pb2.UNSUPPORTED,
                 detail=f"{declaration.name} is not hosted by this unit",
+            )
+        )
+        return reply.SerializeToString()
+    if not declaration.on(_platform(profile)):
+        reply.failure.CopyFrom(
+            helper_pb2.Failure(
+                kind=helper_pb2.UNSUPPORTED,
+                detail=f"{declaration.name} is not an action of this platform",
             )
         )
         return reply.SerializeToString()
@@ -640,6 +654,29 @@ def _set_time_sync(request: Any, node: Any) -> Any:
             node.signals.sync_in_reads = 3
             node.signals.time_service_age = 2
     return helper_pb2.TimeSyncSet(enabled=request.enabled)
+
+
+# A Mac's three (#532). The real helper reads each setting back; here it took.
+
+
+@simulated_action("SetGpuWiredLimit")
+def _set_gpu_wired_limit(request: Any, node: Any) -> Any:
+    return helper_pb2.GpuWiredLimitSet(limit_mb=request.limit_mb)
+
+
+@simulated_action("PurgeCaches")
+def _purge_caches(request: Any, node: Any) -> Any:
+    return helper_pb2.CachesPurged()
+
+
+@simulated_action("SetServingPower")
+def _set_serving_power(request: Any, node: Any) -> Any:
+    if request.sleep_minutes > 180:
+        return _failure(
+            helper_pb2.INVALID_ARGUMENT,
+            f"sleep_minutes must be 0 to 180, not {request.sleep_minutes}",
+        )
+    return helper_pb2.ServingPowerSet(sleep_minutes=request.sleep_minutes)
 
 
 @simulated_action("SetKernelCmdlineSnippet")

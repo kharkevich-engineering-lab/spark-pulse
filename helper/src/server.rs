@@ -453,6 +453,13 @@ impl Server {
                 format!("{name} is not hosted by this unit"),
             );
         }
+        if !catalogue::on_platform(self.env.platform, spec) {
+            return reply_failure(
+                id,
+                FailureKind::Unsupported,
+                format!("{name} is not an action of this platform"),
+            );
+        }
         let outcome = match &action {
             helper_request::Action::Hello(_) => Outcome::Hello(self.hello()),
             helper_request::Action::Ping(_) => Outcome::Pong(Pong {}),
@@ -583,6 +590,7 @@ impl Server {
         for spec in catalogue::SPECS
             .iter()
             .filter(|s| catalogue::hosts(self.unit, s))
+            .filter(|s| catalogue::on_platform(self.env.platform, s))
         {
             let status = match registry.iter().find(|r| r.name == spec.name) {
                 Some(r) => (r.available)(&self.env),
