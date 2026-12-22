@@ -18,8 +18,8 @@ use bollard::Docker;
 
 use super::{bounded, gpu_sensor};
 
-/// It takes about 0.4 s, and ends itself after 10.
-const LONGEST: Duration = Duration::from_secs(12);
+/// It takes about 0.4 s, and ends itself after 5.
+const LONGEST: Duration = Duration::from_secs(6);
 
 /// The host's pids in a `top` answer. Pure.
 fn pids(titles: &[String], rows: &[Vec<String>]) -> Vec<u32> {
@@ -31,14 +31,17 @@ fn pids(titles: &[String], rows: &[Vec<String>]) -> Vec<u32> {
         .collect()
 }
 
-/// Whether `pid` has an NVIDIA device open; not, when it cannot be read.
+/// Whether `pid` has an NVIDIA device open. One that may not be read (another
+/// user's) counts as if it had: settling for nothing costs 0.4 s, and not
+/// settling leaves the GPU at full clock.
 fn holds_gpu(proc_root: &Path, pid: u32) -> bool {
-    std::fs::read_dir(proc_root.join(pid.to_string()).join("fd")).is_ok_and(|entries| {
-        entries.flatten().any(|entry| {
+    match std::fs::read_dir(proc_root.join(pid.to_string()).join("fd")) {
+        Ok(entries) => entries.flatten().any(|entry| {
             std::fs::read_link(entry.path())
                 .is_ok_and(|to| to.to_string_lossy().starts_with("/dev/nvidia"))
-        })
-    })
+        }),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Whether anything in the container has the GPU open. Asked before a stop.
@@ -86,7 +89,7 @@ pub async fn settle() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn pids_come_from_their_own_column() {
@@ -110,16 +113,20 @@ mod tests {
     }
 
     #[test]
+    fn a_process_that_may_not_be_read_counts_as_holding_it() {
+        let proc_root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(proc_root.path().join("7")).unwrap();
+        // Not a directory: an error that is not "gone", whoever runs the test.
+        std::fs::write(proc_root.path().join("7/fd"), "").unwrap();
+        assert!(holds_gpu(proc_root.path(), 7));
+    }
+
+    #[test]
     fn a_helper_that_fails_says_why() {
-        let dir = tempfile::tempdir().unwrap();
-        let helper = dir.path().join("helper");
-        let write = |body: &str| {
-            std::fs::write(&helper, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
-        write("[ \"$1\" = gpu-settle ]");
-        assert_eq!(run(&helper), Ok(()));
-        write("echo 'no libcuda.so.1' >&2; exit 1");
-        assert_eq!(run(&helper), Err("no libcuda.so.1".to_string()));
+        assert_eq!(run(Path::new("/bin/echo")), Ok(()));
+        // `ls gpu-settle`: no such file, said on stderr.
+        assert!(run(Path::new("/bin/ls"))
+            .unwrap_err()
+            .contains("gpu-settle"));
     }
 }

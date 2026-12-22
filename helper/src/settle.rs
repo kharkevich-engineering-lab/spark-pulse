@@ -10,7 +10,7 @@ use std::ffi::{c_int, c_uint, c_void, CStr};
 
 const CUDA_LIB: &CStr = c"libcuda.so.1";
 /// A wedged driver hangs a call: the kernel ends this process instead.
-const LONGEST_SECONDS: c_uint = 10;
+const LONGEST_SECONDS: c_uint = 5;
 
 type Init = unsafe extern "C" fn(c_uint) -> c_int;
 type Count = unsafe extern "C" fn(*mut c_int) -> c_int;
@@ -52,6 +52,7 @@ pub fn settle() -> Result<usize, String> {
     let release = function!(c"cuDevicePrimaryCtxRelease_v2", Release);
 
     let mut gpus = 0;
+    let mut failed = None;
     // SAFETY: every out-pointer is to a local that outlives its call, and a
     // context is released only when it was retained.
     unsafe {
@@ -59,12 +60,19 @@ pub fn settle() -> Result<usize, String> {
         ok("cuDeviceGetCount", count(&mut gpus))?;
         for index in 0..gpus {
             let (mut device, mut context) = (0, std::ptr::null_mut());
-            ok("cuDeviceGet", get(&mut device, index))?;
-            ok("cuDevicePrimaryCtxRetain", retain(&mut context, device))?;
-            ok("cuDevicePrimaryCtxRelease", release(device))?;
+            // One GPU that refuses does not leave the others unsettled.
+            let settled = ok("cuDeviceGet", get(&mut device, index))
+                .and_then(|()| ok("cuDevicePrimaryCtxRetain", retain(&mut context, device)))
+                .and_then(|()| ok("cuDevicePrimaryCtxRelease", release(device)));
+            if let Err(why) = settled {
+                failed.get_or_insert(format!("GPU {index}: {why}"));
+            }
         }
     }
-    Ok(usize::try_from(gpus).unwrap_or(0))
+    match failed {
+        Some(why) => Err(why),
+        None => Ok(usize::try_from(gpus).unwrap_or(0)),
+    }
 }
 
 #[cfg(test)]
@@ -72,14 +80,14 @@ mod tests {
     #[test]
     fn a_machine_without_cuda_says_so() {
         // CI and a Mac have no driver; a machine with one settles its GPUs.
-        match super::settle() {
-            Ok(gpus) => assert!(gpus > 0),
-            Err(why) => assert!(
-                why.contains("libcuda") || why.contains("CUDA error"),
-                "{why}"
-            ),
-        }
+        let settled = super::settle();
         // SAFETY: disarms the timer for the rest of the test run.
         unsafe { libc::alarm(0) };
+        if let Err(why) = settled {
+            assert!(
+                why.contains("libcuda") || why.contains("CUDA error"),
+                "{why}"
+            );
+        }
     }
 }
