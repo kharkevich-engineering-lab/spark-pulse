@@ -161,7 +161,7 @@ def test_the_pre_flight_blocks_with_the_reason(mac):
     [("apple", "org/other", "has its model in it"), ("vllm", "", "no model")],
 )
 def test_an_engine_and_its_recipe_agree_on_the_model(mac, engine, model, why):
-    recipe = {**_payload(), "engine": engine, "model": model}
+    recipe = {"id": "r", "name": "R", "engine": engine, "model": model}
     with pytest.raises(EngineError, match=why):
         get_registry().engine(engine).render(recipe)
 
