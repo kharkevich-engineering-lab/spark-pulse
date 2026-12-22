@@ -37,6 +37,11 @@
 //! descriptor and cannot bind. Every helper unit restarts, not only the ones
 //! whose file changed.
 //!
+//! **On a Mac** (#532) the helper is one LaunchDaemon, [`MAC_JOB`]: launchd
+//! opens its socket for the agent's uid alone, so there is no unit beside it.
+//! The bundle's systemd templates are not used there. The files, the checks and
+//! the rollback are the same; only the service manager's words differ.
+//!
 //! It never installs by itself: a stopped or absent helper is a finding, and
 //! the signed update is a separate path.
 
@@ -57,7 +62,7 @@ use crate::install::{
     argv, check_sudo, hex, parse_bundle_info, passwd_by_name, sudo_prefix, Account, Outcome,
     Runner, SystemRunner,
 };
-use crate::render::valid_username;
+use crate::render::{plist_text, valid_username, Platform};
 
 /// The shipped binary's path: the units' `ExecStart=`, a symlink to the
 /// versioned file beside it.
@@ -68,6 +73,12 @@ pub const CONFIG_PATH: &str = "/etc/spark-pulse/helper.toml";
 /// no helper binary is ever executed to learn a version.
 pub const VERSION_PATH: &str = "/etc/spark-pulse/helper.version";
 pub const UNIT_DIR: &str = "/etc/systemd/system";
+/// The Mac's one helper job, and its plist's name without `.plist`.
+pub const MAC_JOB: &str = "com.sparkpulse.helper.actions";
+pub const MAC_PLIST: &str = "com.sparkpulse.helper.actions.plist";
+pub const MAC_UNIT_DIR: &str = "/Library/LaunchDaemons";
+/// Where the agent looks for the `actions` unit on a Mac.
+pub const MAC_SOCKET: &str = "/var/run/spark-pulse-actions/actions.sock";
 /// Owned by the agent user, mode 0700: where a candidate helper is staged.
 pub const STAGE_DIR: &str = "/var/lib/spark-pulse/helper-stage";
 pub const STATE_DIR: &str = "/var/lib/spark-pulse";
@@ -362,6 +373,7 @@ pub fn read_parts(data: &[u8]) -> Result<Parts> {
 /// Everything an install writes, rendered for one agent account.
 #[derive(Debug, Clone)]
 pub struct Plan {
+    pub platform: Platform,
     pub user: String,
     pub group: String,
     pub uid: u32,
@@ -402,19 +414,24 @@ pub fn plan(parts: &Parts, account: &Account, gid: u32) -> Result<Plan> {
             .replace(SENTINEL_HOME, &account.home)
     };
     let mut units = BTreeMap::new();
-    for (name, text) in &parts.templates {
-        if name.ends_with(".socket") || name.ends_with(".service") {
-            units.insert(name.clone(), fill(text));
+    if account.platform == Platform::Mac {
+        units.insert(MAC_PLIST.to_string(), mac_plist(account.uid)?);
+    } else {
+        for (name, text) in &parts.templates {
+            if name.ends_with(".socket") || name.ends_with(".service") {
+                units.insert(name.clone(), fill(text));
+            }
         }
-    }
-    if !units.keys().any(|n| n.ends_with(".socket")) {
-        bail!("the agent bundle carries no helper units");
-    }
-    if !units.keys().any(|n| n.ends_with(".service")) {
-        bail!("the agent bundle carries no helper services");
+        if !units.keys().any(|n| n.ends_with(".socket")) {
+            bail!("the agent bundle carries no helper units");
+        }
+        if !units.keys().any(|n| n.ends_with(".service")) {
+            bail!("the agent bundle carries no helper services");
+        }
     }
     let config = fill(&parts.templates["helper.toml"]);
     Ok(Plan {
+        platform: account.platform,
         user: account.user.clone(),
         group: account.group.clone(),
         uid: account.uid,
@@ -427,7 +444,54 @@ pub fn plan(parts: &Parts, account: &Account, gid: u32) -> Result<Plan> {
     })
 }
 
+/// The Mac's LaunchDaemon. launchd opens the socket, mode 0600 and the agent's,
+/// and `RunAtLoad` starts the helper at boot, where it applies the recorded GPU
+/// limit again.
+fn mac_plist(uid: u32) -> Result<String> {
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{MAC_JOB}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{binary}</string>
+		<string>actions</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>Sockets</key>
+	<dict>
+		<key>Listener</key>
+		<dict>
+			<key>SockPathName</key>
+			<string>{socket}</string>
+			<key>SockPathOwner</key>
+			<integer>{uid}</integer>
+			<key>SockPathGroup</key>
+			<integer>0</integer>
+			<key>SockPathMode</key>
+			<integer>384</integer>
+		</dict>
+	</dict>
+</dict>
+</plist>
+"#,
+        binary = plist_text("the helper's path", BINARY)?,
+        socket = MAC_SOCKET,
+    ))
+}
+
 impl Plan {
+    pub fn unit_dir(&self) -> &'static str {
+        match self.platform {
+            Platform::Linux => UNIT_DIR,
+            Platform::Mac => MAC_UNIT_DIR,
+        }
+    }
+
     pub fn sha12(&self) -> &str {
         &self.sha256[..12]
     }
@@ -440,10 +504,11 @@ impl Plan {
         format!("{BINARY}-{}", self.sha12())
     }
 
+    /// What listens. A Mac's one job is both its socket and its service.
     pub fn sockets(&self) -> Vec<String> {
         self.units
             .keys()
-            .filter(|n| n.ends_with(".socket"))
+            .filter(|n| n.ends_with(".socket") || *n == MAC_PLIST)
             .cloned()
             .collect()
     }
@@ -451,7 +516,7 @@ impl Plan {
     pub fn services(&self) -> Vec<String> {
         self.units
             .keys()
-            .filter(|n| n.ends_with(".service"))
+            .filter(|n| n.ends_with(".service") || *n == MAC_PLIST)
             .cloned()
             .collect()
     }
@@ -459,7 +524,11 @@ impl Plan {
     /// The files an install replaces whose previous content is kept.
     pub fn tracked(&self) -> Vec<String> {
         let mut paths = vec![CONFIG_PATH.to_string(), VERSION_PATH.to_string()];
-        paths.extend(self.units.keys().map(|n| format!("{UNIT_DIR}/{n}")));
+        paths.extend(
+            self.units
+                .keys()
+                .map(|n| format!("{}/{n}", self.unit_dir())),
+        );
         paths
     }
 
@@ -488,7 +557,11 @@ impl Plan {
         if !self.version.is_empty() {
             files.push(VERSION_PATH.to_string());
         }
-        files.extend(self.units.keys().map(|n| format!("{UNIT_DIR}/{n}")));
+        files.extend(
+            self.units
+                .keys()
+                .map(|n| format!("{}/{n}", self.unit_dir())),
+        );
         let mut found: Vec<String> = Vec::new();
         let mut add = |path: String| {
             if !found.contains(&path) {
@@ -498,7 +571,12 @@ impl Plan {
         for file in files {
             add(file);
         }
-        for start in [Self::binary_dir(), Self::config_dir(), UNIT_DIR, STATE_DIR] {
+        for start in [
+            Self::binary_dir(),
+            Self::config_dir(),
+            self.unit_dir(),
+            STATE_DIR,
+        ] {
             for ancestor in Path::new(start).ancestors() {
                 add(ancestor.display().to_string());
             }
@@ -527,7 +605,7 @@ impl Plan {
                 add(parent);
             }
         }
-        for dir in Path::new(UNIT_DIR).ancestors() {
+        for dir in Path::new(self.unit_dir()).ancestors() {
             add(dir);
         }
         found
@@ -866,8 +944,16 @@ pub fn gather(layout: &Layout, plan: &Plan, runner: &dyn Runner) -> Facts {
     for name in plan.units.keys() {
         facts.units.insert(
             name.clone(),
-            read_text(&layout.at(&format!("{UNIT_DIR}/{name}"))),
+            read_text(&layout.at(&format!("{}/{name}", plan.unit_dir()))),
         );
+    }
+    if plan.platform == Platform::Mac {
+        facts.sockets.insert(
+            MAC_PLIST.to_string(),
+            (mac_enabled(runner), mac_loaded(runner)),
+        );
+        facts.stats = stats_of(layout, &plan.stat_targets());
+        return facts;
     }
     for name in plan.sockets() {
         let ask = |verb: &str| {
@@ -883,6 +969,35 @@ pub fn gather(layout: &Layout, plan: &Plan, runner: &dyn Runner) -> Facts {
     }
     facts.stats = stats_of(layout, &plan.stat_targets());
     facts
+}
+
+fn mac_job() -> String {
+    format!("system/{MAC_JOB}")
+}
+
+fn mac_loaded(runner: &dyn Runner) -> bool {
+    runner
+        .run(&argv(&["launchctl", "print", &mac_job()]))
+        .is_ok_and(|o| o.ok())
+}
+
+/// A job is enabled unless launchd's list of overrides disables it; a list that
+/// cannot be read is not taken for a yes.
+fn mac_enabled(runner: &dyn Runner) -> bool {
+    runner
+        .run(&argv(&["launchctl", "print-disabled", "system"]))
+        .is_ok_and(|o| o.ok() && !lists_disabled(&o.stdout))
+}
+
+/// Whether `launchctl print-disabled` says the job is off: `"label" => disabled`
+/// (`=> true` before macOS 13). Pure.
+fn lists_disabled(listing: &str) -> bool {
+    let label = format!("\"{MAC_JOB}\"");
+    listing.lines().any(|line| {
+        line.split_once("=>").is_some_and(|(name, state)| {
+            name.trim() == label && matches!(state.trim(), "disabled" | "true")
+        })
+    })
 }
 
 fn stats_of(layout: &Layout, paths: &[String]) -> Stats {
@@ -1009,11 +1124,11 @@ fn place_probe(dir: &Path, exe: &Path) -> Result<PathBuf> {
 pub fn probe_all() -> BTreeMap<String, (bool, String)> {
     use crate::executor::helper::{probe, Paths};
     use crate::proto::unit_status::State;
-    use spark_pulse_helper::proto::Unit;
     let paths = Paths::default();
-    [Unit::Serve, Unit::Actions, Unit::Caches]
-        .into_iter()
-        .map(|unit| {
+    spark_pulse_helper::units::on_host()
+        .iter()
+        .map(|def| {
+            let unit = def.unit;
             let status = probe(&paths, unit);
             let answered = status.state == State::Running as i32;
             (unit.as_str_name().to_string(), (answered, status.detail))
@@ -1053,6 +1168,9 @@ impl Answers for AsAgent {
 
 /// `spark-pulse-helper.socket` to `SERVE`.
 fn unit_of(name: &str) -> Option<&'static str> {
+    if name == MAC_PLIST {
+        return Some("ACTIONS");
+    }
     match name.strip_prefix("spark-pulse-")?.split('.').next()? {
         "helper" => Some("SERVE"),
         "actions" => Some("ACTIONS"),
@@ -1064,7 +1182,7 @@ fn unit_of(name: &str) -> Option<&'static str> {
 // ── The executor ────────────────────────────────────────────────────────────
 
 /// Does the install as root: native file operations beneath `layout`, and
-/// `systemctl` through `runner`.
+/// `systemctl` (a Mac's `launchctl`) through `runner`.
 pub struct Installer<'a> {
     pub layout: Layout,
     pub runner: &'a dyn Runner,
@@ -1106,6 +1224,33 @@ impl<'a> Installer<'a> {
         }
         self.steps.push(why.to_string());
         Ok(outcome)
+    }
+
+    /// Load the Mac's job onto what changed. launchd reads a plist when it loads
+    /// one, so the old job is taken out first and waited for.
+    fn mac_activate(&mut self, plan: &Plan) -> Result<()> {
+        let _ = self
+            .runner
+            .run(&argv(&["launchctl", "bootout", &mac_job()]));
+        self.wait_stopped(plan)?;
+        let plist = format!("{MAC_UNIT_DIR}/{MAC_PLIST}");
+        for (why, command) in [
+            (
+                "enable the helper's job",
+                ["launchctl", "enable", &mac_job()].as_slice(),
+            ),
+            (
+                "load the helper's job",
+                ["launchctl", "bootstrap", "system", &plist].as_slice(),
+            ),
+        ] {
+            let outcome = self.runner.run(&argv(command))?;
+            if !outcome.ok() {
+                bail!("{why}: {}", outcome.stderr.trim());
+            }
+            self.steps.push(why.to_string());
+        }
+        Ok(())
     }
 
     fn systemctl_best_effort(&mut self, args: &[&str]) {
@@ -1236,7 +1381,12 @@ impl<'a> Installer<'a> {
                 }
             }
         }
-        self.systemctl_best_effort(&["daemon-reload"]);
+        if !previous
+            .files
+            .contains_key(&format!("{MAC_UNIT_DIR}/{MAC_PLIST}"))
+        {
+            self.systemctl_best_effort(&["daemon-reload"]);
+        }
         if let Err(error) = self.point_link(
             "point the helper path back at the previous binary",
             &previous.link,
@@ -1278,7 +1428,7 @@ impl<'a> Installer<'a> {
                 before.units.retain(|name, _| {
                     previous
                         .files
-                        .get(&format!("{UNIT_DIR}/{name}"))
+                        .get(&format!("{}/{name}", plan.unit_dir()))
                         .is_some_and(|text| text.is_some())
                 });
                 let mut seen = HelperReport::default();
@@ -1306,6 +1456,13 @@ impl<'a> Installer<'a> {
     /// Stop the sockets and the services they activated, so a helper that was
     /// already running does not carry on over unsafe files.
     fn deactivate(&mut self, plan: &Plan) {
+        if plan.platform == Platform::Mac {
+            // Disabled too: launchd loads every plist in the directory at boot.
+            for verb in ["disable", "bootout"] {
+                let _ = self.runner.run(&argv(&["launchctl", verb, &mac_job()]));
+            }
+            return;
+        }
         let mut disable = vec!["disable", "--now"];
         let sockets = plan.sockets();
         disable.extend(sockets.iter().map(String::as_str));
@@ -1319,6 +1476,18 @@ impl<'a> Installer<'a> {
     /// Wait until every service is no longer running: a socket started while
     /// its service is still stopping is refused ("already active").
     fn wait_stopped(&mut self, plan: &Plan) -> Result<()> {
+        if plan.platform == Platform::Mac {
+            for poll in 0..self.polls {
+                if !mac_loaded(self.runner) {
+                    self.steps.push("wait for the helper to stop".to_string());
+                    return Ok(());
+                }
+                if poll + 1 < self.polls {
+                    std::thread::sleep(self.pace);
+                }
+            }
+            bail!("{MAC_JOB} did not stop; it was not loaded again");
+        }
         for service in plan.services() {
             let mut state = String::new();
             for poll in 0..self.polls {
@@ -1354,6 +1523,10 @@ impl<'a> Installer<'a> {
     /// services stopped in one command, each service waited on, only the
     /// sockets started, and each unit asked a `Hello`.
     fn activate(&mut self, plan: &Plan, report: &mut HelperReport) -> Result<()> {
+        if plan.platform == Platform::Mac {
+            self.mac_activate(plan)?;
+            return self.check_answers(plan, report);
+        }
         let sockets = plan.sockets();
         let services = plan.services();
         let mut enable = vec!["enable", "--now"];
@@ -1484,7 +1657,11 @@ impl<'a> Installer<'a> {
         if !decision.notes.is_empty() {
             report.note = Some(decision.notes.join("; "));
         }
-        if decision.action == "install" && switch_on(&plan.config) {
+        // A Mac's helper is replaced by an install, never by an update.
+        if decision.action == "install"
+            && plan.platform == Platform::Linux
+            && switch_on(&plan.config)
+        {
             report.notices.push(UNSIGNED_NOTICE.to_string());
         }
         if dry_run {
@@ -1567,7 +1744,7 @@ impl<'a> Installer<'a> {
         for (name, text) in &plan.units {
             self.put(
                 &format!("write {name}"),
-                &format!("{UNIT_DIR}/{name}"),
+                &format!("{}/{name}", plan.unit_dir()),
                 text.as_bytes(),
                 0o644,
             )?;
@@ -1577,7 +1754,9 @@ impl<'a> Installer<'a> {
             .context("creating the agent's staging directory")?;
         self.steps
             .push("create the agent's staging directory".to_string());
-        self.systemctl("reload systemd", &["daemon-reload"])?;
+        if plan.platform == Platform::Linux {
+            self.systemctl("reload systemd", &["daemon-reload"])?;
+        }
         if let Some(tamper) = self.tamper {
             tamper(&self.layout);
         }
@@ -1778,6 +1957,8 @@ pub fn run_here(
 /// Where root keeps the copy of the installer it runs (`mktemp -d` appends the
 /// suffix): a directory only root can write, under `/var/lib`.
 pub const ROOT_COPY_DIR: &str = "/var/lib/spark-pulse-installer";
+/// A Mac has no `/var/lib`; root's home is closed to everyone else.
+pub const MAC_ROOT_COPY_DIR: &str = "/var/root/spark-pulse-installer";
 
 /// What `run_from_root_copy` came back with: the command's outcome, and, when
 /// the root copy could not be removed afterwards, what is left and why. A
@@ -1795,6 +1976,7 @@ pub(crate) struct RootCopy {
 /// directory is removed again whatever happens. `build` makes the command's
 /// parts from the copy's path.
 pub(crate) fn run_from_root_copy(
+    platform: Platform,
     exe: &Path,
     sudo: &mut dyn FnMut(&[&str]) -> Result<Outcome>,
     build: &dyn Fn(&str) -> Vec<String>,
@@ -1805,10 +1987,15 @@ pub(crate) fn run_from_root_copy(
         .with_context(|| format!("reading {}", exe.display()))?;
     let digest = hex(&Sha256::digest(&bytes));
     drop(bytes);
-    let template = format!("{ROOT_COPY_DIR}.XXXXXX");
+    // A Mac's root group is `wheel`, and it ships `shasum`.
+    let (base, group, sum): (&str, &str, &[&str]) = match platform {
+        Platform::Linux => (ROOT_COPY_DIR, "root", &["sha256sum"]),
+        Platform::Mac => (MAC_ROOT_COPY_DIR, "wheel", &["shasum", "-a", "256"]),
+    };
+    let template = format!("{base}.XXXXXX");
     let made = sudo(&["mktemp", "-d", &template])?;
     // The path is the last line `mktemp` printed, and it must be exactly what
-    // the template makes: one name directly under /var/lib.
+    // the template makes: one name directly beside it.
     let dir = made
         .stdout
         .lines()
@@ -1818,7 +2005,7 @@ pub(crate) fn run_from_root_copy(
         .unwrap_or("")
         .to_string();
     let made_here = dir
-        .strip_prefix(&format!("{ROOT_COPY_DIR}."))
+        .strip_prefix(&format!("{base}."))
         .is_some_and(|tail| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_alphanumeric()));
     if !made.ok() || !made_here {
         // Whatever was created is removed, but only a name we can vouch for.
@@ -1839,12 +2026,12 @@ pub(crate) fn run_from_root_copy(
         let copy = format!("{dir}/spark-pulse-agent");
         let source = exe.display().to_string();
         let put = sudo(&[
-            "install", "-m", "0755", "-o", "root", "-g", "root", &source, &copy,
+            "install", "-m", "0755", "-o", "root", "-g", group, &source, &copy,
         ])?;
         if !put.ok() {
             bail!("could not copy the installer: {}", put.stderr.trim());
         }
-        let summed = sudo(&["sha256sum", &copy])?;
+        let summed = sudo(&[sum, &[copy.as_str()]].concat())?;
         let held = summed.stdout.split_whitespace().next().unwrap_or("");
         if !summed.ok() || !held.eq_ignore_ascii_case(&digest) {
             bail!(
@@ -1946,10 +2133,12 @@ fn via_sudo(args: &InstallHelperArgs, password: Option<String>) -> HelperReport 
     let result = (|| -> Result<HelperReport> {
         let exe = std::env::current_exe().context("finding this binary")?;
         let account = Account::current()?;
-        let RootCopy { outcome, left } =
-            run_from_root_copy(&exe, &mut as_root(&runner, password.as_deref()), &|copy| {
-                install_parts(args, copy, &account.user)
-            })?;
+        let RootCopy { outcome, left } = run_from_root_copy(
+            account.platform,
+            &exe,
+            &mut as_root(&runner, password.as_deref()),
+            &|copy| install_parts(args, copy, &account.user),
+        )?;
         report_of(outcome, left)
     })();
     match result {

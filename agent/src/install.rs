@@ -1247,27 +1247,36 @@ async fn install_steps(
     // before the token is spent, not after.
     let mut sudoers = args.sudoers.clone();
     let mut helper = args.helper;
-    if account.platform == Platform::Mac && (helper || !sudoers.is_empty()) {
+    if account.platform == Platform::Mac && !sudoers.is_empty() {
         // One command is printed for every node, so a Mac may be handed flags
         // that mean something on Linux only.
-        doer.say("the sudoers drop-ins and the helper are for Linux nodes; not installing them on this Mac");
+        doer.say("the sudoers drop-ins are for Linux nodes; not installing them on this Mac");
         sudoers.clear();
-        helper = false;
     }
     if (!sudoers.is_empty() || helper) && !args.dry_run {
         if let Err(why) = check_sudo(request.runner, doer.sudo_password.as_deref()) {
-            if helper {
+            if helper && account.platform == Platform::Mac {
+                // Sudo asks for a password on most Macs, and a Mac serves models
+                // without the helper: it joins, and says what it did not do.
+                doer.warn(
+                    "helper",
+                    &format!("the helper needs sudo ({why}); joining without it"),
+                );
+                helper = false;
+            } else if helper {
                 bail!(
                     "--helper needs sudo ({why}); drop the flag or fix sudo (nothing was enrolled)"
                 );
             }
-            doer.warn(
+            if !sudoers.is_empty() {
+                doer.warn(
                 "sudoers",
                 &format!(
                     "{why}; skipping the sudoers drop-ins (the doctor's repairs will not work until they are installed)"
                 ),
             );
-            sudoers.clear();
+                sudoers.clear();
+            }
         }
     }
 
@@ -1305,7 +1314,16 @@ async fn install_steps(
                 // token is still unspent: a bundle with no helper, a digest
                 // that does not match, or no units fails here and enrols
                 // nothing.
-                check_helper_bundle(&data, account)?;
+                match check_helper_bundle(&data, account) {
+                    // A release may have been built without the Mac's helper.
+                    Err(why) if account.platform == Platform::Mac => {
+                        doer.warn("helper", &format!("joining without the helper: {why:#}"));
+                        helper = false;
+                    }
+                    checked => checked.map_err(|why| {
+                        anyhow!("--helper: {why:#}; nothing was enrolled and the token is unspent")
+                    })?,
+                }
             }
             bundle = Some(data);
         }
@@ -1915,14 +1933,10 @@ const BOOTSTRAP_PAUSE: Duration = Duration::from_millis(1);
 /// anything: the helper present and matching the digest the manifest names, the
 /// templates and units there, and the account one a unit can carry.
 fn check_helper_bundle(data: &[u8], account: &Account) -> Result<()> {
-    let refuse =
-        |why: String| anyhow!("--helper: {why}; nothing was enrolled and the token is unspent");
-    let parts = crate::helper_install::read_parts(data).map_err(|e| refuse(format!("{e:#}")))?;
+    let parts = crate::helper_install::read_parts(data)?;
     // Only the plan's content depends on the gid; this is a read-only check.
     let gid = passwd_by_name(&account.user).map_or(account.uid, |(_, gid, _)| gid);
-    crate::helper_install::plan(&parts, account, gid)
-        .map(|_| ())
-        .map_err(|e| refuse(format!("{e:#}")))
+    crate::helper_install::plan(&parts, account, gid).map(|_| ())
 }
 
 /// The privileged helper, through the agent's own helper installer (#361): the
@@ -1940,6 +1954,7 @@ fn run_helper(
     // the binary this user holds stays theirs to replace until it is executed.
     let crate::helper_install::RootCopy { outcome, left } =
         crate::helper_install::run_from_root_copy(
+            account.platform,
             exe,
             &mut |parts| {
                 let command = doer.privileged(parts);
@@ -2751,7 +2766,7 @@ mod tests {
             &format!("{}-apple-darwin={}", std::env::consts::ARCH, "b".repeat(64)),
             "--helper",
         ]);
-        // Accepted here; `install` says it is not for a Mac and goes on.
+        // Accepted here; `install` goes on without the helper if it must.
         if let Err(e) = validate_install(&a, &mac(home.path())) {
             panic!("a Mac could not join: {e}");
         }
