@@ -394,13 +394,10 @@ def _behind(report: Any, packaged: str) -> list[str]:
     from spark_pulse.agent import helper_registry as registry
 
     behind = []
-    for name in registry.UNITS:
+    for name in report.names():
         if name == registry.ACTIONS:
             continue
-        try:
-            unit = report.unit(name)
-        except KeyError:
-            continue
+        unit = report.unit(name)
         if unit.state == "RUNNING" and unit.binary_sha256 != packaged:
             behind.append(name)
     return behind
@@ -423,7 +420,8 @@ def _verdict_of(
             if capability == "action.update_helper" and "no trust roots" in reason:
                 return "unavailable: unsigned release"
         return None
-    for name in registry.UNITS:
+    # The units the node reported: a Mac runs `actions` alone (#532).
+    for name in report.names():
         if name == registry.ACTIONS:
             continue
         unit = report.unit(name)
@@ -473,6 +471,9 @@ class _HeartbeatUnits:
 
     def unit(self, name: str) -> Any:
         return self._by_name[name]
+
+    def names(self) -> list[str]:
+        return list(self._by_name)
 
 
 def helper_units_behind_now(node: Any) -> list[str]:
@@ -584,11 +585,15 @@ def _settle(node: Any, packaged: str, *, restarting: bool) -> str:
         return verdict
     if restarting:
         return "pending"
+    from spark_pulse import tools
     from spark_pulse.agent import helper_registry
 
-    services = " ".join(
-        f"{helper_registry.SERVICES[u]}.service" for u in helper_registry.UNITS
-    )
+    # The units the node runs: a Mac has `actions` alone.
+    try:
+        names = tools.helper.status(node).names() or helper_registry.UNITS
+    except Exception:
+        names = helper_registry.UNITS
+    services = " ".join(f"{helper_registry.SERVICES[u]}.service" for u in names)
     return (
         "unavailable: the packaged helper is installed but the units still "
         f"run the previous build; restart {services}"
