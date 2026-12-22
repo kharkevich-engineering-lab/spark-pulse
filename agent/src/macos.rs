@@ -46,7 +46,9 @@ struct Owned(CFTypeRef);
 
 impl Owned {
     fn new(object: CFTypeRef) -> Option<Self> {
-        (!object.is_null()).then_some(Self(object))
+        // Lazily: an `Owned` made of null and dropped is `CFRelease(NULL)`, which
+        // ends the process.
+        (!object.is_null()).then(|| Self(object))
     }
 
     fn string(text: &str) -> Option<Self> {
