@@ -134,11 +134,12 @@ CERT_WARNING_SECONDS = 7 * 24 * 3600
 
 #: Asked of the node's own python, so the answer is the node's view of the
 #: control plane rather than ours of the node.
-MAC_REACHABILITY_PROBE = "nc -z -G 3"
 REACHABILITY_PROBE = (
     "python3 -c 'import socket,sys; "
     "socket.create_connection((sys.argv[1], int(sys.argv[2])), 3).close()'"
 )
+#: A Mac's python3 may be the stub that offers to install the developer tools.
+MAC_REACHABILITY_PROBE = "nc -z -G 3"
 
 #: The engine caches on a node, and who owns what is in them.
 #:
@@ -1426,8 +1427,6 @@ async def _check_reachability(
     """Whether the node can open the session port, asked of the node itself."""
     target = await _control_target(session, paths)
     host, _, port = target.rpartition(":")
-    # A Mac's python3 may be the stub that offers to install the developer
-    # tools; its nc is always there.
     probe = MAC_REACHABILITY_PROBE if report.system == "darwin" else REACHABILITY_PROBE
     reach = await session.run(
         f"{probe} {shlex.quote(host or '127.0.0.1')} "
@@ -1497,7 +1496,7 @@ async def _check_identity(
 
     show_mode = "stat -f %Lp" if report.system == "darwin" else "stat -c '%a'"
     mode = await session.run(
-        f"{show_mode} " f"{shlex.quote(paths.identity_dir)}/node.key",
+        f"{show_mode} {shlex.quote(paths.identity_dir)}/node.key",
         timeout=20,
     )
     bits = mode.stdout.strip()
@@ -1579,8 +1578,8 @@ async def _control_target(session: NodeSession, paths: InstallPaths) -> str:
         try:
             argv = plistlib.loads(unit.stdout.encode())["ProgramArguments"]
             return str(argv[argv.index("--control") + 1])
-        except (ValueError, KeyError, IndexError, ExpatError):
-            return ""  # InvalidFileException is a ValueError
+        except (ValueError, LookupError, TypeError, AttributeError, ExpatError):
+            return ""  # not a plist, or not the agent's
     for line in unit.stdout.splitlines():
         if line.startswith("ExecStart=") and "--control" in line:
             parts = line.split()
@@ -3589,13 +3588,18 @@ async def _apply_group(step: _SshStep | None, facts: doctor_repairs.RepairFacts)
 # when the row's transport is SSH.
 
 
+#: ``launchctl``'s answer for a job that is not loaded: load it, do not restart
+#: it. Any other failure is the restart's own and is reported as it is.
+LAUNCHD_NOT_FOUND = 113
+
+
 async def _ssh_restart_agent(step: _SshStep, finding: Finding) -> Repair:
     check = finding.check
     if step.caps.is_mac:
         domain = f"user/{step.caps.uid}"
         action = f"launchctl kickstart -k {domain}/{step.paths.unit_name}"
         result = await step.session.run(action, timeout=60)
-        if not result.ok:  # not loaded: there is nothing to restart yet
+        if result.returncode == LAUNCHD_NOT_FOUND:
             action = f"launchctl bootstrap {domain} {shlex.quote(step.paths.unit_path)}"
             result = await step.session.run(action, timeout=60)
         return Repair(

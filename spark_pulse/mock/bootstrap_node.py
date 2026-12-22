@@ -795,7 +795,7 @@ class SimulatedSession:
         targets: list[str] = []
         args = iter(parts[1:])
         for token in args:
-            if token in ("-c", "-f"):  # GNU, and a Mac's
+            if token == ("-f" if node.system == "Darwin" else "-c"):
                 fmt = next(args, "")
             elif not token.startswith("-"):
                 targets.append(token)
