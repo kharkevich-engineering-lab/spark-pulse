@@ -348,15 +348,17 @@ export default function NodeDetailPage() {
 
         {live && <NodeCharts stats={live} history={history} />}
 
-        <Section
-          title={t("pressure.heading")}
-          className="overflow-visible"
-          actions={<InfoTip label={t("pressure.about")}>{t("pressure.volatileCaption")}</InfoTip>}
-        >
-          <ErrorLine>{signalsError}</ErrorLine>
-          {/* PSI is Linux's; a Mac's pressure is in the strip above. */}
-          {!live?.mac_pressure && <NodePressure window={signals} loading={signalsLoading} />}
-        </Section>
+        {/* PSI is Linux's; a Mac's pressure is in the strip above. */}
+        {!live?.mac_pressure && (
+          <Section
+            title={t("pressure.heading")}
+            className="overflow-visible"
+            actions={<InfoTip label={t("pressure.about")}>{t("pressure.volatileCaption")}</InfoTip>}
+          >
+            <ErrorLine>{signalsError}</ErrorLine>
+            <NodePressure window={signals} loading={signalsLoading} />
+          </Section>
+        )}
 
         <div className="grid grid-cols-1 items-start gap-3 min-[1100px]:grid-cols-[minmax(0,5fr)_minmax(0,3fr)]">
           <div className="min-w-0 space-y-3">
