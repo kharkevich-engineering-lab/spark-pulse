@@ -925,6 +925,16 @@ export interface EngineDetail extends EngineSummary {
   sources: Record<string, unknown>;
   arch: string[];
   gpu_arch: string[];
+  /** Builds for nodes that run no container, by platform (`darwin/arm64`). */
+  artifacts?: Record<string, EngineArtifact>;
+}
+
+export interface EngineArtifact {
+  kind: "archive";
+  url: string;
+  sha256: string;
+  size: number;
+  entry: string;
 }
 
 /** One configured engine index, as the registry last saw it. */
