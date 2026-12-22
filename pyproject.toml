@@ -109,6 +109,8 @@ markers = [
     "postgres: needs a real PostgreSQL (SPARK_PULSE_DATABASE_URL); runs in the python-unit-tests-postgres job only",
 ]
 asyncio_mode = "auto"
+# A passing test's tmp_path goes when it ends; a full run kept 1.3 GB (#339).
+tmp_path_retention_policy = "failed"
 
 # ── Packaging ───────────────────────────────────────────────────────────────
 

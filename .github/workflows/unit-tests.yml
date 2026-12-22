@@ -60,15 +60,15 @@ jobs:
           # the way tools/models.py expects. Retried once inside the test.
           SPARK_PULSE_NETWORK_TESTS: "1"
       # The acceptance number for #339: a full run used to leave ~9 GB here.
-      # Printed, then held to 2 GB so a regression fails instead of drifting.
+      # Printed, then held to 1 GB so a regression fails instead of drifting.
       - name: Report pytest temp size
         if: always()
         run: |
           [ -d "$RUNNER_TEMP/pytest-base" ] || exit 0
           du -sh "$RUNNER_TEMP/pytest-base"
           kb=$(du -sk "$RUNNER_TEMP/pytest-base" | cut -f1)
-          if [ "$kb" -gt 2097152 ]; then
-            echo "::error::pytest temp is over 2 GB (#339)"
+          if [ "$kb" -gt 1048576 ]; then
+            echo "::error::pytest temp is over 1 GB (#339)"
             exit 1
           fi
 
