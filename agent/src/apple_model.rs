@@ -236,10 +236,10 @@ async fn pass_on(socket: &Path, path: &str, body: Vec<u8>) -> anyhow::Result<Ans
         });
     }
     let mut answer = Response::new(body.boxed());
-    if let Some(kind) = head.headers.get(hyper::header::CONTENT_TYPE) {
-        answer
-            .headers_mut()
-            .insert(hyper::header::CONTENT_TYPE, kind.clone());
+    for name in [hyper::header::CONTENT_TYPE, hyper::header::CACHE_CONTROL] {
+        if let Some(value) = head.headers.get(&name) {
+            answer.headers_mut().insert(name, value.clone());
+        }
     }
     Ok(answer)
 }
@@ -257,7 +257,10 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     if let Some(why) = unavailable() {
         anyhow::bail!(why);
     }
-    let folder = std::env::temp_dir();
+    // Never the shared `/tmp`: whoever holds the socket reads the prompts.
+    let folder = std::env::var_os("TMPDIR")
+        .map(PathBuf::from)
+        .context("TMPDIR must name this run's own folder")?;
     std::env::set_current_dir(&folder).with_context(|| format!("entering {}", folder.display()))?;
     let _ = std::fs::remove_file(SOCKET);
     let listener = TcpListener::bind((args.host.as_str(), args.port))

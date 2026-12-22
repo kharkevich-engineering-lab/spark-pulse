@@ -836,7 +836,10 @@ impl Executor {
                 let reason = blocking!(apple_model::unavailable());
                 return ok!(Outcome::Artifact(crate::proto::ArtifactRef {
                     present: reason.is_none(),
-                    path: apple_model::NAME.into(),
+                    path: match reason {
+                        None => apple_model::NAME.into(),
+                        Some(_) => String::new(),
+                    },
                     reason: reason.unwrap_or_default(),
                 }));
             }
