@@ -367,10 +367,9 @@ message RunNative {
   ContainerMetadata metadata = 4;
 }
 
-// Stop a run and remove it.
+// Stop a run and remove it. launchd gives the engine 30 seconds, then kills it.
 message StopNative {
   string name = 1;
-  optional int32 timeout = 2;
 }
 
 message GetNativeStatus {

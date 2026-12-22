@@ -8,17 +8,20 @@
 //!
 //! **Not a way to run a command.** The program has to be a file under this
 //! node's engines directory, which only the agent fills, and each argument is
-//! one element of the job's `ProgramArguments`: no shell reads any of it.
+//! one element of the job's `ProgramArguments`: no shell reads any of it. What
+//! an engine does with its arguments is the engine's: this keeps out programs
+//! that are not engines, so an interpreter must not be installed as one.
 //!
 //! Every function takes a [`Jobs`], which says where things are and how
 //! `launchctl` is run, so the logic is tested on Linux too.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::{bounded, labels, DockerResult, OpError};
@@ -31,6 +34,22 @@ const NOT_LOADED: i32 = 113;
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 /// What launchd gives a job between `SIGTERM` and `SIGKILL`.
 const EXIT_TIMEOUT_SECONDS: u64 = 30;
+/// Variables that make a loader or an interpreter run something else first.
+const INJECTING: [&str; 10] = [
+    "BASH_ENV",
+    "ENV",
+    "NODE_OPTIONS",
+    "PERL5LIB",
+    "PERL5OPT",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "RUBYLIB",
+    "RUBYOPT",
+];
+/// The runs being started, by directory: on disk and not loaded *yet*, which
+/// would otherwise read as a run that ended.
+static STARTING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 /// The most of a log that is read for its tail.
 const LOG_WINDOW: u64 = 1 << 20;
 
@@ -57,6 +76,8 @@ pub struct Jobs {
     domain: String,
     launchctl: Launchctl,
     pause: Duration,
+    /// How long a job that was told to stop may take to be gone.
+    grace: Duration,
 }
 
 impl Jobs {
@@ -79,6 +100,7 @@ impl Jobs {
             domain: format!("user/{uid}"),
             launchctl,
             pause: Duration::from_millis(250),
+            grace: Duration::from_secs(EXIT_TIMEOUT_SECONDS + 5),
         }
     }
 
@@ -92,6 +114,55 @@ impl Jobs {
 
     fn print(&self, name: &str) -> Said {
         (self.launchctl)(&["print", &self.target(name)], ASK_TIMEOUT)
+    }
+
+    fn state(&self, name: &str) -> State {
+        // Read before launchd is asked, so a start that ends in between leaves
+        // the older, still true, answer.
+        let starting = starting().contains(&self.runs.join(name));
+        let state = state_of(&self.print(name));
+        if starting && state.status == "exited" && state.exit_code.is_none() {
+            return State::only("created");
+        }
+        state
+    }
+
+    /// Unload a job and say whether launchd no longer holds it. No answer is
+    /// not "gone".
+    fn unload(&self, name: &str) -> bool {
+        let deadline = Instant::now() + self.grace;
+        let _ = (self.launchctl)(&["bootout", &self.target(name)], self.grace);
+        loop {
+            if self.print(name).code == Some(NOT_LOADED) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                tracing::error!(%name, "launchd still holds the job");
+                return false;
+            }
+            std::thread::sleep(self.pause);
+        }
+    }
+}
+
+fn starting() -> std::sync::MutexGuard<'static, BTreeSet<PathBuf>> {
+    STARTING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A run's place in [`STARTING`], given up when the start returns.
+struct Start(PathBuf);
+
+impl Start {
+    fn claim(directory: &Path) -> Option<Self> {
+        starting()
+            .insert(directory.to_path_buf())
+            .then(|| Self(directory.to_path_buf()))
+    }
+}
+
+impl Drop for Start {
+    fn drop(&mut self) {
+        starting().remove(&self.0);
     }
 }
 
@@ -127,8 +198,9 @@ fn checked_name(name: &str) -> DockerResult<&str> {
         .ok_or_else(|| OpError::new("ValueError", format!("not a run name: {name:?}")))
 }
 
-/// The program, resolved, when it is a file under the engines directory. A link
-/// that leads out of it is refused.
+/// The program, when it is a file under the engines directory and any link on
+/// the way stays inside it. Kept as it was named: a Python environment is found
+/// from the path its interpreter was started by.
 fn checked_program(jobs: &Jobs, program: &str) -> DockerResult<PathBuf> {
     let refused = |why: &str| {
         OpError::new(
@@ -141,14 +213,15 @@ fn checked_program(jobs: &Jobs, program: &str) -> DockerResult<PathBuf> {
     };
     let engines = fs::canonicalize(&jobs.engines).map_err(|_| refused("no engine is installed"))?;
     let path = Path::new(program);
-    if !path.is_absolute() {
-        return Err(refused("it is not an absolute path"));
+    let climbs = path.components().any(|part| part == Component::ParentDir);
+    if climbs || !path.starts_with(&jobs.engines) {
+        return Err(refused("it is not a path in there"));
     }
     let real = fs::canonicalize(path).map_err(|_| refused("there is no such file"))?;
     if !real.starts_with(&engines) || !real.is_file() {
         return Err(refused("it is not an installed engine"));
     }
-    Ok(real)
+    Ok(path.to_path_buf())
 }
 
 /// Start a rank: write its job and load it.
@@ -160,10 +233,13 @@ pub fn run(jobs: &Jobs, request: RunNative) -> DockerResult<ContainerInfo> {
         .ok_or_else(|| OpError::new("ValueError", "a run needs a program"))?;
     let program = checked_program(jobs, program)?;
     let mut env: BTreeMap<String, String> = request.env_vars.into_iter().collect();
-    if let Some(key) = env
-        .keys()
-        .find(|key| key.is_empty() || key.contains('=') || key.starts_with("DYLD_"))
-    {
+    if let Some(key) = env.keys().find(|key| {
+        key.is_empty()
+            || key.contains('=')
+            || key.starts_with("DYLD_")
+            || key.starts_with("BASH_FUNC_")
+            || INJECTING.contains(&key.as_str())
+    }) {
         return Err(OpError::new(
             "ValueError",
             format!("will not set {key:?} for an engine"),
@@ -179,82 +255,71 @@ pub fn run(jobs: &Jobs, request: RunNative) -> DockerResult<ContainerInfo> {
     let plist = plist(jobs, &name, &program, arguments, &env)
         .map_err(|error| OpError::new("ValueError", error.to_string()))?;
 
+    let directory = jobs.runs.join(&name);
+    let taken = || failed(format!("a run named {name} is already on this node"));
+    let _start = Start::claim(&directory).ok_or_else(taken)?;
+    if directory.exists() {
+        return Err(taken());
+    }
     make_private(&jobs.runs)?;
     make_private(&jobs.logs)?;
-    let directory = jobs.runs.join(&name);
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&directory)
-        .map_err(|error| match error.kind() {
-            std::io::ErrorKind::AlreadyExists => {
-                failed(format!("a run named {name} is already on this node"))
-            }
-            _ => failed(format!("creating {}: {error}", directory.display())),
-        })?;
 
-    let started = (|| {
+    // Written aside and moved into place, so a listing never reads half a
+    // record. The dot keeps it from being one.
+    let aside = jobs.runs.join(format!(".{name}"));
+    let _ = fs::remove_dir_all(&aside); // of a start that was cut short
+    let written = (|| {
+        make_private(&aside)?;
         let labels = serde_json::to_vec(&labels).map_err(|e| failed(e.to_string()))?;
-        write_private(&directory.join("labels.json"), &labels)?;
-        let path = directory.join("job.plist");
-        write_private(&path, plist.as_bytes())?;
+        write_private(&aside.join("labels.json"), &labels)?;
+        write_private(&aside.join("job.plist"), plist.as_bytes())?;
         // An earlier run of this name left no log; the engine appends to this one.
         write_private(&jobs.log(&name), b"")?;
-        let said = (jobs.launchctl)(
-            &["bootstrap", &jobs.domain, &path.display().to_string()],
-            ASK_TIMEOUT,
-        );
-        match said.code {
-            Some(0) => Ok(()),
-            // Loaded or not is unknown: nothing of it may be left behind.
-            _ => {
-                let _ = (jobs.launchctl)(&["bootout", &jobs.target(&name)], ASK_TIMEOUT);
-                Err(failed(format!(
-                    "launchd did not start {name}: {}",
-                    match said.stderr.trim() {
-                        "" => "it did not answer in time",
-                        reason => reason,
-                    }
-                )))
-            }
-        }
+        fs::rename(&aside, &directory)
+            .map_err(|error| failed(format!("creating {}: {error}", directory.display())))
     })();
-    if let Err(error) = started {
-        forget(jobs, &name);
+    if let Err(error) = written {
+        let _ = fs::remove_dir_all(&aside);
         return Err(error);
+    }
+
+    let job = directory.join("job.plist").display().to_string();
+    let said = (jobs.launchctl)(&["bootstrap", &jobs.domain, &job], ASK_TIMEOUT);
+    if said.code != Some(0) {
+        let reason = match said.stderr.trim() {
+            "" => "it did not answer in time",
+            reason => reason,
+        };
+        // It may be loaded all the same. The record goes only once it is not:
+        // an engine nobody has a record of cannot be stopped.
+        let left = if jobs.unload(&name) {
+            forget(jobs, &name);
+            ""
+        } else {
+            "; it may be running, and stopping the run takes it away"
+        };
+        return Err(failed(format!(
+            "launchd did not start {name}: {reason}{left}"
+        )));
     }
     Ok(info(jobs, &name, labels))
 }
 
 /// Stop a rank and remove it, as `stop_container` does: `true` once it is gone,
-/// `false` for one that was not there or would not go. Never an error.
-pub fn stop(jobs: &Jobs, name: &str, timeout: Option<i32>) -> bool {
+/// `false` for one that was not there or would not go. Never an error. launchd
+/// gives the engine [`EXIT_TIMEOUT_SECONDS`] and then kills it.
+pub fn stop(jobs: &Jobs, name: &str) -> bool {
     let Ok(name) = checked_name(name) else {
         return false;
     };
     if !jobs.runs.join(name).is_dir() && jobs.print(name).code == Some(NOT_LOADED) {
         return false;
     }
-    let grace = Duration::from_secs(
-        timeout
-            .and_then(|seconds| u64::try_from(seconds).ok())
-            .unwrap_or(EXIT_TIMEOUT_SECONDS)
-            .max(EXIT_TIMEOUT_SECONDS)
-            + 5,
-    );
-    let deadline = Instant::now() + grace;
-    let _ = (jobs.launchctl)(&["bootout", &jobs.target(name)], grace);
-    loop {
-        // Only launchd saying "not loaded" is gone. No answer is not.
-        if jobs.print(name).code == Some(NOT_LOADED) {
-            forget(jobs, name);
-            return true;
-        }
-        if Instant::now() >= deadline {
-            tracing::error!(%name, "launchd still holds the job");
-            return false;
-        }
-        std::thread::sleep(jobs.pause);
+    let gone = jobs.unload(name);
+    if gone {
+        forget(jobs, name);
     }
+    gone
 }
 
 /// `running`, `created`, `exited`, `missing` or `unknown`: the vocabulary of
@@ -269,7 +334,7 @@ pub fn status(jobs: &Jobs, name: &str) -> ContainerStatus {
             ..Default::default()
         };
     }
-    let state = state_of(&jobs.print(name));
+    let state = jobs.state(name);
     ContainerStatus {
         running: state.status == "running",
         status: state.status.into(),
@@ -279,8 +344,8 @@ pub fn status(jobs: &Jobs, name: &str) -> ContainerStatus {
     }
 }
 
-/// The end of a rank's output. A run that is not there is a string, as for a
-/// container.
+/// The end of a rank's output; a negative `tail` is all that is read. A run that
+/// is not there is a string, as for a container.
 pub fn logs(jobs: &Jobs, name: &str, tail: Option<i32>) -> DockerResult<String> {
     let name = checked_name(name)?;
     let mut file = match fs::File::open(jobs.log(name)) {
@@ -291,16 +356,24 @@ pub fn logs(jobs: &Jobs, name: &str, tail: Option<i32>) -> DockerResult<String> 
         Err(error) => return Err(failed(format!("reading the log: {error}"))),
     };
     let mut read = || -> std::io::Result<Vec<u8>> {
-        let length = file.metadata()?.len();
-        file.seek(SeekFrom::Start(length.saturating_sub(LOG_WINDOW)))?;
+        let from = file.metadata()?.len().saturating_sub(LOG_WINDOW);
+        file.seek(SeekFrom::Start(from))?;
         let mut bytes = Vec::new();
         // Bounded: the engine may be writing while this reads.
         Read::take(&mut file, LOG_WINDOW).read_to_end(&mut bytes)?;
+        if from > 0 {
+            // The window opens inside a line; what is left of it is not one.
+            let end = bytes
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(0, |at| at + 1);
+            bytes.drain(..end);
+        }
         Ok(bytes)
     };
     let bytes = read().map_err(|error| failed(format!("reading the log: {error}")))?;
     let text = String::from_utf8_lossy(&bytes);
-    let wanted = usize::try_from(tail.unwrap_or(200)).unwrap_or(0);
+    let wanted = usize::try_from(tail.unwrap_or(200)).unwrap_or(usize::MAX);
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     Ok(lines[lines.len().saturating_sub(wanted)..].concat())
 }
@@ -320,11 +393,20 @@ pub fn list(jobs: &Jobs, wanted: &BTreeMap<String, String>) -> DockerResult<Vec<
         if checked_name(&name).is_err() {
             continue;
         }
-        let labels: BTreeMap<String, String> = match fs::read(entry.path().join("labels.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|error| failed(format!("the labels of {name}: {error}")))?,
-            // Being created or removed right now.
+        let read = match fs::read(entry.path().join("labels.json")) {
+            // Being removed right now.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => Err(error.to_string()),
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
+        };
+        let labels: BTreeMap<String, String> = match read {
+            Ok(labels) => labels,
+            // Nothing runs under this record, so leaving it out hides nothing,
+            // and the others are still told.
+            Err(error) if jobs.print(&name).code == Some(NOT_LOADED) => {
+                tracing::error!(%name, %error, "a run's labels are unreadable");
+                continue;
+            }
             Err(error) => return Err(failed(format!("the labels of {name}: {error}"))),
         };
         if labels::labels_match(&labels, wanted) {
@@ -340,7 +422,7 @@ fn info(jobs: &Jobs, name: &str, labels: BTreeMap<String, String>) -> ContainerI
     ContainerInfo {
         id: format!("{LABEL_PREFIX}{name}"),
         name: name.to_string(),
-        status: state_of(&jobs.print(name)).status.to_string(),
+        status: jobs.state(name).status.to_string(),
         image: metadata.image.clone(),
         metadata: Some(metadata),
         labels: labels.into_iter().collect(),
@@ -591,6 +673,7 @@ mod tests {
             }),
         );
         jobs.pause = Duration::from_millis(1);
+        jobs.grace = Duration::from_millis(20);
         fs::create_dir_all(jobs.engines.join("llama/bin")).unwrap();
         fs::write(jobs.engines.join("llama/bin/llama-server"), "x").unwrap();
         (jobs, fake)
@@ -657,10 +740,10 @@ mod tests {
         fs::write(jobs.log("sp-d1-g2-r0"), "one\ntwo\nthree\n").unwrap();
         assert_eq!(logs(&jobs, "sp-d1-g2-r0", Some(2)).unwrap(), "two\nthree\n");
 
-        assert!(stop(&jobs, "sp-d1-g2-r0", None));
+        assert!(stop(&jobs, "sp-d1-g2-r0"));
         assert_eq!(status(&jobs, "sp-d1-g2-r0").status, "missing");
         assert!(!directory.exists() && !jobs.log("sp-d1-g2-r0").exists());
-        assert!(!stop(&jobs, "sp-d1-g2-r0", None));
+        assert!(!stop(&jobs, "sp-d1-g2-r0"));
     }
 
     #[test]
@@ -671,7 +754,7 @@ mod tests {
         let link = jobs.engines.join("sh").display().to_string();
         let climb = jobs
             .engines
-            .join("../../../../bin/sh")
+            .join("sh/../llama/bin/llama-server")
             .display()
             .to_string();
         for program in ["/bin/sh", "llama-server", &link, &climb] {
@@ -683,11 +766,15 @@ mod tests {
                 "{program}"
             );
         }
-        let mut injected = request(&jobs, "r");
-        injected
-            .env_vars
-            .insert("DYLD_INSERT_LIBRARIES".into(), "/tmp/x".into());
-        assert_eq!(run(&jobs, injected).unwrap_err().kind, "ValueError");
+        for key in ["DYLD_INSERT_LIBRARIES", "BASH_ENV", "PYTHONSTARTUP", "A=B"] {
+            let mut injected = request(&jobs, "r");
+            injected.env_vars.insert(key.into(), "/tmp/x".into());
+            assert_eq!(
+                run(&jobs, injected).unwrap_err().kind,
+                "ValueError",
+                "{key}"
+            );
+        }
         for name in ["", "..", "../x", "a/b", ".x", "a b"] {
             assert!(run(&jobs, request(&jobs, name)).is_err(), "{name}");
         }
@@ -709,6 +796,65 @@ mod tests {
         let twice = run(&jobs, request(&jobs, "r")).unwrap_err();
         assert!(twice.message.contains("already on this node"));
         assert!(status(&jobs, "r").running, "the first one is untouched");
+    }
+
+    #[test]
+    fn a_start_that_cannot_be_taken_back_keeps_its_record() {
+        let home = tempfile::tempdir().unwrap();
+        let (jobs, fake) = node(home.path());
+        fake.lock().unwrap().silent = true;
+        let error = run(&jobs, request(&jobs, "r")).unwrap_err();
+        assert!(
+            error.message.contains("may be running"),
+            "{}",
+            error.message
+        );
+        fake.lock().unwrap().silent = false;
+        fake.lock().unwrap().loaded = true;
+        assert_eq!(list(&jobs, &BTreeMap::new()).unwrap().len(), 1);
+        assert!(stop(&jobs, "r"));
+        assert!(list(&jobs, &BTreeMap::new()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_run_being_started_has_not_ended() {
+        let home = tempfile::tempdir().unwrap();
+        let (jobs, fake) = node(home.path());
+        run(&jobs, request(&jobs, "r")).unwrap();
+        fake.lock().unwrap().loaded = false;
+        let start = Start::claim(&jobs.runs.join("r")).unwrap();
+        assert_eq!(status(&jobs, "r").status, "created");
+        assert!(run(&jobs, request(&jobs, "r")).is_err());
+        drop(start);
+        assert_eq!(status(&jobs, "r").status, "exited");
+    }
+
+    #[test]
+    fn one_unreadable_record_does_not_hide_the_others() {
+        let home = tempfile::tempdir().unwrap();
+        let (jobs, fake) = node(home.path());
+        for name in ["a", "b"] {
+            run(&jobs, request(&jobs, name)).unwrap();
+        }
+        fs::write(jobs.runs.join("a/labels.json"), "").unwrap();
+        // Something may be running under it: said, not left out.
+        assert!(list(&jobs, &BTreeMap::new()).is_err());
+        fake.lock().unwrap().loaded = false;
+        let found = list(&jobs, &BTreeMap::new()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "b");
+    }
+
+    #[test]
+    fn a_long_log_starts_at_a_whole_line() {
+        let home = tempfile::tempdir().unwrap();
+        let (jobs, _) = node(home.path());
+        run(&jobs, request(&jobs, "r")).unwrap();
+        let line = format!("{}\n", "x".repeat(99));
+        fs::write(jobs.log("r"), line.repeat(12_000)).unwrap();
+        let text = logs(&jobs, "r", Some(-1)).unwrap();
+        assert!(text.len() as u64 <= LOG_WINDOW && text.len() > 1_000_000);
+        assert!(text.split_inclusive('\n').all(|found| found == line));
     }
 
     #[test]
@@ -761,7 +907,7 @@ mod tests {
         until(&serves, "running");
         let said = logs(&jobs, &serves, None);
         // Both are taken away before anything is asserted.
-        let stopped = (stop(&jobs, &serves, None), stop(&jobs, &fails, None));
+        let stopped = (stop(&jobs, &serves), stop(&jobs, &fails));
         assert_eq!(stopped, (true, true));
         assert!(ended.state_json.contains("\"ExitCode\":3"), "{ended:?}");
         assert_eq!(said.unwrap(), "got a b\n");

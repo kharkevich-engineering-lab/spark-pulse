@@ -443,12 +443,10 @@ class RunNative(_message.Message):
     def __init__(self, name: _Optional[str] = ..., argv: _Optional[_Iterable[str]] = ..., env_vars: _Optional[_Mapping[str, str]] = ..., metadata: _Optional[_Union[ContainerMetadata, _Mapping]] = ...) -> None: ...
 
 class StopNative(_message.Message):
-    __slots__ = ("name", "timeout")
+    __slots__ = ("name",)
     NAME_FIELD_NUMBER: _ClassVar[int]
-    TIMEOUT_FIELD_NUMBER: _ClassVar[int]
     name: str
-    timeout: int
-    def __init__(self, name: _Optional[str] = ..., timeout: _Optional[int] = ...) -> None: ...
+    def __init__(self, name: _Optional[str] = ...) -> None: ...
 
 class GetNativeStatus(_message.Message):
     __slots__ = ("name",)

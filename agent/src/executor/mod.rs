@@ -818,7 +818,7 @@ impl Executor {
             }
             Op::StopNative(req) => {
                 let jobs = attempt!(native::Jobs::of_this_user());
-                let value = blocking!(native::stop(&jobs, &req.name, req.timeout));
+                let value = blocking!(native::stop(&jobs, &req.name));
                 return ok!(Outcome::Boolean(crate::proto::BoolValue { value }));
             }
             Op::GetNativeStatus(req) => {
