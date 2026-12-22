@@ -879,6 +879,27 @@ describe("SettingsPage saving", () => {
     expect(await screen.findByText(/Saved to/)).toBeInTheDocument();
   });
 
+  /** A timer left behind fired after the test's page was gone, and failed CI. */
+  it("cancels its \"Saved\" timer when the page is left", async () => {
+    const user = userEvent.setup();
+    const { unmount } = renderPage();
+    fireEvent.change(await screen.findByLabelText("Port range start"), { target: { value: "9500" } });
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    const set = vi.spyOn(globalThis, "setTimeout");
+    const clear = vi.spyOn(globalThis, "clearTimeout");
+    try {
+      await user.click(saveButton());
+      await screen.findByText(/Saved to/);
+      const at = set.mock.calls.findIndex(([, ms]) => ms === 3000);
+      expect(at).toBeGreaterThanOrEqual(0);
+      unmount();
+      expect(clear).toHaveBeenCalledWith(set.mock.results[at].value);
+    } finally {
+      set.mockRestore();
+      clear.mockRestore();
+    }
+  });
+
   /** One form across every tab. An edit made on Containers and then a switch
    *  to Deployment must not quietly drop the container change. */
   it("saves edits made on a tab the operator has since left", async () => {
