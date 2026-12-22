@@ -380,6 +380,12 @@ export interface GPUStats {
   pcie_width?: number | null;
   driver_version?: string | null;
   cuda_driver_version?: string | null;
+  /** A Mac's: the MB Metal recommends one process keeps resident, and the
+   *  `iogpu.wired_limit_mb` that raises it (0: macOS decides). */
+  working_set?: number | null;
+  /** How much the GPU holds now, in MB; `null` when it was not read. */
+  working_set_used?: number | null;
+  wired_limit_mb?: number | null;
 }
 
 export type GpuThrottleFault = "power_cap" | "thermal" | "power_brake" | "hw_slowdown";
@@ -389,6 +395,8 @@ export interface GPUProcess {
   pid: number;
   process_name: string;
   used_memory: number;
+  /** Its share of the GPU's time, on a Mac, which reports no memory for it. */
+  gpu_percent?: number | null;
   is_tracked?: boolean;
   /** The container the node found it in, when it could tell. */
   container_id?: string;
@@ -430,7 +438,7 @@ export interface NodeStats {
   gpu: GPUStats[];
   /** Which reader answered for `gpu`: the helper's NVML sensor or the
    * `nvidia-smi` fallback. Absent from an older agent. */
-  gpu_source?: "nvml" | "nvidia-smi" | "none" | null;
+  gpu_source?: "nvml" | "nvidia-smi" | "iokit" | "none" | null;
   /** Why the sensor did not answer when `nvidia-smi` did. Not a warning. */
   gpu_source_detail?: string | null;
   cpu: CPUStats;
@@ -439,6 +447,17 @@ export interface NodeStats {
   /** How the free memory is cut up (`/proc/buddyinfo`); absent from an older
    *  server or agent, `null` when the node did not report it. */
   memory_shape?: MemoryShape | null;
+  /** A Mac's own account of its memory; `null` on every other node. */
+  mac_pressure?: MacPressure | null;
+}
+
+/** Sizes in MB. */
+export interface MacPressure {
+  level: "normal" | "warning" | "critical" | "unknown";
+  available_percent: number | null;
+  wired: number;
+  compressed: number;
+  swap_used: number | null;
 }
 
 /** The buddy allocator's free memory, and how much of it a GPU can map with

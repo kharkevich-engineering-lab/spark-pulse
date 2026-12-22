@@ -1753,7 +1753,9 @@ TOOLS: list[Tool] = [
         "active; idle is not a fault) with throttle_faults, ECC, energy, PCIe "
         "and driver versions. A field the device does not report is null, "
         "never zero. gpu_source per node says which reader answered: nvml, "
-        "nvidia-smi or none",
+        "nvidia-smi, iokit (a Mac) or none. A Mac also reports mac_pressure "
+        "(level normal, warning or critical), the GPU's working_set in MiB, "
+        "and gpu_percent per process instead of memory",
         "GET",
         "/memory",
         read_only=True,
