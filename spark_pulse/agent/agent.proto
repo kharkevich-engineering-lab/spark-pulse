@@ -363,7 +363,8 @@ message RunContainer {
 message RunNative {
   string name = 1;
   // The program and its arguments, handed to launchd one by one: no shell reads
-  // them. The program must be a file under the node's engines directory.
+  // them. The program must be a file under the node's engines directory, or
+  // `apple-model`: the agent's own server for the model macOS ships (#562).
   repeated string argv = 2;
   map<string, string> env_vars = 3;
   // Kept beside the job as the labels a container would carry.
@@ -404,6 +405,8 @@ message FetchArtifact {
 }
 
 // Whether an artifact is on this node.
+// `apple-model` as the name asks about the model macOS ships: nothing to fetch,
+// and `reason` when it cannot be served.
 message GetArtifact {
   string name = 1;
   string sha256 = 2;
@@ -414,6 +417,8 @@ message ArtifactRef {
   bool present = 1;
   // The program, absolute: RunNative's `program`. Empty when it is not there.
   string path = 2;
+  // Why it is not there, when the node knows: the model macOS ships (#562).
+  string reason = 3;
 }
 
 message EnsureDirectories {
@@ -873,10 +878,11 @@ message GpuStat {
 message GpuProcess {
   uint32 pid = 1;
   string name = 2;
+  // On a Mac it is read for the node's own runs alone: their resident size.
   optional uint64 used_memory_bytes = 3;
   // The container it runs in, when the node can tell. The control plane
   // decides whether that container is one of its own — it is the only side
-  // that knows what it started.
+  // that knows what it started. On a Mac, the id a run is listed under.
   string container_id = 4;
   // The share of the time since the last reading its work held the GPU, on a
   // Mac, which counts GPU time per process and not memory. Absent elsewhere.

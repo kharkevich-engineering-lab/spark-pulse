@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 from spark_pulse import tools
 from spark_pulse.agent.leadership import NotLeader, WriteContended
+from spark_pulse.tools.backends.native.service import run_service
 from spark_pulse.tools.docker import (
     AGENT_USER,
 )
@@ -309,6 +310,8 @@ class DeployPlan:
     generation: int = 1
     image_present: bool = True
     image_size_bytes: int | None = None
+    #: The engine as a download, for a run on a Mac; ``None`` runs the image.
+    artifact: dict[str, Any] | None = None
     #: Whether :attr:`model` is in the local catalogue. A plan permits a
     #: missing model; this is how the preview says so before the deploy
     #: that would not.
@@ -454,7 +457,7 @@ def _docker_service() -> Any:
     for one operation, and only one of them was exercised by the machine most
     people run.
     """
-    return tools.node_service.NodeServices().control()
+    return run_service("", tools.node_service.NodeServices().control())
 
 
 def rank_services(docker: Any | None = None) -> Callable[[str], Any]:
@@ -472,12 +475,16 @@ def rank_services(docker: Any | None = None) -> Callable[[str], Any]:
         return lambda _address: docker
 
     resolver: Any = None
+    resolved: dict[str, Any] = {}
 
     def _resolve(address: str) -> Any:
         nonlocal resolver
         if resolver is None:
             resolver = tools.node_service.NodeServices()
-        return resolver.for_address(address)
+        if address not in resolved:
+            # A Mac's ranks are launchd jobs, read through the same names.
+            resolved[address] = run_service(address, resolver.for_address(address))
+        return resolved[address]
 
     return _resolve
 

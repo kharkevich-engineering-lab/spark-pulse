@@ -181,6 +181,7 @@ def get_engine(engine: str, variant: str = "default"):
         "sources": spec.sources,
         "arch": spec.arch,
         "gpu_arch": spec.gpu_arch,
+        "artifacts": {p: a.model_dump() for p, a in spec.artifacts.items()},
     }
 
 

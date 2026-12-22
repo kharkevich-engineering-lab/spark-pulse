@@ -508,12 +508,14 @@ class GetArtifact(_message.Message):
     def __init__(self, name: _Optional[str] = ..., sha256: _Optional[str] = ..., entry: _Optional[str] = ...) -> None: ...
 
 class ArtifactRef(_message.Message):
-    __slots__ = ("present", "path")
+    __slots__ = ("present", "path", "reason")
     PRESENT_FIELD_NUMBER: _ClassVar[int]
     PATH_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
     present: bool
     path: str
-    def __init__(self, present: _Optional[bool] = ..., path: _Optional[str] = ...) -> None: ...
+    reason: str
+    def __init__(self, present: _Optional[bool] = ..., path: _Optional[str] = ..., reason: _Optional[str] = ...) -> None: ...
 
 class EnsureDirectories(_message.Message):
     __slots__ = ("paths",)

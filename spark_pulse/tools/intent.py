@@ -110,6 +110,9 @@ class RunIntent:
     #: ``{repo, patterns, present, lacking}`` by the model's own presence rule.
     #: Empty for a recipe that names none.
     downloads: list[dict[str, Any]] = field(default_factory=list)
+    #: The engine's build for the Mac the run is on (``EngineArtifact``), which
+    #: ``image_ref`` then names; ``None`` runs the image.
+    artifact: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """The intent as stored on a run: what it is, credentials redacted.
@@ -257,28 +260,36 @@ def resolve_intent(
             f"'{recipe_id}': {reason}"
         )
 
-    engine_obj, engine_name, resolved_variant, image_ref = _resolve_image(
-        registry,
-        engine_obj,
-        engine_name,
-        resolved_variant,
-        recipe,
-        explicit_engine=bool(engine),
-        warnings=warnings,
-    )
+    artifact = _mac_build(engine_obj, recipe_id, recipe, node_list)
+    if artifact is not None:
+        image_ref = (
+            f"macOS:{artifact['entry']}"
+            if artifact["kind"] == "system"
+            else f"{artifact['url']}#sha256={artifact['sha256']}"
+        )
+    else:
+        engine_obj, engine_name, resolved_variant, image_ref = _resolve_image(
+            registry,
+            engine_obj,
+            engine_name,
+            resolved_variant,
+            recipe,
+            explicit_engine=bool(engine),
+            warnings=warnings,
+        )
 
-    # The image has to exist for every node it will run on: an x86_64 node
-    # handed an arm64-only image downloaded its model and then failed at the
-    # pull (#172). Only a platform a node reported refuses; unknown is not a
-    # mismatch.
-    refusal = recipe_fit.platform_refusal(
-        engine_name,
-        resolved_variant,
-        registry.get(engine_name, resolved_variant).arch,
-        recipe_fit.platforms_of(node_list, recipe_fit.nodes_needed(recipe)),
-    )
-    if refusal:
-        raise NativeRuntimeError(f"recipe '{recipe_id}' cannot run here: {refusal}")
+        # The image has to exist for every node it will run on: an x86_64 node
+        # handed an arm64-only image downloaded its model and then failed at the
+        # pull (#172). Only a platform a node reported refuses; unknown is not a
+        # mismatch.
+        refusal = recipe_fit.platform_refusal(
+            engine_name,
+            resolved_variant,
+            registry.get(engine_name, resolved_variant).arch,
+            recipe_fit.platforms_of(node_list, recipe_fit.nodes_needed(recipe)),
+        )
+        if refusal:
+            raise NativeRuntimeError(f"recipe '{recipe_id}' cannot run here: {refusal}")
 
     # Checked after the image is resolved, because a legacy container tag can
     # map to an older image than the engine's default variant would use — and
@@ -378,7 +389,45 @@ def resolve_intent(
         serves=tools.recipe_schema.serves_of(recipe),
         warnings=warnings,
         downloads=downloads,
+        artifact=artifact,
     )
+
+
+def _mac_build(
+    engine_obj: Engine, recipe_id: str, recipe: dict[str, Any], nodes: list[str]
+) -> dict[str, Any] | None:
+    """The engine's build for the Mac this run is named onto; ``None`` elsewhere.
+
+    Refuses what a Mac cannot run: it holds a whole run, with an engine that
+    has a build for it, and mods are patches of a container's files.
+    """
+    records = _registry_by_address() if nodes else {}
+    control = next((n for n in records.values() if n.is_control_plane), None)
+    platforms = {}
+    for address in nodes:
+        record = records.get(address) or (control if _is_local(address) else None)
+        platforms[address] = (
+            tools.node_facts.platform_of(record.id) if record is not None else ""
+        )
+    mac = next((a for a, p in platforms.items() if p.startswith("darwin/")), None)
+    if mac is None:
+        return None
+    if len(nodes) > 1:
+        raise NativeRuntimeError(
+            f"'{mac}' is a Mac, and a run on a Mac takes that one node. Name it alone"
+        )
+    build = engine_obj.spec.artifacts.get(platforms[mac])
+    if build is None:
+        raise NativeRuntimeError(
+            f"recipe '{recipe_id}' cannot run here: engine "
+            f"'{engine_obj.spec.key}' has no build for {platforms[mac]} ({mac})"
+        )
+    if engine_obj.block_mods(recipe):
+        raise NativeRuntimeError(
+            f"recipe '{recipe_id}' needs mods, which patch a container's files; "
+            f"'{mac}' is a Mac and runs no container"
+        )
+    return build.model_dump()
 
 
 def _select_engine(
@@ -436,6 +485,11 @@ def _resolve_image(
                 engine_obj = registry.engine(spec.engine, spec.variant)
                 return engine_obj, spec.engine, spec.variant, spec.image_ref
     image_ref = engine_obj.default_image()
+    if not image_ref and engine_obj.spec.artifacts:
+        raise NativeRuntimeError(
+            f"engine '{engine_name}/{variant}' runs only on a Mac: it is a program "
+            "for macOS and has no container image. Name a Mac for this run"
+        )
     if not image_ref:
         raise NativeRuntimeError(
             f"engine '{engine_name}/{variant}' declares no image; "
@@ -746,11 +800,6 @@ def _apply_schedulable(
             )
         if record is None and control is not None and _is_local(address):
             record = control  # an alias of this machine is the control node
-        if record is not None and tools.node_facts.is_mac(record.id):
-            raise NativeRuntimeError(
-                f"node '{record.label}' is a Mac, and no backend runs on darwin "
-                "yet: a run is a container, which needs Linux. Name another node"
-            )
         if record is not None and not record.schedulable:
             raise NativeRuntimeError(
                 f"node '{record.label}' is not schedulable, so no run is placed "

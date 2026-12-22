@@ -79,7 +79,8 @@ class FleetNode:
 
 @dataclass(frozen=True)
 class Variant:
-    """One engine variant as far as fitting is concerned."""
+    """One engine variant as far as fitting is concerned: ``arch`` is every
+    platform it has a build for, as an image or as a download."""
 
     engine: str
     variant: str
@@ -138,8 +139,14 @@ def memory_fit(
     weakest = sized[needed - 1]
     have = int(weakest.memory_bytes or 0)
     per_node = math.ceil(need_bytes / needed)
+    mac = weakest.platform.startswith("darwin/")
     where = f"{_gb(have)} on {weakest.name}"
     span = " per node" if needed > 1 else ""
+    if per_node > have and mac:
+        return Fit(
+            WONT_RUN,
+            f"too large for this Mac's GPU memory: needs ~{_gb(per_node)}, {where}",
+        )
     if per_node > have:
         return Fit(WONT_RUN, f"needs ~{_gb(per_node)}{span}, {where}")
     if per_node > have * TIGHT_MARGIN:
@@ -160,6 +167,12 @@ def fit(
     nodes it needs.
     """
     needed = nodes_needed(recipe)
+    if needed > 1:
+        # A run across nodes is containers on a fabric, and a Mac has neither.
+        others = [n for n in fleet_nodes if not n.platform.startswith("darwin/")]
+        if fleet_nodes and not others:
+            return Fit(WONT_RUN, f"needs {needed} nodes that are not Macs")
+        fleet_nodes = others
     if not fleet_nodes:
         return Fit(WONT_RUN, "no schedulable node")
     if len(fleet_nodes) < needed:
@@ -183,6 +196,7 @@ def fit(
 
     runnable: dict[str, list[str]] = {}
     by_unknown: dict[str, list[str]] = {}
+    able: dict[str, FleetNode] = {}
     for engine in candidates:
         for spec in variants:
             if spec.engine != engine or not spec.usable:
@@ -192,11 +206,14 @@ def fit(
             unknown = [n for n in fleet_nodes if not n.platform]
             if len(known) >= needed:
                 runnable.setdefault(engine, []).append(spec.variant)
+                able.update((n.id, n) for n in [*known, *unknown])
             elif len(known) + len(unknown) >= needed:
                 by_unknown.setdefault(engine, []).append(spec.variant)
 
     if runnable:
-        memory = memory_fit(need_bytes, fleet_nodes, needed)
+        # Only the nodes some variant has a build for: the memory of a Spark is
+        # no room for an engine that only a Mac has.
+        memory = memory_fit(need_bytes, list(able.values()), needed)
         if memory is not None:
             return Fit(memory.verdict, memory.reason, engines=runnable)
         return Fit(RUNS, engines=runnable)
@@ -238,17 +255,14 @@ def fleet(with_memory: bool = False) -> list[FleetNode] | None:
         # An inert control row (control-only) is no node: not counted, not
         # sized, whatever schedulable_of is later asked.
         registered = tools.node_registry.admitted_nodes()
-        # Every engine is a container today, so a Mac is no capacity.
-        schedulable = tools.node_facts.without_macs(
-            tools.node_registry.schedulable_of(registered)
-        )
+        schedulable = tools.node_registry.schedulable_of(registered)
     except Exception:  # noqa: BLE001 — a listing must not fail on the registry
         logger.debug("node registry unreadable; the fleet is unknown")
         return None
     out: list[FleetNode] = []
     for node in schedulable:
-        facts = tools.node_facts.facts_for(node.id)
-        platform = str(getattr(facts, "platform", "") or "") if facts else ""
+        # As it enrolled when it is not connected: a Mac asleep is still one.
+        platform = tools.node_facts.platform_of(node.id)
         out.append(
             FleetNode(
                 node.id,
@@ -307,7 +321,8 @@ def platforms_of(addresses: list[str], needed: int = 1) -> list[FleetNode]:
         if control is None:
             return [n for n in nodes if n.id == "control"]
         if not control.schedulable:
-            return nodes
+            # A run is put on a Mac only by name.
+            return [n for n in nodes if not n.platform.startswith("darwin/")]
         return [n for n in nodes if n.id == control.id]
     by_address = {n.address: n.id for n in records}
     ids = {by_address.get(a) for a in addresses}
@@ -342,7 +357,7 @@ def variants() -> list[Variant]:
             Variant(
                 spec.engine,
                 spec.variant,
-                tuple(spec.arch or ()),
+                (*(spec.arch or ()), *spec.artifacts),
                 bool(registry.usable(spec)),
             )
             for spec in registry.list()
@@ -417,6 +432,8 @@ def node_capacity(node_id: str, address: str, is_control: bool) -> int | None:
             return None
         if memory.model == tools.node_stats.MEMORY_DISCRETE:
             return memory.total_bytes
+        if memory.reserve_bytes is not None:
+            return max(0, memory.total_bytes - memory.reserve_bytes)
         from spark_pulse.tools.memory_budget import OS_RESERVE_BYTES
 
         return max(0, memory.total_bytes - OS_RESERVE_BYTES)
@@ -454,7 +471,7 @@ def recipe_need(recipe: dict[str, Any]) -> int | None:
     model = str(recipe.get("model") or "")
     if not model:
         return None
-    weights = _weights(model, _engine_patterns(recipe))
+    weights = _weights(model, _model_patterns(recipe))
     return weights + RUNTIME_OVERHEAD_BYTES if weights else None
 
 
@@ -618,6 +635,16 @@ def _engine_of(recipe: dict[str, Any]) -> Any:
     registry = get_registry()
     name = str(recipe.get("engine") or "")
     return registry.engine(name, registry.variant_for(name, recipe.get("variant")))
+
+
+def _model_patterns(recipe: dict[str, Any]) -> list[str]:
+    """The files of the model a run takes. A listing entry has lost the engine
+    blocks that name them, and carries what they said in its download plan."""
+    plan = recipe.get("download_plan")
+    for part in plan if isinstance(plan, list) else []:
+        if part.get("role") == "model":
+            return list(part.get("patterns") or [])
+    return _engine_patterns(recipe)
 
 
 def _engine_patterns(recipe: dict[str, Any]) -> list[str]:

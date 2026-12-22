@@ -609,6 +609,53 @@ pub struct GpuUser {
     pub percent: f64,
 }
 
+/// This user's own cache folder, under `/var/folders`.
+pub fn user_cache_dir() -> Option<std::path::PathBuf> {
+    let mut text = [0_u8; 1024];
+    // SAFETY: the buffer is as long as it is said to be, and `confstr` ends
+    // what it writes with a NUL inside it.
+    let length = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_CACHE_DIR,
+            text.as_mut_ptr().cast(),
+            text.len(),
+        )
+    };
+    // Counting the NUL; more than fits means it was cut short.
+    if length < 2 || length > text.len() {
+        return None;
+    }
+    let path = std::str::from_utf8(&text[..length - 1]).ok()?;
+    Some(std::path::PathBuf::from(path))
+}
+
+/// What a process keeps in memory, its mapped files included.
+///
+/// Not its "footprint", the figure Activity Monitor shows: an engine maps its
+/// weights from the model's file, and the footprint leaves those out. On an M6
+/// with a 609 MiB model the footprint was 547 MiB, the resident size 1212, and
+/// the GPU's memory in use had grown by 1205.
+pub fn resident_bytes(pid: u32) -> Option<u64> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_taskinfo>()).ok()?;
+    // SAFETY: all-zero is a valid `proc_taskinfo`, and `size` is its size.
+    let info = unsafe {
+        let mut info: libc::proc_taskinfo = std::mem::zeroed();
+        let read = libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTASKINFO,
+            0,
+            (&mut info as *mut libc::proc_taskinfo).cast(),
+            size,
+        );
+        if read != size {
+            return None;
+        }
+        info
+    };
+    (info.pti_resident_size > 0).then_some(info.pti_resident_size)
+}
+
 /// The GPU time each process has used so far, in nanoseconds.
 type GpuTimes = HashMap<(u32, String), u64>;
 
@@ -707,6 +754,12 @@ pub fn gpu_users() -> Vec<GpuUser> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_that_is_up_has_a_resident_size() {
+        assert!(resident_bytes(std::process::id()).unwrap() > 1 << 20);
+        assert_eq!(resident_bytes(u32::MAX), None);
+    }
 
     #[test]
     fn the_kernel_answers_for_this_mac() {

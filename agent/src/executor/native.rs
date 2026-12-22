@@ -12,6 +12,11 @@
 //! an engine does with its arguments is the engine's: this keeps out programs
 //! that are not engines, so an interpreter must not be installed as one.
 //!
+//! The engine runs under `sandbox-exec`, in the profile [`confinement`] writes.
+//! A container shows an engine its caches and nothing else of the operator's
+//! home, and so does this. The profile is this agent's: no request names a path
+//! in it.
+//!
 //! Every function takes a [`Jobs`], which says where things are and how
 //! `launchctl` is run, so the logic is tested on Linux too.
 
@@ -25,6 +30,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::{bounded, labels, DockerResult, OpError};
+use crate::apple_model;
 use crate::proto::{ContainerInfo, ContainerStatus, RunNative};
 use crate::render::plist_text;
 
@@ -34,6 +40,7 @@ const NOT_LOADED: i32 = 113;
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 /// What launchd gives a job between `SIGTERM` and `SIGKILL`.
 const EXIT_TIMEOUT_SECONDS: u64 = 30;
+const SANDBOX: &str = "/usr/bin/sandbox-exec";
 /// Variables that make a loader or an interpreter run something else first.
 const INJECTING: [&str; 10] = [
     "BASH_ENV",
@@ -72,6 +79,9 @@ pub struct Jobs {
     /// The only place a program may come from.
     engines: PathBuf,
     home: PathBuf,
+    sandbox: PathBuf,
+    /// This user's `DARWIN_USER_CACHE_DIR`, where Metal keeps compiled shaders.
+    caches: Option<PathBuf>,
     /// `user/<uid>`, the domain that exists with nobody logged in.
     domain: String,
     launchctl: Launchctl,
@@ -88,7 +98,16 @@ impl Jobs {
             .ok_or_else(|| failed("this agent has no HOME to keep runs in"))?;
         // SAFETY: `getuid` has no preconditions and cannot fail.
         let uid = unsafe { libc::getuid() };
-        Ok(Self::at(&home, uid, Box::new(launchctl)))
+        let mut jobs = Self::at(&home, uid, Box::new(launchctl));
+        #[cfg(target_os = "macos")]
+        {
+            jobs.caches = crate::macos::user_cache_dir();
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            jobs.caches = None;
+        }
+        Ok(jobs)
     }
 
     fn at(home: &Path, uid: u32, launchctl: Launchctl) -> Self {
@@ -97,6 +116,8 @@ impl Jobs {
             logs: home.join("Library/Logs/spark-pulse/runs"),
             engines: home.join("Library/Caches/spark-pulse/engines"),
             home: home.to_path_buf(),
+            sandbox: PathBuf::from(SANDBOX),
+            caches: None,
             domain: format!("user/{uid}"),
             launchctl,
             pause: Duration::from_millis(250),
@@ -231,7 +252,13 @@ pub fn run(jobs: &Jobs, request: RunNative) -> DockerResult<ContainerInfo> {
         .argv
         .split_first()
         .ok_or_else(|| OpError::new("ValueError", "a run needs a program"))?;
-    let program = checked_program(jobs, program)?;
+    // The one program that is not a downloaded engine: this agent's own.
+    let own = program == apple_model::NAME;
+    let program = if own {
+        std::env::current_exe().map_err(|error| failed(format!("finding this agent: {error}")))?
+    } else {
+        checked_program(jobs, program)?
+    };
     let mut env: BTreeMap<String, String> = request.env_vars.into_iter().collect();
     if let Some(key) = env.keys().find(|key| {
         key.is_empty()
@@ -247,12 +274,32 @@ pub fn run(jobs: &Jobs, request: RunNative) -> DockerResult<ContainerInfo> {
     }
     env.entry("HOME".into())
         .or_insert_with(|| jobs.home.display().to_string());
+    // Never unconfined without a word: Apple calls the program deprecated.
+    if !jobs.sandbox.is_file() {
+        return Err(failed(format!(
+            "will not run an engine unconfined: this Mac has no {}",
+            jobs.sandbox.display()
+        )));
+    }
+    let scratch = jobs.runs.join(&name).join("tmp");
+    env.insert("TMPDIR".into(), scratch.display().to_string());
 
     let mut metadata = request.metadata.unwrap_or_default();
     let image = metadata.image.clone();
     let labels = labels::prepare(&mut metadata, &name, &image);
 
-    let plist = plist(jobs, &name, &program, arguments, &env)
+    make_private(&jobs.runs)?;
+    let mut argv = vec![
+        jobs.sandbox.display().to_string(),
+        "-p".to_string(),
+        confinement(jobs, &name, own.then_some(program.as_path()))?,
+        program.display().to_string(),
+    ];
+    if own {
+        argv.push(apple_model::NAME.into());
+    }
+    argv.extend_from_slice(arguments);
+    let plist = plist(jobs, &name, &argv, &env)
         .map_err(|error| OpError::new("ValueError", error.to_string()))?;
 
     let directory = jobs.runs.join(&name);
@@ -261,7 +308,6 @@ pub fn run(jobs: &Jobs, request: RunNative) -> DockerResult<ContainerInfo> {
     if directory.exists() {
         return Err(taken());
     }
-    make_private(&jobs.runs)?;
     make_private(&jobs.logs)?;
 
     // Written aside and moved into place, so a listing never reads half a
@@ -269,7 +315,7 @@ pub fn run(jobs: &Jobs, request: RunNative) -> DockerResult<ContainerInfo> {
     let aside = jobs.runs.join(format!(".{name}"));
     let _ = fs::remove_dir_all(&aside); // of a start that was cut short
     let written = (|| {
-        make_private(&aside)?;
+        make_private(&aside.join("tmp"))?;
         let labels = serde_json::to_vec(&labels).map_err(|e| failed(e.to_string()))?;
         write_private(&aside.join("labels.json"), &labels)?;
         write_private(&aside.join("job.plist"), plist.as_bytes())?;
@@ -417,6 +463,37 @@ pub fn list(jobs: &Jobs, wanted: &BTreeMap<String, String>) -> DockerResult<Vec<
     Ok(found)
 }
 
+/// The process of each run that is up, by the id the run is listed under.
+///
+/// Best effort: it feeds a reading, and a run left out of it is one whose
+/// memory is unknown, never one that holds none.
+pub fn processes(jobs: &Jobs) -> Vec<(u32, String)> {
+    let Ok(entries) = fs::read_dir(&jobs.runs) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(u32, String)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            checked_name(&name).ok()?;
+            let pid = pid_of(&jobs.print(&name))?;
+            Some((pid, format!("{LABEL_PREFIX}{name}")))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// The process of a job launchd says is running. Pure.
+fn pid_of(said: &Said) -> Option<u32> {
+    if state_of(said).status != "running" {
+        return None;
+    }
+    said.stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("\tpid = ")?.trim().parse().ok())
+}
+
 fn info(jobs: &Jobs, name: &str, labels: BTreeMap<String, String>) -> ContainerInfo {
     let metadata = labels::from_labels(&labels);
     ContainerInfo {
@@ -518,18 +595,86 @@ fn state_of(said: &Said) -> State {
     }
 }
 
+/// What the engine of the run `name` may touch, in `sandbox-exec`'s language.
+/// The last rule that matches wins.
+///
+/// It writes to its own scratch directory, to llama.cpp's download cache and to
+/// Metal's compiled shaders (without those a start on an M6 took 6.4 s, not
+/// 0.5), and nowhere else. Its log is opened by launchd. Of the home it reads
+/// the engines and the model caches, but not the hub's token: a run that needs
+/// one is given it. The rest of the disk it may read, and the network is open.
+///
+/// `program` is one that is kept somewhere else in the home, to be read too.
+fn confinement(jobs: &Jobs, name: &str, program: Option<&Path>) -> DockerResult<String> {
+    // Rules are held against the path with every link followed.
+    let home = real(&jobs.home);
+    let scratch = real(&jobs.runs).join(name).join("tmp");
+    let downloads = real(&home.join(".cache/llama.cpp"));
+    let hub = home.join(".cache/huggingface");
+    let mut written = vec![quoted("subpath", &scratch)?, quoted("subpath", &downloads)?];
+    if let Some(caches) = &jobs.caches {
+        for folder in ["com.apple.metal", "com.apple.metalfe"] {
+            written.push(quoted("subpath", &real(caches).join(folder))?);
+        }
+    }
+    let mut read = vec![
+        quoted("subpath", &real(&jobs.engines))?,
+        quoted("subpath", &real(&hub))?,
+        quoted("subpath", &scratch)?,
+        quoted("subpath", &downloads)?,
+    ];
+    if let Some(program) = program {
+        read.push(quoted("literal", &real(program))?);
+    }
+    let tokens = [
+        quoted("literal", &real(&hub).join("token"))?,
+        quoted("literal", &real(&hub).join("stored_tokens"))?,
+    ];
+    Ok(format!(
+        "(version 1) (allow default) \
+         (deny file-write*) \
+         (allow file-write* (literal \"/dev/null\") (literal \"/dev/dtracehelper\") {}) \
+         (deny file-read-data {}) (allow file-read-data {}) (deny file-read-data {})",
+        written.join(" "),
+        quoted("subpath", &home)?,
+        read.join(" "),
+        tokens.join(" "),
+    ))
+}
+
+/// `path` with its links followed, as far as it exists: the engine may be the
+/// one to make the rest.
+fn real(path: &Path) -> PathBuf {
+    if let Ok(real) = fs::canonicalize(path) {
+        return real;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => real(parent).join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// `(subpath "/a/b")`. A path that is not text cannot be put in a rule, and one
+/// left out would change what the rule says.
+fn quoted(filter: &str, path: &Path) -> DockerResult<String> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| failed(format!("{} is not a text path", path.display())))?;
+    let text = text.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!("({filter} \"{text}\")"))
+}
+
 /// The job. `KeepAlive` is off because the reconciler decides on restarts, and
 /// `Interactive` is what the measurements of #523 were made with: launchd
 /// throttles the I/O and the CPU of anything less.
 fn plist(
     jobs: &Jobs,
     name: &str,
-    program: &Path,
-    arguments: &[String],
+    command: &[String],
     env: &BTreeMap<String, String>,
 ) -> anyhow::Result<String> {
     let mut argv = String::new();
-    for argument in std::iter::once(&program.display().to_string()).chain(arguments) {
+    for argument in command {
         argv += &format!(
             "\t\t<string>{}</string>\n",
             plist_text("an argument", argument)?
@@ -622,6 +767,27 @@ mod tests {
 
     const RUNNING: &str = "x = {\n\tstate = running\n\tpid = 7\n}\n";
 
+    #[test]
+    fn a_run_that_is_up_is_found_by_its_process() {
+        let home = tempfile::tempdir().unwrap();
+        let (jobs, fake) = node(home.path());
+        assert_eq!(processes(&jobs), vec![]);
+        fs::create_dir_all(jobs.runs.join("sp-a")).unwrap();
+        // On disk and not loaded.
+        assert_eq!(processes(&jobs), vec![]);
+        fake.lock().unwrap().loaded = true;
+        assert_eq!(
+            processes(&jobs),
+            vec![(7, "com.sparkpulse.run.sp-a".to_string())]
+        );
+        // A pid of a nested block is not the job's.
+        fake.lock().unwrap().print =
+            "x = {\n\tstate = running\n\tevent = {\n\t\tpid = 9\n\t}\n}\n".into();
+        assert_eq!(processes(&jobs), vec![]);
+        fake.lock().unwrap().print = "x = {\n\tstate = not running\n}\n".into();
+        assert_eq!(processes(&jobs), vec![]);
+    }
+
     /// A launchd of one job: loaded by `bootstrap`, gone after `bootout`.
     #[derive(Default)]
     struct Fake {
@@ -672,6 +838,8 @@ mod tests {
                 }
             }),
         );
+        jobs.sandbox = home.join("sandbox-exec");
+        fs::write(&jobs.sandbox, "x").unwrap();
         jobs.pause = Duration::from_millis(1);
         jobs.grace = Duration::from_millis(20);
         fs::create_dir_all(jobs.engines.join("llama/bin")).unwrap();
@@ -780,6 +948,107 @@ mod tests {
         }
         assert!(fake.lock().unwrap().calls.is_empty());
         assert!(!jobs.runs.exists());
+    }
+
+    #[test]
+    fn an_engine_is_run_inside_its_profile() {
+        let home = tempfile::tempdir().unwrap();
+        let (jobs, _) = node(home.path());
+        run(&jobs, request(&jobs, "sp-d1-g2-r0")).unwrap();
+        let directory = jobs.runs.join("sp-d1-g2-r0");
+        let plist = fs::read_to_string(directory.join("job.plist")).unwrap();
+        let at = |text: &str| plist.find(text).unwrap_or_else(|| panic!("no {text}"));
+        assert!(at("/sandbox-exec</string>") < at("(deny file-write*)"));
+        assert!(at("(deny file-write*)") < at("llama-server</string>"));
+        assert!(directory.join("tmp").is_dir());
+        assert!(plist.contains("sp-d1-g2-r0/tmp</string>"), "TMPDIR");
+    }
+
+    #[test]
+    fn the_model_macos_ships_is_served_by_this_agent() {
+        let home = tempfile::tempdir().unwrap();
+        let (jobs, _) = node(home.path());
+        let mut request = request(&jobs, "r");
+        request.argv = vec!["apple-model".into(), "--port".into(), "8080".into()];
+        run(&jobs, request).unwrap();
+        let plist = fs::read_to_string(jobs.runs.join("r/job.plist")).unwrap();
+        let agent = std::env::current_exe().unwrap();
+        let start = format!(
+            "<string>{}</string>\n\t\t<string>apple-model</string>\n\t\t<string>--port</string>",
+            agent.display()
+        );
+        assert!(plist.contains(&start), "{plist}");
+        assert!(plist.contains(&format!("(literal \"{}\")", real(&agent).display())));
+    }
+
+    #[test]
+    fn an_engine_is_never_run_unconfined() {
+        let home = tempfile::tempdir().unwrap();
+        let (jobs, fake) = node(home.path());
+        fs::remove_file(&jobs.sandbox).unwrap();
+        let error = run(&jobs, request(&jobs, "sp-d1-g2-r0")).unwrap_err();
+        assert!(error.message.contains("unconfined"), "{}", error.message);
+        assert!(!fake.lock().unwrap().loaded);
+    }
+
+    #[test]
+    fn a_path_cannot_end_its_rule() {
+        assert_eq!(
+            quoted("subpath", Path::new("/a\") (x \\")).unwrap(),
+            r#"(subpath "/a\") (x \\")"#
+        );
+    }
+
+    #[test]
+    fn a_folder_yet_to_be_made_is_named_past_its_links() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = fs::canonicalize(home.path()).unwrap().join("disk");
+        fs::create_dir(&elsewhere).unwrap();
+        let link = home.path().join("cache");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        assert_eq!(real(&link.join("a/b")), elsewhere.join("a/b"));
+    }
+
+    /// What the profile lets a program do, by the system's own word.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_confined_program_keeps_to_its_own_files() {
+        let home = tempfile::tempdir().unwrap();
+        let (jobs, _) = node(home.path());
+        let scratch = jobs.runs.join("r/tmp");
+        let hub = home.path().join(".cache/huggingface");
+        fs::create_dir_all(&scratch).unwrap();
+        fs::create_dir_all(&hub).unwrap();
+        for (path, text) in [
+            (home.path().join("secret"), "s"),
+            (hub.join("token"), "t"),
+            (hub.join("model"), "m"),
+        ] {
+            fs::write(path, text).unwrap();
+        }
+        let profile = confinement(&jobs, "r", None).unwrap();
+        let allowed = |script: String| {
+            Command::new(SANDBOX)
+                .args(["-p", &profile, "/bin/sh", "-c", &script])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        let home = home.path().display();
+        let scratch = scratch.display();
+        assert!(allowed(format!("echo x > '{scratch}/a'")));
+        assert!(allowed(format!("cat '{home}/.cache/huggingface/model'")));
+        assert!(allowed("cat /etc/hosts".into()));
+        assert!(!allowed(format!("echo x > '{home}/a'")));
+        assert!(!allowed(format!("echo x > '{home}/.cache/huggingface/a'")));
+        assert!(!allowed(format!("cat '{home}/secret'")));
+        assert!(!allowed(format!("cat '{home}/.cache/huggingface/token'")));
+        assert!(!allowed(format!("ls '{home}'")));
+        // A link does not lead out.
+        assert!(!allowed(format!(
+            "ln -s '{home}/b' '{scratch}/l'; echo x > '{scratch}/l'"
+        )));
     }
 
     #[test]

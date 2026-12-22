@@ -17,6 +17,12 @@ from spark_pulse.tools.runtime_errors import NativeRuntimeError
 SOLO = {"id": "r", "name": "r"}
 
 
+def _engine(name="llama-cpp"):
+    from spark_pulse.engines import get_registry
+
+    return get_registry().engine(name, "default")
+
+
 @pytest.fixture
 def client():
     return TestClient(create_app())
@@ -63,13 +69,28 @@ def test_a_mac_that_went_offline_is_still_a_mac(monkeypatch):
     assert tools.node_facts.without_macs([node]) == []
 
 
-def test_a_run_named_onto_a_mac_is_refused_with_the_reason(mac):
-    with pytest.raises(NativeRuntimeError, match="no backend runs on darwin yet"):
-        intent._apply_schedulable([mac.address], SOLO, [])
+def test_a_run_spanning_a_mac_is_refused(mac):
+    with pytest.raises(NativeRuntimeError, match="takes that one node"):
+        intent._mac_build(_engine(), "r", SOLO, [mac.address, "10.9.0.9"])
 
 
-def test_a_mac_is_no_capacity(mac):
-    assert mac.id not in {n.id for n in recipe_fit.fleet() or []}
+def test_an_engine_without_a_build_for_a_mac_is_refused(mac):
+    with pytest.raises(NativeRuntimeError, match="no build for darwin/arm64"):
+        intent._mac_build(_engine("vllm"), "r", SOLO, [mac.address])
+
+
+def test_only_a_mac_gets_the_build(mac):
+    assert intent._mac_build(_engine(), "r", SOLO, [mac.address])["entry"]
+    assert intent._mac_build(_engine(), "r", SOLO, ["10.9.0.9"]) is None
+    assert intent._mac_build(_engine(), "r", SOLO, []) is None
+
+
+def test_a_mac_counts_only_when_it_is_named(mac):
+    """The Recipes page judges a recipe on it; an unnamed run never lands there."""
+    listed = {n.id: n for n in recipe_fit.fleet() or []}
+    assert listed[mac.id].platform == "darwin/arm64"
+    assert mac.id not in {n.id for n in recipe_fit.platforms_of([])}
+    assert [n.id for n in recipe_fit.platforms_of([mac.address])] == [mac.id]
 
 
 def test_a_mac_is_left_out_of_the_fabric_plan(mac):

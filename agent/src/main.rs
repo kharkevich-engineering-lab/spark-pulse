@@ -35,11 +35,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
 use tokio::signal::unix::{signal, SignalKind};
 
-use spark_pulse_agent::{enroll, executor, identity, install, session};
+use spark_pulse_agent::{apple_model, enroll, executor, identity, install, session};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -157,6 +157,9 @@ enum InstallCommand {
         #[command(subcommand)]
         what: install::RenderWhat,
     },
+    /// Serve the model macOS ships. What a run of it starts; not for a person.
+    #[command(name = apple_model::NAME, hide = true)]
+    AppleModel(apple_model::ServeArgs),
 }
 
 fn run_subcommand(cli: InstallCli) -> ExitCode {
@@ -182,6 +185,13 @@ fn run_subcommand(cli: InstallCli) -> ExitCode {
         }
         InstallCommand::Uninstall(args) => install::run_uninstall(args),
         InstallCommand::Render { what } => install::run_render(what),
+        InstallCommand::AppleModel(args) => match runtime.block_on(apple_model::serve(args)) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("{error:#}");
+                1
+            }
+        },
     };
     ExitCode::from(code as u8)
 }
@@ -197,11 +207,17 @@ fn config_error_code(service: Option<&str>) -> ExitCode {
     }
 }
 
+fn is_subcommand(word: &str) -> bool {
+    InstallCli::command()
+        .get_subcommands()
+        .any(|command| command.get_name() == word)
+}
+
 fn main() -> ExitCode {
-    if matches!(
-        std::env::args().nth(1).as_deref(),
-        Some("install") | Some("install-helper") | Some("uninstall") | Some("render")
-    ) {
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|word| is_subcommand(&word))
+    {
         return run_subcommand(InstallCli::parse());
     }
     let args = Args::parse();
@@ -453,6 +469,20 @@ async fn run(args: Args) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_subcommand_is_known_by_its_word() {
+        for word in [
+            "install",
+            "install-helper",
+            "uninstall",
+            "render",
+            "apple-model",
+        ] {
+            assert!(is_subcommand(word), "{word}");
+        }
+        assert!(!is_subcommand("--control"));
+    }
 
     #[test]
     fn enrolment_flags_parse_with_and_without_a_trust_bundle() {

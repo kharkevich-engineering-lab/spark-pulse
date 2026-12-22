@@ -26,6 +26,19 @@ runtime:
 
 `framework_version` is checked at plan time and is not decoration: the rendered launch flags need a recent vLLM, and a tag can resolve to an older image than its name suggests.
 
+A Mac runs no container, so a spec may also name a build for it: a gzipped tar the node downloads, checks against the hash and unpacks once.
+
+```yaml
+artifacts:
+  darwin/arm64:
+    url: https://example.org/engine-macos-arm64.tar.gz   # https only
+    sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+    size: 17884868                                       # bytes, of the archive
+    entry: engine/server                                 # the program inside it
+```
+
+A build that breaks one of these rules is left out with a line in the log, and the engine keeps its image.
+
 **Capabilities** say which topologies an engine claims: `solo` (one node), `cluster` (two — the size NVIDIA publishes guidance for), `mesh` (three or four, which needs either a QSFP switch or the switchless ring, and different NCCL settings from a pair). An engine that does not claim a size is not offered for it.
 
 They can also say what the engine **serves**. A recipe's `serves:` is one of `chat`, `embedding`, `image`, `video`, `speech`, `transcription`, `music`, `decision`, and each renderer claims the kinds it knows how to launch — chat, and for vLLM embeddings and speech recognition too. A spec may claim for itself:

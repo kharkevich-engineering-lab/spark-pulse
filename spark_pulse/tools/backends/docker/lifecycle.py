@@ -399,7 +399,8 @@ def check_liveness(
                         "no longer exists"
                         if _is_confirmed_gone(container)
                         else "has exited"
-                    ),
+                    )
+                    + _memory_kill_note(container),
                 )
             unknown_reason = unknown_reason or f"{where} is {status or 'not running'}"
             continue
@@ -633,6 +634,36 @@ def _exit_code_of(status: dict[str, Any]) -> int | None:
     return code if isinstance(code, int) else None
 
 
+def _memory_kill_note(status: dict[str, Any]) -> str:
+    """That a ``SIGKILL`` ended the engine, when the node says so; else "".
+
+    Only a Mac's agent reports the signal: the engine is the process launchd
+    watches, and the kernel kills one for memory without writing it anywhere.
+    A stop asked for never gets here, because it settles the run first.
+    """
+    reported = status.get("state")
+    if not isinstance(reported, dict) or reported.get("Signal") != 9:
+        return ""
+    return "; it was killed (SIGKILL), most likely because memory ran out"
+
+
+def _refused_file_note(docker: Any, log: str) -> str:
+    """That a Mac's sandbox is the likely reason, when the log reads like it.
+
+    The agent confines an engine to its own files (``native.rs``), and macOS
+    says a refusal in the words of any other missing permission.
+    """
+    from spark_pulse.tools.backends.native.service import MacRunService
+
+    if not isinstance(docker, MacRunService) or "Operation not permitted" not in log:
+        return ""
+    return (
+        "; macOS refused it something, most likely a file: on a Mac an engine "
+        "writes only to its temporary folder and its caches, and of the home "
+        "folder it reads only the installed engines and the model caches"
+    )
+
+
 def _log_tail(docker: Any, name: str) -> str:
     """The container's last words, for an error that would otherwise have none.
 
@@ -679,10 +710,12 @@ def _container_exit_message(
     name = rank_plan.container.name
     code = _exit_code_of(status)
     coda = f" with exit code {code}" if code is not None else ""
+    log = _log_tail(docker, name)
+    why = _memory_kill_note(status) or _refused_file_note(docker, log)
     return (
         f"container {name} on {rank_plan.node or 'this machine'} "
         f"exited before the engine became ready{coda} "
-        f"({status.get('status')}). Last log lines:\n{_log_tail(docker, name)}"
+        f"({status.get('status')}){why}. Last log lines:\n{log}"
     )
 
 
@@ -763,6 +796,12 @@ def _wait_ready(
                 raise  # a deposed leader stops here; nothing below is its to settle
             except Exception as exc:  # pragma: no cover - transport specific
                 logger.debug("could not check rank %s: %s", rank_plan.rank, exc)
+                continue
+            reported = status.get("status")
+            if reported == "unknown" or (reported == "created" and plan_obj.artifact):
+                # The node did not say, or launchd answered before the engine
+                # runs. Neither is an exit; the deadline decides. A container
+                # was started before this, so one still "created" has failed.
                 continue
             if not status.get("running"):
                 raise NativeRuntimeError(
@@ -1108,6 +1147,9 @@ def _create_rank(
     tears the whole gang down on any failure; nothing is retried per rank,
     because the model is sharded across exactly these ranks.
     """
+    if plan_obj.artifact:
+        return  # a Mac's engine is the job itself: nothing holds it beforehand
+
     dep_id = plan_obj.deployment_id
     spec = rank_plan.container
     where = rank_plan.node or "this machine"
@@ -1198,7 +1240,10 @@ def _launch_rank(
     outstanding rather than assumed absent.
     """
     try:
-        _deploy_script(docker, rank_plan)
+        if plan_obj.artifact:
+            planning.native_launch().launch(docker, plan_obj, rank_plan)
+        else:
+            _deploy_script(docker, rank_plan)
     except (NativeRuntimeError, NotLeader):
         raise
     except Exception as exc:
@@ -1447,7 +1492,7 @@ def start(
         # Every container exists and holds almost nothing; the engine is what
         # will map memory. This is the last moment compaction can help it, and
         # it never fails the launch (see compaction's own rules).
-        if config.memory_compact_before_launch:
+        if config.memory_compact_before_launch and not plan_obj.artifact:
             compaction.run(services, plan_obj)
 
         for rank_plan in plan_obj.start_order():
@@ -1945,6 +1990,12 @@ def _derive_status(
         return str(record["status"])
     if record.get("status") == "starting" and container.get("status") == "missing":
         return "starting"
+    recorded = str(record.get("status") or "")
+    said = container.get("status")
+    if said == "unknown" or (said == "created" and recorded == "starting"):
+        # The node did not say, or launchd answered before the engine runs:
+        # neither is a stop, so the record keeps the word.
+        return recorded or "starting"
     if not container.get("running"):
         return "stopped"
     # A running container is not a running engine. The container runs a

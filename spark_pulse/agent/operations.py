@@ -45,6 +45,7 @@ __all__ = [
     "NODE_OPERATIONS",
     "CANCEL_POLL_INTERVAL",
     "DOWNLOAD_TIMEOUT",
+    "NATIVE_STOP_TIMEOUT",
 ]
 
 #: How often a ``cancel`` callback is polled while a pull is in flight. A
@@ -56,6 +57,10 @@ CANCEL_POLL_INTERVAL = 0.5
 #: The node reports progress while it works and the result is what ends it; a
 #: hundred gigabytes over a slow link is hours, not minutes.
 DOWNLOAD_TIMEOUT = 12 * 60 * 60.0
+
+#: How long stopping a Mac's run may take: launchd gives an engine 30 seconds
+#: before it kills it, and the agent waits 35 for it to be gone.
+NATIVE_STOP_TIMEOUT = 60.0
 
 #: Every operation the protocol carries, in the order they appear below. The
 #: fifteen ``NodeService`` methods plus ``copy_dir_to_container`` and
@@ -561,6 +566,107 @@ class NodeOperations:
         )
         try:
             return await call
+        finally:
+            if watcher is not None:
+                watcher.cancel()
+
+    # ── A Mac's runs (#524) and the engines they start (#525) ────────────
+
+    async def run_native(
+        self,
+        name: str,
+        argv: Sequence[str],
+        env_vars: dict[str, str],
+        metadata: ContainerMetadata,
+    ) -> ContainerInfo:
+        """Start an installed engine as a launchd job carrying these labels.
+
+        ``argv[0]`` is the path :meth:`get_artifact` answers: the agent starts
+        nothing from outside its engines directory.
+        """
+        command = self.hub.new_command(
+            run_native=pb.RunNative(
+                name=name,
+                argv=[str(arg) for arg in argv],
+                env_vars={str(k): str(v) for k, v in env_vars.items()},
+                metadata=codec.encode_metadata(metadata),
+            )
+        )
+        ref = await self._call(command, "container")
+        return codec.decode_container_info(ref.container)
+
+    async def stop_native(self, name: str) -> bool:
+        command = self.hub.new_command(stop_native=pb.StopNative(name=name))
+        return (await self._call(command, "boolean", timeout=NATIVE_STOP_TIMEOUT)).value
+
+    async def get_native_status(self, name: str) -> dict[str, Any]:
+        command = self.hub.new_command(get_native_status=pb.GetNativeStatus(name=name))
+        return codec.decode_container_status(await self._call(command, "status"))
+
+    async def get_native_logs(self, name: str, tail: int | None = None) -> str:
+        message = pb.GetNativeLogs(name=name)
+        codec.set_optional(message, "tail", tail)
+        command = self.hub.new_command(get_native_logs=message)
+        return (await self._call(command, "text")).value
+
+    async def list_native(
+        self, labels: dict[str, str] | None = None
+    ) -> list[ContainerInfo]:
+        command = self.hub.new_command(list_native=pb.ListNative(labels=labels or {}))
+        listing = await self._call(command, "containers")
+        return [codec.decode_container_info(c) for c in listing.containers]
+
+    async def get_artifact(self, name: str, sha256: str, entry: str) -> pb.ArtifactRef:
+        """Whether an engine archive is on the node, and its program's path."""
+        command = self.hub.new_command(
+            get_artifact=pb.GetArtifact(name=name, sha256=sha256, entry=entry)
+        )
+        return await self._call(command, "artifact")
+
+    async def fetch_artifact(
+        self,
+        name: str,
+        url: str,
+        sha256: str,
+        size_bytes: int,
+        entry: str,
+        *,
+        progress: Callable[[dict[str, Any]], None] | None = None,
+        cancel: Callable[[], bool] | None = None,
+        timeout: float | None = None,
+    ) -> pb.ArtifactRef:
+        """Bring an engine archive to the node, unless it is there.
+
+        ``progress`` and ``cancel`` are as for :meth:`download_snapshot`.
+        """
+        if cancel is not None and cancel():
+            raise NodeOperationError(
+                self.node_id, "DownloadCancelled", "the download was cancelled"
+            )
+        command = self.hub.new_command(
+            fetch_artifact=pb.FetchArtifact(
+                name=name,
+                url=url,
+                sha256=sha256,
+                size_bytes=size_bytes,
+                entry=entry,
+                want_progress=progress is not None,
+            )
+        )
+        watcher = (
+            None
+            if cancel is None
+            else asyncio.ensure_future(
+                self._watch_for_cancel(command.command_id, cancel, 1.0)
+            )
+        )
+        try:
+            return await self._call(
+                command,
+                "artifact",
+                timeout=timeout if timeout is not None else DOWNLOAD_TIMEOUT,
+                progress=progress,
+            )
         finally:
             if watcher is not None:
                 watcher.cancel()
