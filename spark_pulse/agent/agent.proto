@@ -1371,8 +1371,8 @@ message NodeFacts {
   // (`nvidia.com/gpu=all`). How a GPU reaches a Podman container; empty when
   // there is no spec, which on Podman means no GPU at all.
   repeated string cdi_devices = 20;
-  // The OCI platform this node runs, `linux/arm64` (a DGX Spark) or
-  // `linux/amd64`, from `uname`'s machine. What an engine image's `arch` is
+  // The platform this node runs, `linux/arm64` (a DGX Spark), `linux/amd64` or
+  // `darwin/arm64` (a Mac), from `uname`. What an engine image's `arch` is
   // matched against, so a recipe whose images were not built for this node is
   // said to not run here before anything is pulled. Empty from an agent older
   // than the field, which is unknown, never a mismatch.
@@ -1425,6 +1425,12 @@ message NodeFacts {
   // control plane resolves a `~/`-relative path against for a rsync, so it no
   // longer logs in to ask (#392). Empty from an agent older than the field.
   string home = 31;
+  // The GPU of a node that is not an NVIDIA one (#517): `metal` on a Mac, with
+  // its model (`Apple M6`) and core count. Empty on Linux, whose GPU
+  // `GetNodeStats` describes, and from an agent older than the fields.
+  string gpu_kind = 32;
+  string gpu_model = 33;
+  uint32 gpu_cores = 34;
 }
 
 // ── The privileged helper (#249) ────────────────────────────────────────────
