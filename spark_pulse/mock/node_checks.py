@@ -131,6 +131,9 @@ def host_for(profile: profiles.NodeProfile) -> SimHost:
     if profile is not profiles.SPARK:
         host.mem_total_bytes = profile.memory_total_bytes
         host.mem_available_bytes = profile.memory_available_bytes
+    if profile.platform.startswith("darwin/"):
+        host.runtime = "unknown"
+        host.netdevs, host.ibdevs, host.fabric_output = (), (), None
     if profile.container_runtime == "podman":
         host.runtime = "podman"
         host.podman_version = profile.runtime_version

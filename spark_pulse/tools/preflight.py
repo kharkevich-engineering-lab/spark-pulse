@@ -65,6 +65,7 @@ from spark_pulse import tools
 from spark_pulse.agent import checks as node_checks
 from spark_pulse.tools import backends, discovery
 from spark_pulse.tools.backends import runtime_report
+from spark_pulse.tools.backends.native import launch as native_launch
 from spark_pulse.tools import memory_shape, vram
 
 logger = logging.getLogger(__name__)
@@ -349,6 +350,11 @@ def _wanted_ports(
     return [entry for entry in wanted if entry[0]]
 
 
+def _on_mac(plan: dict[str, Any]) -> bool:
+    """Whether the plan is of a run on a Mac: that one node, and no container."""
+    return bool(plan.get("artifact"))
+
+
 def _request_for(
     target: NodeTarget, plan: dict[str, Any], node_count: int
 ) -> node_checks.CheckRequest:
@@ -359,13 +365,17 @@ def _request_for(
     agent carries no second copy of them.
     """
     request = node_checks.CheckRequest(
-        checks=[
-            node_checks.RUNTIME,
-            node_checks.GPU,
-            node_checks.MEMORY,
-            node_checks.MEMORY_SHAPE,
-            node_checks.PORTS,
-        ],
+        checks=(
+            [
+                node_checks.RUNTIME,
+                node_checks.GPU,
+                node_checks.MEMORY,
+                node_checks.MEMORY_SHAPE,
+                node_checks.PORTS,
+            ]
+            if not _on_mac(plan)
+            else [node_checks.GPU, node_checks.MEMORY, node_checks.PORTS]
+        ),
         ports=_wanted_ports(target, plan, node_count),
         shape_fragmented_below_percent=memory_shape.FRAGMENTED_BELOW_PERCENT,
         shape_min_free_bytes=memory_shape.MIN_FREE_BYTES,
@@ -437,6 +447,11 @@ def _gather(
         facts.agent_outdated = exc.outdated
         return facts
     facts.reply = reply
+    if _on_mac(plan):
+        # No container runtime to word, and no fabric. The engine lands where
+        # the agent keeps engines.
+        facts.docker_root = native_launch.ENGINES_ON_NODE
+        return facts
 
     # The run backend words what the agent found about its runtime; the reply
     # it is handed is the one already in hand (#168, #365).
@@ -626,6 +641,8 @@ def _check_runtime(target: NodeTarget, ctx: _Context) -> list[Check]:
     apply is the backend's decision, from the runtime the node's agent
     reports. This only renders them.
     """
+    if _on_mac(ctx.plan):
+        return []
     report = ctx.facts[target.id].runtime
     if report is None:
         return [
@@ -677,6 +694,8 @@ def _check_gpu(target: NodeTarget, ctx: _Context) -> Check:
             "Fix reachability first.",
         )
     finding = found[0]
+    if _on_mac(ctx.plan):
+        return _check_mac_gpu(target, facts, finding)
     if finding.reason == "gpu.none":
         return _check(
             CHECK_GPU,
@@ -739,6 +758,82 @@ def _check_gpu(target: NodeTarget, ctx: _Context) -> Check:
     )
 
 
+def _check_mac_gpu(
+    target: NodeTarget, facts: _NodeFacts, finding: node_checks.Finding
+) -> Check:
+    """A Mac's GPU, whose memory is the Mac's. None found is no reason to stop:
+    an engine then runs on the CPU, and an older agent does not look for one."""
+    title = "GPU"
+    free_bytes = facts.meminfo.get("MemAvailable")
+    if finding.reason == "gpu.none" or not facts.gpus:
+        return _check(
+            CHECK_GPU,
+            title,
+            target,
+            STATUS_WARN,
+            f"the agent on {target.label} found no GPU",
+            f"Update the agent on {target.label} if it is an older one. Without "
+            "a GPU the engine runs on the CPU, which is slow.",
+            gpus=[],
+        )
+    known = free_bytes is not None  # none free is a reading too
+    name = ", ".join(g["name"] for g in facts.gpus)
+    free = (
+        f"{free_bytes / _GIB:.1f} GB of the Mac's memory is free"
+        if known
+        else "how much memory is free is unknown"
+    )
+    return _check(
+        CHECK_GPU,
+        title,
+        target,
+        STATUS_PASS if known else STATUS_WARN,
+        f"{name}; {free}",
+        gpus=facts.gpus,
+        free_bytes=free_bytes,
+        memory_source="host" if known else "unavailable",
+    )
+
+
+def _check_engine(target: NodeTarget, ctx: _Context) -> Check:
+    """The engine's download on a Mac, which stands where an image would."""
+    row = ctx.image_rows.get(target.id) or {}
+    name = f"{ctx.plan.get('engine')}/{ctx.plan.get('variant')}"
+    size = _image_bytes(target, ctx)
+    title = "Engine"
+    if row.get("matches"):
+        return _check(
+            CHECK_IMAGE,
+            title,
+            target,
+            STATUS_PASS,
+            f"{name} is on {target.label}",
+            pull_required=False,
+        )
+    unasked = row.get("error")
+    return _check(
+        CHECK_IMAGE,
+        title,
+        target,
+        STATUS_WARN,
+        (
+            f"could not ask {target.label} whether it holds {name}: {unasked}"
+            if unasked
+            else f"{name} is not on {target.label}; {_bytes(size)} is "
+            "downloaded before the run starts"
+        ),
+        (
+            f"Update the agent on {target.label} if it is an older one, then run "
+            "the pre-flight again."
+            if unasked
+            else f"Nothing to do: {target.label} downloads it when the run starts."
+        ),
+        delay_bytes=size,
+        costs_time=True,
+        pull_required=True,
+    )
+
+
 def _check_image(target: NodeTarget, ctx: _Context) -> Check:
     """The image the plan resolved, compared by digest with what the node has.
 
@@ -747,6 +842,8 @@ def _check_image(target: NodeTarget, ctx: _Context) -> Check:
     **warning** — the deploy will work, it just has to move tens of gigabytes
     first, which is a wait to budget for rather than a reason to stop.
     """
+    if _on_mac(ctx.plan):
+        return _check_engine(target, ctx)
     row = ctx.image_rows.get(target.id) or {}
     ref = str(ctx.plan.get("image_ref") or "")
     title = "Engine image"
@@ -2311,6 +2408,8 @@ def checks_for_node(target: NodeTarget, ctx: _Context) -> list[Check]:
         # that is broken: it does not block. What only the agent could say is
         # reported unknown, and the checks that rest on it are left out.
         for check_id, title in _NODE_CHECK_TITLES:
+            if check_id == CHECK_DOCKER and _on_mac(ctx.plan):
+                continue
             results.append(
                 _check(
                     check_id,
@@ -2469,6 +2568,27 @@ def _target_from(
 # ── Gathering the container and model facts ──────────────────────────────────
 
 
+def _engine_rows(
+    targets: list[NodeTarget], plan: dict[str, Any], resolve: Callable[[Any], Any]
+) -> tuple[dict[str, dict[str, Any]], str, int]:
+    """Whether the Mac holds the planned engine, in the shape of an image row."""
+    rows: dict[str, dict[str, Any]] = {}
+    for target in targets:
+        node = tools.node_service.Node(
+            id=target.id,
+            address="" if target.is_control_plane else target.address,
+            is_self=target.is_control_plane,
+            ssh_user=target.ssh_user,
+        )
+        try:
+            held = bool(native_launch.installed_for(resolve(node), plan).present)
+            rows[target.id] = {"present": held, "matches": held, "error": None}
+        except Exception as exc:  # noqa: BLE001 — every transport failure alike
+            error = str(exc)[:300] or type(exc).__name__
+            rows[target.id] = {"present": False, "matches": False, "error": error}
+    return rows, "", int(plan["artifact"].get("size") or 0)
+
+
 def _image_rows(
     targets: list[NodeTarget],
     plan: dict[str, Any],
@@ -2481,6 +2601,8 @@ def _image_rows(
         return rows, "", 0
 
     resolve = services or tools.node_service.NodeServices()
+    if _on_mac(plan):
+        return _engine_rows(targets, plan, resolve)
     wanted_digest = str(tools.registry.location_for(ref).digest or "")
     size = int(plan.get("image_size_bytes") or 0)
     control_id = ""
@@ -2721,7 +2843,9 @@ def run(
     reachable = [t for t in node_targets if facts[t.id].reachable]
     image_rows, wanted_digest, image_bytes = _image_rows(answering, plan, services)
     image_bytes_by_node = _registry_sizes(
-        answering, str(plan.get("image_ref") or ""), image_rows
+        answering,
+        "" if _on_mac(plan) else str(plan.get("image_ref") or ""),
+        image_rows,
     )
     model_rows, model_bytes = _model_rows(answering, plan, model_presence)
     read_config = model_config or _model_config
