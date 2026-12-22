@@ -8,13 +8,22 @@ agent would, and a Spark says nothing, as simulation always has.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterable
 
 from spark_pulse.tools import node_facts as _real
 
-__all__ = ["facts_for", "facts_age"]
+__all__ = ["facts_for", "facts_age", "is_mac", "facts_are_mac", "without_macs"]
 
 facts_age = _real.facts_age
+facts_are_mac = _real.facts_are_mac
+
+
+def is_mac(node_id: str) -> bool:
+    return facts_are_mac(facts_for(node_id))
+
+
+def without_macs(nodes: Iterable[Any]) -> list[Any]:
+    return [n for n in nodes if not is_mac(n.id)]
 
 
 def facts_for(node_id: str) -> Any | None:

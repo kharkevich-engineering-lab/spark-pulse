@@ -1890,6 +1890,7 @@
   },
   "helper": {
     "title": "Assistant privilégié",
+    "linuxOnly": "L’assistant privilégié ne fonctionne que sous Linux.",
     "unit": {
       "serve": "Serve · lectures et événements",
       "actions": "Actions · changements root",

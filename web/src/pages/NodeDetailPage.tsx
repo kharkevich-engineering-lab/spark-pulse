@@ -296,6 +296,7 @@ export default function NodeDetailPage() {
 
   const problems = nodeFindings.length + sweepProblems(health).length;
   const interfaces = interfaceSummary(node);
+  const isMac = (node.platform ?? "").startsWith("darwin/");
   const findingsSection = (
     <Section title={t("nodesPage.findings")} meta={problems > 0 ? String(problems) : undefined}>
       <NodeSweep
@@ -396,7 +397,8 @@ export default function NodeDetailPage() {
               </Section>
             </div>
 
-            <Section
+            {/* A Mac has no ConnectX port. */}
+            {!isMac && <Section
               title={t("fleet.fabricPorts")}
               description={interfaces === "—" ? undefined : <span className="break-words font-mono">{interfaces}</span>}
             >
@@ -409,7 +411,7 @@ export default function NodeDetailPage() {
               ) : (
                 <Spinner size="sm" label={t("common.loading")} />
               )}
-            </Section>
+            </Section>}
 
             <NodeReach key={node.id} node={node} />
             <NodeScheduling node={node} onChanged={reload} />
@@ -423,7 +425,8 @@ export default function NodeDetailPage() {
             <Section
               title={t("helper.title")}
               actions={
-                helper && (
+                helper &&
+                helper.applicable !== false && (
                   <Button size="sm" icon={Wrench} onClick={() => setInstallingHelper(true)}>
                     {t(helperNeedsInstall(helper) ? "helper.install.install" : "helper.install.reinstall")}
                   </Button>

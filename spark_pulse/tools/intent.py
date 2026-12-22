@@ -746,6 +746,11 @@ def _apply_schedulable(
             )
         if record is None and control is not None and _is_local(address):
             record = control  # an alias of this machine is the control node
+        if record is not None and tools.node_facts.is_mac(record.id):
+            raise NativeRuntimeError(
+                f"node '{record.label}' is a Mac, and no backend runs on darwin "
+                "yet: a run is a container, which needs Linux. Name another node"
+            )
         if record is not None and not record.schedulable:
             raise NativeRuntimeError(
                 f"node '{record.label}' is not schedulable, so no run is placed "
@@ -755,15 +760,18 @@ def _apply_schedulable(
             )
     # Without an agent of its own (control-only) this machine runs nothing,
     # whether or not a stale control row is still in the registry.
+    control_is_mac = control is not None and tools.node_facts.is_mac(control.id)
     runs_here = config.control_agent_enabled and (
-        control is None or control.schedulable
+        control is None or (control.schedulable and not control_is_mac)
     )
     if node_list or runs_here:
         return node_list
     needed = recipe_fit.nodes_needed(recipe)
-    candidates = [n for n in schedulable if n.address]
+    candidates = [n for n in tools.node_facts.without_macs(schedulable) if n.address]
     if not config.control_agent_enabled:
         what = "this control plane runs no agent of its own"
+    elif control_is_mac:
+        what = f"the control node '{control.label}' is a Mac, which runs no container"
     else:
         what = f"the control node '{control.label}' is not schedulable"
     if not candidates:
@@ -781,8 +789,7 @@ def _apply_schedulable(
     # Control-only is the normal configuration, not a caveat: nothing to warn of.
     if config.control_agent_enabled:
         warnings.append(
-            f"the control node is not schedulable; running on {names} "
-            "(lowest id). Name nodes to choose."
+            f"{what}; running on {names} " "(lowest id). Name nodes to choose."
         )
     return [n.address for n in chosen]
 

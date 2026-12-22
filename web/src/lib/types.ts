@@ -1478,6 +1478,8 @@ export interface ClusterNode {
   state: NodeState;
   last_seen: string | null;
   machine_id: string;
+  /** `linux/arm64`, `darwin/arm64`; empty while the node has not said. */
+  platform?: string;
   /** What the agent transport knows: whether this machine has an agent at
    * all, and whether it is on the wire now. Absent when the transport is not
    * running. */
@@ -1980,4 +1982,6 @@ export interface NodeHelper {
   units: HelperUnit[];
   /** Why the units read UNKNOWN, when they do. */
   reason: string;
+  /** False on a Mac, which has no helper to install. Absent from an older server. */
+  applicable?: boolean;
 }

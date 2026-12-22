@@ -13,9 +13,29 @@ of the control node is translated here, once, rather than by each caller.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterable
 
-__all__ = ["facts_for", "facts_age"]
+__all__ = ["facts_for", "facts_age", "is_mac", "facts_are_mac", "without_macs"]
+
+
+def facts_are_mac(facts: Any | None) -> bool:
+    """Whether these facts are a Mac's. Pure; unknown facts are not."""
+    return str(getattr(facts, "platform", "") or "").startswith("darwin/")
+
+
+def is_mac(node_id: str) -> bool:
+    """Whether the node said it is a Mac.
+
+    A Mac has no container daemon, ConnectX fabric or privileged helper, so
+    whatever plans one of those asks this first. A node that is not connected
+    has not said, and is treated as every node was before Macs existed.
+    """
+    return facts_are_mac(facts_for(node_id))
+
+
+def without_macs(nodes: Iterable[Any]) -> list[Any]:
+    """The nodes a container can run on."""
+    return [n for n in nodes if not is_mac(n.id)]
 
 
 def facts_for(node_id: str) -> Any | None:

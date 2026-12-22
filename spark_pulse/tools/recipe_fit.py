@@ -238,7 +238,10 @@ def fleet(with_memory: bool = False) -> list[FleetNode] | None:
         # An inert control row (control-only) is no node: not counted, not
         # sized, whatever schedulable_of is later asked.
         registered = tools.node_registry.admitted_nodes()
-        schedulable = tools.node_registry.schedulable_of(registered)
+        # Every engine is a container today, so a Mac is no capacity.
+        schedulable = tools.node_facts.without_macs(
+            tools.node_registry.schedulable_of(registered)
+        )
     except Exception:  # noqa: BLE001 — a listing must not fail on the registry
         logger.debug("node registry unreadable; the fleet is unknown")
         return None
@@ -293,7 +296,10 @@ def platforms_of(addresses: list[str], needed: int = 1) -> list[FleetNode]:
             # The planner's own rule over the planner's own input: the
             # registry's schedulable records, never the fleet's list.
             chosen = node_choice.default_placement(
-                tools.node_registry.schedulable_of(records), needed
+                tools.node_facts.without_macs(
+                    tools.node_registry.schedulable_of(records)
+                ),
+                needed,
             )
             ids = {n.id for n in chosen}
             return [n for n in nodes if n.id in ids]
