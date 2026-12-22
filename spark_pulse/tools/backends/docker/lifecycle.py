@@ -778,6 +778,10 @@ def _wait_ready(
             except Exception as exc:  # pragma: no cover - transport specific
                 logger.debug("could not check rank %s: %s", rank_plan.rank, exc)
                 continue
+            if status.get("status") in ("created", "unknown"):
+                # Not up yet (launchd answers before the engine runs), or the
+                # node did not say. Neither is an exit; the deadline decides.
+                continue
             if not status.get("running"):
                 raise NativeRuntimeError(
                     state._with_host_cause(

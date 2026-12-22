@@ -12,6 +12,7 @@ from spark_pulse.mock.docker import MockDockerService
 from spark_pulse.tools.backends.docker import lifecycle, state
 from spark_pulse.tools.backends.native.service import MacRunService
 from spark_pulse.tools.docker import ContainerMetadata
+from spark_pulse.tools.runtime_errors import NativeRuntimeError
 
 MAC = "10.9.0.7"
 RUN = "spark-pulse-d1-r0-g1"
@@ -127,10 +128,56 @@ def test_an_engine_that_exits_by_itself_is_not_called_a_memory_kill(mac, ready_r
     assert "memory ran out" not in verdict["reason"]
 
 
-def test_an_unread_job_is_not_a_dead_one():
-    service = MacRunService(
-        SimpleNamespace(
-            get_native_status=lambda _n: {"status": "unknown", "running": False}
-        )
+def test_every_run_of_a_mac_is_listed_by_the_label_alone(mac):
+    found = state.rank_services()(MAC).list_managed_containers(
+        {"spark-pulse.deployment": ""}
     )
-    assert service.probe_serve_process(RUN, []).answered is False
+    assert [run.name for run in found] == [RUN]
+
+
+def test_a_run_that_is_gone_is_said_in_the_words_the_lifecycle_knows(mac):
+    service = state.rank_services()(MAC)
+    assert service.get_logs("nobody").startswith("Container 'nobody' not found")
+    assert lifecycle._final_logs(service, "nobody") == ""
+
+
+def test_a_job_that_will_not_stop_is_kept_as_an_orphan(mac, ready_run, monkeypatch):
+    monkeypatch.setattr(mac, "stop_native", lambda _name: False)
+    monkeypatch.setattr(state, "CONFIRM_GONE_TIMEOUT", 0)
+    stopped = lifecycle.stop_deployment("d1")
+    assert [orphan["container_name"] for orphan in stopped["orphans"]] == [RUN]
+
+
+def _plan():
+    rank = SimpleNamespace(
+        rank=0, node=MAC, command="x", container=SimpleNamespace(name=RUN)
+    )
+    return SimpleNamespace(
+        deployment_id="d1",
+        rank_plans=[rank],
+        readiness_url="http://mini:1/health",
+        served_model="",
+    )
+
+
+def test_an_engine_not_up_yet_has_not_exited(mac, monkeypatch):
+    """launchd answers a start before the engine runs."""
+    states = iter(["created", "unknown", "running"])
+    seen = []
+
+    def status(_name):
+        seen.append(next(states))
+        return {"status": seen[-1], "running": seen[-1] == "running", "state": {}}
+
+    monkeypatch.setattr(mac, "get_native_status", status)
+    monkeypatch.setattr(
+        lifecycle, "probe_ready", lambda *_a, **_kw: seen[-1] == "running"
+    )
+    lifecycle._wait_ready(state.rank_services(), _plan(), timeout=5, interval=0)
+    assert seen == ["created", "unknown", "running"]
+
+
+def test_an_engine_killed_while_starting_says_memory(mac):
+    mac.end_native(RUN, signal=9)
+    with pytest.raises(NativeRuntimeError, match="memory ran out"):
+        lifecycle._wait_ready(state.rank_services(), _plan(), timeout=5, interval=0)

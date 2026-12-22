@@ -29,6 +29,8 @@ class MacRunService:
         self._service = service
 
     def __getattr__(self, name: str) -> Any:
+        if name == "_service":  # not set yet: a copy, before its state
+            raise AttributeError(name)
         return getattr(self._service, name)
 
     def get_container_status(self, name: str) -> dict[str, Any]:
@@ -51,14 +53,15 @@ class MacRunService:
         return text
 
     def probe_serve_process(self, name: str, patterns: Any) -> Any:
-        """The job is the engine itself, so its state is the answer."""
-        del patterns
-        status = self._service.get_native_status(name)
-        return SimpleNamespace(
-            answered=status.get("status") != "unknown",
-            alive=bool(status.get("running")),
-            detail=str(status.get("error") or ""),
-        )
+        """Alive, without asking again.
+
+        The lifecycle asks this of a rank it has just read as running, to learn
+        whether the engine outlived by its container is still there. Here the
+        job is the engine, so that read was the answer; a second one could only
+        catch a death the next pass reports properly.
+        """
+        del name, patterns
+        return SimpleNamespace(answered=True, alive=True, detail="")
 
 
 def run_service(address: str, service: Any) -> Any:
@@ -86,5 +89,5 @@ def _is_mac(address: str) -> bool:
             )
         return record is not None and tools.node_facts.is_mac(record.id)
     except Exception as exc:  # noqa: BLE001 — a registry that cannot be read
-        logger.debug("could not tell whether %r is a Mac: %s", address, exc)
+        logger.warning("could not tell whether %r is a Mac: %s", address, exc)
         return False
