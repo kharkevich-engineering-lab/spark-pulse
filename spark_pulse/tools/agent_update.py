@@ -301,7 +301,8 @@ def _packaged_helper(node: Any) -> tuple[str, str, Key] | str:
         if agent_target
         else ""
     )
-    if not helper_target:
+    # A Mac's is shipped, and nothing installs or updates it there yet (#532).
+    if not helper_target or platform.startswith("darwin/"):
         return "no helper is shipped for this platform"
     packaged = agent_bundle.helper_digests().get(helper_target, "")
     if not packaged:

@@ -2733,6 +2733,30 @@ mod tests {
         .await
     }
 
+    // On a Mac only: elsewhere the test host's architecture may have no Mac build.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_may_be_handed_the_helper_flag_of_the_command_printed_for_every_node() {
+        let home = tempfile::tempdir().unwrap();
+        let a = args(&[
+            "--control",
+            "10.0.0.1:8110",
+            "--join",
+            "https://cp",
+            "--enroll-target",
+            "10.0.0.1:8111",
+            "--pin",
+            &"a".repeat(64),
+            "--bundle-sha256",
+            &format!("{}-apple-darwin={}", std::env::consts::ARCH, "b".repeat(64)),
+            "--helper",
+        ]);
+        // Accepted here; `install` says it is not for a Mac and goes on.
+        if let Err(e) = validate_install(&a, &mac(home.path())) {
+            panic!("a Mac could not join: {e}");
+        }
+    }
+
     #[tokio::test]
     async fn a_mac_gets_a_launchd_job_and_nothing_that_needs_root() {
         let home = tempfile::tempdir().unwrap();
