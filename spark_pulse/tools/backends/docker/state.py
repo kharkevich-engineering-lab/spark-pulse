@@ -96,10 +96,6 @@ ENGINE_HOME_ON_HOST = "~/.cache/spark-pulse/engine-home"
 #: minute doing nothing, long enough that it read as "the first stop did not
 #: work" and was sent again. The grace is kept short instead of removed, so a
 #: keepalive that does handle TERM still gets a moment.
-#:
-#: It is not the engine's grace. The node's agent asks an engine that holds the
-#: GPU to exit first, and waits up to 30 seconds for it (#545,
-#: ``agent/src/executor/engine_stop.rs``).
 RANK_STOP_SECONDS = 2
 
 
