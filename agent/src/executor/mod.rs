@@ -18,6 +18,7 @@
 //! epoch" and is refused as well once a mark exists; the mark itself is kept
 //! on disk and only `--reset-epoch` lowers it.
 
+pub mod artifacts;
 pub mod bounded;
 pub mod cache;
 pub mod checks;
@@ -294,14 +295,7 @@ impl Executor {
         req: crate::proto::DownloadSnapshot,
         context: CommandContext,
     ) -> DockerResult<crate::proto::SnapshotTransfer> {
-        let progress: Option<download::ProgressFn> = req
-            .want_progress
-            .then_some(context.progress)
-            .flatten()
-            .map(|sink| {
-                let sink = Arc::new(sink);
-                Arc::new(move |p| sink.send_snapshot(p)) as download::ProgressFn
-            });
+        let progress = snapshot_progress(req.want_progress, context.progress);
         let identity = match req.peer {
             Some(_) => Some(self.serving_identity()?),
             None => None,
@@ -831,6 +825,17 @@ impl Executor {
                 let value = attempt!(blocking!(native::logs(&jobs, &req.name, req.tail)));
                 return ok!(Outcome::Text(StringValue { value }));
             }
+            Op::FetchArtifact(req) => {
+                let store = attempt!(artifacts::Store::of_this_user());
+                let progress = snapshot_progress(req.want_progress, context.progress);
+                let there = attempt!(artifacts::fetch(store, req, context.cancel, progress).await);
+                return ok!(Outcome::Artifact(there));
+            }
+            Op::GetArtifact(req) => {
+                let store = attempt!(artifacts::Store::of_this_user());
+                let there = attempt!(artifacts::get(&store, &req.name, &req.sha256, &req.entry));
+                return ok!(Outcome::Artifact(there));
+            }
             Op::ListNative(req) => {
                 let jobs = attempt!(native::Jobs::of_this_user());
                 let wanted: BTreeMap<String, String> = req.labels.into_iter().collect();
@@ -1156,7 +1161,9 @@ impl Executor {
             | Op::StopNative(_)
             | Op::GetNativeStatus(_)
             | Op::GetNativeLogs(_)
-            | Op::ListNative(_) => failure(id, "NativeRuntimeError", "answered before this"),
+            | Op::ListNative(_)
+            | Op::FetchArtifact(_)
+            | Op::GetArtifact(_) => failure(id, "NativeRuntimeError", "answered before this"),
             Op::ImageExists(req) => {
                 let present = images::image_exists(docker, &req.r#ref).await;
                 ok!(Outcome::Boolean(crate::proto::BoolValue { value: present }))
@@ -1252,6 +1259,14 @@ fn linux_only(op: &command::Op) -> Option<&'static str> {
     }
 }
 
+/// Where a download's progress goes, when the caller asked for it.
+fn snapshot_progress(wanted: bool, sink: Option<ProgressSink>) -> Option<download::ProgressFn> {
+    wanted.then_some(sink).flatten().map(|sink| {
+        let sink = Arc::new(sink);
+        Arc::new(move |p| sink.send_snapshot(p)) as download::ProgressFn
+    })
+}
+
 /// Whether `op` is one of a Mac's own runs. Pure.
 fn mac_only(op: &command::Op) -> bool {
     use command::Op;
@@ -1262,6 +1277,8 @@ fn mac_only(op: &command::Op) -> bool {
             | Op::GetNativeStatus(_)
             | Op::GetNativeLogs(_)
             | Op::ListNative(_)
+            | Op::FetchArtifact(_)
+            | Op::GetArtifact(_)
     )
 }
 
@@ -1293,6 +1310,8 @@ mod tests {
         assert_eq!(linux_only(&Op::GetNodeStats(Default::default())), None);
         assert_eq!(linux_only(&Op::ListSnapshot(Default::default())), None);
         assert!(mac_only(&Op::RunNative(Default::default())));
+        assert!(mac_only(&Op::FetchArtifact(Default::default())));
+        assert!(mac_only(&Op::GetArtifact(Default::default())));
         assert!(!mac_only(&Op::RunContainer(Default::default())));
     }
 }
