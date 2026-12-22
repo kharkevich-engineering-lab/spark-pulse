@@ -149,7 +149,8 @@ def test_the_preflight_judges_a_mac_as_a_mac(mac):
     assert checks["image"]["title"] == "Engine"
     assert checks["image"]["delay_bytes"] == _plan().artifact["size"]
     said = str([(c["observed"], c["remedy"]) for c in report["checks"]])
-    assert "nvidia-smi" not in said and "container" not in said
+    for word in ("nvidia-smi", "container", "engine image"):
+        assert word not in said
 
 
 def test_the_preflight_sees_an_engine_that_is_there(mac):

@@ -178,6 +178,15 @@ def test_an_engine_not_up_yet_has_not_exited(mac, monkeypatch):
     assert seen == ["created", "unknown", "running"]
 
 
+@pytest.mark.parametrize("said", ["created", "unknown"])
+@pytest.mark.parametrize("recorded", ["starting", "running"])
+def test_a_node_that_did_not_say_has_not_stopped_the_run(said, recorded):
+    container = {"status": said, "running": False}
+    assert lifecycle._derive_status({"status": recorded}, container, False) == recorded
+    gone = {"status": "exited", "running": False}
+    assert lifecycle._derive_status({"status": "running"}, gone, False) == "stopped"
+
+
 def test_a_container_still_created_has_failed(mac, monkeypatch):
     """Docker started it before the wait, so it is not about to come up."""
     monkeypatch.setattr(

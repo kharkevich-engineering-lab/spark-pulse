@@ -1527,6 +1527,7 @@ def _check_disk(target: NodeTarget, ctx: _Context) -> list[Check]:
     sent with them; the unsized-model case needs no reading and stays here.
     """
     facts = ctx.facts[target.id]
+    words = _DISK_WHAT | ({"image": "the engine"} if _on_mac(ctx.plan) else {})
     image_needed = _needed_image_bytes(target, ctx)
     model_needed = _needed_model_bytes(target, ctx)
     unsized = _model_unsized(target, ctx)
@@ -1585,7 +1586,7 @@ def _check_disk(target: NodeTarget, ctx: _Context) -> list[Check]:
                     "Disk",
                     target,
                     STATUS_WARN,
-                    f"could not measure free space for {_DISK_WHAT.get(role, role)} "
+                    f"could not measure free space for {words.get(role, role)} "
                     f"on {target.label}"
                     + (f" ({finding.subject})" if finding.subject else "")
                     + f", and {_bytes(int(finding.get('need_bytes') or 0))} "
@@ -1612,9 +1613,7 @@ def _check_disk(target: NodeTarget, ctx: _Context) -> list[Check]:
         mount = str(finding.get("mount"))
         available = int(finding.get("available_bytes") or 0)
         need = int(finding.get("needed_bytes") or 0)
-        what = " and ".join(
-            _DISK_WHAT.get(role, role) for role in finding.get("for", [])
-        )
+        what = " and ".join(words.get(role, role) for role in finding.get("for", []))
         title = f"Disk on {mount}"
         if finding.reason == "disk.fits":
             checks.append(
