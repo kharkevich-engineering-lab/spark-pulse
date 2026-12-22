@@ -958,6 +958,10 @@ message NodeStats {
   string gpu_source_detail = 15;
   // Read with `memory`, on a Mac only.
   MacPressure mac_pressure = 16;
+  // How warm a Mac says it is (`NSProcessInfo.thermalState`, #536), read with
+  // `gpus`: 0 nominal, 1 fair, 2 serious, 3 critical. macOS gives a program
+  // that is not root no temperature. Absent elsewhere.
+  optional uint32 thermal_state = 17;
 }
 
 message HubSpace {

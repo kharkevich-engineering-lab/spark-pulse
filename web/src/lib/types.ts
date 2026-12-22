@@ -449,7 +449,11 @@ export interface NodeStats {
   memory_shape?: MemoryShape | null;
   /** A Mac's own account of its memory; `null` on every other node. */
   mac_pressure?: MacPressure | null;
+  /** A Mac only: it reports no temperature. */
+  thermal_state?: ThermalState | null;
 }
+
+export type ThermalState = "nominal" | "fair" | "serious" | "critical";
 
 /** Sizes in MB. */
 export interface MacPressure {
