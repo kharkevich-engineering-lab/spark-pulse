@@ -142,10 +142,10 @@ jobs:
           path: spark_pulse/agent/bin/spark-pulse-agent-${{ matrix.target }}
           if-no-files-found: error
 
-  # The Mac's agent (#516), built on a Mac and shipped only when it is signed
-  # with the owner's Developer ID and notarized. Until the signing secrets exist
-  # the job says so and the release goes out without it: a Mac cannot be
-  # enrolled from that release, and nothing else changes.
+  # The Mac's agent (#516), built on a Mac. With the signing secrets it is signed
+  # with the owner's Developer ID and notarized; without them it is signed ad
+  # hoc, which runs wherever our own installers put it: neither the join command
+  # nor SSH marks a file as quarantined, so Gatekeeper is never asked.
   agent-macos:
     name: Build the node agent (aarch64-apple-darwin)
     needs: version
@@ -158,19 +158,13 @@ jobs:
       BINARY: spark_pulse/agent/bin/spark-pulse-agent-aarch64-apple-darwin
       HAS_SIGNING: ${{ secrets.MACOS_CERTIFICATE_P12 != '' && secrets.MACOS_NOTARY_KEY != '' }}
     steps:
-      - name: Say when there is nothing to sign with
-        if: env.HAS_SIGNING != 'true'
-        run: echo "::warning::no macOS signing secrets; this release ships no agent for a Mac"
       - name: Checkout
-        if: env.HAS_SIGNING == 'true'
         uses: actions/checkout@v6
       - name: Install Rust
-        if: env.HAS_SIGNING == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
       - name: Install protoc
-        if: env.HAS_SIGNING == 'true'
         run: brew install protobuf
       # A keychain of its own, with a password nobody keeps.
       - name: Import the signing certificate
@@ -191,14 +185,19 @@ jobs:
           security list-keychains -d user -s "$keychain" login.keychain-db
           rm -f "$RUNNER_TEMP/certificate.p12"
       - name: Build and sign
-        if: env.HAS_SIGNING == 'true'
         env:
           SPARK_PULSE_VERSION: ${{ needs.version.outputs.version }}
           CODESIGN_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
           REQUIRE_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
         run: |
           set -euo pipefail
-          test -n "$REQUIRE_TEAM_ID" || { echo "MACOS_TEAM_ID is not set" >&2; exit 1; }
+          if [ "$HAS_SIGNING" = true ]; then
+            test -n "$CODESIGN_IDENTITY" && test -n "$REQUIRE_TEAM_ID" ||
+              { echo "MACOS_SIGNING_IDENTITY and MACOS_TEAM_ID must be set too" >&2; exit 1; }
+          else
+            unset CODESIGN_IDENTITY REQUIRE_TEAM_ID
+            echo "::notice::no macOS signing secrets; the Mac's agent is signed ad hoc"
+          fi
           TARGET=aarch64-apple-darwin ./scripts/build-agent.sh
       # A bare binary cannot be stapled: Gatekeeper finds the ticket online.
       - name: Notarize
@@ -218,12 +217,10 @@ jobs:
           # notarytool exits 0 for a submission Apple rejected.
           jq -e '.status == "Accepted"' "$RUNNER_TEMP/notary.json"
       - name: Attest build provenance
-        if: env.HAS_SIGNING == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ env.BINARY }}
       - name: Upload
-        if: env.HAS_SIGNING == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: agent-aarch64-apple-darwin
@@ -377,6 +374,7 @@ jobs:
           ls -l spark_pulse/agent/bin/
           test -f spark_pulse/agent/bin/spark-pulse-agent-aarch64-unknown-linux-musl
           test -f spark_pulse/agent/bin/spark-pulse-agent-x86_64-unknown-linux-musl
+          test -f spark_pulse/agent/bin/spark-pulse-agent-aarch64-apple-darwin
       - name: Run semantic-release
         id: release
         uses: cycjimmy/semantic-release-action@v6
