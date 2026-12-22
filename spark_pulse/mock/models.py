@@ -420,7 +420,10 @@ def get_model(model_id: str) -> dict[str, Any] | None:
 
 
 def estimate_size(model, source, revision=None, allow_patterns=None) -> int:
-    return int(12 * GB)
+    if model == GGUF_MODEL:
+        return GGUF_SIZE
+    # One packing of a small model, which the simulated Mac mini has room for.
+    return int((4 if "gguf" in str(model).lower() else 12) * GB)
 
 
 def check_disk_space(estimated_bytes: int, target=None) -> None:

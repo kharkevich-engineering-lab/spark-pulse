@@ -873,10 +873,11 @@ message GpuStat {
 message GpuProcess {
   uint32 pid = 1;
   string name = 2;
+  // On a Mac it is read for the node's own runs alone: their resident size.
   optional uint64 used_memory_bytes = 3;
   // The container it runs in, when the node can tell. The control plane
   // decides whether that container is one of its own — it is the only side
-  // that knows what it started.
+  // that knows what it started. On a Mac, the id a run is listed under.
   string container_id = 4;
   // The share of the time since the last reading its work held the GPU, on a
   // Mac, which counts GPU time per process and not memory. Absent elsewhere.

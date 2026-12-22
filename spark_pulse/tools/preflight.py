@@ -1763,7 +1763,7 @@ def _model_unsized(target: NodeTarget, ctx: _Context) -> bool:
 
 
 #: The check functions, in report order. Each returns one check or several.
-def _check_vram(target: NodeTarget, ctx: _Context) -> Check:
+def _check_vram(target: NodeTarget, ctx: _Context) -> Check | list[Check]:
     """Will the model and its KV cache fit in what this node has free?
 
     The failure this exists to catch does not look like a failure until it is
@@ -1799,6 +1799,8 @@ def _check_vram(target: NodeTarget, ctx: _Context) -> Check:
     """
     title = "GPU memory"
     plan = ctx.plan
+    if _on_mac(plan):
+        return []  # one line says it all: _check_mac_memory
     model = str(plan.get("model") or "")
 
     if not model:
@@ -2050,6 +2052,8 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
     a run is judged by the engine itself, exactly as before.
     """
     entry = _budget_for(target, ctx)
+    if _on_mac(ctx.plan):
+        return _check_mac_memory(target, ctx, entry)
     holders = list((entry or {}).get("holders") or [])
     if entry is None:
         return []
@@ -2210,6 +2214,116 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
             **detail,
         )
     ]
+
+
+def _mac_weights(target: NodeTarget, ctx: _Context) -> int | None:
+    """The bytes of the model's files: as measured, else as the hub lists them."""
+    row = ctx.model_rows.get(target.id) or {}
+    measured = _int_or_none(row.get("bytes_expected"))
+    model = str(ctx.plan.get("model") or "")
+    if measured or not model:
+        return measured
+    try:
+        return _int_or_none(
+            tools.models.estimate_size(
+                model,
+                tools.models.get_source(None),
+                None,
+                list(ctx.plan.get("model_patterns") or []) or None,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 — unknown, and the line says so
+        logger.debug("could not size %s: %s", model, exc)
+        return None
+
+
+def _check_mac_memory(
+    target: NodeTarget, ctx: _Context, entry: dict[str, Any] | None
+) -> list[Check]:
+    """Does the run fit in what this Mac's GPU may use?
+
+    An engine on a Mac takes no fraction, so its claim is what a run of it was
+    seen holding (or what the recipe says), and before that the size of the
+    model's files. Those are mapped whole, which makes them a floor: the
+    context comes on top and nothing sizes it for a GGUF. More than there is
+    **fails**, because a floor that does not fit cannot be squeezed in.
+    """
+    title = "GPU memory"
+    entry = entry or {}
+    total = _int_or_none(entry.get("total_bytes"))
+    detail = {"budget": entry}
+
+    def line(status: str, observed: str, remedy: str = "") -> list[Check]:
+        return [_check(CHECK_MEMORY, title, target, status, observed, remedy, **detail)]
+
+    if total is None:
+        why = entry.get("reason") or "the agent did not read Metal's limit"
+        return line(
+            STATUS_WARN,
+            f"how much memory the GPU of {target.label} may use is unknown: {why}",
+            f"Update the agent on {target.label} if it is an older one. Until "
+            "then nothing here can say whether the model fits.",
+        )
+
+    model = str(ctx.plan.get("model") or "the model")
+    usable = max(0, total - int(entry.get("reserve_bytes") or 0))
+    left = int(entry.get("left_bytes") or 0)
+    claim = _int_or_none(entry.get("claim_bytes"))
+    weights = _mac_weights(target, ctx)
+    need = max(claim or 0, weights or 0)
+    detail.update(weight_bytes=weights, need_bytes=need or None, usable_bytes=usable)
+    if claim and claim >= (weights or 0):
+        said = (
+            "its recipe says it takes"
+            if entry.get("claim_source") == "recipe"
+            else "a run of it was seen holding"
+        )
+        needs = f"{model} needs {_gib(need)} ({said} that)"
+    else:
+        needs = f"{model} needs at least {_gib(need)}, the size of its files"
+    held = _held_text(entry)
+
+    if need > usable:
+        return line(
+            STATUS_FAIL,
+            f"{needs}, and the GPU of {target.label} can use {_gib(usable)}",
+            "Run a smaller or more tightly quantised build of the model, or run "
+            "it on a node with more memory.",
+        )
+    if need > left:
+        return line(
+            STATUS_FAIL,
+            f"{needs}, and {_gib(left)} of the {_gib(usable)} the GPU of "
+            f"{target.label} can use is left" + (f"; {held}" if held else ""),
+            "Stop a run on this Mac or close applications, or run a smaller or "
+            "more tightly quantised build of the model.",
+        )
+    if entry.get("pressure") in ("warning", "critical"):
+        return line(
+            STATUS_WARN,
+            f"macOS reports {entry['pressure']} memory pressure on {target.label}",
+            "Close applications or stop a run on this Mac. The start waits for "
+            "the pressure to pass, and stops if it stays critical.",
+        )
+    if any(h.get("bytes") is None for h in entry.get("holders") or []):
+        return line(
+            STATUS_WARN,
+            f"{held}; {_gib(left)} is left on what is known",
+            "Another run on this Mac could not be measured, so there may be less "
+            "room than this. Update the agent if it is an older one.",
+        )
+    if not need:
+        return line(
+            STATUS_PASS,
+            f"could not work out how big {model} is; {_gib(left)} of the "
+            f"{_gib(usable)} the GPU of {target.label} can use is left",
+        )
+    return line(
+        STATUS_PASS,
+        f"{needs}, and {_gib(left)} is left"
+        + ("" if claim else "; its context comes on top")
+        + (f"; {held}" if held else ""),
+    )
 
 
 def _int_or_none(value: Any) -> int | None:

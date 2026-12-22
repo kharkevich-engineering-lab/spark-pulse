@@ -245,6 +245,9 @@ def _memory_shape(stats: Any) -> dict[str, Any] | None:
 #: ``kern.memorystatus_vm_pressure_level``, by the word the page shows.
 MAC_PRESSURE_LEVELS = {1: "normal", 2: "warning", 4: "critical"}
 
+#: How the id of a run on a Mac starts: its launchd label.
+MAC_RUN_PREFIX = "com.sparkpulse.run."
+
 
 def _mac_pressure(stats: Any) -> dict[str, Any] | None:
     """How short of memory a Mac's kernel says it is; ``None`` elsewhere."""
@@ -268,6 +271,21 @@ def _mac_pressure(stats: Any) -> dict[str, Any] | None:
     }
 
 
+def _of_a_mac(stats: Any) -> bool:
+    """Whether a Mac's agent answered: only one reports a working set."""
+    return stats.HasField("mac_pressure") or any(
+        gpu.HasField("working_set_bytes") for gpu in stats.gpus
+    )
+
+
+def _owner_key(container_id: str) -> str:
+    """What a container is matched by: its short id, or a Mac run's whole one,
+    which starts with the same words as every other's."""
+    if container_id.startswith(MAC_RUN_PREFIX):
+        return container_id
+    return container_id[:12]
+
+
 def _processes(stats: Any, owners: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
     """GPU processes, each said to be ours or not, and whose.
 
@@ -279,7 +297,7 @@ def _processes(stats: Any, owners: dict[str, dict[str, str]]) -> list[dict[str, 
     rows = []
     gpu_uuid = _process_gpu_uuid(stats.gpus)
     for process in stats.processes:
-        container = (process.container_id or "")[:12]
+        container = _owner_key(process.container_id or "")
         owner = owners.get(container) if container else None
         rows.append(
             {
@@ -304,7 +322,7 @@ def _processes(stats: Any, owners: dict[str, dict[str, str]]) -> list[dict[str, 
     return rows
 
 
-def _owners(service: Any) -> dict[str, dict[str, str]]:
+def _owners(service: Any, mac: bool = False) -> dict[str, dict[str, str]]:
     """Container id -> what the control plane started it for, on one node.
 
     Managed containers only, which is exactly the question: a container this
@@ -314,7 +332,9 @@ def _owners(service: Any) -> dict[str, dict[str, str]]:
     """
     owners: dict[str, dict[str, str]] = {}
     try:
-        containers = service.list_managed_containers() or []
+        # A Mac holds launchd jobs, and its agent has its own question for them.
+        listed = service.list_native() if mac else service.list_managed_containers()
+        containers = listed or []
     except Exception as exc:  # noqa: BLE001 — a node that answered stats but not this
         logger.debug("could not list managed containers: %s", exc)
         return owners
@@ -322,7 +342,7 @@ def _owners(service: Any) -> dict[str, dict[str, str]]:
         labels = getattr(container, "labels", {}) or {}
         if is_infrastructure(labels):
             continue  # the registry is the control plane's, not a run's
-        owners[str(getattr(container, "id", ""))[:12]] = {
+        owners[_owner_key(str(getattr(container, "id", "")))] = {
             "name": str(getattr(container, "name", "")),
             "deployment": str(labels.get(DEPLOYMENT_LABEL, "")),
         }
@@ -353,6 +373,11 @@ class NodeMemory:
     total_bytes: int | None = None
     free_bytes: int | None = None
     held: dict[str, int | None] = field(default_factory=dict)
+    #: What of ``total_bytes`` is the host's and not a run's; ``None`` leaves it
+    #: to the caller's rule for the model.
+    reserve_bytes: int | None = None
+    #: A Mac's memory pressure (:data:`MAC_PRESSURE_LEVELS`); empty elsewhere.
+    pressure: str = ""
 
 
 def node_memory(service: Any) -> NodeMemory:
@@ -371,12 +396,40 @@ def node_memory(service: Any) -> NodeMemory:
             if gpu.HasField("memory_free_bytes"):
                 memory.free_bytes = int(gpu.memory_free_bytes)
             break
-    if not memory.model and stats.HasField("memory") and stats.memory.total_bytes > 0:
+    if not memory.model and _of_a_mac(stats):
+        _mac_memory(stats, memory)
+    elif not memory.model and stats.HasField("memory") and stats.memory.total_bytes > 0:
         memory.model = MEMORY_UNIFIED
         memory.total_bytes = int(stats.memory.total_bytes)
         memory.free_bytes = int(stats.memory.available_bytes) or None
     memory.held = _held(stats, service)
     return memory
+
+
+def _mac_memory(stats: Any, memory: NodeMemory) -> None:
+    """A Mac's pool: what Metal lets the GPU keep resident, not all there is.
+
+    macOS already keeps the rest for itself (4.5 of the 16 GB of a mini), so
+    the host reserve is only what is missing from that, which is something
+    when ``iogpu.wired_limit_mb`` was raised. A Mac whose working set was not
+    read has no total: the whole of its memory would be the wrong one.
+    """
+    from spark_pulse.tools.memory_budget import OS_RESERVE_BYTES
+
+    memory.model = MEMORY_UNIFIED
+    memory.pressure = (_mac_pressure(stats) or {}).get("level", "")
+    gpu = next((g for g in stats.gpus if g.HasField("working_set_bytes")), None)
+    if gpu is None or not gpu.working_set_bytes:
+        return
+    total = memory.total_bytes = int(gpu.working_set_bytes)
+    rooms = []
+    if gpu.HasField("memory_used_bytes"):
+        rooms.append(max(0, total - int(gpu.memory_used_bytes)))
+    if stats.HasField("memory") and stats.memory.total_bytes > 0:
+        rooms.append(min(total, int(stats.memory.available_bytes)))
+        kept_back = max(0, int(stats.memory.total_bytes) - total)
+        memory.reserve_bytes = max(0, OS_RESERVE_BYTES - kept_back)
+    memory.free_bytes = min(rooms) if rooms else None
 
 
 def memory_by_deployment(service: Any) -> tuple[int | None, dict[str, int | None]]:
@@ -401,10 +454,10 @@ def memory_by_deployment(service: Any) -> tuple[int | None, dict[str, int | None
 
 def _held(stats: Any, service: Any) -> dict[str, int | None]:
     """What each deployment's containers hold, from the node's process table."""
-    owners = _owners(service)
+    owners = _owners(service, _of_a_mac(stats))
     held: dict[str, int | None] = {}
     for process in stats.processes:
-        container = (process.container_id or "")[:12]
+        container = _owner_key(process.container_id or "")
         deployment = (owners.get(container) or {}).get("deployment", "")
         if not container or not deployment:
             continue
@@ -608,7 +661,7 @@ def _owner_of(service: Any, pid: int) -> dict[str, str] | None:
     )
     if not container:
         return None
-    return _owners(service).get(container[:12])
+    return _owners(service, _of_a_mac(stats)).get(_owner_key(container))
 
 
 __all__ = ["MIB", "collect", "for_node", "memory_by_deployment", "terminate"]
