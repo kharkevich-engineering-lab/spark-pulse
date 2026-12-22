@@ -76,7 +76,9 @@ struct Owned(CFTypeRef);
 
 impl Owned {
     fn new(object: CFTypeRef) -> Option<Self> {
-        (!object.is_null()).then_some(Self(object))
+        // Lazily: an `Owned` made of null and dropped is `CFRelease(NULL)`, which
+        // ends the process.
+        (!object.is_null()).then(|| Self(object))
     }
 
     fn string(text: &str) -> Option<Self> {
@@ -189,7 +191,7 @@ impl Entry {
             }
             IOServiceGetMatchingService(0, matching)
         };
-        (service != 0).then_some(Entry(service))
+        (service != 0).then(|| Entry(service))
     }
 
     fn property(&self, key: &str) -> Option<Owned> {
