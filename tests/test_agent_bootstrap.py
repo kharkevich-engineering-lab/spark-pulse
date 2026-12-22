@@ -982,21 +982,17 @@ async def test_the_probe_records_the_nodes_architecture(agent_fleet, tmp_path):
     assert caps.system == "Linux"
 
 
-async def test_a_mac_is_never_offered_the_linux_agent(
+async def test_a_mac_is_refused_before_anything_is_shipped_to_it(
     agent_server, agent_fleet, tmp_path, monkeypatch
 ):
     """An Apple Silicon Mac answers ``arm64``, as a Linux machine can."""
-    built: list[str] = []
-
-    def spy(*, target, cache_dir=None, binary=None):
-        built.append(target)
-        raise bootstrap.MissingAgentBinary(f"no agent binary for {target}")
-
-    monkeypatch.setattr(bootstrap, "build_bundle", spy)
+    monkeypatch.setattr(
+        bootstrap, "build_bundle", lambda **_: pytest.fail("nothing to build")
+    )
     node = make_node(tmp_path, machine="arm64", system="Darwin")
-    with pytest.raises(bootstrap.MissingAgentBinary, match="aarch64-apple-darwin"):
+    with pytest.raises(bootstrap.BootstrapError, match="is a Mac"):
         await do_install(agent_server, agent_fleet, node, None)
-    assert built == ["aarch64-apple-darwin"]
+    assert _installer_commands(node, "install") == []
 
 
 # ── The agent's own installer: the JSON contract ────────────────────────────

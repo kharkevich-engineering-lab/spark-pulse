@@ -1059,6 +1059,13 @@ async def _install_over(
         f"user-manager={'yes' if caps.user_manager else 'no'} "
         f"sudo={caps.sudo.detail}"
     )
+    if caps.system == "Darwin":
+        # Everything below is systemd, lingering and sudoers. Until the agent
+        # installs itself as a launchd job (#520) a Mac is refused whole.
+        raise BootstrapError(
+            f"{caps.hostname or host} is a Mac, and this release cannot install "
+            "the agent on one yet; nothing was installed"
+        )
 
     chosen, reason = _choose_scope(caps, scope)
     await _refuse_beside_system_install(session, caps, host)

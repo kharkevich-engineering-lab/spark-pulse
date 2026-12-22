@@ -94,8 +94,8 @@ def update_node(node: Any) -> dict[str, Any]:
     caller iterating nodes is never stopped by one.
     """
     from spark_pulse.agent.bundle import (
-        DEFAULT_TARGET,
         ALL_TARGETS,
+        DEFAULT_TARGET,
         MissingAgentBinary,
         target_for_platform,
     )

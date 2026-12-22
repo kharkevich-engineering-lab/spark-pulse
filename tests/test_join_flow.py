@@ -284,7 +284,7 @@ async def test_minting_returns_the_token_once_with_its_pin_and_command(client, r
         ("Linux", "aarch64", "aarch64-unknown-linux-musl"),
         ("Linux", "arm64", "aarch64-unknown-linux-musl"),
         ("Linux", "x86_64", "x86_64-unknown-linux-musl"),
-        ("Darwin", "arm64", "aarch64-apple-darwin"),
+        ("Darwin", "arm64", ""),
         ("Darwin", "x86_64", ""),
     ],
 )
