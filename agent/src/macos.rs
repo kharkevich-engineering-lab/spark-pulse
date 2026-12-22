@@ -1024,8 +1024,9 @@ mod tests {
     }
 
     #[test]
-    fn the_first_power_reading_has_nothing_to_compare_with() {
-        assert_eq!(gpu_watts(), None);
+    fn a_second_power_reading_is_a_plausible_one() {
+        // The baseline is the process's, so another test may have set it.
+        gpu_watts();
         std::thread::sleep(SHARE_WINDOW + Duration::from_millis(100));
         // A virtual machine has no such counter, so only a reading is judged.
         if let Some(power) = gpu_watts() {
