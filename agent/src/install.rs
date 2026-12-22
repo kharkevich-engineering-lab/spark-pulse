@@ -2733,6 +2733,8 @@ mod tests {
         .await
     }
 
+    // On a Mac only: elsewhere the test host's architecture may have no Mac build.
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_mac_may_be_handed_the_helper_flag_of_the_command_printed_for_every_node() {
         let home = tempfile::tempdir().unwrap();
