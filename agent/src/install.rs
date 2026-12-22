@@ -721,6 +721,14 @@ pub fn validate_inputs(control: &str, enroll_target: &str, pin: &str, web: &str)
 
 /// A user, group or home that may be written into a unit.
 pub fn validate_account(account: &Account) -> Result<()> {
+    if account.platform == Platform::Mac {
+        // The job names neither the user nor the group, and its paths are
+        // escaped, so only what XML cannot hold is refused.
+        if !account.home.starts_with('/') {
+            bail!("HOME is not an absolute path");
+        }
+        return render::plist_text("the home directory", &account.home).map(drop);
+    }
     let name_ok = |value: &str| {
         !value.is_empty()
             && value

@@ -503,10 +503,15 @@ fn schedule_restart(scope: &str) {
         // a thread is enough, and a Mac has no `setsid` command.
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(1));
-            let asked = Command::new("launchctl")
+            // Asked and granted, this process is about to be stopped.
+            match Command::new("launchctl")
                 .args(["kickstart", "-k", &launchd_job()])
-                .status();
-            tracing::warn!(?asked, "launchctl returned and this agent is still running");
+                .status()
+            {
+                Ok(status) if status.success() => {}
+                Ok(status) => tracing::warn!(%status, "launchd refused to restart the agent"),
+                Err(error) => tracing::warn!(%error, "could not ask launchd for a restart"),
+            }
         });
         return;
     }

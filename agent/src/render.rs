@@ -196,12 +196,16 @@ pub fn service(layout: &UserLayout, control: &str, node_name: &str) -> Result<St
     }
 }
 
-/// `value` as the text of an XML element.
-fn xml(value: &str) -> String {
-    value
+/// `value` as the text of a property list's element. A control character has no
+/// place in XML, escaped or not, and is refused.
+pub fn plist_text(what: &str, value: &str) -> Result<String> {
+    if value.chars().any(char::is_control) {
+        bail!("{what} holds a control character: {value:?}");
+    }
+    Ok(value
         .replace('&', "&amp;")
         .replace('<', "&lt;")
-        .replace('>', "&gt;")
+        .replace('>', "&gt;"))
 }
 
 /// The launchd job. `Background` is what lets it load into `user/<uid>`, the
@@ -210,10 +214,6 @@ fn xml(value: &str) -> String {
 /// is how the agent stops on a configuration error (launchd has no
 /// `RestartPreventExitStatus`).
 fn launchd_plist(layout: &UserLayout, control: &str) -> Result<String> {
-    single_line(control, "a control target")?;
-    if !unit_path_safe(&layout.home) {
-        bail!("the home directory holds characters this installer will not write into a job");
-    }
     let log = format!("{}/agent.log", layout.log_dir().unwrap_or_default());
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -251,10 +251,10 @@ fn launchd_plist(layout: &UserLayout, control: &str) -> Result<String> {
 </dict>
 </plist>
 "#,
-        launcher = xml(&layout.launcher()),
-        control = xml(control),
-        identity = xml(&layout.identity_dir()),
-        log = xml(&log),
+        launcher = plist_text("a launcher path", &layout.launcher())?,
+        control = plist_text("a control target", control)?,
+        identity = plist_text("an identity directory", &layout.identity_dir())?,
+        log = plist_text("a log path", &log)?,
     ))
 }
 
@@ -483,6 +483,14 @@ mod tests {
         assert!(job.contains("<string>/Users/sp/Library/Logs/spark-pulse/agent.log</string>"));
         assert!(service(&layout, "a:1\n<key>", "").is_err());
         assert!(service(&layout, "a<b", "").unwrap().contains("a&lt;b"));
-        assert!(service(&UserLayout::on(Platform::Mac, "/Users/a<b"), "a:1", "").is_err());
+        let odd = service(
+            &UserLayout::on(Platform::Mac, "/Users/o'brien & josé"),
+            "a:1",
+            "",
+        );
+        assert!(odd
+            .unwrap()
+            .contains("<string>/Users/o'brien &amp; josé/Library/Logs/"));
+        assert!(service(&UserLayout::on(Platform::Mac, "/Users/a\u{7}"), "a:1", "").is_err());
     }
 }

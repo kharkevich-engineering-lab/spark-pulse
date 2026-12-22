@@ -581,6 +581,7 @@ class TestRecipesAutoUpdate:
             result = runner.invoke(main, ["recipes", "auto-update", "--enable"])
         assert result.exit_code == 0
         assert "Auto-update enabled." in result.output
+        assert "needs a restart" in result.output
         update.assert_called_once_with(oci_auto_update_enabled=True)
         run.assert_not_called()
 

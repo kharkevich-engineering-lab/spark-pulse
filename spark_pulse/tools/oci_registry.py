@@ -155,7 +155,10 @@ def _background_update_loop() -> None:
             logger.info("OCI background update check started")
             if config.oci_auto_update_enabled:
                 result = run_auto_update()
-                if not result.get("success"):
+                if result.get("skipped"):
+                    # Turned off since the line above read it.
+                    logger.debug("OCI auto-update skipped: %s", result.get("reason"))
+                elif not result.get("success"):
                     logger.warning(
                         "OCI auto-update failed: %s", result.get("error", "unknown")
                     )
