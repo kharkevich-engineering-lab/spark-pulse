@@ -12,13 +12,22 @@ into :class:`EngineSpec`. The Python subclass only holds rendering logic.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shlex
 import socket
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+)
+
+logger = logging.getLogger(__name__)
 
 #: The largest topology any engine may be asked for.
 #:
@@ -162,6 +171,39 @@ class EngineVerification(BaseModel):
     notes: str = ""
 
 
+#: The platforms of nodes that run no container and that an agent is built for.
+ARTIFACT_PLATFORMS = frozenset({"darwin/arm64"})
+
+
+class EngineArtifact(BaseModel):
+    """An engine as a program to download, for a node that runs no container.
+
+    What the agent's ``FetchArtifact`` takes, held to the rules it holds it to
+    (``agent/src/executor/artifacts.rs``), so an index cannot name a build a
+    node would then refuse.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    #: A gzipped tar. The one kind there is.
+    kind: Literal["archive"] = "archive"
+    #: Without a login in it: the URL is shown by the API.
+    url: str = Field(pattern=r"^https://[^\s/@]+/\S+$")
+    #: Of the archive, lower-case hex.
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    #: Of the archive, in bytes.
+    size: int = Field(gt=0)
+    #: The program's path inside the archive.
+    entry: str
+
+    @field_validator("entry")
+    @classmethod
+    def _inside_the_archive(cls, value: str) -> str:
+        if any(part in ("", ".", "..") for part in value.split("/")):
+            raise ValueError("not a path inside the archive")
+        return value
+
+
 class EngineSpec(BaseModel):
     """One engine image definition, parsed from an ``engine.yaml``."""
 
@@ -188,6 +230,10 @@ class EngineSpec(BaseModel):
     available: bool = True
     arch: list[str] = Field(default_factory=lambda: ["linux/arm64"])
     gpu_arch: list[str] = Field(default_factory=list)
+    #: The builds for nodes that run no container, by platform
+    #: (``darwin/arm64``). ``arch`` is the image's platforms and never lists
+    #: these.
+    artifacts: dict[str, EngineArtifact] = Field(default_factory=dict)
     sources: dict[str, Any] = Field(default_factory=dict)
     build_args: dict[str, Any] = Field(default_factory=dict)
     runtime: EngineRuntime = Field(default_factory=EngineRuntime)
@@ -196,6 +242,34 @@ class EngineSpec(BaseModel):
     source: str = "index"
     """Where this spec came from: the index reference it was read from, or
     ``simulation`` for simulation's fixed index."""
+
+    @field_validator("artifacts", mode="before")
+    @classmethod
+    def _drop_unusable_artifacts(cls, value: Any) -> dict[str, Any]:
+        """Leave out a build no node could run, and keep the engine.
+
+        A refusal here would take the whole spec out of the index, its image
+        included, for a mistake in a build only a Mac reads.
+        """
+        if not isinstance(value, dict):
+            if value is not None:
+                logger.warning("Ignoring an engine's artifacts: not a mapping")
+            return {}
+        kept: dict[str, Any] = {}
+        for platform, artifact in value.items():
+            if platform not in ARTIFACT_PLATFORMS:
+                logger.warning("Ignoring an engine's artifact for %s", platform)
+                continue
+            try:
+                kept[str(platform)] = EngineArtifact.model_validate(artifact)
+            except ValidationError as exc:
+                # Never the values: a URL can carry a token.
+                wrong = "; ".join(
+                    f"{'.'.join(map(str, error['loc'])) or 'artifact'}: {error['type']}"
+                    for error in exc.errors(include_input=False)
+                )
+                logger.warning("Ignoring an engine's %s artifact: %s", platform, wrong)
+        return kept
 
     @property
     def key(self) -> str:
