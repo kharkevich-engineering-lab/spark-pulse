@@ -224,6 +224,10 @@ fn protocol() -> Result<(), Box<dyn std::error::Error>> {
             .get_field_by_name("unit")
             .and_then(|v| v.as_enum_number())
             .unwrap_or(0);
+        let platform = spec
+            .get_field_by_name("platform")
+            .and_then(|v| v.as_enum_number())
+            .unwrap_or(0);
         let disruptive = spec
             .get_field_by_name("disruptive")
             .and_then(|v| v.as_bool())
@@ -241,7 +245,7 @@ fn protocol() -> Result<(), Box<dyn std::error::Error>> {
         };
         writeln!(
             specs,
-            "    crate::catalogue::Spec {{ name: {:?}, field: {:?}, capability: {capability:?}, unit: {unit}, capabilities: &[{}], write_paths: &[{}], disruptive: {disruptive} }},",
+            "    crate::catalogue::Spec {{ name: {:?}, field: {:?}, capability: {capability:?}, unit: {unit}, capabilities: &[{}], write_paths: &[{}], disruptive: {disruptive}, platform: {platform} }},",
             message.name(),
             field.name(),
             quoted(list("capabilities")),

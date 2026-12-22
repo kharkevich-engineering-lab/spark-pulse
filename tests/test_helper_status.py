@@ -532,3 +532,33 @@ def test_the_route_says_how_each_running_unit_stands_against_the_shipped_helper(
     monkeypatch.setattr(bundle, "helper_version_of", lambda path: "99.0.0")
     units = client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
     assert {u["currency"] for u in units} == {"out_of_date"}
+
+
+# ── a Mac's actions (#532) ──────────────────────────────────────────────────
+
+
+def test_a_node_is_offered_its_own_platforms_actions_only():
+    mac = next(p for p in vars(profiles).values() if _is_mac(p))
+    offered = helper_sim.capabilities_for(helper_pb2.ACTIONS, mac)
+    assert "action.purge_caches" in offered
+    assert "action.restart_docker" not in offered
+    assert "action.purge_caches" not in helper_sim.capabilities_for(
+        helper_pb2.ACTIONS, profiles.SPARK_WITH_HELPER
+    )
+
+    def ask(profile, limit_mb=0):
+        request = helper_pb2.HelperRequest(id=1)
+        request.set_gpu_wired_limit.limit_mb = limit_mb
+        return helper_pb2.HelperReply.FromString(
+            helper_sim.dispatch(
+                helper_pb2.ACTIONS, request.SerializeToString(), profile, None
+            )
+        )
+
+    assert ask(mac).WhichOneof("outcome") == "gpu_wired_limit_set"
+    assert ask(mac, limit_mb=100).failure.kind == helper_pb2.INVALID_ARGUMENT
+    assert ask(profiles.SPARK_WITH_HELPER).failure.kind == helper_pb2.UNSUPPORTED
+
+
+def _is_mac(value) -> bool:
+    return str(getattr(value, "platform", "")).startswith("darwin/")

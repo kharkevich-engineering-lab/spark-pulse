@@ -140,7 +140,7 @@ echo "== dry-run of every registered action under its unit's sandbox"
 mapfile -t ACTIONS < <("$INSTALLED" list-actions --json | "$PYTHON" -c '
 import json, sys
 for row in json.load(sys.stdin):
-    if row["registered"]:
+    if row["registered"] and row["platform"] != "DARWIN":
         print(row["name"], row["unit"])
 ')
 for entry in "${ACTIONS[@]}"; do

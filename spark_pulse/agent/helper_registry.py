@@ -31,6 +31,11 @@ SERVICES = {
 }
 ANY = "UNIT_UNSPECIFIED"
 
+#: The platforms, by the ``Platform`` enum's names.
+LINUX = "LINUX"
+DARWIN = "DARWIN"
+ANY_PLATFORM = "ANY_PLATFORM"
+
 
 @dataclass(frozen=True)
 class ActionDecl:
@@ -43,15 +48,20 @@ class ActionDecl:
     capabilities: tuple[str, ...]
     write_paths: tuple[str, ...]
     disruptive: bool
+    platform: str = LINUX
 
     def hosted_by(self, unit: str) -> bool:
         return self.unit in (unit, ANY)
+
+    def on(self, platform: str) -> bool:
+        return self.platform in (platform, ANY_PLATFORM)
 
 
 def actions() -> list[ActionDecl]:
     """Every request in the oneof with its declaration, in field order."""
     oneof = helper_pb2.HelperRequest.DESCRIPTOR.oneofs_by_name["action"]
     unit_names = helper_pb2.Unit.DESCRIPTOR.values_by_number
+    platform_names = helper_pb2.Platform.DESCRIPTOR.values_by_number
     declarations = []
     for member in oneof.fields:
         message = member.message_type
@@ -68,13 +78,15 @@ def actions() -> list[ActionDecl]:
                 capabilities=tuple(spec.capabilities),
                 write_paths=tuple(spec.write_paths),
                 disruptive=spec.disruptive,
+                platform=platform_names[spec.platform].name,
             )
         )
     return declarations
 
 
-def hosted_by(unit: str) -> list[ActionDecl]:
-    return [a for a in actions() if a.hosted_by(unit)]
+def hosted_by(unit: str, platform: str = LINUX) -> list[ActionDecl]:
+    """What ``unit`` hosts on a node of ``platform``."""
+    return [a for a in actions() if a.hosted_by(unit) and a.on(platform)]
 
 
 def unit_for(request_name: str) -> str:
