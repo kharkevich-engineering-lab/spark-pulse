@@ -310,6 +310,8 @@ class DeployPlan:
     generation: int = 1
     image_present: bool = True
     image_size_bytes: int | None = None
+    #: The engine as a download, for a run on a Mac; ``None`` runs the image.
+    artifact: dict[str, Any] | None = None
     #: Whether :attr:`model` is in the local catalogue. A plan permits a
     #: missing model; this is how the preview says so before the deploy
     #: that would not.

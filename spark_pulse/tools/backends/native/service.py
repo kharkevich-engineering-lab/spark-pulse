@@ -10,6 +10,7 @@ and recovered by the same code as any other.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -43,6 +44,14 @@ class MacRunService:
 
     def list_managed_containers(self, labels: dict[str, str] | None = None) -> Any:
         return self._service.list_native(labels)
+
+    def list_snapshot(self, repo_path: str, *args: Any, **kwargs: Any) -> Any:
+        """A repository of this machine's cache, looked for in the Mac's: the
+        two homes are at different paths."""
+        home = str(Path.home()) + "/"
+        if repo_path.startswith(home):
+            repo_path = "~/" + repo_path[len(home) :]
+        return self._service.list_snapshot(repo_path, *args, **kwargs)
 
     def get_logs(self, name: str, tail: int = 200) -> str:
         text = self._service.get_native_logs(name, tail)

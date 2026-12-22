@@ -1,0 +1,129 @@
+"""A run on a Mac is planned and started (#524, #525)."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from spark_pulse import tools
+from spark_pulse.agent.errors import NodeOperationError
+from spark_pulse.mock import profiles
+from spark_pulse.mock.docker import MockDockerService
+from spark_pulse.tools.backends.docker import lifecycle, planning, state
+from spark_pulse.tools.backends.native import launch
+
+MAC = "10.9.0.7"
+ENGINES = "/Users/spark/Library/Caches/spark-pulse/engines/"
+RECIPE = {
+    "id": "tiny",
+    "name": "Tiny",
+    "recipe_version": "2",
+    "model": "org/Tiny-GGUF",
+    "engine": "llama-cpp",
+    "engines": {"llama-cpp": {"args": "--ctx-size 512", "env": {"K": "v"}}},
+    "defaults": {"port": 8080},
+}
+
+
+@pytest.fixture
+def mac(monkeypatch):
+    real = profiles.profile_for
+    monkeypatch.setattr(
+        profiles,
+        "profile_for",
+        lambda address: profiles.MAC_MINI_M6 if address == MAC else real(address),
+    )
+    node = tools.node_registry.add_node(name="mini", address=MAC)
+    known = tools.node_facts.facts_for
+    monkeypatch.setattr(
+        tools.node_facts,
+        "facts_for",
+        lambda node_id: (
+            SimpleNamespace(platform="darwin/arm64")
+            if node_id == node.id
+            else known(node_id)
+        ),
+    )
+    service = MockDockerService()
+    service.address = MAC
+    monkeypatch.setattr(
+        tools.node_service.NodeServices,
+        "for_address",
+        lambda self, address, **_kw: service,
+    )
+    recipe = tools.recipes.get_recipe
+    monkeypatch.setattr(
+        tools.recipes, "get_recipe", lambda i: RECIPE if i == "tiny" else recipe(i)
+    )
+    monkeypatch.setattr(lifecycle, "probe_ready", lambda *_a, **_kw: True)
+    return service
+
+
+def _plan():
+    return planning.plan("tiny", nodes=[MAC], solo=False, allow_missing_model=True)
+
+
+def test_the_plan_is_of_a_job_and_not_of_a_container(mac):
+    plan = _plan()
+    assert plan.backend == "launchd"
+    assert plan.image_ref.startswith("https://") and "#sha256=" in plan.image_ref
+    assert plan.image_present is False
+    assert plan.image_size_bytes == plan.artifact["size"]
+    assert any("downloaded before the run starts" in w for w in plan.warnings)
+    assert plan.container.mounts == {} and plan.cache_mounts == []
+    # Nothing names a container's paths.
+    assert "/home/spark" not in str(plan.to_dict())
+    assert plan.container.env["LLAMA_CACHE"] == "~/.cache/llama.cpp"
+    assert plan.container.env["K"] == "v"
+
+
+def test_a_start_fetches_the_engine_and_runs_it(mac):
+    plan = _plan()
+    record = lifecycle.start(plan, wait=True)
+    assert record["status"] == "running", record.get("error_message")
+    (run,) = mac.native_runs.values()
+    assert run["argv"][0].startswith(ENGINES)
+    assert run["argv"][0].endswith("/llama-server")
+    assert "llama-server" not in run["argv"][1:]
+    assert run["argv"][run["argv"].index("--port") + 1] == str(plan.port)
+    assert run["env"]["LLAMA_CACHE"] == "/Users/spark/.cache/llama.cpp"
+    assert run["labels"]["spark-pulse.deployment"] == plan.deployment_id
+    # The next plan finds the engine there.
+    assert _plan().image_present is True
+
+    assert lifecycle.stop_deployment(plan.deployment_id)["status"] == "stopped"
+    assert mac.native_runs == {}
+
+
+def test_an_engine_that_cannot_be_fetched_fails_the_run_with_the_reason(
+    mac, monkeypatch
+):
+    def refuse(*_a, **_kw):
+        raise NodeOperationError(MAC, "HashMismatch", "not the bytes named")
+
+    monkeypatch.setattr(mac, "fetch_artifact", refuse)
+    record = lifecycle.start(_plan(), wait=True)
+    assert record["status"] == "error"
+    assert "not the bytes named" in record["error_message"]
+    assert mac.native_runs == {}
+
+
+def test_a_stop_during_the_download_is_not_a_failure(mac, monkeypatch):
+    def cancelled(*_a, **_kw):
+        raise NodeOperationError(MAC, "DownloadCancelled", "cancelled")
+
+    monkeypatch.setattr(mac, "fetch_artifact", cancelled)
+    assert lifecycle.start(_plan(), wait=True)["status"] == "stopped"
+
+
+def test_the_macs_home_is_put_where_the_home_is_named():
+    home = "/Users/me"
+    assert launch._expanded("~/a", home) == "/Users/me/a"
+    assert launch._expanded("--model=~/a", home) == "--model=/Users/me/a"
+    assert launch._expanded("a~/b", home) == "a~/b"
+    assert launch._at_home(state.HF_CACHE_IN_CONTAINER) == "~/.cache/huggingface"
+    assert launch._at_home("--dir /home/spark --x=/home/spark") == "--dir ~/ --x=~/"
+    for other in ("/home/sparky/a", "/mnt/home/spark/a", "/home/spark.old"):
+        assert launch._at_home(other) == other
+    assert launch._expanded("~/", home) == "/Users/me/"

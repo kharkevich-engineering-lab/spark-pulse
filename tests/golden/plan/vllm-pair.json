@@ -1,4 +1,5 @@
 {
+  "artifact": null,
   "backend": "docker",
   "cache_mounts": [
     "~/.cache/huggingface",

@@ -161,6 +161,12 @@ def _image_missing(services: Callable[[str], Any], plan_obj: state.DeployPlan) -
     """
     for address in _pull_targets(plan_obj):
         try:
+            if plan_obj.artifact:
+                from spark_pulse.tools.backends.native import launch
+
+                if not launch.installed(services(address), plan_obj).present:
+                    return True
+                continue
             if not _image_on_node(services(address), _upstream_ref(plan_obj)):
                 return True
         except Exception as exc:  # pragma: no cover - defensive
@@ -391,6 +397,11 @@ def _pull_image_if_missing(
     either an image or a raised failure: the record sits in ``pulling``, and
     a caller that is told neither leaves it there with no pull behind it.
     """
+    if plan_obj.artifact:
+        from spark_pulse.tools.backends.native import launch
+
+        return launch.fetch(docker, plan_obj, node or "this machine")
+
     dep_id = plan_obj.deployment_id
     ref = _upstream_ref(plan_obj)
     where = node or getattr(docker, "label", "") or "this machine"

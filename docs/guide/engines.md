@@ -37,7 +37,7 @@ artifacts:
     entry: engine/server                                 # the program inside it
 ```
 
-A build that breaks one of these rules is left out with a line in the log, and the engine keeps its image. Runs on a Mac are not available yet, so nothing starts these builds today.
+A build that breaks one of these rules is left out with a line in the log, and the engine keeps its image.
 
 **Capabilities** say which topologies an engine claims: `solo` (one node), `cluster` (two — the size NVIDIA publishes guidance for), `mesh` (three or four, which needs either a QSFP switch or the switchless ring, and different NCCL settings from a pair). An engine that does not claim a size is not offered for it.
 
