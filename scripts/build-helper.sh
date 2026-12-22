@@ -16,6 +16,36 @@ ENGINE="${CONTAINER_ENGINE:-}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/spark_pulse/agent/bin"
 
+# A Mac's helper (#532) is built on a Mac with no container, and signed, as its
+# agent is (`build-agent.sh`): CODESIGN_IDENTITY for a release, else ad hoc.
+if [[ "$TARGET" == *-apple-darwin ]]; then
+  if [[ "$(uname -s)/$(uname -m)" != "Darwin/arm64" || "$TARGET" != aarch64-* ]]; then
+    echo "build-helper: refusing to build $TARGET here: only aarch64-apple-darwin, on an Apple Silicon Mac." >&2
+    exit 1
+  fi
+  mkdir -p "$OUT"
+  BINARY="$OUT/spark-pulse-helper-$TARGET"
+  CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/.helper-build-cache}"
+  export CARGO_TARGET_DIR MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+  (cd "$ROOT/helper" && cargo build --release --locked --target "$TARGET")
+  # Removed first: replacing a signed Mach-O in place gets the next run killed.
+  rm -f "$BINARY"
+  cp "$CARGO_TARGET_DIR/$TARGET/release/spark-pulse-helper" "$BINARY"
+  chmod 755 "$BINARY"
+  if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+    codesign --force --sign "$CODESIGN_IDENTITY" --identifier com.sparkpulse.helper \
+      --options runtime --timestamp "$BINARY"
+  else
+    codesign --force --sign - --identifier com.sparkpulse.helper "$BINARY"
+  fi
+  # The same rules as the agent: arm64, signed, nothing linked but macOS.
+  "$ROOT/scripts/check-darwin-agent.sh" "$BINARY"
+  "$BINARY" --version | awk 'NR == 1 { print $2 }' >"$BINARY.version"
+  grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' "$BINARY.version" ||
+    { echo "build-helper: $BINARY --version printed no version" >&2; exit 1; }
+  exit 0
+fi
+
 if [[ -z "$ENGINE" ]]; then
   for candidate in podman docker; do
     if command -v "$candidate" >/dev/null 2>&1; then ENGINE="$candidate"; break; fi

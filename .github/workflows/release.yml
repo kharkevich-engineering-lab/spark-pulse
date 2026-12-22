@@ -240,6 +240,44 @@ jobs:
           name: agent-aarch64-apple-darwin
           path: ${{ env.BINARY }}
           if-no-files-found: error
+      # The Mac's helper (#532), signed as the agent is. Like the Linux helpers
+      # it may fail without stopping a release; the Mac then ships without one.
+      - name: Build and sign the helper
+        id: mac-helper
+        continue-on-error: true
+        env:
+          SPARK_PULSE_VERSION: ${{ needs.version.outputs.version }}
+          CODESIGN_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          REQUIRE_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_SIGNING" != true ]; then unset CODESIGN_IDENTITY REQUIRE_TEAM_ID; fi
+          TARGET=aarch64-apple-darwin ./scripts/build-helper.sh
+      - name: Notarize the helper
+        if: env.HAS_SIGNING == 'true' && steps.mac-helper.outcome == 'success'
+        continue-on-error: true
+        env:
+          NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          trap 'rm -f "$RUNNER_TEMP/notary.p8"' EXIT
+          ditto -c -k spark_pulse/agent/bin/spark-pulse-helper-aarch64-apple-darwin "$RUNNER_TEMP/helper.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/helper.zip" --wait --timeout 30m --output-format json \
+            --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" \
+            | tee "$RUNNER_TEMP/helper-notary.json"
+          jq -e '.status == "Accepted"' "$RUNNER_TEMP/helper-notary.json"
+      - name: Upload the helper
+        if: steps.mac-helper.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: spark-pulse-helper-aarch64-apple-darwin
+          path: |
+            spark_pulse/agent/bin/spark-pulse-helper-aarch64-apple-darwin
+            spark_pulse/agent/bin/spark-pulse-helper-aarch64-apple-darwin.version
+          if-no-files-found: error
 
   # The glibc helper (#247), built natively per architecture like the agent.
   # Unsigned and unguarded on purpose: a release without a helper still builds
@@ -374,7 +412,7 @@ jobs:
           # Which helpers arrived, said out loud: a missing one is not a
           # failure (the guard is #299/#300) but must not be silent.
           found=0
-          for target in aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
+          for target in aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu aarch64-apple-darwin; do
             if [ -f "spark_pulse/agent/bin/spark-pulse-helper-$target" ]; then
               echo "helper arrived: $target"
               found=$((found + 1))
@@ -382,8 +420,8 @@ jobs:
               echo "helper missing: $target"
             fi
           done
-          if [ "$found" -lt 2 ]; then
-            echo "::warning::only $found of 2 helper binaries arrived; this release ships without the rest"
+          if [ "$found" -lt 3 ]; then
+            echo "::warning::only $found of 3 helper binaries arrived; this release ships without the rest"
           fi
           ls -l spark_pulse/agent/bin/
           test -f spark_pulse/agent/bin/spark-pulse-agent-aarch64-unknown-linux-musl

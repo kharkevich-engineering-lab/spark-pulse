@@ -123,7 +123,9 @@ def helper_target_for_agent_target(target: str) -> str:
     """The helper's triple for an agent bundle target, empty for an
     architecture the helper is not built for. Pure."""
     arch, _, rest = target.partition("-")
-    # Linux only: a developer's `aarch64-apple-darwin` host target has no helper.
+    # A Mac's helper is built for the agent's own triple (#532).
+    if target in DARWIN_TARGETS.values():
+        return target
     return HELPER_TARGETS.get(arch, "") if "-linux-" in f"-{rest}" else ""
 
 

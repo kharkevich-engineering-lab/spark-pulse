@@ -25,6 +25,12 @@ repository secrets it is signed with the owner's Developer ID under the hardened
 runtime and notarized instead, which a browser download needs; a submission Apple
 does not accept then fails the release, and so does setting only some of them:
 
+The same job builds the Mac's helper (`scripts/build-helper.sh` with
+`TARGET=aarch64-apple-darwin`), signed and notarized as the agent is, with the
+identifier `com.sparkpulse.helper`. Like the Linux helpers it may fail without
+stopping the release, and the Mac's bundle then carries the agent alone. No
+installer puts it on a Mac yet: the join command's `--helper` refuses a Mac (#532).
+
 | Secret | What it is |
 |---|---|
 | `MACOS_CERTIFICATE_P12` | The Developer ID Application certificate and key, base64 |
