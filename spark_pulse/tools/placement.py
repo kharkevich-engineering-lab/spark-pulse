@@ -241,6 +241,11 @@ def _memory_budget(
         discrete = (
             memory is not None and memory.model == tools.node_stats.MEMORY_DISCRETE
         )
+        reserve = memory.reserve_bytes if memory is not None else None
+        if reserve is None:
+            # The host reserve is a unified pool's: a card's VRAM is not
+            # where the kernel and the services live.
+            reserve = 0 if discrete else memory_budget.OS_RESERVE_BYTES
         budgets.append(
             memory_budget.budget_for_node(
                 address,
@@ -252,9 +257,7 @@ def _memory_budget(
                 fraction,
                 claim_bytes=claim_bytes if fraction is None else None,
                 reason=reason,
-                # The host reserve is a unified pool's: a card's VRAM is not
-                # where the kernel and the services live.
-                reserve_bytes=0 if discrete else memory_budget.OS_RESERVE_BYTES,
+                reserve_bytes=reserve,
                 memory_model=memory.model if memory is not None else "",
                 free_bytes=memory.free_bytes if memory is not None else None,
                 observed_claim_bytes=tools.footprints.lookup(intent_hash, total),
@@ -268,6 +271,8 @@ def _memory_budget(
                 ),
             ).to_dict()
         )
+        if memory is not None and memory.pressure:
+            budgets[-1]["pressure"] = memory.pressure
     return budgets
 
 

@@ -193,6 +193,9 @@ _MOCK_PULL_LAYERS = [
 ]
 _MOCK_PULL_TICK = 0.05
 
+#: What every simulated run on a Mac holds.
+MAC_RUN_BYTES = 2 * 1024**3
+
 
 class MockImagesManager:
     """Simulates ``docker.DockerClient.images``."""
@@ -769,6 +772,14 @@ class MockDockerService(DockerService):
             stats.processes.append(
                 pb.GpuProcess(pid=412, name="WindowServer", gpu_percent=2.4)
             )
+            for index, (name, run) in enumerate(sorted(self.native_runs.items())):
+                if run["state"]["Running"]:
+                    stats.processes.add(
+                        pid=5000 + index,
+                        name=name,
+                        used_memory_bytes=MAC_RUN_BYTES,
+                        container_id=f"com.sparkpulse.run.{name}",
+                    )
         if wants("disks"):
             stats.disks.add(
                 mount="/",

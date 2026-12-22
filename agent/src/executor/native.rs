@@ -417,6 +417,37 @@ pub fn list(jobs: &Jobs, wanted: &BTreeMap<String, String>) -> DockerResult<Vec<
     Ok(found)
 }
 
+/// The process of each run that is up, by the id the run is listed under.
+///
+/// Best effort: it feeds a reading, and a run left out of it is one whose
+/// memory is unknown, never one that holds none.
+pub fn processes(jobs: &Jobs) -> Vec<(u32, String)> {
+    let Ok(entries) = fs::read_dir(&jobs.runs) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(u32, String)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            checked_name(&name).ok()?;
+            let pid = pid_of(&jobs.print(&name))?;
+            Some((pid, format!("{LABEL_PREFIX}{name}")))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// The process of a job launchd says is running. Pure.
+fn pid_of(said: &Said) -> Option<u32> {
+    if state_of(said).status != "running" {
+        return None;
+    }
+    said.stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("\tpid = ")?.trim().parse().ok())
+}
+
 fn info(jobs: &Jobs, name: &str, labels: BTreeMap<String, String>) -> ContainerInfo {
     let metadata = labels::from_labels(&labels);
     ContainerInfo {
@@ -621,6 +652,27 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     const RUNNING: &str = "x = {\n\tstate = running\n\tpid = 7\n}\n";
+
+    #[test]
+    fn a_run_that_is_up_is_found_by_its_process() {
+        let home = tempfile::tempdir().unwrap();
+        let (jobs, fake) = node(home.path());
+        assert_eq!(processes(&jobs), vec![]);
+        fs::create_dir_all(jobs.runs.join("sp-a")).unwrap();
+        // On disk and not loaded.
+        assert_eq!(processes(&jobs), vec![]);
+        fake.lock().unwrap().loaded = true;
+        assert_eq!(
+            processes(&jobs),
+            vec![(7, "com.sparkpulse.run.sp-a".to_string())]
+        );
+        // A pid of a nested block is not the job's.
+        fake.lock().unwrap().print =
+            "x = {\n\tstate = running\n\tevent = {\n\t\tpid = 9\n\t}\n}\n".into();
+        assert_eq!(processes(&jobs), vec![]);
+        fake.lock().unwrap().print = "x = {\n\tstate = not running\n}\n".into();
+        assert_eq!(processes(&jobs), vec![]);
+    }
 
     /// A launchd of one job: loaded by `bootstrap`, gone after `bootout`.
     #[derive(Default)]

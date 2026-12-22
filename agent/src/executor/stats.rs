@@ -555,7 +555,7 @@ fn read_metal(unavailable: &mut Vec<String>) -> (Vec<GpuStat>, Vec<GpuProcess>, 
         wired_limit_mb: activity.wired_limit_mb,
         ..Default::default()
     };
-    let processes = crate::macos::gpu_users()
+    let users = crate::macos::gpu_users()
         .into_iter()
         .map(|user| GpuProcess {
             pid: user.pid,
@@ -564,7 +564,38 @@ fn read_metal(unavailable: &mut Vec<String>) -> (Vec<GpuStat>, Vec<GpuProcess>, 
             ..Default::default()
         })
         .collect();
+    let runs = super::native::Jobs::of_this_user()
+        .map(|jobs| super::native::processes(&jobs))
+        .unwrap_or_default();
+    let processes = with_runs(users, runs, crate::macos::resident_bytes);
     (vec![stat], processes, "iokit".to_string(), String::new())
+}
+
+/// The GPU's users with this node's runs named among them, and what each run
+/// holds. A run is there whether or not it used the GPU just now: an idle
+/// engine keeps its model in memory. Pure.
+#[cfg(any(target_os = "macos", test))]
+fn with_runs(
+    mut processes: Vec<GpuProcess>,
+    runs: Vec<(u32, String)>,
+    resident: impl Fn(u32) -> Option<u64>,
+) -> Vec<GpuProcess> {
+    for (pid, id) in runs {
+        let index = match processes.iter().position(|process| process.pid == pid) {
+            Some(index) => index,
+            None => {
+                processes.push(GpuProcess {
+                    pid,
+                    name: id.rsplit('.').next().unwrap_or(&id).to_string(),
+                    ..Default::default()
+                });
+                processes.len() - 1
+            }
+        };
+        processes[index].container_id = id;
+        processes[index].used_memory_bytes = resident(pid);
+    }
+    processes
 }
 
 fn mac_pressure() -> Option<crate::proto::MacPressure> {
@@ -765,6 +796,39 @@ fn load_average() -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_on_a_mac_is_listed_with_what_it_holds() {
+        let gpu_user = |pid, name: &str| GpuProcess {
+            pid,
+            name: name.to_string(),
+            gpu_percent: Some(40.0),
+            ..Default::default()
+        };
+        let listed = with_runs(
+            vec![gpu_user(7, "llama-server"), gpu_user(450, "WindowServer")],
+            vec![
+                (7, "com.sparkpulse.run.sp-a".to_string()),
+                (9, "com.sparkpulse.run.sp-b".to_string()),
+                (11, "com.sparkpulse.run.sp-c".to_string()),
+            ],
+            |pid| (pid != 11).then_some(u64::from(pid) * 100),
+        );
+        let row = |pid| listed.iter().find(|p| p.pid == pid).unwrap();
+        // Busy: one row, with both readings.
+        assert_eq!(row(7).gpu_percent, Some(40.0));
+        assert_eq!(row(7).used_memory_bytes, Some(700));
+        assert_eq!(row(7).container_id, "com.sparkpulse.run.sp-a");
+        // Idle: still there, and no share of the GPU is claimed for it.
+        assert_eq!(row(9).name, "sp-b");
+        assert_eq!(row(9).gpu_percent, None);
+        assert_eq!(row(9).used_memory_bytes, Some(900));
+        // Unread is absent, and somebody else's process is not ours.
+        assert_eq!(row(11).used_memory_bytes, None);
+        assert_eq!(row(450).container_id, "");
+        assert_eq!(row(450).used_memory_bytes, None);
+        assert_eq!(listed.len(), 4);
+    }
 
     #[test]
     fn an_unified_memory_gpu_reports_no_memory_rather_than_zero() {

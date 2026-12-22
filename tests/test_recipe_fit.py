@@ -238,6 +238,29 @@ class TestTheMemoryIsGatheredInTheBackground:
         )
 
 
+def test_a_listed_gguf_is_sized_by_the_file_it_loads(monkeypatch, tmp_path):
+    """Not by every packing in its repository: a 20 GB model read as 129 GB."""
+    from spark_pulse.tools import recipe_sources
+
+    recipe_fit._cache.clear()
+    asked: list = []
+    monkeypatch.setattr(
+        recipe_fit, "_weights", lambda repo, patterns: asked.append(patterns) or 1
+    )
+    path = tmp_path / "x.yaml"
+    path.write_text(
+        "recipe_version: '2'\nname: X\nmodel: org/x-GGUF\nengine: llama-cpp\n"
+        "engines:\n  llama-cpp:\n    args: --hf-file x-Q4.gguf\n"
+    )
+    parsed = recipe_sources.parse_file(path, "oci-x")
+    assert parsed is not None
+    entry = recipe_sources.summarize(
+        recipe_sources.to_payload(parsed, "oci-x", "x"), False
+    )
+    assert recipe_fit.recipe_need(entry) == 1 + recipe_fit.RUNTIME_OVERHEAD_BYTES
+    assert asked == [["x-Q4.gguf", "*/x-Q4.gguf"]]
+
+
 class TestARecipeThatSaysWhatItTakes:
     """`engines.<name>.memory_gib` wins over the sum of the repository's weights.
 
