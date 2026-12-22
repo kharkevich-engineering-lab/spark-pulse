@@ -191,7 +191,7 @@ impl Entry {
             }
             IOServiceGetMatchingService(0, matching)
         };
-        (service != 0).then_some(Entry(service))
+        (service != 0).then(|| Entry(service))
     }
 
     fn property(&self, key: &str) -> Option<Owned> {
