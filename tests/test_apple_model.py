@@ -8,7 +8,7 @@ import pytest
 
 from spark_pulse import tools
 from spark_pulse.engines import get_registry
-from spark_pulse.engines.base import EngineArtifact, EngineSpec
+from spark_pulse.engines.base import EngineArtifact, EngineError, EngineSpec
 from spark_pulse.mock import profiles
 from spark_pulse.mock.docker import MockDockerService
 from spark_pulse.tools import recipe_schema, recipe_sources
@@ -154,6 +154,24 @@ def test_the_pre_flight_blocks_with_the_reason(mac):
     assert report["verdict"] == "blocked"
     assert checks["image"]["status"] == "fail"
     assert TERMS in checks["image"]["observed"]
+
+
+@pytest.mark.parametrize(
+    ("engine", "model", "why"),
+    [("apple", "org/other", "has its model in it"), ("vllm", "", "no model")],
+)
+def test_an_engine_and_its_recipe_agree_on_the_model(mac, engine, model, why):
+    recipe = {**_payload(), "engine": engine, "model": model}
+    with pytest.raises(EngineError, match=why):
+        get_registry().engine(engine).render(recipe)
+
+
+def test_a_home_nobody_named_is_left_as_written(mac):
+    plan = _plan()
+    plan.head.container.env["CACHE"] = "~/cache"
+    assert lifecycle.start(plan, wait=True)["status"] == "running"
+    (run,) = mac.native_runs.values()
+    assert run["env"]["CACHE"] == "~/cache"
 
 
 def test_another_node_is_told_it_needs_a_mac(mac):

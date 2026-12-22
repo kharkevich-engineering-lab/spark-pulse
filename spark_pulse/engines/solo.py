@@ -131,6 +131,12 @@ class SoloEngine(Engine):
         resolved.setdefault("port", self.api_port())
 
         holds_its_own = self.spec.runtime.model_arg == NO_MODEL_ARG
+        named = model or recipe.get("model")
+        if holds_its_own and named and named != "unknown":
+            raise EngineError(
+                f"engine '{self.spec.key}' has its model in it and cannot serve "
+                f"'{named}'; its recipe says `model: none`"
+            )
         resolved_model = "" if holds_its_own else self._resolved_model(recipe, model)
         serve = self.spec.runtime.serve
         if not serve:

@@ -190,7 +190,7 @@ class EngineArtifact(BaseModel):
     system, served by the agent: ``entry`` names it, and there is nothing to
     fetch (#562).
 
-    An archive is what the agent's ``FetchArtifact`` takes, held to the rules it holds it to
+    An archive is held to the rules the agent's ``FetchArtifact`` holds it to
     (``agent/src/executor/artifacts.rs``), so an index cannot name a build a
     node would then refuse.
     """

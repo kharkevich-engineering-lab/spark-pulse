@@ -215,7 +215,9 @@ def launch(service: Any, plan_obj: state.DeployPlan, rank_plan: state.RankPlan) 
     if not engine.present:
         raise NativeRuntimeError(f"the engine is no longer on {where}")
     home, under_home, _rest = str(engine.path).rpartition(_ENGINES)
-    if not under_home and not is_system(plan_obj.artifact):
+    if is_system(plan_obj.artifact):
+        home = "~"  # its answer names no path, so nothing here can expand one
+    elif not under_home:
         raise NativeRuntimeError(f"{where} keeps its engines at {engine.path}")
     spec = rank_plan.container
     arguments = shlex.split(rank_plan.command)[1:]
