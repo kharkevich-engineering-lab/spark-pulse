@@ -37,6 +37,7 @@ import asyncio
 import hashlib
 import json
 import os
+import plistlib
 import re
 import shlex
 import tarfile
@@ -1552,6 +1553,51 @@ class SimulatedSession:
             path.write_text(text)
         return RunResult(0, text, "")
 
+    async def _cmd_shasum(self, parts, stdin, as_root) -> RunResult:
+        """``shasum -a 256 FILE``, which prints what ``sha256sum`` does."""
+        return await self._cmd_sha256sum(["sha256sum", parts[-1]], stdin, as_root)
+
+    async def _cmd_launchctl(self, parts, stdin, as_root) -> RunResult:
+        """``bootstrap``, ``bootout`` and ``print`` of the agent's own job."""
+        node = self.node
+        if node.system != "Darwin":
+            return RunResult(127, "", "launchctl: command not found")
+        label = "com.sparkpulse.agent"
+        verb, held = parts[1], node.units.get(label)
+        loaded = held is not None and held.enabled
+        if verb == "print":
+            if not loaded:
+                return RunResult(113, "", f'Could not find service "{label}"')
+            state = "running" if held.active else "not running"
+            return RunResult(0, f"{parts[2]} = {{\n\tstate = {state}\n}}\n", "")
+        if verb == "bootout":
+            if not loaded:
+                return RunResult(3, "", "Boot-out failed: 3: No such process")
+            await _stop_unit(held)
+            held.active = held.enabled = False
+            return RunResult(0, "", "")
+        if verb != "bootstrap" or loaded:
+            return RunResult(5, "", "Bootstrap failed: 5: Input/output error")
+        job = plistlib.loads(node.path(parts[3], self.user.name).read_bytes())
+        unit = node.units.setdefault(label, UnitState(label, scope="user"))
+        unit.enabled = unit.active = True
+        unit.exec_start = shlex.join(job["ProgramArguments"])
+        if not node.agent_dials_home:
+            return RunResult(0, "", "")
+        result = await self._agent(
+            [
+                *job["ProgramArguments"],
+                "--dir",
+                job["EnvironmentVariables"]["SPARK_PULSE_AGENT_DIR"],
+            ],
+            background=True,
+        )
+        if not result.ok:
+            unit.active = False
+        unit.task = getattr(self, "_last_task", None)
+        unit.session = getattr(self, "_last_session", None)
+        return RunResult(0, "", "")
+
     async def _start_unit(
         self, unit_name: str, scope: str, as_root: bool, *, restart: bool
     ) -> RunResult:
@@ -2193,10 +2239,15 @@ class _SimulatedInstaller:
             index += 1
         home = node.home(user.name)
         self.home = home
-        self.root = f"{home}/.local/share/spark-pulse/agent"
-        self.identity_dir = f"{home}/.local/share/spark-pulse/agent-identity"
+        self.mac = node.system == "Darwin"
+        data = f"{home}/.local/share/spark-pulse"
         self.unit_path = f"{home}/.config/systemd/user/spark-pulse-agent.service"
-        self.state_path = f"{home}/.local/share/spark-pulse/sudoers-dropins"
+        if self.mac:
+            data = f"{home}/Library/Application Support/spark-pulse"
+            self.unit_path = f"{home}/Library/LaunchAgents/com.sparkpulse.agent.plist"
+        self.root = f"{data}/agent"
+        self.identity_dir = f"{data}/agent-identity"
+        self.state_path = f"{data}/sudoers-dropins"
         self.steps: list[dict[str, str]] = []
         self.warnings: list[dict[str, str]] = []
         self.password = (
@@ -2394,8 +2445,11 @@ class _SimulatedInstaller:
                 "target": f"{self.root}/{release}/bin/spark-pulse-agent",
             }
         )
-        await self._shell(f"ln -sfn {release} {self.root}/current")
+        await self._shell(f"ln -sfn {release} {shlex.quote(self.root)}/current")
         self.steps.append({"action": "symlink", "target": f"{self.root}/current"})
+
+        if self.mac:
+            return await self._load_job(str(flags["control"]), node_id)
 
         text = agent_render.unit(
             user.name, self.home, flags["control"], flags["name"]
@@ -2432,6 +2486,37 @@ class _SimulatedInstaller:
             return self._result(
                 False,
                 f"could not start spark-pulse-agent.service: {started.stderr.strip()}",
+                node_id,
+            )
+        return self._result(True, node_id=node_id)
+
+    async def _load_job(self, control: str, node_id: str | None) -> RunResult:
+        """The launchd half: the property list, then ``launchctl``."""
+        plist = self.node.path(self.unit_path, self.user.name)
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        launcher = f"{self.root}/current/bin/spark-pulse-agent"
+        plist.write_bytes(
+            plistlib.dumps(
+                {
+                    "Label": "com.sparkpulse.agent",
+                    "ProgramArguments": [launcher, "--control", control],
+                    "EnvironmentVariables": {
+                        "SPARK_PULSE_AGENT_DIR": self.identity_dir
+                    },
+                    "LimitLoadToSessionType": "Background",
+                }
+            )
+        )
+        self.steps.append({"action": "write", "target": self.unit_path})
+        domain = f"user/{self.user.uid}"
+        await self._shell(f"launchctl bootout {domain}/com.sparkpulse.agent")
+        loaded = await self._shell(
+            f"launchctl bootstrap {domain} {shlex.quote(self.unit_path)}"
+        )
+        if not loaded.ok:
+            return self._result(
+                False,
+                f"could not start com.sparkpulse.agent: {loaded.stderr.strip()}",
                 node_id,
             )
         return self._result(True, node_id=node_id)
@@ -2478,21 +2563,24 @@ class _SimulatedInstaller:
                 return done()
             if user_install:
                 await self._shell(
-                    "systemctl --user disable --now spark-pulse-agent.service"
+                    f"launchctl bootout user/{user.uid}/com.sparkpulse.agent"
+                    if self.mac
+                    else "systemctl --user disable --now spark-pulse-agent.service"
                 )
                 for target in (self.unit_path, self.root):
                     self.steps.append({"action": "remove", "target": target})
                     await self.session._sequence(
-                        f"rm -rf {target}", None, as_root=False
+                        f"rm -rf {shlex.quote(target)}", None, as_root=False
                     )
-                await self._shell("systemctl --user daemon-reload")
+                if not self.mac:
+                    await self._shell("systemctl --user daemon-reload")
             if flags["remove_identity"] and identity_held:
                 self.steps.append({"action": "remove", "target": self.identity_dir})
                 await self.session._sequence(
-                    f"rm -rf {self.identity_dir}", None, as_root=False
+                    f"rm -rf {shlex.quote(self.identity_dir)}", None, as_root=False
                 )
                 removed_identity = True
-        if not (owed or flags["privileged_only"]):
+        if self.mac or not (owed or flags["privileged_only"]):
             return done()
 
         # /etc/sudoers.d is root's: this account knows only what the agent

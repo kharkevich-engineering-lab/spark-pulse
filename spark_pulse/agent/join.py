@@ -423,7 +423,9 @@ def join_command(
         _WORKDIR,
         f'curl -fsSL --retry 5 --retry-delay 2 "{base}/agent/bin?platform=$T"'
         " -o spark-pulse-agent",
-        'echo "$H  spark-pulse-agent" | sha256sum -c -',
+        # An older macOS has no ``sha256sum``; every macOS has ``shasum``.
+        'if command -v sha256sum >/dev/null; then S=sha256sum; else S="shasum -a 256"; fi',
+        'echo "$H  spark-pulse-agent" | $S -c -',
         "chmod +x spark-pulse-agent",
         (
             "./spark-pulse-agent install"
@@ -456,10 +458,10 @@ _WORKDIR = (
 )
 
 #: What ``uname -s``/``uname -m`` say on each target. The system is asked too:
-#: an Apple Silicon Mac says ``arm64``, as some Linux machines do. The Mac's own
-#: target is left out until its agent can install itself (#520), so the command
-#: refuses there instead of failing halfway.
+#: an Apple Silicon Mac says ``arm64``, as some Linux machines do. There is no
+#: agent for an Intel Mac, so the command refuses there.
 _PLATFORMS_OF = {
     "aarch64-unknown-linux-musl": ("Linux/aarch64", "Linux/arm64"),
     "x86_64-unknown-linux-musl": ("Linux/x86_64", "Linux/amd64"),
+    "aarch64-apple-darwin": ("Darwin/arm64",),
 }

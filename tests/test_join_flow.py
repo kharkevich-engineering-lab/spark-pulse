@@ -267,11 +267,11 @@ async def test_minting_returns_the_token_once_with_its_pin_and_command(client, r
     assert "install.sh" not in command and "sh spark-pulse-join" not in command
     assert "/agent/bin?platform=$T" in command
     assert "cd" * 32 in command  # the binary's hash, checked before it runs
-    assert "sha256sum -c -" in command
+    assert "| $S -c -" in command
     assert "aarch64-unknown-linux-musl=" + "ab" * 32 in command  # the bundle's
     assert "./spark-pulse-agent install --join" in command
     # The hash check comes before the binary runs.
-    assert command.index("sha256sum -c -") < command.index("./spark-pulse-agent")
+    assert command.index("| $S -c -") < command.index("./spark-pulse-agent")
     # A machine the command carries no hash for is refused by the command.
     assert "no agent is shipped for" in command
     # And the listener a join needs is open for it.
@@ -284,7 +284,7 @@ async def test_minting_returns_the_token_once_with_its_pin_and_command(client, r
         ("Linux", "aarch64", "aarch64-unknown-linux-musl"),
         ("Linux", "arm64", "aarch64-unknown-linux-musl"),
         ("Linux", "x86_64", "x86_64-unknown-linux-musl"),
-        ("Darwin", "arm64", ""),
+        ("Darwin", "arm64", "aarch64-apple-darwin"),
         ("Darwin", "x86_64", ""),
     ],
 )

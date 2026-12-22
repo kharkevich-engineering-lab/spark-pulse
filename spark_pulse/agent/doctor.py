@@ -1323,6 +1323,23 @@ async def _check_host_unit(
     report: DoctorReport,
 ) -> None:
     """The unit and lingering over SSH: the agent is down."""
+    if caps.is_mac:
+        printed = await session.run(paths.status_command, timeout=20)
+        running = printed.ok and "state = running" in printed.stdout
+        state = "running" if running else "loaded but not running"
+        report.add(
+            Finding("unit", "ok", f"{paths.unit_name} is running", "ssh")
+            if running
+            else Finding(
+                "unit",
+                "broken",
+                f"{paths.unit_name} is {state if printed.ok else 'not loaded'}",
+                channel="ssh",
+                verdict=NEEDS_HUMAN,
+                remedy="install the agent again from the node's page",
+            )
+        )
+        return
     unit = await session.run(
         f"{paths.systemctl} is-active {paths.unit_name}", timeout=20
     )

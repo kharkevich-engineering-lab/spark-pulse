@@ -55,10 +55,11 @@ The node dials the control plane by the control node's registry address (or the 
 A node can also be added by running one command on it, with no SSH login from the control plane. **Join a node** (Nodes, or `spark-pulse node join-token --name <name> [--ttl S] [--preapproved]`) mints a single-use **join token** and prints the command, with the token on its own line beside it:
 
 ```sh
-sh -c 'case "$(uname -m)" in aarch64|arm64) T=aarch64-unknown-linux-musl H=<sha256>;; … *) echo "no agent is shipped for $(uname -m)" >&2; false;; esac \
+sh -c 'case "$(uname -s)/$(uname -m)" in Linux/aarch64|Linux/arm64) T=aarch64-unknown-linux-musl H=<sha256>;; … *) echo "no agent is shipped for $(uname -s)/$(uname -m)" >&2; false;; esac \
   && <work in a fresh mktemp -d that runs files, removed on exit: $TMPDIR, else $XDG_RUNTIME_DIR, else ~/.cache> \
   && curl -fsSL --retry 5 --retry-delay 2 "http://<control>:8100/agent/bin?platform=$T" -o spark-pulse-agent \
-  && echo "$H  spark-pulse-agent" | sha256sum -c - && chmod +x spark-pulse-agent \
+  && <S is sha256sum, or shasum -a 256 where there is none> \
+  && echo "$H  spark-pulse-agent" | $S -c - && chmod +x spark-pulse-agent \
   && ./spark-pulse-agent install --join http://<control>:8100 --control … --enroll-target … \
        --pin <ca pin> --bundle-sha256 <target>=<sha256>,… --token-stdin'
 ```
@@ -67,7 +68,7 @@ sh -c 'case "$(uname -m)" in aarch64|arm64) T=aarch64-unknown-linux-musl H=<sha2
 
 Run it as the user the agent should run as. What makes this safe over plain HTTP:
 
-- The agent binary and the agent bundle are public (`GET /agent/bin?platform=<target>`, `GET /agent/bundle?platform=<target>`) and trusted **only** by the SHA-256 the command carries. A tampered binary fails `sha256sum -c` and is never run; a tampered bundle is refused before it is unpacked; a platform the command has no hash for is refused. There is no script: the binary installs itself (`spark-pulse-agent install --dry-run --json` shows every file and command first).
+- The agent binary and the agent bundle are public (`GET /agent/bin?platform=<target>`, `GET /agent/bundle?platform=<target>`) and trusted **only** by the SHA-256 the command carries. A tampered binary fails the checksum and is never run; a tampered bundle is refused before it is unpacked; a platform the command has no hash for is refused. There is no script: the binary installs itself (`spark-pulse-agent install --dry-run --json` shows every file and command first).
 - The **token is never in the printed command or on any command line** (an argument is readable by every user through `ps` and `/proc`, and `--token` is refused by name). It is typed at the prompt (no echo), or comes from the environment or a 0600 file, and is presented only on the enrolment listener, over TLS, after the agent has fetched the CA bundle from that listener (`Enrollment.GetTrustBundle`, which carries no token) and checked it against the pin. The token string itself is `sp-join-v1.<ca pin>.<secret>`, so it cannot be separated from its pin, and there is no flag to skip the check. A wrong pin aborts before the token is sent. The token is never on the web port, in a URL, a header or a body.
 - The control plane stores only the token's hash. It is single use, lasts 15 minutes by default (60 seconds to an hour), and is shown once.
 

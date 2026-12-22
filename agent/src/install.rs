@@ -33,7 +33,7 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::render::{self, UserLayout};
+use crate::render::{self, Platform, UserLayout};
 use crate::{enroll, executor, identity, session};
 
 /// The environment variable the join command passes the token through.
@@ -148,6 +148,7 @@ pub struct Account {
     pub group: String,
     pub uid: u32,
     pub home: String,
+    pub platform: Platform,
 }
 
 impl Account {
@@ -167,6 +168,7 @@ impl Account {
             group,
             uid,
             home,
+            platform: Platform::current(),
         })
     }
 
@@ -194,6 +196,7 @@ impl Account {
             group,
             uid,
             home,
+            platform: Platform::current(),
         })
     }
 }
@@ -650,6 +653,15 @@ pub fn target_for_arch(arch: &str) -> Option<&'static str> {
     }
 }
 
+/// The bundle target for this machine: a Mac's agent is built for Apple silicon.
+pub fn target_for(platform: Platform, arch: &str) -> Option<&'static str> {
+    match (platform, arch) {
+        (Platform::Linux, _) => target_for_arch(arch),
+        (Platform::Mac, "aarch64" | "arm64") => Some("aarch64-apple-darwin"),
+        (Platform::Mac, _) => None,
+    }
+}
+
 /// The SHA-256 the command carries for `target`: no hash, no install.
 pub fn expected_hash(pairs: &str, target: &str) -> Result<String> {
     let found = pairs
@@ -1096,6 +1108,9 @@ pub fn validate_install(args: &InstallArgs, account: &Account) -> Result<Checked
             bail!("no sudoers drop-in named {kind:?}; one of nmcli, memory, tuning");
         }
     }
+    if account.platform == Platform::Mac && args.sudoers_only {
+        bail!("a Mac's agent needs no sudoers drop-ins; there is nothing to write");
+    }
     let joining = args.join.is_some();
     // Enrolling is what --join does, and what an SSH install asks for by naming
     // the enrolment listener without a join: it lays out the binary it was
@@ -1134,7 +1149,7 @@ pub fn validate_install(args: &InstallArgs, account: &Account) -> Result<Checked
         if args.bundle_sha256.is_empty() {
             bail!("--bundle-sha256 is required: the bundle is trusted only by its hash");
         }
-        target = target_for_arch(std::env::consts::ARCH)
+        target = target_for(account.platform, std::env::consts::ARCH)
             .ok_or_else(|| anyhow!("no agent is shipped for {}", std::env::consts::ARCH))?;
         expected = expected_hash(&args.bundle_sha256, target)?;
     } else if !enrolling
@@ -1200,7 +1215,7 @@ async fn install_steps(
     let args = request.args;
     let account = &request.account;
     let checked = validate_install(args, account)?;
-    let layout = UserLayout::new(&account.home);
+    let layout = UserLayout::on(account.platform, &account.home);
     let joining = args.join.is_some();
     let enrolling = joining || !args.enroll_target.is_empty();
     let Checked {
@@ -1223,9 +1238,17 @@ async fn install_steps(
     // --sudoers and --helper write under /etc through sudo: find out it works
     // before the token is spent, not after.
     let mut sudoers = args.sudoers.clone();
-    if (!sudoers.is_empty() || args.helper) && !args.dry_run {
+    let mut helper = args.helper;
+    if account.platform == Platform::Mac && (helper || !sudoers.is_empty()) {
+        // One command is printed for every node, so a Mac may be handed flags
+        // that mean something on Linux only.
+        doer.say("the sudoers drop-ins and the helper are for Linux nodes; not installing them on this Mac");
+        sudoers.clear();
+        helper = false;
+    }
+    if (!sudoers.is_empty() || helper) && !args.dry_run {
         if let Err(why) = check_sudo(request.runner, doer.sudo_password.as_deref()) {
-            if args.helper {
+            if helper {
                 bail!(
                     "--helper needs sudo ({why}); drop the flag or fix sudo (nothing was enrolled)"
                 );
@@ -1269,7 +1292,7 @@ async fn install_steps(
                 bail!("the agent bundle is missing bin/spark-pulse-agent");
             }
             info = read_bundle_info(&unpacked)?;
-            if args.helper {
+            if helper {
                 // The bundle half of the helper install, read-only, while the
                 // token is still unspent: a bundle with no helper, a digest
                 // that does not match, or no units fails here and enrols
@@ -1281,7 +1304,7 @@ async fn install_steps(
         // The drop-ins are staged, checked and installed *now*, before the token
         // is spent. What follows the enrolment is the user's own, and the helper.
         place_dropins(doer, &work, &sudoers, account, false)?;
-        if args.helper {
+        if helper {
             doer.record(
                 "helper",
                 "the privileged helper (the agent's install-helper, after enrolment)",
@@ -1330,6 +1353,9 @@ async fn install_steps(
     let release_dir = root.join(&release);
     let mut fresh_release: Option<PathBuf> = None;
     doer.mkdir(&PathBuf::from(layout.unit_dir()), 0o755, false)?;
+    if let Some(logs) = layout.log_dir() {
+        doer.mkdir(&PathBuf::from(logs), 0o755, false)?;
+    }
     match &bundle {
         Some(data) => {
             doer.mkdir(&root, 0o755, false)?;
@@ -1356,7 +1382,7 @@ async fn install_steps(
     }
     let placed_and_pointed = (|| -> Result<()> {
         doer.symlink(&root.join("current"), &release)?;
-        let unit = render::unit(&layout, &control, &args.name)?;
+        let unit = render::service(&layout, &control, &args.name)?;
         doer.write(Path::new(&layout.unit_path()), unit.as_bytes(), 0o644)
     })();
     if let Err(error) = placed_and_pointed {
@@ -1368,7 +1394,7 @@ async fn install_steps(
         return Err(error);
     }
 
-    if let (true, Some(data)) = (args.helper && !args.dry_run, &bundle) {
+    if let (true, Some(data)) = (helper && !args.dry_run, &bundle) {
         // Whatever sudo cached when the token was spent may be gone: ask again
         // immediately before the last privileged step.
         if let Err(why) = check_sudo(request.runner, doer.sudo_password.as_deref()) {
@@ -1383,15 +1409,16 @@ async fn install_steps(
         run_helper(doer, &request.own_binary, &file, &expected, account)?;
     }
 
-    start_unit(doer, account)?;
+    match account.platform {
+        Platform::Linux => start_unit(doer, account)?,
+        Platform::Mac => start_job(doer, account, &layout)?,
+    }
+    let service = account.platform.service_name();
     if let Some(id) = node_id.as_deref() {
-        doer.say(&format!(
-            "enrolled as {id} and started {}",
-            render::UNIT_NAME
-        ));
+        doer.say(&format!("enrolled as {id} and started {service}"));
         doer.say("the node connects once admitted (immediately if the command was preapproved)");
     } else {
-        doer.say(&format!("installed and started {}", render::UNIT_NAME));
+        doer.say(&format!("installed and started {service}"));
     }
     Ok(())
 }
@@ -1484,8 +1511,18 @@ pub(crate) fn check_sudo(
         Err(_) => return Err("sudo is not installed".into()),
         // A password was given and sudo still said no: it is the password (or
         // the account's sudo rights), not a missing terminal.
-        Ok(_) if password.is_some() => {
-            return Err("sudo rejected the password given on stdin".into())
+        // sudo says which; with `-p ''` its stderr never holds the password.
+        Ok(outcome) if password.is_some() => {
+            let said = outcome
+                .stderr
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or_default();
+            return Err(match said {
+                "" => "sudo refused with the password given on stdin".into(),
+                said => format!("sudo refused with the password given on stdin: {said}"),
+            });
         }
         Ok(_) => {}
     }
@@ -1822,6 +1859,50 @@ fn start_unit(doer: &mut Doer<'_>, account: &Account) -> Result<()> {
     Ok(())
 }
 
+/// The launchd domain of a user, there with or without anybody logged in.
+fn launchd_domain(account: &Account) -> String {
+    format!("user/{}", account.uid)
+}
+
+/// Load a Mac's job, which also starts it. A job that is already loaded is
+/// taken out first: `bootstrap` refuses it, and `kickstart` alone would keep
+/// the definition launchd read before.
+fn start_job(doer: &mut Doer<'_>, account: &Account, layout: &UserLayout) -> Result<()> {
+    let domain = launchd_domain(account);
+    let job = format!("{domain}/{}", render::LAUNCHD_LABEL);
+    // Not loaded is the state wanted, so a refusal here is not a failure.
+    let _ = doer.run(argv(&["launchctl", "bootout", &job]));
+    // An agent told to stop is given time to, and `bootstrap` fails until the
+    // old job is gone.
+    let mut attempt = 0;
+    loop {
+        let loaded = doer.run(argv(&[
+            "launchctl",
+            "bootstrap",
+            &domain,
+            &layout.unit_path(),
+        ]))?;
+        if loaded.ok() || doer.dry_run {
+            return Ok(());
+        }
+        attempt += 1;
+        if attempt >= BOOTSTRAP_ATTEMPTS {
+            bail!(
+                "could not start {}: {}",
+                render::LAUNCHD_LABEL,
+                loaded.stderr.trim()
+            );
+        }
+        std::thread::sleep(BOOTSTRAP_PAUSE);
+    }
+}
+
+const BOOTSTRAP_ATTEMPTS: u32 = 35;
+#[cfg(not(test))]
+const BOOTSTRAP_PAUSE: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const BOOTSTRAP_PAUSE: Duration = Duration::from_millis(1);
+
 /// What `install-helper` would refuse about the bundle itself, without writing
 /// anything: the helper present and matching the digest the manifest names, the
 /// templates and units there, and the account one a unit can carry.
@@ -2113,12 +2194,14 @@ fn uninstall_steps(
     if !is_root {
         validate_account(account)?;
     }
-    let layout = UserLayout::new(&account.home);
+    let layout = UserLayout::on(account.platform, &account.home);
     let unit_path = PathBuf::from(layout.unit_path());
     let root = PathBuf::from(layout.install_root());
     let identity_dir = PathBuf::from(layout.identity_dir());
-    let system = doer.runner.presence(Path::new(SYSTEM_UNIT)) == Presence::Present
-        || doer.runner.presence(Path::new(SYSTEM_ROOT)) == Presence::Present;
+    let mac = account.platform == Platform::Mac;
+    let system = !mac
+        && (doer.runner.presence(Path::new(SYSTEM_UNIT)) == Presence::Present
+            || doer.runner.presence(Path::new(SYSTEM_ROOT)) == Presence::Present);
     let user_install = !is_root && (unit_path.exists() || root.exists());
     findings.found = user_install || system;
     if !is_root {
@@ -2140,23 +2223,33 @@ fn uninstall_steps(
             return Ok(());
         }
         if user_install {
-            let runtime = std::env::var("XDG_RUNTIME_DIR")
-                .ok()
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| format!("/run/user/{}", account.uid));
-            if !doer.dry_run {
-                std::env::set_var("XDG_RUNTIME_DIR", &runtime);
+            if mac {
+                let job = format!("{}/{}", launchd_domain(account), render::LAUNCHD_LABEL);
+                // A job that is not loaded fails `bootout`: that is the state wanted.
+                let _ = doer.run(argv(&["launchctl", "bootout", &job]));
+                doer.remove(&unit_path)?;
+                if let Some(logs) = layout.log_dir() {
+                    doer.remove(Path::new(&logs))?;
+                }
+            } else {
+                let runtime = std::env::var("XDG_RUNTIME_DIR")
+                    .ok()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| format!("/run/user/{}", account.uid));
+                if !doer.dry_run {
+                    std::env::set_var("XDG_RUNTIME_DIR", &runtime);
+                }
+                // A unit that is not loaded fails `disable`: that is the state wanted.
+                let _ = doer.run(argv(&[
+                    "systemctl",
+                    "--user",
+                    "disable",
+                    "--now",
+                    render::UNIT_NAME,
+                ]));
+                doer.remove(&unit_path)?;
+                let _ = doer.run(argv(&["systemctl", "--user", "daemon-reload"]));
             }
-            // A unit that is not loaded fails `disable`: that is the state wanted.
-            let _ = doer.run(argv(&[
-                "systemctl",
-                "--user",
-                "disable",
-                "--now",
-                render::UNIT_NAME,
-            ]));
-            doer.remove(&unit_path)?;
-            let _ = doer.run(argv(&["systemctl", "--user", "daemon-reload"]));
             doer.remove(&root)?;
             doer.say(&format!(
                 "removed {} and {}",
@@ -2178,7 +2271,8 @@ fn uninstall_steps(
             ));
         }
     }
-    if !(owed || args.privileged_only) {
+    // Nothing on a Mac was installed as root.
+    if mac || !(owed || args.privileged_only) {
         return Ok(());
     }
 
@@ -2456,7 +2550,10 @@ mod tests {
     fn a_refused_password_is_said_to_be_refused_not_a_missing_terminal() {
         let sudo = Fake::new(&["sudo"]);
         let why = check_sudo(&sudo, Some("wrong")).unwrap_err();
-        assert_eq!(why, "sudo rejected the password given on stdin");
+        assert_eq!(
+            why,
+            "sudo refused with the password given on stdin: no good"
+        );
         assert_eq!(sudo.calls(), vec!["sudo -S -p  true".to_string()]);
     }
 
@@ -2583,6 +2680,7 @@ mod tests {
             group: "spark".into(),
             uid: 1000,
             home: home.display().to_string(),
+            platform: Platform::Linux,
         }
     }
 
@@ -2603,6 +2701,98 @@ mod tests {
             control: &NoControl,
         })
         .await
+    }
+
+    fn mac(home: &Path) -> Account {
+        Account {
+            platform: Platform::Mac,
+            ..account(home)
+        }
+    }
+
+    async fn run_on_mac(args: &InstallArgs, home: &Path, runner: &Fake) -> Report {
+        let binary = home.join("agent-bin");
+        std::fs::write(&binary, b"binary").unwrap();
+        install(Install {
+            args,
+            account: mac(home),
+            runner,
+            own_binary: binary,
+            token: None,
+            sudo_password: None,
+            control: &NoControl,
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_mac_gets_a_launchd_job_and_nothing_that_needs_root() {
+        let home = tempfile::tempdir().unwrap();
+        // The flags of the one command printed for every node.
+        let mut a = args(&["--control", "10.0.0.1:8110", "--sudoers", "nmcli,memory"]);
+        quiet(&mut a);
+        let fake = Fake::new(&["bootout"]);
+        let report = run_on_mac(&a, home.path(), &fake).await;
+        assert!(report.ok, "{:?}", report.error);
+        let plist = home
+            .path()
+            .join("Library/LaunchAgents/com.sparkpulse.agent.plist");
+        assert_eq!(
+            fake.calls(),
+            vec![
+                "launchctl bootout user/1000/com.sparkpulse.agent".to_string(),
+                format!("launchctl bootstrap user/1000 {}", plist.display()),
+            ]
+        );
+        assert!(plist.is_file());
+        assert!(home.path().join("Library/Logs/spark-pulse").is_dir());
+        assert!(home
+            .path()
+            .join("Library/Application Support/spark-pulse/agent/current/bin/spark-pulse-agent")
+            .is_file());
+        assert!(!home.path().join(".config").exists());
+    }
+
+    #[tokio::test]
+    async fn a_job_launchd_never_loads_fails_the_install_with_its_reason() {
+        let home = tempfile::tempdir().unwrap();
+        let mut a = args(&["--control", "10.0.0.1:8110"]);
+        quiet(&mut a);
+        let report = run_on_mac(&a, home.path(), &Fake::new(&["bootstrap"])).await;
+        assert!(!report.ok);
+        assert_eq!(
+            report.error.as_deref(),
+            Some("could not start com.sparkpulse.agent: no good")
+        );
+    }
+
+    #[tokio::test]
+    async fn uninstall_on_a_mac_takes_the_job_out_and_keeps_the_identity() {
+        let home = tempfile::tempdir().unwrap();
+        let mut a = args(&["--control", "10.0.0.1:8110"]);
+        quiet(&mut a);
+        run_on_mac(&a, home.path(), &Fake::new(&[])).await;
+        let layout = UserLayout::on(Platform::Mac, &home.path().display().to_string());
+        std::fs::create_dir_all(layout.identity_dir()).unwrap();
+        let fake = Fake::new(&[]);
+        let asked = UninstallArgs {
+            remove_identity: false,
+            sudo_password_stdin: false,
+            privileged_only: false,
+            dry_run: false,
+            json: true,
+        };
+        let report = uninstall(&asked, &mac(home.path()), &fake, None);
+        assert!(report.ok, "{:?}", report.error);
+        assert_eq!(report.found, Some(true));
+        assert_eq!(report.sudo_pending, Some(false));
+        assert_eq!(
+            fake.calls(),
+            vec!["launchctl bootout user/1000/com.sparkpulse.agent".to_string()]
+        );
+        assert!(!Path::new(&layout.unit_path()).exists());
+        assert!(!Path::new(&layout.install_root()).exists());
+        assert!(Path::new(&layout.identity_dir()).is_dir());
     }
 
     #[test]
@@ -2900,6 +3090,11 @@ mod tests {
         )
         .is_err());
         assert_eq!(target_for_arch("riscv64"), None);
+        assert_eq!(
+            target_for(Platform::Mac, "aarch64"),
+            Some("aarch64-apple-darwin")
+        );
+        assert_eq!(target_for(Platform::Mac, "x86_64"), None, "no Intel build");
         assert_eq!(target_for_arch("arm64"), Some("aarch64-unknown-linux-musl"));
     }
 

@@ -65,6 +65,17 @@ def _scope_of(reads: Reads) -> str:
 
 
 def evaluate_unit(reads: Reads, ctx: CheckContext) -> Finding:
+    if job := reads.text("launchd_job"):
+        # A Mac's agent answers for its launchd job, not for a systemd unit.
+        if reads.flag("launchd_running"):
+            return Finding("unit", "ok", f"{job} is running")
+        return Finding(
+            "unit",
+            "broken",
+            f"{job} is not loaded in launchd, so nothing restarts this agent",
+            verdict=NEEDS_HUMAN,
+            remedy="install the agent again from the node's page",
+        )
     scope = _scope_of(reads)
     active = reads.text(f"{scope}_active")
     enabled = reads.text(f"{scope}_enabled")
@@ -349,6 +360,12 @@ def evaluate_agent_privilege(reads: Reads, ctx: CheckContext) -> Finding:
     )
 
 
+def _on_mac(ctx: CheckContext) -> bool:
+    from spark_pulse import tools
+
+    return tools.node_facts.facts_are_mac(ctx.facts)
+
+
 NODE_CHECKS: tuple[Check, ...] = (
     Check(
         "unit",
@@ -364,7 +381,8 @@ NODE_CHECKS: tuple[Check, ...] = (
         "light",
         "linger",
         evaluate_linger,
-        applies=lambda ctx: not ctx.control_node,
+        # launchd keeps a Mac's job loaded with nobody logged in.
+        applies=lambda ctx: not ctx.control_node and not _on_mac(ctx),
     ),
     Check(
         "docker-socket",

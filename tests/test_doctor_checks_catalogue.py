@@ -3,6 +3,7 @@ to a node as a command line, and the fleet and helper rules. Pure — nothing he
 touches a node."""
 
 from __future__ import annotations
+from types import SimpleNamespace
 
 from spark_pulse.agent import diagnosis
 from spark_pulse.agent import doctor_checks as dc
@@ -148,6 +149,25 @@ def test_a_fleet_check_over_a_pair_attaches_a_finding_to_each_node_it_concerns()
 
 def _linger(**values):
     return Reads(values={"user": "alex", **values})
+
+
+def test_a_macs_unit_is_its_launchd_job_and_it_has_no_lingering():
+    check = dc.check_for("unit")
+
+    def judged(running):
+        reads = Reads(
+            values={"launchd_job": "com.sparkpulse.agent", "launchd_running": running}
+        )
+        return dc.evaluate_reads(check, reads, CheckContext(), channel="agent")
+
+    assert judged(True).ok
+    assert judged(False).status == "broken"
+    assert "systemctl" not in (judged(False).remedy or "")
+    linger = dc.check_for("linger")
+    assert not linger.applies(
+        CheckContext(facts=SimpleNamespace(platform="darwin/arm64"))
+    )
+    assert linger.applies(CheckContext(facts=SimpleNamespace(platform="linux/arm64")))
 
 
 def test_an_unreadable_linger_is_unknown_not_a_fault():
