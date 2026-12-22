@@ -5182,8 +5182,12 @@ class TestTheRunsFilesAreCopiedToItsNodesFirst:
     def test_a_node_slow_to_say_what_it_holds_does_not_hold_up_the_create(
         self, native, fleet
     ):
+        create_returned = threading.Event()
+        answered_after_it = []
+
         def _slow(_plan):
-            time.sleep(0.5)
+            # Bounded, so a create that does wait fails here and does not hang.
+            answered_after_it.append(create_returned.wait(10))
             return [], []
 
         with (
@@ -5191,12 +5195,11 @@ class TestTheRunsFilesAreCopiedToItsNodesFirst:
             patch.object(docker_lifecycle, "ASK_NODES_SECONDS", 0.05),
             patch.object(docker_replication, "needed", side_effect=_slow),
         ):
-            began = time.monotonic()
             record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
-            returned_after = time.monotonic() - began
+            create_returned.set()
             settled = _settled(record["id"], ("running", "error", "stopped"))
 
-        assert returned_after < 0.4
+        assert answered_after_it == [True]
         # The start moved to the background and took the answer there.
         assert record["status"] == "pulling"
         assert settled["status"] == "running"
