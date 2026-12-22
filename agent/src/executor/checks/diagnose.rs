@@ -2701,6 +2701,31 @@ mod tests {
     }
 
     #[test]
+    fn a_macs_read_leaves_out_what_it_could_not_read() {
+        let root = scratch("mac");
+        let has_sleep = |f: &CheckFinding| f.readings.iter().any(|r| r.name == "sleep_minutes");
+        let read = Table::new(&[("pmset -g", 0, " sleep 10\n", "")]);
+        assert_eq!(
+            int_of(&ask(&root, &read, "mac", |_| {})[0], "sleep_minutes"),
+            10
+        );
+        for exec in [
+            Table::new(&[("pmset -g", 1, " sleep 10\n", "no")]),
+            Table::new(&[]),
+        ] {
+            let found = &ask(&root, &exec, "mac", |_| {})[0];
+            assert!(!has_sleep(found));
+            // Only a Mac has the other two readings.
+            if cfg!(target_os = "macos") {
+                assert!(int_of(found, "pressure_level") > 0);
+                assert!((0..=100).contains(&int_of(found, "available_percent")));
+            } else {
+                assert_eq!(found.reason_code, "unmeasured");
+            }
+        }
+    }
+
+    #[test]
     fn the_unit_is_read_under_both_managers() {
         let exec = Table::new(&[
             (
