@@ -285,6 +285,7 @@ pub fn create_config(
 /// `test_agent_rust_interop.py` hold the two agents to that shared contract;
 /// callers confirm removal via `get_container_status`, not this bool.
 pub async fn stop_container(docker: &Docker, name: &str, timeout: Option<i32>) -> bool {
+    super::engine_stop::release_gpu(docker, name).await;
     let options = StopContainerOptionsBuilder::default()
         .t(timeout.unwrap_or(30))
         .build();
