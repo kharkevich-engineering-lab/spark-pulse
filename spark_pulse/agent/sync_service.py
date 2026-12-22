@@ -491,7 +491,9 @@ class AgentNodeService:
         sha256: str,
         size_bytes: int,
         entry: str,
-        **kwargs: Any,
+        *,
+        progress: Any | None = None,
+        cancel: Any | None = None,
     ) -> Any:
         """Bring an engine archive to the node, unless it is there.
 
@@ -501,7 +503,7 @@ class AgentNodeService:
 
         return self._run(
             self.ops.fetch_artifact(
-                name, url, sha256, size_bytes, entry, timeout=DOWNLOAD_TIMEOUT, **kwargs
+                name, url, sha256, size_bytes, entry, progress=progress, cancel=cancel
             ),
             timeout=DOWNLOAD_TIMEOUT,
         )

@@ -105,6 +105,9 @@ def test_a_simulated_mac_runs_only_an_engine_it_holds(mac):
     assert seen[-1]["bytes_done"] == 7
     assert mac.get_artifact("llama-cpp", SHA, ENTRY).path == engine
 
+    # Another program of the same archive takes nothing from the first.
+    mac.fetch_artifact("llama-cpp", URL, SHA, 7, "llama/llama-bench")
+
     info = mac.run_native("r1", [engine, "-m", "x"], {}, METADATA)
     assert info.status == "running"
     assert [r.name for r in mac.list_native(info.labels)] == ["r1"]

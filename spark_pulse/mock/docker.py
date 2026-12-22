@@ -586,9 +586,9 @@ class MockDockerService(DockerService):
         self.terminated: list[tuple[int, bool]] = []
         self.fabric_applied: list = []
         #: A Mac's runs (#524), by name, and the engine archives it holds
-        #: (#525): ``(name, sha256)`` -> the program's path in the archive.
+        #: (#525): ``(name, sha256)`` -> the programs asked for in the archive.
         self.native_runs: dict[str, dict[str, Any]] = {}
-        self.artifacts: dict[tuple[str, str], str] = {}
+        self.artifacts: dict[tuple[str, str], set[str]] = {}
         #: One entry per compaction asked of this node (its ``drop_caches``).
         self.compactions: list[bool] = []
         #: Per-unit overrides of the profile's helper state (#249): unit name ->
@@ -1674,7 +1674,11 @@ class MockDockerService(DockerService):
         """Start an engine this node holds; anything else is refused."""
         self._mac_only()
         argv = [str(arg) for arg in argv]
-        installed = {self._program(key, entry) for key, entry in self.artifacts.items()}
+        installed = {
+            self._program(key, entry)
+            for key, entries in self.artifacts.items()
+            for entry in entries
+        }
         if not argv or argv[0] not in installed:
             raise self._refuse_native(
                 "ValueError", "the program is not an installed engine"
@@ -1764,7 +1768,7 @@ class MockDockerService(DockerService):
         from spark_pulse.agent import agent_pb2 as pb
 
         self._mac_only()
-        if self.artifacts.get((name, sha256)) != entry:
+        if entry not in self.artifacts.get((name, sha256), ()):
             return pb.ArtifactRef()
         return pb.ArtifactRef(present=True, path=self._program((name, sha256), entry))
 
@@ -1775,7 +1779,9 @@ class MockDockerService(DockerService):
         sha256: str,
         size_bytes: int,
         entry: str,
-        **kwargs: Any,
+        *,
+        progress: Any | None = None,
+        cancel: Any | None = None,
     ) -> Any:
         """Land an engine archive, with the refusals that need no bytes."""
         self._mac_only()
@@ -1783,7 +1789,6 @@ class MockDockerService(DockerService):
             raise self._refuse_native("ValueError", "an engine is fetched over https")
         if size_bytes <= 0:
             raise self._refuse_native("ValueError", "the artifact's size is not given")
-        cancel, progress = kwargs.get("cancel"), kwargs.get("progress")
         if cancel is not None and cancel():
             raise self._refuse_native("DownloadCancelled", "the download was cancelled")
         if (name, sha256) not in self.artifacts and progress is not None:
@@ -1796,7 +1801,7 @@ class MockDockerService(DockerService):
                     "bytes_total": size_bytes,
                 }
             )
-        self.artifacts[(name, sha256)] = entry
+        self.artifacts.setdefault((name, sha256), set()).add(entry)
         return self.get_artifact(name, sha256, entry)
 
     def serve_snapshot(
