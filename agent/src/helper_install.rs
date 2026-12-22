@@ -1360,7 +1360,7 @@ impl<'a> Installer<'a> {
     /// Put the previous config, units, version record and link back. A file
     /// that will not go back does not stop the rest: every error is collected,
     /// and `daemon-reload` and the link always follow.
-    fn restore(&mut self, previous: &Previous) -> Result<()> {
+    fn restore(&mut self, plan: &Plan, previous: &Previous) -> Result<()> {
         let mut errors: Vec<String> = Vec::new();
         for (path, bytes) in &previous.files {
             match bytes {
@@ -1381,10 +1381,7 @@ impl<'a> Installer<'a> {
                 }
             }
         }
-        if !previous
-            .files
-            .contains_key(&format!("{MAC_UNIT_DIR}/{MAC_PLIST}"))
-        {
+        if plan.platform == Platform::Linux {
             self.systemctl_best_effort(&["daemon-reload"]);
         }
         if let Err(error) = self.point_link(
@@ -1409,7 +1406,7 @@ impl<'a> Installer<'a> {
         if previous.link.is_empty() {
             return "the files were left in place, with the helper disabled".to_string();
         }
-        let restored = self.restore(previous);
+        let restored = self.restore(plan, previous);
         match restored {
             Ok(()) => {
                 // The failed version's binary goes, unless it is the one that
@@ -1779,7 +1776,7 @@ impl<'a> Installer<'a> {
             } else {
                 // Everything the previous helper had goes back before anything
                 // stops: never leave the new, unchecked one reachable.
-                match self.restore(&previous) {
+                match self.restore(&plan, &previous) {
                     Ok(()) => format!(
                         "{said}; the previous files and link ({}) were restored and the helper left disabled",
                         facts.link
