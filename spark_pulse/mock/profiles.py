@@ -612,7 +612,8 @@ FLEETS: dict[str, tuple[tuple[str, str, bool, bool], ...]] = {
     ),
 }
 
-#: The machines of a fleet that are not the default one, by address.
+#: The machines of a fleet that are not the default one, by address. They stay
+#: what they are whatever ``SPARK_PULSE_SIM_PROFILE`` says the others are.
 FLEET_PROFILES: dict[str, dict[str, NodeProfile]] = {
     "mixed-mac": {"10.0.0.21": MAC_MINI_M6},
 }

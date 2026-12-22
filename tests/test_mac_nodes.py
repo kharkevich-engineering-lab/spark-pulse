@@ -118,7 +118,7 @@ def mixed(monkeypatch):
     monkeypatch.setenv("SPARK_PULSE_SIM_FLEET", "mixed-mac")
     mock_registry.reset()
     yield next(n for n in tools.node_registry.list_nodes() if n.name == "mac-mini")
-    monkeypatch.undo()
+    monkeypatch.delenv("SPARK_PULSE_SIM_FLEET")
     mock_registry.reset()
 
 
