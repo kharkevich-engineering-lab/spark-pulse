@@ -84,10 +84,11 @@ type TabId = (typeof TABS)[number]["id"];
 
 const isTabId = (v: string): v is TabId => TABS.some((t) => t.id === v);
 
-/** Where the operator was last looking, so a save does not send them back to
- *  the first tab. Per-browser and disposable — a lost value costs one click. */
 /** How long "Saved" stays on screen. */
 const SAID_FOR_MS = 3000;
+
+/** Where the operator was last looking, so a save does not send them back to
+ *  the first tab. Per-browser and disposable — a lost value costs one click. */
 const TAB_STORAGE_KEY = "spark-pulse:settings-tab";
 
 function storedTab(): TabId | null {
@@ -376,6 +377,7 @@ export default function SettingsPage() {
 
   const handleSave = async () => {
     setSaving(true);
+    setSaved(false);
     setSaveError(null);
     try {
       if (settingsDirty) await updateSettings(form as Parameters<typeof updateSettings>[0]);
@@ -393,6 +395,7 @@ export default function SettingsPage() {
 
   const handleSaveToken = async () => {
     setSavingToken(true);
+    setSavedToken(false);
     setTokenError(null);
     try {
       await saveSecrets({ hf_token: hfToken });
