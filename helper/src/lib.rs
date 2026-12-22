@@ -5,7 +5,7 @@
 //! `serve` and `actions` are the two root services (#248): a typed protocol over
 //! a unix socket, a closed catalogue of actions, and nothing a caller can use to
 //! name a path or a command. `gpu-sensor` is the unprivileged NVML reader the
-//! agent supervises (#251).
+//! agent supervises (#251), and `gpu-settle` what it runs after a stop (#545).
 
 pub mod catalogue;
 pub mod client;
@@ -20,6 +20,7 @@ pub mod repairs;
 pub mod sensor;
 pub mod server;
 pub mod services;
+pub mod settle;
 pub mod trust;
 pub mod tunings;
 pub mod units;
@@ -45,7 +46,7 @@ pub fn version_line() -> String {
     format!("spark-pulse-helper {VERSION}")
 }
 
-const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | caches | list-actions --json | dry-run <name> [--infiniband-dir D] [--nmcli P] | hello <socket> | trust-status | gpu-sensor";
+const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | caches | list-actions --json | dry-run <name> [--infiniband-dir D] [--nmcli P] | hello <socket> | trust-status | gpu-sensor | gpu-settle";
 
 /// Run one invocation; returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
@@ -82,6 +83,13 @@ pub fn run(args: &[String]) -> i32 {
             None => usage(),
         },
         Some("gpu-sensor") => sensor::run_sensor(),
+        Some("gpu-settle") => match settle::settle() {
+            Ok(_) => 0,
+            Err(why) => {
+                eprintln!("{why}");
+                1
+            }
+        },
         Some(other) => {
             eprintln!("spark-pulse-helper: unknown argument {other:?}");
             usage()
