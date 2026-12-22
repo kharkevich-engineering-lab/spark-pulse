@@ -27,6 +27,8 @@ BACKEND_NAME = "launchd"
 #: Where the agent keeps engines, under the home of the user it runs as. The
 #: path it answers for an engine is the one place that home is told.
 _ENGINES = "/Library/Caches/spark-pulse/engines/"
+#: The same folder as a node expands it, for asking what room there is.
+ENGINES_ON_NODE = "~" + _ENGINES.rstrip("/")
 
 
 #: The container's home where a path starts, with or without more after it.
@@ -37,6 +39,16 @@ _CONTAINER_HOME = re.compile(
 
 def _name(plan_obj: state.DeployPlan) -> str:
     return f"{plan_obj.engine}-{plan_obj.variant}"
+
+
+def installed_for(service: Any, plan: dict[str, Any]) -> Any:
+    """:func:`installed`, asked with a serialised plan (the pre-flight's)."""
+    artifact = plan["artifact"]
+    return service.get_artifact(
+        f"{plan['engine']}-{plan['variant']}",
+        str(artifact["sha256"]),
+        str(artifact["entry"]),
+    )
 
 
 def installed(service: Any, plan_obj: state.DeployPlan) -> Any:

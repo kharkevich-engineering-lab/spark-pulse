@@ -97,14 +97,31 @@ impl Host {
         })
     }
 
-    /// `/proc/meminfo`, or `None` when it cannot be read.
+    /// `/proc/meminfo`, or on a Mac the kernel's own count; `None` when it
+    /// cannot be read.
     pub fn meminfo(&self) -> Option<MemInfo> {
+        #[cfg(target_os = "macos")]
+        if self.is_real() {
+            return crate::macos::memory().map(|memory| MemInfo {
+                total: memory.total,
+                available: Some(memory.total.saturating_sub(memory.used)),
+            });
+        }
         parse_meminfo(&self.read("/proc/meminfo")?)
     }
 
-    /// Every TCP port something listens on, from `/proc/net/tcp` and `tcp6`.
-    /// `None` when neither table can be read.
+    #[cfg(target_os = "macos")]
+    fn is_real(&self) -> bool {
+        self.root == Path::new("/")
+    }
+
+    /// Every TCP port something listens on, from `/proc/net/tcp` and `tcp6`, or
+    /// on a Mac from `netstat`. `None` when they cannot be read.
     pub fn listening_ports(&self) -> Option<BTreeSet<u16>> {
+        #[cfg(target_os = "macos")]
+        if self.is_real() {
+            return netstat_ports();
+        }
         let v4 = self.read("/proc/net/tcp");
         let v6 = self.read("/proc/net/tcp6");
         if v4.is_none() && v6.is_none() {
@@ -398,6 +415,34 @@ pub fn parse_listening(table: &str) -> BTreeSet<u16> {
     ports
 }
 
+/// What `netstat` may take; it answers in milliseconds.
+#[cfg(target_os = "macos")]
+const NETSTAT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The kernel's socket table, which macOS shows any user through `netstat`.
+#[cfg(target_os = "macos")]
+fn netstat_ports() -> Option<BTreeSet<u16>> {
+    let mut command = Command::new("/usr/sbin/netstat");
+    command.args(["-an", "-p", "tcp"]);
+    let output = bounded::run(command, NETSTAT_TIMEOUT).ok()?;
+    output
+        .status
+        .is_some_and(|status| status.success())
+        .then(|| parse_netstat(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The ports in LISTEN state out of `netstat -an -p tcp`: the local address is
+/// the fourth column, its port after the last dot.
+pub fn parse_netstat(table: &str) -> BTreeSet<u16> {
+    table
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .filter(|fields| fields.get(5) == Some(&"LISTEN"))
+        .filter_map(|fields| fields[3].rsplit_once('.')?.1.parse().ok())
+        .filter(|port| *port > 0)
+        .collect()
+}
+
 // ── The GPU ──────────────────────────────────────────────────────────────────
 
 /// One row of `nvidia-smi --query-gpu`.
@@ -419,8 +464,22 @@ pub struct GpuRead {
     pub gpus: Vec<Gpu>,
 }
 
-/// Run `nvidia-smi --query-gpu … --format=csv` directly (no shell).
+/// The Mac's own GPU, whose memory is the host's; elsewhere run `nvidia-smi
+/// --query-gpu … --format=csv` directly (no shell).
 pub fn read_gpus() -> GpuRead {
+    #[cfg(target_os = "macos")]
+    if let Some(gpu) = crate::macos::gpu() {
+        return GpuRead {
+            ok: true,
+            message: String::new(),
+            gpus: vec![Gpu {
+                index: 0,
+                name: gpu.model,
+                memory_total_mib: None,
+                memory_free_mib: None,
+            }],
+        };
+    }
     let mut command = Command::new("nvidia-smi");
     command.args([
         "--query-gpu=index,name,memory.total,memory.free",
@@ -894,6 +953,30 @@ mod tests {
             ports.iter().copied().collect::<Vec<_>>(),
             vec![22, 5000, 8036]
         );
+    }
+
+    #[test]
+    fn it_reads_listening_ports_from_a_macs_netstat() {
+        let table = "Active Internet connections (including servers)\n\
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)    \n\
+tcp4       0      0  192.168.1.9.22         192.168.1.4.50122      ESTABLISHED\n\
+tcp46      0      0  *.3283                 *.*                    LISTEN     \n\
+tcp6       0      0  fe80::1%lo0.8080       *.*                    LISTEN     \n\
+tcp4       0      0  127.0.0.1.8000         *.*                    LISTEN     \n\
+tcp4       0      0  *.*                    *.*                    CLOSED     \n";
+        let ports: Vec<u16> = parse_netstat(table).into_iter().collect();
+        assert_eq!(ports, vec![3283, 8000, 8080]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn this_mac_answers_for_itself() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = Host::real();
+        let ports = host.listening_ports().expect("netstat answers");
+        assert!(ports.contains(&listener.local_addr().unwrap().port()));
+        let memory = host.meminfo().expect("the kernel answers");
+        assert!(memory.available.unwrap() <= memory.total);
     }
 
     #[test]

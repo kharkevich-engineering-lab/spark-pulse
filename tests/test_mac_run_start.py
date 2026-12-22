@@ -127,3 +127,47 @@ def test_the_macs_home_is_put_where_the_home_is_named():
     for other in ("/home/sparky/a", "/mnt/home/spark/a", "/home/spark.old"):
         assert launch._at_home(other) == other
     assert launch._expanded("~/", home) == "/Users/me/"
+
+
+def _preflight(mac, **changes):
+    plan = {**_plan().to_dict(), **changes}
+    return tools.preflight.run(plan=plan, services=lambda _node: mac)
+
+
+def _by_id(report):
+    return {check["id"]: check for check in report["checks"]}
+
+
+def test_the_preflight_judges_a_mac_as_a_mac(mac):
+    report = _preflight(mac)
+    checks = _by_id(report)
+    assert report["blocking"] == []
+    # Nothing a Mac has not got is asked about.
+    assert not {"docker", "nvidia_toolkit", "fabric", "memory_shape"} & set(checks)
+    assert checks["gpu"]["status"] == "pass"
+    assert "Apple M6" in checks["gpu"]["observed"]
+    assert checks["image"]["title"] == "Engine"
+    assert checks["image"]["delay_bytes"] == _plan().artifact["size"]
+    said = str([(c["observed"], c["remedy"]) for c in report["checks"]])
+    assert "nvidia-smi" not in said and "container" not in said
+
+
+def test_the_preflight_sees_an_engine_that_is_there(mac):
+    launch.fetch(mac, _plan(), MAC)
+    assert _by_id(_preflight(mac))["image"]["status"] == "pass"
+
+
+def test_a_mac_whose_agent_cannot_say_is_not_blocked(mac, monkeypatch):
+    def refuse(*_a, **_kw):
+        raise NodeOperationError(MAC, "Unsupported", "command carries no op")
+
+    plan = _plan()
+    monkeypatch.setattr(mac, "get_artifact", refuse)
+    report = tools.preflight.run(plan=plan.to_dict(), services=lambda _node: mac)
+    engine = _by_id(report)["image"]
+    assert engine["status"] == "warn" and "carries no op" in engine["observed"]
+
+
+def test_a_mac_with_a_busy_port_is_blocked(mac):
+    busy = tools.preflight.SIM_LISTENING_PORTS[0]
+    assert _by_id(_preflight(mac, port=busy))["ports"]["status"] == "fail"
