@@ -127,7 +127,8 @@ pub fn publish_digest(unit: Unit, dir: &Path) {
 
 /// The digest of the binary this process runs. Linux keeps that file readable
 /// after it is replaced; a Mac has only its path, so there `serve` asks for
-/// this first thing, before an update can put another file at it.
+/// this first thing, which leaves an update only the moment of the start to
+/// put another file there. Empty, and logged, when it cannot be read.
 pub(crate) fn executable_sha256() -> &'static str {
     static DIGEST: OnceLock<String> = OnceLock::new();
     DIGEST.get_or_init(|| {
@@ -137,6 +138,7 @@ pub(crate) fn executable_sha256() -> &'static str {
         #[cfg(not(target_os = "macos"))]
         let bytes = std::fs::read("/proc/self/exe");
         bytes
+            .inspect_err(|e| eprintln!("spark-pulse-helper: cannot read its own binary: {e}"))
             .map(|bytes| {
                 Sha256::digest(bytes)
                     .iter()
@@ -308,7 +310,12 @@ impl Server {
             return None;
         }
         if rc != 0 {
-            return Some(Err(std::io::Error::from_raw_os_error(rc)));
+            // Never a bind of our own: launchd started this, so its plist is
+            // what is wrong.
+            return Some(Err(std::io::Error::other(format!(
+                "launchd did not hand over the socket `Listener` of this job's plist: {}",
+                std::io::Error::from_raw_os_error(rc)
+            ))));
         }
         // SAFETY: on success `fds` is a malloc'd array of `count` descriptors
         // that are this process's own.
