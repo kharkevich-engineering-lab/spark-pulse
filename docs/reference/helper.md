@@ -130,7 +130,7 @@ This table is generated from the catalogue (`spark_pulse/agent/helper_registry.a
 | `SetKernelCmdlineSnippet` | `action.set_kernel_cmdline_snippet` | actions | none | `/etc/default/grub.d`, `/boot/grub` | yes |
 | `ConfigureFabricPort` | `action.configure_fabric_port` | actions | none | none (D-Bus to NetworkManager) | yes |
 
-A Mac's helper has actions of its own, and offers none of the above but `Hello` and `Ping`. They need no Linux capabilities. `SetGpuWiredLimit` changes `iogpu.wired_limit_mb` and `SetServingPower` changes `pmset`'s sleep setting on mains power. The helper cannot be installed on a Mac yet (#532).
+A Mac's helper runs one unit, `actions`, at `/var/run/spark-pulse-actions/actions.sock`. It has actions of its own, and offers none of the above but `Hello` and `Ping`. They need no Linux capabilities. `SetGpuWiredLimit` changes `iogpu.wired_limit_mb` and `SetServingPower` changes `pmset`'s sleep setting on mains power. The helper cannot be installed on a Mac yet (#532).
 
 | Request | Capability name | Unit | Writes | Disruptive |
 |---|---|---|---|---|

@@ -55,6 +55,16 @@ pub const UNITS: [UnitDef; 3] = [
     },
 ];
 
+/// The units a node of this build's platform runs: a Mac has only `actions`
+/// (#532), which holds every root action it has.
+pub fn on_host() -> &'static [UnitDef] {
+    if cfg!(target_os = "macos") {
+        &UNITS[1..2]
+    } else {
+        &UNITS
+    }
+}
+
 /// The unit an update runs in: it is restarted last, so the reply and the
 /// restarts of the others are not cut off.
 pub const UPDATER: Unit = Unit::Actions;
@@ -64,8 +74,14 @@ pub fn def(unit: Unit) -> &'static UnitDef {
     UNITS.iter().find(|d| d.unit == unit).unwrap_or(&UNITS[0])
 }
 
+/// A Mac has no `/run`: its runtime directories are under `/var/run`.
 pub fn runtime_dir(unit: Unit) -> PathBuf {
-    PathBuf::from(def(unit).runtime_dir)
+    let dir = def(unit).runtime_dir;
+    if cfg!(target_os = "macos") {
+        PathBuf::from("/var").join(dir.trim_start_matches('/'))
+    } else {
+        PathBuf::from(dir)
+    }
 }
 
 /// The services to restart, in order: every one but the unit running the
@@ -103,6 +119,24 @@ mod tests {
         assert_eq!(order.last(), Some(&def(UPDATER).service));
         for d in UNITS {
             assert!(order.contains(&d.service));
+        }
+    }
+
+    #[test]
+    fn a_mac_runs_the_actions_unit_alone_under_var_run() {
+        let names: Vec<_> = on_host().iter().map(|d| d.unit).collect();
+        if cfg!(target_os = "macos") {
+            assert_eq!(names, [Unit::Actions]);
+            assert_eq!(
+                runtime_dir(Unit::Actions),
+                PathBuf::from("/var/run/spark-pulse-actions")
+            );
+        } else {
+            assert_eq!(names.len(), UNITS.len());
+            assert_eq!(
+                runtime_dir(Unit::Actions),
+                PathBuf::from("/run/spark-pulse-actions")
+            );
         }
     }
 

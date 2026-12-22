@@ -562,3 +562,21 @@ def test_a_node_is_offered_its_own_platforms_actions_only():
 
 def _is_mac(value) -> bool:
     return str(getattr(value, "platform", "")).startswith("darwin/")
+
+
+def test_a_mac_runs_the_actions_unit_and_no_other():
+    from spark_pulse.agent import helper_registry
+
+    assert helper_registry.units_on("darwin/arm64") == ("ACTIONS",)
+    assert helper_registry.units_on("linux/arm64") == helper_registry.UNITS
+    assert helper_registry.units_on("") == helper_registry.UNITS
+    mac = next(p for p in vars(profiles).values() if _is_mac(p))
+    svc = service(mac, actions="RUNNING")
+    answer = svc.get_helper_status()
+    assert [helper_pb2.Unit.Name(u.unit) for u in answer.units] == ["ACTIONS"]
+    report = helper.report_of(answer, helper_registry.units_on(mac.platform))
+    assert report.names() == ["ACTIONS"]
+    assert report.unit("ACTIONS").state == "RUNNING"
+    # Unreadable, it is still the one unit, unknown with the reason.
+    unknown = helper.unreadable(NodeUnreachable("n1"), ("ACTIONS",))
+    assert [(u.unit, u.state) for u in unknown.units] == [("ACTIONS", "UNKNOWN")]

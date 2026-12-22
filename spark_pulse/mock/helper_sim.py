@@ -180,7 +180,7 @@ def unit_facts(profile: Any) -> list[Any]:
     from spark_pulse.agent import agent_pb2 as pb
 
     units = []
-    for name in ("SERVE", "ACTIONS", "CACHES"):
+    for name in helper_registry.units_on(profile.platform):
         full = unit_status(name, profile.helper_units.get(name, "UNKNOWN"), profile)
         units.append(
             pb.UnitStatus(

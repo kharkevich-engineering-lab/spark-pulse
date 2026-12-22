@@ -1389,14 +1389,17 @@ class MockDockerService(DockerService):
         ops, and answers as one does: ``command carries no op``.
         """
         from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent import helper_registry
         from spark_pulse.mock import helper_sim, profiles
 
+        profile = profiles.profile_for(self.address)
+        # As the real agent: every unit its platform runs, and no other.
         states = {
-            unit: self._helper_state(unit) for unit in ("SERVE", "ACTIONS", "CACHES")
+            unit: self._helper_state(unit)
+            for unit in helper_registry.units_on(profile.platform)
         }
         if all(state == "UNKNOWN" for state in states.values()):
             raise self._no_helper_ops()
-        profile = profiles.profile_for(self.address)
         return pb.HelperStatus(
             units=[
                 helper_sim.unit_status(unit, state, profile)

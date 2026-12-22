@@ -118,6 +118,13 @@ fn serve_activated(unit: Unit, activated: std::io::Result<server::Server>) -> i3
 }
 
 fn serve(unit: Unit) -> i32 {
+    if !units::on_host().iter().any(|d| d.unit == unit) {
+        eprintln!(
+            "spark-pulse-helper: this platform has no {} unit",
+            unit.as_str_name()
+        );
+        return 2;
+    }
     #[cfg(target_os = "macos")]
     server::executable_sha256();
     let config = match config::load(&config::config_path()) {

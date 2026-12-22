@@ -300,12 +300,13 @@ pub fn probe(paths: &Paths, unit: hp::Unit) -> UnitStatus {
     status
 }
 
-/// Both units, each probed and classified on its own.
+/// Every unit this platform runs, each probed and classified on its own. A
+/// Mac's helper has only `actions` (#532): it reports no other.
 pub fn status(paths: &Paths) -> HelperStatus {
     HelperStatus {
-        units: [hp::Unit::Serve, hp::Unit::Actions, hp::Unit::Caches]
-            .into_iter()
-            .map(|unit| probe(paths, unit))
+        units: spark_pulse_helper::units::on_host()
+            .iter()
+            .map(|def| probe(paths, def.unit))
             .collect(),
     }
 }
@@ -695,18 +696,28 @@ mod tests {
     fn each_unit_is_reported_on_its_own() {
         let f = fixture();
         f.listen(
-            hp::Unit::Serve,
-            Behaviour::Reply(hello_reply(hp::Unit::Serve, PROTOCOL_VERSION)),
+            hp::Unit::Actions,
+            Behaviour::Reply(hello_reply(hp::Unit::Actions, PROTOCOL_VERSION)),
         );
-        // `actions` has nothing: the two states differ and nothing merges them.
-        let both = status(&f.paths);
-        assert_eq!(both.units.len(), 3);
-        assert_eq!(both.units[0].unit, hp::Unit::Serve as i32);
-        assert_eq!(state_of(&both.units[0]), State::Running);
-        assert_eq!(both.units[1].unit, hp::Unit::Actions as i32);
-        assert_eq!(state_of(&both.units[1]), State::Absent);
-        assert_eq!(both.units[2].unit, hp::Unit::Caches as i32);
-        assert_eq!(state_of(&both.units[2]), State::Absent);
+        // Only `actions` answers: every other unit this platform runs is
+        // absent, and nothing merges the states. A Mac runs `actions` alone.
+        let all = status(&f.paths);
+        let expected: Vec<i32> = spark_pulse_helper::units::on_host()
+            .iter()
+            .map(|d| d.unit as i32)
+            .collect();
+        assert_eq!(
+            all.units.iter().map(|u| u.unit).collect::<Vec<_>>(),
+            expected
+        );
+        for unit in &all.units {
+            let want = if unit.unit == hp::Unit::Actions as i32 {
+                State::Running
+            } else {
+                State::Absent
+            };
+            assert_eq!(state_of(unit), want, "{}", unit.unit);
+        }
     }
 
     #[test]
@@ -795,8 +806,8 @@ mod tests {
     fn the_facts_cache_starts_empty_then_carries_unit_state_and_version_only() {
         let f = fixture();
         f.listen(
-            hp::Unit::Serve,
-            Behaviour::Reply(hello_reply(hp::Unit::Serve, PROTOCOL_VERSION)),
+            hp::Unit::Actions,
+            Behaviour::Reply(hello_reply(hp::Unit::Actions, PROTOCOL_VERSION)),
         );
         let cache = Cache::new(f.paths.clone());
         assert!(
@@ -811,10 +822,14 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert_eq!(units.len(), 3);
-        assert_eq!(state_of(&units[0]), State::Running);
-        assert_eq!(units[0].version, "1.2.3");
-        assert!(units[0].capabilities.is_empty());
+        assert_eq!(units.len(), spark_pulse_helper::units::on_host().len());
+        let actions = units
+            .iter()
+            .find(|u| u.unit == hp::Unit::Actions as i32)
+            .unwrap();
+        assert_eq!(state_of(actions), State::Running);
+        assert_eq!(actions.version, "1.2.3");
+        assert!(actions.capabilities.is_empty());
     }
 
     #[test]

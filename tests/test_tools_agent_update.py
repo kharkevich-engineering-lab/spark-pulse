@@ -301,6 +301,9 @@ class TestHelperUpdate:
         )
 
         class Report:
+            def names(self):
+                return ["SERVE", "ACTIONS", "CACHES"]
+
             def unit(self, name):
                 actions = name == "ACTIONS"
                 digest = state["running"]
@@ -673,6 +676,9 @@ class TestHelperUpdate:
         modes = {"mode": "unavailable"}
 
         class Report:
+            def names(self):
+                return ["SERVE", "ACTIONS", "CACHES"]
+
             def unit(self, name):
                 return type(
                     "U",
@@ -763,6 +769,9 @@ class TestHelperUpdate:
         au, calls, state = helper
 
         class Report:
+            def names(self):
+                return ["SERVE", "ACTIONS", "CACHES"]
+
             def unit(self, name):
                 return type(
                     "U",

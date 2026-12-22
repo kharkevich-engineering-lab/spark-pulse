@@ -37,6 +37,12 @@ DARWIN = "DARWIN"
 ANY_PLATFORM = "ANY_PLATFORM"
 
 
+def units_on(platform: str) -> tuple[str, ...]:
+    """The units a node runs, by the platform it reports (``linux/arm64``,
+    ``darwin/arm64``): a Mac has only ``actions`` (#532). Unknown is Linux's."""
+    return (ACTIONS,) if platform.startswith("darwin/") else UNITS
+
+
 @dataclass(frozen=True)
 class ActionDecl:
     """One request message's declaration."""
