@@ -179,7 +179,7 @@ def test_a_mac_with_a_busy_port_is_blocked(mac):
 )
 def test_no_free_memory_is_not_unknown_memory(available, status, said):
     from spark_pulse.agent import checks as nc
-    from spark_pulse.tools import preflight
+    from spark_pulse.mock.preflight import _real as preflight
 
     reply = nc.NodeChecks(
         gpus=[nc.Gpu(0, "Apple M6")],
