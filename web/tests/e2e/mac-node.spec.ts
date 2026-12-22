@@ -55,12 +55,13 @@ test("the doctor asks a Mac only what a Mac has", async ({ request }) => {
   expect(checks.filter((c) => linux.test(c))).toEqual([]);
 });
 
-test("a run named onto a Mac is refused with the reason", async ({ request }) => {
-  const recipes = (await (await request.get("/api/recipes")).json()) as { id: string; cluster_only?: boolean }[];
-  const recipe = recipes.find((r) => !r.cluster_only)!;
+test("an engine with no build for a Mac is refused there with the reason", async ({ request }) => {
+  const recipes = (await (await request.get("/api/recipes")).json()) as { id: string }[];
+  // The bundled recipes are vLLM's, which has no Mac build.
+  const recipe = recipes.find((r) => r.id === "bundled/qwen2.5-0.5b-instruct")!;
   const refused = await request.post("/api/deployments/plan", {
     data: { recipe_id: recipe.id, nodes: [mac.address] },
   });
   expect(refused.status()).toBe(400);
-  expect((await refused.json()).detail).toContain("is a Mac");
+  expect((await refused.json()).detail).toContain("has no build for darwin/arm64");
 });
