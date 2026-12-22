@@ -67,6 +67,7 @@ And what the *machine* answers, which has no Docker equivalent:
 | `ListSnapshot`, `RemoveSnapshot` | The files of one model snapshot (path, resolved size, symlink, does it resolve, optionally sha256); delete a revision or a repository. |
 | `PruneSnapshot` | Cut one revision down to the files the control plane names, for a recipe's `keep_after_start`: refuse with nothing changed unless every kept path is in the snapshot, write the completion marker, unlink the revision's other entries, then remove the blobs no revision's snapshot links. A link is unlinked, never followed; a repository that is a link in the hub is pruned where it really is. An agent lists `prune_snapshot` in its capabilities when it answers this. |
 | `RunNative`, `StopNative`, `GetNativeStatus`, `GetNativeLogs`, `ListNative` | A Mac's runs: an installed engine as a launchd job, with the container operations' answers. macOS only, reported as the `native_runs` capability. |
+| `FetchArtifact`, `GetArtifact` | An engine that is an archive, for those runs: fetched over https, refused unless it hashes to the index's sha256, unpacked once per digest; whether it is here and where its program is. macOS only. |
 | `DownloadSnapshot` | Fetch a snapshot file by file from the Hub, or from a peer's listener, hashing each against the manifest the control plane sent. |
 | `ServeSnapshot`, `StopServe` | Serve one snapshot to one peer over mTLS, for one ticket. See [Model transfer](model-transfer.md). |
 | `ScanCache`, `CleanCache` | Measure and empty the engine caches under the agent user's home. |

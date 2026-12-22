@@ -263,6 +263,8 @@ message Command {
     GetNativeStatus get_native_status = 50;
     GetNativeLogs get_native_logs = 51;
     ListNative list_native = 52;
+    FetchArtifact fetch_artifact = 53;
+    GetArtifact get_artifact = 54;
   }
   // 33 was RunHostProbe, a shell line the control plane chose and the agent ran
   // under /bin/sh. Removed (#366): nothing sends a node a command to run.
@@ -307,6 +309,7 @@ message CommandResult {
     SnapshotTransfer snapshot_transfer = 31;
     SnapshotServed snapshot_served = 32;
     SnapshotPruning snapshot_pruning = 33;
+    ArtifactRef artifact = 34;
   }
   reserved 20;
   reserved "host_probe";
@@ -383,6 +386,34 @@ message GetNativeLogs {
 
 message ListNative {
   map<string, string> labels = 1;
+}
+
+// Bring an engine that is an archive to a Mac, once per digest: fetched,
+// hashed, unpacked, and only then where RunNative may start it from. Answers at
+// once when it is there. Progress comes as a snapshot download's does.
+message FetchArtifact {
+  string name = 1;
+  // https only. A gzipped tar.
+  string url = 2;
+  // Lower-case hex, of the archive.
+  string sha256 = 3;
+  uint64 size_bytes = 4;
+  // The program's path inside the archive.
+  string entry = 5;
+  bool want_progress = 6;
+}
+
+// Whether an artifact is on this node.
+message GetArtifact {
+  string name = 1;
+  string sha256 = 2;
+  string entry = 3;
+}
+
+message ArtifactRef {
+  bool present = 1;
+  // The program, absolute: RunNative's `program`. Empty when it is not there.
+  string path = 2;
 }
 
 message EnsureDirectories {
