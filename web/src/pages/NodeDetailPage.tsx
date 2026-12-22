@@ -398,20 +398,22 @@ export default function NodeDetailPage() {
             </div>
 
             {/* A Mac has no ConnectX port. */}
-            {!isMac && <Section
-              title={t("fleet.fabricPorts")}
-              description={interfaces === "—" ? undefined : <span className="break-words font-mono">{interfaces}</span>}
-            >
-              <ErrorLine>{fabricError}</ErrorLine>
-              {fabric || fabricError ? (
-                <NodeFabricPorts
-                  node={fabric?.nodes.find((n) => n.node_id === node.id)}
-                  plan={fabric?.plan?.nodes.find((n) => n.node_id === node.id)}
-                />
-              ) : (
-                <Spinner size="sm" label={t("common.loading")} />
-              )}
-            </Section>}
+            {!isMac && (
+              <Section
+                title={t("fleet.fabricPorts")}
+                description={interfaces === "—" ? undefined : <span className="break-words font-mono">{interfaces}</span>}
+              >
+                <ErrorLine>{fabricError}</ErrorLine>
+                {fabric || fabricError ? (
+                  <NodeFabricPorts
+                    node={fabric?.nodes.find((n) => n.node_id === node.id)}
+                    plan={fabric?.plan?.nodes.find((n) => n.node_id === node.id)}
+                  />
+                ) : (
+                  <Spinner size="sm" label={t("common.loading")} />
+                )}
+              </Section>
+            )}
 
             <NodeReach key={node.id} node={node} />
             <NodeScheduling node={node} onChanged={reload} />

@@ -237,8 +237,8 @@ def _node_payload(
     # Whether the node reaches the Hub and the registries, as its agent last
     # reported; ``unknown`` throughout for an older agent or one never asked.
     facts = tools.node_facts.facts_for(node.id)
-    # `linux/arm64`, `darwin/arm64`; empty while the node has not said.
-    data["platform"] = str(getattr(facts, "platform", "") or "")
+    # `linux/arm64`, `darwin/arm64`; empty for a node that never said.
+    data["platform"] = tools.node_facts.platform_of(node.id)
     data["outbound"] = tools.outbound.reach_payload(
         facts,
         received_age=tools.node_facts.facts_age(node.id),

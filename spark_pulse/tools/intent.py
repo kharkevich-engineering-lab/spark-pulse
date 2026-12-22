@@ -789,7 +789,7 @@ def _apply_schedulable(
     # Control-only is the normal configuration, not a caveat: nothing to warn of.
     if config.control_agent_enabled:
         warnings.append(
-            f"{what}; running on {names} " "(lowest id). Name nodes to choose."
+            f"{what}; running on {names} (lowest id). Name nodes to choose."
         )
     return [n.address for n in chosen]
 

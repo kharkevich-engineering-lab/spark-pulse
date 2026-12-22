@@ -1186,7 +1186,6 @@ fn ensure_directories(paths: &[String]) -> Vec<String> {
     failed
 }
 
-/// A definite failure, which is a *reachable* node saying no.
 /// The failure type of an operation this node's system does not have, as
 /// opposed to one that was tried and failed.
 pub const UNSUPPORTED: &str = "Unsupported";
@@ -1207,6 +1206,7 @@ fn linux_only(op: &command::Op) -> Option<&'static str> {
     }
 }
 
+/// A definite failure, which is a *reachable* node saying no.
 pub fn failure(id: String, kind: &str, message: impl Into<String>) -> CommandResult {
     CommandResult {
         command_id: id,

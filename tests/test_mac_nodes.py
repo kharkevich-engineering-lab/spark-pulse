@@ -43,6 +43,25 @@ def test_only_a_node_that_said_so_is_a_mac(mac):
     assert not tools.node_facts.facts_are_mac(SimpleNamespace(platform="linux/arm64"))
 
 
+def test_a_mac_that_went_offline_is_still_a_mac(monkeypatch):
+    """A sleeping Mac must not become capacity again, or be deployed to."""
+    from spark_pulse.agent import runtime as agent_runtime
+
+    node = tools.node_registry.add_node(name="mini", address="10.9.0.8")
+    entry = SimpleNamespace(summary={"platform": "darwin/arm64"})
+    ledger = SimpleNamespace(get=lambda i: entry if i == node.id else None)
+    runtime = SimpleNamespace(
+        server=SimpleNamespace(ledger=ledger),
+        hub=SimpleNamespace(get=lambda _i: None),
+        control_node_id="",
+    )
+    monkeypatch.setattr(agent_runtime, "current", lambda: runtime)
+    assert tools.node_facts.facts_for(node.id) is None
+    assert tools.node_facts.platform_of(node.id) == "darwin/arm64"
+    assert tools.node_facts.is_mac(node.id)
+    assert tools.node_facts.without_macs([node]) == []
+
+
 def test_a_run_named_onto_a_mac_is_refused_with_the_reason(mac):
     with pytest.raises(NativeRuntimeError, match="no backend runs on darwin yet"):
         intent._apply_schedulable([mac.address], SOLO, [])
@@ -64,6 +83,17 @@ def test_a_macs_helper_is_never_pushed_or_pending(mac):
     }
     assert agent_update.helper_state_now(mac) is None
     assert agent_update.helper_after_update(mac, {"updated": True}) is None
+
+
+async def test_the_doctor_finds_nothing_about_a_macs_helper():
+    from spark_pulse.agent import doctor
+
+    # Neither the server nor the report is touched: nothing is asked.
+    facts = SimpleNamespace(platform="darwin/arm64")
+    answer = await doctor._check_helper(
+        None, "n", None, None, facts=facts, ssh=False  # type: ignore[arg-type]
+    )
+    assert answer is None
 
 
 def test_the_api_says_the_helper_does_not_apply(client, mac):
