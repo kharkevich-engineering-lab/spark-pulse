@@ -256,6 +256,13 @@ message Command {
     ServeSnapshot serve_snapshot = 45;
     StopServe stop_serve = 46;
     PruneSnapshot prune_snapshot = 47;
+    // A Mac's runs (#524). Each answers with the outcome of the container
+    // operation it stands for: container, boolean, status, text, containers.
+    RunNative run_native = 48;
+    StopNative stop_native = 49;
+    GetNativeStatus get_native_status = 50;
+    GetNativeLogs get_native_logs = 51;
+    ListNative list_native = 52;
   }
   // 33 was RunHostProbe, a shell line the control plane chose and the agent ran
   // under /bin/sh. Removed (#366): nothing sends a node a command to run.
@@ -347,6 +354,36 @@ message RunContainer {
   // resolves it to the uid:gid the agent itself runs as: the operator whose
   // caches are mounted in. Any other value is passed to Docker verbatim.
   optional string user = 22;
+}
+
+// Start a rank as a launchd job of the agent's user. macOS only.
+message RunNative {
+  string name = 1;
+  // The program and its arguments, handed to launchd one by one: no shell reads
+  // them. The program must be a file under the node's engines directory.
+  repeated string argv = 2;
+  map<string, string> env_vars = 3;
+  // Kept beside the job as the labels a container would carry.
+  ContainerMetadata metadata = 4;
+}
+
+// Stop a run and remove it.
+message StopNative {
+  string name = 1;
+  optional int32 timeout = 2;
+}
+
+message GetNativeStatus {
+  string name = 1;
+}
+
+message GetNativeLogs {
+  string name = 1;
+  optional int32 tail = 2;
+}
+
+message ListNative {
+  map<string, string> labels = 1;
 }
 
 message EnsureDirectories {
