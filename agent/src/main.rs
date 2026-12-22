@@ -186,6 +186,17 @@ fn run_subcommand(cli: InstallCli) -> ExitCode {
     ExitCode::from(code as u8)
 }
 
+/// Exit 2, which the systemd unit does not restart on. launchd has no such
+/// exception and restarts every failure, so as its job (it names the job in
+/// `XPC_SERVICE_NAME`) the agent ends cleanly and stays down instead.
+fn config_error_code(service: Option<&str>) -> ExitCode {
+    if service == Some(spark_pulse_agent::render::LAUNCHD_LABEL) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    }
+}
+
 fn main() -> ExitCode {
     if matches!(
         std::env::args().nth(1).as_deref(),
@@ -242,7 +253,7 @@ fn main() -> ExitCode {
             // and the call that produced it, not just the innermost io error.
             eprintln!("spark-pulse-agent: {error:#}");
             if error.downcast_ref::<ConfigError>().is_some() {
-                return ExitCode::from(2);
+                return config_error_code(std::env::var("XPC_SERVICE_NAME").ok().as_deref());
             }
             ExitCode::FAILURE
         }

@@ -249,6 +249,8 @@ pub struct Identity {
     /// Whether the names are resolved when a read asks (the real agent), under
     /// that request's deadline, rather than being held here already.
     pub live_names: bool,
+    /// Whether launchd keeps this agent, rather than systemd.
+    pub launchd: bool,
     /// A name for each gid above, as the name service gives it (`getgrgid_r`),
     /// so a group from LDAP or sssd is named and `/etc/group` is never parsed.
     pub group_names: std::collections::BTreeMap<u32, String>,
@@ -364,6 +366,7 @@ impl Identity {
             account_gids: Vec::new(),
             account_read: false,
             live_names: true,
+            launchd: cfg!(target_os = "macos"),
             group_names: Default::default(),
         }
     }
@@ -575,11 +578,36 @@ fn systemctl_unit(env: &Env, verb: &[&str], unit: &str) -> Ran {
 
 // -- unit and linger -----------------------------------------------------------
 
+/// A Mac's agent under launchd: whether its job is loaded and running.
+fn launchd_job(env: &Env, uid: u32) -> CheckFinding {
+    let label = crate::render::LAUNCHD_LABEL;
+    let printed = env.exec.run(
+        "launchctl",
+        &["print", &format!("user/{uid}/{label}")],
+        EXEC_TIMEOUT,
+    );
+    if printed.timed_out {
+        return unreadable("unit", "timeout");
+    }
+    let running = printed.ok()
+        && printed
+            .stdout
+            .lines()
+            .any(|line| line.trim() == "state = running");
+    read_ok(
+        "unit",
+        vec![text("launchd_job", label), flag("launchd_running", running)],
+    )
+}
+
 /// The agent's own unit under both managers: ``active`` and ``enabled`` for the
 /// user's and for the system's. Which scope it lives in is not known here.
 fn unit(env: &Env, unit: &str) -> CheckFinding {
     if !valid_unit(unit) {
         return unreadable("unit", "invalid_unit");
+    }
+    if env.identity.launchd {
+        return launchd_job(env, env.identity.uid);
     }
     let user_active = systemctl_unit(env, &["--user", "is-active"], unit);
     let user_enabled = systemctl_unit(env, &["--user", "is-enabled"], unit);
@@ -2542,6 +2570,7 @@ mod tests {
             account_gids: vec![1000, 27, 4],
             account_read: true,
             live_names: false,
+            launchd: false,
             group_names: BTreeMap::from([
                 (1000, "spark".to_string()),
                 (27, "docker".to_string()),
@@ -2569,6 +2598,47 @@ mod tests {
             addresses: &addresses,
         };
         run(&req, &env).findings
+    }
+
+    #[test]
+    fn a_macs_unit_check_reads_its_launchd_job() {
+        let host = Host::for_tests(&scratch("launchd"));
+        let addresses = Cidrs(BTreeMap::new());
+        let identity = Identity {
+            uid: 501,
+            launchd: true,
+            ..Identity::default()
+        };
+        let job = "launchctl print user/501/com.sparkpulse.agent";
+        let read = |exec: &Table| {
+            let env = Env {
+                host: &host,
+                exec,
+                identity: &identity,
+                addresses: &addresses,
+            };
+            let found = unit(&env, "spark-pulse-agent.service");
+            assert_eq!(text_of(&found, "launchd_job"), "com.sparkpulse.agent");
+            flag_of(&found, "launchd_running")
+        };
+        assert!(read(&Table::new(&[(
+            job,
+            0,
+            "x = {\n\tstate = running\n}\n",
+            ""
+        )])));
+        assert!(!read(&Table::new(&[(
+            job,
+            0,
+            "x = {\n\tstate = not running\n}\n",
+            ""
+        )])));
+        assert!(!read(&Table::new(&[(
+            job,
+            113,
+            "",
+            "Could not find service"
+        )])));
     }
 
     #[test]

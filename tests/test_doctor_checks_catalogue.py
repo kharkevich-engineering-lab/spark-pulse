@@ -3,6 +3,7 @@ to a node as a command line, and the fleet and helper rules. Pure — nothing he
 touches a node."""
 
 from __future__ import annotations
+from types import SimpleNamespace
 
 from spark_pulse.agent import diagnosis
 from spark_pulse.agent import doctor_checks as dc
@@ -150,6 +151,25 @@ def _linger(**values):
     return Reads(values={"user": "alex", **values})
 
 
+def test_a_macs_unit_is_its_launchd_job_and_it_has_no_lingering():
+    check = dc.check_for("unit")
+
+    def judged(running):
+        reads = Reads(
+            values={"launchd_job": "com.sparkpulse.agent", "launchd_running": running}
+        )
+        return dc.evaluate_reads(check, reads, CheckContext(), channel="agent")
+
+    assert judged(True).ok
+    assert judged(False).status == "broken"
+    assert "systemctl" not in (judged(False).remedy or "")
+    linger = dc.check_for("linger")
+    assert not linger.applies(
+        CheckContext(facts=SimpleNamespace(platform="darwin/arm64"))
+    )
+    assert linger.applies(CheckContext(facts=SimpleNamespace(platform="linux/arm64")))
+
+
 def test_an_unreadable_linger_is_unknown_not_a_fault():
     check = dc.check_for("linger")
     # A system unit does not depend on lingering, whatever loginctl says.
@@ -176,12 +196,11 @@ def test_an_unreadable_linger_is_unknown_not_a_fault():
 
 
 def test_the_disk_check_looks_where_the_installer_put_the_identity():
-    from types import SimpleNamespace
-
     from spark_pulse.agent.bootstrap import paths_for
+    from spark_pulse.agent.bootstrap_probe import NodeCapabilities
     from spark_pulse.agent.doctor_checks import node
 
-    home = SimpleNamespace(home="~", user="u", uid=1)
+    home = NodeCapabilities(home="~", user="u", uid=1)
     assert node.USER_IDENTITY_DIR == paths_for("user", home).identity_dir
     assert node.SYSTEM_IDENTITY_DIR == paths_for("system", home).identity_dir
 

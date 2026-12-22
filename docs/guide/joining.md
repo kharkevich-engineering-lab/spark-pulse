@@ -5,12 +5,14 @@ There are two ways in. Both end the same way: the agent holds a mutually authent
 | | From the browser | The join command |
 |---|---|---|
 | Who acts | The control plane logs in to the node over SSH, once | You run one command on the node |
-| You need | An SSH login to the node: a password, a key, or the control plane's own key | A shell on the node, with `curl` and `sha256sum` |
+| You need | An SSH login to the node: a password, a key, or the control plane's own key | A shell on the node, with `curl` and `sha256sum` (or `shasum`, on a Mac) |
 | The control plane must reach | The node's SSH port | Nothing on the node |
 | The node must reach | The control plane's session port (8110) | Its web port, 8110 and the enrolment port 8111 |
 | Admission | Admitted as it installs | Waits for you to admit it, unless the token is `preapproved` |
 
 Pick the browser when you can already SSH to the node. Pick the join command when the control plane cannot reach the node (NAT, another network), when somebody else owns the node, or on an HA control plane, where the load balancer answers the node's calls.
+
+An Apple silicon Mac joins either way. Its agent runs as your own launchd job and needs no sudo password; for the browser, turn on **Remote Login** in the Mac's Sharing settings first. A Mac reports its readings but takes no runs yet.
 
 ## From the browser
 

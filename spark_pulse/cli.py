@@ -1285,6 +1285,7 @@ def recipes_auto_update(enable, disable, dry_run):
     auto-update is on.
     """
     from spark_pulse.config import config
+    from spark_pulse import config_store
     from spark_pulse.tools.oci_registry import run_auto_update
 
     if enable and disable:
@@ -1310,6 +1311,10 @@ def recipes_auto_update(enable, disable, dry_run):
     elif disable:
         config.update(oci_auto_update_enabled=False)
         click.echo("Auto-update disabled.")
+    if enable or disable:
+        if config_store.store() is config_store.FILES:
+            # A server reads its settings file once, at start.
+            click.echo("A control plane that is already running needs a restart.")
     else:
         result = run_auto_update(dry_run=dry_run)
         if result.get("skipped"):

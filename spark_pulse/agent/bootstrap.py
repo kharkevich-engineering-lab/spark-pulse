@@ -133,6 +133,9 @@ __all__ = [
 #: types the same thing whichever way it was installed.
 UNIT_NAME = "spark-pulse-agent.service"
 
+#: The launchd job a Mac runs the agent as (``render::LAUNCHD_LABEL``).
+LAUNCHD_LABEL = "com.sparkpulse.agent"
+
 #: How long to wait for the agent to appear in the hub after being started.
 CONNECT_TIMEOUT = 90.0
 
@@ -199,14 +202,38 @@ class InstallPaths:
     staging: str
     systemctl: str
     unit_name: str = UNIT_NAME
+    #: The file's name when it is not the unit's: a launchd job is named by its
+    #: label and defined in ``<label>.plist``.
+    unit_file: str = ""
+    #: What prints a file's SHA-256 first on its line. An older macOS has no
+    #: ``sha256sum``.
+    digest: str = "sha256sum"
+    #: What says how the agent's service is, for a person to run.
+    status_command: str = ""
 
     @property
     def unit_path(self) -> str:
-        return f"{self.unit_dir}/{self.unit_name}"
+        return f"{self.unit_dir}/{self.unit_file or self.unit_name}"
 
 
 def paths_for(scope: str, caps: NodeCapabilities) -> InstallPaths:
     """The layout for ``scope`` on a node described by ``caps``."""
+    if caps.is_mac:
+        # The Rust installer's own layout (``render::UserLayout``).
+        home = caps.home or f"/Users/{caps.user}"
+        data = f"{home}/Library/Application Support/spark-pulse"
+        return InstallPaths(
+            scope="user",
+            install_root=f"{data}/agent",
+            identity_dir=f"{data}/agent-identity",
+            unit_dir=f"{home}/Library/LaunchAgents",
+            staging=f"{home}/Library/Caches/spark-pulse/bootstrap",
+            systemctl="launchctl",
+            unit_name=LAUNCHD_LABEL,
+            unit_file=f"{LAUNCHD_LABEL}.plist",
+            digest="shasum -a 256",
+            status_command=f"launchctl print user/{caps.uid}/{LAUNCHD_LABEL}",
+        )
     if scope == "user":
         home = caps.home or f"/home/{caps.user}"
         return InstallPaths(
@@ -1059,16 +1086,16 @@ async def _install_over(
         f"user-manager={'yes' if caps.user_manager else 'no'} "
         f"sudo={caps.sudo.detail}"
     )
-    if caps.system == "Darwin":
-        # Everything below is systemd, lingering and sudoers. Until the agent
-        # installs itself as a launchd job (#520) a Mac is refused whole.
-        raise BootstrapError(
-            f"{caps.hostname or host} is a Mac, and this release cannot install "
-            "the agent on one yet; nothing was installed"
-        )
+    if caps.is_mac:
+        # The agent runs as the login user's launchd job, and what the drop-ins
+        # and the helper do is Linux's. Nothing on a Mac needs root.
+        if offer_sudoers or install_helper:
+            report.note("a Mac needs no sudoers drop-ins and has no helper")
+        offer_sudoers = install_helper = False
 
     chosen, reason = _choose_scope(caps, scope)
-    await _refuse_beside_system_install(session, caps, host)
+    if not caps.is_mac:
+        await _refuse_beside_system_install(session, caps, host)
     paths = paths_for(chosen, caps)
     report.scope = chosen
     report.scope_reason = reason
@@ -1139,13 +1166,16 @@ async def _install_over(
         if report.connected:
             report.note(f"{installation.node_id} is connected")
         else:
+            status = (
+                paths.status_command or f"{paths.systemctl} status {paths.unit_name}"
+            )
             report.concede(
                 "dial-home",
                 f"the agent was installed and started but {installation.node_id} "
                 "has not appeared in the hub",
                 "check that the node can reach "
                 f"{control_host}:{server.session_port}, and read "
-                f"`{paths.systemctl} status {paths.unit_name}` on the node",
+                f"`{status}` on the node",
             )
         return report
     finally:
@@ -1430,6 +1460,8 @@ def _choose_scope(caps: NodeCapabilities, requested: str) -> tuple[str, str]:
             "under; log in as the user the agent should run as. Nothing was "
             "installed"
         )
+    if caps.is_mac:
+        return "user", "a launchd job of the login user; no elevation is needed"
     if not caps.user_manager:
         raise BootstrapError(
             "no systemd --user manager is answering on this node, and the agent "
@@ -1451,6 +1483,8 @@ def _privileged_needs(
 ) -> list[tuple[str, str]]:
     """Exactly what will need elevating, named, before anything is asked for."""
     needs: list[tuple[str, str]] = []
+    if caps.is_mac:
+        return needs
     if paths.scope == "user" and caps.linger is not True:
         needs.append(
             (f"enable lingering for {caps.user}", f"loginctl enable-linger {caps.user}")
@@ -1480,6 +1514,8 @@ async def _apply_capability_repairs(
     report: InstallReport,
 ) -> None:
     """Obtain what is missing where we can; record what we could not."""
+    if caps.is_mac:
+        return
     if paths.scope == "user" and caps.linger is not True:
         command = f"loginctl enable-linger {shlex.quote(caps.user)}"
         try:
@@ -1793,7 +1829,7 @@ async def _stage_installer(
     try:
         await session.upload(binary, part, mode=0o700)
         expected = hashlib.sha256(binary).hexdigest()
-        digest = await session.run(f"sha256sum {shlex.quote(part)}", timeout=60)
+        digest = await session.run(f"{paths.digest} {shlex.quote(part)}", timeout=60)
         fields = digest.stdout.split()
         if not digest.ok or not fields or fields[0] != expected:
             raise BootstrapError(
@@ -2443,7 +2479,7 @@ async def detect_installation(
     session: NodeSession, caps: NodeCapabilities
 ) -> InstallPaths | None:
     """Which scope this node was installed with, by looking rather than asking."""
-    for scope in ("user", "system"):
+    for scope in ("user",) if caps.is_mac else ("user", "system"):
         paths = paths_for(scope, caps)
         found = await session.run(
             f"test -e {shlex.quote(paths.unit_path)} || "

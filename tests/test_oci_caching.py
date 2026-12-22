@@ -274,6 +274,19 @@ class TestOciBackgroundUpdater:
         run.assert_called_once_with()
         check.assert_not_called()
 
+    def test_a_run_skipped_mid_check_is_not_a_failure(self, caplog):
+        """Turned off between the loop's check and the run's own."""
+        skipped = {"skipped": True, "reason": "auto-update is off"}
+        with (
+            patch.object(self.mod, "config") as cfg,
+            patch.object(self.mod, "run_auto_update", return_value=skipped),
+            patch.object(self.mod, "_background_stop", autospec=True) as stop,
+        ):
+            cfg.oci_auto_update_enabled = True
+            stop.wait.side_effect = [False, True]
+            self.mod._background_update_loop()
+        assert "failed" not in caplog.text
+
     def test_background_loop_only_logs_when_disabled(self):
         """With auto-update off, the loop applies nothing."""
         with patch.object(self.mod, "config") as cfg:

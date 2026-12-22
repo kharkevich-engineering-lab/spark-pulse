@@ -338,6 +338,10 @@ class NodeCapabilities:
         return self.uid == 0
 
     @property
+    def is_mac(self) -> bool:
+        return self.system == "Darwin"
+
+    @property
     def in_docker_group(self) -> bool:
         """Group membership. Recorded to explain a failure, never to decide one."""
         return "docker" in self.groups
