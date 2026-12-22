@@ -795,7 +795,7 @@ class SimulatedSession:
         targets: list[str] = []
         args = iter(parts[1:])
         for token in args:
-            if token == "-c":
+            if token == ("-f" if node.system == "Darwin" else "-c"):
                 fmt = next(args, "")
             elif not token.startswith("-"):
                 targets.append(token)
@@ -1553,6 +1553,10 @@ class SimulatedSession:
             path.write_text(text)
         return RunResult(0, text, "")
 
+    async def _cmd_nc(self, parts, stdin, as_root) -> RunResult:
+        """``nc -z -G SECONDS HOST PORT``."""
+        return RunResult(0 if self.node.can_reach_control_plane else 1, "", "")
+
     async def _cmd_shasum(self, parts, stdin, as_root) -> RunResult:
         """``shasum -a 256 FILE``, which prints what ``sha256sum`` does."""
         return await self._cmd_sha256sum(["sha256sum", parts[-1]], stdin, as_root)
@@ -1575,6 +1579,11 @@ class SimulatedSession:
                 return RunResult(3, "", "Boot-out failed: 3: No such process")
             await _stop_unit(held)
             held.active = held.enabled = False
+            return RunResult(0, "", "")
+        if verb == "kickstart":
+            if not loaded:
+                return RunResult(113, "", f'Could not find service "{label}"')
+            held.active = True
             return RunResult(0, "", "")
         if verb != "bootstrap" or loaded:
             return RunResult(5, "", "Bootstrap failed: 5: Input/output error")

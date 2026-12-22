@@ -24,6 +24,7 @@ module words them. Four rules run through it:
 from __future__ import annotations
 
 from spark_pulse.agent.doctor_checks.model import (
+    EVERY_SYSTEM,
     FIXABLE,
     LOW_DISK_BYTES,
     NEEDS_DECISION,
@@ -206,6 +207,8 @@ def evaluate_model_disk(reads: Reads, ctx: CheckContext) -> Finding:
     rows = {r.subject: r for r in reads.rows_of("fs")}
     judged: list[tuple[str, str]] = []
     for subject, label in _PLACES:
+        if subject == "engine-root" and ctx.system == "darwin":
+            continue  # no container runtime, so no root of one
         row = rows.get(subject)
         if row is None:
             if subject == "engine-root":
@@ -472,7 +475,14 @@ def evaluate_nvme(reads: Reads, ctx: CheckContext) -> Finding | None:
 
 HOST_CHECKS: tuple[Check, ...] = (
     Check("time-sync", "host", "light", "time_sync", evaluate_time_sync),
-    Check("model-disk", "host", "light", "storage", evaluate_model_disk),
+    Check(
+        "model-disk",
+        "host",
+        "light",
+        "storage",
+        evaluate_model_disk,
+        systems=EVERY_SYSTEM,
+    ),
     Check("docker-storage", "host", "light", "storage", evaluate_docker_storage),
     Check("swap", "host", "light", "swap", evaluate_swap),
     Check("nvme-health", "host", "light", "nvme", evaluate_nvme),

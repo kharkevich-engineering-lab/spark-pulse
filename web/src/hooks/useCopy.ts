@@ -10,7 +10,9 @@ export type CopyState = "idle" | "copied" | "failed";
 export function useCopy() {
   const [state, setState] = useState<CopyState>("idle");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const mounted = useRef(false);
+  // True from the start: the effect below runs after the first paint, and a
+  // click before it would copy and never say so.
+  const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
     return () => {

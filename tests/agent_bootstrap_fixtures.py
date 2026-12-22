@@ -76,6 +76,20 @@ def make_node(
     )
 
 
+def make_mac(tmp_path, **kwargs):
+    """An Apple Silicon Mac answers ``arm64``, as a Linux machine can."""
+    return make_node(
+        tmp_path,
+        machine="arm64",
+        system="Darwin",
+        docker_socket=False,
+        loginctl=False,
+        user_manager=False,
+        system_manager=False,
+        **kwargs,
+    )
+
+
 async def confirm(_host_key) -> bool:
     return True
 

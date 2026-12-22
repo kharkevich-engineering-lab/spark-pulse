@@ -41,6 +41,7 @@ from tests.agent_bootstrap_fixtures import (
     PASSWORD,
     USER,
     do_install,
+    make_mac,
     make_node,
     password_prompt,
 )
@@ -227,6 +228,56 @@ async def test_treating_a_healthy_node_repairs_nothing(
     assert treated.healthy
     assert treated.repairs == []
     assert mutations(node, mark) == []
+
+
+# ── A Mac ───────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def mac_node(monkeypatch):
+    """The simulated agent runs here and reports this machine's platform."""
+    from spark_pulse.agent import doctor
+
+    monkeypatch.setattr(doctor, "_system_of", lambda server, node_id: "darwin")
+
+
+async def test_a_healthy_mac_shows_no_linux_check(
+    agent_server, agent_fleet, agent_bundle, tmp_path, mac_node
+):
+    node = make_mac(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    verdict = await diagnose(
+        agent_server, report.node_id, access=access(), connector=agent_fleet
+    )
+    assert verdict.healthy, [f for f in verdict.problems]
+    found = {f.check for f in verdict.findings}
+    assert {"unit", "disk", "memory-pressure", "sleep", "reachability"} <= found
+    linux = {"linger", "docker-socket", "agent-privilege", "swap", ENGINE_CACHE_CHECK}
+    assert not found & linux
+    assert not [c for c in found if c.startswith(("helper", "gpu", "fabric"))]
+
+
+async def test_a_macs_stopped_job_is_loaded_again_without_root(
+    agent_server, agent_fleet, agent_bundle, tmp_path, mac_node
+):
+    node = make_mac(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    session = await agent_fleet.connect(node.host, USER, password=PASSWORD)
+    await session.run("launchctl bootout user/1000/com.sparkpulse.agent")
+    await session.close()
+    await wait_disconnected(agent_server, report.node_id)
+
+    found = await diagnose(
+        agent_server, report.node_id, access=access(), connector=agent_fleet
+    )
+    assert found.get("unit").status == "broken"
+    assert found.get("linger") is None
+    mark = len(node.commands)
+    await treat(agent_server, report.node_id, access=access(), connector=agent_fleet)
+    ran = [entry["command"] for entry in node.commands[mark:]]
+    assert any(c.startswith("launchctl bootstrap user/1000 ") for c in ran)
+    assert not [c for c in ran if c.startswith("sudo ") and not c.endswith(" -l")]
+    assert node.units["com.sparkpulse.agent"].active
 
 
 # ── Faults ──────────────────────────────────────────────────────────────────

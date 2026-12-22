@@ -667,6 +667,8 @@
         "time_sync": "Time sync",
         "model_disk": "Model disk",
         "docker_storage": "Container storage",
+        "memory_pressure": "Memory pressure",
+        "sleep": "Sleep",
         "swap": "Swap",
         "nvme_health": "Drive health",
         "kernel_known_issues": "Known kernel problems",
