@@ -399,7 +399,8 @@ def check_liveness(
                         "no longer exists"
                         if _is_confirmed_gone(container)
                         else "has exited"
-                    ),
+                    )
+                    + _memory_kill_note(container),
                 )
             unknown_reason = unknown_reason or f"{where} is {status or 'not running'}"
             continue
@@ -633,6 +634,19 @@ def _exit_code_of(status: dict[str, Any]) -> int | None:
     return code if isinstance(code, int) else None
 
 
+def _memory_kill_note(status: dict[str, Any]) -> str:
+    """That a ``SIGKILL`` ended the engine, when the node says so; else "".
+
+    Only a Mac's agent reports the signal: the engine is the process launchd
+    watches, and the kernel kills one for memory without writing it anywhere.
+    A stop asked for never gets here, because it settles the run first.
+    """
+    reported = status.get("state")
+    if not isinstance(reported, dict) or reported.get("Signal") != 9:
+        return ""
+    return "; it was killed (SIGKILL), most likely because memory ran out"
+
+
 def _log_tail(docker: Any, name: str) -> str:
     """The container's last words, for an error that would otherwise have none.
 
@@ -682,7 +696,7 @@ def _container_exit_message(
     return (
         f"container {name} on {rank_plan.node or 'this machine'} "
         f"exited before the engine became ready{coda} "
-        f"({status.get('status')}). Last log lines:\n{_log_tail(docker, name)}"
+        f"({status.get('status')}){_memory_kill_note(status)}. Last log lines:\n{_log_tail(docker, name)}"
     )
 
 
