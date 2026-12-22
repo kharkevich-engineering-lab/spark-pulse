@@ -518,10 +518,21 @@ def update_auto_update_settings(body: dict):
     from spark_pulse.config import config
 
     changes = {}
-    if "enabled" in body:
-        changes["oci_auto_update_enabled"] = bool(body["enabled"])
-    if "overwrite_local" in body:
-        changes["oci_auto_update_overwrite_local"] = bool(body["overwrite_local"])
+    for key in ("enabled", "overwrite_local"):
+        if key not in body:
+            continue
+        # Not coerced: ``bool("false")`` is true, and this switch installs
+        # recipes with nobody watching.
+        if not isinstance(body[key], bool):
+            raise HTTPException(status_code=422, detail=f"{key} must be true or false")
+        field = f"oci_auto_update_{key}"
+        variable = config.oci_auto_update_env(field)
+        if variable:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{variable} is set in the environment, which decides this",
+            )
+        changes[field] = body[key]
     if changes:
         config.update(**changes)
 

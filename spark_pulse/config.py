@@ -540,6 +540,13 @@ class _Config:
             == "true"
         )
 
+    def oci_auto_update_env(self, field: str) -> str:
+        """The environment variable that decides ``field``, or empty. Read when
+        asked, as the two properties above do: a saved value changes nothing
+        while it is set, so whoever saves one says so instead."""
+        name = field.upper()
+        return name if name in os.environ else ""
+
     @property
     def oci_cache_ttl_seconds(self) -> int:
         return int(

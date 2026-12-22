@@ -159,6 +159,11 @@ def _background_update_loop() -> None:
                     logger.warning(
                         "OCI auto-update failed: %s", result.get("error", "unknown")
                     )
+                elif result.get("failed"):
+                    logger.warning(
+                        "OCI auto-update could not update: %s",
+                        ", ".join(result["failed"]),
+                    )
                 continue
             updates = check_updates()
             if updates:
@@ -2300,8 +2305,27 @@ def run_auto_update(dry_run: bool = False) -> dict:
 
     With ``dry_run`` it reports what would be updated and changes nothing; it
     does so whether or not auto-update is enabled, since a report harms
-    nothing. Returns a summary dict with results.
+    nothing. Returns a summary dict with results; ``failed`` names the
+    collections that could not be updated, and ``success`` is false when every
+    one of them failed.
     """
+    global _last_run_log
+    result = _run_auto_update(dry_run)
+    # The background loop runs this every few minutes. A run that says what the
+    # last one said (a collection skipped for its local edits, again) is not news.
+    lines = result.get("log", [])
+    said = [line.partition("] ")[2] for line in lines]
+    emit = logger.debug if said == _last_run_log else logger.info
+    for line in lines:
+        emit("%s", line)
+    _last_run_log = said
+    return result
+
+
+_last_run_log: list[str] = []
+
+
+def _run_auto_update(dry_run: bool) -> dict:
     settings = (
         config.oci_auto_update_enabled
         if hasattr(config, "oci_auto_update_enabled")
@@ -2322,7 +2346,12 @@ def run_auto_update(dry_run: bool = False) -> dict:
         ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         line = f"[{ts}] {msg}"
         log_lines.append(line)
-        logger.info(line)
+
+    def nothing_to_do() -> dict:
+        report = {"success": True, "updated": 0, "log": log_lines}
+        if dry_run:
+            report |= {"dry_run": True, "would_update": 0}
+        return report
 
     log("Auto-update started")
 
@@ -2330,7 +2359,7 @@ def run_auto_update(dry_run: bool = False) -> dict:
         updates = check_updates()
         if not updates:
             log("No updates available")
-            return {"success": True, "updated": 0, "log": log_lines}
+            return nothing_to_do()
 
         log(f"Found {len(updates)} available update(s)")
 
@@ -2350,7 +2379,7 @@ def run_auto_update(dry_run: bool = False) -> dict:
 
         if not update_params:
             log("No updates to apply (all have local changes)")
-            return {"success": True, "updated": 0, "log": log_lines}
+            return nothing_to_do()
 
         if dry_run:
             log(f"Dry run: {len(update_params)} collection(s) would be updated")
@@ -2378,7 +2407,14 @@ def run_auto_update(dry_run: bool = False) -> dict:
                 )
 
         log(f"Auto-update complete: {total_installed} recipes updated")
-        return {"success": True, "updated": total_installed, "log": log_lines}
+        failed = [r["collection"] for r in results if not r["success"]]
+        report = {"success": True, "updated": total_installed, "log": log_lines}
+        if failed:
+            report["failed"] = failed
+            if len(failed) == len(results):
+                report["success"] = False
+                report["error"] = f"could not update {', '.join(failed)}"
+        return report
 
     except Exception as exc:
         log(f"Auto-update failed: {exc}")

@@ -606,6 +606,14 @@ class TestRecipesAutoUpdate:
         config._load()
         assert config.oci_auto_update_enabled is True
 
+    def test_a_switch_the_environment_decides_is_refused(self, runner, monkeypatch):
+        monkeypatch.setenv("OCI_AUTO_UPDATE_ENABLED", "false")
+        with patch("spark_pulse.config.Config.update") as update:
+            result = runner.invoke(main, ["recipes", "auto-update", "--enable"])
+        assert result.exit_code == 1
+        assert "OCI_AUTO_UPDATE_ENABLED is set" in result.output
+        update.assert_not_called()
+
     def test_schedule_is_gone(self, runner):
         result = runner.invoke(main, ["recipes", "auto-update", "--schedule", "x"])
         assert result.exit_code != 0

@@ -826,6 +826,29 @@ class TestAutoUpdate:
             oci_auto_update_enabled=True, oci_auto_update_overwrite_local=True
         )
 
+    def test_a_value_the_environment_decides_is_refused(self, client, monkeypatch):
+        from spark_pulse.config import config
+
+        monkeypatch.setenv("OCI_AUTO_UPDATE_ENABLED", "false")
+        with patch.object(config, "update") as update:
+            response = client.put(
+                "/api/oci/auto-update/settings", json={"enabled": True}
+            )
+        assert response.status_code == 409
+        assert "OCI_AUTO_UPDATE_ENABLED" in response.json()["detail"]
+        update.assert_not_called()
+
+    @pytest.mark.parametrize("value", ["false", 1, None])
+    def test_only_a_boolean_switches_it(self, client, value):
+        from spark_pulse.config import config
+
+        with patch.object(config, "update") as update:
+            response = client.put(
+                "/api/oci/auto-update/settings", json={"enabled": value}
+            )
+        assert response.status_code == 422
+        update.assert_not_called()
+
     def test_a_manual_run_persists_its_log(self, client):
         result = {"updated": 1, "log": ["updated spark-recipes"]}
         with patch.object(oci_router, "run_auto_update", return_value=result) as run:

@@ -163,7 +163,7 @@ image_registry:
 | `oci_cache_ttl_seconds` | `300` | `OCI_CACHE_TTL_SECONDS` |
 | `oci_background_check_interval_seconds` | `900` | `OCI_BACKGROUND_CHECK_INTERVAL_SECONDS` |
 
-The auto-update switch and `oci_auto_update_overwrite_local` are edited through `PUT /api/oci/auto-update/settings` (Recipes → Sources), not `PUT /api/settings`, and are saved like any other setting. While auto-update is on, the background check (every `oci_background_check_interval_seconds`, on the leader) installs the updates it finds; while it is off it only logs them. There is no cron schedule.
+The auto-update switch and `oci_auto_update_overwrite_local` are edited through `PUT /api/oci/auto-update/settings` (Recipes → Sources), not `PUT /api/settings`, and are saved like any other setting. While `OCI_AUTO_UPDATE_ENABLED` or `OCI_AUTO_UPDATE_OVERWRITE_LOCAL` is set in the environment it decides, and saving that value is refused. While auto-update is on, the background check (every `oci_background_check_interval_seconds`, on the leader) installs the updates it finds; while it is off it only logs them. There is no cron schedule.
 
 ## Kubernetes
 

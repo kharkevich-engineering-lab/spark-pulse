@@ -1296,6 +1296,14 @@ def recipes_auto_update(enable, disable, dry_run):
             err=True,
         )
         sys.exit(2)
+    variable = config.oci_auto_update_env("oci_auto_update_enabled")
+    if (enable or disable) and variable:
+        click.echo(
+            f"Error: {variable} is set in the environment, which decides this; "
+            "nothing was saved.",
+            err=True,
+        )
+        sys.exit(1)
     if enable:
         config.update(oci_auto_update_enabled=True)
         click.echo("Auto-update enabled.")
