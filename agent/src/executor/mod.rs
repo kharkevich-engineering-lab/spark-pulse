@@ -1310,6 +1310,8 @@ mod tests {
         assert_eq!(linux_only(&Op::GetNodeStats(Default::default())), None);
         assert_eq!(linux_only(&Op::ListSnapshot(Default::default())), None);
         assert!(mac_only(&Op::RunNative(Default::default())));
+        assert!(mac_only(&Op::FetchArtifact(Default::default())));
+        assert!(mac_only(&Op::GetArtifact(Default::default())));
         assert!(!mac_only(&Op::RunContainer(Default::default())));
     }
 }

@@ -12,12 +12,13 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use tokio::io::AsyncWriteExt;
 
 use super::download::{resolves_inside, ProgressFn};
 use super::{DockerResult, OpError};
@@ -28,7 +29,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const SILENCE: Duration = Duration::from_secs(120);
 const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 
-/// The digests being fetched: two fetches of one would share its files.
+/// The archives being fetched: two fetches of one would share its files, so the
+/// second waits and finds what the first brought.
 static FETCHING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 /// Where this user's engines are.
@@ -140,17 +142,20 @@ pub async fn fetch(
     if request.size_bytes == 0 {
         return Err(refused("the artifact's size is not given"));
     }
-    let _claim = Claim::take(&wanted.directory)
-        .ok_or_else(|| failed(format!("{} is already being fetched", request.name)))?;
+    // By digest, as its files are, whatever name it is asked for under.
+    let archive = store.downloads.join(format!("{}.tar.gz", wanted.sha256));
+    let _claim = tokio::select! {
+        claim = claimed(&archive) => claim,
+        () = raised(&cancel) => return Err(cancelled()),
+    };
     let there = wanted.read();
     if there.present {
         return Ok(there);
     }
 
     fs::create_dir_all(&store.downloads).map_err(|e| io(&store.downloads, &e))?;
-    let archive = store.downloads.join(format!("{}.tar.gz", wanted.sha256));
     let received = tokio::select! {
-        received = receive(&request, &archive, progress) => received,
+        received = receive(&store, &request, &archive, progress) => received,
         () = raised(&cancel) => Err(cancelled()),
     };
     let unpacked = store.downloads.join(&wanted.sha256);
@@ -168,6 +173,15 @@ pub async fn fetch(
     outcome
 }
 
+async fn claimed(archive: &Path) -> Claim {
+    loop {
+        if let Some(claim) = Claim::take(archive) {
+            return claim;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 async fn raised(cancel: &AtomicBool) {
     while !cancel.load(Ordering::SeqCst) {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -177,12 +191,17 @@ async fn raised(cancel: &AtomicBool) {
 /// The archive's bytes into `archive`, refused unless they are the ones asked
 /// for.
 async fn receive(
+    store: &Store,
     request: &FetchArtifact,
     archive: &Path,
     progress: Option<ProgressFn>,
 ) -> DockerResult<()> {
-    let client = super::outbound::download_client(CONNECT_TIMEOUT)
-        .ok_or_else(|| failed("could not build an HTTP client"))?;
+    let client = if store.plain_http {
+        super::outbound::download_client(CONNECT_TIMEOUT)
+    } else {
+        super::outbound::https_client(CONNECT_TIMEOUT)
+    };
+    let client = client.ok_or_else(|| failed("could not build an HTTP client"))?;
     let silent = |_| failed("the server stopped answering");
     // Without the URL, whose query may be a signature.
     let broken = |e: reqwest::Error| failed(format!("fetching the engine: {}", e.without_url()));
@@ -196,7 +215,9 @@ async fn receive(
     }
 
     let size = request.size_bytes;
-    let mut file = fs::File::create(archive).map_err(|e| io(archive, &e))?;
+    let mut file = tokio::fs::File::create(archive)
+        .await
+        .map_err(|e| io(archive, &e))?;
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
     let (mut have, mut told) = (0_u64, None::<Instant>);
     while let Some(chunk) = tokio::time::timeout(SILENCE, response.chunk())
@@ -209,7 +230,7 @@ async fn receive(
             return Err(mismatch(format!("it is larger than the {size} bytes")));
         }
         digest.update(&chunk);
-        file.write_all(&chunk).map_err(|e| io(archive, &e))?;
+        file.write_all(&chunk).await.map_err(|e| io(archive, &e))?;
         let due = told.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY);
         if let (Some(tell), true) = (&progress, due || have == size) {
             told = Some(Instant::now());
@@ -222,6 +243,7 @@ async fn receive(
             });
         }
     }
+    file.flush().await.map_err(|e| io(archive, &e))?;
     let got: String = digest
         .finish()
         .as_ref()
@@ -265,8 +287,10 @@ fn unpack(archive: &Path, into: &Path) -> DockerResult<()> {
         if kind.is_pax_global_extensions() {
             continue;
         }
-        if !(kind.is_file() || kind.is_dir() || kind.is_symlink() || kind.is_hard_link()) {
-            return Err(refused("the archive holds something that is not a file"));
+        if !(kind.is_file() || kind.is_dir() || kind.is_symlink()) {
+            return Err(refused(
+                "the archive holds something other than files, directories and symlinks",
+            ));
         }
         // `false` is a path that leaves the directory.
         if !entry.unpack_in(into).map_err(broken)? {
@@ -281,7 +305,9 @@ fn links_stay_inside(root: &Path, directory: &Path) -> DockerResult<()> {
         let entry = entry.map_err(|e| io(directory, &e))?;
         let (path, kind) = (entry.path(), entry.file_type());
         let kind = kind.map_err(|e| io(&path, &e))?;
-        if kind.is_symlink() && !resolves_inside(&path, root) {
+        // An absolute one would name the directory this is moved out of.
+        let absolute = || fs::read_link(&path).is_ok_and(|target| target.is_absolute());
+        if kind.is_symlink() && (absolute() || !resolves_inside(&path, root)) {
             return Err(refused("the archive holds a link that leaves it"));
         }
         if kind.is_dir() {
@@ -438,6 +464,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_second_fetch_waits_for_the_first() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        let body = engine();
+        // The server answers once, so the second can only have waited.
+        let request = asked(serve_once(body.clone()).await, &body);
+        let (one, two) = tokio::join!(bring(&store, request.clone()), bring(&store, request));
+        assert_eq!(one.unwrap(), two.unwrap());
+        assert_eq!(leftovers(&store), 0);
+    }
+
+    #[tokio::test]
     async fn bytes_that_are_not_the_ones_named_are_refused() {
         let home = tempfile::tempdir().unwrap();
         let store = store(home.path());
@@ -456,14 +494,32 @@ mod tests {
     #[tokio::test]
     async fn an_archive_that_reaches_out_is_refused() {
         let program = || Item::File("llama/llama-server", 0o755);
-        for (what, items) in [
-            ("a path", vec![program(), Item::File("../out", 0o644)]),
-            ("a link", vec![program(), Item::Link("llama/sh", "/bin/sh")]),
-            ("no program", vec![Item::File("llama/llama-server", 0o644)]),
+        let hard = {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Link);
+            header.set_size(0);
+            header.set_path("llama/hard").unwrap();
+            header.set_link_name("llama/llama-server").unwrap();
+            header.set_cksum();
+            let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            let mut tar = tar::Builder::new(gz);
+            tar.append(&header, &b""[..]).unwrap();
+            tar.into_inner().unwrap().finish().unwrap()
+        };
+        for (what, body) in [
+            ("a path", archive(&[program(), Item::File("../out", 0o644)])),
+            (
+                "a link",
+                archive(&[program(), Item::Link("llama/sh", "/bin/sh")]),
+            ),
+            (
+                "no program",
+                archive(&[Item::File("llama/llama-server", 0o644)]),
+            ),
+            ("a hard link", hard),
         ] {
             let home = tempfile::tempdir().unwrap();
             let store = store(home.path());
-            let body = archive(&items);
             let request = asked(serve_once(body.clone()).await, &body);
             let error = bring(&store, request).await.unwrap_err();
             assert_eq!(error.kind, "ValueError", "{what}: {}", error.message);

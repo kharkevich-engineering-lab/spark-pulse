@@ -293,6 +293,18 @@ fn client(proxies: &ProxyEnv, via: &Arc<AtomicBool>) -> Option<reqwest::Client> 
 /// answers `resolve/` with a redirect to its storage hosts) and reqwest drops
 /// the `Authorization` header when one leaves the host.
 pub fn download_client(connect_timeout: std::time::Duration) -> Option<reqwest::Client> {
+    transfer_client(connect_timeout, false)
+}
+
+/// The same client, refusing any hop that is not https, redirects included.
+pub fn https_client(connect_timeout: std::time::Duration) -> Option<reqwest::Client> {
+    transfer_client(connect_timeout, true)
+}
+
+fn transfer_client(
+    connect_timeout: std::time::Duration,
+    https_only: bool,
+) -> Option<reqwest::Client> {
     let proxies = ProxyEnv::from_env();
     let proxy = reqwest::Proxy::custom(move |url| proxies.for_target(url));
     reqwest::Client::builder()
@@ -300,6 +312,7 @@ pub fn download_client(connect_timeout: std::time::Duration) -> Option<reqwest::
         .no_proxy()
         .proxy(proxy)
         .redirect(reqwest::redirect::Policy::limited(10))
+        .https_only(https_only)
         .connect_timeout(connect_timeout)
         .user_agent("spark-pulse-agent")
         .build()

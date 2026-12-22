@@ -1094,6 +1094,9 @@ pub const CAPABILITIES: &[&str] = &[
     // `RunNative` and the ops beside it (#524).
     #[cfg(target_os = "macos")]
     "native_runs",
+    // `FetchArtifact` and `GetArtifact` (#525).
+    #[cfg(target_os = "macos")]
+    "engine_artifacts",
 ];
 
 /// Describe this machine. Never fails.
