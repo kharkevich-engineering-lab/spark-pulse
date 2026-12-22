@@ -350,7 +350,7 @@ export default function NodeDetailPage() {
         {live && <NodeCharts stats={live} history={history} />}
 
         {/* PSI is Linux's; a Mac's pressure is in the strip above. */}
-        {!live?.mac_pressure && (
+        {!isMac && (
           <Section
             title={t("pressure.heading")}
             className="overflow-visible"
