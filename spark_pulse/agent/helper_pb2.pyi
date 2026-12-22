@@ -518,10 +518,12 @@ class SetServingPower(_message.Message):
     def __init__(self, sleep_minutes: _Optional[int] = ...) -> None: ...
 
 class ServingPowerSet(_message.Message):
-    __slots__ = ("sleep_minutes",)
+    __slots__ = ("sleep_minutes", "previous_sleep_minutes")
     SLEEP_MINUTES_FIELD_NUMBER: _ClassVar[int]
+    PREVIOUS_SLEEP_MINUTES_FIELD_NUMBER: _ClassVar[int]
     sleep_minutes: int
-    def __init__(self, sleep_minutes: _Optional[int] = ...) -> None: ...
+    previous_sleep_minutes: int
+    def __init__(self, sleep_minutes: _Optional[int] = ..., previous_sleep_minutes: _Optional[int] = ...) -> None: ...
 
 class ConfigureFabricPort(_message.Message):
     __slots__ = ("netdev", "cidr", "mtu", "validate_only")

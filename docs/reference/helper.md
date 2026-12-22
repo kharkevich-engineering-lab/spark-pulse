@@ -130,13 +130,13 @@ This table is generated from the catalogue (`spark_pulse/agent/helper_registry.a
 | `SetKernelCmdlineSnippet` | `action.set_kernel_cmdline_snippet` | actions | none | `/etc/default/grub.d`, `/boot/grub` | yes |
 | `ConfigureFabricPort` | `action.configure_fabric_port` | actions | none | none (D-Bus to NetworkManager) | yes |
 
-A Mac's helper has actions of its own, and offers none of the above but `Hello` and `Ping`. It cannot be installed yet (#532).
+A Mac's helper has actions of its own, and offers none of the above but `Hello` and `Ping`. They need no Linux capabilities. `SetGpuWiredLimit` changes `iogpu.wired_limit_mb` and `SetServingPower` changes `pmset`'s sleep setting on mains power. The helper cannot be installed on a Mac yet (#532).
 
 | Request | Capability name | Unit | Writes | Disruptive |
 |---|---|---|---|---|
-| `SetGpuWiredLimit` | `action.set_gpu_wired_limit` | actions | `iogpu.wired_limit_mb`, `/etc/spark-pulse` | no |
+| `SetGpuWiredLimit` | `action.set_gpu_wired_limit` | actions | `/etc/spark-pulse` | no |
 | `PurgeCaches` | `action.purge_caches` | actions | none | no |
-| `SetServingPower` | `action.set_serving_power` | actions | `pmset`'s sleep setting on mains power | no |
+| `SetServingPower` | `action.set_serving_power` | actions | none | no |
 
 A probe that could not attach is reported in `Hello.unavailable` as `ebpf.oom`, `ebpf.reclaim` or `ebpf.rdma`, with the kernel's reason. It never stops the unit.
 

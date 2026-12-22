@@ -650,13 +650,15 @@ message SetServingPower {
     disruptive: false
     platform: DARWIN
   };
-  // 0 is never. A caller that means to undo this sends back what it read.
+  // 0 is never.
   uint32 sleep_minutes = 1;
 }
 
 message ServingPowerSet {
   // As read back after the change.
   uint32 sleep_minutes = 1;
+  // What it was before: send it back to undo the change.
+  uint32 previous_sleep_minutes = 2;
 }
 
 // Give one ConnectX port its fabric address through NetworkManager (#306): quiet

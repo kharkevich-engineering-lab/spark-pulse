@@ -546,16 +546,17 @@ def test_a_node_is_offered_its_own_platforms_actions_only():
         helper_pb2.ACTIONS, profiles.SPARK_WITH_HELPER
     )
 
-    def ask(profile):
+    def ask(profile, limit_mb=0):
         request = helper_pb2.HelperRequest(id=1)
-        request.set_serving_power.sleep_minutes = 0
+        request.set_gpu_wired_limit.limit_mb = limit_mb
         return helper_pb2.HelperReply.FromString(
             helper_sim.dispatch(
                 helper_pb2.ACTIONS, request.SerializeToString(), profile, None
             )
         )
 
-    assert ask(mac).WhichOneof("outcome") == "serving_power_set"
+    assert ask(mac).WhichOneof("outcome") == "gpu_wired_limit_set"
+    assert ask(mac, limit_mb=100).failure.kind == helper_pb2.INVALID_ARGUMENT
     assert ask(profiles.SPARK_WITH_HELPER).failure.kind == helper_pb2.UNSUPPORTED
 
 

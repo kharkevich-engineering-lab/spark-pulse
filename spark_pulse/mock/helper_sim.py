@@ -661,6 +661,14 @@ def _set_time_sync(request: Any, node: Any) -> Any:
 
 @simulated_action("SetGpuWiredLimit")
 def _set_gpu_wired_limit(request: Any, node: Any) -> Any:
+    memory = current().profile.memory_total_bytes >> 20
+    least, most = memory // 2, memory - max(3 * 1024, memory // 8)
+    if request.limit_mb and not least <= request.limit_mb <= most:
+        return _failure(
+            helper_pb2.INVALID_ARGUMENT,
+            f"a Mac with {memory} MB takes a limit of {least} to {most} MB, or 0, "
+            f"not {request.limit_mb}",
+        )
     return helper_pb2.GpuWiredLimitSet(limit_mb=request.limit_mb)
 
 

@@ -7,6 +7,7 @@ use crate::catalogue::{Action, Env};
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure, FailureKind};
 use crate::services::failed;
 use crate::tunings::run_bounded;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -88,7 +89,10 @@ fn record_limit(env: &Env, limit_mb: u32) -> std::io::Result<()> {
         };
     }
     let new = path.with_extension("new");
-    std::fs::write(&new, format!("{limit_mb}\n"))?;
+    // On disk before the rename: a power cut must not leave an empty record.
+    let mut file = std::fs::File::create(&new)?;
+    file.write_all(format!("{limit_mb}\n").as_bytes())?;
+    file.sync_all()?;
     std::fs::rename(&new, path)
 }
 
@@ -124,16 +128,17 @@ impl Action for SetGpuWiredLimit {
         there(&env.mac.sysctl)
     }
 
-    /// The bound is the host's memory: see `validate_host`.
+    /// The bound is the host's memory: see `run`.
     fn validate(_req: &Self::Req) -> Result<(), String> {
         Ok(())
     }
 
-    fn validate_host(req: &Self::Req, env: &Env) -> Result<(), String> {
-        check_limit(req.limit_mb, sysctl_number(env, "hw.memsize")? >> 20)
-    }
-
     fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
+        // Here, not in `validate_host`: an unreadable size is this Mac's fault,
+        // and an `INVALID_ARGUMENT` would blame the caller's number.
+        let memory_mb = sysctl_number(env, "hw.memsize").map_err(failed)? >> 20;
+        check_limit(req.limit_mb, memory_mb)
+            .map_err(|e| Failure::new(FailureKind::InvalidArgument, e))?;
         write_limit(env, req.limit_mb).map_err(failed)?;
         record_limit(env, req.limit_mb).map_err(|e| {
             Failure::new(
@@ -253,10 +258,12 @@ impl Action for SetServingPower {
     }
 
     fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
+        let previous = read_sleep(env).map_err(failed)?;
         let minutes = req.sleep_minutes.to_string();
         run_bounded(&env.mac.pmset, &["-c", "sleep", &minutes], STEP).map_err(failed)?;
         Ok(proto::ServingPowerSet {
             sleep_minutes: read_sleep(env).map_err(failed)?,
+            previous_sleep_minutes: previous,
         })
     }
 
@@ -295,6 +302,16 @@ mod tests {
         assert!(check_limit(13_312, 16_384).is_ok());
         assert!(check_limit(13_313, 16_384).is_err());
         assert!(check_limit(1_024, 16_384).is_err());
+    }
+
+    #[test]
+    fn an_unreadable_memory_size_is_not_the_callers_mistake() {
+        let mut env = Env::default();
+        env.mac.sysctl = PathBuf::from("/nonexistent/sysctl");
+        let failure = SetGpuWiredLimit::run(&proto::SetGpuWiredLimit { limit_mb: 12_000 }, &env)
+            .err()
+            .unwrap();
+        assert_eq!(failure.kind, FailureKind::Failed as i32);
     }
 
     #[test]
