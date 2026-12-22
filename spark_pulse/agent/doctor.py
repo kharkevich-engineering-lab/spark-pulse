@@ -1002,7 +1002,9 @@ async def _check_helper(
     node's own agent. An agent too old to be asked, or one that could not be,
     is ``unknown`` with the reason, never ``absent``. Returns the reading
     (``None`` when it could not be made at all), which a repair chooses its
-    transport from."""
+    transport from. A Mac has no helper, so nothing is asked or found."""
+    if tools.node_facts.facts_are_mac(facts):
+        return None
     helper = None
     try:
         ops = NodeOperations(server.hub, node_id, timeout=RUNTIME_PROBE_TIMEOUT)

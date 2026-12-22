@@ -175,7 +175,10 @@ def hub_free_bytes(disks: Any) -> int | None:
 def _candidates() -> list[Any]:
     from spark_pulse import tools
 
-    return list(tools.node_registry.schedulable_of(tools.node_registry.list_nodes()))
+    # A Mac runs nothing yet, so a model is never put there unasked.
+    return tools.node_facts.without_macs(
+        tools.node_registry.schedulable_of(tools.node_registry.list_nodes())
+    )
 
 
 def _all_known() -> list[Any]:

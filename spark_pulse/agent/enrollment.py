@@ -145,7 +145,8 @@ class LedgerEntry:
     denied_reason: str = ""
     #: What the node said about itself when it enrolled (hostname, platform,
     #: kernel, cpu, memory), for the operator deciding whether to admit it.
-    #: Descriptive only: nothing keys on it.
+    #: Its ``platform`` also says what an offline node is
+    #: (``node_facts.enrolled_platform``); the rest is descriptive only.
     summary: dict[str, Any] = field(default_factory=dict)
     #: Certificates issued so far. A renewal bumps it; a jump means something
     #: is re-enrolling in a loop.

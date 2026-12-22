@@ -1888,6 +1888,7 @@
   },
   "helper": {
     "title": "Helper",
+    "linuxOnly": "The helper runs on Linux only.",
     "unit": {
       "serve": "Serve · reads and events",
       "actions": "Actions · root changes",

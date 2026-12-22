@@ -236,8 +236,11 @@ def _node_payload(
         return data
     # Whether the node reaches the Hub and the registries, as its agent last
     # reported; ``unknown`` throughout for an older agent or one never asked.
+    facts = tools.node_facts.facts_for(node.id)
+    # `linux/arm64`, `darwin/arm64`; empty for a node that never said.
+    data["platform"] = tools.node_facts.platform_of(node.id)
     data["outbound"] = tools.outbound.reach_payload(
-        tools.node_facts.facts_for(node.id),
+        facts,
         received_age=tools.node_facts.facts_age(node.id),
     )
     runtime = agent_runtime.current()
@@ -662,8 +665,8 @@ def update_node(node_id: str, body: dict[str, Any] = Body(...)):
     if body.get("schedulable") is False:
         others = [
             n
-            for n in tools.node_registry.schedulable_of(
-                tools.node_registry.list_nodes()
+            for n in tools.node_facts.without_macs(
+                tools.node_registry.schedulable_of(tools.node_registry.list_nodes())
             )
             if n.id != node_id
         ]
@@ -797,13 +800,16 @@ def get_node_helper(node_id: str) -> dict[str, Any]:
     ``RUNNING``, ``STOPPED``, ``ABSENT``, ``INCOMPATIBLE``, ``REFUSED`` or
     ``UNKNOWN`` (an agent too old to ask, or a node that could not be asked,
     with the ``reason``: unknown is never reported as absent). Nothing here
-    fails for a node without a helper.
+    fails for a node without a helper. ``applicable`` is false on a Mac, which
+    has no helper to be missing: the units are then empty.
     """
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    if tools.node_facts.is_mac(node.id):
+        return {"units": [], "reason": "", "applicable": False}
     report = tools.helper.status(node)
-    data = report.to_dict()
+    data = {**report.to_dict(), "applicable": True}
     # How each running unit stands against the helper this control plane ships.
     facts = tools.node_facts.facts_for(node.id)
     current, shipped = node_doctor.helper_standing(
@@ -916,6 +922,11 @@ async def install_node_helper(
             status_code=409,
             detail="this control plane runs no agent of its own (control-only), "
             "so there is nothing a helper would serve",
+        )
+    if tools.node_facts.is_mac(node.id):
+        raise HTTPException(
+            status_code=409,
+            detail="this node is a Mac, and the privileged helper runs on Linux only",
         )
     runtime = agent_runtime.current()
     if runtime is None:

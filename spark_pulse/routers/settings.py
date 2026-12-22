@@ -322,7 +322,8 @@ def _cluster_block() -> dict:
     try:
         nodes = tools.node_registry.list_nodes()
         # schedulable_of drops an inert control row, so it is never counted.
-        live = tools.node_registry.schedulable_of(nodes)
+        # A Mac runs no container yet, so it is no capacity either.
+        live = tools.node_facts.without_macs(tools.node_registry.schedulable_of(nodes))
     except Exception:
         # The report must not fail the page: a settings screen that 500s
         # because the registry is unreadable hides every other answer on it.
@@ -334,7 +335,8 @@ def _cluster_block() -> dict:
     # With no agent of its own (control-only) this machine runs nothing, so it
     # never counts, whatever a stale control row from an earlier run says.
     control_counts = config.control_agent_enabled and (
-        control is None or control.schedulable
+        control is None
+        or (control.schedulable and not tools.node_facts.is_mac(control.id))
     )
     node_count = len(peers) + (1 if control_counts else 0)
     return {

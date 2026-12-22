@@ -296,6 +296,7 @@ export default function NodeDetailPage() {
 
   const problems = nodeFindings.length + sweepProblems(health).length;
   const interfaces = interfaceSummary(node);
+  const isMac = (node.platform ?? "").startsWith("darwin/");
   const findingsSection = (
     <Section title={t("nodesPage.findings")} meta={problems > 0 ? String(problems) : undefined}>
       <NodeSweep
@@ -349,7 +350,7 @@ export default function NodeDetailPage() {
         {live && <NodeCharts stats={live} history={history} />}
 
         {/* PSI is Linux's; a Mac's pressure is in the strip above. */}
-        {!live?.mac_pressure && (
+        {!isMac && (
           <Section
             title={t("pressure.heading")}
             className="overflow-visible"
@@ -396,20 +397,23 @@ export default function NodeDetailPage() {
               </Section>
             </div>
 
-            <Section
-              title={t("fleet.fabricPorts")}
-              description={interfaces === "—" ? undefined : <span className="break-words font-mono">{interfaces}</span>}
-            >
-              <ErrorLine>{fabricError}</ErrorLine>
-              {fabric || fabricError ? (
-                <NodeFabricPorts
-                  node={fabric?.nodes.find((n) => n.node_id === node.id)}
-                  plan={fabric?.plan?.nodes.find((n) => n.node_id === node.id)}
-                />
-              ) : (
-                <Spinner size="sm" label={t("common.loading")} />
-              )}
-            </Section>
+            {/* A Mac has no ConnectX port. */}
+            {!isMac && (
+              <Section
+                title={t("fleet.fabricPorts")}
+                description={interfaces === "—" ? undefined : <span className="break-words font-mono">{interfaces}</span>}
+              >
+                <ErrorLine>{fabricError}</ErrorLine>
+                {fabric || fabricError ? (
+                  <NodeFabricPorts
+                    node={fabric?.nodes.find((n) => n.node_id === node.id)}
+                    plan={fabric?.plan?.nodes.find((n) => n.node_id === node.id)}
+                  />
+                ) : (
+                  <Spinner size="sm" label={t("common.loading")} />
+                )}
+              </Section>
+            )}
 
             <NodeReach key={node.id} node={node} />
             <NodeScheduling node={node} onChanged={reload} />
@@ -423,7 +427,8 @@ export default function NodeDetailPage() {
             <Section
               title={t("helper.title")}
               actions={
-                helper && (
+                helper &&
+                helper.applicable !== false && (
                   <Button size="sm" icon={Wrench} onClick={() => setInstallingHelper(true)}>
                     {t(helperNeedsInstall(helper) ? "helper.install.install" : "helper.install.reinstall")}
                   </Button>
