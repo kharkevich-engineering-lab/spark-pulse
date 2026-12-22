@@ -299,7 +299,7 @@ def to_payload(
         payload = {
             "id": recipe_id,
             "name": recipe.name or fallback_name,
-            "model": recipe.model or "unknown",
+            "model": recipe.model or ("" if recipe.own_model else "unknown"),
             # Only what the recipe names. A v2 recipe picks an engine, and the
             # engine its image; filling the v1 default here made every v2
             # recipe — a llama.cpp one included — read "vllm-node", and the

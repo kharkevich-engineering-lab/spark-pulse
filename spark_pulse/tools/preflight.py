@@ -811,6 +811,26 @@ def _check_engine(target: NodeTarget, ctx: _Context) -> Check:
             pull_required=False,
         )
     unasked = row.get("error")
+    if native_launch.is_system(ctx.plan.get("artifact")):
+        return _check(
+            CHECK_IMAGE,
+            title,
+            target,
+            STATUS_FAIL,
+            (
+                f"could not ask {target.label} whether it can run {name}: {unasked}"
+                if unasked
+                else f"{target.label} cannot run {name}: {row.get('reason')}"
+            ),
+            (
+                f"Update the agent on {target.label} if it is an older one, then "
+                "run the pre-flight again."
+                if unasked
+                else f"Put that right on {target.label}, then run the pre-flight "
+                "again."
+            ),
+            pull_required=False,
+        )
     return _check(
         CHECK_IMAGE,
         title,
@@ -956,7 +976,11 @@ def _check_model(target: NodeTarget, ctx: _Context) -> Check:
             title,
             target,
             STATUS_PASS,
-            "the recipe names no model of its own; the command carries it",
+            (
+                "the model is part of macOS"
+                if native_launch.is_system(ctx.plan.get("artifact"))
+                else "the recipe names no model of its own; the command carries it"
+            ),
             model="",
         )
     if row.get("error"):
@@ -2312,6 +2336,12 @@ def _check_mac_memory(
             "Another run on this Mac could not be measured, so there may be less "
             "room than this. Update the agent if it is an older one.",
         )
+    if not need and native_launch.is_system(ctx.plan.get("artifact")):
+        return line(
+            STATUS_PASS,
+            f"macOS keeps its model itself; {_gib(left)} of the {_gib(usable)} the "
+            f"GPU of {target.label} can use is left",
+        )
     if not need:
         return line(
             STATUS_PASS,
@@ -2694,8 +2724,14 @@ def _engine_rows(
             ssh_user=target.ssh_user,
         )
         try:
-            held = bool(native_launch.installed_for(resolve(node), plan).present)
-            rows[target.id] = {"present": held, "matches": held, "error": None}
+            engine = native_launch.installed_for(resolve(node), plan)
+            held = bool(engine.present)
+            rows[target.id] = {
+                "present": held,
+                "matches": held,
+                "error": None,
+                "reason": str(engine.reason or ""),
+            }
         except Exception as exc:  # noqa: BLE001 — every transport failure alike
             error = str(exc)[:300] or type(exc).__name__
             rows[target.id] = {"present": False, "matches": False, "error": error}

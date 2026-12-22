@@ -42,6 +42,7 @@ import shlex
 from typing import Any
 
 from spark_pulse.engines.base import (
+    NO_MODEL_ARG,
     Engine,
     EngineError,
     LaunchScript,
@@ -129,7 +130,8 @@ class SoloEngine(Engine):
             resolved.setdefault(key, value)
         resolved.setdefault("port", self.api_port())
 
-        resolved_model = self._resolved_model(recipe, model)
+        holds_its_own = self.spec.runtime.model_arg == NO_MODEL_ARG
+        resolved_model = "" if holds_its_own else self._resolved_model(recipe, model)
         serve = self.spec.runtime.serve
         if not serve:
             raise EngineError(
@@ -181,6 +183,8 @@ class SoloEngine(Engine):
         can be handed a path says so by overriding this.
         """
         model_arg = self.spec.runtime.model_arg or "positional"
+        if model_arg == NO_MODEL_ARG:
+            return []
         if model_arg == "positional":
             return [resolved_model]
         return [model_arg, resolved_model]

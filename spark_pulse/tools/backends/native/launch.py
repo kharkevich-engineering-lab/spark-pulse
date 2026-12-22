@@ -41,9 +41,16 @@ def _name(plan_obj: state.DeployPlan) -> str:
     return f"{plan_obj.engine}-{plan_obj.variant}"
 
 
+def is_system(artifact: dict[str, Any] | None) -> bool:
+    """Whether the engine is part of macOS: nothing to fetch, asked for by name."""
+    return (artifact or {}).get("kind") == "system"
+
+
 def installed_for(service: Any, plan: dict[str, Any]) -> Any:
     """:func:`installed`, asked with a serialised plan (the pre-flight's)."""
     artifact = plan["artifact"]
+    if is_system(artifact):
+        return service.get_artifact(str(artifact["entry"]), "", "")
     return service.get_artifact(
         f"{plan['engine']}-{plan['variant']}",
         str(artifact["sha256"]),
@@ -54,6 +61,8 @@ def installed_for(service: Any, plan: dict[str, Any]) -> Any:
 def installed(service: Any, plan_obj: state.DeployPlan) -> Any:
     """The engine as the node holds it: ``present`` and the program's ``path``."""
     artifact = plan_obj.artifact or {}
+    if is_system(artifact):
+        return service.get_artifact(str(artifact["entry"]), "", "")
     return service.get_artifact(
         _name(plan_obj), str(artifact["sha256"]), str(artifact["entry"])
     )
@@ -80,7 +89,7 @@ def adapt(plan_obj: state.DeployPlan, engine_env: dict[str, str], service: Any) 
         raise NativeRuntimeError("the launch command is empty")
     env = {key: _at_home(value) for key, value in engine_env.items()}
     token = head.container.env.get("HF_TOKEN")
-    if token:
+    if token and not is_system(plan_obj.artifact):
         env["HF_TOKEN"] = token
     head.command = shlex.join(argv)
     head.script = ""
@@ -103,7 +112,8 @@ def adapt(plan_obj: state.DeployPlan, engine_env: dict[str, str], service: Any) 
     ]
     plan_obj.image_size_bytes = int((plan_obj.artifact or {}).get("size") or 0) or None
     try:
-        plan_obj.image_present = bool(installed(service, plan_obj).present)
+        held = installed(service, plan_obj)
+        plan_obj.image_present = bool(held.present)
     except Exception as exc:  # noqa: BLE001 — a plan is made of what is known
         logger.debug("could not ask %s for its engine: %s", head.node, exc)
         plan_obj.image_present = False
@@ -111,7 +121,11 @@ def adapt(plan_obj: state.DeployPlan, engine_env: dict[str, str], service: Any) 
             f"could not ask {head.node} whether it holds the engine: {exc}"
         )
         return
-    if not plan_obj.image_present:
+    if plan_obj.image_present:
+        return
+    if is_system(plan_obj.artifact):
+        plan_obj.warnings.append(f"{head.node} cannot run it: {held.reason}")
+    else:
         plan_obj.warnings.append(
             f"{plan_obj.engine}/{plan_obj.variant} is not on {head.node} yet; it "
             "is downloaded before the run starts"
@@ -124,6 +138,17 @@ def fetch(service: Any, plan_obj: state.DeployPlan, node: str) -> bool:
     Raises :class:`NativeRuntimeError` with the reason, or
     :class:`PullCancelled` when a stop reached it, as an image pull does.
     """
+    if is_system(plan_obj.artifact):
+        try:
+            held = installed(service, plan_obj)
+        except Exception as exc:
+            raise NativeRuntimeError(
+                f"could not ask {node} whether it can run "
+                f"{plan_obj.engine}/{plan_obj.variant}: {exc}"
+            ) from exc
+        if not held.present:
+            raise NativeRuntimeError(f"{node} cannot run it: {held.reason}")
+        return False
     try:
         if installed(service, plan_obj).present:
             return False
@@ -190,7 +215,7 @@ def launch(service: Any, plan_obj: state.DeployPlan, rank_plan: state.RankPlan) 
     if not engine.present:
         raise NativeRuntimeError(f"the engine is no longer on {where}")
     home, under_home, _rest = str(engine.path).rpartition(_ENGINES)
-    if not under_home:
+    if not under_home and not is_system(plan_obj.artifact):
         raise NativeRuntimeError(f"{where} keeps its engines at {engine.path}")
     spec = rank_plan.container
     arguments = shlex.split(rank_plan.command)[1:]

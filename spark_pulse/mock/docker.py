@@ -20,6 +20,7 @@ from docker import errors as _docker_errors
 # ``ContainerMetadata``/``ExecResult`` objects and catches the same
 # ``PullCancelled``/``PullStalled`` in both modes, so the mock re-exports the
 # real ones rather than growing look-alikes the ``except`` clauses would miss.
+from spark_pulse.engines.base import APPLE_MODEL
 from spark_pulse.tools.docker import (
     AGENT_USER as AGENT_USER,
     ContainerInfo,
@@ -592,6 +593,8 @@ class MockDockerService(DockerService):
         #: (#525): ``(name, sha256)`` -> the programs asked for in the archive.
         self.native_runs: dict[str, dict[str, Any]] = {}
         self.artifacts: dict[tuple[str, str], set[str]] = {}
+        #: Why this Mac cannot serve the model macOS ships; "" when it can.
+        self.apple_model_refusal = ""
         #: One entry per compaction asked of this node (its ``drop_caches``).
         self.compactions: list[bool] = []
         #: Per-unit overrides of the profile's helper state (#249): unit name ->
@@ -1685,7 +1688,7 @@ class MockDockerService(DockerService):
         """Start an engine this node holds; anything else is refused."""
         self._mac_only()
         argv = [str(arg) for arg in argv]
-        installed = {
+        installed = {APPLE_MODEL} | {
             self._program(key, entry)
             for key, entries in self.artifacts.items()
             for entry in entries
@@ -1786,6 +1789,11 @@ class MockDockerService(DockerService):
         from spark_pulse.agent import agent_pb2 as pb
 
         self._mac_only()
+        if name == APPLE_MODEL:
+            why = self.apple_model_refusal
+            return pb.ArtifactRef(
+                present=not why, path="" if why else APPLE_MODEL, reason=why
+            )
         if entry not in self.artifacts.get((name, sha256), ()):
             return pb.ArtifactRef()
         return pb.ArtifactRef(present=True, path=self._program((name, sha256), entry))

@@ -17,7 +17,7 @@
     },
     "model": {
       "type": "string",
-      "description": "Default model id (HuggingFace repo id or local path). Overridable at deploy time.",
+      "description": "Default model id (HuggingFace repo id or local path). Overridable at deploy time. `none` for an engine that has its model in it.",
       "minLength": 1
     },
     "description": {
