@@ -28,9 +28,10 @@ So the launch asks again, of every node the run is on, through its agent:
 
 **A Mac** is asked the same, of what its GPU may use, with two differences.
 There is no page cache to drop: macOS counts it as available and gives it up by
-itself. And its kernel says how short of memory it is, so a Mac above normal is
-waited for whatever the figures say. Still at ``critical`` when the wait ends,
-the launch fails: macOS kills processes there. At ``warning`` it goes ahead.
+itself. And its kernel says how short of memory it is: at ``critical``, where
+macOS kills processes, the launch waits whatever the figures say, and fails if
+that does not pass. ``warning`` is where a small Mac in ordinary use often is,
+so there the figures decide.
 
 **Unknown is not short.** A node that cannot be asked, or reports no free
 figure, is let through with an event saying so: the engine's own check is
@@ -200,25 +201,24 @@ def wait_for_room(
                 break
             if memory.pressure:
                 dropped = True  # no page cache to drop
-            if memory.pressure in ("warning", "critical"):
-                if clock() < deadline:
-                    if not strained:
-                        strained = True
-                        state.publish_event(
-                            EventType.DEPLOYMENT_MEMORY_WAIT,
-                            dep_id,
-                            f"{label}: macOS reports {memory.pressure} memory "
-                            f"pressure; waiting up to {timeout:g}s for it to pass",
-                            {"node": label, "pressure": memory.pressure},
-                        )
-                    sleep(interval)
-                    continue
-                if memory.pressure == "critical":
+            if memory.pressure == "critical":
+                if clock() >= deadline:
                     return (
                         f"{label} is short of memory: macOS still reports critical "
                         f"memory pressure after {timeout:g}s. Close applications or "
                         "stop a run on this Mac, then start it again"
                     )
+                if not strained:
+                    strained = True
+                    state.publish_event(
+                        EventType.DEPLOYMENT_MEMORY_WAIT,
+                        dep_id,
+                        f"{label}: macOS reports critical memory pressure; "
+                        f"waiting up to {timeout:g}s for it to pass",
+                        {"node": label, "pressure": memory.pressure},
+                    )
+                sleep(interval)
+                continue
             need, source = _claim(plan_obj, key, memory.total_bytes)
             if need is None or memory.free_bytes is None:
                 break

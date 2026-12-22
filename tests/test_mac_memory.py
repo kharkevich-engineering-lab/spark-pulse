@@ -201,7 +201,7 @@ def _gate(monkeypatch, *levels, free=10 * GIB, claim=0):
 
 
 def test_the_gate_waits_for_the_pressure_to_pass(monkeypatch):
-    result, events, waited = _gate(monkeypatch, "critical", "warning", "normal")
+    result, events, waited = _gate(monkeypatch, "critical", "critical", "warning")
     assert result is None and waited == 10.0
     assert len(events) == 1 and "critical memory pressure" in events[0]
 
@@ -211,9 +211,11 @@ def test_pressure_that_stays_critical_fails_the_start(monkeypatch):
     assert "mini is short of memory" in result
 
 
-def test_pressure_that_stays_at_warning_does_not(monkeypatch):
-    result, _events, waited = _gate(monkeypatch, "warning")
-    assert result is None and waited == 30.0
+def test_at_warning_a_run_that_fits_starts_at_once(monkeypatch):
+    result, events, waited = _gate(monkeypatch, "warning", claim=5 * GIB)
+    assert result is None and waited == 0.0 and events == []
+    result, _events, waited = _gate(monkeypatch, "warning", free=2 * GIB, claim=5 * GIB)
+    assert "2.0 GiB is free" in result and waited == 30.0
 
 
 def test_a_run_that_does_not_fit_drops_no_cache(monkeypatch):
@@ -250,3 +252,5 @@ def test_the_node_with_a_build_and_the_room_decides():
 def test_a_mac_is_no_node_of_a_cluster_run():
     found = _fit([MINI, SPARK], BOTH, GIB, min_nodes=2)
     assert found.reason == "needs 2 nodes, 1 available"
+    found = _fit([MINI], BOTH, GIB, min_nodes=2)
+    assert found.reason == "needs 2 nodes that are not Macs"

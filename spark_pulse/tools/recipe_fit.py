@@ -169,7 +169,10 @@ def fit(
     needed = nodes_needed(recipe)
     if needed > 1:
         # A run across nodes is containers on a fabric, and a Mac has neither.
-        fleet_nodes = [n for n in fleet_nodes if not n.platform.startswith("darwin/")]
+        others = [n for n in fleet_nodes if not n.platform.startswith("darwin/")]
+        if fleet_nodes and not others:
+            return Fit(WONT_RUN, f"needs {needed} nodes that are not Macs")
+        fleet_nodes = others
     if not fleet_nodes:
         return Fit(WONT_RUN, "no schedulable node")
     if len(fleet_nodes) < needed:

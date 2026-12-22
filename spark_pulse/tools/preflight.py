@@ -2302,8 +2302,8 @@ def _check_mac_memory(
         return line(
             STATUS_WARN,
             f"macOS reports {entry['pressure']} memory pressure on {target.label}",
-            "Close applications or stop a run on this Mac. The start waits for "
-            "the pressure to pass, and stops if it stays critical.",
+            "Close applications or stop a run on this Mac. A start waits while "
+            "the pressure is critical, and fails if it stays so.",
         )
     if any(h.get("bytes") is None for h in entry.get("holders") or []):
         return line(
