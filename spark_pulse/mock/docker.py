@@ -1750,12 +1750,19 @@ class MockDockerService(DockerService):
         )
 
     def list_native(self, labels: dict[str, str] | None = None) -> list[ContainerInfo]:
+        """The runs carrying these labels; an empty value asks for the key alone."""
         self._mac_only()
-        wanted = (labels or {}).items()
+
+        def carries(held: dict[str, str]) -> bool:
+            return all(
+                held.get(key) == value if value else key in held
+                for key, value in (labels or {}).items()
+            )
+
         return [
             self._native_info(name)
             for name, run in sorted(self.native_runs.items())
-            if all(run["labels"].get(key) == value for key, value in wanted)
+            if carries(run["labels"])
         ]
 
     @staticmethod

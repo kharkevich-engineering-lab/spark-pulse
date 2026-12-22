@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 from spark_pulse import tools
 from spark_pulse.agent.leadership import NotLeader, WriteContended
+from spark_pulse.tools.backends.native.service import run_service
 from spark_pulse.tools.docker import (
     AGENT_USER,
 )
@@ -454,7 +455,7 @@ def _docker_service() -> Any:
     for one operation, and only one of them was exercised by the machine most
     people run.
     """
-    return tools.node_service.NodeServices().control()
+    return run_service("", tools.node_service.NodeServices().control())
 
 
 def rank_services(docker: Any | None = None) -> Callable[[str], Any]:
@@ -472,12 +473,16 @@ def rank_services(docker: Any | None = None) -> Callable[[str], Any]:
         return lambda _address: docker
 
     resolver: Any = None
+    resolved: dict[str, Any] = {}
 
     def _resolve(address: str) -> Any:
         nonlocal resolver
         if resolver is None:
             resolver = tools.node_service.NodeServices()
-        return resolver.for_address(address)
+        if address not in resolved:
+            # A Mac's ranks are launchd jobs, read through the same names.
+            resolved[address] = run_service(address, resolver.for_address(address))
+        return resolved[address]
 
     return _resolve
 
