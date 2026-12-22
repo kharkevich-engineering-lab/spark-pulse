@@ -163,7 +163,13 @@ fn the_unit_probe_prints_an_answer_for_each_helper_unit() {
     let output = run(&["--answer-check"]);
     assert!(output.status.success());
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    for unit in ["SERVE", "ACTIONS", "CACHES"] {
-        assert!(json[unit].is_array(), "{unit}: {json}");
-    }
+    // A Mac's helper is its `actions` unit alone.
+    let units: &[&str] = if cfg!(target_os = "macos") {
+        &["ACTIONS"]
+    } else {
+        &["ACTIONS", "CACHES", "SERVE"]
+    };
+    let answers = json.as_object().unwrap();
+    assert_eq!(answers.keys().collect::<Vec<_>>(), units, "{json}");
+    assert!(answers.values().all(|a| a.is_array()), "{json}");
 }
