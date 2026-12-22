@@ -819,13 +819,14 @@ message GpuProcess {
 // How short of memory a Mac is, by its kernel's own account (#518). PSI is
 // Linux's, and a Mac never reports one.
 message MacPressure {
-  // `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical.
+  // `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical, and
+  // 0 when it could not be read.
   uint32 level = 1;
   // `kern.memorystatus_level`: the percentage the kernel counts as available.
   optional uint32 available_percent = 2;
   uint64 wired_bytes = 3;
   uint64 compressed_bytes = 4;
-  uint64 swap_used_bytes = 5;
+  optional uint64 swap_used_bytes = 5;
 }
 
 message MemoryStat {

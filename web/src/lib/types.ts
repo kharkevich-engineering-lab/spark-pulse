@@ -383,6 +383,8 @@ export interface GPUStats {
   /** A Mac's: the MB Metal recommends one process keeps resident, and the
    *  `iogpu.wired_limit_mb` that raises it (0: macOS decides). */
   working_set?: number | null;
+  /** How much the GPU holds now, in MB; `null` when it was not read. */
+  working_set_used?: number | null;
   wired_limit_mb?: number | null;
 }
 
@@ -455,7 +457,7 @@ export interface MacPressure {
   available_percent: number | null;
   wired: number;
   compressed: number;
-  swap_used: number;
+  swap_used: number | null;
 }
 
 /** The buddy allocator's free memory, and how much of it a GPU can map with

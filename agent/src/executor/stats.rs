@@ -544,6 +544,9 @@ fn read_metal(unavailable: &mut Vec<String>) -> (Vec<GpuStat>, Vec<GpuProcess>, 
         return (Vec::new(), Vec::new(), "none".to_string(), String::new());
     };
     let activity = crate::macos::gpu_activity();
+    if activity.working_set_bytes.is_none() {
+        unavailable.push("GPU working set: Metal gave this agent no device".to_string());
+    }
     let stat = GpuStat {
         name: gpu.model,
         utilization_percent: activity.utilization_percent,
@@ -569,11 +572,11 @@ fn mac_pressure() -> Option<crate::proto::MacPressure> {
     {
         let memory = crate::macos::memory()?;
         Some(crate::proto::MacPressure {
-            level: crate::macos::pressure_level()?,
+            level: crate::macos::pressure_level().unwrap_or_default(),
             available_percent: crate::macos::available_percent(),
             wired_bytes: memory.wired,
             compressed_bytes: memory.compressed,
-            swap_used_bytes: crate::macos::swap_used_bytes()?,
+            swap_used_bytes: crate::macos::swap_used_bytes(),
         })
     }
     #[cfg(not(target_os = "macos"))]
