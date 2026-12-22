@@ -279,7 +279,7 @@ describe("RecipesPage", () => {
     vi.mocked(fetchOciCollections).mockResolvedValue([]);
     vi.mocked(fetchOciMeta).mockResolvedValue([]);
     vi.mocked(fetchOciRegistryVersions).mockResolvedValue({ versions: [] });
-    vi.mocked(fetchOciAutoUpdateSettings).mockResolvedValue({ enabled: false, schedule: "0 3 * * *", overwrite_local: false });
+    vi.mocked(fetchOciAutoUpdateSettings).mockResolvedValue({ enabled: false, overwrite_local: false });
     vi.mocked(fetchRecipe).mockResolvedValue(detail());
     vi.mocked(fetchRecipeCustomization).mockResolvedValue({});
     vi.mocked(listCustomRecipes).mockResolvedValue([CUSTOM_RECIPE]);

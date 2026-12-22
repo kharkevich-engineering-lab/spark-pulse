@@ -827,7 +827,6 @@ export interface OciRecipeMeta {
 
 export interface OciAutoUpdateSettings {
   enabled: boolean;
-  schedule: string;
   overwrite_local: boolean;
 }
 

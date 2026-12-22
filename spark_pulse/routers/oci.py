@@ -499,38 +499,44 @@ def get_oci_recipe_meta(recipe_name: str):
 
 @router.get("/auto-update/settings")
 def get_auto_update_settings():
-    """Get auto-update configuration and status."""
+    """Get auto-update configuration."""
     from spark_pulse.config import config
 
-    enabled = getattr(config, "oci_auto_update_enabled", False)
-    schedule = getattr(config, "oci_auto_update_schedule", "0 2 * * *")
-    overwrite = getattr(config, "oci_auto_update_overwrite_local", False)
-
     return {
-        "enabled": enabled,
-        "schedule": schedule,
-        "overwrite_local": overwrite,
+        "enabled": config.oci_auto_update_enabled,
+        "overwrite_local": config.oci_auto_update_overwrite_local,
     }
 
 
 @router.put("/auto-update/settings")
 def update_auto_update_settings(body: dict):
-    """Update auto-update configuration."""
+    """Update auto-update configuration.
+
+    Saved through the config store, so it survives a restart and, in HA, every
+    replica sees it.
+    """
     from spark_pulse.config import config
 
-    # Update config values
-    if "enabled" in body:
-        config.oci_auto_update_enabled = bool(body["enabled"])
-    if "schedule" in body:
-        config.oci_auto_update_schedule = body["schedule"]
-    if "overwrite_local" in body:
-        config.oci_auto_update_overwrite_local = bool(body["overwrite_local"])
+    changes = {}
+    for key in ("enabled", "overwrite_local"):
+        if key not in body:
+            continue
+        # Not coerced: ``bool("false")`` is true, and this switch installs
+        # recipes with nobody watching.
+        if not isinstance(body[key], bool):
+            raise HTTPException(status_code=422, detail=f"{key} must be true or false")
+        field = f"oci_auto_update_{key}"
+        variable = config.oci_auto_update_env(field)
+        if variable:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{variable} is set in the environment, which decides this",
+            )
+        changes[field] = body[key]
+    if changes:
+        config.update(**changes)
 
-    return {
-        "enabled": config.oci_auto_update_enabled,
-        "schedule": config.oci_auto_update_schedule,
-        "overwrite_local": config.oci_auto_update_overwrite_local,
-    }
+    return get_auto_update_settings()
 
 
 @router.post("/auto-update/run")

@@ -159,12 +159,11 @@ image_registry:
 | Key | Default | Environment |
 |---|---|---|
 | `oci_auto_update_enabled` | `false` | `OCI_AUTO_UPDATE_ENABLED` |
-| `oci_auto_update_schedule` | `0 2 * * *` | |
 | `oci_auto_update_overwrite_local` | `false` | `OCI_AUTO_UPDATE_OVERWRITE_LOCAL` |
 | `oci_cache_ttl_seconds` | `300` | `OCI_CACHE_TTL_SECONDS` |
 | `oci_background_check_interval_seconds` | `900` | `OCI_BACKGROUND_CHECK_INTERVAL_SECONDS` |
 
-The auto-update switch and schedule are edited through `PUT /api/oci/auto-update/settings` (Recipes → Sources), not `PUT /api/settings`. That change is held in memory only, and nothing runs on the schedule; the background check runs every `oci_background_check_interval_seconds` and only logs what it finds ([#541](https://github.com/kharkevich-engineering-lab/spark-pulse/issues/541)).
+The auto-update switch and `oci_auto_update_overwrite_local` are edited through `PUT /api/oci/auto-update/settings` (Recipes → Sources), not `PUT /api/settings`, and are saved like any other setting. While `OCI_AUTO_UPDATE_ENABLED` or `OCI_AUTO_UPDATE_OVERWRITE_LOCAL` is set in the environment it decides, and saving that value is refused. While auto-update is on, the background check (every `oci_background_check_interval_seconds`, on the leader) installs the updates it finds; while it is off it only logs them. There is no cron schedule.
 
 ## Kubernetes
 
