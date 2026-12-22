@@ -1126,6 +1126,9 @@ def _create_rank(
     tears the whole gang down on any failure; nothing is retried per rank,
     because the model is sharded across exactly these ranks.
     """
+    if plan_obj.artifact:
+        return  # a Mac's engine is the job itself: nothing holds it beforehand
+
     dep_id = plan_obj.deployment_id
     spec = rank_plan.container
     where = rank_plan.node or "this machine"
@@ -1216,7 +1219,10 @@ def _launch_rank(
     outstanding rather than assumed absent.
     """
     try:
-        _deploy_script(docker, rank_plan)
+        if plan_obj.artifact:
+            planning.native_launch().launch(docker, plan_obj, rank_plan)
+        else:
+            _deploy_script(docker, rank_plan)
     except (NativeRuntimeError, NotLeader):
         raise
     except Exception as exc:
@@ -1465,7 +1471,7 @@ def start(
         # Every container exists and holds almost nothing; the engine is what
         # will map memory. This is the last moment compaction can help it, and
         # it never fails the launch (see compaction's own rules).
-        if config.memory_compact_before_launch:
+        if config.memory_compact_before_launch and not plan_obj.artifact:
             compaction.run(services, plan_obj)
 
         for rank_plan in plan_obj.start_order():

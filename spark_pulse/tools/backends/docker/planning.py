@@ -355,6 +355,13 @@ def _bind_sources_to_create(mounts: dict[str, str]) -> list[str]:
     return sorted(wanted)
 
 
+def native_launch() -> Any:
+    """The Mac's half, imported late: it is written over this package."""
+    from spark_pulse.tools.backends.native import launch
+
+    return launch
+
+
 def plan(
     recipe_id: str,
     engine: str | None = None,
@@ -562,7 +569,10 @@ def realise(
     # copy, so every existing reader keeps working.
     container = rank_plans[0].container
 
-    image_present, image_size = state._inspect_image(image_ref, warnings)
+    # A Mac pulls no image; its engine is looked for once the plan is made.
+    image_present, image_size = (
+        (False, None) if intent.artifact else state._inspect_image(image_ref, warnings)
+    )
 
     readiness = engine_obj.readiness_path()
     served_model = ""
@@ -618,6 +628,7 @@ def realise(
         generation=generation,
         image_present=image_present,
         image_size_bytes=image_size,
+        artifact=intent.artifact,
         model_present=intent.model_present,
         model_source=model_source,
         model_path=model_file,
@@ -640,6 +651,12 @@ def realise(
         intent=intent.to_dict(),
         intent_hash=intent.intent_hash(),
     )
+    if intent.artifact:
+        native_launch().adapt(
+            planned,
+            {**engine_obj.spec.runtime.env, **engine_obj.block_env(recipe)},
+            services(node_list[0]),
+        )
     # Said before the fact: a recipe that has the rest of its model deleted
     # once the run is ready says so on the preview and on the run.
     deletes = narrowing.plan_warning(planned)

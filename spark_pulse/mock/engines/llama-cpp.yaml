@@ -7,6 +7,13 @@ version: 0.1.0
 legacy_tags: []
 arch: [linux/arm64]
 gpu_arch: ["12.1a"]
+# Upstream's own release for Apple silicon (b13584), with Metal.
+artifacts:
+  darwin/arm64:
+    url: https://github.com/ggml-org/llama.cpp/releases/download/b13584/llama-b13584-bin-macos-arm64.tar.gz
+    sha256: 2318a254774bdb4b77aa3aca1f2f0382175371b8fed78a5f2dee7ca9e158ada8
+    size: 17884868
+    entry: llama-b13584/llama-server
 
 sources:
   base: {image: nvidia/cuda:13.0.2-devel-ubuntu24.04}
