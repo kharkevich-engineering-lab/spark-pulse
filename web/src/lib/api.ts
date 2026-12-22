@@ -475,7 +475,7 @@ export interface DiscoveryInterface {
   ip: string | null;
   mtu: number;
   is_up: boolean;
-  type: "ethernet" | "infiniband" | "loopback" | "docker" | "other";
+  type: "ethernet" | "infiniband" | "loopback" | "docker" | "thunderbolt" | "other";
 }
 
 export interface InfinibandDevice {

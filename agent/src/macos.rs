@@ -315,12 +315,11 @@ pub fn platform_uuid() -> String {
     text_property("IOPlatformExpertDevice", "IOPlatformUUID")
 }
 
-/// What identifies the hardware: its serial number, else its UUID.
-pub fn hardware_id() -> String {
-    match text_property("IOPlatformExpertDevice", "IOPlatformSerialNumber") {
-        serial if serial.is_empty() => platform_uuid(),
-        serial => serial,
-    }
+/// The serial number, or empty when the registry did not answer. Never the UUID
+/// in its place: the ledger compares the print made of it exactly, so a second
+/// source would read as another machine and deny the node.
+pub fn serial_number() -> String {
+    text_property("IOPlatformExpertDevice", "IOPlatformSerialNumber")
 }
 
 /// The Metal GPU: its model and core count.
@@ -343,7 +342,8 @@ pub fn gpu() -> Option<Gpu> {
     Some(Gpu { model, cores })
 }
 
-/// What `/sys/class/net` says of an interface on Linux.
+/// An interface's MTU and link state, what `facts` reads from
+/// `/sys/class/net` on Linux.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Link {
     pub mtu: u32,
@@ -712,8 +712,7 @@ mod tests {
     #[test]
     fn the_hardware_is_identified_and_the_answer_does_not_move() {
         assert_eq!(platform_uuid().len(), 36);
-        assert!(!hardware_id().is_empty());
-        assert_eq!(hardware_id(), hardware_id());
+        assert_eq!(serial_number(), serial_number());
     }
 
     #[test]
