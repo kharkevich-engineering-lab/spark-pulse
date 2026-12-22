@@ -599,6 +599,13 @@ NODE_MACHINE_METHODS: tuple[str, ...] = (
     "get_helper_status",
     "get_host_events",
     "probe_serve_process",
+    "run_native",
+    "stop_native",
+    "get_native_status",
+    "get_native_logs",
+    "list_native",
+    "get_artifact",
+    "fetch_artifact",
 )
 
 

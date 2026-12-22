@@ -451,6 +451,61 @@ class AgentNodeService:
             timeout=DOWNLOAD_TIMEOUT,
         )
 
+    def run_native(
+        self,
+        name: str,
+        argv: list[str],
+        env_vars: dict[str, str],
+        metadata: ContainerMetadata,
+    ) -> ContainerInfo:
+        """Start an installed engine on a Mac as a launchd job."""
+        return self._run(self.ops.run_native(name, argv, env_vars, metadata))
+
+    def stop_native(self, name: str) -> bool:
+        """Stop a Mac's run and remove it; ``False`` if it was not there or
+        would not go."""
+        from spark_pulse.agent.operations import NATIVE_STOP_TIMEOUT
+
+        return self._run(self.ops.stop_native(name), timeout=NATIVE_STOP_TIMEOUT)
+
+    def get_native_status(self, name: str) -> dict[str, Any]:
+        """A Mac's run, in :meth:`get_container_status`'s shape."""
+        return self._run(self.ops.get_native_status(name))
+
+    def get_native_logs(self, name: str, tail: int = 200) -> str:
+        """The tail of a Mac's run's output."""
+        return self._run(self.ops.get_native_logs(name, tail))
+
+    def list_native(self, labels: dict[str, str] | None = None) -> list[ContainerInfo]:
+        """Every run on a Mac, filtered by label."""
+        return self._run(self.ops.list_native(labels))
+
+    def get_artifact(self, name: str, sha256: str, entry: str) -> Any:
+        """Whether an engine archive is on the node, and its program's path."""
+        return self._run(self.ops.get_artifact(name, sha256, entry))
+
+    def fetch_artifact(
+        self,
+        name: str,
+        url: str,
+        sha256: str,
+        size_bytes: int,
+        entry: str,
+        **kwargs: Any,
+    ) -> Any:
+        """Bring an engine archive to the node, unless it is there.
+
+        ``progress`` and ``cancel`` are as for :meth:`download_snapshot`.
+        """
+        from spark_pulse.agent.operations import DOWNLOAD_TIMEOUT
+
+        return self._run(
+            self.ops.fetch_artifact(
+                name, url, sha256, size_bytes, entry, timeout=DOWNLOAD_TIMEOUT, **kwargs
+            ),
+            timeout=DOWNLOAD_TIMEOUT,
+        )
+
     def serve_snapshot(
         self,
         repo_path: str,

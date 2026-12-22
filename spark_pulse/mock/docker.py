@@ -585,6 +585,10 @@ class MockDockerService(DockerService):
         #: Processes a caller asked this node to signal.
         self.terminated: list[tuple[int, bool]] = []
         self.fabric_applied: list = []
+        #: A Mac's runs (#524), by name, and the engine archives it holds
+        #: (#525): ``(name, sha256)`` -> the program's path in the archive.
+        self.native_runs: dict[str, dict[str, Any]] = {}
+        self.artifacts: dict[tuple[str, str], str] = {}
         #: One entry per compaction asked of this node (its ``drop_caches``).
         self.compactions: list[bool] = []
         #: Per-unit overrides of the profile's helper state (#249): unit name ->
@@ -1646,6 +1650,154 @@ class MockDockerService(DockerService):
             snapshot_path=f"{repo}/snapshots/{revision}",
             address_used=str(peer["addresses"][0]) if peer is not None else "",
         )
+
+    def _mac_only(self) -> None:
+        """Refuse a Mac's operation on a node that is not one, as its agent does."""
+        from spark_pulse.agent.errors import NodeOperationError
+        from spark_pulse.mock import profiles
+
+        if profiles.profile_for(self.address).mac is None:
+            raise NodeOperationError(
+                self.address or "simulated",
+                "Unsupported",
+                "running an engine outside a container needs macOS",
+            )
+
+    def _refuse_native(self, kind: str, why: str) -> Any:
+        from spark_pulse.agent.errors import NodeOperationError
+
+        return NodeOperationError(self.address or "simulated", kind, why)
+
+    def run_native(
+        self, name: str, argv: Any, env_vars: Any, metadata: Any
+    ) -> ContainerInfo:
+        """Start an engine this node holds; anything else is refused."""
+        self._mac_only()
+        argv = [str(arg) for arg in argv]
+        installed = {self._program(key, entry) for key, entry in self.artifacts.items()}
+        if not argv or argv[0] not in installed:
+            raise self._refuse_native(
+                "ValueError", "the program is not an installed engine"
+            )
+        if name in self.native_runs:
+            raise self._refuse_native(
+                "RuntimeError", f"a run named {name} is already on this node"
+            )
+        self.native_runs[name] = {
+            "argv": argv,
+            "env": dict(env_vars or {}),
+            "labels": prepare_labels(metadata, name, metadata.image),
+            "metadata": metadata,
+            "state": {"Status": "running", "Running": True},
+            "log": f"{argv[0]} started\n",
+        }
+        return self._native_info(name)
+
+    def _native_info(self, name: str) -> ContainerInfo:
+        run = self.native_runs[name]
+        return ContainerInfo(
+            id=f"com.sparkpulse.run.{name}",
+            name=name,
+            status=run["state"]["Status"],
+            image=run["metadata"].image,
+            metadata=run["metadata"],
+            labels=dict(run["labels"]),
+        )
+
+    def end_native(self, name: str, signal: int | None = None, code: int = 0) -> None:
+        """Test hook: the engine ends by itself, as launchd would report it."""
+        state: dict[str, Any] = {"Status": "exited", "Running": False}
+        state["ExitCode"] = code if signal is None else 128 + signal
+        if signal is not None:
+            state["Signal"] = signal
+        self.native_runs[name]["state"] = state
+
+    def stop_native(self, name: str) -> bool:
+        self._mac_only()
+        return self.native_runs.pop(name, None) is not None
+
+    def get_native_status(self, name: str) -> dict[str, Any]:
+        self._mac_only()
+        run = self.native_runs.get(name)
+        if run is None:
+            return {
+                "status": "missing",
+                "running": False,
+                "id": None,
+                "state": {},
+                "error": f"Run '{name}' not found",
+            }
+        return {
+            "status": run["state"]["Status"],
+            "running": run["state"]["Running"],
+            "id": f"com.sparkpulse.run.{name}",
+            "state": dict(run["state"]),
+            "error": None,
+        }
+
+    def get_native_logs(self, name: str, tail: int = 200) -> str:
+        self._mac_only()
+        run = self.native_runs.get(name)
+        if run is None:
+            return f"Run '{name}' not found"
+        lines = run["log"].splitlines(keepends=True)
+        return "".join(
+            lines if tail < 0 else lines[len(lines) - min(tail, len(lines)) :]
+        )
+
+    def list_native(self, labels: dict[str, str] | None = None) -> list[ContainerInfo]:
+        self._mac_only()
+        wanted = (labels or {}).items()
+        return [
+            self._native_info(name)
+            for name, run in sorted(self.native_runs.items())
+            if all(run["labels"].get(key) == value for key, value in wanted)
+        ]
+
+    @staticmethod
+    def _program(key: tuple[str, str], entry: str) -> str:
+        name, sha256 = key
+        engines = "/Users/spark/Library/Caches/spark-pulse/engines"
+        return f"{engines}/{name}/{sha256}/{entry}"
+
+    def get_artifact(self, name: str, sha256: str, entry: str) -> Any:
+        from spark_pulse.agent import agent_pb2 as pb
+
+        self._mac_only()
+        if self.artifacts.get((name, sha256)) != entry:
+            return pb.ArtifactRef()
+        return pb.ArtifactRef(present=True, path=self._program((name, sha256), entry))
+
+    def fetch_artifact(
+        self,
+        name: str,
+        url: str,
+        sha256: str,
+        size_bytes: int,
+        entry: str,
+        **kwargs: Any,
+    ) -> Any:
+        """Land an engine archive, with the refusals that need no bytes."""
+        self._mac_only()
+        if not url.startswith("https://"):
+            raise self._refuse_native("ValueError", "an engine is fetched over https")
+        if size_bytes <= 0:
+            raise self._refuse_native("ValueError", "the artifact's size is not given")
+        cancel, progress = kwargs.get("cancel"), kwargs.get("progress")
+        if cancel is not None and cancel():
+            raise self._refuse_native("DownloadCancelled", "the download was cancelled")
+        if (name, sha256) not in self.artifacts and progress is not None:
+            progress(
+                {
+                    "current_file": name,
+                    "files_done": 1,
+                    "files_total": 1,
+                    "bytes_done": size_bytes,
+                    "bytes_total": size_bytes,
+                }
+            )
+        self.artifacts[(name, sha256)] = entry
+        return self.get_artifact(name, sha256, entry)
 
     def serve_snapshot(
         self,
