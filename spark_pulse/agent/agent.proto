@@ -794,6 +794,12 @@ message GpuStat {
   optional string driver_version = 26;
   // As `13.0`.
   optional string cuda_driver_version = 27;
+  // A Mac's GPU only (#518). What Metal recommends one process keeps resident
+  // (`recommendedMaxWorkingSetSize`): the budget a run is fitted into, since the
+  // memory is the host's.
+  optional uint64 working_set_bytes = 28;
+  // `iogpu.wired_limit_mb`, which raises it; 0 is macOS's own choice.
+  optional uint32 wired_limit_mb = 29;
 }
 
 // A process holding GPU memory on this node.
@@ -805,6 +811,21 @@ message GpuProcess {
   // decides whether that container is one of its own — it is the only side
   // that knows what it started.
   string container_id = 4;
+  // The share of the time since the last reading its work held the GPU, on a
+  // Mac, which counts GPU time per process and not memory. Absent elsewhere.
+  optional double gpu_percent = 5;
+}
+
+// How short of memory a Mac is, by its kernel's own account (#518). PSI is
+// Linux's, and a Mac never reports one.
+message MacPressure {
+  // `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical.
+  uint32 level = 1;
+  // `kern.memorystatus_level`: the percentage the kernel counts as available.
+  optional uint32 available_percent = 2;
+  uint64 wired_bytes = 3;
+  uint64 compressed_bytes = 4;
+  uint64 swap_used_bytes = 5;
 }
 
 message MemoryStat {
@@ -852,7 +873,8 @@ message NodeStats {
   repeated StallSummary stalls = 12;
   uint32 stalls_window_seconds = 13;
   // Which reader answered for `gpus`: `nvml` (the helper's sensor),
-  // `nvidia-smi` (the fallback, with the reason in `unavailable`) or `none`
+  // `nvidia-smi` (the fallback, with the reason in `unavailable`), `iokit` (a
+  // Mac) or `none`
   // (neither answered). Empty when `gpus` was not asked for, and from an agent
   // older than the field.
   string gpu_source = 14;
@@ -860,6 +882,8 @@ message NodeStats {
   // not beside the agent, the library is missing): information, not a warning,
   // so it is not in `unavailable`. Empty when `gpu_source` is `nvml`.
   string gpu_source_detail = 15;
+  // Read with `memory`, on a Mac only.
+  MacPressure mac_pressure = 16;
 }
 
 message HubSpace {

@@ -874,7 +874,7 @@ class PullOutcome(_message.Message):
     def __init__(self, ref: _Optional[str] = ..., repository: _Optional[str] = ..., tag: _Optional[str] = ..., bytes_done: _Optional[int] = ..., bytes_total: _Optional[int] = ..., percent: _Optional[float] = ..., id: _Optional[str] = ..., size_bytes: _Optional[int] = ...) -> None: ...
 
 class GpuStat(_message.Message):
-    __slots__ = ("index", "name", "uuid", "memory_total_bytes", "memory_used_bytes", "memory_free_bytes", "utilization_percent", "temperature_celsius", "power_watts", "power_limit_watts", "graphics_clock_mhz", "graphics_clock_max_mhz", "sm_clock_mhz", "sm_clock_max_mhz", "video_clock_mhz", "video_clock_max_mhz", "mem_clock_mhz", "mem_clock_max_mhz", "performance_state", "throttle_reasons", "ecc_corrected", "ecc_uncorrected", "energy_millijoules", "pcie_gen", "pcie_width", "driver_version", "cuda_driver_version")
+    __slots__ = ("index", "name", "uuid", "memory_total_bytes", "memory_used_bytes", "memory_free_bytes", "utilization_percent", "temperature_celsius", "power_watts", "power_limit_watts", "graphics_clock_mhz", "graphics_clock_max_mhz", "sm_clock_mhz", "sm_clock_max_mhz", "video_clock_mhz", "video_clock_max_mhz", "mem_clock_mhz", "mem_clock_max_mhz", "performance_state", "throttle_reasons", "ecc_corrected", "ecc_uncorrected", "energy_millijoules", "pcie_gen", "pcie_width", "driver_version", "cuda_driver_version", "working_set_bytes", "wired_limit_mb")
     INDEX_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     UUID_FIELD_NUMBER: _ClassVar[int]
@@ -902,6 +902,8 @@ class GpuStat(_message.Message):
     PCIE_WIDTH_FIELD_NUMBER: _ClassVar[int]
     DRIVER_VERSION_FIELD_NUMBER: _ClassVar[int]
     CUDA_DRIVER_VERSION_FIELD_NUMBER: _ClassVar[int]
+    WORKING_SET_BYTES_FIELD_NUMBER: _ClassVar[int]
+    WIRED_LIMIT_MB_FIELD_NUMBER: _ClassVar[int]
     index: int
     name: str
     uuid: str
@@ -929,19 +931,37 @@ class GpuStat(_message.Message):
     pcie_width: int
     driver_version: str
     cuda_driver_version: str
-    def __init__(self, index: _Optional[int] = ..., name: _Optional[str] = ..., uuid: _Optional[str] = ..., memory_total_bytes: _Optional[int] = ..., memory_used_bytes: _Optional[int] = ..., memory_free_bytes: _Optional[int] = ..., utilization_percent: _Optional[float] = ..., temperature_celsius: _Optional[float] = ..., power_watts: _Optional[float] = ..., power_limit_watts: _Optional[float] = ..., graphics_clock_mhz: _Optional[int] = ..., graphics_clock_max_mhz: _Optional[int] = ..., sm_clock_mhz: _Optional[int] = ..., sm_clock_max_mhz: _Optional[int] = ..., video_clock_mhz: _Optional[int] = ..., video_clock_max_mhz: _Optional[int] = ..., mem_clock_mhz: _Optional[int] = ..., mem_clock_max_mhz: _Optional[int] = ..., performance_state: _Optional[str] = ..., throttle_reasons: _Optional[_Union[_helper_pb2.ThrottleReasons, _Mapping]] = ..., ecc_corrected: _Optional[int] = ..., ecc_uncorrected: _Optional[int] = ..., energy_millijoules: _Optional[int] = ..., pcie_gen: _Optional[int] = ..., pcie_width: _Optional[int] = ..., driver_version: _Optional[str] = ..., cuda_driver_version: _Optional[str] = ...) -> None: ...
+    working_set_bytes: int
+    wired_limit_mb: int
+    def __init__(self, index: _Optional[int] = ..., name: _Optional[str] = ..., uuid: _Optional[str] = ..., memory_total_bytes: _Optional[int] = ..., memory_used_bytes: _Optional[int] = ..., memory_free_bytes: _Optional[int] = ..., utilization_percent: _Optional[float] = ..., temperature_celsius: _Optional[float] = ..., power_watts: _Optional[float] = ..., power_limit_watts: _Optional[float] = ..., graphics_clock_mhz: _Optional[int] = ..., graphics_clock_max_mhz: _Optional[int] = ..., sm_clock_mhz: _Optional[int] = ..., sm_clock_max_mhz: _Optional[int] = ..., video_clock_mhz: _Optional[int] = ..., video_clock_max_mhz: _Optional[int] = ..., mem_clock_mhz: _Optional[int] = ..., mem_clock_max_mhz: _Optional[int] = ..., performance_state: _Optional[str] = ..., throttle_reasons: _Optional[_Union[_helper_pb2.ThrottleReasons, _Mapping]] = ..., ecc_corrected: _Optional[int] = ..., ecc_uncorrected: _Optional[int] = ..., energy_millijoules: _Optional[int] = ..., pcie_gen: _Optional[int] = ..., pcie_width: _Optional[int] = ..., driver_version: _Optional[str] = ..., cuda_driver_version: _Optional[str] = ..., working_set_bytes: _Optional[int] = ..., wired_limit_mb: _Optional[int] = ...) -> None: ...
 
 class GpuProcess(_message.Message):
-    __slots__ = ("pid", "name", "used_memory_bytes", "container_id")
+    __slots__ = ("pid", "name", "used_memory_bytes", "container_id", "gpu_percent")
     PID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     USED_MEMORY_BYTES_FIELD_NUMBER: _ClassVar[int]
     CONTAINER_ID_FIELD_NUMBER: _ClassVar[int]
+    GPU_PERCENT_FIELD_NUMBER: _ClassVar[int]
     pid: int
     name: str
     used_memory_bytes: int
     container_id: str
-    def __init__(self, pid: _Optional[int] = ..., name: _Optional[str] = ..., used_memory_bytes: _Optional[int] = ..., container_id: _Optional[str] = ...) -> None: ...
+    gpu_percent: float
+    def __init__(self, pid: _Optional[int] = ..., name: _Optional[str] = ..., used_memory_bytes: _Optional[int] = ..., container_id: _Optional[str] = ..., gpu_percent: _Optional[float] = ...) -> None: ...
+
+class MacPressure(_message.Message):
+    __slots__ = ("level", "available_percent", "wired_bytes", "compressed_bytes", "swap_used_bytes")
+    LEVEL_FIELD_NUMBER: _ClassVar[int]
+    AVAILABLE_PERCENT_FIELD_NUMBER: _ClassVar[int]
+    WIRED_BYTES_FIELD_NUMBER: _ClassVar[int]
+    COMPRESSED_BYTES_FIELD_NUMBER: _ClassVar[int]
+    SWAP_USED_BYTES_FIELD_NUMBER: _ClassVar[int]
+    level: int
+    available_percent: int
+    wired_bytes: int
+    compressed_bytes: int
+    swap_used_bytes: int
+    def __init__(self, level: _Optional[int] = ..., available_percent: _Optional[int] = ..., wired_bytes: _Optional[int] = ..., compressed_bytes: _Optional[int] = ..., swap_used_bytes: _Optional[int] = ...) -> None: ...
 
 class MemoryStat(_message.Message):
     __slots__ = ("total_bytes", "used_bytes", "available_bytes")
@@ -966,7 +986,7 @@ class DiskStat(_message.Message):
     def __init__(self, mount: _Optional[str] = ..., total_bytes: _Optional[int] = ..., used_bytes: _Optional[int] = ..., free_bytes: _Optional[int] = ...) -> None: ...
 
 class NodeStats(_message.Message):
-    __slots__ = ("gpus", "memory", "disks", "processes", "cpu_count", "load_average_1m", "unavailable", "buddy", "pressure", "vm_counters", "hub", "stalls", "stalls_window_seconds", "gpu_source", "gpu_source_detail")
+    __slots__ = ("gpus", "memory", "disks", "processes", "cpu_count", "load_average_1m", "unavailable", "buddy", "pressure", "vm_counters", "hub", "stalls", "stalls_window_seconds", "gpu_source", "gpu_source_detail", "mac_pressure")
     class VmCountersEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -989,6 +1009,7 @@ class NodeStats(_message.Message):
     STALLS_WINDOW_SECONDS_FIELD_NUMBER: _ClassVar[int]
     GPU_SOURCE_FIELD_NUMBER: _ClassVar[int]
     GPU_SOURCE_DETAIL_FIELD_NUMBER: _ClassVar[int]
+    MAC_PRESSURE_FIELD_NUMBER: _ClassVar[int]
     gpus: _containers.RepeatedCompositeFieldContainer[GpuStat]
     memory: MemoryStat
     disks: _containers.RepeatedCompositeFieldContainer[DiskStat]
@@ -1004,7 +1025,8 @@ class NodeStats(_message.Message):
     stalls_window_seconds: int
     gpu_source: str
     gpu_source_detail: str
-    def __init__(self, gpus: _Optional[_Iterable[_Union[GpuStat, _Mapping]]] = ..., memory: _Optional[_Union[MemoryStat, _Mapping]] = ..., disks: _Optional[_Iterable[_Union[DiskStat, _Mapping]]] = ..., processes: _Optional[_Iterable[_Union[GpuProcess, _Mapping]]] = ..., cpu_count: _Optional[int] = ..., load_average_1m: _Optional[float] = ..., unavailable: _Optional[_Iterable[str]] = ..., buddy: _Optional[_Union[BuddyInfo, _Mapping]] = ..., pressure: _Optional[_Union[PressureStat, _Mapping]] = ..., vm_counters: _Optional[_Mapping[str, int]] = ..., hub: _Optional[_Union[HubSpace, _Mapping]] = ..., stalls: _Optional[_Iterable[_Union[StallSummary, _Mapping]]] = ..., stalls_window_seconds: _Optional[int] = ..., gpu_source: _Optional[str] = ..., gpu_source_detail: _Optional[str] = ...) -> None: ...
+    mac_pressure: MacPressure
+    def __init__(self, gpus: _Optional[_Iterable[_Union[GpuStat, _Mapping]]] = ..., memory: _Optional[_Union[MemoryStat, _Mapping]] = ..., disks: _Optional[_Iterable[_Union[DiskStat, _Mapping]]] = ..., processes: _Optional[_Iterable[_Union[GpuProcess, _Mapping]]] = ..., cpu_count: _Optional[int] = ..., load_average_1m: _Optional[float] = ..., unavailable: _Optional[_Iterable[str]] = ..., buddy: _Optional[_Union[BuddyInfo, _Mapping]] = ..., pressure: _Optional[_Union[PressureStat, _Mapping]] = ..., vm_counters: _Optional[_Mapping[str, int]] = ..., hub: _Optional[_Union[HubSpace, _Mapping]] = ..., stalls: _Optional[_Iterable[_Union[StallSummary, _Mapping]]] = ..., stalls_window_seconds: _Optional[int] = ..., gpu_source: _Optional[str] = ..., gpu_source_detail: _Optional[str] = ..., mac_pressure: _Optional[_Union[MacPressure, _Mapping]] = ...) -> None: ...
 
 class HubSpace(_message.Message):
     __slots__ = ("path", "total_bytes", "free_bytes")

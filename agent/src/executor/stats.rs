@@ -19,6 +19,10 @@
 //! would make the monitoring page say a full machine is empty, which is the
 //! same defect the pre-flight had to grow a special case for.
 
+// A Mac reads none of what the Linux half below parses, and its tests still run
+// there. On Linux an unused item is an error as everywhere else.
+#![cfg_attr(target_os = "macos", allow(dead_code))]
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -56,7 +60,11 @@ const PROCESS_QUERY: &str = "pid,process_name,used_gpu_memory";
 /// Not every mount: a Spark has dozens of overlay and tmpfs entries and none
 /// of them is the disk that fills up. These are where images, models and the
 /// control plane's own state live.
+#[cfg(not(target_os = "macos"))]
 const MOUNTS: &[&str] = &["/", "/var/lib/docker", "/home"];
+/// A Mac's volumes share one container, so its root says it all.
+#[cfg(target_os = "macos")]
+const MOUNTS: &[&str] = &["/"];
 
 /// The `/proc/vmstat` counters worth keeping: the ones that say a node was
 /// stalling on memory. A fixed list, so a kernel that adds a hundred counters
@@ -137,7 +145,14 @@ pub fn collect(include: &[String]) -> NodeStats {
     let mut unavailable = Vec::new();
 
     let (gpus, processes, gpu_source, gpu_source_detail) = if wants(include, "gpus") {
-        read_gpus(&mut unavailable, || super::gpu_sensor::global().sample())
+        #[cfg(target_os = "macos")]
+        {
+            read_metal(&mut unavailable)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            read_gpus(&mut unavailable, || super::gpu_sensor::global().sample())
+        }
     } else {
         (Vec::new(), Vec::new(), String::new(), String::new())
     };
@@ -146,7 +161,7 @@ pub fn collect(include: &[String]) -> NodeStats {
         match meminfo() {
             Some(memory) => Some(memory),
             None => {
-                unavailable.push("memory: /proc/meminfo is unreadable".to_string());
+                unavailable.push(format!("memory: {MEMORY_SOURCE} is unreadable"));
                 None
             }
         }
@@ -154,7 +169,8 @@ pub fn collect(include: &[String]) -> NodeStats {
         None
     };
 
-    let buddy = if wants(include, "buddy") {
+    // A Mac has no buddy allocator to describe, which is not a failed reading.
+    let buddy = if wants(include, "buddy") && !cfg!(target_os = "macos") {
         match fs::read_to_string("/proc/buddyinfo") {
             Ok(text) => Some(BuddyInfo {
                 page_size_bytes: page_size(),
@@ -174,7 +190,11 @@ pub fn collect(include: &[String]) -> NodeStats {
     // Only a request that names it reads (or reports on) these two files: an
     // empty mask is the stats call as it was before they existed, and a node
     // with psi=0 must not gain an `unavailable` line for it.
-    let (pressure, vm_counters) = if include.iter().any(|s| s == "proc_pressure") {
+    let asked = include.iter().any(|s| s == "proc_pressure");
+    if asked && cfg!(target_os = "macos") {
+        unavailable.push("pressure: macOS publishes no PSI".to_string());
+    }
+    let (pressure, vm_counters) = if asked && !cfg!(target_os = "macos") {
         let pressure = match fs::read_to_string("/proc/pressure/memory") {
             Ok(text) => parse_psi(&text),
             Err(error) => {
@@ -230,6 +250,11 @@ pub fn collect(include: &[String]) -> NodeStats {
         unavailable,
         stalls: Vec::new(),
         stalls_window_seconds: 0,
+        mac_pressure: if wants(include, "memory") {
+            mac_pressure()
+        } else {
+            None
+        },
         hub: if wants(include, "hub") {
             hub_space()
         } else {
@@ -337,6 +362,9 @@ pub(crate) fn from_sample(sample: GpuSample) -> (Vec<GpuStat>, Vec<GpuProcess>) 
             pcie_width: g.pcie_width,
             driver_version: driver_version.clone(),
             cuda_driver_version: cuda_driver_version.clone(),
+            // A Mac's alone.
+            working_set_bytes: None,
+            wired_limit_mb: None,
         })
         .collect();
     let processes = sample
@@ -347,6 +375,7 @@ pub(crate) fn from_sample(sample: GpuSample) -> (Vec<GpuStat>, Vec<GpuProcess>) 
             name: p.name,
             used_memory_bytes: p.used_memory_bytes,
             container_id: container_of(p.pid).unwrap_or_default(),
+            gpu_percent: None,
         })
         .collect();
     (gpus, processes)
@@ -484,6 +513,7 @@ fn process_from(row: &[String]) -> Option<GpuProcess> {
         name: row.get(1).cloned().unwrap_or_default(),
         used_memory_bytes: mib(row.get(2)),
         container_id: container_of(pid).unwrap_or_default(),
+        gpu_percent: None,
     })
 }
 
@@ -500,6 +530,69 @@ fn container_of(pid: u32) -> Option<String> {
     (id.len() >= 12).then(|| id[..12].to_string())
 }
 
+#[cfg(target_os = "macos")]
+const MEMORY_SOURCE: &str = "host_statistics64";
+#[cfg(not(target_os = "macos"))]
+const MEMORY_SOURCE: &str = "/proc/meminfo";
+
+/// The Metal GPU, from the IO registry, and who used it since the last reading.
+/// Its memory is the host's, so no total is reported, as on a DGX Spark.
+#[cfg(target_os = "macos")]
+fn read_metal(unavailable: &mut Vec<String>) -> (Vec<GpuStat>, Vec<GpuProcess>, String, String) {
+    let Some(gpu) = crate::macos::gpu() else {
+        unavailable.push("GPUs: the IO registry names none".to_string());
+        return (Vec::new(), Vec::new(), "none".to_string(), String::new());
+    };
+    let activity = crate::macos::gpu_activity();
+    let stat = GpuStat {
+        name: gpu.model,
+        utilization_percent: activity.utilization_percent,
+        memory_used_bytes: activity.in_use_bytes,
+        working_set_bytes: activity.working_set_bytes,
+        wired_limit_mb: activity.wired_limit_mb,
+        ..Default::default()
+    };
+    let processes = crate::macos::gpu_users()
+        .into_iter()
+        .map(|user| GpuProcess {
+            pid: user.pid,
+            name: user.name,
+            gpu_percent: Some(user.percent),
+            ..Default::default()
+        })
+        .collect();
+    (vec![stat], processes, "iokit".to_string(), String::new())
+}
+
+fn mac_pressure() -> Option<crate::proto::MacPressure> {
+    #[cfg(target_os = "macos")]
+    {
+        let memory = crate::macos::memory()?;
+        Some(crate::proto::MacPressure {
+            level: crate::macos::pressure_level()?,
+            available_percent: crate::macos::available_percent(),
+            wired_bytes: memory.wired,
+            compressed_bytes: memory.compressed,
+            swap_used_bytes: crate::macos::swap_used_bytes()?,
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn meminfo() -> Option<MemoryStat> {
+    let memory = crate::macos::memory()?;
+    Some(MemoryStat {
+        total_bytes: memory.total,
+        used_bytes: memory.used,
+        available_bytes: memory.total - memory.used,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
 fn meminfo() -> Option<MemoryStat> {
     let text = fs::read_to_string("/proc/meminfo").ok()?;
     let mut total = 0_u64;
@@ -566,6 +659,20 @@ fn disks() -> Vec<DiskStat> {
     MOUNTS.iter().filter_map(|mount| disk(mount)).collect()
 }
 
+#[cfg(target_os = "macos")]
+fn disk(mount: &str) -> Option<DiskStat> {
+    let (total_bytes, used_bytes, free_bytes) = crate::macos::disk(mount)?;
+    Some(DiskStat {
+        mount: mount.to_string(),
+        total_bytes,
+        used_bytes,
+        free_bytes,
+    })
+}
+
+/// `df` rather than `statfs` here: a stuck NFS mount hangs the call, and a
+/// process can be killed for it.
+#[cfg(not(target_os = "macos"))]
 fn disk(mount: &str) -> Option<DiskStat> {
     let mut command = Command::new("df");
     command.args(["-B1", "--output=size,used,avail", mount]);
@@ -637,6 +744,12 @@ fn num_cpus() -> u32 {
         .unwrap_or(0)
 }
 
+#[cfg(target_os = "macos")]
+fn load_average() -> Option<f64> {
+    crate::macos::load_average()
+}
+
+#[cfg(not(target_os = "macos"))]
 fn load_average() -> Option<f64> {
     fs::read_to_string("/proc/loadavg")
         .ok()?

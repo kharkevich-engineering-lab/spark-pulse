@@ -105,6 +105,53 @@ class TestOneNode:
         assert gpu["temperature"] is None, "no reading is not a zero reading"
         assert gpu["utilization"] == 12.0
 
+    def test_a_mac_reports_its_working_set_pressure_and_gpu_time(self):
+        gib = 1024 * node_stats.MIB
+        stats = pb.NodeStats(
+            memory=pb.MemoryStat(
+                total_bytes=16 * gib, used_bytes=6 * gib, available_bytes=10 * gib
+            ),
+            mac_pressure=pb.MacPressure(
+                level=2, wired_bytes=2 * gib, compressed_bytes=gib, swap_used_bytes=0
+            ),
+            gpu_source="iokit",
+        )
+        gpu = stats.gpus.add()
+        gpu.name = "Apple M6"
+        gpu.memory_used_bytes = gib
+        gpu.working_set_bytes = 12 * gib
+        gpu.wired_limit_mb = 0
+        process = stats.processes.add()
+        process.pid, process.name, process.gpu_percent = 7, "llama-server", 41.5
+        service = FakeService(stats)
+
+        block = node_stats.for_node(
+            tools.node_service.control_node(), services_for(service)
+        )
+        assert block["mac_pressure"] == {
+            "level": "warning",
+            "available_percent": None,
+            "wired": 2048,
+            "compressed": 1024,
+            "swap_used": 0,
+        }
+        assert block["gpu"][0]["memory_supported"] is False
+        assert block["gpu"][0]["working_set"] == 12 * 1024
+        assert block["gpu"][0]["wired_limit_mb"] == 0
+        assert block["processes"][0]["gpu_percent"] == 41.5
+        # The pool a run is fitted into is the host's, as on a DGX Spark.
+        memory = node_stats.node_memory(service)
+        assert memory.model == node_stats.MEMORY_UNIFIED
+        assert memory.total_bytes == 16 * gib
+
+    def test_a_linux_node_reports_none_of_a_macs_readings(self):
+        block = node_stats.for_node(
+            tools.node_service.control_node(), services_for(FakeService(spark_stats()))
+        )
+        assert block["mac_pressure"] is None
+        assert block["gpu"][0]["working_set"] is None
+        assert block["gpu"][0]["wired_limit_mb"] is None
+
     def test_the_reader_that_answered_passes_through(self):
         stats = spark_stats()
         stats.gpu_source = "nvml"

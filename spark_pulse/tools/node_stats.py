@@ -93,6 +93,16 @@ def _gpu(stat: Any) -> dict[str, Any]:
         "power_limit": (
             stat.power_limit_watts if stat.HasField("power_limit_watts") else None
         ),
+        # A Mac's GPU shares the host's memory, and this is how much of it Metal
+        # recommends one process keeps resident; ``wired_limit_mb`` raises it.
+        "working_set": (
+            stat.working_set_bytes // MIB
+            if stat.HasField("working_set_bytes")
+            else None
+        ),
+        "wired_limit_mb": (
+            stat.wired_limit_mb if stat.HasField("wired_limit_mb") else None
+        ),
         **_nvml_fields(stat),
     }
 
@@ -225,6 +235,28 @@ def _memory_shape(stats: Any) -> dict[str, Any] | None:
     return memory_shape.summarize(stats.buddy.page_size_bytes, stats.buddy.free_blocks)
 
 
+#: ``kern.memorystatus_vm_pressure_level``, by the word the page shows.
+MAC_PRESSURE_LEVELS = {1: "normal", 2: "warning", 4: "critical"}
+
+
+def _mac_pressure(stats: Any) -> dict[str, Any] | None:
+    """How short of memory a Mac's kernel says it is; ``None`` elsewhere."""
+    if not stats.HasField("mac_pressure"):
+        return None
+    pressure = stats.mac_pressure
+    return {
+        "level": MAC_PRESSURE_LEVELS.get(pressure.level, "unknown"),
+        "available_percent": (
+            pressure.available_percent
+            if pressure.HasField("available_percent")
+            else None
+        ),
+        "wired": pressure.wired_bytes // MIB,
+        "compressed": pressure.compressed_bytes // MIB,
+        "swap_used": pressure.swap_used_bytes // MIB,
+    }
+
+
 def _processes(stats: Any, owners: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
     """GPU processes, each said to be ours or not, and whose.
 
@@ -247,6 +279,10 @@ def _processes(stats: Any, owners: dict[str, dict[str, str]]) -> list[dict[str, 
                     process.used_memory_bytes // MIB
                     if process.HasField("used_memory_bytes")
                     else 0
+                ),
+                # A Mac counts GPU time per process, not memory.
+                "gpu_percent": (
+                    process.gpu_percent if process.HasField("gpu_percent") else None
                 ),
                 "container_id": container,
                 "is_tracked": owner is not None,
@@ -377,6 +413,7 @@ def _empty_block(**fields: Any) -> dict[str, Any]:
         "gpu_source_detail": None,
         "cpu": {"total": 0, "used": 0, "free": 0, "available": 0, "usage_percent": 0},
         "memory_shape": None,
+        "mac_pressure": None,
         "disk": [],
         "processes": [],
         "unavailable": [],
@@ -404,12 +441,13 @@ def for_node(node: Any, services: Any | None = None) -> dict[str, Any]:
     return _empty_block(
         reachable=True,
         gpu=[_gpu(gpu) for gpu in stats.gpus],
-        # Which reader answered (`nvml` · `nvidia-smi` · `none`); `None` from an
+        # Which reader answered (`nvml` · `nvidia-smi` · `iokit` · `none`); `None` from an
         # agent older than the field, or a call that did not ask for GPUs.
         gpu_source=stats.gpu_source or None,
         gpu_source_detail=stats.gpu_source_detail or None,
         cpu=_cpu(stats),
         memory_shape=_memory_shape(stats),
+        mac_pressure=_mac_pressure(stats),
         disk=_disks(stats),
         processes=_processes(stats, _owners(service)),
         unavailable=list(stats.unavailable),

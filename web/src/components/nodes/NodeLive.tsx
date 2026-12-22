@@ -18,7 +18,7 @@ import { AlertModal, ConfirmModal, IconButton, NodeState, READING, Section, Spin
 import { HealthHistoryChart, type HealthSeries } from "@/components/HealthHistoryChart";
 import { MemoryBar } from "@/components/overview/NodeCard";
 import { seriesKey } from "@/hooks/useGpuHistory";
-import type { ClusterNode, GPUProcess, NodeStats } from "@/lib/types";
+import type { ClusterNode, GPUProcess, MacPressure, NodeStats } from "@/lib/types";
 
 function tempTone(c: number | null | undefined): string | undefined {
   if (c == null) return undefined;
@@ -59,6 +59,20 @@ export function NodeUnreachable({ stats }: { stats: NodeStats }) {
   );
 }
 
+/** Literal maps, so each key is visible to the i18n lint. */
+const PRESSURE_LABEL: Record<MacPressure["level"], string> = {
+  normal: "nodesPage.pressureNormal",
+  warning: "nodesPage.pressureWarning",
+  critical: "nodesPage.pressureCritical",
+  unknown: "nodesPage.pressureUnknown",
+};
+const PRESSURE_TONE: Record<MacPressure["level"], string> = {
+  normal: "",
+  warning: "text-warn",
+  critical: "text-bad",
+  unknown: "text-muted",
+};
+
 /** Several GPUs read as one value each, in order: "12% · 30%". */
 function perGpu(stats: NodeStats, pick: (g: NodeStats["gpu"][number]) => string | null): string {
   const values = stats.gpu.map(pick).filter((v): v is string => v !== null);
@@ -87,6 +101,7 @@ export function NodeStatStrip({
   // A card with memory of its own does not draw from the host's pool, so the
   // shape of that pool says nothing about where its weights land.
   const shape = stats?.reachable && gpuMemory.length === 0 ? stats.memory_shape : null;
+  const pressure = stats?.reachable ? stats.mac_pressure : null;
   const hottest = gpus.reduce<number | null>((max, g) => (g.temperature == null ? max : Math.max(max ?? g.temperature, g.temperature)), null);
 
   return (
@@ -131,18 +146,23 @@ export function NodeStatStrip({
               <p className={READING}>{perGpu(stats, (g) => (g.utilization != null ? `${g.utilization}%` : null))}</p>
               <p className="truncate text-[12px] text-muted">{gpus.map((g) => g.name || g.gpu).join(" · ")}</p>
             </Stat>
-            <Stat label={t("monitoring.temperature")}>
-              <p className={cn(READING, tempTone(hottest))}>{perGpu(stats, (g) => (g.temperature != null ? `${g.temperature}°C` : null))}</p>
-            </Stat>
-            <Stat label={t("nodesPage.power")}>
-              <p className={READING}>
-                {perGpu(stats, (g) =>
-                  g.power_draw != null
-                    ? `${Math.round(g.power_draw)}${g.power_limit != null ? ` / ${Math.round(g.power_limit)}` : ""} W`
-                    : null,
-                )}
-              </p>
-            </Stat>
+            {/* macOS gives neither to a program that is not root. */}
+            {stats.gpu_source !== "iokit" && (
+              <>
+                <Stat label={t("monitoring.temperature")}>
+                  <p className={cn(READING, tempTone(hottest))}>{perGpu(stats, (g) => (g.temperature != null ? `${g.temperature}°C` : null))}</p>
+                </Stat>
+                <Stat label={t("nodesPage.power")}>
+                  <p className={READING}>
+                    {perGpu(stats, (g) =>
+                      g.power_draw != null
+                        ? `${Math.round(g.power_draw)}${g.power_limit != null ? ` / ${Math.round(g.power_limit)}` : ""} W`
+                        : null,
+                    )}
+                  </p>
+                </Stat>
+              </>
+            )}
             {gpuMemory.length > 0 && (
               <Stat label={t("monitoring.memory")}>
                 {gpuMemory.map((g) => (
@@ -156,6 +176,18 @@ export function NodeStatStrip({
               </Stat>
             )}
           </>
+        )}
+        {pressure && (
+          <Stat label={t("nodesPage.memoryPressure")} width="roomy" data-testid={`mac-pressure-${node.id}`}>
+            <p className={cn(READING, PRESSURE_TONE[pressure.level])}>{t(PRESSURE_LABEL[pressure.level])}</p>
+            <p className="text-[12px] text-muted">
+              {t("nodesPage.memoryPressureDetail", {
+                wired: formatMb(pressure.wired),
+                compressed: formatMb(pressure.compressed),
+                swap: formatMb(pressure.swap_used),
+              })}
+            </p>
+          </Stat>
         )}
         {shape && (
           <Stat label={t("nodesPage.memoryShape")} width="roomy" data-testid={`memory-shape-${node.id}`}>
@@ -256,6 +288,9 @@ export function NodeProcesses({ stats, onChanged }: { stats: NodeStats; onChange
   }
 
   if (!stats.reachable) return null;
+  // A Mac says how much of the GPU's time each process took, not its memory,
+  // and lists the desktop's own processes, which are not ours to stop.
+  const timed = stats.gpu_source === "iokit";
   return (
     <Section title={t("monitoring.gpuProcesses")} meta={String(stats.processes.length)} flush>
       {stats.processes.length === 0 ? (
@@ -265,7 +300,7 @@ export function NodeProcesses({ stats, onChanged }: { stats: NodeStats; onChange
           <THead>
             <Th>{t("nodesPage.colPid")}</Th>
             <Th>{t("nodesPage.colProcess")}</Th>
-            <Th numeric>{t("nodesPage.colMemory")}</Th>
+            <Th numeric>{t(timed ? "nodesPage.colGpuTime" : "nodesPage.colMemory")}</Th>
             <Th srOnly>{t("runs.actions")}</Th>
           </THead>
           <tbody>
@@ -282,23 +317,25 @@ export function NodeProcesses({ stats, onChanged }: { stats: NodeStats; onChange
                         state="ok"
                         label={p.deployment ? t("monitoring.heldBy", { deployment: p.deployment }) : t("monitoring.tracked")}
                       />
-                    ) : (
+                    ) : timed ? null : (
                       <NodeState state="warn" label={t("monitoring.untracked")} />
                     )}
                   </div>
                 </Td>
                 <Td numeric muted>
-                  {formatMb(p.used_memory)}
+                  {!timed ? formatMb(p.used_memory) : p.gpu_percent != null ? `${p.gpu_percent}%` : "—"}
                 </Td>
                 <Td actions>
-                  <IconButton
-                    size="sm"
-                    variant="danger"
-                    icon={OctagonX}
-                    loading={killing === p.pid}
-                    label={t("nodesPage.killFor", { pid: p.pid, name: p.process_name })}
-                    onClick={() => setPendingKill(p)}
-                  />
+                  {!timed && (
+                    <IconButton
+                      size="sm"
+                      variant="danger"
+                      icon={OctagonX}
+                      loading={killing === p.pid}
+                      label={t("nodesPage.killFor", { pid: p.pid, name: p.process_name })}
+                      onClick={() => setPendingKill(p)}
+                    />
+                  )}
                 </Td>
               </Tr>
             ))}
