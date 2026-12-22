@@ -132,6 +132,7 @@ fn the_platform_is_named_the_way_an_image_index_names_it() {
     assert_eq!(oci_platform("Linux", "aarch64"), "linux/arm64");
     assert_eq!(oci_platform("Linux", "riscv64"), "linux/riscv64");
     assert_eq!(oci_platform("Linux", ""), "");
+    assert_eq!(oci_platform("", "arm64"), "");
     // An Apple Silicon Mac is never offered a Linux image.
     assert_eq!(oci_platform("Darwin", "arm64"), "darwin/arm64");
 }

@@ -134,9 +134,12 @@ fn hostname() -> String {
 /// The platform name for a `uname` system and machine: Linux on `x86_64` is
 /// `linux/amd64` and on `aarch64` is `linux/arm64`, the names an image index
 /// uses; an Apple Silicon Mac is `darwin/arm64`. Another machine is returned
-/// as itself, so a new architecture is reported rather than lost. Empty in,
-/// empty out. Pure.
+/// as itself, so a new architecture is reported rather than lost. Either one
+/// empty is unknown, and so is the platform. Pure.
 pub fn oci_platform(system: &str, machine: &str) -> String {
+    if system.is_empty() {
+        return String::new();
+    }
     let arch = match machine {
         "" => return String::new(),
         "x86_64" | "amd64" => "amd64",
@@ -565,11 +568,12 @@ pub const FINGERPRINT_VERSION: u32 = 2;
 /// and the board serial when there is one. Reads this machine.
 ///
 /// A Mac is its serial number alone: its Thunderbolt ports carry addresses the
-/// system made up, and its Wi-Fi one can be private.
+/// system made up, and its Wi-Fi one can be private. A serial that could not be
+/// read is an empty print, which the control plane does not compare.
 pub fn fingerprint_v2() -> String {
     #[cfg(target_os = "macos")]
     {
-        composite_fingerprint_v2(&[], &crate::macos::hardware_id())
+        composite_fingerprint_v2(&[], &crate::macos::serial_number())
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1103,7 +1107,7 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
     } else {
         machine_id.as_str()
     };
-    let (gpu_kind, gpu_model, gpu_cores) = gpu();
+    let (gpu_count, gpu_kind, gpu_model, gpu_cores) = gpu();
     let (helper_staged_sha256, helper_staged_runs, helper_stage_reason) = helper_staged();
     NodeFacts {
         hostname: hostname(),
@@ -1115,7 +1119,7 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
         docker_version,
         cpu_count: cpus,
         memory_bytes: memory,
-        gpu_count: gpu_count(),
+        gpu_count,
         gpu_kind,
         gpu_model,
         gpu_cores,
@@ -1147,36 +1151,30 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
     }
 }
 
-/// How many GPUs the driver reports.
+/// How many NVIDIA GPUs the driver reports.
 ///
 /// Read from the driver's own proc entry rather than by running `nvidia-smi`:
 /// this is called on every heartbeat, and a fact that forks a process on every
 /// beat is a fact that can hang the beat.
-fn gpu_count() -> u32 {
-    #[cfg(target_os = "macos")]
-    {
-        crate::macos::gpu().is_some().into()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        nvidia_gpu_count()
-    }
-}
-
-/// `(kind, model, cores)` of a GPU that is not NVIDIA's; empty on Linux, whose
-/// GPU the stats describe.
-fn gpu() -> (String, String, u32) {
-    #[cfg(target_os = "macos")]
-    if let Some(gpu) = crate::macos::gpu() {
-        return ("metal".to_string(), gpu.model, gpu.cores);
-    }
-    (String::new(), String::new(), 0)
-}
-
 #[cfg(not(target_os = "macos"))]
 fn nvidia_gpu_count() -> u32 {
     let Ok(entries) = fs::read_dir("/proc/driver/nvidia/gpus") else {
         return 0;
     };
     entries.flatten().count() as u32
+}
+
+/// `(count, kind, model, cores)`, from one reading so they agree. The kind is
+/// `metal` on a Mac, and empty for an NVIDIA GPU, which the stats describe.
+fn gpu() -> (u32, String, String, u32) {
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::gpu().map_or_else(Default::default, |gpu| {
+            (1, "metal".to_string(), gpu.model, gpu.cores)
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        (nvidia_gpu_count(), String::new(), String::new(), 0)
+    }
 }
