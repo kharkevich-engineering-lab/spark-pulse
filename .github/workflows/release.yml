@@ -254,6 +254,7 @@ jobs:
           if [ "$HAS_SIGNING" != true ]; then unset CODESIGN_IDENTITY REQUIRE_TEAM_ID; fi
           TARGET=aarch64-apple-darwin ./scripts/build-helper.sh
       - name: Notarize the helper
+        id: mac-helper-notary
         if: env.HAS_SIGNING == 'true' && steps.mac-helper.outcome == 'success'
         continue-on-error: true
         env:
@@ -269,8 +270,9 @@ jobs:
             --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" \
             | tee "$RUNNER_TEMP/helper-notary.json"
           jq -e '.status == "Accepted"' "$RUNNER_TEMP/helper-notary.json"
+      # One Apple did not accept is not shipped.
       - name: Upload the helper
-        if: steps.mac-helper.outcome == 'success'
+        if: steps.mac-helper.outcome == 'success' && (env.HAS_SIGNING != 'true' || steps.mac-helper-notary.outcome == 'success')
         uses: actions/upload-artifact@v4
         with:
           name: spark-pulse-helper-aarch64-apple-darwin

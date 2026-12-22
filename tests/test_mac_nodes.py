@@ -181,3 +181,16 @@ def test_the_sweep_finds_a_simulated_mac_healthy(mixed):
     found = [evaluate_reads(c, reads[c.read], ctx, channel="agent") for c in checks]
     assert {f.check for f in found if f} >= {"unit", "memory-pressure", "sleep"}
     assert not [f for f in found if f and not f.ok]
+
+
+def test_a_shipped_mac_helper_is_not_pushed_to_a_mac_yet(monkeypatch):
+    """The release builds one (#532); nothing on a Mac could install it."""
+    from spark_pulse.agent import bundle
+    from spark_pulse.tools import agent_update
+
+    monkeypatch.setattr(
+        bundle, "helper_digests", lambda: {"aarch64-apple-darwin": "a" * 64}
+    )
+    monkeypatch.setattr(agent_update, "_platform", lambda node: "darwin/arm64")
+    plan = agent_update._packaged_helper(object())
+    assert plan == "no helper is shipped for this platform"

@@ -28,8 +28,9 @@ does not accept then fails the release, and so does setting only some of them:
 The same job builds the Mac's helper (`scripts/build-helper.sh` with
 `TARGET=aarch64-apple-darwin`), signed and notarized as the agent is, with the
 identifier `com.sparkpulse.helper`. Like the Linux helpers it may fail without
-stopping the release, and the Mac's bundle then carries the agent alone. No
-installer puts it on a Mac yet: the join command's `--helper` refuses a Mac (#532).
+stopping the release, and the Mac's bundle then carries the agent alone; one that
+Apple did not notarize is not shipped. Nothing puts it on a Mac yet: a join with
+`--helper` says so and goes on, and helper updates skip Macs (#532).
 
 | Secret | What it is |
 |---|---|

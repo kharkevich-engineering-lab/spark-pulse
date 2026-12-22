@@ -1116,12 +1116,6 @@ pub fn validate_install(args: &InstallArgs, account: &Account) -> Result<Checked
             bail!("no sudoers drop-in named {kind:?}; one of nmcli, memory, tuning");
         }
     }
-    // A Mac's helper is a launchd job, which this installer does not write yet
-    // (#532): refused here, before anything is enrolled, not as a systemd
-    // failure under sudo halfway through.
-    if account.platform == Platform::Mac && args.helper {
-        bail!("--helper cannot install the helper on a Mac yet; join without it");
-    }
     if account.platform == Platform::Mac && args.sudoers_only {
         bail!("a Mac's agent needs no sudoers drop-ins; there is nothing to write");
     }
@@ -2740,17 +2734,25 @@ mod tests {
     }
 
     #[test]
-    fn a_mac_is_refused_the_helper_before_anything_is_enrolled() {
+    fn a_mac_may_be_handed_the_helper_flag_of_the_command_printed_for_every_node() {
         let home = tempfile::tempdir().unwrap();
         let a = args(&[
             "--control",
             "10.0.0.1:8110",
             "--join",
             "https://cp",
+            "--enroll-target",
+            "10.0.0.1:8111",
+            "--pin",
+            &"a".repeat(64),
+            "--bundle-sha256",
+            &format!("{}-apple-darwin={}", std::env::consts::ARCH, "b".repeat(64)),
             "--helper",
         ]);
-        let refused = validate_install(&a, &mac(home.path())).err().unwrap();
-        assert!(refused.to_string().contains("on a Mac yet"), "{refused}");
+        // Accepted here; `install` says it is not for a Mac and goes on.
+        if let Err(e) = validate_install(&a, &mac(home.path())) {
+            panic!("a Mac could not join: {e}");
+        }
     }
 
     #[tokio::test]
