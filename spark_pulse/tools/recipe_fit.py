@@ -471,7 +471,7 @@ def recipe_need(recipe: dict[str, Any]) -> int | None:
     model = str(recipe.get("model") or "")
     if not model:
         return None
-    weights = _weights(model, _engine_patterns(recipe))
+    weights = _weights(model, _model_patterns(recipe))
     return weights + RUNTIME_OVERHEAD_BYTES if weights else None
 
 
@@ -635,6 +635,16 @@ def _engine_of(recipe: dict[str, Any]) -> Any:
     registry = get_registry()
     name = str(recipe.get("engine") or "")
     return registry.engine(name, registry.variant_for(name, recipe.get("variant")))
+
+
+def _model_patterns(recipe: dict[str, Any]) -> list[str]:
+    """The files of the model a run takes. A listing entry has lost the engine
+    blocks that name them, and carries what they said in its download plan."""
+    plan = recipe.get("download_plan")
+    for part in plan if isinstance(plan, list) else []:
+        if part.get("role") == "model":
+            return list(part.get("patterns") or [])
+    return _engine_patterns(recipe)
 
 
 def _engine_patterns(recipe: dict[str, Any]) -> list[str]:

@@ -86,6 +86,16 @@ def test_two_runs_are_told_apart():
     assert node_stats.node_memory(service).held == {"sp-a": 2 * GIB, "sp-b": 3 * GIB}
 
 
+def test_the_node_page_names_a_macs_run():
+    stats = _stats()
+    stats.processes.add(
+        pid=1, container_id="com.sparkpulse.run.sp-a", used_memory_bytes=GIB
+    )
+    service = _service(stats, "sp-a")
+    (row,) = node_stats.for_node("mini", services=lambda _n: service)["processes"]
+    assert row["is_tracked"] and row["deployment"] == "sp-a"
+
+
 # ── The pre-flight ──────────────────────────────────────────────────────────
 
 
