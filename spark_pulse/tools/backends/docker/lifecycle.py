@@ -1971,10 +1971,12 @@ def _derive_status(
         return str(record["status"])
     if record.get("status") == "starting" and container.get("status") == "missing":
         return "starting"
-    if container.get("status") in ("created", "unknown"):
-        # On its way up (launchd answers before the engine runs), or the node
-        # did not say: neither is a stop, so the record keeps the word.
-        return str(record.get("status") or "starting")
+    recorded = str(record.get("status") or "")
+    said = container.get("status")
+    if said == "unknown" or (said == "created" and recorded == "starting"):
+        # The node did not say, or launchd answered before the engine runs:
+        # neither is a stop, so the record keeps the word.
+        return recorded or "starting"
     if not container.get("running"):
         return "stopped"
     # A running container is not a running engine. The container runs a

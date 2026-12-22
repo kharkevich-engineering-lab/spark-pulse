@@ -178,13 +178,20 @@ def test_an_engine_not_up_yet_has_not_exited(mac, monkeypatch):
     assert seen == ["created", "unknown", "running"]
 
 
-@pytest.mark.parametrize("said", ["created", "unknown"])
-@pytest.mark.parametrize("recorded", ["starting", "running"])
-def test_a_node_that_did_not_say_has_not_stopped_the_run(said, recorded):
+@pytest.mark.parametrize(
+    "recorded, said, shown",
+    [
+        ("starting", "created", "starting"),
+        ("starting", "unknown", "starting"),
+        ("running", "unknown", "running"),
+        # It ran once, so it is not on its way up.
+        ("running", "created", "stopped"),
+        ("running", "exited", "stopped"),
+    ],
+)
+def test_a_node_that_did_not_say_has_not_stopped_the_run(recorded, said, shown):
     container = {"status": said, "running": False}
-    assert lifecycle._derive_status({"status": recorded}, container, False) == recorded
-    gone = {"status": "exited", "running": False}
-    assert lifecycle._derive_status({"status": "running"}, gone, False) == "stopped"
+    assert lifecycle._derive_status({"status": recorded}, container, False) == shown
 
 
 def test_a_container_still_created_has_failed(mac, monkeypatch):
