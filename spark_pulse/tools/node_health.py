@@ -394,6 +394,7 @@ def _context_of(record: Any) -> Any:
             control_node=bool(getattr(record, "is_control_plane", False)),
             facts=facts,
             fabric=fabric,
+            system="darwin" if tools.node_facts.is_mac(node_id) else "linux",
         ),
         fabric_error,
     )

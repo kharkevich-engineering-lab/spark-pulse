@@ -52,10 +52,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import plistlib
 import shlex
 import time
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Sequence
+from xml.parsers.expat import ExpatError
 
 from spark_pulse import tools
 from spark_pulse.agent import (
@@ -132,6 +134,7 @@ CERT_WARNING_SECONDS = 7 * 24 * 3600
 
 #: Asked of the node's own python, so the answer is the node's view of the
 #: control plane rather than ours of the node.
+MAC_REACHABILITY_PROBE = "nc -z -G 3"
 REACHABILITY_PROBE = (
     "python3 -c 'import socket,sys; "
     "socket.create_connection((sys.argv[1], int(sys.argv[2])), 3).close()'"
@@ -233,6 +236,8 @@ class DoctorReport:
     #: uptime a read carried; ``None`` when none did. A page uses it to tell a
     #: reboot it was waiting for from one that has not happened.
     booted_at: int | None = None
+    #: ``linux`` or ``darwin``: which checks the node has at all.
+    system: str = "linux"
 
     def add(self, finding: Finding) -> Finding:
         self.findings.append(finding)
@@ -401,6 +406,11 @@ async def _diagnose_core(
     reads: dict[str, Reads] = {}
     entry = server.ledger.get(node_id)
     connected = server.hub.is_connected(node_id)
+    system = _system_of(server, node_id)
+    report.system = system
+    on_mac = system == "darwin"
+    if on_mac:
+        tunings = ()  # the clean-ups are of a DGX's Linux
 
     if entry is None:
         report.add(
@@ -427,7 +437,8 @@ async def _diagnose_core(
         report.channels.append("agent")
         _check_agent_facts(server, node_id, report)
         lost: list[str] = []
-        await _check_runtime(server, node_id, entry, report, lost)
+        if not on_mac:
+            await _check_runtime(server, node_id, entry, report, lost)
         connection = server.hub.get(node_id)
         fabric, fabric_error = await _fabric_record(node_id, entry)
         facts = connection.facts if connection is not None else None
@@ -446,6 +457,7 @@ async def _diagnose_core(
             report,
             _asker(server, node_id, lost),
             facts=facts,
+            system=system,
             fabric=fabric,
             skip_fabric=bool(fabric_error),
             helper_capabilities=_helper_capabilities(inventory["helper"], facts),
@@ -456,7 +468,7 @@ async def _diagnose_core(
         # Not connected: nothing but the agent can read these, SSH included.
         fabric, fabric_error = await _fabric_record(node_id, entry)
         unanswered = _agent_did_not_answer(
-            entry, fabric, skip_fabric=bool(fabric_error)
+            entry, fabric, skip_fabric=bool(fabric_error), system=system
         )
     if fabric_error:
         unanswered.update(_fabric_unreadable(fabric_error))
@@ -549,6 +561,8 @@ def _ssh_checks(report: DoctorReport) -> tuple[str, ...]:
     """
     if "agent" in report.channels:
         return SSH_ONLY
+    if report.system == "darwin":  # launchd needs no lingering
+        return ("unit", *SSH_ONLY)
     return (*sorted(AGENT_SERVICE_CHECKS, key=("unit", "linger").index), *SSH_ONLY)
 
 
@@ -679,15 +693,27 @@ def _fabric_unreadable(error: str) -> dict[str, Finding]:
     }
 
 
+def _system_of(server: ControlPlaneServer, node_id: str) -> str:
+    """``darwin`` or ``linux``: what the node's agent reports, or reported when
+    it enrolled. A node that never said is a Linux one."""
+    connection = server.hub.get(node_id)
+    if connection is not None and tools.node_facts.facts_are_mac(connection.facts):
+        return "darwin"
+    platform = tools.node_facts.enrolled_platform(node_id)
+    return "darwin" if platform.startswith("darwin/") else "linux"
+
+
 def _agent_did_not_answer(
-    entry: Any, fabric: Any, *, skip_fabric: bool = False
+    entry: Any, fabric: Any, *, skip_fabric: bool = False, system: str = "linux"
 ) -> dict[str, Finding]:
     """Every applicable check as ``unknown``, for a node whose agent is not
     connected: nothing else can read it, SSH included — except the agent
     service's own state, which a login can say."""
 
     ctx = CheckContext(
-        control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME, fabric=fabric
+        control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
+        fabric=fabric,
+        system=system,
     )
     found = {
         c.id: Finding(
@@ -700,11 +726,12 @@ def _agent_did_not_answer(
         )
         for c in CHECKS
         if c.id not in AGENT_SERVICE_CHECKS
-        and c.applies(ctx)
+        and c.runs_on(ctx)
         and not (skip_fabric and c.category == "fabric")
     }
-    for finding in unknown_helper_findings("the agent did not answer"):
-        found[finding.check] = finding
+    if system == "linux":  # a Mac has no helper
+        for finding in unknown_helper_findings("the agent did not answer"):
+            found[finding.check] = finding
     return found
 
 
@@ -777,6 +804,7 @@ async def _check_catalogue(
     ask: Any,
     *,
     facts: Any = None,
+    system: str = "linux",
     fabric: Any = None,
     skip_fabric: bool = False,
     helper_capabilities: frozenset[str] = frozenset(),
@@ -801,11 +829,12 @@ async def _check_catalogue(
         facts=facts,
         fabric=fabric,
         helper_capabilities=helper_capabilities,
+        system=system,
     )
     checks = [
         c
         for c in CHECKS
-        if c.applies(base) and not (skip_fabric and c.category == "fabric")
+        if c.runs_on(base) and not (skip_fabric and c.category == "fabric")
     ]
     if stored_xids is not None and any(c.id == "gpu-xid" for c in checks):
         # A database read, and only when the Xid check will be evaluated.
@@ -822,13 +851,13 @@ async def _check_catalogue(
         counters=list(fabric_checks.COUNTER_NAMES),
         cache_dirs=_engine_cache_dirs(),
         model_dir=_model_dir(),
-        tunings=diagnosis.tuning_request(dict.fromkeys([*tunings, SWAPPINESS])),
     )
-    request.checks = [
-        *dict.fromkeys(asked),
-        "engine_caches",
-        "tunings",
-    ]
+    request.checks = [*dict.fromkeys(asked)]
+    if system == "linux":
+        request.tunings = diagnosis.tuning_request(
+            dict.fromkeys([*tunings, SWAPPINESS])
+        )
+        request.checks += ["engine_caches", "tunings"]
     # What the sweep last stored for this node: a delta check compares with it,
     # and the swap read then does not take a second sample of its own.
     previous, age = await asyncio.to_thread(_stored_baseline, getattr(entry, "id", ""))
@@ -859,7 +888,7 @@ def light_checks(base: CheckContext) -> list[Any]:
     return [
         c
         for c in CHECKS
-        if c.tier == "light" and c.privilege != "helper-read" and c.applies(base)
+        if c.tier == "light" and c.privilege != "helper-read" and c.runs_on(base)
     ]
 
 
@@ -1335,8 +1364,8 @@ async def _check_host_unit(
                 "broken",
                 f"{paths.unit_name} is {state if printed.ok else 'not loaded'}",
                 channel="ssh",
-                verdict=NEEDS_HUMAN,
-                remedy="install the agent again from the node's page",
+                verdict=FIXABLE,
+                remedy="load the job again",
             )
         )
         return
@@ -1397,8 +1426,11 @@ async def _check_reachability(
     """Whether the node can open the session port, asked of the node itself."""
     target = await _control_target(session, paths)
     host, _, port = target.rpartition(":")
+    # A Mac's python3 may be the stub that offers to install the developer
+    # tools; its nc is always there.
+    probe = MAC_REACHABILITY_PROBE if report.system == "darwin" else REACHABILITY_PROBE
     reach = await session.run(
-        f"{REACHABILITY_PROBE} {shlex.quote(host or '127.0.0.1')} "
+        f"{probe} {shlex.quote(host or '127.0.0.1')} "
         f"{shlex.quote(port or str(server.session_port))}",
         timeout=20,
     )
@@ -1463,8 +1495,10 @@ async def _check_identity(
         )
         return
 
+    show_mode = "stat -f %Lp" if report.system == "darwin" else "stat -c '%a'"
     mode = await session.run(
-        f"stat -c '%a' {shlex.quote(paths.identity_dir)}/node.key", timeout=20
+        f"{show_mode} " f"{shlex.quote(paths.identity_dir)}/node.key",
+        timeout=20,
     )
     bits = mode.stdout.strip()
     if bits and bits not in ("600", "400"):
@@ -1541,6 +1575,12 @@ async def _control_target(session: NodeSession, paths: InstallPaths) -> str:
     unit = await session.run(
         f"cat {shlex.quote(paths.unit_path)} 2>/dev/null", timeout=20
     )
+    if paths.unit_path.endswith(".plist"):
+        try:
+            argv = plistlib.loads(unit.stdout.encode())["ProgramArguments"]
+            return str(argv[argv.index("--control") + 1])
+        except (ValueError, KeyError, IndexError, ExpatError):
+            return ""  # InvalidFileException is a ValueError
     for line in unit.stdout.splitlines():
         if line.startswith("ExecStart=") and "--control" in line:
             parts = line.split()
@@ -1654,6 +1694,8 @@ def _report_engine_caches(
     itself is unprivileged, so with none (the control node, a peer enrolled
     without SSH) the finding carries the ``chown`` line to run there instead.
     """
+    if report.system == "darwin":
+        return  # no container ran as root, so no cache belongs to it
     read = reads.get("engine_caches")
     if not connected or read is None or not read.reachable:
         report.add(
@@ -3549,6 +3591,19 @@ async def _apply_group(step: _SshStep | None, facts: doctor_repairs.RepairFacts)
 
 async def _ssh_restart_agent(step: _SshStep, finding: Finding) -> Repair:
     check = finding.check
+    if step.caps.is_mac:
+        domain = f"user/{step.caps.uid}"
+        action = f"launchctl kickstart -k {domain}/{step.paths.unit_name}"
+        result = await step.session.run(action, timeout=60)
+        if not result.ok:  # not loaded: there is nothing to restart yet
+            action = f"launchctl bootstrap {domain} {shlex.quote(step.paths.unit_path)}"
+            result = await step.session.run(action, timeout=60)
+        return Repair(
+            check,
+            action,
+            result.ok,
+            "restarted the agent" if result.ok else result.stderr.strip()[:200],
+        )
     action = f"{step.paths.systemctl} restart {step.paths.unit_name}"
     result = await step.session.run(action, timeout=60)
     if not result.ok:

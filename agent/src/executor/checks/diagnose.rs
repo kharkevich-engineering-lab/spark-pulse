@@ -487,6 +487,7 @@ fn answer(check: &str, req: &Diagnose, env: &Env, deadline: Instant) -> Vec<Chec
         )],
         "nvme" => nvme(env),
         "kernel" => vec![kernel(env)],
+        "mac" => vec![mac(env)],
         "fabric_peers" => fabric_peers(env, &req.peers),
         "engine_caches" => engine_caches(env, &req.cache_dirs, deadline),
         "tunings" => tunings(env, &req.tunings),
@@ -577,6 +578,53 @@ fn systemctl_unit(env: &Env, verb: &[&str], unit: &str) -> Ran {
 }
 
 // -- unit and linger -----------------------------------------------------------
+
+/// The kernel's own word on a Mac's memory: the pressure level and the percent
+/// it counts as available.
+#[cfg(target_os = "macos")]
+fn mac_memory() -> (Option<u32>, Option<u32>) {
+    (
+        crate::macos::pressure_level(),
+        crate::macos::available_percent(),
+    )
+}
+#[cfg(not(target_os = "macos"))]
+fn mac_memory() -> (Option<u32>, Option<u32>) {
+    (None, None)
+}
+
+/// The idle minutes after which `pmset -g` says this Mac sleeps, 0 for never.
+/// The line may go on (`sleep 1 (sleep prevented by powerd)`). Pure.
+fn sleep_minutes(settings: &str) -> Option<u64> {
+    settings.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next() == Some("sleep"))
+            .then(|| words.next()?.parse().ok())
+            .flatten()
+    })
+}
+
+/// What only a Mac has. A value that could not be read is left out.
+fn mac(env: &Env) -> CheckFinding {
+    let (level, available) = mac_memory();
+    let settings = env.exec.run("pmset", &["-g"], EXEC_TIMEOUT);
+    let minutes = settings
+        .ok()
+        .then(|| sleep_minutes(&settings.stdout))
+        .flatten();
+    let readings: Vec<_> = [
+        ("pressure_level", level.map(u64::from)),
+        ("available_percent", available.map(u64::from)),
+        ("sleep_minutes", minutes),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| value.map(|value| int(name, value)))
+    .collect();
+    if readings.is_empty() {
+        return unreadable("mac", "unmeasured");
+    }
+    read_ok("mac", readings)
+}
 
 /// A Mac's agent under launchd: whether its job is loaded and running.
 fn launchd_job(env: &Env, uid: u32) -> CheckFinding {
@@ -2639,6 +2687,17 @@ mod tests {
             "",
             "Could not find service"
         )])));
+    }
+
+    #[test]
+    fn a_macs_sleep_is_read_and_a_missing_line_is_not_never() {
+        let settings = |line: &str| format!(" disksleep  0\n{line}\n displaysleep 10\n");
+        assert_eq!(sleep_minutes(&settings(" sleep                0")), Some(0));
+        assert_eq!(
+            sleep_minutes(&settings(" sleep  15 (sleep prevented by powerd)")),
+            Some(15)
+        );
+        assert_eq!(sleep_minutes(&settings("")), None);
     }
 
     #[test]

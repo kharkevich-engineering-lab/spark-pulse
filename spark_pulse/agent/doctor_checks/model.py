@@ -18,6 +18,9 @@ NEEDS_DECISION = "needs-a-decision"
 NEEDS_HUMAN = "needs-a-human-on-that-machine"
 NOTHING_TO_DO = "nothing-to-do"
 
+#: The systems of a check that reads the same on all of them.
+EVERY_SYSTEM = ("linux", "darwin")
+
 CATEGORIES = ("agent", "runtime", "gpu", "fabric", "host", "kernel", "identity")
 
 #: ``light`` is cheap and safe to run every few minutes; ``full`` is on demand.
@@ -187,6 +190,9 @@ class CheckContext:
     #: 24 h as ``(code, epoch seconds)``, or ``None`` when they could not be
     #: read (which is not the same as there being none).
     stored_xids: tuple[tuple[int, float], ...] | None = None
+    #: The node's system, ``linux`` or ``darwin``: what it reports, or reported
+    #: when it enrolled.
+    system: str = "linux"
 
 
 @dataclass(frozen=True)
@@ -206,6 +212,13 @@ class Check:
     #: Whether the check is meaningful on this node (the docker socket says
     #: nothing about a Podman node). Default: always.
     applies: Callable[[CheckContext], bool] = field(default=lambda ctx: True)
+    #: The systems the check means anything on. One that is not this node's is
+    #: left out, never reported as unknown.
+    systems: tuple[str, ...] = ("linux",)
+
+    def runs_on(self, ctx: CheckContext) -> bool:
+        """Whether this node has the check at all."""
+        return ctx.system in self.systems and self.applies(ctx)
 
 
 @dataclass(frozen=True)

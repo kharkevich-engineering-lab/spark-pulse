@@ -61,6 +61,7 @@ from tests.agent_bootstrap_fixtures import (
     confirm,
     decline,
     do_install,
+    make_mac,
     make_node,
     password_prompt,
     sudo_elevations,
@@ -980,20 +981,6 @@ async def test_the_probe_records_the_nodes_architecture(agent_fleet, tmp_path):
     assert caps.machine == "x86_64"
     assert caps.to_dict()["machine"] == "x86_64"
     assert caps.system == "Linux"
-
-
-def make_mac(tmp_path, **kwargs):
-    """An Apple Silicon Mac answers ``arm64``, as a Linux machine can."""
-    return make_node(
-        tmp_path,
-        machine="arm64",
-        system="Darwin",
-        docker_socket=False,
-        loginctl=False,
-        user_manager=False,
-        system_manager=False,
-        **kwargs,
-    )
 
 
 async def test_a_mac_installs_as_a_launchd_job_and_never_asks_for_root(

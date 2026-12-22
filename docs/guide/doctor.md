@@ -34,6 +34,8 @@ The doctor reads only. The hub already knows the agent's liveness, version and w
 | host | `disk`, `clock`, `time-sync`, `model-disk`, `docker-storage`, `swap`, `nvme-health`, `versions` | light |
 | kernel | `kernel-known-issues`, `cma-signature` | light |
 
+A Mac has `unit` (its launchd job), `disk`, `clock` and `model-disk` from this table, and two of its own, both light: `memory-pressure` (macOS's own verdict) and `sleep` (the Mac goes to sleep by itself, and leaves the cluster when it does). The rest is about Linux, so it is not shown there. Restarting the agent over SSH is the only repair it offers; nothing it does needs root.
+
 One check looks across nodes: `fleet-skew` compares the `versions` readings of every node (kernel, driver, firmware, container runtime) and attaches a finding to each node that differs.
 
 Checks of the **light** tier are cheap and run in the health sweep; **full** ones run when somebody runs the doctor. Every catalogued check runs as the agent's own user: none needs root. A few findings are written by hand and sit under Other: the helper's units, engine cache ownership, the node clean-ups, and the identity files and reachability read over SSH.

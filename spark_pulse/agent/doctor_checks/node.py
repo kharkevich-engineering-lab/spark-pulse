@@ -15,6 +15,7 @@ from spark_pulse.agent.bootstrap import SUDOERS_DROPINS, UNIT_NAME, paths_for
 from spark_pulse.agent.bootstrap_probe import NodeCapabilities
 from spark_pulse.agent.doctor_checks.model import (
     CLOCK_SKEW_SECONDS,
+    EVERY_SYSTEM,
     FIXABLE,
     LOW_DISK_BYTES,
     NEEDS_HUMAN,
@@ -73,8 +74,8 @@ def evaluate_unit(reads: Reads, ctx: CheckContext) -> Finding:
             "unit",
             "broken",
             f"{job} is not loaded in launchd, so nothing restarts this agent",
-            verdict=NEEDS_HUMAN,
-            remedy="install the agent again from the node's page",
+            verdict=FIXABLE,
+            remedy="load the job again",
         )
     scope = _scope_of(reads)
     active = reads.text(f"{scope}_active")
@@ -360,12 +361,6 @@ def evaluate_agent_privilege(reads: Reads, ctx: CheckContext) -> Finding:
     )
 
 
-def _on_mac(ctx: CheckContext) -> bool:
-    from spark_pulse import tools
-
-    return tools.node_facts.facts_are_mac(ctx.facts)
-
-
 NODE_CHECKS: tuple[Check, ...] = (
     Check(
         "unit",
@@ -374,6 +369,7 @@ NODE_CHECKS: tuple[Check, ...] = (
         "unit",
         evaluate_unit,
         applies=lambda ctx: not ctx.control_node,
+        systems=EVERY_SYSTEM,
     ),
     Check(
         "linger",
@@ -381,8 +377,7 @@ NODE_CHECKS: tuple[Check, ...] = (
         "light",
         "linger",
         evaluate_linger,
-        # launchd keeps a Mac's job loaded with nobody logged in.
-        applies=lambda ctx: not ctx.control_node and not _on_mac(ctx),
+        applies=lambda ctx: not ctx.control_node,
     ),
     Check(
         "docker-socket",
@@ -394,8 +389,8 @@ NODE_CHECKS: tuple[Check, ...] = (
         # no docker socket to look at.
         applies=lambda ctx: ctx.runtime != "podman" and not ctx.control_node,
     ),
-    Check("disk", "host", "light", "agent_disk", evaluate_disk),
-    Check("clock", "host", "light", "clock", evaluate_clock),
+    Check("disk", "host", "light", "agent_disk", evaluate_disk, systems=EVERY_SYSTEM),
+    Check("clock", "host", "light", "clock", evaluate_clock, systems=EVERY_SYSTEM),
     Check(
         "agent-privilege",
         "agent",

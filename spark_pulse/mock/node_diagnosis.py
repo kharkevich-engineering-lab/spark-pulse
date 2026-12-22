@@ -157,6 +157,11 @@ class _Reads:
 
     def unit(self) -> list[Finding]:
         readings: dict[str, Any] = {}
+        if self.node.system == "Darwin":
+            job = "com.sparkpulse.agent"
+            held = self.node.units.get(job)
+            running = bool(held and held.active)
+            return [_ok("unit", {"launchd_job": job, "launchd_running": running})]
         for scope in ("user", "system"):
             _, active = self._manager(scope, "is-active")
             code, enabled = self._manager(scope, "is-enabled")
@@ -247,6 +252,16 @@ class _Reads:
                     "epoch_ms": int(now * 1000),
                     "handled_ms": 0,
                 },
+            )
+        ]
+
+    def mac(self) -> list[Finding]:
+        if self.node.system != "Darwin":
+            return [Finding("mac", "doctor", "unknown", "unmeasured", "", {})]
+        return [
+            _ok(
+                "mac",
+                {"pressure_level": 1, "available_percent": 80, "sleep_minutes": 0},
             )
         ]
 

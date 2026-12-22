@@ -667,6 +667,8 @@
         "time_sync": "Synchronisation de l'heure",
         "model_disk": "Disque des modèles",
         "docker_storage": "Stockage des conteneurs",
+        "memory_pressure": "Pression mémoire",
+        "sleep": "Mise en veille",
         "swap": "Mémoire d'échange",
         "nvme_health": "État du disque",
         "kernel_known_issues": "Problèmes connus du noyau",

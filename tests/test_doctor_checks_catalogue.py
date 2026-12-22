@@ -3,7 +3,6 @@ to a node as a command line, and the fleet and helper rules. Pure — nothing he
 touches a node."""
 
 from __future__ import annotations
-from types import SimpleNamespace
 
 from spark_pulse.agent import diagnosis
 from spark_pulse.agent import doctor_checks as dc
@@ -163,11 +162,58 @@ def test_a_macs_unit_is_its_launchd_job_and_it_has_no_lingering():
     assert judged(True).ok
     assert judged(False).status == "broken"
     assert "systemctl" not in (judged(False).remedy or "")
-    linger = dc.check_for("linger")
-    assert not linger.applies(
-        CheckContext(facts=SimpleNamespace(platform="darwin/arm64"))
+
+
+def test_a_mac_has_only_the_checks_that_mean_something_on_one():
+    mac = {c.id for c in dc.CHECKS if c.runs_on(CheckContext(system="darwin"))}
+    assert mac == {
+        "unit",
+        "disk",
+        "clock",
+        "model-disk",
+        "memory-pressure",
+        "sleep",
+    }
+    linux = {c.id for c in dc.CHECKS if c.runs_on(CheckContext())}
+    assert {"docker-socket", "linger", "swap", "gpu-driver"} <= linux
+    assert not linux & {"memory-pressure", "sleep"}
+
+
+def test_a_macs_model_disk_does_not_ask_for_a_container_runtime():
+    from spark_pulse.agent.doctor_checks.model import Row
+
+    cache = Row("hf-cache", "fs", {"free_bytes": 400 * 1024**3, "exact": True})
+    found = dc.evaluate_reads(
+        dc.check_for("model-disk"),
+        Reads(values={"problem": "neither docker nor podman"}, rows=(cache,)),
+        CheckContext(system="darwin"),
+        channel="agent",
     )
-    assert linger.applies(CheckContext(facts=SimpleNamespace(platform="linux/arm64")))
+    assert found.ok and "docker" not in found.detail
+
+
+def _mac(check, **values):
+    return dc.evaluate_reads(
+        dc.check_for(check),
+        Reads(values=values),
+        CheckContext(system="darwin"),
+        channel="agent",
+    )
+
+
+def test_memory_pressure_is_macoss_own_verdict():
+    assert _mac("memory-pressure", pressure_level=1, available_percent=9).ok
+    assert _mac("memory-pressure", pressure_level=2).status == "warn"
+    assert _mac("memory-pressure", pressure_level=4).status == "broken"
+    assert _mac("memory-pressure", sleep_minutes=0).status == "unknown"
+
+
+def test_a_mac_that_sleeps_by_itself_is_warned_about():
+    assert _mac("sleep", sleep_minutes=0).ok
+    warned = _mac("sleep", sleep_minutes=10)
+    assert warned.status == "warn" and "10 idle minutes" in warned.detail
+    assert warned.remedy == "sudo pmset -a sleep 0"
+    assert _mac("sleep", pressure_level=1).status == "unknown"
 
 
 def test_an_unreadable_linger_is_unknown_not_a_fault():
