@@ -10,9 +10,9 @@ and the finding reads the one that is active.
 from __future__ import annotations
 
 import re
-from types import SimpleNamespace
 
 from spark_pulse.agent.bootstrap import SUDOERS_DROPINS, UNIT_NAME, paths_for
+from spark_pulse.agent.bootstrap_probe import NodeCapabilities
 from spark_pulse.agent.doctor_checks.model import (
     CLOCK_SKEW_SECONDS,
     FIXABLE,
@@ -29,7 +29,7 @@ from spark_pulse.agent.doctor_checks.model import (
 #: filesystem the installer actually used. ``~`` is the agent's own home,
 #: expanded on the node.
 UNIT = UNIT_NAME
-_HOME = SimpleNamespace(home="~", user="", uid=0)
+_HOME = NodeCapabilities(home="~", uid=0)
 USER_IDENTITY_DIR = paths_for("user", _HOME).identity_dir
 SYSTEM_IDENTITY_DIR = paths_for("system", _HOME).identity_dir
 

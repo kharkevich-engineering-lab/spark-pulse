@@ -196,12 +196,11 @@ def test_an_unreadable_linger_is_unknown_not_a_fault():
 
 
 def test_the_disk_check_looks_where_the_installer_put_the_identity():
-    from types import SimpleNamespace
-
     from spark_pulse.agent.bootstrap import paths_for
+    from spark_pulse.agent.bootstrap_probe import NodeCapabilities
     from spark_pulse.agent.doctor_checks import node
 
-    home = SimpleNamespace(home="~", user="u", uid=1)
+    home = NodeCapabilities(home="~", user="u", uid=1)
     assert node.USER_IDENTITY_DIR == paths_for("user", home).identity_dir
     assert node.SYSTEM_IDENTITY_DIR == paths_for("system", home).identity_dir
 
