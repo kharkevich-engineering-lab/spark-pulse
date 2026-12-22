@@ -765,7 +765,7 @@ def _check_mac_gpu(
     an engine then runs on the CPU, and an older agent does not look for one."""
     title = "GPU"
     free_bytes = facts.meminfo.get("MemAvailable")
-    if finding.reason == "gpu.none":
+    if finding.reason == "gpu.none" or not facts.gpus:
         return _check(
             CHECK_GPU,
             title,
@@ -776,21 +776,22 @@ def _check_mac_gpu(
             "a GPU the engine runs on the CPU, which is slow.",
             gpus=[],
         )
+    known = free_bytes is not None  # none free is a reading too
     name = ", ".join(g["name"] for g in facts.gpus)
     free = (
         f"{free_bytes / _GIB:.1f} GB of the Mac's memory is free"
-        if free_bytes
+        if known
         else "how much memory is free is unknown"
     )
     return _check(
         CHECK_GPU,
         title,
         target,
-        STATUS_PASS if free_bytes else STATUS_WARN,
+        STATUS_PASS if known else STATUS_WARN,
         f"{name}; {free}",
         gpus=facts.gpus,
         free_bytes=free_bytes,
-        memory_source="host" if free_bytes else "unavailable",
+        memory_source="host" if known else "unavailable",
     )
 
 

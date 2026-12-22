@@ -171,3 +171,24 @@ def test_a_mac_whose_agent_cannot_say_is_not_blocked(mac, monkeypatch):
 def test_a_mac_with_a_busy_port_is_blocked(mac):
     busy = tools.preflight.SIM_LISTENING_PORTS[0]
     assert _by_id(_preflight(mac, port=busy))["ports"]["status"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "available, status, said",
+    [(0, "pass", "0.0 GB"), (None, "warn", "unknown")],
+)
+def test_no_free_memory_is_not_unknown_memory(available, status, said):
+    from spark_pulse.agent import checks as nc
+    from spark_pulse.tools import preflight
+
+    reply = nc.NodeChecks(
+        gpus=[nc.Gpu(0, "Apple M6")],
+        mem_total_bytes=16,
+        mem_available_bytes=available,
+    )
+    check = preflight._check_mac_gpu(
+        preflight.NodeTarget(id="m", label="mini", address=MAC),
+        preflight._NodeFacts(reply=reply),
+        nc.Finding(check="gpu", kind="gpu", status="ok", reason="gpu.unified"),
+    )
+    assert check.status == status and said in check.observed
