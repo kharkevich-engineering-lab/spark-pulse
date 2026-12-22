@@ -609,6 +609,26 @@ pub struct GpuUser {
     pub percent: f64,
 }
 
+/// This user's own cache folder, under `/var/folders`.
+pub fn user_cache_dir() -> Option<std::path::PathBuf> {
+    let mut text = [0_u8; 1024];
+    // SAFETY: the buffer is as long as it is said to be, and `confstr` ends
+    // what it writes with a NUL inside it.
+    let length = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_CACHE_DIR,
+            text.as_mut_ptr().cast(),
+            text.len(),
+        )
+    };
+    // Counting the NUL; more than fits means it was cut short.
+    if length < 2 || length > text.len() {
+        return None;
+    }
+    let path = std::str::from_utf8(&text[..length - 1]).ok()?;
+    Some(std::path::PathBuf::from(path))
+}
+
 /// What a process keeps in memory, its mapped files included.
 ///
 /// Not its "footprint", the figure Activity Monitor shows: an engine maps its

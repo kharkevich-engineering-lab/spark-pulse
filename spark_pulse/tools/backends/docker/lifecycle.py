@@ -647,6 +647,23 @@ def _memory_kill_note(status: dict[str, Any]) -> str:
     return "; it was killed (SIGKILL), most likely because memory ran out"
 
 
+def _refused_file_note(docker: Any, log: str) -> str:
+    """That a Mac's sandbox is the likely reason, when the log reads like it.
+
+    The agent confines an engine to its own files (``native.rs``), and macOS
+    says a refusal in the words of any other missing permission.
+    """
+    from spark_pulse.tools.backends.native.service import MacRunService
+
+    if not isinstance(docker, MacRunService) or "Operation not permitted" not in log:
+        return ""
+    return (
+        "; macOS refused it something, most likely a file: on a Mac an engine "
+        "writes only to its temporary folder and its caches, and reads nothing "
+        "else of the home folder"
+    )
+
+
 def _log_tail(docker: Any, name: str) -> str:
     """The container's last words, for an error that would otherwise have none.
 
@@ -693,10 +710,12 @@ def _container_exit_message(
     name = rank_plan.container.name
     code = _exit_code_of(status)
     coda = f" with exit code {code}" if code is not None else ""
+    log = _log_tail(docker, name)
+    why = _memory_kill_note(status) or _refused_file_note(docker, log)
     return (
         f"container {name} on {rank_plan.node or 'this machine'} "
         f"exited before the engine became ready{coda} "
-        f"({status.get('status')}){_memory_kill_note(status)}. Last log lines:\n{_log_tail(docker, name)}"
+        f"({status.get('status')}){why}. Last log lines:\n{log}"
     )
 
 
