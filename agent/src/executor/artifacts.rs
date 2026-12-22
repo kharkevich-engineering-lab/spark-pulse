@@ -97,6 +97,7 @@ impl Wanted {
             return ArtifactRef::default();
         }
         ArtifactRef {
+            reason: String::new(),
             present: true,
             path: program.display().to_string(),
         }

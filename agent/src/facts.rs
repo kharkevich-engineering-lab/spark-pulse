@@ -1097,6 +1097,9 @@ pub const CAPABILITIES: &[&str] = &[
     // `FetchArtifact` and `GetArtifact` (#525).
     #[cfg(target_os = "macos")]
     "engine_artifacts",
+    // The model macOS ships, as `GetArtifact` and `RunNative` know it (#562).
+    #[cfg(target_os = "macos")]
+    "apple_model",
 ];
 
 /// Describe this machine. Never fails.

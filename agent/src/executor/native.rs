@@ -30,6 +30,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::{bounded, labels, DockerResult, OpError};
+use crate::apple_model;
 use crate::proto::{ContainerInfo, ContainerStatus, RunNative};
 use crate::render::plist_text;
 
@@ -251,7 +252,13 @@ pub fn run(jobs: &Jobs, request: RunNative) -> DockerResult<ContainerInfo> {
         .argv
         .split_first()
         .ok_or_else(|| OpError::new("ValueError", "a run needs a program"))?;
-    let program = checked_program(jobs, program)?;
+    // The one program that is not a downloaded engine: this agent's own.
+    let own = program == apple_model::NAME;
+    let program = if own {
+        std::env::current_exe().map_err(|error| failed(format!("finding this agent: {error}")))?
+    } else {
+        checked_program(jobs, program)?
+    };
     let mut env: BTreeMap<String, String> = request.env_vars.into_iter().collect();
     if let Some(key) = env.keys().find(|key| {
         key.is_empty()
@@ -285,9 +292,12 @@ pub fn run(jobs: &Jobs, request: RunNative) -> DockerResult<ContainerInfo> {
     let mut argv = vec![
         jobs.sandbox.display().to_string(),
         "-p".to_string(),
-        confinement(jobs, &name)?,
+        confinement(jobs, &name, own.then_some(program.as_path()))?,
         program.display().to_string(),
     ];
+    if own {
+        argv.push(apple_model::NAME.into());
+    }
     argv.extend_from_slice(arguments);
     let plist = plist(jobs, &name, &argv, &env)
         .map_err(|error| OpError::new("ValueError", error.to_string()))?;
@@ -593,7 +603,9 @@ fn state_of(said: &Said) -> State {
 /// 0.5), and nowhere else. Its log is opened by launchd. Of the home it reads
 /// the engines and the model caches, but not the hub's token: a run that needs
 /// one is given it. The rest of the disk it may read, and the network is open.
-fn confinement(jobs: &Jobs, name: &str) -> DockerResult<String> {
+///
+/// `program` is one that is kept somewhere else in the home, to be read too.
+fn confinement(jobs: &Jobs, name: &str, program: Option<&Path>) -> DockerResult<String> {
     // Rules are held against the path with every link followed.
     let home = real(&jobs.home);
     let scratch = real(&jobs.runs).join(name).join("tmp");
@@ -605,12 +617,15 @@ fn confinement(jobs: &Jobs, name: &str) -> DockerResult<String> {
             written.push(quoted("subpath", &real(caches).join(folder))?);
         }
     }
-    let read = [
+    let mut read = vec![
         quoted("subpath", &real(&jobs.engines))?,
         quoted("subpath", &real(&hub))?,
         quoted("subpath", &scratch)?,
         quoted("subpath", &downloads)?,
     ];
+    if let Some(program) = program {
+        read.push(quoted("literal", &real(program))?);
+    }
     let tokens = [
         quoted("literal", &real(&hub).join("token"))?,
         quoted("literal", &real(&hub).join("stored_tokens"))?,
@@ -950,6 +965,23 @@ mod tests {
     }
 
     #[test]
+    fn the_model_macos_ships_is_served_by_this_agent() {
+        let home = tempfile::tempdir().unwrap();
+        let (jobs, _) = node(home.path());
+        let mut request = request(&jobs, "r");
+        request.argv = vec!["apple-model".into(), "--port".into(), "8080".into()];
+        run(&jobs, request).unwrap();
+        let plist = fs::read_to_string(jobs.runs.join("r/job.plist")).unwrap();
+        let agent = std::env::current_exe().unwrap();
+        let start = format!(
+            "<string>{}</string>\n\t\t<string>apple-model</string>\n\t\t<string>--port</string>",
+            agent.display()
+        );
+        assert!(plist.contains(&start), "{plist}");
+        assert!(plist.contains(&format!("(literal \"{}\")", real(&agent).display())));
+    }
+
+    #[test]
     fn an_engine_is_never_run_unconfined() {
         let home = tempfile::tempdir().unwrap();
         let (jobs, fake) = node(home.path());
@@ -994,7 +1026,7 @@ mod tests {
         ] {
             fs::write(path, text).unwrap();
         }
-        let profile = confinement(&jobs, "r").unwrap();
+        let profile = confinement(&jobs, "r", None).unwrap();
         let allowed = |script: String| {
             Command::new(SANDBOX)
                 .args(["-p", &profile, "/bin/sh", "-c", &script])

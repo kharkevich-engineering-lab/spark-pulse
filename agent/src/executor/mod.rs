@@ -47,6 +47,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use crate::apple_model;
 use crate::facts;
 use crate::proto::{
     agent_message, command, command_result, AgentMessage, Command, CommandFailure, CommandResult,
@@ -830,6 +831,14 @@ impl Executor {
                 let progress = snapshot_progress(req.want_progress, context.progress);
                 let there = attempt!(artifacts::fetch(store, req, context.cancel, progress).await);
                 return ok!(Outcome::Artifact(there));
+            }
+            Op::GetArtifact(req) if req.name == apple_model::NAME => {
+                let reason = blocking!(apple_model::unavailable());
+                return ok!(Outcome::Artifact(crate::proto::ArtifactRef {
+                    present: reason.is_none(),
+                    path: apple_model::NAME.into(),
+                    reason: reason.unwrap_or_default(),
+                }));
             }
             Op::GetArtifact(req) => {
                 let store = attempt!(artifacts::Store::of_this_user());
