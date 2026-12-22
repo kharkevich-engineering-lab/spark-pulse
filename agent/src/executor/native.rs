@@ -585,9 +585,6 @@ fn state_of(said: &Said) -> State {
     }
 }
 
-/// The job. `KeepAlive` is off because the reconciler decides on restarts, and
-/// `Interactive` is what the measurements of #523 were made with: launchd
-/// throttles the I/O and the CPU of anything less.
 /// What the engine of the run `name` may touch, in `sandbox-exec`'s language.
 /// The last rule that matches wins.
 ///
@@ -598,7 +595,6 @@ fn state_of(said: &Said) -> State {
 /// one is given it. The rest of the disk it may read, and the network is open.
 fn confinement(jobs: &Jobs, name: &str) -> DockerResult<String> {
     // Rules are held against the path with every link followed.
-    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let home = real(&jobs.home);
     let scratch = real(&jobs.runs).join(name).join("tmp");
     let downloads = real(&home.join(".cache/llama.cpp"));
@@ -631,6 +627,18 @@ fn confinement(jobs: &Jobs, name: &str) -> DockerResult<String> {
     ))
 }
 
+/// `path` with its links followed, as far as it exists: the engine may be the
+/// one to make the rest.
+fn real(path: &Path) -> PathBuf {
+    if let Ok(real) = fs::canonicalize(path) {
+        return real;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => real(parent).join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// `(subpath "/a/b")`. A path that is not text cannot be put in a rule, and one
 /// left out would change what the rule says.
 fn quoted(filter: &str, path: &Path) -> DockerResult<String> {
@@ -641,6 +649,9 @@ fn quoted(filter: &str, path: &Path) -> DockerResult<String> {
     Ok(format!("({filter} \"{text}\")"))
 }
 
+/// The job. `KeepAlive` is off because the reconciler decides on restarts, and
+/// `Interactive` is what the measurements of #523 were made with: launchd
+/// throttles the I/O and the CPU of anything less.
 fn plist(
     jobs: &Jobs,
     name: &str,
@@ -954,6 +965,16 @@ mod tests {
             quoted("subpath", Path::new("/a\") (x \\")).unwrap(),
             r#"(subpath "/a\") (x \\")"#
         );
+    }
+
+    #[test]
+    fn a_folder_yet_to_be_made_is_named_past_its_links() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = fs::canonicalize(home.path()).unwrap().join("disk");
+        fs::create_dir(&elsewhere).unwrap();
+        let link = home.path().join("cache");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        assert_eq!(real(&link.join("a/b")), elsewhere.join("a/b"));
     }
 
     /// What the profile lets a program do, by the system's own word.

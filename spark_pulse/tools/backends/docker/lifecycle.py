@@ -659,8 +659,8 @@ def _refused_file_note(docker: Any, log: str) -> str:
         return ""
     return (
         "; macOS refused it something, most likely a file: on a Mac an engine "
-        "writes only to its temporary folder and its caches, and reads nothing "
-        "else of the home folder"
+        "writes only to its temporary folder and its caches, and of the home "
+        "folder it reads only the installed engines and the model caches"
     )
 
 
