@@ -699,7 +699,7 @@ def _system_of(server: ControlPlaneServer, node_id: str) -> str:
     connection = server.hub.get(node_id)
     if connection is not None and tools.node_facts.facts_are_mac(connection.facts):
         return "darwin"
-    platform = tools.node_facts.enrolled_platform(node_id)
+    platform = tools.node_facts.platform_of(node_id)
     return "darwin" if platform.startswith("darwin/") else "linux"
 
 

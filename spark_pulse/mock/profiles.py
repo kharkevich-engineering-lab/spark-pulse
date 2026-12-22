@@ -18,6 +18,10 @@ machines, not convenient ones:
   ``linux/amd64``. It reports facts, the way a connected agent does, so the
   paths keyed on them (the runtime checks, the platform a recipe needs) run.
 
+* :data:`MAC_MINI_M6` and :data:`MAC_M4_PRO` are the two Macs the macOS work was
+  measured on (#515): a Metal GPU whose memory is the host's, no container
+  runtime, no helper, and macOS's own memory pressure in place of PSI.
+
 Selected per node by address with :func:`use`, or for every node with
 ``SPARK_PULSE_SIM_PROFILE=workstation`` (read on each ask, so a simulation
 backend started with it is a workstation fleet).
@@ -38,6 +42,10 @@ __all__ = [
     "SPARK_WITHOUT_HELPER",
     "WORKSTATION",
     "FLEETS",
+    "FLEET_PROFILES",
+    "MAC_M4_PRO",
+    "MAC_MINI_M6",
+    "MacReadings",
     "fleet_name",
     "profile_for",
     "reset",
@@ -46,6 +54,24 @@ __all__ = [
 
 GiB = 1024**3
 MiB = 1024**2
+
+
+@dataclass(frozen=True)
+class MacReadings:
+    """What only a Mac's agent reports."""
+
+    gpu_cores: int
+    #: Metal's ``recommendedMaxWorkingSetSize``.
+    working_set_bytes: int
+    gpu_in_use_bytes: int
+    wired_bytes: int
+    compressed_bytes: int
+    available_percent: int
+    swap_used_bytes: int = 0
+    #: ``kern.memorystatus_vm_pressure_level``: 1 normal, 2 warning, 4 critical.
+    pressure_level: int = 1
+    #: ``pmset``'s idle minutes before sleep, 0 for never.
+    sleep_minutes: int = 0
 
 
 @dataclass(frozen=True)
@@ -200,6 +226,8 @@ class NodeProfile:
     #: ``helper_ebpf`` names ``ebpf.reclaim`` answers them; every other one says
     #: why it has none.
     stall_summaries: tuple[Mapping[str, Any], ...] = ()
+    #: A Mac's own readings; ``None`` is a Linux node.
+    mac: MacReadings | None = None
 
     @property
     def discrete(self) -> bool:
@@ -220,6 +248,11 @@ class NodeProfile:
         if self.tilde_paths and "tilde_paths" not in capabilities:
             capabilities.append("tilde_paths")
         extra["capabilities"] = capabilities
+        if self.mac is not None:
+            extra.setdefault("docker_version", "")
+            extra.setdefault("gpu_kind", "metal")
+            extra.setdefault("gpu_model", self.gpu_name)
+            extra.setdefault("gpu_cores", self.mac.gpu_cores)
         if self.helper_units:
             from spark_pulse.mock import helper_sim
 
@@ -460,6 +493,61 @@ SPARK_WITHOUT_HELPER = replace(
     helper_units={"SERVE": "ABSENT", "ACTIONS": "ABSENT", "CACHES": "ABSENT"},
 )
 
+#: The Mac mini the agent was tried on: M6, 16 GB, macOS 27.0.
+MAC_MINI_M6 = NodeProfile(
+    name="mac-mini-m6",
+    reports_facts=True,
+    platform="darwin/arm64",
+    cpu_count=12,
+    memory_total_bytes=16 * GiB,
+    memory_available_bytes=11 * GiB,
+    gpu_name="Apple M6",
+    gpu_uuid="",
+    gpu_memory_total_bytes=None,
+    gpu_memory_used_bytes=None,
+    gpu_power_limit_watts=None,
+    gpu_utilization_percent=3.0,
+    gpu_source="iokit",
+    container_runtime="",
+    runtime_version="",
+    rootless=False,
+    home="/Users/spark",
+    page_size_bytes=16384,
+    cma_total_kb=0,
+    rdma_ports=(),
+    pressure=None,
+    vm_counters=(),
+    memory_sudo=False,
+    mac=MacReadings(
+        gpu_cores=12,
+        working_set_bytes=11_800 * MiB,
+        gpu_in_use_bytes=310 * MiB,
+        wired_bytes=1_900 * MiB,
+        compressed_bytes=240 * MiB,
+        available_percent=86,
+    ),
+)
+
+#: The laptop: M4 Pro, 48 GB, 20 GPU cores.
+MAC_M4_PRO = replace(
+    MAC_MINI_M6,
+    name="mac-m4-pro",
+    cpu_count=14,
+    memory_total_bytes=48 * GiB,
+    memory_available_bytes=27 * GiB,
+    gpu_name="Apple M4 Pro",
+    mac=MacReadings(
+        gpu_cores=20,
+        working_set_bytes=36 * GiB,
+        gpu_in_use_bytes=1_200 * MiB,
+        wired_bytes=3_400 * MiB,
+        compressed_bytes=2_100 * MiB,
+        available_percent=61,
+        # A laptop sleeps by itself, which the doctor warns about.
+        sleep_minutes=1,
+    ),
+)
+
 PROFILES = {
     profile.name: profile
     for profile in (
@@ -468,6 +556,8 @@ PROFILES = {
         SPARK_WITHOUT_HELPER,
         WORKSTATION,
         OFFLINE,
+        MAC_MINI_M6,
+        MAC_M4_PRO,
     )
 }
 
@@ -488,6 +578,9 @@ def profile_for(address: str) -> NodeProfile:
     """The profile of the simulated node at ``address``."""
     if address in _chosen:
         return _chosen[address]
+    in_fleet = FLEET_PROFILES.get(fleet_name(), {}).get(address)
+    if in_fleet is not None:
+        return in_fleet
     default = os.environ.get("SPARK_PULSE_SIM_PROFILE", "").strip().lower()
     if not default:
         return SPARK
@@ -504,7 +597,8 @@ def profile_for(address: str) -> NodeProfile:
 #: Which machines a simulated registry holds, as opposed to what each is.
 #: ``default`` is the two seeded Sparks; ``control-only`` is a dedicated
 #: control node (a row marked ``schedulable: false``) beside two GPU peers
-#: (#277), the fleet the scheduling tests and the HA work run over. Each row is
+#: (#277), the fleet the scheduling tests and the HA work run over;
+#: ``mixed-mac`` is a Spark and a Mac (#522). Each row is
 #: (name, address, is_control_plane, schedulable).
 FLEETS: dict[str, tuple[tuple[str, str, bool, bool], ...]] = {
     "control-only": (
@@ -512,6 +606,15 @@ FLEETS: dict[str, tuple[tuple[str, str, bool, bool], ...]] = {
         ("spark-02", "10.0.0.11", False, True),
         ("spark-03", "10.0.0.12", False, True),
     ),
+    "mixed-mac": (
+        ("spark-01", "192.168.1.100", True, True),
+        ("mac-mini", "10.0.0.21", False, True),
+    ),
+}
+
+#: The machines of a fleet that are not the default one, by address.
+FLEET_PROFILES: dict[str, dict[str, NodeProfile]] = {
+    "mixed-mac": {"10.0.0.21": MAC_MINI_M6},
 }
 
 

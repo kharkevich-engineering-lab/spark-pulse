@@ -105,3 +105,53 @@ def test_the_api_says_the_helper_does_not_apply(client, mac):
     assert "Linux only" in install.json()["detail"]
     listed = {n["id"]: n for n in client.get("/api/nodes").json()}
     assert listed[mac.id]["platform"] == "darwin/arm64"
+
+
+# ── The simulated Mac (#522) ─────────────────────────────────────────────────
+
+
+@pytest.fixture
+def mixed(monkeypatch):
+    """A Spark and a Mac: ``SPARK_PULSE_SIM_FLEET=mixed-mac``."""
+    from spark_pulse.mock import node_registry as mock_registry
+
+    monkeypatch.setenv("SPARK_PULSE_SIM_FLEET", "mixed-mac")
+    mock_registry.reset()
+    yield next(n for n in tools.node_registry.list_nodes() if n.name == "mac-mini")
+    monkeypatch.undo()
+    mock_registry.reset()
+
+
+def test_the_mixed_fleet_has_one_mac(client, mixed):
+    platforms = {n["name"]: n["platform"] for n in client.get("/api/nodes").json()}
+    assert platforms["mac-mini"] == "darwin/arm64"
+    assert not platforms["spark-01"].startswith("darwin/")
+
+
+def test_a_simulated_mac_reports_what_a_mac_does(client, mixed):
+    nodes = {n["id"]: n for n in client.get("/api/memory").json()["nodes"]}
+    mac = nodes[mixed.id]
+    assert mac["mac_pressure"]["level"] == "normal"
+    assert mac["mac_pressure"]["available_percent"] == 86
+    (gpu,) = mac["gpus"]
+    assert gpu["name"] == "Apple M6"
+    assert gpu["working_set"] == 11_800
+    assert [p["gpu_percent"] for p in mac["processes"]] == [2.4]
+    others = [n for i, n in nodes.items() if i != mixed.id]
+    assert others and all(n["mac_pressure"] is None for n in others)
+
+
+def test_the_sweep_finds_a_simulated_mac_healthy(mixed):
+    from spark_pulse.agent import diagnosis, doctor
+    from spark_pulse.agent.doctor_checks import CheckContext, evaluate_reads
+    from spark_pulse.mock.docker import MockDockerService
+
+    ctx = CheckContext(system="darwin")
+    checks = doctor.light_checks(ctx)
+    service = MockDockerService()
+    service.address = mixed.address
+    request = doctor.light_request(checks)
+    reads = diagnosis.reads_of(service.diagnose(request.to_pb()), request.checks)
+    found = [evaluate_reads(c, reads[c.read], ctx, channel="agent") for c in checks]
+    assert {f.check for f in found if f} >= {"unit", "memory-pressure", "sleep"}
+    assert not [f for f in found if f and not f.ok]
