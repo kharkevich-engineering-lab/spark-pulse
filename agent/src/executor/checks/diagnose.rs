@@ -249,6 +249,8 @@ pub struct Identity {
     /// Whether the names are resolved when a read asks (the real agent), under
     /// that request's deadline, rather than being held here already.
     pub live_names: bool,
+    /// Whether launchd keeps this agent, rather than systemd.
+    pub launchd: bool,
     /// A name for each gid above, as the name service gives it (`getgrgid_r`),
     /// so a group from LDAP or sssd is named and `/etc/group` is never parsed.
     pub group_names: std::collections::BTreeMap<u32, String>,
@@ -364,6 +366,7 @@ impl Identity {
             account_gids: Vec::new(),
             account_read: false,
             live_names: true,
+            launchd: cfg!(target_os = "macos"),
             group_names: Default::default(),
         }
     }
@@ -484,6 +487,7 @@ fn answer(check: &str, req: &Diagnose, env: &Env, deadline: Instant) -> Vec<Chec
         )],
         "nvme" => nvme(env),
         "kernel" => vec![kernel(env)],
+        "mac" => vec![mac(env)],
         "fabric_peers" => fabric_peers(env, &req.peers),
         "engine_caches" => engine_caches(env, &req.cache_dirs, deadline),
         "tunings" => tunings(env, &req.tunings),
@@ -575,11 +579,83 @@ fn systemctl_unit(env: &Env, verb: &[&str], unit: &str) -> Ran {
 
 // -- unit and linger -----------------------------------------------------------
 
+/// The kernel's own word on a Mac's memory: the pressure level and the percent
+/// it counts as available.
+#[cfg(target_os = "macos")]
+fn mac_memory() -> (Option<u32>, Option<u32>) {
+    (
+        crate::macos::pressure_level(),
+        crate::macos::available_percent(),
+    )
+}
+#[cfg(not(target_os = "macos"))]
+fn mac_memory() -> (Option<u32>, Option<u32>) {
+    (None, None)
+}
+
+/// The idle minutes after which `pmset -g` says this Mac sleeps, 0 for never.
+/// The line may go on (`sleep 1 (sleep prevented by powerd)`). Pure.
+fn sleep_minutes(settings: &str) -> Option<u64> {
+    settings.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next() == Some("sleep"))
+            .then(|| words.next()?.parse().ok())
+            .flatten()
+    })
+}
+
+/// What only a Mac has. A value that could not be read is left out.
+fn mac(env: &Env) -> CheckFinding {
+    let (level, available) = mac_memory();
+    let settings = env.exec.run("pmset", &["-g"], EXEC_TIMEOUT);
+    let minutes = settings
+        .ok()
+        .then(|| sleep_minutes(&settings.stdout))
+        .flatten();
+    let readings: Vec<_> = [
+        ("pressure_level", level.map(u64::from)),
+        ("available_percent", available.map(u64::from)),
+        ("sleep_minutes", minutes),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| value.map(|value| int(name, value)))
+    .collect();
+    if readings.is_empty() {
+        return unreadable("mac", "unmeasured");
+    }
+    read_ok("mac", readings)
+}
+
+/// A Mac's agent under launchd: whether its job is loaded and running.
+fn launchd_job(env: &Env, uid: u32) -> CheckFinding {
+    let label = crate::render::LAUNCHD_LABEL;
+    let printed = env.exec.run(
+        "launchctl",
+        &["print", &format!("user/{uid}/{label}")],
+        EXEC_TIMEOUT,
+    );
+    if printed.timed_out {
+        return unreadable("unit", "timeout");
+    }
+    let running = printed.ok()
+        && printed
+            .stdout
+            .lines()
+            .any(|line| line.trim() == "state = running");
+    read_ok(
+        "unit",
+        vec![text("launchd_job", label), flag("launchd_running", running)],
+    )
+}
+
 /// The agent's own unit under both managers: ``active`` and ``enabled`` for the
 /// user's and for the system's. Which scope it lives in is not known here.
 fn unit(env: &Env, unit: &str) -> CheckFinding {
     if !valid_unit(unit) {
         return unreadable("unit", "invalid_unit");
+    }
+    if env.identity.launchd {
+        return launchd_job(env, env.identity.uid);
     }
     let user_active = systemctl_unit(env, &["--user", "is-active"], unit);
     let user_enabled = systemctl_unit(env, &["--user", "is-enabled"], unit);
@@ -2542,6 +2618,7 @@ mod tests {
             account_gids: vec![1000, 27, 4],
             account_read: true,
             live_names: false,
+            launchd: false,
             group_names: BTreeMap::from([
                 (1000, "spark".to_string()),
                 (27, "docker".to_string()),
@@ -2569,6 +2646,83 @@ mod tests {
             addresses: &addresses,
         };
         run(&req, &env).findings
+    }
+
+    #[test]
+    fn a_macs_unit_check_reads_its_launchd_job() {
+        let host = Host::for_tests(&scratch("launchd"));
+        let addresses = Cidrs(BTreeMap::new());
+        let identity = Identity {
+            uid: 501,
+            launchd: true,
+            ..Identity::default()
+        };
+        let job = "launchctl print user/501/com.sparkpulse.agent";
+        let read = |exec: &Table| {
+            let env = Env {
+                host: &host,
+                exec,
+                identity: &identity,
+                addresses: &addresses,
+            };
+            let found = unit(&env, "spark-pulse-agent.service");
+            assert_eq!(text_of(&found, "launchd_job"), "com.sparkpulse.agent");
+            flag_of(&found, "launchd_running")
+        };
+        assert!(read(&Table::new(&[(
+            job,
+            0,
+            "x = {\n\tstate = running\n}\n",
+            ""
+        )])));
+        assert!(!read(&Table::new(&[(
+            job,
+            0,
+            "x = {\n\tstate = not running\n}\n",
+            ""
+        )])));
+        assert!(!read(&Table::new(&[(
+            job,
+            113,
+            "",
+            "Could not find service"
+        )])));
+    }
+
+    #[test]
+    fn a_macs_sleep_is_read_and_a_missing_line_is_not_never() {
+        let settings = |line: &str| format!(" disksleep  0\n{line}\n displaysleep 10\n");
+        assert_eq!(sleep_minutes(&settings(" sleep                0")), Some(0));
+        assert_eq!(
+            sleep_minutes(&settings(" sleep  15 (sleep prevented by powerd)")),
+            Some(15)
+        );
+        assert_eq!(sleep_minutes(&settings("")), None);
+    }
+
+    #[test]
+    fn a_macs_read_leaves_out_what_it_could_not_read() {
+        let root = scratch("mac");
+        let has_sleep = |f: &CheckFinding| f.readings.iter().any(|r| r.name == "sleep_minutes");
+        let read = Table::new(&[("pmset -g", 0, " sleep 10\n", "")]);
+        assert_eq!(
+            int_of(&ask(&root, &read, "mac", |_| {})[0], "sleep_minutes"),
+            10
+        );
+        for exec in [
+            Table::new(&[("pmset -g", 1, " sleep 10\n", "no")]),
+            Table::new(&[]),
+        ] {
+            let found = &ask(&root, &exec, "mac", |_| {})[0];
+            assert!(!has_sleep(found));
+            // Only a Mac has the other two readings.
+            if cfg!(target_os = "macos") {
+                assert!(int_of(found, "pressure_level") > 0);
+                assert!((0..=100).contains(&int_of(found, "available_percent")));
+            } else {
+                assert_eq!(found.reason_code, "unmeasured");
+            }
+        }
     }
 
     #[test]

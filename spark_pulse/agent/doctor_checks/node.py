@@ -10,11 +10,12 @@ and the finding reads the one that is active.
 from __future__ import annotations
 
 import re
-from types import SimpleNamespace
 
 from spark_pulse.agent.bootstrap import SUDOERS_DROPINS, UNIT_NAME, paths_for
+from spark_pulse.agent.bootstrap_probe import NodeCapabilities
 from spark_pulse.agent.doctor_checks.model import (
     CLOCK_SKEW_SECONDS,
+    EVERY_SYSTEM,
     FIXABLE,
     LOW_DISK_BYTES,
     NEEDS_HUMAN,
@@ -29,7 +30,7 @@ from spark_pulse.agent.doctor_checks.model import (
 #: filesystem the installer actually used. ``~`` is the agent's own home,
 #: expanded on the node.
 UNIT = UNIT_NAME
-_HOME = SimpleNamespace(home="~", user="", uid=0)
+_HOME = NodeCapabilities(home="~", uid=0)
 USER_IDENTITY_DIR = paths_for("user", _HOME).identity_dir
 SYSTEM_IDENTITY_DIR = paths_for("system", _HOME).identity_dir
 
@@ -65,6 +66,17 @@ def _scope_of(reads: Reads) -> str:
 
 
 def evaluate_unit(reads: Reads, ctx: CheckContext) -> Finding:
+    if job := reads.text("launchd_job"):
+        # A Mac's agent answers for its launchd job, not for a systemd unit.
+        if reads.flag("launchd_running"):
+            return Finding("unit", "ok", f"{job} is running")
+        return Finding(
+            "unit",
+            "broken",
+            f"{job} is not loaded in launchd, so nothing restarts this agent",
+            verdict=FIXABLE,
+            remedy="load the job again",
+        )
     scope = _scope_of(reads)
     active = reads.text(f"{scope}_active")
     enabled = reads.text(f"{scope}_enabled")
@@ -357,6 +369,7 @@ NODE_CHECKS: tuple[Check, ...] = (
         "unit",
         evaluate_unit,
         applies=lambda ctx: not ctx.control_node,
+        systems=EVERY_SYSTEM,
     ),
     Check(
         "linger",
@@ -376,8 +389,8 @@ NODE_CHECKS: tuple[Check, ...] = (
         # no docker socket to look at.
         applies=lambda ctx: ctx.runtime != "podman" and not ctx.control_node,
     ),
-    Check("disk", "host", "light", "agent_disk", evaluate_disk),
-    Check("clock", "host", "light", "clock", evaluate_clock),
+    Check("disk", "host", "light", "agent_disk", evaluate_disk, systems=EVERY_SYSTEM),
+    Check("clock", "host", "light", "clock", evaluate_clock, systems=EVERY_SYSTEM),
     Check(
         "agent-privilege",
         "agent",

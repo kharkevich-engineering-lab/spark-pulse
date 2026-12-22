@@ -13,9 +13,67 @@ of the control node is translated here, once, rather than by each caller.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterable
 
-__all__ = ["facts_for", "facts_age"]
+__all__ = [
+    "facts_for",
+    "facts_age",
+    "enrolled_platform",
+    "platform_of",
+    "is_mac",
+    "facts_are_mac",
+    "without_macs",
+]
+
+
+def facts_are_mac(facts: Any | None) -> bool:
+    """Whether these facts are a Mac's. Pure; unknown facts are not."""
+    return str(getattr(facts, "platform", "") or "").startswith("darwin/")
+
+
+def enrolled_platform(node_id: str) -> str:
+    """The platform the node reported when it enrolled, from the ledger.
+
+    A node does not change its operating system and keep its identity (a
+    reimage is refused), so this holds while it is offline. Empty for a node
+    that enrolled before agents reported one.
+    """
+    from spark_pulse.agent import runtime as agent_runtime
+
+    current = agent_runtime.current()
+    ledger = getattr(getattr(current, "server", None), "ledger", None)
+    if ledger is None or not node_id:
+        return ""
+    entry = ledger.get(node_id)
+    if entry is None and getattr(current, "control_node_id", ""):
+        from spark_pulse import tools
+
+        node = tools.node_registry.get_node(node_id)
+        if node is not None and node.is_control_plane:
+            entry = ledger.get(current.control_node_id)
+    summary = getattr(entry, "summary", None) or {}
+    return str(summary.get("platform") or "")
+
+
+def platform_of(node_id: str) -> str:
+    """``linux/arm64``, ``darwin/arm64``: what the node says, else what it said
+    when it enrolled. Empty when neither is known."""
+    facts = facts_for(node_id)
+    return str(getattr(facts, "platform", "") or "") or enrolled_platform(node_id)
+
+
+def is_mac(node_id: str) -> bool:
+    """Whether the node is a Mac, connected or not.
+
+    A Mac has no container daemon, ConnectX fabric or privileged helper, so
+    whatever plans one of those asks this first. Unknown is not a Mac.
+    """
+    return platform_of(node_id).startswith("darwin/")
+
+
+def without_macs(nodes: Iterable[Any]) -> list[Any]:
+    """The nodes a container can run on."""
+    return [n for n in nodes if not is_mac(n.id)]
 
 
 def facts_for(node_id: str) -> Any | None:

@@ -142,6 +142,105 @@ jobs:
           path: spark_pulse/agent/bin/spark-pulse-agent-${{ matrix.target }}
           if-no-files-found: error
 
+  # The Mac's agent (#516), built on a Mac. With the signing secrets it is signed
+  # with the owner's Developer ID and notarized; without them it is signed ad
+  # hoc, which runs wherever our own installers put it: neither the join command
+  # nor SSH marks a file as quarantined, so Gatekeeper is never asked.
+  agent-macos:
+    name: Build the node agent (aarch64-apple-darwin)
+    needs: version
+    runs-on: macos-15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      BINARY: spark_pulse/agent/bin/spark-pulse-agent-aarch64-apple-darwin
+      # Any one of them set means signing is wanted; the next step wants the rest.
+      HAS_SIGNING: ${{ secrets.MACOS_CERTIFICATE_P12 != '' || secrets.MACOS_NOTARY_KEY != '' || secrets.MACOS_SIGNING_IDENTITY != '' || secrets.MACOS_TEAM_ID != '' }}
+    steps:
+      - name: Check the signing secrets are complete
+        if: env.HAS_SIGNING == 'true'
+        env:
+          MISSING: >-
+            ${{ secrets.MACOS_CERTIFICATE_P12 == '' && 'MACOS_CERTIFICATE_P12' || '' }}
+            ${{ secrets.MACOS_CERTIFICATE_PASSWORD == '' && 'MACOS_CERTIFICATE_PASSWORD' || '' }}
+            ${{ secrets.MACOS_SIGNING_IDENTITY == '' && 'MACOS_SIGNING_IDENTITY' || '' }}
+            ${{ secrets.MACOS_TEAM_ID == '' && 'MACOS_TEAM_ID' || '' }}
+            ${{ secrets.MACOS_NOTARY_KEY == '' && 'MACOS_NOTARY_KEY' || '' }}
+            ${{ secrets.MACOS_NOTARY_KEY_ID == '' && 'MACOS_NOTARY_KEY_ID' || '' }}
+            ${{ secrets.MACOS_NOTARY_ISSUER == '' && 'MACOS_NOTARY_ISSUER' || '' }}
+        run: |
+          if [ -n "${MISSING//[[:space:]]/}" ]; then
+            echo "macOS signing is only partly configured; missing: $MISSING" >&2
+            exit 1
+          fi
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - name: Install protoc
+        run: brew install protobuf
+      # A keychain of its own, with a password nobody keeps.
+      - name: Import the signing certificate
+        if: env.HAS_SIGNING == 'true'
+        env:
+          CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          printf '%s' "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          rm -f "$RUNNER_TEMP/certificate.p12"
+      - name: Build and sign
+        env:
+          SPARK_PULSE_VERSION: ${{ needs.version.outputs.version }}
+          CODESIGN_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          REQUIRE_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_SIGNING" != true ]; then
+            unset CODESIGN_IDENTITY REQUIRE_TEAM_ID
+            echo "::notice::no macOS signing secrets; the Mac's agent is signed ad hoc"
+          fi
+          TARGET=aarch64-apple-darwin ./scripts/build-agent.sh
+      # A bare binary cannot be stapled: Gatekeeper finds the ticket online.
+      - name: Notarize
+        if: env.HAS_SIGNING == 'true'
+        env:
+          NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          trap 'rm -f "$RUNNER_TEMP/notary.p8"' EXIT
+          ditto -c -k "$BINARY" "$RUNNER_TEMP/agent.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/agent.zip" --wait --timeout 30m --output-format json \
+            --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" \
+            | tee "$RUNNER_TEMP/notary.json"
+          # notarytool exits 0 for a submission Apple rejected.
+          jq -e '.status == "Accepted"' "$RUNNER_TEMP/notary.json"
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ env.BINARY }}
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-aarch64-apple-darwin
+          path: ${{ env.BINARY }}
+          if-no-files-found: error
+
   # The glibc helper (#247), built natively per architecture like the agent.
   # Unsigned and unguarded on purpose: a release without a helper still builds
   # (signing and the guard are #299 and #300).
@@ -230,9 +329,9 @@ jobs:
 
   release:
     name: Release
-    needs: [agent, helper]
-    # `helper` may fail without stopping a release; `agent` may not.
-    if: ${{ !cancelled() && needs.agent.result == 'success' }}
+    needs: [agent, agent-macos, helper]
+    # `helper` may fail without stopping a release; the agents may not.
+    if: ${{ !cancelled() && needs.agent.result == 'success' && needs.agent-macos.result == 'success' }}
     runs-on: ubuntu-latest
     environment:
       name: PyPI
@@ -289,6 +388,7 @@ jobs:
           ls -l spark_pulse/agent/bin/
           test -f spark_pulse/agent/bin/spark-pulse-agent-aarch64-unknown-linux-musl
           test -f spark_pulse/agent/bin/spark-pulse-agent-x86_64-unknown-linux-musl
+          test -f spark_pulse/agent/bin/spark-pulse-agent-aarch64-apple-darwin
       - name: Run semantic-release
         id: release
         uses: cycjimmy/semantic-release-action@v6

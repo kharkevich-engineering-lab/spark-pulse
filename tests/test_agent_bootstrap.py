@@ -61,6 +61,7 @@ from tests.agent_bootstrap_fixtures import (
     confirm,
     decline,
     do_install,
+    make_mac,
     make_node,
     password_prompt,
     sudo_elevations,
@@ -979,6 +980,51 @@ async def test_the_probe_records_the_nodes_architecture(agent_fleet, tmp_path):
     caps = await probe_node(session, username=USER)
     assert caps.machine == "x86_64"
     assert caps.to_dict()["machine"] == "x86_64"
+    assert caps.system == "Linux"
+
+
+async def test_a_mac_installs_as_a_launchd_job_and_never_asks_for_root(
+    agent_server, agent_fleet, tmp_path, agent_bundle
+):
+    async def never(_question):
+        pytest.fail("nothing on a Mac needs a sudo password")
+
+    node = make_mac(tmp_path)
+    report = await do_install(
+        agent_server,
+        agent_fleet,
+        node,
+        agent_bundle,
+        sudo_password_prompt=never,
+        offer_sudoers=True,
+        install_helper=True,
+    )
+    assert report.connected and report.node_id
+    assert report.unit_path.endswith("Library/LaunchAgents/com.sparkpulse.agent.plist")
+    assert "/Library/Application Support/spark-pulse/" in report.identity_dir
+    assert node.exists(report.unit_path, USER)
+    assert sudo_elevations(node) == []
+    commands = [entry["command"] for entry in node.commands]
+    assert any(c.startswith("shasum -a 256 ") for c in commands)
+    assert not any("systemctl --user restart" in c for c in commands)
+    (installer,) = _installer_commands(node, "install")
+    assert "--sudoers" not in installer
+    assert not report.helper
+
+
+async def test_a_mac_is_uninstalled_by_taking_its_job_out(
+    agent_server, agent_fleet, tmp_path, agent_bundle
+):
+    node = make_mac(tmp_path)
+    installed = await do_install(agent_server, agent_fleet, node, agent_bundle)
+    access = bootstrap.NodeAccess(host=node.host, username=USER, host_key=node.host_key)
+    report = await bootstrap.uninstall_agent_keep_identity(
+        agent_server, access, connector=agent_fleet, bundle=agent_bundle
+    )
+    assert report.node_id == installed.node_id
+    assert not node.exists(installed.unit_path, USER)
+    assert node.exists(installed.identity_dir, USER)
+    assert not node.units["com.sparkpulse.agent"].active
 
 
 # ── The agent's own installer: the JSON contract ────────────────────────────

@@ -76,7 +76,7 @@ def agent_bundle_for(
             detail="too many bundle downloads from this address; try again shortly",
             headers={"Retry-After": str(int(wait) + 1)},
         )
-    targets = sorted(agent_bundle.TARGETS.values())
+    targets = sorted(agent_bundle.ALL_TARGETS)
     if platform not in targets:
         raise HTTPException(
             status_code=400,
@@ -117,7 +117,7 @@ def agent_binary_for(
             detail="too many downloads from this address; try again shortly",
             headers={"Retry-After": str(int(wait) + 1)},
         )
-    targets = sorted(agent_bundle.TARGETS.values())
+    targets = sorted(agent_bundle.ALL_TARGETS)
     if platform not in targets:
         raise HTTPException(
             status_code=400,

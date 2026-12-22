@@ -793,6 +793,12 @@ impl Executor {
             };
         }
 
+        if cfg!(target_os = "macos") {
+            if let Some(what) = linux_only(&op) {
+                return failure(id, UNSUPPORTED, not_on_a_mac(what));
+            }
+        }
+
         let docker = match self.docker() {
             Ok(docker) => docker,
             Err(error) => {
@@ -909,6 +915,9 @@ impl Executor {
                         return ok!(Outcome::Outbound(reach));
                     }
                     _ => {}
+                }
+                if cfg!(target_os = "macos") {
+                    return failure(id, UNSUPPORTED, not_on_a_mac("running containers"));
                 }
                 return failure(id, &error.kind, error.message);
             }
@@ -1177,6 +1186,26 @@ fn ensure_directories(paths: &[String]) -> Vec<String> {
     failed
 }
 
+/// The failure type of an operation this node's system does not have, as
+/// opposed to one that was tried and failed.
+pub const UNSUPPORTED: &str = "Unsupported";
+
+fn not_on_a_mac(what: &str) -> String {
+    format!("{what} needs Linux; this node runs macOS")
+}
+
+/// What `op` does that only Linux has: the page cache and the buddy allocator,
+/// `nmcli`, and the helper's systemd units. Pure.
+fn linux_only(op: &command::Op) -> Option<&'static str> {
+    use command::Op;
+    match op {
+        Op::CompactMemory(_) => Some("compacting memory"),
+        Op::ConfigureFabric(_) => Some("configuring the ConnectX fabric"),
+        Op::InvokeHelper(_) | Op::GetHelperStatus(_) => Some("the privileged helper"),
+        _ => None,
+    }
+}
+
 /// A definite failure, which is a *reachable* node saying no.
 pub fn failure(id: String, kind: &str, message: impl Into<String>) -> CommandResult {
     CommandResult {
@@ -1185,5 +1214,24 @@ pub fn failure(id: String, kind: &str, message: impl Into<String>) -> CommandRes
             r#type: kind.to_string(),
             message: message.into(),
         })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use command::Op;
+
+    #[test]
+    fn what_only_linux_has_is_named_and_the_rest_is_not() {
+        assert_eq!(
+            linux_only(&Op::CompactMemory(Default::default())),
+            Some("compacting memory")
+        );
+        assert!(linux_only(&Op::ConfigureFabric(Default::default())).is_some());
+        assert!(linux_only(&Op::InvokeHelper(Default::default())).is_some());
+        assert!(linux_only(&Op::GetHelperStatus(Default::default())).is_some());
+        assert_eq!(linux_only(&Op::GetNodeStats(Default::default())), None);
+        assert_eq!(linux_only(&Op::ListSnapshot(Default::default())), None);
     }
 }

@@ -306,7 +306,7 @@ def binary_hashes() -> dict[str, str]:
 def bundle_targets() -> list[str]:
     """Every target this control plane has an agent binary for."""
     found = []
-    for target in agent_bundle.TARGETS.values():
+    for target in agent_bundle.ALL_TARGETS:
         try:
             agent_bundle.agent_binary(target)
         except agent_bundle.MissingAgentBinary:
@@ -407,13 +407,13 @@ def join_command(
     if not re.fullmatch(r"[A-Za-z0-9._:/\[\]-]+", base):
         raise ValueError(f"not a usable control plane URL: {web_url!r}")
     arms = " ".join(
-        f"{'|'.join(_MACHINES_OF[target])}) T={target} H={binaries[target]};;"
+        f"{'|'.join(_PLATFORMS_OF[target])}) T={target} H={binaries[target]};;"
         for target in sorted(binaries)
-        if target in _MACHINES_OF
+        if target in _PLATFORMS_OF
     )
     pick = (
-        f'case "$(uname -m)" in {arms} '
-        '*) echo "no agent is shipped for $(uname -m)" >&2; false;; esac'
+        f'case "$(uname -s)/$(uname -m)" in {arms} '
+        '*) echo "no agent is shipped for $(uname -s)/$(uname -m)" >&2; false;; esac'
     )
     hashes = ",".join(
         f"{target}={digest}" for target, digest in sorted(bundles.items())
@@ -423,7 +423,9 @@ def join_command(
         _WORKDIR,
         f'curl -fsSL --retry 5 --retry-delay 2 "{base}/agent/bin?platform=$T"'
         " -o spark-pulse-agent",
-        'echo "$H  spark-pulse-agent" | sha256sum -c -',
+        # An older macOS has no ``sha256sum``; every macOS has ``shasum``.
+        'if command -v sha256sum >/dev/null; then S=sha256sum; else S="shasum -a 256"; fi',
+        'echo "$H  spark-pulse-agent" | $S -c -',
         "chmod +x spark-pulse-agent",
         (
             "./spark-pulse-agent install"
@@ -455,8 +457,11 @@ _WORKDIR = (
     '&& cd "$D"'
 )
 
-#: The ``uname -m`` values the command's platform choice recognises, by target.
-_MACHINES_OF = {
-    "aarch64-unknown-linux-musl": ("aarch64", "arm64"),
-    "x86_64-unknown-linux-musl": ("x86_64", "amd64"),
+#: What ``uname -s``/``uname -m`` say on each target. The system is asked too:
+#: an Apple Silicon Mac says ``arm64``, as some Linux machines do. There is no
+#: agent for an Intel Mac, so the command refuses there.
+_PLATFORMS_OF = {
+    "aarch64-unknown-linux-musl": ("Linux/aarch64", "Linux/arm64"),
+    "x86_64-unknown-linux-musl": ("Linux/x86_64", "Linux/amd64"),
+    "aarch64-apple-darwin": ("Darwin/arm64",),
 }

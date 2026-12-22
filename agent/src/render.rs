@@ -15,6 +15,35 @@ use anyhow::{bail, Result};
 /// The unit's file name.
 pub const UNIT_NAME: &str = "spark-pulse-agent.service";
 
+/// The launchd job's label on a Mac, and its plist's name without `.plist`.
+pub const LAUNCHD_LABEL: &str = "com.sparkpulse.agent";
+
+/// What starts and keeps the agent on this machine. A value and not a `cfg`, so
+/// both sides are compiled and tested on either system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Platform {
+    #[default]
+    Linux,
+    Mac,
+}
+
+impl Platform {
+    pub fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Mac
+        } else {
+            Self::Linux
+        }
+    }
+    /// The name an operator looks the agent up by.
+    pub fn service_name(self) -> &'static str {
+        match self {
+            Self::Linux => UNIT_NAME,
+            Self::Mac => LAUNCHD_LABEL,
+        }
+    }
+}
+
 /// The sudoers drop-ins: `(kind, file name under /etc/sudoers.d)`.
 pub const DROPINS: [(&str, &str); 3] = [
     ("nmcli", "spark-pulse-agent-nmcli"),
@@ -105,35 +134,128 @@ fn single_line<'a>(value: &'a str, what: &str) -> Result<&'a str> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserLayout {
     pub home: String,
+    pub platform: Platform,
 }
 
 impl UserLayout {
+    /// The systemd layout of a Linux node.
     pub fn new(home: &str) -> Self {
+        Self::on(Platform::Linux, home)
+    }
+    pub fn on(platform: Platform, home: &str) -> Self {
         Self {
             home: home.to_string(),
+            platform,
+        }
+    }
+    fn data_dir(&self) -> String {
+        match self.platform {
+            Platform::Linux => format!("{}/.local/share/spark-pulse", self.home),
+            Platform::Mac => format!("{}/Library/Application Support/spark-pulse", self.home),
         }
     }
     pub fn install_root(&self) -> String {
-        format!("{}/.local/share/spark-pulse/agent", self.home)
+        format!("{}/agent", self.data_dir())
     }
     pub fn identity_dir(&self) -> String {
-        format!("{}/.local/share/spark-pulse/agent-identity", self.home)
+        format!("{}/agent-identity", self.data_dir())
     }
     pub fn unit_dir(&self) -> String {
-        format!("{}/.config/systemd/user", self.home)
+        match self.platform {
+            Platform::Linux => format!("{}/.config/systemd/user", self.home),
+            Platform::Mac => format!("{}/Library/LaunchAgents", self.home),
+        }
     }
     pub fn unit_path(&self) -> String {
-        format!("{}/{UNIT_NAME}", self.unit_dir())
+        match self.platform {
+            Platform::Linux => format!("{}/{UNIT_NAME}", self.unit_dir()),
+            Platform::Mac => format!("{}/{LAUNCHD_LABEL}.plist", self.unit_dir()),
+        }
+    }
+    /// Where a Mac's job writes its output; Linux has the journal.
+    pub fn log_dir(&self) -> Option<String> {
+        (self.platform == Platform::Mac).then(|| format!("{}/Library/Logs/spark-pulse", self.home))
     }
     /// The drop-ins this installer wrote, one kind per line: the agent's own
     /// record, since `/etc/sudoers.d` is not readable by the account that
     /// removes them.
     pub fn dropins_state_path(&self) -> String {
-        format!("{}/.local/share/spark-pulse/sudoers-dropins", self.home)
+        format!("{}/sudoers-dropins", self.data_dir())
     }
     pub fn launcher(&self) -> String {
         format!("{}/current/bin/spark-pulse-agent", self.install_root())
     }
+}
+
+/// The definition the platform's service manager reads: a systemd unit or a
+/// launchd property list.
+pub fn service(layout: &UserLayout, control: &str, node_name: &str) -> Result<String> {
+    match layout.platform {
+        Platform::Linux => unit(layout, control, node_name),
+        Platform::Mac => launchd_plist(layout, control),
+    }
+}
+
+/// `value` as the text of a property list's element. A control character has no
+/// place in XML, escaped or not, and is refused.
+pub fn plist_text(what: &str, value: &str) -> Result<String> {
+    if value.chars().any(char::is_control) {
+        bail!("{what} holds a control character: {value:?}");
+    }
+    Ok(value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;"))
+}
+
+/// The launchd job. `Background` is what lets it load into `user/<uid>`, the
+/// domain that exists with nobody logged in; without it `bootstrap` fails.
+/// `SuccessfulExit` false restarts a crash and leaves a clean exit alone, which
+/// is how the agent stops on a configuration error (launchd has no
+/// `RestartPreventExitStatus`).
+fn launchd_plist(layout: &UserLayout, control: &str) -> Result<String> {
+    let log = format!("{}/agent.log", layout.log_dir().unwrap_or_default());
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{LAUNCHD_LABEL}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{launcher}</string>
+		<string>--control</string>
+		<string>{control}</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>SPARK_PULSE_AGENT_DIR</key>
+		<string>{identity}</string>
+	</dict>
+	<key>LimitLoadToSessionType</key>
+	<string>Background</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ExitTimeOut</key>
+	<integer>30</integer>
+	<key>StandardOutPath</key>
+	<string>{log}</string>
+	<key>StandardErrorPath</key>
+	<string>{log}</string>
+</dict>
+</plist>
+"#,
+        launcher = plist_text("a launcher path", &layout.launcher())?,
+        control = plist_text("a control target", control)?,
+        identity = plist_text("an identity directory", &layout.identity_dir())?,
+        log = plist_text("a log path", &log)?,
+    ))
 }
 
 /// Whether `path` can be written into a unit: ASCII letters, digits, and
@@ -346,5 +468,29 @@ mod tests {
                 "{hostile:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_macs_job_loads_without_a_login_and_is_restarted_only_after_a_failure() {
+        let layout = UserLayout::on(Platform::Mac, "/Users/sp");
+        let job = service(&layout, "10.0.0.1:8110,10.0.0.2:8110", "studio").unwrap();
+        assert!(job.contains("<key>LimitLoadToSessionType</key>\n\t<string>Background</string>"));
+        assert!(job.contains("<key>SuccessfulExit</key>\n\t\t<false/>"));
+        assert!(job.contains(
+            "<string>/Users/sp/Library/Application Support/spark-pulse/agent/current/bin/spark-pulse-agent</string>"
+        ));
+        assert!(job.contains("<string>10.0.0.1:8110,10.0.0.2:8110</string>"));
+        assert!(job.contains("<string>/Users/sp/Library/Logs/spark-pulse/agent.log</string>"));
+        assert!(service(&layout, "a:1\n<key>", "").is_err());
+        assert!(service(&layout, "a<b", "").unwrap().contains("a&lt;b"));
+        let odd = service(
+            &UserLayout::on(Platform::Mac, "/Users/o'brien & josé"),
+            "a:1",
+            "",
+        );
+        assert!(odd
+            .unwrap()
+            .contains("<string>/Users/o'brien &amp; josé/Library/Logs/"));
+        assert!(service(&UserLayout::on(Platform::Mac, "/Users/a\u{7}"), "a:1", "").is_err());
     }
 }

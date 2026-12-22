@@ -46,6 +46,7 @@ def make_node(
     agent_dials_home: bool = True,
     runner=None,
     machine: str = "aarch64",
+    system: str = "Linux",
     profile=None,
 ) -> SimulatedNode:
     """One point of the matrix, with every dimension named at the call site."""
@@ -61,6 +62,7 @@ def make_node(
         tmp_path / f"node-{host}",
         users={user: account},
         machine=machine,
+        system=system,
         docker_socket_users={user} if docker_socket else set(),
         docker_running=docker_running,
         linger={} if linger is None else {user: linger},
@@ -71,6 +73,20 @@ def make_node(
         agent_dials_home=agent_dials_home,
         agent_runner=runner or InProcessAgentRunner(),
         profile=profile,
+    )
+
+
+def make_mac(tmp_path, **kwargs):
+    """An Apple Silicon Mac answers ``arm64``, as a Linux machine can."""
+    return make_node(
+        tmp_path,
+        machine="arm64",
+        system="Darwin",
+        docker_socket=False,
+        loginctl=False,
+        user_manager=False,
+        system_manager=False,
+        **kwargs,
     )
 
 

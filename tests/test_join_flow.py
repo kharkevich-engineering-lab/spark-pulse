@@ -267,15 +267,60 @@ async def test_minting_returns_the_token_once_with_its_pin_and_command(client, r
     assert "install.sh" not in command and "sh spark-pulse-join" not in command
     assert "/agent/bin?platform=$T" in command
     assert "cd" * 32 in command  # the binary's hash, checked before it runs
-    assert "sha256sum -c -" in command
+    assert "| $S -c -" in command
     assert "aarch64-unknown-linux-musl=" + "ab" * 32 in command  # the bundle's
     assert "./spark-pulse-agent install --join" in command
     # The hash check comes before the binary runs.
-    assert command.index("sha256sum -c -") < command.index("./spark-pulse-agent")
+    assert command.index("| $S -c -") < command.index("./spark-pulse-agent")
     # A machine the command carries no hash for is refused by the command.
     assert "no agent is shipped for" in command
     # And the listener a join needs is open for it.
     assert running.server.enrollment_open
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "target"),
+    [
+        ("Linux", "aarch64", "aarch64-unknown-linux-musl"),
+        ("Linux", "arm64", "aarch64-unknown-linux-musl"),
+        ("Linux", "x86_64", "x86_64-unknown-linux-musl"),
+        ("Darwin", "arm64", "aarch64-apple-darwin"),
+        ("Darwin", "x86_64", ""),
+    ],
+)
+def test_the_command_picks_the_binary_by_system_and_architecture(
+    tmp_path, system, machine, target
+):
+    """Run by a real shell, with ``uname`` answering for the machine."""
+    command = join.join_command(
+        web_url="http://10.0.0.1:8100",
+        control="10.0.0.1:7443",
+        enroll_targets="10.0.0.1:7444",
+        ca_pin="p" * 16,
+        bundles={},
+        binaries={t: t for t in agent_bundle_targets()},
+    )
+    # Only the choice: what follows it downloads.
+    script = shlex.split(command)[2].split(" && ")[0]
+    uname = tmp_path / "uname"
+    uname.write_text(f'#!/bin/sh\n[ "$1" = -s ] && echo {system} || echo {machine}\n')
+    uname.chmod(0o755)
+    result = subprocess.run(
+        ["sh", "-c", f'{script} && printf %s "$T"'],
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout == target
+    assert (result.returncode == 0) is bool(target)
+    if not target:
+        assert f"no agent is shipped for {system}/{machine}" in result.stderr
+
+
+def agent_bundle_targets():
+    from spark_pulse.agent.bundle import ALL_TARGETS
+
+    return ALL_TARGETS
 
 
 async def test_the_secret_is_not_kept_or_listed(client, running):
@@ -1218,8 +1263,8 @@ def _run_command_with_fake_curl(root, env_extra):
         control="10.0.0.1:8110",
         enroll_targets="10.0.0.1:8111",
         ca_pin="cGlu",
-        bundles={t: "ab" * 32 for t in join._MACHINES_OF},
-        binaries={t: "cd" * 32 for t in join._MACHINES_OF},
+        bundles={t: "ab" * 32 for t in join._PLATFORMS_OF},
+        binaries={t: "cd" * 32 for t in join._PLATFORMS_OF},
     )
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(root / "home"), **env_extra}
     done = subprocess.run(

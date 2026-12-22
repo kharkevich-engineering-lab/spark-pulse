@@ -150,6 +150,72 @@ def _linger(**values):
     return Reads(values={"user": "alex", **values})
 
 
+def test_a_macs_unit_is_its_launchd_job_and_it_has_no_lingering():
+    check = dc.check_for("unit")
+
+    def judged(running):
+        reads = Reads(
+            values={"launchd_job": "com.sparkpulse.agent", "launchd_running": running}
+        )
+        return dc.evaluate_reads(check, reads, CheckContext(), channel="agent")
+
+    assert judged(True).ok
+    assert judged(False).status == "broken"
+    assert "systemctl" not in (judged(False).remedy or "")
+
+
+def test_a_mac_has_only_the_checks_that_mean_something_on_one():
+    mac = {c.id for c in dc.CHECKS if c.runs_on(CheckContext(system="darwin"))}
+    assert mac == {
+        "unit",
+        "disk",
+        "clock",
+        "model-disk",
+        "memory-pressure",
+        "sleep",
+    }
+    linux = {c.id for c in dc.CHECKS if c.runs_on(CheckContext())}
+    assert {"docker-socket", "linger", "swap", "gpu-driver"} <= linux
+    assert not linux & {"memory-pressure", "sleep"}
+
+
+def test_a_macs_model_disk_does_not_ask_for_a_container_runtime():
+    from spark_pulse.agent.doctor_checks.model import Row
+
+    cache = Row("hf-cache", "fs", {"free_bytes": 400 * 1024**3, "exact": True})
+    found = dc.evaluate_reads(
+        dc.check_for("model-disk"),
+        Reads(values={"problem": "neither docker nor podman"}, rows=(cache,)),
+        CheckContext(system="darwin"),
+        channel="agent",
+    )
+    assert found.ok and "docker" not in found.detail
+
+
+def _mac(check, **values):
+    return dc.evaluate_reads(
+        dc.check_for(check),
+        Reads(values=values),
+        CheckContext(system="darwin"),
+        channel="agent",
+    )
+
+
+def test_memory_pressure_is_macoss_own_verdict():
+    assert _mac("memory-pressure", pressure_level=1, available_percent=9).ok
+    assert _mac("memory-pressure", pressure_level=2).status == "warn"
+    assert _mac("memory-pressure", pressure_level=4).status == "broken"
+    assert _mac("memory-pressure", sleep_minutes=0).status == "unknown"
+
+
+def test_a_mac_that_sleeps_by_itself_is_warned_about():
+    assert _mac("sleep", sleep_minutes=0).ok
+    warned = _mac("sleep", sleep_minutes=10)
+    assert warned.status == "warn" and "10 idle minutes" in warned.detail
+    assert warned.remedy == "sudo pmset -a sleep 0"
+    assert _mac("sleep", pressure_level=1).status == "unknown"
+
+
 def test_an_unreadable_linger_is_unknown_not_a_fault():
     check = dc.check_for("linger")
     # A system unit does not depend on lingering, whatever loginctl says.
@@ -176,12 +242,11 @@ def test_an_unreadable_linger_is_unknown_not_a_fault():
 
 
 def test_the_disk_check_looks_where_the_installer_put_the_identity():
-    from types import SimpleNamespace
-
     from spark_pulse.agent.bootstrap import paths_for
+    from spark_pulse.agent.bootstrap_probe import NodeCapabilities
     from spark_pulse.agent.doctor_checks import node
 
-    home = SimpleNamespace(home="~", user="u", uid=1)
+    home = NodeCapabilities(home="~", user="u", uid=1)
     assert node.USER_IDENTITY_DIR == paths_for("user", home).identity_dir
     assert node.SYSTEM_IDENTITY_DIR == paths_for("system", home).identity_dir
 

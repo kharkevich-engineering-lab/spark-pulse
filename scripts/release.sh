@@ -56,9 +56,9 @@ path.write_text(updated_text, encoding='utf-8')
 # it could only produce the wrong thing or nothing.
 AGENT_BIN="spark_pulse/agent/bin"
 # Both architectures (#170): aarch64 is every Spark, x86_64 a workstation node
-# or a control plane that is one. A wheel missing either installs, and then
+# or a control plane that is one; and the Mac (#516). A wheel missing one installs, and then
 # cannot enrol a node of that architecture.
-REQUIRED_AGENTS="${REQUIRED_AGENTS:-spark-pulse-agent-aarch64-unknown-linux-musl spark-pulse-agent-x86_64-unknown-linux-musl}"
+REQUIRED_AGENTS="${REQUIRED_AGENTS:-spark-pulse-agent-aarch64-unknown-linux-musl spark-pulse-agent-x86_64-unknown-linux-musl spark-pulse-agent-aarch64-apple-darwin}"
 for required in ${REQUIRED_AGENTS}; do
   if [[ ! -f "${AGENT_BIN}/${required}" ]]; then
     {

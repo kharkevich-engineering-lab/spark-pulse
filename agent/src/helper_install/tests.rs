@@ -17,6 +17,7 @@ fn account() -> Account {
         group: "spark".into(),
         uid: me().0,
         home: "/home/spark".into(),
+        platform: Default::default(),
     }
 }
 

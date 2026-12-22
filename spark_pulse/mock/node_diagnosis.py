@@ -92,6 +92,7 @@ def _simulated_node_locked(address: str) -> "SimulatedNode":
     import tempfile
     from pathlib import Path
 
+    from spark_pulse.agent.bootstrap import LAUNCHD_LABEL
     from spark_pulse.agent.doctor_checks.node import UNIT
     from spark_pulse.mock import profiles
     from spark_pulse.mock.bootstrap_node import (
@@ -103,6 +104,8 @@ def _simulated_node_locked(address: str) -> "SimulatedNode":
 
     node = _SIMULATED.get(address)
     if node is None:
+        profile = profiles.profile_for(address)
+        on_mac = profile.mac is not None
         root = Path(tempfile.mkdtemp(prefix="spark-sim-node-"))
         atexit.register(shutil.rmtree, root, True)
         node = SimulatedNode(
@@ -115,11 +118,13 @@ def _simulated_node_locked(address: str) -> "SimulatedNode":
                     sudo=SudoPolicy(mode="password", password=None),
                 )
             },
-            docker_socket_users={_SIMULATED_USER},
+            docker_socket_users=set() if on_mac else {_SIMULATED_USER},
             linger={_SIMULATED_USER: True},
-            profile=profiles.profile_for(address),
+            system="Darwin" if on_mac else "Linux",
+            profile=profile,
         )
-        node.units[UNIT] = UnitState(UNIT, enabled=True, active=True)
+        unit = LAUNCHD_LABEL if on_mac else UNIT
+        node.units[unit] = UnitState(unit, enabled=True, active=True)
         # The addresses the simulated registry records for this node's fabric,
         # one per port in order, held by the ports the registry names.
         from spark_pulse.mock import node_registry
@@ -157,6 +162,11 @@ class _Reads:
 
     def unit(self) -> list[Finding]:
         readings: dict[str, Any] = {}
+        if self.node.system == "Darwin":
+            job = "com.sparkpulse.agent"
+            held = self.node.units.get(job)
+            running = bool(held and held.active)
+            return [_ok("unit", {"launchd_job": job, "launchd_running": running})]
         for scope in ("user", "system"):
             _, active = self._manager(scope, "is-active")
             code, enabled = self._manager(scope, "is-enabled")
@@ -246,6 +256,23 @@ class _Reads:
                     "epoch_seconds": int(now),
                     "epoch_ms": int(now * 1000),
                     "handled_ms": 0,
+                },
+            )
+        ]
+
+    def mac(self) -> list[Finding]:
+        from spark_pulse.mock import profiles
+
+        if self.node.system != "Darwin":
+            return [Finding("mac", "doctor", "unknown", "unmeasured", "", {})]
+        mac = getattr(self.node.profile, "mac", None) or profiles.MAC_MINI_M6.mac
+        return [
+            _ok(
+                "mac",
+                {
+                    "pressure_level": mac.pressure_level,
+                    "available_percent": mac.available_percent,
+                    "sleep_minutes": mac.sleep_minutes,
                 },
             )
         ]
@@ -524,6 +551,8 @@ class _Reads:
             else "docker info --format '{{.Driver}} {{.DockerRootDir}}'"
         )
         driver, _, root = text.strip().partition(" ")
+        if self.node.system == "Darwin":
+            code, text = 1, "neither docker nor podman is installed"
         read = code == 0 and bool(driver)
         found = [
             _ok(

@@ -79,7 +79,10 @@ class NetworkInterface:
     ip: str | None
     mtu: int
     is_up: bool
-    type: Literal["ethernet", "infiniband", "loopback", "docker", "other"]
+    #: ``thunderbolt`` is a Mac's ``bridge0``, which only its agent can name.
+    type: Literal[
+        "ethernet", "infiniband", "loopback", "docker", "thunderbolt", "other"
+    ]
 
 
 @dataclass(frozen=True)

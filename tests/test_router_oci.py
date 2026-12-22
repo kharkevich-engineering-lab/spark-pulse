@@ -231,7 +231,8 @@ class TestOciAutoUpdate:
         assert response.status_code == 200
         data = response.json()
         assert "enabled" in data
-        assert "schedule" in data
+        assert "overwrite_local" in data
+        assert "schedule" not in data
 
     def test_update_auto_update_settings(self, client):
         """PUT /api/oci/auto-update/settings updates settings."""
@@ -239,13 +240,11 @@ class TestOciAutoUpdate:
             "/api/oci/auto-update/settings",
             json={
                 "enabled": True,
-                "schedule": "0 3 * * *",
             },
         )
         assert response.status_code == 200
         data = response.json()
         assert data["enabled"] is True
-        assert data["schedule"] == "0 3 * * *"
 
     def test_run_auto_update(self, client):
         """POST /api/oci/auto-update/run triggers auto-update."""

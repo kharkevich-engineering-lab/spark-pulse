@@ -199,13 +199,13 @@ describe("RecipesPage as a library", () => {
     vi.mocked(fetchOciCollectionState).mockResolvedValue(STATE);
     vi.mocked(fetchOciMeta).mockResolvedValue([META("behind.yaml"), META("current.yaml")]);
     vi.mocked(fetchOciRegistryVersions).mockResolvedValue({ versions: ["1.2.0", "1.1.0"] });
-    vi.mocked(fetchOciAutoUpdateSettings).mockResolvedValue({ enabled: false, schedule: "0 3 * * *", overwrite_local: false });
+    vi.mocked(fetchOciAutoUpdateSettings).mockResolvedValue({ enabled: false, overwrite_local: false });
     vi.mocked(applyOciCollection).mockResolvedValue(applied(ok(BEHIND)));
     vi.mocked(updateOciRegistry).mockResolvedValue(REGISTRY);
     vi.mocked(removeOciRegistry).mockResolvedValue(undefined);
     vi.mocked(addOciRegistry).mockResolvedValue(REGISTRY);
     vi.mocked(testOciRegistry).mockResolvedValue({ ok: true });
-    vi.mocked(updateOciAutoUpdateSettings).mockResolvedValue({ enabled: true, schedule: "0 3 * * *", overwrite_local: false });
+    vi.mocked(updateOciAutoUpdateSettings).mockResolvedValue({ enabled: true, overwrite_local: false });
   });
 
   describe("the catalogue", () => {
@@ -636,44 +636,22 @@ describe("RecipesPage as a library", () => {
       expect(await screen.findByTestId("registry-ghcr")).toBeInTheDocument();
     });
 
-    it("turns the update schedule on and saves an edited cron on blur", async () => {
+    it("turns auto-update on", async () => {
       const user = userEvent.setup();
       renderPage("/recipes#sources");
 
       await user.click(await screen.findByRole("switch", { name: "Enable auto-update" }));
       await waitFor(() => expect(updateOciAutoUpdateSettings).toHaveBeenCalledWith({ enabled: true }));
-
-      const schedule = screen.getByLabelText("Schedule (cron)");
-      await user.clear(schedule);
-      await user.type(schedule, "0 4 * * *");
-      expect(updateOciAutoUpdateSettings).toHaveBeenCalledTimes(1);
-      await user.tab();
-      await waitFor(() => expect(updateOciAutoUpdateSettings).toHaveBeenCalledWith({ schedule: "0 4 * * *" }));
+      expect(screen.queryByLabelText("Schedule (cron)")).not.toBeInTheDocument();
     });
 
-    it("saves nothing when the schedule is left as it was", async () => {
+    it("reports a switch the backend refused", async () => {
       const user = userEvent.setup();
-      renderPage("/recipes#sources");
-
-      const schedule = await screen.findByLabelText("Schedule (cron)");
-      await user.click(schedule);
-      await user.tab();
-
-      expect(updateOciAutoUpdateSettings).not.toHaveBeenCalled();
-    });
-
-    it("reports a schedule or a switch the backend refused", async () => {
-      const user = userEvent.setup();
-      vi.mocked(updateOciAutoUpdateSettings).mockRejectedValue(new Error("bad cron"));
+      vi.mocked(updateOciAutoUpdateSettings).mockRejectedValue(new Error("refused"));
       renderPage("/recipes#sources");
 
       await user.click(await screen.findByRole("switch", { name: "Enable auto-update" }));
-      expect(await screen.findByText("bad cron")).toBeInTheDocument();
-
-      const schedule = screen.getByLabelText("Schedule (cron)");
-      await user.type(schedule, "x");
-      await user.tab();
-      await waitFor(() => expect(updateOciAutoUpdateSettings).toHaveBeenCalledTimes(2));
+      expect(await screen.findByText("refused")).toBeInTheDocument();
     });
 
     it("runs the check now and says what it did", async () => {

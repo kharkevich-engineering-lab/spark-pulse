@@ -140,7 +140,6 @@ function seedApi() {
   vi.mocked(fetchOciRegistries).mockResolvedValue([]);
   vi.mocked(fetchOciAutoUpdateSettings).mockResolvedValue({
     enabled: false,
-    schedule: "0 3 * * *",
     overwrite_local: false,
   });
   vi.mocked(refreshEngines).mockResolvedValue({ refreshed: true, engines: 2, indexes: [] });

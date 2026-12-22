@@ -43,7 +43,6 @@ database_url: ""
 # control plane. Set this only when the UI is served from another origin.
 cors_allowed_origins: []
 oci_auto_update_enabled: false
-oci_auto_update_schedule: "0 2 * * *"
 oci_auto_update_overwrite_local: false
 oci_cache_ttl_seconds: 300
 oci_background_check_interval_seconds: 900

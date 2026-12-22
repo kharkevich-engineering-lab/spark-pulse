@@ -258,6 +258,48 @@ class TestOciBackgroundUpdater:
                 mock_stop.wait.side_effect = [False, True]
                 self.mod._background_update_loop()
 
+    def test_background_loop_applies_updates_when_enabled(self):
+        """With auto-update on, the loop applies what it finds."""
+        with patch.object(self.mod, "config") as cfg:
+            cfg.oci_auto_update_enabled = True
+            with patch.object(
+                self.mod, "run_auto_update", return_value={"success": True}
+            ) as run:
+                with patch.object(self.mod, "check_updates") as check:
+                    with patch.object(
+                        self.mod, "_background_stop", autospec=True
+                    ) as mock_stop:
+                        mock_stop.wait.side_effect = [False, True]
+                        self.mod._background_update_loop()
+        run.assert_called_once_with()
+        check.assert_not_called()
+
+    def test_a_run_skipped_mid_check_is_not_a_failure(self, caplog):
+        """Turned off between the loop's check and the run's own."""
+        skipped = {"skipped": True, "reason": "auto-update is off"}
+        with (
+            patch.object(self.mod, "config") as cfg,
+            patch.object(self.mod, "run_auto_update", return_value=skipped),
+            patch.object(self.mod, "_background_stop", autospec=True) as stop,
+        ):
+            cfg.oci_auto_update_enabled = True
+            stop.wait.side_effect = [False, True]
+            self.mod._background_update_loop()
+        assert "failed" not in caplog.text
+
+    def test_background_loop_only_logs_when_disabled(self):
+        """With auto-update off, the loop applies nothing."""
+        with patch.object(self.mod, "config") as cfg:
+            cfg.oci_auto_update_enabled = False
+            with patch.object(self.mod, "run_auto_update") as run:
+                with patch.object(self.mod, "check_updates", return_value=[]):
+                    with patch.object(
+                        self.mod, "_background_stop", autospec=True
+                    ) as mock_stop:
+                        mock_stop.wait.side_effect = [False, True]
+                        self.mod._background_update_loop()
+        run.assert_not_called()
+
 
 class TestOciCacheIntegration:
     """Integration tests for cache + list_collections."""

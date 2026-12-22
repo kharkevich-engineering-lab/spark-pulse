@@ -45,6 +45,7 @@ READS = (
     "swap",
     "nvme",
     "kernel",
+    "mac",
     "fabric_peers",
     "engine_caches",
     "tunings",

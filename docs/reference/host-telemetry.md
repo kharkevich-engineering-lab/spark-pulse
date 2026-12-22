@@ -11,6 +11,10 @@ Every measurement in the agent protocol is optional, and this rule holds at ever
 - **A probe that could not attach is unavailable, not quiet.** An empty Events list from a node whose probes are attached means nothing happened. From a node without them it means nothing is known, and the page says so.
 - **A counter that goes backwards** (an engine or node restart) is `null` for that interval with `counter_reset`, never a negative rate.
 
+## The GPU, on a Mac
+
+`gpu_source` is `iokit`. The node page shows utilization, the GPU memory in use against the working set Metal recommends, the wired limit, and each process's share of the GPU's time. Temperature and power need root on macOS and are absent. Memory pressure is the kernel's own level: normal, warning or critical.
+
 ## The GPU, through NVML
 
 `spark-pulse-helper gpu-sensor` runs as the agent's own user and loads `libnvidia-ml.so.1` at run time. The agent asks it first on every stats poll and falls back to `nvidia-smi` on any failure (`helper/src/sensor.rs`, `agent/src/executor/gpu_sensor.rs`).

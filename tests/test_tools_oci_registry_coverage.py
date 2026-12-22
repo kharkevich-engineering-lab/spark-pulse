@@ -1331,6 +1331,75 @@ class TestRunAutoUpdate:
             }
         check.assert_not_called()
 
+    def test_dry_run_reports_and_changes_nothing(self, env, monkeypatch):
+        monkeypatch.setattr(oci, "config", self._config())
+        with (
+            patch.object(oci, "check_updates", return_value=[self._update()]),
+            patch.object(oci, "apply_updates") as apply,
+        ):
+            result = oci.run_auto_update(dry_run=True)
+        apply.assert_not_called()
+        assert result["success"] is True and result["updated"] == 0
+        assert result["dry_run"] is True and result["would_update"] == 1
+        assert any("pack: 1.0.0 -> 2.0.0" in ln for ln in result["log"])
+
+    def test_dry_run_reports_even_when_disabled(self, env, monkeypatch):
+        monkeypatch.setattr(oci, "config", self._config(enabled=False))
+        with (
+            patch.object(oci, "check_updates", return_value=[self._update()]),
+            patch.object(oci, "apply_updates") as apply,
+        ):
+            result = oci.run_auto_update(dry_run=True)
+        apply.assert_not_called()
+        assert result["would_update"] == 1
+
+    @pytest.mark.parametrize("edited", [False, True])
+    def test_a_dry_run_with_nothing_to_do_is_still_a_dry_run(
+        self, env, monkeypatch, edited
+    ):
+        monkeypatch.setattr(oci, "config", self._config())
+        updates = [self._update(local_changes=True)] if edited else []
+        with patch.object(oci, "check_updates", return_value=updates):
+            result = oci.run_auto_update(dry_run=True)
+        assert result["dry_run"] is True and result["would_update"] == 0
+
+    def test_a_run_that_says_what_the_last_one_said_is_not_logged_again(
+        self, env, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(oci, "config", self._config())
+        monkeypatch.setattr(oci, "_last_run_log", [])
+        edited = [self._update(local_changes=True)]
+        with (
+            caplog.at_level("INFO"),
+            patch.object(oci, "check_updates", return_value=edited),
+        ):
+            oci.run_auto_update()
+            assert caplog.text.count("Skipping pack") == 1
+            oci.run_auto_update()
+            assert caplog.text.count("Skipping pack") == 1
+        with (
+            caplog.at_level("INFO"),
+            patch.object(oci, "check_updates", return_value=[]),
+        ):
+            oci.run_auto_update()
+        assert "No updates available" in caplog.text
+
+    def test_one_failed_collection_is_named_and_the_run_still_succeeds(
+        self, env, monkeypatch
+    ):
+        monkeypatch.setattr(oci, "config", self._config())
+        results = [
+            {"collection": "pack", "success": False, "error": "disk full"},
+            {"collection": "other", "success": True, "installed": ["a.yaml"]},
+        ]
+        with (
+            patch.object(oci, "check_updates", return_value=[self._update()]),
+            patch.object(oci, "apply_updates", return_value=results),
+        ):
+            result = oci.run_auto_update()
+        assert result["success"] is True and result["updated"] == 1
+        assert result["failed"] == ["pack"]
+
     def test_no_updates_available(self, env, monkeypatch):
         monkeypatch.setattr(oci, "config", self._config())
         with patch.object(oci, "check_updates", return_value=[]):
@@ -1397,6 +1466,9 @@ class TestRunAutoUpdate:
 
         assert result["updated"] == 0
         assert any("Failed to update pack: registry down" in ln for ln in result["log"])
+        # Every collection failed, so the run did: the loop warns and Run now says so.
+        assert result["success"] is False and result["failed"] == ["pack"]
+        assert "pack" in result["error"]
 
     def test_a_crash_during_the_check_is_reported(self, env, monkeypatch):
         monkeypatch.setattr(oci, "config", self._config())

@@ -315,6 +315,8 @@ class NodeCapabilities:
     #: ``uname -m``: which agent binary this node can execute (#170). Empty
     #: when the node did not say.
     machine: str = ""
+    #: ``uname -s``: ``Linux`` or ``Darwin``.
+    system: str = "Linux"
     groups: tuple[str, ...] = ()
     #: ``docker version`` answered. The only trustworthy statement about access.
     docker_socket: bool = False
@@ -336,6 +338,10 @@ class NodeCapabilities:
         return self.uid == 0
 
     @property
+    def is_mac(self) -> bool:
+        return self.system == "Darwin"
+
+    @property
     def in_docker_group(self) -> bool:
         """Group membership. Recorded to explain a failure, never to decide one."""
         return "docker" in self.groups
@@ -348,6 +354,7 @@ class NodeCapabilities:
             "home": self.home,
             "hostname": self.hostname,
             "machine": self.machine,
+            "system": self.system,
             "groups": list(self.groups),
             "docker_socket": self.docker_socket,
             "docker_version": self.docker_version,
@@ -391,6 +398,9 @@ async def probe_node(session: NodeSession, *, username: str = "") -> NodeCapabil
     machine = await session.run("uname -m", timeout=20)
     if machine.ok:
         caps = replace(caps, machine=machine.stdout.strip())
+    system = await session.run("uname -s", timeout=20)
+    if system.ok and system.stdout.strip():
+        caps = replace(caps, system=system.stdout.strip())
 
     docker = await session.run(
         "docker version --format '{{.Server.Version}}'", timeout=30

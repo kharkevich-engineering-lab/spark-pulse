@@ -57,6 +57,18 @@ describe("NodeGpu", () => {
     expect(screen.getByTestId("gpu-source")).toHaveTextContent("Measured by NVML.");
   });
 
+  it("shows a Mac's working set and who sets its limit", () => {
+    const mac = (wired: number) =>
+      stats({ gpu_source: "iokit", gpu: [gpu({ name: "Apple M6", memory_used: 0, working_set_used: null, working_set: 12288, wired_limit_mb: wired })] });
+    const { rerender } = render(<NodeGpu stats={mac(0)} />);
+    // Not read is a dash, never "0 MB in use".
+    expect(screen.getByText(/^— in use, .* recommended at most$/)).toBeInTheDocument();
+    expect(screen.getByText("Set by macOS")).toBeInTheDocument();
+    expect(screen.getByTestId("gpu-source")).toHaveTextContent("Measured by macOS.");
+    rerender(<NodeGpu stats={mac(14336)} />);
+    expect(screen.queryByText("Set by macOS")).toBeNull();
+  });
+
   it("draws no card when nvidia-smi answered and reported none of it", () => {
     const { container } = render(
       <NodeGpu

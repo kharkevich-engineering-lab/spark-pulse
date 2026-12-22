@@ -346,17 +346,18 @@ jobs:
         env:
           E2E_BASE_URL: http://127.0.0.1:8177
         run: npx playwright test --config=tests/e2e/playwright.config.ts control-only.spec.ts
-      - name: Run the helper-present and helper-absent specs (#260)
+      - name: Run the helper-present, helper-absent and Mac specs (#260, #522)
         # Each against its own backend on the simulation profile it needs;
         # both specs skip themselves against any other.
         if: matrix.backend == 'sqlite'
         working-directory: web
         run: |
           run_profile() {
-            profile=$1 port=$2 spec=$3
+            profile=$1 port=$2 spec=$3 fleet=${4:-}
             home=/tmp/$profile-home
             mkdir -p "$home"
             (cd .. && HOME=$home SIMULATION_MODE=1 SPARK_PULSE_SIM_PROFILE=$profile \
+              SPARK_PULSE_SIM_FLEET=$fleet \
               SPARK_PULSE_DATABASE_URL=sqlite:///$home/spark-pulse.db \
               uvicorn spark_pulse.app:app --host 127.0.0.1 --port "$port" --workers 1 \
               > "/tmp/backend-$profile.log" 2>&1 &)
@@ -373,7 +374,7 @@ jobs:
             # E2E_SIM_PROFILE makes the spec fail, not skip, on a backend that
             # is not this profile, and the counts below make sure it ran rather
             # than skipped (the step's bash is -e, so a failure ends it).
-            out=$(E2E_BASE_URL=http://127.0.0.1:$port E2E_SIM_PROFILE=$profile \
+            out=$(E2E_BASE_URL=http://127.0.0.1:$port E2E_SIM_PROFILE=$profile E2E_SIM_FLEET=$fleet \
               npx playwright test --config=tests/e2e/playwright.config.ts --reporter=list "$spec" 2>&1) || {
               echo "$out"; return 1; }
             echo "$out"
@@ -386,12 +387,14 @@ jobs:
           }
           run_profile spark-with-helper 8178 helper-present.spec.ts
           run_profile spark-without-helper 8179 helper-absent.spec.ts
+          # A Spark and a Mac (#522): the fleet names the Mac's profile itself.
+          run_profile spark 8180 mac-node.spec.ts mixed-mac
       - name: Backend log
         if: failure()
         run: |
           cat /tmp/backend.log
           cat /tmp/backend-control-only.log 2>/dev/null || true
-          cat /tmp/backend-spark-with-helper.log /tmp/backend-spark-without-helper.log 2>/dev/null || true
+          cat /tmp/backend-spark-with-helper.log /tmp/backend-spark-without-helper.log /tmp/backend-spark.log 2>/dev/null || true
   rust-agent:
     name: Run node agent tests
     runs-on: ubuntu-latest
@@ -482,6 +485,47 @@ jobs:
         with:
           name: spark-pulse-agent-${{ matrix.target }}
           path: spark_pulse/agent/bin/spark-pulse-agent-${{ matrix.target }}
+          if-no-files-found: error
+
+  # The agent on a Mac (#516): built, signed ad hoc and tested where it runs.
+  rust-agent-macos:
+    name: Build and test the node agent on macOS
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+          components: clippy
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            agent/target
+            .agent-build-cache
+          key: cargo-macos-${{ hashFiles('agent/Cargo.lock') }}
+          restore-keys: cargo-macos-
+      - name: Install protoc
+        run: brew install protobuf
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+        working-directory: agent
+      - name: Run Rust tests
+        run: cargo test
+        working-directory: agent
+      - name: Build
+        run: TARGET=aarch64-apple-darwin ./scripts/build-agent.sh
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: spark-pulse-agent-aarch64-apple-darwin
+          path: spark_pulse/agent/bin/spark-pulse-agent-aarch64-apple-darwin
           if-no-files-found: error
 
   # The helper's BPF programs (#255), compiled once here (the object is the

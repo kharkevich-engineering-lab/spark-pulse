@@ -258,13 +258,25 @@ def test_a_machine_names_its_target_or_nothing(machine, target):
     assert target_for_machine(machine) == target
 
 
+def test_a_mac_is_told_from_a_linux_machine_of_the_same_architecture():
+    from spark_pulse.agent.bundle import target_for_machine
+
+    assert target_for_machine("arm64", "Darwin") == "aarch64-apple-darwin"
+    assert target_for_machine("arm64", "Linux") == "aarch64-unknown-linux-musl"
+    # Apple Silicon only, and nothing is guessed for a system nothing ships for.
+    assert target_for_machine("x86_64", "Darwin") == ""
+    assert target_for_machine("aarch64", "FreeBSD") == ""
+
+
 @pytest.mark.parametrize(
     ("platform", "target"),
     [
         ("linux/arm64", "aarch64-unknown-linux-musl"),
         ("linux/arm64/v8", "aarch64-unknown-linux-musl"),
         ("linux/amd64", "x86_64-unknown-linux-musl"),
-        ("darwin/arm64", ""),
+        ("darwin/arm64", "aarch64-apple-darwin"),
+        ("darwin/amd64", ""),
+        ("windows/arm64", ""),
         ("linux/s390x", ""),
         ("", ""),
     ],

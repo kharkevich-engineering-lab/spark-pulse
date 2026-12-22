@@ -41,7 +41,8 @@ WIRED_MANAGEMENT = "enP7s7"
 
 
 def _node_fabrics(runtime: Any | None) -> list[Any]:
-    nodes = tools.node_registry.admitted_nodes()
+    # A Mac has no ConnectX port, and counting one would turn a pair into a mesh.
+    nodes = tools.node_facts.without_macs(tools.node_registry.admitted_nodes())
     fabrics = []
     for node in nodes:
         facts = _facts_for(runtime, node) if runtime is not None else None

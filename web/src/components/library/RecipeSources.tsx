@@ -49,7 +49,7 @@ import {
   Tr,
 } from "@/ui";
 import EditRegistryDialog from "@/components/EditRegistryDialog";
-import SettingsSection, { SettingRow } from "@/components/SettingsSection";
+import SettingsSection from "@/components/SettingsSection";
 
 export interface RecipeSourcesProps {
   /** The registries, read by the page so the Sources tab can count them. */
@@ -84,7 +84,6 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
   const [newName, setNewName] = useState("");
   const [newUrl, setNewUrl] = useState("");
 
-  const [scheduleDraft, setScheduleDraft] = useState<string | null>(null);
   const [autoError, setAutoError] = useState<string | null>(null);
   const [autoRunning, setAutoRunning] = useState(false);
   const [autoResult, setAutoResult] = useState<string | null>(null);
@@ -186,23 +185,6 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
     setAutoError(null);
     try {
       await updateOciAutoUpdateSettings({ enabled });
-      refetchAuto();
-    } catch (e) {
-      setAutoError(message(e, t("common.unknownError")));
-    }
-  };
-
-  /** Saved when the field loses focus, not per keystroke: every prefix of a
-   *  cron expression would otherwise be briefly the schedule. */
-  const saveSchedule = async (current: string) => {
-    if (scheduleDraft === null || scheduleDraft === current) {
-      setScheduleDraft(null);
-      return;
-    }
-    setAutoError(null);
-    try {
-      await updateOciAutoUpdateSettings({ schedule: scheduleDraft });
-      setScheduleDraft(null);
       refetchAuto();
     } catch (e) {
       setAutoError(message(e, t("common.unknownError")));
@@ -389,25 +371,11 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
               </div>
               <Toggle on={auto.enabled} onChange={toggleAuto} label={t("oci.enableAutoUpdate")} />
             </div>
-            <SettingRow label={t("oci.schedule")} hint={t("settingsPage.scheduleHint")}>
-              {(control) => (
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="min-w-[160px] flex-1">
-                    <Input
-                      {...control}
-                      mono
-                      type="text"
-                      value={scheduleDraft ?? auto.schedule}
-                      onChange={(e) => setScheduleDraft(e.target.value)}
-                      onBlur={() => saveSchedule(auto.schedule)}
-                    />
-                  </div>
-                  <Button loading={autoRunning} onClick={runNow}>
-                    {t("settingsPage.runNow")}
-                  </Button>
-                </div>
-              )}
-            </SettingRow>
+            <div className="flex justify-end">
+              <Button loading={autoRunning} onClick={runNow}>
+                {t("settingsPage.runNow")}
+              </Button>
+            </div>
             {autoResult && <p className="text-[13px] text-good">{autoResult}</p>}
             <ErrorLine>{autoError}</ErrorLine>
           </>

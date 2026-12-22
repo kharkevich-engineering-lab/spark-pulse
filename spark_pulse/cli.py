@@ -559,7 +559,7 @@ def _install_agent_role(
             err=True,
         )
         sys.exit(2)
-    target = target_for_machine(platform.machine())
+    target = target_for_machine(platform.machine(), platform.system())
     if not target:
         click.echo(
             f"Error: this package ships no agent for {platform.machine()}.", err=True
@@ -721,7 +721,7 @@ def install_helper(apply_, force, agent_user, binary, sudo_password_stdin):
             err=True,
         )
         sys.exit(1)
-    target = target_for_machine(platform.machine())
+    target = target_for_machine(platform.machine(), platform.system())
     if not target:
         click.echo(
             "Error: this package ships no agent for "
@@ -1270,34 +1270,64 @@ def recipes_update(collection, update_all, registry, dry_run):
 
 
 @recipes.command("auto-update")
-@click.option("--enable", is_flag=True, help="Enable auto-update")
-@click.option("--disable", is_flag=True, help="Disable auto-update")
+@click.option("--enable", is_flag=True, help="Turn auto-update on and save it")
+@click.option("--disable", is_flag=True, help="Turn auto-update off and save it")
 @click.option(
-    "--schedule", "schedule", default=None, help='Cron schedule (default: "0 2 * * *")'
+    "--dry-run",
+    is_flag=True,
+    help="Report what would be updated and change nothing",
 )
-@click.option("--dry-run", is_flag=True, help="Run once without scheduling")
-def recipes_auto_update(enable, disable, schedule, dry_run):
-    """Configure or run OCI recipe auto-update."""
+def recipes_auto_update(enable, disable, dry_run):
+    """Switch recipe auto-update on or off, or run it once.
+
+    With auto-update on, the control plane applies the updates it finds on
+    every background check. With no option this runs one update now, if
+    auto-update is on.
+    """
     from spark_pulse.config import config
+    from spark_pulse import config_store
     from spark_pulse.tools.oci_registry import run_auto_update
 
+    if enable and disable:
+        click.echo("Choose --enable or --disable, not both.", err=True)
+        sys.exit(2)
+    if (enable or disable) and dry_run:
+        click.echo(
+            "--dry-run changes nothing, so it cannot go with --enable or --disable.",
+            err=True,
+        )
+        sys.exit(2)
+    variable = config.oci_auto_update_env("oci_auto_update_enabled")
+    if (enable or disable) and variable:
+        click.echo(
+            f"Error: {variable} is set in the environment, which decides this; "
+            "nothing was saved.",
+            err=True,
+        )
+        sys.exit(1)
     if enable:
-        config.oci_auto_update_enabled = True
+        config.update(oci_auto_update_enabled=True)
         click.echo("Auto-update enabled.")
     elif disable:
-        config.oci_auto_update_enabled = False
+        config.update(oci_auto_update_enabled=False)
         click.echo("Auto-update disabled.")
+    if enable or disable:
+        if config_store.store() is config_store.FILES:
+            # A server reads its settings file once, at start.
+            click.echo("A control plane that is already running needs a restart.")
     else:
-        if schedule:
-            config.oci_auto_update_schedule = schedule
-            click.echo(f"Schedule set to: {schedule}")
-        result = run_auto_update()
+        result = run_auto_update(dry_run=dry_run)
         if result.get("skipped"):
             click.echo(f"Auto-update skipped: {result.get('reason')}")
             return
         log_lines = result.get("log", [])
         for line in log_lines:
             click.echo(line)
+        if result.get("dry_run"):
+            click.echo(
+                f"\nDry run: {result.get('would_update', 0)} collection(s) would be updated; nothing changed."
+            )
+            return
         updated = result.get("updated", 0)
         if updated:
             click.echo(f"\n{updated} recipe(s) updated.")

@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Mapping, Sequence
 
+from spark_pulse.agent.doctor_checks.mac import MAC_CHECKS
 from spark_pulse.agent.doctor_checks.model import (
     CATEGORIES,
     CLOCK_SKEW_SECONDS,
@@ -100,7 +101,7 @@ __all__ = [
 
 #: Every catalogued check, in the order the doctor reports them.
 CHECKS: tuple[Check, ...] = (
-    NODE_CHECKS + FABRIC_CHECKS + GPU_CHECKS + HOST_CHECKS + KERNEL_CHECKS
+    NODE_CHECKS + FABRIC_CHECKS + GPU_CHECKS + HOST_CHECKS + KERNEL_CHECKS + MAC_CHECKS
 )
 
 #: The checks about the agent's own service: the unit and lingering. They are

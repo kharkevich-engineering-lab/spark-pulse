@@ -11,6 +11,7 @@
 
 import { Gauge } from "lucide-react";
 import { useI18n, type Translator } from "@/lib/i18n";
+import { formatMb } from "@/lib/memoryLayout";
 import { cn } from "@/lib/utils";
 import type { GPUStats, GpuThrottleFault, NodeFinding, NodeStats } from "@/lib/types";
 import { InfoTip, KeyValues, Section } from "@/ui";
@@ -90,6 +91,27 @@ function rows(gpu: GPUStats, t: Translator["t"]): [React.ReactNode, React.ReactN
   ];
   for (const [key, current, max] of clocks) {
     if (current != null) out.push([t(key), <Clock current={current} max={max} />]);
+  }
+  if (gpu.working_set != null) {
+    out.push([
+      t("nodeGpu.workingSet"),
+      <span className="font-mono tabular-nums">
+        {t("nodeGpu.workingSetOf", {
+          used: gpu.working_set_used != null ? formatMb(gpu.working_set_used) : "—",
+          limit: formatMb(gpu.working_set),
+        })}
+      </span>,
+    ]);
+  }
+  if (gpu.wired_limit_mb != null) {
+    out.push([
+      t("nodeGpu.wiredLimit"),
+      gpu.wired_limit_mb > 0 ? (
+        <span className="font-mono tabular-nums">{formatMb(gpu.wired_limit_mb)}</span>
+      ) : (
+        t("nodeGpu.wiredLimitDefault")
+      ),
+    ]);
   }
   if (gpu.performance_state) {
     out.push([t("nodeGpu.performanceState"), <span className="font-mono">{gpu.performance_state}</span>]);
@@ -179,7 +201,9 @@ export default function NodeGpu({ stats }: { stats: NodeStats }) {
       ? t("nodeGpu.byNvml")
       : stats.gpu_source === "nvidia-smi"
         ? t("nodeGpu.byNvidiaSmi")
-        : null;
+        : stats.gpu_source === "iokit"
+          ? t("nodeGpu.byIokit")
+          : null;
   return (
     <Section title={t("nodeGpu.heading")} data-testid={`node-gpu-${stats.id}`}>
       <div className="space-y-4">

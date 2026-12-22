@@ -459,6 +459,15 @@ fn validate_tar_members(archive: &Path) -> Result<(), OpError> {
 /// way to learn where a restart should be sent — and whether one can be sent at
 /// all — without waiting for the deferred restart to fail.
 fn detect_restart_scope() -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        let mut command = Command::new("launchctl");
+        command.args(["print", &launchd_job()]);
+        let output = bounded::run(command, PROBE_TIMEOUT).ok()?;
+        return output
+            .status
+            .is_some_and(|s| s.success())
+            .then_some("launchd");
+    }
     for scope in ["--user", ""] {
         let mut command = Command::new("systemctl");
         if !scope.is_empty() {
@@ -474,6 +483,13 @@ fn detect_restart_scope() -> Option<&'static str> {
     None
 }
 
+/// This agent's launchd job, in the domain its installer loads it into.
+fn launchd_job() -> String {
+    // SAFETY: getuid never fails.
+    let uid = unsafe { libc::getuid() };
+    format!("user/{uid}/{}", crate::render::LAUNCHD_LABEL)
+}
+
 /// Restart this agent's unit, detached, after a short delay.
 ///
 /// `scope` is what `detect_restart_scope` found (`"--user"` or `""` for the
@@ -482,6 +498,23 @@ fn detect_restart_scope() -> Option<&'static str> {
 /// being torn down. The restart's own outcome is recorded by systemd in the
 /// unit's journal — this process is gone before it completes.
 fn schedule_restart(scope: &str) {
+    if scope == "launchd" {
+        // launchd does the restart itself, so the request only has to be made:
+        // a thread is enough, and a Mac has no `setsid` command.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(1));
+            // Asked and granted, this process is about to be stopped.
+            match Command::new("launchctl")
+                .args(["kickstart", "-k", &launchd_job()])
+                .status()
+            {
+                Ok(status) if status.success() => {}
+                Ok(status) => tracing::warn!(%status, "launchd refused to restart the agent"),
+                Err(error) => tracing::warn!(%error, "could not ask launchd for a restart"),
+            }
+        });
+        return;
+    }
     let restart = if scope.is_empty() {
         format!("systemctl restart {UNIT}")
     } else {

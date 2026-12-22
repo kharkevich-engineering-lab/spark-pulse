@@ -57,6 +57,8 @@ export default function HelperChip({ node, helper, error }: HelperChipProps) {
     return error ? <ErrorLine>{t("helper.failed", { error })}</ErrorLine> : <Spinner size="sm" label={t("common.loading")} />;
   }
 
+  if (helper.applicable === false) return <p className="text-[12.5px] text-muted">{t("helper.linuxOnly")}</p>;
+
   return (
     <div data-testid={`node-helper-${node.id}`} className="space-y-2 text-[12.5px]">
       <ErrorLine>{error ? t("helper.failed", { error }) : null}</ErrorLine>

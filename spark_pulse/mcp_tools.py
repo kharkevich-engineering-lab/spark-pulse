@@ -709,7 +709,7 @@ TOOLS: list[Tool] = [
     Tool(
         "get_oci_auto_update",
         "Read recipe auto-update",
-        "The recipe auto-update schedule",
+        "Whether recipe auto-update is on, and whether it replaces local edits",
         "GET",
         "/oci/auto-update/settings",
         read_only=True,
@@ -717,12 +717,11 @@ TOOLS: list[Tool] = [
     Tool(
         "set_oci_auto_update",
         "Change recipe auto-update",
-        "Turn recipe auto-update on or off, or change its schedule",
+        "Turn recipe auto-update on or off",
         "PUT",
         "/oci/auto-update/settings",
         properties={
             "enabled": _b("Whether recipes are updated automatically"),
-            "schedule": _s("When, e.g. daily"),
             "overwrite_local": _b("Whether an update replaces local edits"),
         },
         idempotent=True,
@@ -1754,7 +1753,9 @@ TOOLS: list[Tool] = [
         "active; idle is not a fault) with throttle_faults, ECC, energy, PCIe "
         "and driver versions. A field the device does not report is null, "
         "never zero. gpu_source per node says which reader answered: nvml, "
-        "nvidia-smi or none",
+        "nvidia-smi, iokit (a Mac) or none. A Mac also reports mac_pressure "
+        "(level normal, warning or critical), the GPU's working_set in MiB, "
+        "and gpu_percent per process instead of memory",
         "GET",
         "/memory",
         read_only=True,
