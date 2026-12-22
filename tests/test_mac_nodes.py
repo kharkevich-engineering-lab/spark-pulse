@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -133,7 +134,7 @@ def test_a_simulated_mac_reports_what_a_mac_does(client, mixed):
     mac = nodes[mixed.id]
     assert mac["mac_pressure"]["level"] == "normal"
     assert mac["mac_pressure"]["available_percent"] == 86
-    (gpu,) = mac["gpus"]
+    (gpu,) = mac["gpu"]
     assert gpu["name"] == "Apple M6"
     assert gpu["working_set"] == 11_800
     assert [p["gpu_percent"] for p in mac["processes"]] == [2.4]
@@ -146,7 +147,7 @@ def test_the_sweep_finds_a_simulated_mac_healthy(mixed):
     from spark_pulse.agent.doctor_checks import CheckContext, evaluate_reads
     from spark_pulse.mock.docker import MockDockerService
 
-    ctx = CheckContext(system="darwin")
+    ctx = CheckContext(system="darwin", now=time.time())
     checks = doctor.light_checks(ctx)
     service = MockDockerService()
     service.address = mixed.address
