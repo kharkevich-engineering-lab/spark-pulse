@@ -577,6 +577,11 @@ def test_a_mac_runs_the_actions_unit_and_no_other():
     report = helper.report_of(answer, helper_registry.units_on(mac.platform))
     assert report.names() == ["ACTIONS"]
     assert report.unit("ACTIONS").state == "RUNNING"
+    # A unit it does not run is known not to be there, never an error.
+    serve = report.unit("SERVE")
+    assert (serve.state, serve.detail) == ("ABSENT", "this node runs no SERVE unit")
+    # A platform not known yet: the units are the ones the agent answered.
+    assert helper.report_of(answer, None).names() == ["ACTIONS"]
     # Unreadable, it is still the one unit, unknown with the reason.
     unknown = helper.unreadable(NodeUnreachable("n1"), ("ACTIONS",))
     assert [(u.unit, u.state) for u in unknown.units] == [("ACTIONS", "UNKNOWN")]

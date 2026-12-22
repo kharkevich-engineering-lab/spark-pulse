@@ -166,7 +166,7 @@ pub fn running_digests_with(
     runtime_dir: &dyn Fn(crate::proto::Unit) -> PathBuf,
     own: Option<[u8; 32]>,
 ) -> Vec<Option<[u8; 32]>> {
-    crate::units::UNITS
+    crate::units::on_host()
         .iter()
         .filter_map(|def| {
             if def.unit == crate::units::UPDATER {

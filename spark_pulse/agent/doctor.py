@@ -65,6 +65,7 @@ from spark_pulse.agent import (
     diagnosis,
     doctor_repairs,
     helper_pb2,
+    helper_registry,
     known_issues,
     node_tuning,
 )
@@ -1040,11 +1041,12 @@ async def _check_helper(
     helper = None
     try:
         ops = NodeOperations(server.hub, node_id, timeout=RUNTIME_PROBE_TIMEOUT)
-        try:
-            helper = tools.helper.report_of(await ops.get_helper_status())
-        except Exception as exc:  # noqa: BLE001 - unreadable() decides what is a bug
-            helper = tools.helper.unreadable(exc)
         platform = str(getattr(facts, "platform", "") or "")
+        units = helper_registry.units_on(platform) if platform else None
+        try:
+            helper = tools.helper.report_of(await ops.get_helper_status(), units)
+        except Exception as exc:  # noqa: BLE001 - unreadable() decides what is a bug
+            helper = tools.helper.unreadable(exc, units or helper_registry.UNITS)
         # Nothing packaged (a source checkout) is nothing to be out of date from.
         current, shipped = helper_standing(platform)
         found = evaluate_helper(

@@ -158,7 +158,14 @@ class HelperReport:
     reason: str = ""
 
     def unit(self, name: str) -> UnitReading:
-        return next(u for u in self.units if u.unit == name)
+        """The reading of ``name``. A unit this node does not run (a Mac's
+        ``serve``) is ``ABSENT`` and says so: it is known not to be there."""
+        found = next((u for u in self.units if u.unit == name), None)
+        if found is not None:
+            return found
+        return UnitReading(
+            unit=name, state="ABSENT", detail=f"this node runs no {name} unit"
+        )
 
     def names(self) -> list[str]:
         return [u.unit for u in self.units]
@@ -247,10 +254,13 @@ def unreadable(exc: BaseException, units: tuple[str, ...] = UNITS) -> HelperRepo
     raise exc
 
 
-def report_of(answer: Any, units: tuple[str, ...] = UNITS) -> HelperReport:
+def report_of(answer: Any, units: tuple[str, ...] | None = UNITS) -> HelperReport:
     """The agent's ``HelperStatus`` as a report. The agent answers every unit
-    its platform runs (``units``); one it left out is not known, not absent."""
+    its platform runs (``units``); one it left out is not known, not absent.
+    ``None`` when the platform is not known: the units are the ones it answered."""
     readings = {r.unit: r for r in (_reading(u) for u in answer.units)}
+    if units is None:
+        units = tuple(readings) or UNITS
     return HelperReport(
         units=tuple(
             readings.get(u)
@@ -268,14 +278,14 @@ def status(node: Any, services: Any | None = None) -> HelperReport:
     finding the agent has to make. Nothing here raises for an unreachable node.
     """
     node_id = str(getattr(node, "id", "") or "")
-    units = helper_registry.units_on(
-        tools.node_facts.platform_of(node_id) if node_id else ""
-    )
+    platform = tools.node_facts.platform_of(node_id) if node_id else ""
+    # Not known: what the agent answers is the list (a Mac says `actions`).
+    units = helper_registry.units_on(platform) if platform else None
     try:
         answer = _service(node, services).get_helper_status()
     except Exception as exc:
         try:
-            return unreadable(exc, units)
+            return unreadable(exc, units or UNITS)
         except Exception:
             # A bug, not an unreachable node: say so loudly and let it surface.
             logger.error("reading the helper status failed unexpectedly", exc_info=exc)

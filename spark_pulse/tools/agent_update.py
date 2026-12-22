@@ -585,11 +585,15 @@ def _settle(node: Any, packaged: str, *, restarting: bool) -> str:
         return verdict
     if restarting:
         return "pending"
+    from spark_pulse import tools
     from spark_pulse.agent import helper_registry
 
-    services = " ".join(
-        f"{helper_registry.SERVICES[u]}.service" for u in helper_registry.UNITS
-    )
+    # The units the node runs: a Mac has `actions` alone.
+    try:
+        names = tools.helper.status(node).names() or helper_registry.UNITS
+    except Exception:
+        names = helper_registry.UNITS
+    services = " ".join(f"{helper_registry.SERVICES[u]}.service" for u in names)
     return (
         "unavailable: the packaged helper is installed but the units still "
         f"run the previous build; restart {services}"

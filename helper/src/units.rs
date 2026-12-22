@@ -58,8 +58,9 @@ pub const UNITS: [UnitDef; 3] = [
 /// The units a node of this build's platform runs: a Mac has only `actions`
 /// (#532), which holds every root action it has.
 pub fn on_host() -> &'static [UnitDef] {
+    const _: () = assert!(UNITS[1].unit as i32 == Unit::Actions as i32);
     if cfg!(target_os = "macos") {
-        &UNITS[1..2]
+        &UNITS[1..2] // `actions`, as the assertion above holds
     } else {
         &UNITS
     }
