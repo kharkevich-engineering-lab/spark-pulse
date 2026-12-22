@@ -155,12 +155,16 @@ def test_a_simulated_mac_reports_what_a_mac_does(client, mixed):
     mac = nodes[mixed.id]
     assert mac["mac_pressure"]["level"] == "normal"
     assert mac["mac_pressure"]["available_percent"] == 86
+    assert mac["thermal_state"] == "nominal"
+    assert mac["gpu"][0]["power_draw"] == 0.4
+    assert mac["gpu"][0]["temperature"] is None
     (gpu,) = mac["gpu"]
     assert gpu["name"] == "Apple M6"
     assert gpu["working_set"] == 11_800
     assert [p["gpu_percent"] for p in mac["processes"]] == [2.4]
     others = [n for i, n in nodes.items() if i != mixed.id]
     assert others and all(n["mac_pressure"] is None for n in others)
+    assert all(n["thermal_state"] is None for n in others)
 
 
 def test_the_sweep_finds_a_simulated_mac_healthy(mixed):

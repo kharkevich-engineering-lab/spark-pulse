@@ -771,7 +771,9 @@ class MockDockerService(DockerService):
                 memory_used_bytes=mac.gpu_in_use_bytes,
                 working_set_bytes=mac.working_set_bytes,
                 wired_limit_mb=0,
+                power_watts=profile.gpu_power_watts,
             )
+            stats.thermal_state = mac.thermal_state
             stats.processes.append(
                 pb.GpuProcess(pid=412, name="WindowServer", gpu_percent=2.4)
             )

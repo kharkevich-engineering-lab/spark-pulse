@@ -13,7 +13,7 @@ Every measurement in the agent protocol is optional, and this rule holds at ever
 
 ## The GPU, on a Mac
 
-`gpu_source` is `iokit`. The node page shows utilization, the GPU memory in use against the working set Metal recommends, the wired limit, and each process's share of the GPU's time. Temperature and power need root on macOS and are absent. Memory pressure is the kernel's own level: normal, warning or critical.
+`gpu_source` is `iokit`. The node page shows utilization, the GPU memory in use against the working set Metal recommends, the wired limit, and each process's share of the GPU's time. It also shows the GPU's power, from macOS's own energy counter, and the thermal state (normal, slightly warm, hot or very hot): macOS gives a temperature only to root. CPU power and clock speeds are not read. Memory pressure is the kernel's own level: normal, warning or critical.
 
 ## The GPU, through NVML
 

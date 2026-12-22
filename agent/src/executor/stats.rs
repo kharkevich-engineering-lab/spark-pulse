@@ -250,6 +250,12 @@ pub fn collect(include: &[String]) -> NodeStats {
         unavailable,
         stalls: Vec::new(),
         stalls_window_seconds: 0,
+        #[cfg(target_os = "macos")]
+        thermal_state: wants(include, "gpus")
+            .then(crate::macos::thermal_state)
+            .flatten(),
+        #[cfg(not(target_os = "macos"))]
+        thermal_state: None,
         mac_pressure: if wants(include, "memory") {
             mac_pressure()
         } else {
@@ -553,6 +559,7 @@ fn read_metal(unavailable: &mut Vec<String>) -> (Vec<GpuStat>, Vec<GpuProcess>, 
         memory_used_bytes: activity.in_use_bytes,
         working_set_bytes: activity.working_set_bytes,
         wired_limit_mb: activity.wired_limit_mb,
+        power_watts: crate::macos::gpu_watts(),
         ..Default::default()
     };
     let users = crate::macos::gpu_users()

@@ -77,6 +77,8 @@ describe("the dictionaries", () => {
     "palette.groupPages",
     "nav.collections",
     // A node page's GPU tab and section; "Fabric" is the ConnectX term of art.
+    // "Normal" is the same word in French.
+    "nodesPage.thermalNominal",
     "nodesPage.tabGpu",
     "nodesPage.reachHub",
     "nodesPage.gpu",

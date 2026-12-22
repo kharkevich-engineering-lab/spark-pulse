@@ -72,6 +72,8 @@ class MacReadings:
     pressure_level: int = 1
     #: ``pmset``'s idle minutes before sleep, 0 for never.
     sleep_minutes: int = 0
+    #: ``NSProcessInfo.thermalState``: 0 nominal to 3 critical.
+    thermal_state: int = 0
 
 
 @dataclass(frozen=True)
@@ -507,6 +509,7 @@ MAC_MINI_M6 = NodeProfile(
     gpu_memory_used_bytes=None,
     gpu_power_limit_watts=None,
     gpu_utilization_percent=3.0,
+    gpu_power_watts=0.4,
     gpu_source="iokit",
     container_runtime="",
     runtime_version="",

@@ -1754,7 +1754,8 @@ TOOLS: list[Tool] = [
         "and driver versions. A field the device does not report is null, "
         "never zero. gpu_source per node says which reader answered: nvml, "
         "nvidia-smi, iokit (a Mac) or none. A Mac also reports mac_pressure "
-        "(level normal, warning or critical), the GPU's working_set in MiB, "
+        "(level normal, warning or critical), thermal_state (nominal, fair, "
+        "serious or critical) in place of a temperature, the GPU's working_set in MiB, "
         "and gpu_percent per process instead of memory",
         "GET",
         "/memory",
