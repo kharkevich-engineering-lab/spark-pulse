@@ -95,7 +95,31 @@ fn usage() -> i32 {
     2
 }
 
+/// Serve the socket the service manager opened.
+fn serve_activated(unit: Unit, activated: std::io::Result<server::Server>) -> i32 {
+    match activated {
+        Ok(s) => {
+            let s = with_probes(s, unit);
+            eprintln!(
+                "spark-pulse-helper: {} serving the activated socket",
+                unit.as_str_name()
+            );
+            if units::def(unit).publishes_digest {
+                server::publish_digest(unit, &server::default_runtime_dir(unit));
+            }
+            s.run();
+            0
+        }
+        Err(e) => {
+            eprintln!("spark-pulse-helper: {e}");
+            1
+        }
+    }
+}
+
 fn serve(unit: Unit) -> i32 {
+    #[cfg(target_os = "macos")]
+    server::executable_sha256();
     let config = match config::load(&config::config_path()) {
         Ok(c) => c,
         Err(e) => {
@@ -103,37 +127,24 @@ fn serve(unit: Unit) -> i32 {
             return 2;
         }
     };
+    let env = || catalogue::Env::for_config(&config);
     if unit == Unit::Actions && catalogue::HOST_PLATFORM == proto::Platform::Darwin {
-        match mac::reapply_wired_limit(&catalogue::Env::for_config(&config)) {
+        match mac::reapply_wired_limit(&env()) {
             Some(Ok(mb)) => eprintln!("spark-pulse-helper: GPU wired limit set to {mb} MB"),
             Some(Err(e)) => eprintln!("spark-pulse-helper: GPU wired limit not applied: {e}"),
             None => {}
         }
     }
+    #[cfg(target_os = "macos")]
+    if let Some(activated) = server::Server::from_launchd(unit, config.agent_uid, env()) {
+        return serve_activated(unit, activated);
+    }
     // Under systemd the `.socket` unit owns the socket and hands it over.
     if std::env::var_os("LISTEN_FDS").is_some() {
-        return match server::Server::from_activation(
+        return serve_activated(
             unit,
-            config.agent_uid,
-            catalogue::Env::for_config(&config),
-        ) {
-            Ok(s) => {
-                let s = with_probes(s, unit);
-                eprintln!(
-                    "spark-pulse-helper: {} serving the activated socket",
-                    unit.as_str_name()
-                );
-                if units::def(unit).publishes_digest {
-                    server::publish_digest(unit, &server::default_runtime_dir(unit));
-                }
-                s.run();
-                0
-            }
-            Err(e) => {
-                eprintln!("spark-pulse-helper: {e}");
-                1
-            }
-        };
+            server::Server::from_activation(unit, config.agent_uid, env()),
+        );
     }
     let dir = match std::env::var_os(server::RUNTIME_DIR_ENV) {
         Some(d) if !d.is_empty() && config::overrides_allowed() => std::path::PathBuf::from(d),
@@ -143,12 +154,7 @@ fn serve(unit: Unit) -> i32 {
         eprintln!("{}", missing_socket_message(unit));
         return 1;
     }
-    match server::Server::bind(
-        unit,
-        &dir,
-        config.agent_uid,
-        catalogue::Env::for_config(&config),
-    ) {
+    match server::Server::bind(unit, &dir, config.agent_uid, env()) {
         Ok(s) => {
             let s = with_probes(s, unit);
             if units::def(unit).publishes_digest {
