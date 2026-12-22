@@ -209,7 +209,7 @@ Read only by the Kubernetes backend, which renders manifests and runs nothing (`
 | `SPARK_PULSE_ALLOW_INSECURE_BIND` | `1` accepts a non-loopback bind with auth off. |
 | `HF_HUB_DISABLE_SHARED_BLOBS` | Set to `1` unless you set it, so each repository in the Hub cache stays self-contained. A value of yours wins; startup warns once if it ends up off. |
 | `SIMULATION_MODE` | Runs everything against the simulated cluster. |
-| `SPARK_PULSE_SIM_PROFILE`, `SPARK_PULSE_SIM_FLEET` | Simulation only: the hardware every node reports (`workstation`) and the fleet it seeds (`control-only`). |
+| `SPARK_PULSE_SIM_PROFILE`, `SPARK_PULSE_SIM_FLEET` | Simulation only: the hardware every node reports (`workstation`, `mac-mini-m6`, …) and the fleet it seeds (`control-only`, or `mixed-mac`: a Spark and a Mac). |
 
 ## What the API will and will not change
 

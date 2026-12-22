@@ -646,6 +646,8 @@ class MockDockerService(DockerService):
         # Which machine this is (#174): a Spark unless the node's profile says
         # otherwise. A discrete card reports memory of its own.
         profile = profiles.profile_for(self.address)
+        if profile.mac is not None:
+            return self._mac_stats(profile, include)
         stats = pb.NodeStats(
             cpu_count=profile.cpu_count,
             load_average_1m=1.5,
@@ -725,6 +727,53 @@ class MockDockerService(DockerService):
                 stats.vm_counters.clear()
         if "stalls" in include:
             self._simulated_stalls(stats, profile)
+        return stats
+
+    def _mac_stats(self, profile: Any, include: Sequence[str]) -> Any:
+        """A Mac's stats, as ``read_metal`` and ``mac_pressure`` report them:
+        no NVML field, no buddy allocator, no PSI."""
+        from spark_pulse.agent import agent_pb2 as pb
+
+        def wants(section: str) -> bool:
+            return not include or section in include
+
+        mac = profile.mac
+        stats = pb.NodeStats()
+        if wants("load"):
+            stats.cpu_count = profile.cpu_count
+            stats.load_average_1m = 1.5
+        if wants("memory"):
+            stats.memory.total_bytes = profile.memory_total_bytes
+            stats.memory.available_bytes = profile.memory_available_bytes
+            stats.memory.used_bytes = (
+                profile.memory_total_bytes - profile.memory_available_bytes
+            )
+            stats.mac_pressure.level = mac.pressure_level
+            stats.mac_pressure.available_percent = mac.available_percent
+            stats.mac_pressure.wired_bytes = mac.wired_bytes
+            stats.mac_pressure.compressed_bytes = mac.compressed_bytes
+            stats.mac_pressure.swap_used_bytes = mac.swap_used_bytes
+        if wants("gpus"):
+            stats.gpu_source = profile.gpu_source
+            stats.gpus.add(
+                name=profile.gpu_name,
+                utilization_percent=profile.gpu_utilization_percent,
+                memory_used_bytes=mac.gpu_in_use_bytes,
+                working_set_bytes=mac.working_set_bytes,
+                wired_limit_mb=0,
+            )
+            stats.processes.append(
+                pb.GpuProcess(pid=412, name="WindowServer", gpu_percent=2.4)
+            )
+        if wants("disks"):
+            stats.disks.add(
+                mount="/",
+                total_bytes=245_000_000_000,
+                used_bytes=91_000_000_000,
+                free_bytes=154_000_000_000,
+            )
+        if "proc_pressure" in include:
+            stats.unavailable.append("pressure: macOS publishes no PSI")
         return stats
 
     def _simulated_stalls(self, stats: Any, profile: Any) -> None:
