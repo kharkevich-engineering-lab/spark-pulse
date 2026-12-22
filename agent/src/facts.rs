@@ -43,8 +43,6 @@ use crate::proto::{NetworkInterface, NodeFacts, RoceLink};
 /// node for ever and mean nothing.
 pub const AGENT_VERSION: &str = env!("SPARK_PULSE_VERSION");
 
-const BOOT_ID_PATH: &str = "/proc/sys/kernel/random/boot_id";
-
 /// Places a board serial shows up, most specific first.
 ///
 /// The device-tree entry is where an ARM64 DGX Spark carries it; the DMI ones
@@ -66,8 +64,21 @@ fn read_trimmed(path: impl AsRef<Path>) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-/// `/etc/machine-id`, or empty. Diagnostic only — see the module docs.
+/// `/etc/machine-id` (a Mac's hardware UUID), or empty. Diagnostic only — see
+/// the module docs.
 pub fn read_machine_id() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::platform_uuid()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        linux_machine_id()
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn linux_machine_id() -> String {
     for candidate in ["/etc/machine-id", "/var/lib/dbus/machine-id"] {
         if let Some(value) = read_trimmed(candidate) {
             return value;
@@ -78,7 +89,14 @@ pub fn read_machine_id() -> String {
 
 /// The kernel's boot id, or empty. Changes on every reboot.
 pub fn read_boot_id() -> String {
-    read_trimmed(BOOT_ID_PATH).unwrap_or_default()
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::boot_id()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        read_trimmed("/proc/sys/kernel/random/boot_id").unwrap_or_default()
+    }
 }
 
 /// `uname(2)`, which is what Python's `platform.uname()` and
@@ -113,23 +131,24 @@ fn hostname() -> String {
     }
 }
 
-/// The OCI platform name for a `uname` machine: `x86_64` is `linux/amd64`
-/// and `aarch64` is `linux/arm64`, the names an image index uses. Anything
-/// else is returned as `linux/<machine>`, so a new architecture is reported as
-/// itself rather than as nothing. Empty in, empty out. Pure.
-pub fn oci_platform(machine: &str) -> String {
+/// The platform name for a `uname` system and machine: Linux on `x86_64` is
+/// `linux/amd64` and on `aarch64` is `linux/arm64`, the names an image index
+/// uses; an Apple Silicon Mac is `darwin/arm64`. Another machine is returned
+/// as itself, so a new architecture is reported rather than lost. Empty in,
+/// empty out. Pure.
+pub fn oci_platform(system: &str, machine: &str) -> String {
     let arch = match machine {
         "" => return String::new(),
         "x86_64" | "amd64" => "amd64",
         "aarch64" | "arm64" => "arm64",
         other => other,
     };
-    format!("linux/{arch}")
+    format!("{}/{arch}", system.to_ascii_lowercase())
 }
 
 fn platform() -> String {
     match uname() {
-        Some(info) => oci_platform(&from_c(&info.machine)),
+        Some(info) => oci_platform(&from_c(&info.sysname), &from_c(&info.machine)),
         None => String::new(),
     }
 }
@@ -143,6 +162,13 @@ fn kernel() -> String {
 }
 
 fn os_release() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let release = crate::macos::os_release();
+        if !release.is_empty() {
+            return release;
+        }
+    }
     if let Ok(text) = fs::read_to_string("/etc/os-release") {
         for line in text.lines() {
             if let Some(value) = line.strip_prefix("PRETTY_NAME=") {
@@ -155,6 +181,18 @@ fn os_release() -> String {
 
 /// Total physical memory, via `sysconf`. Reported; only the legacy print hashes it.
 fn memory_bytes() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::memory_bytes()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        linux_memory_bytes()
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn linux_memory_bytes() -> u64 {
     // SAFETY: sysconf takes an int and returns a long; both names are POSIX
     // and neither can trap. A negative return means "unlimited or unknown".
     let page = unsafe { libc::sysconf(libc::_SC_PAGE_SIZE) };
@@ -213,24 +251,27 @@ pub fn classify_interface(name: &str) -> &'static str {
 /// it can be tested is a fact nobody can test.
 pub fn interfaces() -> (Vec<NetworkInterface>, Vec<String>) {
     let mut found: Vec<NetworkInterface> = Vec::new();
+    #[cfg(target_os = "macos")]
+    let links = crate::macos::links();
     for name in interface_names() {
-        let base = Path::new("/sys/class/net").join(&name);
-        let mtu = read_trimmed(base.join("mtu"))
-            .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or(0);
-        // `operstate` is "up", "down", "unknown"… Loopback reports "unknown"
-        // while being perfectly up, so carrier is consulted too.
-        let operstate = read_trimmed(base.join("operstate")).unwrap_or_default();
-        let is_up = operstate == "up"
-            || (operstate == "unknown"
-                && read_trimmed(base.join("carrier")).as_deref() == Some("1"));
+        #[cfg(target_os = "macos")]
+        let (mtu, is_up) = links
+            .get(&name)
+            .map(|link| (link.mtu, link.is_up))
+            .unwrap_or_default();
+        #[cfg(not(target_os = "macos"))]
+        let (mtu, is_up) = sysfs_link(&name);
+        #[cfg(target_os = "macos")]
+        let kind = crate::macos::interface_kind(&name);
+        #[cfg(not(target_os = "macos"))]
+        let kind: Option<&str> = None;
         let (ip, prefix_length) = ipv4_for(&name).unwrap_or_default();
         found.push(NetworkInterface {
             ip,
             prefix_length,
             mtu,
             is_up,
-            r#type: classify_interface(&name).to_string(),
+            r#type: kind.unwrap_or(classify_interface(&name)).to_string(),
             name,
         });
     }
@@ -243,6 +284,21 @@ pub fn interfaces() -> (Vec<NetworkInterface>, Vec<String>) {
         }
     }
     (found, hcas.into_iter().collect())
+}
+
+/// An interface's MTU and whether its link is up, from sysfs.
+#[cfg(not(target_os = "macos"))]
+fn sysfs_link(name: &str) -> (u32, bool) {
+    let base = Path::new("/sys/class/net").join(name);
+    let mtu = read_trimmed(base.join("mtu"))
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
+    // `operstate` is "up", "down", "unknown"… Loopback reports "unknown"
+    // while being perfectly up, so carrier is consulted too.
+    let operstate = read_trimmed(base.join("operstate")).unwrap_or_default();
+    let is_up = operstate == "up"
+        || (operstate == "unknown" && read_trimmed(base.join("carrier")).as_deref() == Some("1"));
+    (mtu, is_up)
 }
 
 /// Every interface name this machine has, once each.
@@ -507,8 +563,18 @@ pub const FINGERPRINT_VERSION: u32 = 2;
 
 /// The v2 print: the permanent MAC addresses of this machine's physical NICs,
 /// and the board serial when there is one. Reads this machine.
+///
+/// A Mac is its serial number alone: its Thunderbolt ports carry addresses the
+/// system made up, and its Wi-Fi one can be private.
 pub fn fingerprint_v2() -> String {
-    composite_fingerprint_v2(&physical_permanent_macs(Path::new("/sys")), &board_serial())
+    #[cfg(target_os = "macos")]
+    {
+        composite_fingerprint_v2(&[], &crate::macos::hardware_id())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        composite_fingerprint_v2(&physical_permanent_macs(Path::new("/sys")), &board_serial())
+    }
 }
 
 /// The permanent MAC addresses of the physical NICs under `<sys>/class/net`,
@@ -1029,6 +1095,15 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
     let (interfaces, infiniband_interfaces) = interfaces();
     let cpus = cpu_count();
     let memory = memory_bytes();
+    // The two older prints were taken on a Mac before it had a machine id, and
+    // the ledger compares them exactly until it holds a v2 print. Feeding them
+    // one now would read an enrolled Mac as reimaged.
+    let printed_id = if cfg!(target_os = "macos") {
+        ""
+    } else {
+        machine_id.as_str()
+    };
+    let (gpu_kind, gpu_model, gpu_cores) = gpu();
     let (helper_staged_sha256, helper_staged_runs, helper_stage_reason) = helper_staged();
     NodeFacts {
         hostname: hostname(),
@@ -1041,8 +1116,11 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
         cpu_count: cpus,
         memory_bytes: memory,
         gpu_count: gpu_count(),
-        hardware_fingerprint: legacy_fingerprint(&interfaces, &machine_id, cpus, memory),
-        stable_fingerprint: fingerprint(&interfaces, &machine_id, cpus),
+        gpu_kind,
+        gpu_model,
+        gpu_cores,
+        hardware_fingerprint: legacy_fingerprint(&interfaces, printed_id, cpus, memory),
+        stable_fingerprint: fingerprint(&interfaces, printed_id, cpus),
         fingerprint_version: FINGERPRINT_VERSION,
         fingerprint_v2: fingerprint_v2(),
         interfaces,
@@ -1075,6 +1153,28 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
 /// this is called on every heartbeat, and a fact that forks a process on every
 /// beat is a fact that can hang the beat.
 fn gpu_count() -> u32 {
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::gpu().is_some().into()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        nvidia_gpu_count()
+    }
+}
+
+/// `(kind, model, cores)` of a GPU that is not NVIDIA's; empty on Linux, whose
+/// GPU the stats describe.
+fn gpu() -> (String, String, u32) {
+    #[cfg(target_os = "macos")]
+    if let Some(gpu) = crate::macos::gpu() {
+        return ("metal".to_string(), gpu.model, gpu.cores);
+    }
+    (String::new(), String::new(), 0)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn nvidia_gpu_count() -> u32 {
     let Ok(entries) = fs::read_dir("/proc/driver/nvidia/gpus") else {
         return 0;
     };

@@ -10,6 +10,8 @@ pub mod facts;
 pub mod helper_install;
 pub mod identity;
 pub mod install;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod proto;
 pub mod render;
 pub mod session;

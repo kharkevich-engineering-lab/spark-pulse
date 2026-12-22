@@ -411,3 +411,74 @@ mod v2 {
         );
     }
 }
+
+// ── What each system reports ────────────────────────────────────────────────
+
+fn collected() -> spark_pulse_agent::proto::NodeFacts {
+    spark_pulse_agent::facts::collect(String::new(), Default::default())
+}
+
+/// The Linux readings, against the files they come from: the Mac's own readings
+/// (#517) must not have moved one of them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_linux_node_still_reports_what_its_files_say() {
+    let read = |path: &str| {
+        std::fs::read_to_string(path)
+            .map(|text| text.trim().to_string())
+            .unwrap_or_default()
+    };
+    let facts = collected();
+    assert!(facts.platform.starts_with("linux/"), "{}", facts.platform);
+    assert_eq!(facts.boot_id, read("/proc/sys/kernel/random/boot_id"));
+    assert_eq!(facts.machine_id, read("/etc/machine-id"));
+    assert_eq!(
+        (
+            facts.gpu_kind.as_str(),
+            facts.gpu_model.as_str(),
+            facts.gpu_cores
+        ),
+        ("", "", 0)
+    );
+    let loopback = facts.interfaces.iter().find(|i| i.name == "lo").unwrap();
+    assert_eq!(loopback.mtu.to_string(), read("/sys/class/net/lo/mtu"));
+    assert_eq!(loopback.r#type, "loopback");
+    // The older prints still hash the machine id.
+    assert_eq!(
+        facts.stable_fingerprint,
+        fingerprint(&facts.interfaces, &facts.machine_id, facts.cpu_count)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_reports_itself_and_nothing_of_linux() {
+    let facts = collected();
+    assert_eq!(facts.platform, "darwin/arm64");
+    assert!(facts.os_release.starts_with("macOS "));
+    assert!(!facts.boot_id.is_empty() && !facts.machine_id.is_empty());
+    assert!(facts.memory_bytes >= 1 << 30);
+    assert!(facts.roce_links.is_empty());
+    assert!(facts.infiniband_interfaces.is_empty());
+    assert_eq!(facts.gpu_count == 1, facts.gpu_kind == "metal");
+    let loopback = facts.interfaces.iter().find(|i| i.name == "lo0").unwrap();
+    assert_eq!(
+        (loopback.r#type.as_str(), loopback.is_up),
+        ("loopback", true)
+    );
+}
+
+/// A Mac that already hosts a control plane has its older print in the ledger,
+/// taken when no machine id was read. It must not move with the upgrade.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_enrolled_macs_older_print_does_not_move() {
+    let facts = collected();
+    let names = identifying_names(&facts.interfaces);
+    assert_eq!(
+        facts.stable_fingerprint,
+        composite_fingerprint(&names, "", facts.cpu_count)
+    );
+    assert_eq!(facts.fingerprint_v2, collected().fingerprint_v2);
+    assert_eq!(facts.fingerprint_v2.len(), 64);
+}
