@@ -176,25 +176,36 @@ class EngineVerification(BaseModel):
 ARTIFACT_PLATFORMS = frozenset({"darwin/arm64"})
 
 
-class EngineArtifact(BaseModel):
-    """An engine as a program to download, for a node that runs no container.
+#: The agent's name for the language model macOS ships (``apple_model.rs``).
+APPLE_MODEL = "apple-model"
 
-    What the agent's ``FetchArtifact`` takes, held to the rules it holds it to
+#: The ``runtime.model_arg`` of an engine that has its model in it.
+NO_MODEL_ARG = "none"
+
+
+class EngineArtifact(BaseModel):
+    """An engine as a program, for a node that runs no container.
+
+    An ``archive`` is downloaded. A ``system`` one is part of the node's own
+    system, served by the agent: ``entry`` names it, and there is nothing to
+    fetch (#562).
+
+    An archive is held to the rules the agent's ``FetchArtifact`` holds it to
     (``agent/src/executor/artifacts.rs``), so an index cannot name a build a
     node would then refuse.
     """
 
     model_config = ConfigDict(extra="allow")
 
-    #: A gzipped tar. The one kind there is.
-    kind: Literal["archive"] = "archive"
+    #: ``archive`` is a gzipped tar.
+    kind: Literal["archive", "system"] = "archive"
     #: Without a login in it: the URL is shown by the API.
-    url: str = Field(pattern=r"^https://[^\s/@]+/\S+$")
+    url: str = Field(default="", pattern=r"^(https://[^\s/@]+/\S+)?$")
     #: Of the archive, lower-case hex.
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    sha256: str = Field(default="", pattern=r"^([0-9a-f]{64})?$")
     #: Of the archive, in bytes.
-    size: int = Field(gt=0)
-    #: The program's path inside the archive.
+    size: int = Field(default=0, ge=0)
+    #: The program's path inside the archive, or the system's name for it.
     entry: str
 
     @field_validator("entry")
@@ -203,6 +214,17 @@ class EngineArtifact(BaseModel):
         if any(part in ("", ".", "..") for part in value.split("/")):
             raise ValueError("not a path inside the archive")
         return value
+
+    @model_validator(mode="after")
+    def _whole(self) -> EngineArtifact:
+        fetched = (self.url, self.sha256, self.size)
+        if self.kind == "archive" and not all(fetched):
+            raise ValueError("an archive needs its url, sha256 and size")
+        if self.kind == "system" and (any(fetched) or self.entry != APPLE_MODEL):
+            raise ValueError(
+                "a system engine is one the agent knows, and is not fetched"
+            )
+        return self
 
 
 class EngineSpec(BaseModel):

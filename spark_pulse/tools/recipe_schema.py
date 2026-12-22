@@ -324,6 +324,8 @@ class RecipeV2(BaseModel):
     recipe_version: str = "2"
     name: str
     model: str
+    #: Set by ``model: none``, never written.
+    own_model: bool = Field(default=False, exclude=True)
     description: str = ""
     engine: str | None = None
     #: The engine variant the recipe pins, written ``engine: sglang/inkling-2-mini``
@@ -368,6 +370,10 @@ class RecipeV2(BaseModel):
                     "keep_after_start: name at least one pattern, or leave the "
                     "key out to keep every file of the model"
                 )
+            # Written out, so that a model somebody forgot is still an error.
+            if data.get("model") == NO_MODEL:
+                data["model"] = ""
+                data["own_model"] = True
             engine = data.get("engine")
             if isinstance(engine, str) and "/" in engine:
                 name, _, variant = engine.partition("/")
@@ -473,6 +479,9 @@ def _parse_yaml(text: str, label: str | None) -> Any:
             [RecipeError(path="", message=f"invalid YAML: {exc}")], label
         ) from exc
 
+
+#: ``model: none``: the engine has its model in it (#562).
+NO_MODEL = "none"
 
 _V1_REQUIRED = ("name", "container", "command")
 _V2_REQUIRED = ("name", "model")

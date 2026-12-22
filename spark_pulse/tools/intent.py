@@ -262,7 +262,11 @@ def resolve_intent(
 
     artifact = _mac_build(engine_obj, recipe_id, recipe, node_list)
     if artifact is not None:
-        image_ref = f"{artifact['url']}#sha256={artifact['sha256']}"
+        image_ref = (
+            f"macOS:{artifact['entry']}"
+            if artifact["kind"] == "system"
+            else f"{artifact['url']}#sha256={artifact['sha256']}"
+        )
     else:
         engine_obj, engine_name, resolved_variant, image_ref = _resolve_image(
             registry,
