@@ -445,14 +445,16 @@ async def _diagnose_core(
         facts = connection.facts if connection is not None else None
         # The helper is read first: what it serves is an input to the privilege
         # check, which stops calling a drop-in it covers a gap.
-        inventory["helper"] = await _check_helper(
-            server,
-            node_id,
-            entry,
-            report,
-            facts=facts,
-            ssh=access is not None,
-        )
+        # A Mac has none.
+        if not on_mac:
+            inventory["helper"] = await _check_helper(
+                server,
+                node_id,
+                entry,
+                report,
+                facts=facts,
+                ssh=access is not None,
+            )
         unanswered, reads = await _check_catalogue(
             entry,
             report,
@@ -461,7 +463,7 @@ async def _diagnose_core(
             system=system,
             fabric=fabric,
             skip_fabric=bool(fabric_error),
-            helper_capabilities=_helper_capabilities(inventory["helper"], facts),
+            helper_capabilities=_helper_capabilities(inventory.get("helper"), facts),
             tunings=tunings,
             stored_xids=lambda: _stored_xids(_events_node_id(node_id)),
         )
