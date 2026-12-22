@@ -23,7 +23,7 @@ hoc, which arm64 macOS needs to run a binary at all. That is enough for the join
 command and the SSH install, which never mark a file as quarantined. With these
 repository secrets it is signed with the owner's Developer ID under the hardened
 runtime and notarized instead, which a browser download needs; a submission Apple
-does not accept then fails the release:
+does not accept then fails the release, and so does setting only some of them:
 
 | Secret | What it is |
 |---|---|
@@ -38,9 +38,9 @@ does not accept then fails the release:
 `scripts/check-darwin-agent.sh` checks both kinds.
 
 All three agent binaries are required: `release.sh` stops when one is missing,
-because the wheel would install and then fail to enrol a node of that kind. The helper is not, yet: a missing helper is a warning in the
-log and the wheel ships without it, until signing and its guard land (#299,
-#300).
+because the wheel would install and then fail to enrol a node of that kind. The
+helper is not, yet: a missing helper is a warning in the log and the wheel ships
+without it, until signing and its guard land (#299, #300).
 
 ## Verifying a binary by hand
 

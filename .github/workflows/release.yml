@@ -156,8 +156,25 @@ jobs:
       attestations: write
     env:
       BINARY: spark_pulse/agent/bin/spark-pulse-agent-aarch64-apple-darwin
-      HAS_SIGNING: ${{ secrets.MACOS_CERTIFICATE_P12 != '' && secrets.MACOS_NOTARY_KEY != '' }}
+      # Any one of them set means signing is wanted; the next step wants the rest.
+      HAS_SIGNING: ${{ secrets.MACOS_CERTIFICATE_P12 != '' || secrets.MACOS_NOTARY_KEY != '' || secrets.MACOS_SIGNING_IDENTITY != '' || secrets.MACOS_TEAM_ID != '' }}
     steps:
+      - name: Check the signing secrets are complete
+        if: env.HAS_SIGNING == 'true'
+        env:
+          MISSING: >-
+            ${{ secrets.MACOS_CERTIFICATE_P12 == '' && 'MACOS_CERTIFICATE_P12' || '' }}
+            ${{ secrets.MACOS_CERTIFICATE_PASSWORD == '' && 'MACOS_CERTIFICATE_PASSWORD' || '' }}
+            ${{ secrets.MACOS_SIGNING_IDENTITY == '' && 'MACOS_SIGNING_IDENTITY' || '' }}
+            ${{ secrets.MACOS_TEAM_ID == '' && 'MACOS_TEAM_ID' || '' }}
+            ${{ secrets.MACOS_NOTARY_KEY == '' && 'MACOS_NOTARY_KEY' || '' }}
+            ${{ secrets.MACOS_NOTARY_KEY_ID == '' && 'MACOS_NOTARY_KEY_ID' || '' }}
+            ${{ secrets.MACOS_NOTARY_ISSUER == '' && 'MACOS_NOTARY_ISSUER' || '' }}
+        run: |
+          if [ -n "${MISSING//[[:space:]]/}" ]; then
+            echo "macOS signing is only partly configured; missing: $MISSING" >&2
+            exit 1
+          fi
       - name: Checkout
         uses: actions/checkout@v6
       - name: Install Rust
@@ -191,10 +208,7 @@ jobs:
           REQUIRE_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
         run: |
           set -euo pipefail
-          if [ "$HAS_SIGNING" = true ]; then
-            test -n "$CODESIGN_IDENTITY" && test -n "$REQUIRE_TEAM_ID" ||
-              { echo "MACOS_SIGNING_IDENTITY and MACOS_TEAM_ID must be set too" >&2; exit 1; }
-          else
+          if [ "$HAS_SIGNING" != true ]; then
             unset CODESIGN_IDENTITY REQUIRE_TEAM_ID
             echo "::notice::no macOS signing secrets; the Mac's agent is signed ad hoc"
           fi

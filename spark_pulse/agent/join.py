@@ -456,9 +456,10 @@ _WORKDIR = (
 )
 
 #: What ``uname -s``/``uname -m`` say on each target. The system is asked too:
-#: an Apple Silicon Mac says ``arm64``, as some Linux machines do.
+#: an Apple Silicon Mac says ``arm64``, as some Linux machines do. The Mac's own
+#: target is left out until its agent can install itself (#520), so the command
+#: refuses there instead of failing halfway.
 _PLATFORMS_OF = {
     "aarch64-unknown-linux-musl": ("Linux/aarch64", "Linux/arm64"),
     "x86_64-unknown-linux-musl": ("Linux/x86_64", "Linux/amd64"),
-    "aarch64-apple-darwin": ("Darwin/arm64",),
 }
