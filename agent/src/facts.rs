@@ -1091,6 +1091,9 @@ pub const CAPABILITIES: &[&str] = &[
     "peer_pull",
     // `PruneSnapshot`: cut one revision down to a list of kept files.
     "prune_snapshot",
+    // `RunNative` and the ops beside it (#524).
+    #[cfg(target_os = "macos")]
+    "native_runs",
 ];
 
 /// Describe this machine. Never fails.

@@ -32,6 +32,7 @@ pub mod images;
 pub mod labels;
 pub mod libpod;
 pub mod memory;
+pub mod native;
 pub mod outbound;
 pub mod peer;
 pub mod processes;
@@ -797,7 +798,47 @@ impl Executor {
             if let Some(what) = linux_only(&op) {
                 return failure(id, UNSUPPORTED, not_on_a_mac(what));
             }
+        } else if mac_only(&op) {
+            return failure(
+                id,
+                UNSUPPORTED,
+                "running an engine outside a container needs macOS",
+            );
         }
+        // Asked of launchd, so before the daemon is looked for.
+        let op = match op {
+            Op::RunNative(req) => {
+                let info = attempt!(blocking!(
+                    native::Jobs::of_this_user().and_then(|jobs| native::run(&jobs, req))
+                ));
+                return ok!(Outcome::Container(ContainerRef {
+                    found: true,
+                    container: Some(info),
+                }));
+            }
+            Op::StopNative(req) => {
+                let jobs = attempt!(native::Jobs::of_this_user());
+                let value = blocking!(native::stop(&jobs, &req.name));
+                return ok!(Outcome::Boolean(crate::proto::BoolValue { value }));
+            }
+            Op::GetNativeStatus(req) => {
+                let jobs = attempt!(native::Jobs::of_this_user());
+                let status = blocking!(native::status(&jobs, &req.name));
+                return ok!(Outcome::Status(status));
+            }
+            Op::GetNativeLogs(req) => {
+                let jobs = attempt!(native::Jobs::of_this_user());
+                let value = attempt!(blocking!(native::logs(&jobs, &req.name, req.tail)));
+                return ok!(Outcome::Text(StringValue { value }));
+            }
+            Op::ListNative(req) => {
+                let jobs = attempt!(native::Jobs::of_this_user());
+                let wanted: BTreeMap<String, String> = req.labels.into_iter().collect();
+                let containers = attempt!(blocking!(native::list(&jobs, &wanted)));
+                return ok!(Outcome::Containers(ContainerList { containers }));
+            }
+            other => other,
+        };
 
         let docker = match self.docker() {
             Ok(docker) => docker,
@@ -1111,6 +1152,11 @@ impl Executor {
                 let found = attempt!(containers::by_recipe(docker, &req.recipe).await);
                 ok!(Outcome::Containers(ContainerList { containers: found }))
             }
+            Op::RunNative(_)
+            | Op::StopNative(_)
+            | Op::GetNativeStatus(_)
+            | Op::GetNativeLogs(_)
+            | Op::ListNative(_) => failure(id, "NativeRuntimeError", "answered before this"),
             Op::ImageExists(req) => {
                 let present = images::image_exists(docker, &req.r#ref).await;
                 ok!(Outcome::Boolean(crate::proto::BoolValue { value: present }))
@@ -1206,6 +1252,19 @@ fn linux_only(op: &command::Op) -> Option<&'static str> {
     }
 }
 
+/// Whether `op` is one of a Mac's own runs. Pure.
+fn mac_only(op: &command::Op) -> bool {
+    use command::Op;
+    matches!(
+        op,
+        Op::RunNative(_)
+            | Op::StopNative(_)
+            | Op::GetNativeStatus(_)
+            | Op::GetNativeLogs(_)
+            | Op::ListNative(_)
+    )
+}
+
 /// A definite failure, which is a *reachable* node saying no.
 pub fn failure(id: String, kind: &str, message: impl Into<String>) -> CommandResult {
     CommandResult {
@@ -1233,5 +1292,7 @@ mod tests {
         assert!(linux_only(&Op::GetHelperStatus(Default::default())).is_some());
         assert_eq!(linux_only(&Op::GetNodeStats(Default::default())), None);
         assert_eq!(linux_only(&Op::ListSnapshot(Default::default())), None);
+        assert!(mac_only(&Op::RunNative(Default::default())));
+        assert!(!mac_only(&Op::RunContainer(Default::default())));
     }
 }
