@@ -656,6 +656,41 @@ BENCHY_DEFAULTS: dict[str, Any] = {
 }
 
 
+def _tokenizer_repo(model: str) -> str:
+    """The repository to load the tokenizer from when the model's own has none.
+
+    A GGUF repository often carries the weights alone, since the engine reads
+    the tokenizer inside the file. llama-benchy then builds an empty one from
+    ``config.json`` and dies dividing by zero, so it is pointed at the model
+    the repository says it was made from. Empty when the model's own will do,
+    or when the hub does not say.
+    """
+    if "/" not in model:
+        return ""
+    try:
+        from huggingface_hub import HfApi  # noqa: PLC0415
+
+        from spark_pulse.config import config  # noqa: PLC0415
+
+        info = HfApi(token=config.hf_token or None).model_info(model, timeout=10)
+        names = {
+            str(getattr(f, "rfilename", "")).lower()
+            for f in getattr(info, "siblings", None) or []
+        }
+        if not any(n.endswith(".gguf") for n in names) or names & {
+            "tokenizer.json",
+            "tokenizer_config.json",
+        }:
+            return ""
+        base = getattr(getattr(info, "card_data", None), "base_model", None)
+        if isinstance(base, (list, tuple)):
+            base = base[0] if base else ""
+        return str(base or "").strip()
+    except Exception as exc:  # noqa: BLE001 — without it the tool decides alone
+        logger.info("No tokenizer repository for %s: %s", model, exc)
+        return ""
+
+
 def _benchy_command(base_url: str, out_path: str, params: dict) -> list[str]:
     """The ``llama-benchy`` invocation for one run.
 
@@ -705,6 +740,9 @@ def _benchy_command(base_url: str, out_path: str, params: dict) -> list[str]:
         served = str(params.get("served_model") or "").strip()
         if served and served != model:
             cmd += ["--served-model-name", served]
+        tokenizer = str(params.get("tokenizer") or "").strip()
+        if tokenizer:
+            cmd += ["--tokenizer", tokenizer]
     return cmd
 
 
@@ -2396,6 +2434,8 @@ def _run_llama_benchy(record: dict, params: dict) -> dict:
     run_params = dict(params)
     run_params.setdefault("model", deployment.get("model") or "")
     run_params.setdefault("served_model", deployment.get("served_model") or "")
+    if not run_params.get("tokenizer"):
+        run_params["tokenizer"] = _tokenizer_repo(str(run_params["model"]))
 
     fd, out_path = tempfile.mkstemp(prefix="spark-pulse-benchy-", suffix=".json")
     os.close(fd)

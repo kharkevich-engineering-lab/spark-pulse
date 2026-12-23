@@ -235,6 +235,8 @@ def benchy_run(monkeypatch, benchy):
         benchy()  # the import that checks the package is installed succeeds
         fake = _FakeBenchyRun(**kw)
         monkeypatch.setattr(benchmarking.subprocess, "run", fake)
+        # No test asks the hub.
+        monkeypatch.setattr(benchmarking, "_tokenizer_repo", lambda model: "")
         return fake
 
     return _install
@@ -251,6 +253,57 @@ def _argv_list(cmd: list[str], flag: str) -> list[str]:
             break
         out.append(item)
     return out
+
+
+class TestTokenizerRepo:
+    """A GGUF repository with no tokenizer broke every benchmark of its runs."""
+
+    @staticmethod
+    def _hub(monkeypatch, files, base):
+        from types import SimpleNamespace
+
+        import huggingface_hub
+
+        info = SimpleNamespace(
+            siblings=[SimpleNamespace(rfilename=f) for f in files],
+            card_data=SimpleNamespace(base_model=base),
+        )
+        monkeypatch.setattr(
+            huggingface_hub.HfApi, "model_info", lambda self, *a, **k: info
+        )
+
+    @pytest.mark.parametrize(
+        ("files", "base", "expected"),
+        [
+            (["m-Q4_K_M.gguf", "config.json"], "org/base", "org/base"),
+            (["m-Q4_K_M.gguf"], ["org/base", "org/other"], "org/base"),
+            (["m-Q4_K_M.gguf"], None, ""),
+            (["m-Q4_K_M.gguf", "tokenizer.json"], "org/base", ""),
+            (["model.safetensors"], "org/base", ""),
+        ],
+    )
+    def test_a_gguf_repository_without_one_names_its_base(
+        self, monkeypatch, files, base, expected
+    ):
+        self._hub(monkeypatch, files, base)
+        assert benchmarking._tokenizer_repo("org/m-GGUF") == expected
+
+    def test_a_hub_that_does_not_answer_leaves_it_to_the_tool(self, monkeypatch):
+        import huggingface_hub
+
+        def refuse(self, *a, **k):
+            raise OSError("offline")
+
+        monkeypatch.setattr(huggingface_hub.HfApi, "model_info", refuse)
+        assert benchmarking._tokenizer_repo("org/m-GGUF") == ""
+
+    def test_the_tool_is_given_it(self):
+        params = {"model": "org/m-GGUF", "tokenizer": "org/base"}
+        cmd = benchmarking._benchy_command("http://x/v1", "/tmp/o.json", params)
+        assert _argv_value(cmd, "--model") == "org/m-GGUF"
+        assert _argv_value(cmd, "--tokenizer") == "org/base"
+        cmd = benchmarking._benchy_command("http://x/v1", "/tmp/o", {"model": "a/b"})
+        assert "--tokenizer" not in cmd
 
 
 # ── create_benchmark ─────────────────────────────────────────────────────────
