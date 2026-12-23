@@ -427,8 +427,7 @@ export default function NodeDetailPage() {
             <Section
               title={t("helper.title")}
               actions={
-                helper &&
-                helper.applicable !== false && (
+                helper && (
                   <Button size="sm" icon={Wrench} onClick={() => setInstallingHelper(true)}>
                     {t(helperNeedsInstall(helper) ? "helper.install.install" : "helper.install.reinstall")}
                   </Button>

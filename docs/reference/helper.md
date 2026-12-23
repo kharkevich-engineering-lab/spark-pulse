@@ -132,7 +132,7 @@ This table is generated from the catalogue (`spark_pulse/agent/helper_registry.a
 
 A Mac's helper runs one unit, `actions`, at `/var/run/spark-pulse-actions/actions.sock`. It has actions of its own, and offers none of the above but `Hello` and `Ping`. They need no Linux capabilities. `SetGpuWiredLimit` changes `iogpu.wired_limit_mb` and `SetServingPower` turns sleep off on mains power (`pmset -c sleep 0`). It takes no number of minutes, because a Mac left idle for longer than that sleeps the moment it is set.
 
-`sudo spark-pulse-agent install-helper` installs it there too, as one LaunchDaemon, `/Library/LaunchDaemons/com.sparkpulse.helper.actions.plist`, whose socket only the agent's user can open. The files, checks and rollback are the ones above. A Mac that joins with `--helper` installs it when `sudo` works without a password and the release carries a Mac helper; otherwise it joins without it and says so. Installing from the browser and updating over the stream are for Linux nodes: on a Mac, run `install-helper` again.
+`sudo spark-pulse-agent install-helper` installs it there too, as one LaunchDaemon, `/Library/LaunchDaemons/com.sparkpulse.helper.actions.plist`, whose socket only the agent's user can open. The files, checks and rollback are the ones above. A Mac that joins with `--helper` installs it when `sudo` works without a password and the release carries a Mac helper; otherwise it joins without it and says so. The node page's **Install** and **Reinstall** do the same over SSH. Updating over the stream is for Linux nodes: on a Mac, reinstall it.
 
 | Request | Capability name | Unit | Writes | Disruptive |
 |---|---|---|---|---|

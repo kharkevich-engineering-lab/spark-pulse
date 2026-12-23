@@ -1896,7 +1896,6 @@
   },
   "helper": {
     "title": "Helper",
-    "linuxOnly": "The helper runs on Linux only.",
     "unit": {
       "serve": "Serve · reads and events",
       "actions": "Actions · root changes",
@@ -1911,6 +1910,7 @@
       "unknown": "Not read"
     },
     "loses": {
+      "mac": "Without it this Mac gives up the GPU memory limit and the sleep setting.",
       "serve": "Without it this node gives up eBPF events and the privileged reads behind the memory and kernel checks.",
       "actions": "Without it this node gives up memory compaction through the helper and the root repairs.",
       "caches": "Without it this node cannot give the engine caches back to the operator through the helper."

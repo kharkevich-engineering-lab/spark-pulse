@@ -1992,11 +1992,9 @@ export interface HelperUnit {
   currency?: "current" | "out_of_date" | "newer" | "unreported" | "";
 }
 
-/** `GET /api/nodes/{id}/helper`: both units, each on its own. */
+/** `GET /api/nodes/{id}/helper`: each unit on its own. A Mac has only `ACTIONS`. */
 export interface NodeHelper {
   units: HelperUnit[];
   /** Why the units read UNKNOWN, when they do. */
   reason: string;
-  /** False on a Mac, which has no helper to install. Absent from an older server. */
-  applicable?: boolean;
 }

@@ -44,7 +44,7 @@ const LOSES: Record<HelperUnit["unit"], string> = {
 };
 
 export interface HelperChipProps {
-  node: Pick<ClusterNode, "id">;
+  node: Pick<ClusterNode, "id" | "platform">;
   /** `null` while the read is in flight. */
   helper: NodeHelper | null;
   error?: string | null;
@@ -57,8 +57,7 @@ export default function HelperChip({ node, helper, error }: HelperChipProps) {
     return error ? <ErrorLine>{t("helper.failed", { error })}</ErrorLine> : <Spinner size="sm" label={t("common.loading")} />;
   }
 
-  if (helper.applicable === false) return <p className="text-[12.5px] text-muted">{t("helper.linuxOnly")}</p>;
-
+  const isMac = (node.platform ?? "").startsWith("darwin/");
   return (
     <div data-testid={`node-helper-${node.id}`} className="space-y-2 text-[12.5px]">
       <ErrorLine>{error ? t("helper.failed", { error }) : null}</ErrorLine>
@@ -74,7 +73,7 @@ export default function HelperChip({ node, helper, error }: HelperChipProps) {
           </p>
           {unit.state === "RUNNING" && unit.currency === "out_of_date" && <p className="text-warn">{t("helper.outOfDate")}</p>}
           {unit.state === "RUNNING" && unit.currency === "newer" && <p className="text-muted">{t("helper.newer")}</p>}
-          {unit.state !== "RUNNING" && unit.state !== "UNKNOWN" && <p className="text-muted">{t(LOSES[unit.unit])}</p>}
+          {unit.state !== "RUNNING" && unit.state !== "UNKNOWN" && <p className="text-muted">{t(isMac ? "helper.loses.mac" : LOSES[unit.unit])}</p>}
         </div>
       ))}
       {helper.reason && <p className="text-muted">{helper.reason}</p>}

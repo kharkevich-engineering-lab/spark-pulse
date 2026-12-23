@@ -2764,6 +2764,7 @@ class _SimulatedHelperInstaller:
     VERSION = "/etc/spark-pulse/helper.version"
     UNIT_DIR = "/etc/systemd/system"
     STAGE = "/var/lib/spark-pulse/helper-stage"
+    MAC_JOB = "com.sparkpulse.helper.actions.plist"
 
     version = ""
     sha256 = ""
@@ -2771,6 +2772,9 @@ class _SimulatedHelperInstaller:
     def __init__(self, node, user, session, argv):
         self.node, self.user, self.session = node, user, session
         self.values = {"--agent-user": "", "--bundle": "", "--bundle-sha256": ""}
+        self.mac = node.system == "Darwin"
+        if self.mac:
+            self.UNIT_DIR = "/Library/LaunchDaemons"
         self.force = "--force" in argv
         self.dry_run = "--dry-run" in argv
         for index, item in enumerate(argv):
@@ -2786,6 +2790,21 @@ class _SimulatedHelperInstaller:
             raise RuntimeError(f"{why}: {done.stderr.strip()}")
         self.steps.append(why)
         return done
+
+    async def _activate(self, sockets: list[str], services: list[str]) -> None:
+        await self._root("reload systemd", "systemctl", "daemon-reload")
+        await self._root(
+            "enable and start the helper sockets",
+            "systemctl", "enable", "--now", *sockets,
+        )  # fmt: skip
+        await self._root(
+            "stop the helper sockets and services so activation restarts them",
+            "systemctl", "stop", *sockets, *services,
+        )  # fmt: skip
+        await self._root(
+            "start the helper sockets onto what changed",
+            "systemctl", "start", *sockets,
+        )  # fmt: skip
 
     def _report(self, status: str, reason: str = "", **extra) -> RunResult:
         report = {
@@ -2860,7 +2879,9 @@ class _SimulatedHelperInstaller:
             for n, raw in parts.items()
             if n.endswith((".socket.in", ".service.in"))
         }
-        sockets = sorted(n for n in units if n.endswith(".socket"))
+        if self.mac:  # one job, which holds its own socket
+            units = {self.MAC_JOB: f"actions, answering uid {uid}\n"}
+        sockets = sorted(n for n in units if n.endswith((".socket", ".plist")))
         services = sorted(n for n in units if n.endswith(".service"))
         config = fill(parts["helper/helper.toml.in"])
         versioned_name = f"spark-pulse-helper-{self.sha256[:12]}"
@@ -2956,7 +2977,7 @@ class _SimulatedHelperInstaller:
             (made / "helper.toml").write_text(config)
             for unit_name, text in units.items():
                 (made / unit_name).write_text(text)
-            root = ("-o", "root", "-g", "root")
+            root = ("-o", "root", "-g", "wheel" if self.mac else "root")
             versioned = f"/usr/local/lib/spark-pulse/{versioned_name}"
             await self._root(
                 "create the root-owned helper directories",
@@ -3002,19 +3023,12 @@ class _SimulatedHelperInstaller:
                 "create the agent's staging directory",
                 "install", "-d", "-m", "0700", "-o", name, "-g", group, self.STAGE,
             )  # fmt: skip
-            await self._root("reload systemd", "systemctl", "daemon-reload")
-            await self._root(
-                "enable and start the helper sockets",
-                "systemctl", "enable", "--now", *sockets,
-            )  # fmt: skip
-            await self._root(
-                "stop the helper sockets and services so activation restarts them",
-                "systemctl", "stop", *sockets, *services,
-            )  # fmt: skip
-            await self._root(
-                "start the helper sockets onto what changed",
-                "systemctl", "start", *sockets,
-            )  # fmt: skip
+            if self.mac:
+                job = node.units.setdefault(self.MAC_JOB, UnitState(self.MAC_JOB))
+                job.enabled = job.active = True
+                self.steps.append("load the helper's job")
+            else:
+                await self._activate(sockets, services)
             directory = node.path("/usr/local/lib/spark-pulse", "root")
             for entry in directory.iterdir():
                 if re.fullmatch(
