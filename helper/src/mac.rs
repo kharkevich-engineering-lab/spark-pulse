@@ -21,7 +21,6 @@ const KEEP_MB: u64 = 3 * 1024;
 const KEEP_SHARE: u64 = 8;
 /// A limit under half the memory would be below macOS's own choice.
 const LEAST_SHARE: u64 = 2;
-const LONGEST_SLEEP_MINUTES: u32 = 180;
 
 #[derive(Debug, Clone)]
 pub struct MacEnv {
@@ -247,20 +246,14 @@ impl Action for SetServingPower {
         there(&env.mac.pmset)
     }
 
-    fn validate(req: &Self::Req) -> Result<(), String> {
-        if req.sleep_minutes > LONGEST_SLEEP_MINUTES {
-            return Err(format!(
-                "sleep_minutes must be 0 to {LONGEST_SLEEP_MINUTES}, not {}",
-                req.sleep_minutes
-            ));
-        }
+    fn validate(_req: &Self::Req) -> Result<(), String> {
         Ok(())
     }
 
-    fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
+    fn run(_req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
         let previous = read_sleep(env).map_err(failed)?;
-        let minutes = req.sleep_minutes.to_string();
-        run_bounded(&env.mac.pmset, &["-c", "sleep", &minutes], STEP).map_err(failed)?;
+        // Only ever 0: any other number puts an idle Mac to sleep at once.
+        run_bounded(&env.mac.pmset, &["-c", "sleep", "0"], STEP).map_err(failed)?;
         Ok(proto::ServingPowerSet {
             sleep_minutes: read_sleep(env).map_err(failed)?,
             previous_sleep_minutes: previous,
@@ -268,7 +261,7 @@ impl Action for SetServingPower {
     }
 
     fn sample() -> Self::Req {
-        proto::SetServingPower { sleep_minutes: 0 }
+        proto::SetServingPower {}
     }
 
     fn dry_run(_req: &Self::Req, env: &Env) -> Result<(), String> {
@@ -323,12 +316,27 @@ mod tests {
         assert_eq!(mains_sleep_minutes(""), None);
     }
 
+    /// Any other number put an idle Mac mini to sleep the moment it was set.
     #[test]
-    fn a_sleep_beyond_the_bound_is_refused() {
-        let ask = |sleep_minutes| {
-            SetServingPower::validate(&proto::SetServingPower { sleep_minutes }).is_ok()
-        };
-        assert!(ask(0) && ask(180) && !ask(181));
+    fn sleep_is_only_ever_turned_off() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (tool, set) = (dir.path().join("pmset"), dir.path().join("set"));
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = -g ] || echo \"$@\" > {0}\n\
+             if [ -e {0} ]; then n=0; else n=5; fi\n\
+             printf 'AC Power:\\n sleep %s\\n' $n\n",
+            set.display()
+        );
+        std::fs::write(&tool, script).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut env = Env::default();
+        env.mac.pmset = tool;
+        let done = SetServingPower::run(&proto::SetServingPower {}, &env)
+            .ok()
+            .unwrap();
+        assert_eq!((done.sleep_minutes, done.previous_sleep_minutes), (0, 5));
+        assert_eq!(std::fs::read_to_string(set).unwrap(), "-c sleep 0\n");
     }
 
     #[test]

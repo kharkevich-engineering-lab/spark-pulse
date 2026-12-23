@@ -679,12 +679,7 @@ def _purge_caches(request: Any, node: Any) -> Any:
 
 @simulated_action("SetServingPower")
 def _set_serving_power(request: Any, node: Any) -> Any:
-    if request.sleep_minutes > 180:
-        return _failure(
-            helper_pb2.INVALID_ARGUMENT,
-            f"sleep_minutes must be 0 to 180, not {request.sleep_minutes}",
-        )
-    return helper_pb2.ServingPowerSet(sleep_minutes=request.sleep_minutes)
+    return helper_pb2.ServingPowerSet(sleep_minutes=0)
 
 
 @simulated_action("SetKernelCmdlineSnippet")
