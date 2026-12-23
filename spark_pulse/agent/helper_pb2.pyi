@@ -512,10 +512,8 @@ class CachesPurged(_message.Message):
     def __init__(self) -> None: ...
 
 class SetServingPower(_message.Message):
-    __slots__ = ("sleep_minutes",)
-    SLEEP_MINUTES_FIELD_NUMBER: _ClassVar[int]
-    sleep_minutes: int
-    def __init__(self, sleep_minutes: _Optional[int] = ...) -> None: ...
+    __slots__ = ()
+    def __init__(self) -> None: ...
 
 class ServingPowerSet(_message.Message):
     __slots__ = ("sleep_minutes", "previous_sleep_minutes")

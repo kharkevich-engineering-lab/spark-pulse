@@ -641,8 +641,9 @@ message PurgeCaches {
 
 message CachesPurged {}
 
-// Idle minutes before a Mac on mains power sleeps (`pmset -c sleep`). macOS
-// keeps it across a reboot.
+// Stop a Mac on mains power from sleeping by itself (`pmset -c sleep 0`). macOS
+// keeps it across a reboot. It takes no number of minutes: a Mac nobody has
+// touched for longer than that goes to sleep the moment it is set.
 message SetServingPower {
   option (action) = {
     capability: "action.set_serving_power"
@@ -650,14 +651,12 @@ message SetServingPower {
     disruptive: false
     platform: DARWIN
   };
-  // 0 is never.
-  uint32 sleep_minutes = 1;
 }
 
 message ServingPowerSet {
-  // As read back after the change.
+  // As read back after the change: 0 is never.
   uint32 sleep_minutes = 1;
-  // What it was before: send it back to undo the change.
+  // What it was before, to tell the operator.
   uint32 previous_sleep_minutes = 2;
 }
 
