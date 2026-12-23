@@ -567,7 +567,7 @@
       "passphraseNote": "Seulement si la clé est chiffrée.",
       "controlPlaneKeyNote": "Pour un nœud dont authorized_keys contient déjà la clé publique de ce plan de contrôle — une réinstallation, ou une clé copiée à la main.",
       "sudoPassword": "Mot de passe sudo",
-      "sudoNote": "Utilisé seulement si le nœud a besoin d'une élévation, par exemple pour activer le linger ou une unité système. Laisser vide si sudo n'en demande pas.",
+      "sudoNote": "Utilisé seulement pour ce qui demande root, comme installer l'assistant. Laisser vide si sudo n'en demande pas.",
       "checkHostKey": "Vérifier la clé d'hôte",
       "checking": "Demande de la clé d'hôte au nœud…",
       "hostKey": "Clé d'hôte",

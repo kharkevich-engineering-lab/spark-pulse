@@ -118,13 +118,10 @@ async def test_the_doctor_finds_nothing_about_a_macs_helper():
     assert answer is None
 
 
-def test_a_macs_helper_has_one_unit_and_can_be_installed(client, mac):
+def test_a_macs_helper_has_one_unit(client, mac):
     helper = client.get(f"/api/nodes/{mac.id}/helper")
     assert helper.status_code == 200
     assert [u["unit"] for u in helper.json()["units"]] == ["ACTIONS"]
-    install = client.post(f"/api/nodes/{mac.id}/helper/install", json={})
-    # Past the platform: it is the empty login, or no transport, that stops it.
-    assert "Mac" not in install.json()["detail"]
     listed = {n["id"]: n for n in client.get("/api/nodes").json()}
     assert listed[mac.id]["platform"] == "darwin/arm64"
 

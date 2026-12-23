@@ -1421,7 +1421,7 @@ async def _run_helper_installer(
             stderr=done.stderr,
         )
     finally:
-        if root_dir.startswith(paths.helper_root_dir):
+        if root_dir.startswith(f"{paths.helper_root_dir}."):
             try:
                 gone = await runner.run(
                     f"rm -rf {shlex.quote(root_dir)}",
