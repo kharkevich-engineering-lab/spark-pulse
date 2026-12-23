@@ -1423,7 +1423,7 @@ fn root_runs_a_checked_copy_of_the_installer_and_removes_it() {
     let dir = tempfile::tempdir().unwrap();
     let exe = agent_file(dir.path());
     let (calls, mut run) = root_script(hex(&Sha256::digest(b"binary")), true);
-    let copied = run_from_root_copy(&exe, &mut run, &|copy| {
+    let copied = run_from_root_copy(Platform::Linux, &exe, &mut run, &|copy| {
         vec![copy.to_string(), "install-helper".into()]
     })
     .unwrap();
@@ -1446,7 +1446,7 @@ fn a_copy_that_does_not_match_is_never_run_and_is_still_removed() {
     let dir = tempfile::tempdir().unwrap();
     let exe = agent_file(dir.path());
     let (calls, mut run) = root_script("0".repeat(64), true);
-    let error = run_from_root_copy(&exe, &mut run, &|copy| {
+    let error = run_from_root_copy(Platform::Linux, &exe, &mut run, &|copy| {
         vec![copy.to_string(), "install-helper".into()]
     })
     .unwrap_err();
@@ -1467,7 +1467,10 @@ fn no_root_directory_means_nothing_is_copied_or_run() {
     let dir = tempfile::tempdir().unwrap();
     let exe = agent_file(dir.path());
     let (calls, mut run) = root_script(String::new(), false);
-    let error = run_from_root_copy(&exe, &mut run, &|copy| vec![copy.to_string()]).unwrap_err();
+    let error = run_from_root_copy(Platform::Linux, &exe, &mut run, &|copy| {
+        vec![copy.to_string()]
+    })
+    .unwrap_err();
     assert!(
         format!("{error:#}").contains("root-owned directory"),
         "{error:#}"
@@ -1584,9 +1587,12 @@ fn via_sudo_runs_every_step_through_sudo_in_order_and_feeds_the_password_each_ti
         agent_user: Some("agent".into()),
         ..Default::default()
     };
-    run_from_root_copy(&exe, &mut as_root(&recording, Some("hunter2")), &|copy| {
-        install_parts(&args, copy, "login")
-    })
+    run_from_root_copy(
+        Platform::Linux,
+        &exe,
+        &mut as_root(&recording, Some("hunter2")),
+        &|copy| install_parts(&args, copy, "login"),
+    )
     .unwrap();
     let calls = recording.calls.lock().unwrap().clone();
     let verbs: Vec<&str> = calls
@@ -1612,7 +1618,7 @@ fn via_sudo_runs_every_step_through_sudo_in_order_and_feeds_the_password_each_ti
         calls: Mutex::new(Vec::new()),
         digest: hex(&Sha256::digest(b"binary")),
     };
-    run_from_root_copy(&exe, &mut as_root(&quiet, None), &|copy| {
+    run_from_root_copy(Platform::Linux, &exe, &mut as_root(&quiet, None), &|copy| {
         install_parts(&args, copy, "login")
     })
     .unwrap();
@@ -1684,7 +1690,10 @@ fn the_directory_is_the_last_line_mktemp_printed_and_must_match_the_template() {
             stderr: String::new(),
         })
     };
-    run_from_root_copy(&exe, &mut noisy, &|copy| vec![copy.to_string()]).unwrap();
+    run_from_root_copy(Platform::Linux, &exe, &mut noisy, &|copy| {
+        vec![copy.to_string()]
+    })
+    .unwrap();
     assert_eq!(
         seen.lock().unwrap().last().unwrap(),
         "rm -rf /var/lib/spark-pulse-installer.k3"
@@ -1711,7 +1720,10 @@ fn a_path_off_the_template_is_refused_and_never_removed_or_used() {
                 stderr: String::new(),
             })
         };
-        let error = run_from_root_copy(&exe, &mut run, &|copy| vec![copy.to_string()]).unwrap_err();
+        let error = run_from_root_copy(Platform::Linux, &exe, &mut run, &|copy| {
+            vec![copy.to_string()]
+        })
+        .unwrap_err();
         assert!(
             format!("{error:#}").contains("root-owned directory"),
             "{error:#}"
@@ -1735,7 +1747,7 @@ fn a_failed_mktemp_that_still_made_its_directory_has_it_removed() {
             stderr: "boom".into(),
         })
     };
-    assert!(run_from_root_copy(&exe, &mut run, &|c| vec![c.to_string()]).is_err());
+    assert!(run_from_root_copy(Platform::Linux, &exe, &mut run, &|c| vec![c.to_string()]).is_err());
     assert_eq!(
         seen.lock().unwrap().last().unwrap(),
         "rm -rf /var/lib/spark-pulse-installer.k3"
@@ -1773,7 +1785,8 @@ fn a_root_copy_that_cannot_be_removed_is_reported_with_the_command_that_removes_
                 stderr: String::new(),
             })
         };
-        let copied = run_from_root_copy(&exe, &mut run, &|c| vec![c.to_string()]).unwrap();
+        let copied =
+            run_from_root_copy(Platform::Linux, &exe, &mut run, &|c| vec![c.to_string()]).unwrap();
         assert!(copied.outcome.ok(), "the run itself succeeded");
         let left = copied.left.expect("the leftover is reported");
         assert!(left.contains("/var/lib/spark-pulse-installer.k3"), "{left}");
@@ -1820,7 +1833,8 @@ fn a_failing_installer_and_a_failing_removal_are_both_reported() {
         }
         run(parts)
     };
-    let error = run_from_root_copy(&exe, &mut run, &|c| vec![c.to_string()]).unwrap_err();
+    let error =
+        run_from_root_copy(Platform::Linux, &exe, &mut run, &|c| vec![c.to_string()]).unwrap_err();
     let said = format!("{error:#}");
     assert!(said.contains("changed between the check"), "{said}");
     assert!(
@@ -1854,4 +1868,201 @@ fn a_rollback_keeps_the_binary_an_absolute_previous_link_points_at() {
         "the file the restored link points at is still there"
     );
     assert_eq!(node.link(), absolute.display().to_string());
+}
+
+// ── A Mac ───────────────────────────────────────────────────────────────────
+
+/// A fake launchd: whether the job is loaded and disabled, and what was asked.
+#[derive(Default)]
+struct Launchd {
+    calls: Mutex<Vec<String>>,
+    loaded: Mutex<bool>,
+    disabled: Mutex<bool>,
+    /// `bootout` is accepted and the job stays.
+    stuck: bool,
+}
+
+impl Launchd {
+    /// What was asked for, without the questions.
+    fn changes(&self) -> Vec<String> {
+        let calls = self.calls.lock().unwrap();
+        let asks = |c: &&String| !c.starts_with("launchctl print");
+        calls.iter().filter(asks).cloned().collect()
+    }
+}
+
+impl Runner for Launchd {
+    fn run(&self, command: &[String]) -> Result<Outcome> {
+        self.calls.lock().unwrap().push(command.join(" "));
+        let mut loaded = self.loaded.lock().unwrap();
+        let mut disabled = self.disabled.lock().unwrap();
+        let mut outcome = Outcome {
+            code: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        let mut refuse = |why: &str| {
+            outcome.code = 5;
+            outcome.stderr = why.to_string();
+        };
+        match command[1].as_str() {
+            "print" if !*loaded => refuse("Could not find service"),
+            "print" => {}
+            "print-disabled" => {
+                let state = if *disabled { "disabled" } else { "enabled" };
+                outcome.stdout =
+                    format!("disabled services = {{\n\t\"{MAC_JOB}\" => {state}\n}}\n");
+            }
+            "bootout" => *loaded = *loaded && self.stuck,
+            "enable" => *disabled = false,
+            "disable" => *disabled = true,
+            "bootstrap" if *loaded || *disabled => refuse("Bootstrap failed: 5"),
+            "bootstrap" => *loaded = true,
+            other => panic!("launchctl {other}"),
+        }
+        Ok(outcome)
+    }
+    fn interactive(&self, _: &[String]) -> Result<bool> {
+        Ok(false)
+    }
+}
+
+fn mac_node() -> Node {
+    let node = Node::new();
+    node.dir(MAC_UNIT_DIR, 0o755);
+    node
+}
+
+fn mac_plan(version: &str, helper: &[u8]) -> Plan {
+    let parts = read_parts(&bundle(version, helper)).unwrap();
+    let account = Account {
+        platform: Platform::Mac,
+        ..account()
+    };
+    plan(&parts, &account, me().1).unwrap()
+}
+
+#[test]
+fn a_mac_gets_one_daemon_whose_socket_is_the_agents_alone() {
+    let node = mac_node();
+    let launchd = Launchd::default();
+    let plan = mac_plan("1.0.0", b"helper");
+    let report = node.install_with(&plan, false, false, &launchd, &ALL_ANSWER, None);
+    assert!(report.ok, "{}", report.reason);
+    let path = format!("{MAC_UNIT_DIR}/{MAC_PLIST}");
+    let text = node.read(&path);
+    assert!(text.contains(&format!("<string>{BINARY}</string>")));
+    assert!(text.contains(&format!("<string>{MAC_SOCKET}</string>")));
+    assert!(text.contains(&format!(
+        "<key>SockPathOwner</key>\n\t\t\t<integer>{}</integer>",
+        me().0
+    )));
+    assert_eq!(node.mode(&path), 0o644);
+    #[cfg(target_os = "macos")]
+    assert!(Command::new("/usr/bin/plutil")
+        .args(["-lint", "-s"])
+        .arg(node.layout.at(&path))
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(node.link(), plan.versioned_name());
+    // None of the bundle's systemd units, and no word about updates.
+    assert!(!node.exists("/etc/systemd/system/spark-pulse-actions.service"));
+    assert!(report.notices.is_empty());
+    assert_eq!(
+        launchd.changes(),
+        [
+            format!("launchctl bootout system/{MAC_JOB}"),
+            format!("launchctl enable system/{MAC_JOB}"),
+            format!("launchctl bootstrap system {path}"),
+        ]
+    );
+    let answers: Vec<_> = report.answers.iter().map(|a| a.unit.as_str()).collect();
+    assert_eq!(answers, [MAC_PLIST]);
+
+    // The same again changes nothing; a job somebody disabled is repaired.
+    let again = |launchd: &Launchd| {
+        node.install_with(&plan, false, false, launchd, &ALL_ANSWER, None)
+            .status
+    };
+    assert_eq!(again(&launchd), "unchanged");
+    *launchd.disabled.lock().unwrap() = true;
+    assert_eq!(again(&launchd), "installed");
+    assert!(!*launchd.disabled.lock().unwrap());
+}
+
+#[test]
+fn a_mac_helper_that_does_not_answer_gives_way_to_the_one_before() {
+    let node = mac_node();
+    let launchd = Launchd::default();
+    let old = mac_plan("1.0.0", b"old");
+    assert!(
+        node.install_with(&old, false, false, &launchd, &ALL_ANSWER, None)
+            .ok
+    );
+    let silent = Hello {
+        silent: vec!["ACTIONS"],
+    };
+    let new = mac_plan("1.1.0", b"new");
+    let report = node.install_with(&new, false, false, &launchd, &silent, None);
+    assert_eq!(report.refused.as_deref(), Some("activation_failed"));
+    assert_eq!(node.link(), old.versioned_name());
+    assert_eq!(node.read(VERSION_PATH).trim(), "1.0.0");
+    // The old one stays silent too here, so it is left off, reboot included.
+    assert!(*launchd.disabled.lock().unwrap() && !*launchd.loaded.lock().unwrap());
+    assert!(!launchd.changes().iter().any(|c| c.contains("systemctl")));
+}
+
+#[test]
+fn a_mac_job_that_will_not_stop_is_not_loaded_over() {
+    let node = mac_node();
+    let launchd = Launchd {
+        loaded: Mutex::new(true),
+        stuck: true,
+        ..Default::default()
+    };
+    let plan = mac_plan("1.0.0", b"helper");
+    let report = node.install_with(&plan, false, false, &launchd, &ALL_ANSWER, None);
+    assert!(report.reason.contains("did not stop"), "{}", report.reason);
+    assert!(!launchd.changes().iter().any(|c| c.contains("bootstrap")));
+}
+
+#[test]
+fn launchds_list_of_disabled_jobs_is_read_by_the_whole_label() {
+    let line = |label: &str, state: &str| format!("\t\"{label}\" => {state}\n");
+    assert!(lists_disabled(&line(MAC_JOB, "disabled")));
+    assert!(lists_disabled(&line(MAC_JOB, "true")));
+    assert!(!lists_disabled(&line(MAC_JOB, "enabled")));
+    assert!(!lists_disabled(&line(
+        &format!("{MAC_JOB}.other"),
+        "disabled"
+    )));
+    assert!(!lists_disabled(""));
+}
+
+#[test]
+fn a_macs_root_copy_uses_what_a_mac_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = agent_file(dir.path());
+    let digest = hex(&Sha256::digest(std::fs::read(&exe).unwrap()));
+    let mut calls = Vec::new();
+    let mut run = |parts: &[&str]| {
+        calls.push(parts.join(" "));
+        let stdout = match parts[0] {
+            "mktemp" => format!("{MAC_ROOT_COPY_DIR}.abc123\n"),
+            "shasum" => format!("{digest}  {}\n", parts[3]),
+            _ => String::new(),
+        };
+        Ok(Outcome {
+            code: 0,
+            stdout,
+            stderr: String::new(),
+        })
+    };
+    run_from_root_copy(Platform::Mac, &exe, &mut run, &|c| vec![c.to_string()]).unwrap();
+    let copy = format!("{MAC_ROOT_COPY_DIR}.abc123/spark-pulse-agent");
+    assert_eq!(calls[0], format!("mktemp -d {MAC_ROOT_COPY_DIR}.XXXXXX"));
+    assert!(calls[1].starts_with("install -m 0755 -o root -g wheel "));
+    assert_eq!(calls[2], format!("shasum -a 256 {copy}"));
+    assert_eq!(calls[3], copy);
 }
