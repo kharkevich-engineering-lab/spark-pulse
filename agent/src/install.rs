@@ -1151,10 +1151,8 @@ pub fn validate_install(args: &InstallArgs, account: &Account) -> Result<Checked
             "--boot and --boot-only are for a Mac; on Linux the agent starts at boot by lingering"
         );
     }
-    if args.boot_only {
-        if args.helper || args.sudoers_only || args.join.is_some() {
-            bail!("--boot-only makes the installed agent start at boot and nothing else");
-        }
+    if args.boot_only && (args.helper || args.sudoers_only || args.join.is_some()) {
+        bail!("--boot-only makes the installed agent start at boot and nothing else");
     }
     let control = match (&args.control, args.sudoers_only || args.boot_only) {
         (Some(control), _) => control.clone(),
