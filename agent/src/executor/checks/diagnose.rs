@@ -593,21 +593,29 @@ fn mac_memory() -> (Option<u32>, Option<u32>) {
     (None, None)
 }
 
-/// The idle minutes after which `pmset -g` says this Mac sleeps, 0 for never.
-/// The line may go on (`sleep 1 (sleep prevented by powerd)`). Pure.
+/// The idle minutes after which this Mac sleeps on mains power, 0 for never:
+/// `sleep` under `AC Power:` in what `pmset -g custom` prints. `pmset -g` alone
+/// answers for the power it is on now, which on battery is not what a node that
+/// serves is judged by, nor what the repair sets. Pure.
 fn sleep_minutes(settings: &str) -> Option<u64> {
-    settings.lines().find_map(|line| {
+    let mut on_mains = false;
+    for line in settings.lines() {
+        if !line.starts_with(char::is_whitespace) {
+            on_mains = line.trim_end() == "AC Power:";
+            continue;
+        }
         let mut words = line.split_whitespace();
-        (words.next() == Some("sleep"))
-            .then(|| words.next()?.parse().ok())
-            .flatten()
-    })
+        if on_mains && words.next() == Some("sleep") {
+            return words.next()?.parse().ok();
+        }
+    }
+    None
 }
 
 /// What only a Mac has. A value that could not be read is left out.
 fn mac(env: &Env) -> CheckFinding {
     let (level, available) = mac_memory();
-    let settings = env.exec.run("pmset", &["-g"], EXEC_TIMEOUT);
+    let settings = env.exec.run("pmset", &["-g", "custom"], EXEC_TIMEOUT);
     let minutes = settings
         .ok()
         .then(|| sleep_minutes(&settings.stdout))
@@ -2695,7 +2703,12 @@ mod tests {
 
     #[test]
     fn a_macs_sleep_is_read_and_a_missing_line_is_not_never() {
-        let settings = |line: &str| format!(" disksleep  0\n{line}\n displaysleep 10\n");
+        let settings = |line: &str| {
+            // A MacBook's battery section comes first, and is not the one read.
+            format!(
+                "Battery Power:\n sleep 1\nAC Power:\n disksleep  0\n{line}\n displaysleep 10\n"
+            )
+        };
         assert_eq!(sleep_minutes(&settings(" sleep                0")), Some(0));
         assert_eq!(
             sleep_minutes(&settings(" sleep  15 (sleep prevented by powerd)")),
@@ -2708,13 +2721,13 @@ mod tests {
     fn a_macs_read_leaves_out_what_it_could_not_read() {
         let root = scratch("mac");
         let has_sleep = |f: &CheckFinding| f.readings.iter().any(|r| r.name == "sleep_minutes");
-        let read = Table::new(&[("pmset -g", 0, " sleep 10\n", "")]);
+        let read = Table::new(&[("pmset -g custom", 0, "AC Power:\n sleep 10\n", "")]);
         assert_eq!(
             int_of(&ask(&root, &read, "mac", |_| {})[0], "sleep_minutes"),
             10
         );
         for exec in [
-            Table::new(&[("pmset -g", 1, " sleep 10\n", "no")]),
+            Table::new(&[("pmset -g custom", 1, "AC Power:\n sleep 10\n", "no")]),
             Table::new(&[]),
         ] {
             let found = &ask(&root, &exec, "mac", |_| {})[0];
