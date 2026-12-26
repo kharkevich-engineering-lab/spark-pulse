@@ -81,7 +81,9 @@ function Clock({ current, max }: { current: number; max: number | null | undefin
   );
 }
 
-function rows(gpu: GPUStats, t: Translator["t"]): [React.ReactNode, React.ReactNode][] {
+type LimitControl = (limitMb: number) => React.ReactNode;
+
+function rows(gpu: GPUStats, t: Translator["t"], limit?: LimitControl): [React.ReactNode, React.ReactNode][] {
   const out: [React.ReactNode, React.ReactNode][] = [];
   const clocks: [string, number | null | undefined, number | null | undefined][] = [
     ["nodeGpu.graphicsClock", gpu.graphics_clock_mhz, gpu.graphics_clock_max_mhz],
@@ -106,7 +108,9 @@ function rows(gpu: GPUStats, t: Translator["t"]): [React.ReactNode, React.ReactN
   if (gpu.wired_limit_mb != null) {
     out.push([
       t("nodeGpu.wiredLimit"),
-      gpu.wired_limit_mb > 0 ? (
+      limit ? (
+        limit(gpu.wired_limit_mb)
+      ) : gpu.wired_limit_mb > 0 ? (
         <span className="font-mono tabular-nums">{formatMb(gpu.wired_limit_mb)}</span>
       ) : (
         t("nodeGpu.wiredLimitDefault")
@@ -159,10 +163,10 @@ function rows(gpu: GPUStats, t: Translator["t"]): [React.ReactNode, React.ReactN
   return out;
 }
 
-function GpuBlock({ gpu, many }: { gpu: GPUStats; many: boolean }) {
+function GpuBlock({ gpu, many, limit }: { gpu: GPUStats; many: boolean; limit?: LimitControl }) {
   const { t } = useI18n();
   const faults = faultsOf(gpu);
-  const items = rows(gpu, t);
+  const items = rows(gpu, t, limit);
   return (
     <div className="space-y-2" data-testid={`gpu-block-${gpu.index}`}>
       {(many || faults.length > 0) && (
@@ -192,7 +196,7 @@ function GpuBlock({ gpu, many }: { gpu: GPUStats; many: boolean }) {
 /** The node's GPU section, or nothing when no GPU reported anything for it:
  *  an nvidia-smi fallback or an older server reads none of these, and a card
  *  holding only a footnote is an empty card. */
-export default function NodeGpu({ stats }: { stats: NodeStats }) {
+export default function NodeGpu({ stats, limit }: { stats: NodeStats; limit?: LimitControl }) {
   const { t } = useI18n();
   if (!stats.reachable) return null;
   if (!stats.gpu.some((gpu) => faultsOf(gpu).length > 0 || rows(gpu, t).length > 0)) return null;
@@ -208,13 +212,13 @@ export default function NodeGpu({ stats }: { stats: NodeStats }) {
     <Section title={t("nodeGpu.heading")} data-testid={`node-gpu-${stats.id}`}>
       <div className="space-y-4">
         {stats.gpu.map((gpu) => (
-          <GpuBlock key={gpu.uuid || gpu.index} gpu={gpu} many={stats.gpu.length > 1} />
+          <GpuBlock key={gpu.uuid || gpu.index} gpu={gpu} many={stats.gpu.length > 1} limit={limit} />
         ))}
         {source && (
           <p className="flex items-center gap-1.5 text-[12px] text-muted" data-testid="gpu-source">
             {source}
             {stats.gpu_source_detail && (
-              <InfoTip label={t("nodeGpu.whyNotNvml")}>
+              <InfoTip label={stats.gpu_source === "iokit" ? t("nodeGpu.whyNoClock") : t("nodeGpu.whyNotNvml")}>
                 <span className="break-words">{stats.gpu_source_detail}</span>
               </InfoTip>
             )}

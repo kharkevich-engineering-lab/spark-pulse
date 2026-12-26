@@ -18,7 +18,7 @@ import { AlertModal, ConfirmModal, IconButton, NodeState, READING, Section, Spin
 import { HealthHistoryChart, type HealthSeries } from "@/components/HealthHistoryChart";
 import { MemoryBar } from "@/components/overview/NodeCard";
 import { seriesKey } from "@/hooks/useGpuHistory";
-import type { ClusterNode, GPUProcess, MacPressure, NodeStats } from "@/lib/types";
+import type { ClusterNode, GPUProcess, MacPressure, NodeStats, ThermalState } from "@/lib/types";
 
 function tempTone(c: number | null | undefined): string | undefined {
   if (c == null) return undefined;
@@ -73,6 +73,24 @@ const PRESSURE_TONE: Record<MacPressure["level"], string> = {
   unknown: "text-muted",
 };
 
+const THERMAL_LABEL: Record<ThermalState, string> = {
+  nominal: "nodesPage.thermalNominal",
+  fair: "nodesPage.thermalFair",
+  serious: "nodesPage.thermalSerious",
+  critical: "nodesPage.thermalCritical",
+};
+const THERMAL_TONE: Record<ThermalState, string> = {
+  nominal: "",
+  fair: "",
+  serious: "text-warn",
+  critical: "text-bad",
+};
+
+/** A Mac's GPU idles on a few milliwatts and works on a few watts. */
+function formatWatts(watts: number): string {
+  return watts < 10 ? watts.toFixed(1) : String(Math.round(watts));
+}
+
 /** Several GPUs read as one value each, in order: "12% · 30%". */
 function perGpu(stats: NodeStats, pick: (g: NodeStats["gpu"][number]) => string | null): string {
   const values = stats.gpu.map(pick).filter((v): v is string => v !== null);
@@ -102,6 +120,7 @@ export function NodeStatStrip({
   // shape of that pool says nothing about where its weights land.
   const shape = stats?.reachable && gpuMemory.length === 0 ? stats.memory_shape : null;
   const pressure = stats?.reachable ? stats.mac_pressure : null;
+  const thermal = stats?.reachable ? stats.thermal_state : null;
   const hottest = gpus.reduce<number | null>((max, g) => (g.temperature == null ? max : Math.max(max ?? g.temperature, g.temperature)), null);
 
   return (
@@ -146,23 +165,25 @@ export function NodeStatStrip({
               <p className={READING}>{perGpu(stats, (g) => (g.utilization != null ? `${g.utilization}%` : null))}</p>
               <p className="truncate text-[12px] text-muted">{gpus.map((g) => g.name || g.gpu).join(" · ")}</p>
             </Stat>
-            {/* macOS gives neither to a program that is not root. */}
-            {stats.gpu_source !== "iokit" && (
-              <>
-                <Stat label={t("monitoring.temperature")}>
-                  <p className={cn(READING, tempTone(hottest))}>{perGpu(stats, (g) => (g.temperature != null ? `${g.temperature}°C` : null))}</p>
-                </Stat>
-                <Stat label={t("nodesPage.power")}>
-                  <p className={READING}>
-                    {perGpu(stats, (g) =>
-                      g.power_draw != null
-                        ? `${Math.round(g.power_draw)}${g.power_limit != null ? ` / ${Math.round(g.power_limit)}` : ""} W`
-                        : null,
-                    )}
-                  </p>
-                </Stat>
-              </>
+            {/* macOS gives a program that is not root a state, not degrees. */}
+            {stats.gpu_source === "iokit" ? (
+              <Stat label={t("nodesPage.thermalState")} data-testid={`mac-thermal-${node.id}`}>
+                <p className={cn(READING, thermal && THERMAL_TONE[thermal])}>{thermal ? t(THERMAL_LABEL[thermal]) : "—"}</p>
+              </Stat>
+            ) : (
+              <Stat label={t("monitoring.temperature")}>
+                <p className={cn(READING, tempTone(hottest))}>{perGpu(stats, (g) => (g.temperature != null ? `${g.temperature}°C` : null))}</p>
+              </Stat>
             )}
+            <Stat label={stats.gpu_source === "iokit" ? t("nodesPage.gpuPower") : t("nodesPage.power")}>
+              <p className={READING}>
+                {perGpu(stats, (g) =>
+                  g.power_draw != null
+                    ? `${formatWatts(g.power_draw)}${g.power_limit != null ? ` / ${Math.round(g.power_limit)}` : ""} W`
+                    : null,
+                )}
+              </p>
+            </Stat>
             {gpuMemory.length > 0 && (
               <Stat label={t("monitoring.memory")}>
                 {gpuMemory.map((g) => (

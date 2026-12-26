@@ -10,6 +10,7 @@ spark_pulse.egg-info/
 
 # Data
 spark_pulse/data/deployments.json
+spark_pulse/data/simulation-benchmarks.json*
 
 # Frontend
 # Any node_modules, not only the web app's: running vitest from the repo root

@@ -245,6 +245,9 @@ def _memory_shape(stats: Any) -> dict[str, Any] | None:
 #: ``kern.memorystatus_vm_pressure_level``, by the word the page shows.
 MAC_PRESSURE_LEVELS = {1: "normal", 2: "warning", 4: "critical"}
 
+#: ``NSProcessInfo.thermalState``, by its name.
+MAC_THERMAL_STATES = {0: "nominal", 1: "fair", 2: "serious", 3: "critical"}
+
 #: How the id of a run on a Mac starts: its launchd label.
 MAC_RUN_PREFIX = "com.sparkpulse.run."
 
@@ -478,6 +481,7 @@ def _empty_block(**fields: Any) -> dict[str, Any]:
         "cpu": {"total": 0, "used": 0, "free": 0, "available": 0, "usage_percent": 0},
         "memory_shape": None,
         "mac_pressure": None,
+        "thermal_state": None,
         "disk": [],
         "processes": [],
         "unavailable": [],
@@ -512,6 +516,11 @@ def for_node(node: Any, services: Any | None = None) -> dict[str, Any]:
         cpu=_cpu(stats),
         memory_shape=_memory_shape(stats),
         mac_pressure=_mac_pressure(stats),
+        thermal_state=(
+            MAC_THERMAL_STATES.get(stats.thermal_state)
+            if stats.HasField("thermal_state")
+            else None
+        ),
         disk=_disks(stats),
         processes=_processes(stats, _owners(service, _of_a_mac(stats))),
         unavailable=list(stats.unavailable),

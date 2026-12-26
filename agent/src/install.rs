@@ -59,6 +59,16 @@ pub struct InstallArgs {
     #[arg(long)]
     pub sudoers_only: bool,
 
+    /// On a Mac, start the agent at boot with nobody logged in (needs sudo).
+    /// Linux does it without being asked, by lingering.
+    #[arg(long)]
+    pub boot: bool,
+
+    /// Only do what `--boot` does (the doctor's repair): no release, no
+    /// enrolment, nothing restarted. --control is not asked.
+    #[arg(long)]
+    pub boot_only: bool,
+
     /// Install the privileged helper too (needs sudo and a bundle).
     #[arg(long)]
     pub helper: bool,
@@ -1136,7 +1146,15 @@ pub fn validate_install(args: &InstallArgs, account: &Account) -> Result<Checked
     if args.sudoers_only && (args.sudoers.is_empty() || args.helper || args.join.is_some()) {
         bail!("--sudoers-only writes the drop-ins named by --sudoers and nothing else");
     }
-    let control = match (&args.control, args.sudoers_only) {
+    if (args.boot || args.boot_only) && account.platform != Platform::Mac {
+        bail!(
+            "--boot and --boot-only are for a Mac; on Linux the agent starts at boot by lingering"
+        );
+    }
+    if args.boot_only && (args.helper || args.sudoers_only || args.join.is_some()) {
+        bail!("--boot-only makes the installed agent start at boot and nothing else");
+    }
+    let control = match (&args.control, args.sudoers_only || args.boot_only) {
         (Some(control), _) => control.clone(),
         (None, true) => String::new(),
         (None, false) => bail!("--control is required"),
@@ -1243,31 +1261,60 @@ async fn install_steps(
         None
     };
 
+    if args.boot_only {
+        if request.runner.presence(Path::new(&layout.unit_path())) == Presence::Absent {
+            bail!(
+                "no agent is installed for {}; there is nothing to start at boot",
+                account.user
+            );
+        }
+        if !args.dry_run {
+            check_sudo(request.runner, doer.sudo_password.as_deref())
+                .map_err(|why| anyhow!("starting at boot needs sudo ({why})"))?;
+            // The daemon runs the installed agent, which may be older than this
+            // one and not know the command: it would fail at every boot.
+            let known = [&layout.launcher(), "load-job", "--help"].map(str::to_string);
+            if !request.runner.run(&known)?.ok() {
+                bail!("the installed agent is too old to be started at boot; update it first");
+            }
+        }
+        return place_boot_job(doer, &Work::create(args.dry_run)?, &layout, account);
+    }
+
     // --sudoers and --helper write under /etc through sudo: find out it works
     // before the token is spent, not after.
     let mut sudoers = args.sudoers.clone();
     let mut helper = args.helper;
-    if account.platform == Platform::Mac && (helper || !sudoers.is_empty()) {
+    if account.platform == Platform::Mac && !sudoers.is_empty() {
         // One command is printed for every node, so a Mac may be handed flags
         // that mean something on Linux only.
-        doer.say("the sudoers drop-ins and the helper are for Linux nodes; not installing them on this Mac");
+        doer.say("the sudoers drop-ins are for Linux nodes; not installing them on this Mac");
         sudoers.clear();
-        helper = false;
     }
     if (!sudoers.is_empty() || helper) && !args.dry_run {
         if let Err(why) = check_sudo(request.runner, doer.sudo_password.as_deref()) {
-            if helper {
+            if helper && account.platform == Platform::Mac {
+                // Sudo asks for a password on most Macs, and a Mac serves models
+                // without the helper: it joins, and says what it did not do.
+                doer.warn(
+                    "helper",
+                    &format!("the helper needs sudo ({why}); joining without it"),
+                );
+                helper = false;
+            } else if helper {
                 bail!(
                     "--helper needs sudo ({why}); drop the flag or fix sudo (nothing was enrolled)"
                 );
             }
-            doer.warn(
+            if !sudoers.is_empty() {
+                doer.warn(
                 "sudoers",
                 &format!(
                     "{why}; skipping the sudoers drop-ins (the doctor's repairs will not work until they are installed)"
                 ),
             );
-            sudoers.clear();
+                sudoers.clear();
+            }
         }
     }
 
@@ -1305,7 +1352,16 @@ async fn install_steps(
                 // token is still unspent: a bundle with no helper, a digest
                 // that does not match, or no units fails here and enrols
                 // nothing.
-                check_helper_bundle(&data, account)?;
+                match check_helper_bundle(&data, account) {
+                    // A release may have been built without the Mac's helper.
+                    Err(why) if account.platform == Platform::Mac => {
+                        doer.warn("helper", &format!("joining without the helper: {why:#}"));
+                        helper = false;
+                    }
+                    checked => checked.map_err(|why| {
+                        anyhow!("--helper: {why:#}; nothing was enrolled and the token is unspent")
+                    })?,
+                }
             }
             bundle = Some(data);
         }
@@ -1419,7 +1475,28 @@ async fn install_steps(
 
     match account.platform {
         Platform::Linux => start_unit(doer, account)?,
-        Platform::Mac => start_job(doer, account, &layout)?,
+        Platform::Mac => {
+            start_job(doer, account, &layout)?;
+            if args.boot {
+                // The agent is up already: what is lost is only the next boot.
+                let placed = if args.dry_run {
+                    Ok(())
+                } else {
+                    check_sudo(request.runner, doer.sudo_password.as_deref())
+                        .map_err(|why| anyhow!(why))
+                }
+                .and_then(|()| place_boot_job(doer, &work, &layout, account));
+                if let Err(why) = placed {
+                    doer.warn(
+                        "boot",
+                        &format!(
+                            "{why:#}; the agent starts only once {} logs in",
+                            account.user
+                        ),
+                    );
+                }
+            }
+        }
     }
     let service = account.platform.service_name();
     if let Some(id) = node_id.as_deref() {
@@ -1905,6 +1982,78 @@ fn start_job(doer: &mut Doer<'_>, account: &Account, layout: &UserLayout) -> Res
     }
 }
 
+/// Make launchd load the user's job at boot. The daemon is root's file but runs
+/// as the user, and all it does is what a login would have done, so the agent
+/// stays the user's one job whichever way it was started.
+fn place_boot_job(
+    doer: &mut Doer<'_>,
+    work: &Work,
+    layout: &UserLayout,
+    account: &Account,
+) -> Result<()> {
+    let staged = work.path.join("boot.plist");
+    let text = render::boot_plist(layout, &account.user)?;
+    doer.write(&staged, text.as_bytes(), 0o644)?;
+    let place = doer.privileged(&[
+        "install",
+        "-m",
+        "0644",
+        "-o",
+        "root",
+        "-g",
+        "wheel",
+        &staged.display().to_string(),
+        render::BOOT_JOB,
+    ]);
+    doer.run_ok(place, &format!("could not write {}", render::BOOT_JOB))?;
+    doer.say(&format!(
+        "{} starts the agent at boot, with nobody logged in",
+        render::BOOT_JOB
+    ));
+    Ok(())
+}
+
+/// `spark-pulse-agent load-job`: what the boot daemon runs, as the user.
+/// Loaded already, by a login that came first, is the state wanted.
+pub fn run_load_job() -> i32 {
+    let loaded = Account::current().and_then(|account| {
+        let layout = UserLayout::on(Platform::Mac, &account.home);
+        load_job(&SystemRunner, &account, &layout)
+    });
+    match loaded {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("spark-pulse-agent: {error:#}");
+            1
+        }
+    }
+}
+
+fn load_job(runner: &dyn Runner, account: &Account, layout: &UserLayout) -> Result<()> {
+    let domain = launchd_domain(account);
+    let job = format!("{domain}/{}", render::LAUNCHD_LABEL);
+    let mut said = String::new();
+    for attempt in 0..BOOTSTRAP_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(BOOTSTRAP_PAUSE);
+        }
+        if runner.run(&argv(&["launchctl", "print", &job]))?.ok() {
+            return Ok(());
+        }
+        let loaded = runner.run(&argv(&[
+            "launchctl",
+            "bootstrap",
+            &domain,
+            &layout.unit_path(),
+        ]))?;
+        if loaded.ok() {
+            return Ok(());
+        }
+        said = loaded.stderr.trim().to_string();
+    }
+    bail!("could not start {}: {said}", render::LAUNCHD_LABEL)
+}
+
 const BOOTSTRAP_ATTEMPTS: u32 = 35;
 #[cfg(not(test))]
 const BOOTSTRAP_PAUSE: Duration = Duration::from_secs(1);
@@ -1915,14 +2064,10 @@ const BOOTSTRAP_PAUSE: Duration = Duration::from_millis(1);
 /// anything: the helper present and matching the digest the manifest names, the
 /// templates and units there, and the account one a unit can carry.
 fn check_helper_bundle(data: &[u8], account: &Account) -> Result<()> {
-    let refuse =
-        |why: String| anyhow!("--helper: {why}; nothing was enrolled and the token is unspent");
-    let parts = crate::helper_install::read_parts(data).map_err(|e| refuse(format!("{e:#}")))?;
+    let parts = crate::helper_install::read_parts(data)?;
     // Only the plan's content depends on the gid; this is a read-only check.
     let gid = passwd_by_name(&account.user).map_or(account.uid, |(_, gid, _)| gid);
-    crate::helper_install::plan(&parts, account, gid)
-        .map(|_| ())
-        .map_err(|e| refuse(format!("{e:#}")))
+    crate::helper_install::plan(&parts, account, gid).map(|_| ())
 }
 
 /// The privileged helper, through the agent's own helper installer (#361): the
@@ -1940,6 +2085,7 @@ fn run_helper(
     // the binary this user holds stays theirs to replace until it is executed.
     let crate::helper_install::RootCopy { outcome, left } =
         crate::helper_install::run_from_root_copy(
+            account.platform,
             exe,
             &mut |parts| {
                 let command = doer.privileged(parts);
@@ -2210,8 +2356,12 @@ fn uninstall_steps(
     let system = !mac
         && (doer.runner.presence(Path::new(SYSTEM_UNIT)) == Presence::Present
             || doer.runner.presence(Path::new(SYSTEM_ROOT)) == Presence::Present);
+    // One boot job for the Mac: another account's is not this one's to remove.
+    let boot = mac
+        && doer.runner.presence(Path::new(render::BOOT_JOB)) == Presence::Present
+        && boot_job_is_for(Path::new(render::BOOT_JOB), &layout);
     let user_install = !is_root && (unit_path.exists() || root.exists());
-    findings.found = user_install || system;
+    findings.found = user_install || system || boot;
     if !is_root {
         if let Ok(Some(held)) = identity::AgentIdentity::load(&identity_dir) {
             findings.node_id = Some(held.meta.node_id.clone());
@@ -2279,8 +2429,20 @@ fn uninstall_steps(
             ));
         }
     }
-    // Nothing on a Mac was installed as root.
-    if mac || !(owed || args.privileged_only) {
+    if mac {
+        // The one thing of the agent's own that root holds on a Mac.
+        if boot {
+            if let Err(why) = check_boot_removal(doer, is_root) {
+                findings.sudo_pending = true;
+                doer.warn(
+                    "boot",
+                    &format!("{why}; {} was left in place", render::BOOT_JOB),
+                );
+            }
+        }
+        return Ok(());
+    }
+    if !(owed || args.privileged_only) {
         return Ok(());
     }
 
@@ -2400,6 +2562,29 @@ fn uninstall_steps(
             doer.say(&format!("wiped {SYSTEM_IDENTITY}"));
         }
     }
+    Ok(())
+}
+
+/// Whether the boot job at `path` starts this layout's agent. One that cannot
+/// be read is taken for this user's: launchd's files are readable by all.
+fn boot_job_is_for(path: &Path, layout: &UserLayout) -> bool {
+    match (
+        std::fs::read_to_string(path),
+        render::plist_text("a launcher path", &layout.launcher()),
+    ) {
+        (Ok(text), Ok(launcher)) => text.contains(&launcher),
+        _ => true,
+    }
+}
+
+fn check_boot_removal(doer: &mut Doer<'_>, is_root: bool) -> std::result::Result<(), String> {
+    if !doer.dry_run && !is_root {
+        check_sudo(doer.runner, doer.sudo_password.as_deref())?;
+    }
+    let remove = doer.privileged(&["rm", "-f", render::BOOT_JOB]);
+    doer.run_ok(remove, "could not remove the boot job")
+        .map_err(|error| format!("{error:#}"))?;
+    doer.say(&format!("removed {}", render::BOOT_JOB));
     Ok(())
 }
 
@@ -2733,6 +2918,30 @@ mod tests {
         .await
     }
 
+    // On a Mac only: elsewhere the test host's architecture may have no Mac build.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_may_be_handed_the_helper_flag_of_the_command_printed_for_every_node() {
+        let home = tempfile::tempdir().unwrap();
+        let a = args(&[
+            "--control",
+            "10.0.0.1:8110",
+            "--join",
+            "https://cp",
+            "--enroll-target",
+            "10.0.0.1:8111",
+            "--pin",
+            &"a".repeat(64),
+            "--bundle-sha256",
+            &format!("{}-apple-darwin={}", std::env::consts::ARCH, "b".repeat(64)),
+            "--helper",
+        ]);
+        // Accepted here; `install` goes on without the helper if it must.
+        if let Err(e) = validate_install(&a, &mac(home.path())) {
+            panic!("a Mac could not join: {e}");
+        }
+    }
+
     #[tokio::test]
     async fn a_mac_gets_a_launchd_job_and_nothing_that_needs_root() {
         let home = tempfile::tempdir().unwrap();
@@ -2759,6 +2968,110 @@ mod tests {
             .join("Library/Application Support/spark-pulse/agent/current/bin/spark-pulse-agent")
             .is_file());
         assert!(!home.path().join(".config").exists());
+    }
+
+    #[tokio::test]
+    async fn a_mac_that_starts_at_boot_has_one_root_file_that_runs_as_the_user() {
+        let home = tempfile::tempdir().unwrap();
+        let mut a = args(&["--control", "10.0.0.1:8110", "--boot"]);
+        quiet(&mut a);
+        let fake = Fake::new(&[]);
+        let report = run_on_mac(&a, home.path(), &fake).await;
+        assert!(report.ok && report.warnings.is_empty(), "{report:?}");
+        let calls = fake.calls();
+        let last = calls.last().unwrap();
+        assert!(last.starts_with("sudo -n install -m 0644 -o root -g wheel "));
+        assert!(last.ends_with(render::BOOT_JOB));
+        // Without sudo the agent still runs, and what is lost is said.
+        let fake = Fake::new(&["sudo"]);
+        let report = run_on_mac(&a, home.path(), &fake).await;
+        assert!(report.ok, "{:?}", report.error);
+        assert!(report.warnings[0].message.contains("starts only once"));
+    }
+
+    #[tokio::test]
+    async fn boot_only_touches_nothing_else_and_fails_without_sudo() {
+        let home = tempfile::tempdir().unwrap();
+        let mut a = args(&["--boot-only"]);
+        quiet(&mut a);
+        let fake = Fake::new(&[]);
+        assert!(run_on_mac(&a, home.path(), &fake).await.ok);
+        assert_eq!(fake.calls().len(), 3, "{:?}", fake.calls());
+        assert!(!home.path().join("Library").exists());
+        let old = Fake::new(&["load-job"]);
+        let refused = run_on_mac(&a, home.path(), &old).await;
+        assert!(refused.error.unwrap().contains("too old"));
+        assert!(!old
+            .calls()
+            .iter()
+            .any(|call| call.contains("sudo -n install")));
+        let refused = run_on_mac(&a, home.path(), &Fake::new(&["sudo"])).await;
+        assert!(refused
+            .error
+            .unwrap()
+            .contains("starting at boot needs sudo"));
+        assert!(validate_install(&a, &account(home.path())).is_err());
+    }
+
+    #[test]
+    fn the_boot_job_loads_the_users_job_and_a_login_that_came_first_is_fine() {
+        let who = mac(Path::new("/Users/sp"));
+        let layout = UserLayout::on(Platform::Mac, &who.home);
+        let loaded = Fake::new(&[]);
+        load_job(&loaded, &who, &layout).unwrap();
+        assert_eq!(
+            loaded.calls(),
+            ["launchctl print user/1000/com.sparkpulse.agent"]
+        );
+        let fresh = Fake::new(&["print"]);
+        load_job(&fresh, &who, &layout).unwrap();
+        assert!(fresh.calls()[1].starts_with("launchctl bootstrap user/1000 /Users/sp/"));
+        let never = Fake::new(&["print", "bootstrap"]);
+        assert!(load_job(&never, &who, &layout).is_err());
+        assert_eq!(never.calls().len(), 2 * BOOTSTRAP_ATTEMPTS as usize);
+    }
+
+    #[test]
+    fn a_boot_job_is_removed_only_by_the_user_it_starts() {
+        let home = tempfile::tempdir().unwrap();
+        let mine = UserLayout::on(Platform::Mac, "/Users/a & b");
+        let file = home.path().join("boot.plist");
+        std::fs::write(&file, render::boot_plist(&mine, "sp").unwrap()).unwrap();
+        assert!(boot_job_is_for(&file, &mine));
+        assert!(!boot_job_is_for(
+            &file,
+            &UserLayout::on(Platform::Mac, "/Users/other")
+        ));
+        struct Booted(Fake);
+        impl Runner for Booted {
+            fn run(&self, command: &[String]) -> Result<Outcome> {
+                self.0.run(command)
+            }
+            fn interactive(&self, _command: &[String]) -> Result<bool> {
+                Ok(false)
+            }
+            fn presence(&self, path: &Path) -> Presence {
+                if path == Path::new(render::BOOT_JOB) {
+                    Presence::Present
+                } else {
+                    Presence::Absent
+                }
+            }
+        }
+        // Whether this machine has the file is not this test's to know.
+        if Path::new(render::BOOT_JOB).exists() {
+            return;
+        }
+        let runner = Booted(Fake::new(&[]));
+        let asked = quiet_uninstall(false, false);
+        let report = uninstall(&asked, &mac(home.path()), &runner, None);
+        assert!(report.ok, "{:?}", report.error);
+        let rm = format!("sudo -n rm -f {}", render::BOOT_JOB);
+        assert_eq!(runner.0.calls().last(), Some(&rm));
+        let refused = Booted(Fake::new(&["sudo"]));
+        let report = uninstall(&asked, &mac(home.path()), &refused, None);
+        assert_eq!(report.sudo_pending, Some(true));
+        assert!(report.ok);
     }
 
     #[tokio::test]

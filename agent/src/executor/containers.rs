@@ -285,6 +285,7 @@ pub fn create_config(
 /// `test_agent_rust_interop.py` hold the two agents to that shared contract;
 /// callers confirm removal via `get_container_status`, not this bool.
 pub async fn stop_container(docker: &Docker, name: &str, timeout: Option<i32>) -> bool {
+    let used_gpu = super::gpu_settle::uses_gpu(docker, name).await;
     let options = StopContainerOptionsBuilder::default()
         .t(timeout.unwrap_or(30))
         .build();
@@ -297,14 +298,18 @@ pub async fn stop_container(docker: &Docker, name: &str, timeout: Option<i32>) -
         }
     }
     let remove = RemoveContainerOptionsBuilder::default().force(true).build();
-    match docker.remove_container(name, Some(remove)).await {
+    let removed = match docker.remove_container(name, Some(remove)).await {
         Ok(()) => true,
         Err(error) if is_not_found(&error) => false,
         Err(error) => {
             tracing::error!(%name, %error, "failed to remove container");
             false
         }
+    };
+    if used_gpu {
+        super::gpu_settle::settle().await;
     }
+    removed
 }
 
 /// Three kinds of answer, and the difference between them is load-bearing.

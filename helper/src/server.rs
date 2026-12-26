@@ -69,8 +69,7 @@ fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
     Ok(cred.uid)
 }
 
-/// The helper ships for Linux only; this keeps the tests runnable on a
-/// developer's Mac.
+/// The peer on a Mac.
 #[cfg(not(target_os = "linux"))]
 fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
     let (mut uid, mut gid) = (0, 0);
@@ -126,11 +125,20 @@ pub fn publish_digest(unit: Unit, dir: &Path) {
     }
 }
 
-fn executable_sha256() -> &'static str {
+/// The digest of the binary this process runs. Linux keeps that file readable
+/// after it is replaced; a Mac has only its path, so there `serve` asks for
+/// this first thing, which leaves an update only the moment of the start to
+/// put another file there. Empty, and logged, when it cannot be read.
+pub(crate) fn executable_sha256() -> &'static str {
     static DIGEST: OnceLock<String> = OnceLock::new();
     DIGEST.get_or_init(|| {
         use sha2::{Digest, Sha256};
-        std::fs::read("/proc/self/exe")
+        #[cfg(target_os = "macos")]
+        let bytes = std::env::current_exe().and_then(std::fs::read);
+        #[cfg(not(target_os = "macos"))]
+        let bytes = std::fs::read("/proc/self/exe");
+        bytes
+            .inspect_err(|e| eprintln!("spark-pulse-helper: cannot read its own binary: {e}"))
             .map(|bytes| {
                 Sha256::digest(bytes)
                     .iter()
@@ -191,7 +199,7 @@ pub fn reply_failure(id: u64, kind: FailureKind, detail: impl Into<String>) -> H
 /// mount namespace. Waits for in-flight actions (up to a minute, so a stuck
 /// one cannot keep a stale process forever) rather than cutting them off.
 fn exit_when_idle(actions: Arc<AtomicUsize>) {
-    std::thread::spawn(move || {
+    crate::vital(move || {
         std::thread::sleep(Duration::from_millis(500));
         for _ in 0..600 {
             if actions.load(Ordering::SeqCst) == 0 {
@@ -280,6 +288,55 @@ impl Server {
             ));
         }
         Ok(Self::from_listener(unit, listener, None, agent_uid, env))
+    }
+
+    /// Serve the socket launchd opened for this job: `Listener` under the
+    /// plist's `Sockets`, whose path, mode and owner launchd keeps, as systemd
+    /// does on Linux (#532). `None` when launchd did not start this process.
+    #[cfg(target_os = "macos")]
+    pub fn from_launchd(unit: Unit, agent_uid: u32, env: Env) -> Option<std::io::Result<Server>> {
+        use std::os::unix::io::FromRawFd;
+        extern "C" {
+            fn launch_activate_socket(
+                name: *const libc::c_char,
+                fds: *mut *mut libc::c_int,
+                count: *mut libc::size_t,
+            ) -> libc::c_int;
+        }
+        let (mut fds, mut count) = (std::ptr::null_mut(), 0);
+        // SAFETY: the name is a C string and both out-pointers are ours.
+        let rc = unsafe { launch_activate_socket(c"Listener".as_ptr(), &mut fds, &mut count) };
+        if rc == libc::ESRCH {
+            return None;
+        }
+        if rc != 0 {
+            // Never a bind of our own: launchd started this, so its plist is
+            // what is wrong.
+            return Some(Err(std::io::Error::other(format!(
+                "launchd did not hand over the socket `Listener` of this job's plist: {}",
+                std::io::Error::from_raw_os_error(rc)
+            ))));
+        }
+        // SAFETY: on success `fds` is a malloc'd array of `count` descriptors
+        // that are this process's own.
+        let owned: Vec<libc::c_int> = unsafe {
+            let owned = std::slice::from_raw_parts(fds, count).to_vec();
+            libc::free(fds.cast());
+            owned
+        };
+        let [fd] = owned[..] else {
+            return Some(Err(std::io::Error::other(format!(
+                "launchd passed {count} sockets, not one"
+            ))));
+        };
+        // SAFETY: as above. Not inherited by anything this process starts.
+        let listener = unsafe {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            UnixListener::from_raw_fd(fd)
+        };
+        Some(Ok(Self::from_listener(
+            unit, listener, None, agent_uid, env,
+        )))
     }
 
     fn from_listener(
@@ -453,6 +510,13 @@ impl Server {
                 format!("{name} is not hosted by this unit"),
             );
         }
+        if !catalogue::on_platform(self.env.platform, spec) {
+            return reply_failure(
+                id,
+                FailureKind::Unsupported,
+                format!("{name} is not an action of this platform"),
+            );
+        }
         let outcome = match &action {
             helper_request::Action::Hello(_) => Outcome::Hello(self.hello()),
             helper_request::Action::Ping(_) => Outcome::Pong(Pong {}),
@@ -549,7 +613,16 @@ impl Server {
         std::thread::spawn(move || {
             let _slot = slot; // held until the action ends, even past its timeout
             let Registered { invoke, .. } = registered;
-            let _ = tx.send(invoke(&action, &env));
+            let ran = std::panic::AssertUnwindSafe(|| invoke(&action, &env));
+            let _ = tx.send(std::panic::catch_unwind(ran).unwrap_or_else(|panic| {
+                Some(Err(Failure::new(
+                    FailureKind::Failed,
+                    format!(
+                        "the action crashed ({}); what it had done by then is unknown",
+                        crate::panic_text(&*panic)
+                    ),
+                )))
+            }));
         });
         let received = rx.recv_timeout(timeout);
         if restart.load(std::sync::atomic::Ordering::SeqCst) {
@@ -583,6 +656,7 @@ impl Server {
         for spec in catalogue::SPECS
             .iter()
             .filter(|s| catalogue::hosts(self.unit, s))
+            .filter(|s| catalogue::on_platform(self.env.platform, s))
         {
             let status = match registry.iter().find(|r| r.name == spec.name) {
                 Some(r) => (r.available)(&self.env),

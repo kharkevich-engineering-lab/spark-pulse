@@ -578,7 +578,7 @@ pub fn start() -> Shared {
     let epoch = now_ms() as u64;
     let shared: Shared = Arc::new(Mutex::new(State::new(RING_CAPACITY, epoch)));
     let filled = shared.clone();
-    std::thread::spawn(move || loop {
+    crate::vital(move || loop {
         let reason = nvml_watch(&filled);
         {
             let mut state = lock(&filled);

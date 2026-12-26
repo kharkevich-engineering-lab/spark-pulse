@@ -516,6 +516,20 @@ export default function DeployOptions({
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  // Which preview request is the latest. A change to the options bumps it, so
+  // an answer to an older question is dropped instead of drawn as the answer.
+  const previewSeq = useRef(0);
+  const optionsKey = JSON.stringify(value);
+  useEffect(() => {
+    // A preview describes the options it was asked about; once they change it
+    // is a stale answer, so it goes and the operator asks again.
+    previewSeq.current += 1;
+    setPlan(null);
+    setPlanBody(null);
+    setPreflight(null);
+    setPlanError(null);
+    setPlanning(false);
+  }, [optionsKey]);
 
   useEffect(() => {
     fetchEngines()
@@ -746,6 +760,7 @@ export default function DeployOptions({
   };
 
   const preview = async () => {
+    const seq = ++previewSeq.current;
     setPlanning(true);
     setPlanError(null);
     setPlan(null);
@@ -762,8 +777,10 @@ export default function DeployOptions({
     setPlanBody(body);
     try {
       const result = await planDeployment(body);
+      if (seq !== previewSeq.current) return;
       setPlan(result);
     } catch (e) {
+      if (seq !== previewSeq.current) return;
       setPlanError(e instanceof Error ? e.message : t("deployOptions.previewFailed"));
       setPlanning(false);
       return;
@@ -772,11 +789,12 @@ export default function DeployOptions({
     // asked here rather than after a deploy has already started downloading.
     // It can fail on its own without costing the operator the preview.
     try {
-      setPreflight(await runPreflight(body));
+      const report = await runPreflight(body);
+      if (seq === previewSeq.current) setPreflight(report);
     } catch {
-      setPreflight(null);
+      if (seq === previewSeq.current) setPreflight(null);
     } finally {
-      setPlanning(false);
+      if (seq === previewSeq.current) setPlanning(false);
     }
   };
   return (

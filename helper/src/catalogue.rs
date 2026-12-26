@@ -8,7 +8,10 @@
 
 use crate::gpu::SetGpuPersistence;
 use crate::kernel::SetKernelCmdlineSnippet;
-use crate::proto::{self, helper_reply::Outcome, helper_request, Failure, FailureKind, Unit};
+use crate::mac::{PurgeCaches, SamplePowermetrics, SetGpuWiredLimit, SetServingPower};
+use crate::proto::{
+    self, helper_reply::Outcome, helper_request, Failure, FailureKind, Platform, Unit,
+};
 use crate::repairs::{AddAgentUserToGroup, ChownEngineCaches, EnableLinger};
 use crate::services::{MoveAsideBuildkitDb, RestartDocker, RestartUserManager};
 use crate::tunings::{SetConsequentialTuning, SetTimeSync, SetTuning};
@@ -26,6 +29,8 @@ pub struct Spec {
     pub capabilities: &'static [&'static str],
     pub write_paths: &'static [&'static str],
     pub disruptive: bool,
+    /// The `Platform` enum number.
+    pub platform: i32,
 }
 
 include!(concat!(env!("OUT_DIR"), "/registry_gen.rs"));
@@ -63,6 +68,18 @@ pub fn hosts(unit: Unit, spec: &Spec) -> bool {
     spec.unit == Unit::Unspecified as i32 || spec.unit == unit as i32
 }
 
+/// Is `spec` one of the actions a node of this platform has?
+pub fn on_platform(platform: Platform, spec: &Spec) -> bool {
+    spec.platform == Platform::AnyPlatform as i32 || spec.platform == platform as i32
+}
+
+/// The platform this helper was built for.
+pub const HOST_PLATFORM: Platform = if cfg!(target_os = "macos") {
+    Platform::Darwin
+} else {
+    Platform::Linux
+};
+
 /// The agent's user as the helper's config names it, resolved from the
 /// password database by uid: the helper is root and never trusts `$HOME`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +93,9 @@ pub struct AgentUser {
 /// The host a service acts on. Tests point it at a scratch directory.
 #[derive(Debug, Clone)]
 pub struct Env {
+    /// Linux unless it is the real host's: what a test on a Mac acts on.
+    pub platform: Platform,
+    pub mac: crate::mac::MacEnv,
     pub vm_dir: PathBuf,
     /// Who the helper serves; `None` where it could not be resolved, which
     /// makes every action that acts on that user unavailable.
@@ -136,6 +156,8 @@ pub struct Env {
 impl Default for Env {
     fn default() -> Self {
         Env {
+            platform: Platform::Linux,
+            mac: crate::mac::MacEnv::default(),
             vm_dir: PathBuf::from("/proc/sys/vm"),
             agent: None,
             group_file: PathBuf::from("/etc/group"),
@@ -167,6 +189,7 @@ impl Env {
     /// The real host, serving `agent_uid`.
     pub fn for_agent(agent_uid: u32) -> Env {
         Env {
+            platform: HOST_PLATFORM,
             agent: lookup_user(agent_uid),
             restart_when_idle: true,
             ..Env::default()
@@ -332,7 +355,11 @@ registry![
     SetConsequentialTuning,
     SetGpuPersistence,
     SetTimeSync,
-    SetKernelCmdlineSnippet
+    SetKernelCmdlineSnippet,
+    SetGpuWiredLimit,
+    PurgeCaches,
+    SetServingPower,
+    SamplePowermetrics
 ];
 
 /// Write `drop_caches`, then `compact_memory`. Writing `/proc/sys/vm/*` works
@@ -1031,6 +1058,10 @@ pub fn action_name(action: &helper_request::Action) -> &'static str {
         helper_request::Action::SetGpuPersistence(_) => "SetGpuPersistence",
         helper_request::Action::ConfigureFabricPort(_) => "ConfigureFabricPort",
         helper_request::Action::UpdateHelper(_) => "UpdateHelper",
+        helper_request::Action::SetGpuWiredLimit(_) => "SetGpuWiredLimit",
+        helper_request::Action::PurgeCaches(_) => "PurgeCaches",
+        helper_request::Action::SetServingPower(_) => "SetServingPower",
+        helper_request::Action::SamplePowermetrics(_) => "SamplePowermetrics",
     }
 }
 

@@ -227,8 +227,16 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
 
 @router.delete("/{entry_id}")
 def cancel_scheduled(entry_id: str, cancel_download: bool = True) -> dict[str, Any]:
-    """Call it off. By default the download goes too — see ``tools``."""
-    entry = tools.scheduled_deploys.cancel(entry_id, cancel_download=cancel_download)
+    """Call it off. By default the download goes too — see ``tools``.
+
+    409 once the run is being created: that cannot be called off.
+    """
+    try:
+        entry = tools.scheduled_deploys.cancel(
+            entry_id, cancel_download=cancel_download
+        )
+    except tools.scheduled_deploys.AlreadyDeploying as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if entry is None:
         raise HTTPException(
             status_code=404, detail=f"Scheduled deploy '{entry_id}' not found"

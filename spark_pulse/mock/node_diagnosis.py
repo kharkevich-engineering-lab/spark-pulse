@@ -261,7 +261,7 @@ class _Reads:
         ]
 
     def mac(self) -> list[Finding]:
-        from spark_pulse.mock import profiles
+        from spark_pulse.mock import bootstrap_node, profiles
 
         if self.node.system != "Darwin":
             return [Finding("mac", "doctor", "unknown", "unmeasured", "", {})]
@@ -273,6 +273,10 @@ class _Reads:
                     "pressure_level": mac.pressure_level,
                     "available_percent": mac.available_percent,
                     "sleep_minutes": mac.sleep_minutes,
+                    "boot_job": self.node.path(
+                        bootstrap_node.BOOT_JOB, "root"
+                    ).exists(),
+                    "auto_login": mac.auto_login,
                 },
             )
         ]

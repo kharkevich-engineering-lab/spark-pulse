@@ -232,9 +232,12 @@ describe("NodeDetailPage", () => {
     expect(stale).not.toHaveTextContent("NaN");
   });
 
-  it("offers a Mac no helper, fabric or Linux pressure", async () => {
+  it("offers a Mac its helper, and no fabric or Linux pressure", async () => {
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL, { ...PEER, platform: "darwin/arm64" }]);
-    vi.mocked(fetchNodeHelper).mockResolvedValue({ units: [], reason: "", applicable: false });
+    vi.mocked(fetchNodeHelper).mockResolvedValue({
+      units: [{ unit: "ACTIONS", state: "ABSENT", version: "", protocol: 0, features: [], detail: "" }],
+      reason: "",
+    } as never);
     vi.mocked(fetchMemory).mockResolvedValue({
       nodes: [
         stats({
@@ -244,9 +247,9 @@ describe("NodeDetailPage", () => {
       ],
     } as never);
     renderAt("/cluster/peer");
-    expect(await screen.findByText("The helper runs on Linux only.")).toBeInTheDocument();
+    expect(await screen.findByText(/this Mac gives up the GPU memory limit/)).toBeInTheDocument();
     expect(await screen.findByTestId("mac-pressure-peer")).toHaveTextContent("Normal");
-    expect(screen.queryByRole("button", { name: /install/i })).toBeNull();
+    expect(screen.getByRole("button", { name: "Install" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Fabric ports" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Pressure" })).toBeNull();
   });

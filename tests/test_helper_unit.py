@@ -406,3 +406,4 @@ def test_the_rust_registry_agrees_with_the_python_one(tmp_path_factory):
         assert tuple(row["capabilities"]) == decl.capabilities, name
         assert tuple(row["write_paths"]) == decl.write_paths, name
         assert row["disruptive"] == decl.disruptive, name
+        assert row["platform"] == decl.platform, name

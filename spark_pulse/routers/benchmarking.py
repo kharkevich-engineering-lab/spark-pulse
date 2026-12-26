@@ -9,14 +9,11 @@ from spark_pulse.config import config
 router = APIRouter(prefix="/api/benchmarks", tags=["benchmarking"])
 
 #: A benchmark in one of these is still being written to by the background task
-#: ``run_benchmark`` handed to ``execute_benchmark``, and is refused a delete.
-#: Not squeamishness about deleting live data: ``execute_benchmark`` holds the
-#: store's write mutex for the whole length of a run and writes the record back
-#: when it ends, so a delete issued mid-run either waits out the run and then
-#: times out, or lands and is promptly undone by that final write. Either way
-#: the operator is told something that is not true. They can delete it once it
-#: has stopped — including when it stopped by failing.
-_ACTIVE_STATUSES = frozenset({"running", "queued", "pending"})
+#: ``run_benchmark`` handed to ``execute_benchmark``, and is refused a delete:
+#: the run would write its result back to a record the operator was told is
+#: gone. They can delete it once it has stopped, including by failing. One a
+#: restart cut short is marked failed by the benchmark sweeper, so it is never
+#: stuck here.
 
 
 class RunBenchmarkRequest(BaseModel):
@@ -117,7 +114,7 @@ def delete_benchmark(benchmark_id: str) -> dict:
     if record is None:
         raise HTTPException(status_code=404, detail="Benchmark not found")
     status = str(record.get("status") or "")
-    if status in _ACTIVE_STATUSES:
+    if status in tools.benchmarking.ACTIVE_STATUSES:
         raise HTTPException(
             status_code=409,
             detail=(
@@ -162,7 +159,8 @@ def run_benchmark(req: RunBenchmarkRequest, background_tasks: BackgroundTasks):
 
     What is measured follows what the run serves: a chat run is driven by
     llama-benchy; a run of any other kind (pictures, clips, embeddings,
-    speech, transcriptions, music) is timed over its own API. 409 for a kind
+    speech, transcriptions, music) is timed over its own API. 409 while another
+    benchmark is measuring the same run, and 409 for a kind
     with no driver (one this build does not know), in words that name the kind: llama-benchy against another endpoint would record a
     failure that says nothing about the run. Which kinds have a driver is
     ``benchmarking.DRIVERS``. The kind is read off the deployment record, which kept it
@@ -198,13 +196,17 @@ def run_benchmark(req: RunBenchmarkRequest, background_tasks: BackgroundTasks):
                 status_code=503,
                 detail=f"{tool['reason']}. Install it: {tool['install']}",
             )
-    record = tools.benchmarking.create_benchmark(
-        deployment_id=req.deployment_id,
-        baseline_id=req.baseline_id,
-        params=req.params,
-        recipe_id=req.recipe_id,
-        recipe_name=req.recipe_name,
-    )
+    try:
+        record = tools.benchmarking.create_benchmark(
+            deployment_id=req.deployment_id,
+            baseline_id=req.baseline_id,
+            params=req.params,
+            recipe_id=req.recipe_id,
+            recipe_name=req.recipe_name,
+        )
+    except tools.benchmarking.BenchmarkBusy as exc:
+        # Two benchmarks on one run would each measure the other.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     background_tasks.add_task(
         tools.benchmarking.execute_benchmark, record["benchmark_id"]
     )

@@ -771,7 +771,9 @@ class MockDockerService(DockerService):
                 memory_used_bytes=mac.gpu_in_use_bytes,
                 working_set_bytes=mac.working_set_bytes,
                 wired_limit_mb=0,
+                power_watts=profile.gpu_power_watts,
             )
+            stats.thermal_state = mac.thermal_state
             stats.processes.append(
                 pb.GpuProcess(pid=412, name="WindowServer", gpu_percent=2.4)
             )
@@ -864,6 +866,8 @@ class MockDockerService(DockerService):
 
         self.compactions.append(bool(drop_caches))
         profile = profiles.profile_for(self.address)
+        if profile.mac is not None:
+            return self._purge(bool(drop_caches))
         result = pb.MemoryCompaction(
             dropped_caches=bool(drop_caches), compacted=bool(compact)
         )
@@ -900,6 +904,19 @@ class MockDockerService(DockerService):
         result.after.page_size_bytes = page
         result.after.free_blocks.extend(folded)
         return result
+
+    def _purge(self, drop_caches: bool) -> Any:
+        """A Mac's answer: its helper drops the file cache, or nothing does."""
+        from spark_pulse.agent import agent_pb2 as pb
+
+        if not drop_caches or self._helper_state("ACTIONS") != "RUNNING":
+            return pb.MemoryCompaction(
+                via="none",
+                detail="only the privileged helper can drop a Mac's file cache, "
+                "and it is not running",
+            )
+        self.helper_calls.append(("ACTIONS", "purge_caches"))
+        return pb.MemoryCompaction(dropped_caches=True, via="helper")
 
     def _compact_through_helper(self, drop_caches: bool, compact: bool) -> None:
         """The request the agent would relay to the `actions` unit, answered by
@@ -1387,14 +1404,17 @@ class MockDockerService(DockerService):
         ops, and answers as one does: ``command carries no op``.
         """
         from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent import helper_registry
         from spark_pulse.mock import helper_sim, profiles
 
+        profile = profiles.profile_for(self.address)
+        # As the real agent: every unit its platform runs, and no other.
         states = {
-            unit: self._helper_state(unit) for unit in ("SERVE", "ACTIONS", "CACHES")
+            unit: self._helper_state(unit)
+            for unit in helper_registry.units_on(profile.platform)
         }
         if all(state == "UNKNOWN" for state in states.values()):
             raise self._no_helper_ops()
-        profile = profiles.profile_for(self.address)
         return pb.HelperStatus(
             units=[
                 helper_sim.unit_status(unit, state, profile)

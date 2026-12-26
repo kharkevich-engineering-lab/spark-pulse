@@ -595,7 +595,7 @@ pub fn read_once<G>(
 /// write to stdout. A write that blocks (the agent not reading) is the agent's
 /// to notice: it kills a sensor that is silent past its own 8 s bound.
 pub fn run_sensor() -> i32 {
-    std::thread::spawn(|| loop {
+    crate::vital(|| loop {
         std::thread::sleep(Duration::from_millis(250));
         let started = *SAMPLE_STARTED.lock().unwrap_or_else(|e| e.into_inner());
         if started.is_some_and(|at| at.elapsed() > WATCHDOG) {

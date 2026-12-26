@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import DeployOptions, {
   deployParams,
@@ -446,6 +446,33 @@ describe("DeployOptions", () => {
       // preview of some other parallelism is a preview of another deployment.
       params: { tensor_parallel: 1, pipeline_parallel: 1 },
     });
+  });
+
+  /** A preview is the answer for the options it was asked about. */
+  it("drops the preview once the options change", async () => {
+    render(<ControlledDeployOptions recipe={V2_RECIPE} />);
+    const user = await open();
+    await user.click(screen.getByRole("button", { name: /preview/i }));
+    await screen.findByTestId("deploy-plan");
+
+    await user.type(screen.getByLabelText("Extra args"), "--x");
+
+    expect(screen.queryByTestId("deploy-plan")).not.toBeInTheDocument();
+  });
+
+  it("ignores a preview that lands after the options changed", async () => {
+    vi.mocked(runPreflight).mockClear();
+    let land!: (v: never) => void;
+    vi.mocked(planDeployment).mockReturnValueOnce(new Promise((r) => (land = r)));
+    render(<ControlledDeployOptions recipe={V2_RECIPE} />);
+    const user = await open();
+    await user.click(screen.getByRole("button", { name: /preview/i }));
+
+    await user.type(screen.getByLabelText("Extra args"), "--x");
+    await act(async () => land(PLAN as never));
+
+    expect(screen.queryByTestId("deploy-plan")).not.toBeInTheDocument();
+    expect(runPreflight).not.toHaveBeenCalled();
   });
 
   it("shows why a plan was refused", async () => {

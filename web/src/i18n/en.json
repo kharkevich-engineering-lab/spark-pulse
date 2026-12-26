@@ -567,7 +567,7 @@
       "passphraseNote": "Only if the key is encrypted.",
       "controlPlaneKeyNote": "For a node whose authorized_keys already holds this control plane's public key — a reinstall, or a key you copied by hand.",
       "sudoPassword": "sudo password",
-      "sudoNote": "Used only if the node needs something elevated, such as enabling lingering or a system unit. Leave blank for passwordless sudo.",
+      "sudoNote": "Used only for what needs root, such as installing the helper. Leave blank for passwordless sudo.",
       "checkHostKey": "Check host key",
       "checking": "Asking the node for its host key…",
       "hostKey": "Host key",
@@ -669,6 +669,7 @@
         "docker_storage": "Container storage",
         "memory_pressure": "Memory pressure",
         "sleep": "Sleep",
+        "boot": "Starts at boot",
         "swap": "Swap",
         "nvme_health": "Drive health",
         "kernel_known_issues": "Known kernel problems",
@@ -1753,6 +1754,12 @@
     "pressureWarning": "Warning",
     "pressureCritical": "Critical",
     "pressureUnknown": "Unknown",
+    "thermalState": "Thermal state",
+    "thermalNominal": "Normal",
+    "thermalFair": "Slightly warm",
+    "thermalSerious": "Hot",
+    "thermalCritical": "Very hot",
+    "gpuPower": "GPU power",
     "killFor": "Kill {name} (PID {pid})",
     "hostAndDisk": "Host memory and disk",
     "diskFree": "{free} free · {percent}% used",
@@ -1890,7 +1897,6 @@
   },
   "helper": {
     "title": "Helper",
-    "linuxOnly": "The helper runs on Linux only.",
     "unit": {
       "serve": "Serve · reads and events",
       "actions": "Actions · root changes",
@@ -1905,6 +1911,7 @@
       "unknown": "Not read"
     },
     "loses": {
+      "mac": "Without it this Mac gives up the GPU memory limit and the sleep setting.",
       "serve": "Without it this node gives up eBPF events and the privileged reads behind the memory and kernel checks.",
       "actions": "Without it this node gives up memory compaction through the helper and the root repairs.",
       "caches": "Without it this node cannot give the engine caches back to the operator through the helper."
@@ -1995,8 +2002,14 @@
     "workingSet": "GPU memory",
     "workingSetOf": "{used} in use, {limit} recommended at most",
     "wiredLimit": "Wired limit",
+    "wiredLimitChange": "Change",
+    "wiredLimitGb": "Limit in GB",
+    "gb": "GB",
+    "wiredLimitApply": "Apply",
+    "wiredLimitReset": "Let macOS choose",
     "wiredLimitDefault": "Set by macOS",
     "whyNotNvml": "Why not NVML",
+    "whyNoClock": "Why there is no clock",
     "finding": "{gpu} is throttled: {reasons}.",
     "fault": {
       "powerCap": "Power cap",

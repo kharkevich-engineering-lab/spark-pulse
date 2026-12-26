@@ -62,8 +62,13 @@ extern "C" {
     fn MTLCreateSystemDefaultDevice() -> *mut c_void;
 }
 
+// For `NSProcessInfo`, which is looked up by name.
+#[link(name = "Foundation", kind = "framework")]
+extern "C" {}
+
 #[link(name = "objc")]
 extern "C" {
+    fn objc_getClass(name: *const c_char) -> *mut c_void;
     fn sel_registerName(name: *const c_char) -> *const c_void;
     fn objc_msgSend();
     fn objc_release(object: *mut c_void);
@@ -570,17 +575,43 @@ pub struct GpuActivity {
 pub fn gpu_activity() -> GpuActivity {
     let counters = property("IOAccelerator", "PerformanceStatistics");
     let counter = |key: &str| counters.as_ref()?.get(key)?.number();
+    let wired_limit_mb = wired_limit_mb();
     GpuActivity {
         utilization_percent: counter("Device Utilization %").map(|n| n as f64),
         in_use_bytes: counter("In use system memory").and_then(|n| u64::try_from(n).ok()),
-        working_set_bytes: working_set_bytes(),
-        wired_limit_mb: sysctl_number("iogpu.wired_limit_mb").and_then(|n| u32::try_from(n).ok()),
+        working_set_bytes: working_set_bytes(wired_limit_mb),
+        wired_limit_mb,
     }
 }
 
-/// Metal's `recommendedMaxWorkingSetSize`. Asked of a new device each time: it
-/// follows `iogpu.wired_limit_mb`, which can change under a running agent.
-fn working_set_bytes() -> Option<u64> {
+fn wired_limit_mb() -> Option<u32> {
+    sysctl_number("iogpu.wired_limit_mb").and_then(|n| u32::try_from(n).ok())
+}
+
+/// The working set Metal recommends to a process that starts now.
+///
+/// Metal answers a process once and repeats itself, new device or not, while
+/// `iogpu.wired_limit_mb` can change under a running agent. A limit that is set
+/// *is* the recommendation (measured: 12,288 and 13,312 MB), so it is read
+/// itself; without one Metal's answer stands, if it was given without one.
+fn working_set_bytes(limit_mb: Option<u32>) -> Option<u64> {
+    static ANSWERED: std::sync::OnceLock<(Option<u32>, Option<u64>)> = std::sync::OnceLock::new();
+    let &(limit_then, metal) = ANSWERED.get_or_init(|| (limit_mb, metal_working_set_bytes()));
+    working_set(limit_mb, limit_then, metal)
+}
+
+/// [`working_set_bytes`], given what Metal said and under which limit. Pure.
+fn working_set(limit: Option<u32>, limit_then: Option<u32>, metal: Option<u64>) -> Option<u64> {
+    match limit {
+        Some(mb) if mb > 0 => Some(u64::from(mb) << 20),
+        // macOS chooses again, and this process cannot learn what.
+        _ if limit_then.is_some_and(|mb| mb > 0) => None,
+        _ => metal,
+    }
+}
+
+/// Metal's `recommendedMaxWorkingSetSize`.
+fn metal_working_set_bytes() -> Option<u64> {
     // SAFETY: the device is returned retained and released once; the selector
     // names a property every MTLDevice has, read as the NSUInteger-sized
     // integer it is declared as.
@@ -599,6 +630,176 @@ fn working_set_bytes() -> Option<u64> {
         bytes
     };
     (bytes > 0).then_some(bytes)
+}
+
+/// 0 nominal, 1 fair, 2 serious, 3 critical: `NSProcessInfo.thermalState`.
+pub fn thermal_state() -> Option<u32> {
+    // SAFETY: a class method answering a shared object that is never freed,
+    // then a property declared as an NSInteger.
+    let state = unsafe {
+        let class = objc_getClass(c"NSProcessInfo".as_ptr());
+        if class.is_null() {
+            return None;
+        }
+        let send = objc_msgSend as unsafe extern "C" fn();
+        let object: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void =
+            std::mem::transmute(send);
+        let info = object(class, sel_registerName(c"processInfo".as_ptr()));
+        if info.is_null() {
+            return None;
+        }
+        let integer: unsafe extern "C" fn(*mut c_void, *const c_void) -> isize =
+            std::mem::transmute(send);
+        integer(info, sel_registerName(c"thermalState".as_ptr()))
+    };
+    u32::try_from(state).ok().filter(|state| *state <= 3)
+}
+
+/// The GPU's energy counter, through IOReport (#536).
+///
+/// The library is private, so it is opened by name: a macOS that moves it, or
+/// a counter, leaves the power unread and the agent running.
+struct EnergyReader {
+    subscription: CFTypeRef,
+    channels: Owned,
+    sample: SampleFn,
+    name: TextFn,
+    unit: TextFn,
+    value: ValueFn,
+}
+
+type SampleFn = unsafe extern "C" fn(CFTypeRef, CFTypeRef, CFTypeRef) -> CFTypeRef;
+type TextFn = unsafe extern "C" fn(CFTypeRef) -> CFTypeRef;
+type ValueFn = unsafe extern "C" fn(CFTypeRef, *mut c_int) -> i64;
+
+// SAFETY: made once and used only under `gpu_watts`'s lock.
+unsafe impl Send for EnergyReader {}
+
+impl EnergyReader {
+    fn open() -> Option<Self> {
+        type InGroup = unsafe extern "C" fn(CFTypeRef, CFTypeRef, u64, u64, u64) -> CFTypeRef;
+        type Subscribe = unsafe extern "C" fn(
+            *const c_void,
+            CFTypeRef,
+            *mut CFTypeRef,
+            u64,
+            CFTypeRef,
+        ) -> CFTypeRef;
+        // SAFETY: each symbol is checked to be there and called with the
+        // signature Apple's own tools use; what is created or copied is owned.
+        unsafe {
+            let library = libc::dlopen(c"/usr/lib/libIOReport.dylib".as_ptr(), libc::RTLD_NOW);
+            if library.is_null() {
+                return None;
+            }
+            let symbol = |name: &CStr| {
+                let found = libc::dlsym(library, name.as_ptr());
+                (!found.is_null()).then_some(found)
+            };
+            let in_group: InGroup = std::mem::transmute(symbol(c"IOReportCopyChannelsInGroup")?);
+            let subscribe: Subscribe = std::mem::transmute(symbol(c"IOReportCreateSubscription")?);
+            let group = Owned::string("Energy Model")?;
+            let wanted = Owned::new(in_group(group.0, std::ptr::null(), 0, 0, 0))?;
+            let mut channels: CFTypeRef = std::ptr::null();
+            let subscription = subscribe(
+                std::ptr::null(),
+                wanted.0,
+                &mut channels,
+                0,
+                std::ptr::null(),
+            );
+            let channels = Owned::new(channels)?;
+            if subscription.is_null() {
+                return None;
+            }
+            Some(Self {
+                subscription,
+                channels,
+                sample: std::mem::transmute::<*mut c_void, SampleFn>(symbol(
+                    c"IOReportCreateSamples",
+                )?),
+                name: std::mem::transmute::<*mut c_void, TextFn>(symbol(
+                    c"IOReportChannelGetChannelName",
+                )?),
+                unit: std::mem::transmute::<*mut c_void, TextFn>(symbol(
+                    c"IOReportChannelGetUnitLabel",
+                )?),
+                value: std::mem::transmute::<*mut c_void, ValueFn>(symbol(
+                    c"IOReportSimpleGetIntegerValue",
+                )?),
+            })
+        }
+    }
+
+    /// What the GPU has used so far, in nanojoules.
+    fn gpu_nanojoules(&self) -> Option<f64> {
+        // SAFETY: the reader's own objects; the sample is owned, and the texts
+        // are borrowed from it, so they are retained before they are owned.
+        unsafe {
+            let sample = Owned::new((self.sample)(
+                self.subscription,
+                self.channels.0,
+                std::ptr::null(),
+            ))?;
+            let borrowed =
+                |text: CFTypeRef| (!text.is_null()).then(|| Owned(CFRetain(text)))?.text();
+            sample
+                .get("IOReportChannels")?
+                .items()
+                .iter()
+                .find(|channel| borrowed((self.name)(channel.0)).as_deref() == Some("GPU Energy"))
+                .and_then(|channel| {
+                    let scale = nanojoules_in(&borrowed((self.unit)(channel.0))?)?;
+                    let value = (self.value)(channel.0, std::ptr::null_mut());
+                    (value >= 0).then_some(value as f64 * scale)
+                })
+        }
+    }
+}
+
+/// The counter's unit differs between chips. One not known here is not read.
+/// Pure.
+fn nanojoules_in(unit: &str) -> Option<f64> {
+    match unit.trim() {
+        "nJ" => Some(1.0),
+        "uJ" | "µJ" => Some(1e3),
+        "mJ" => Some(1e6),
+        _ => None,
+    }
+}
+
+/// `None` when the counter went back. Pure.
+fn watts(before: f64, now: f64, elapsed: Duration) -> Option<f64> {
+    let nanos = elapsed.as_nanos() as f64;
+    (nanos > 0.0 && now >= before).then(|| ((now - before) / nanos * 100.0).round() / 100.0)
+}
+
+/// The GPU's mean power since the last call. As with [`gpu_users`], the first
+/// call and one long after the last have nothing to compare with.
+pub fn gpu_watts() -> Option<f64> {
+    struct State {
+        reader: Option<EnergyReader>,
+        last: Option<(Instant, f64, Option<f64>)>,
+    }
+    static STATE: Mutex<Option<State>> = Mutex::new(None);
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let state = state.get_or_insert_with(|| State {
+        reader: EnergyReader::open(),
+        last: None,
+    });
+    if let Some((at, _, answer)) = state.last {
+        if at.elapsed() < SHARE_WINDOW {
+            return answer;
+        }
+    }
+    let now = state.reader.as_ref()?.gpu_nanojoules()?;
+    let at = Instant::now();
+    let answer = state
+        .last
+        .filter(|(then, ..)| at.duration_since(*then) <= SHARE_BASELINE_MAX)
+        .and_then(|(then, before, _)| watts(before, now, at.duration_since(then)));
+    state.last = Some((at, now, answer));
+    answer
 }
 
 /// One process's share of the GPU's time since the last reading.
@@ -830,6 +1031,47 @@ mod tests {
         assert!(total > 0 && used > 0 && free > 0 && used < total);
         assert_eq!(disk("/no/such/mount"), None);
         assert!(load_average().is_some());
+    }
+
+    #[test]
+    fn a_limit_that_is_set_is_the_working_set_and_metals_old_answer_is_not() {
+        let metal = Some(12_124 << 20);
+        assert_eq!(working_set(Some(0), Some(0), metal), metal);
+        assert_eq!(
+            working_set(Some(13_000), Some(0), metal),
+            Some(13_000 << 20)
+        );
+        // Metal answered while a limit held; macOS has since chosen again.
+        assert_eq!(working_set(Some(0), Some(13_000), Some(13_000 << 20)), None);
+        assert_eq!(working_set(None, None, metal), metal);
+    }
+
+    #[test]
+    fn the_thermal_state_is_read() {
+        assert!(thermal_state().is_some());
+    }
+
+    #[test]
+    fn power_is_the_energy_used_between_two_readings() {
+        let second = Duration::from_secs(1);
+        assert_eq!(watts(1e9, 9.5e9, second), Some(8.5));
+        assert_eq!(watts(5.0, 5.0, second), Some(0.0));
+        assert_eq!(watts(5.0, 4.0, second), None);
+        assert_eq!(watts(0.0, 1.0, Duration::ZERO), None);
+        assert_eq!(nanojoules_in("mJ "), Some(1e6));
+        assert_eq!(nanojoules_in("events"), None);
+    }
+
+    #[test]
+    fn a_second_power_reading_is_a_plausible_one() {
+        // The baseline is the process's, so another test may have set it.
+        gpu_watts();
+        std::thread::sleep(SHARE_WINDOW + Duration::from_millis(100));
+        // A virtual machine has no such counter, so only a reading is judged.
+        if let Some(power) = gpu_watts() {
+            println!("GPU power: {power} W");
+            assert!((0.0..500.0).contains(&power), "{power}");
+        }
     }
 
     #[test]

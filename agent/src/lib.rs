@@ -16,3 +16,4 @@ pub mod macos;
 pub mod proto;
 pub mod render;
 pub mod session;
+pub mod tasks;

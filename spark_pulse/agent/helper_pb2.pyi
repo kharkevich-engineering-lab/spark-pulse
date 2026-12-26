@@ -15,6 +15,12 @@ class Unit(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     ACTIONS: _ClassVar[Unit]
     CACHES: _ClassVar[Unit]
 
+class Platform(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    LINUX: _ClassVar[Platform]
+    DARWIN: _ClassVar[Platform]
+    ANY_PLATFORM: _ClassVar[Platform]
+
 class FailureKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     FAILURE_KIND_UNSPECIFIED: _ClassVar[FailureKind]
@@ -33,6 +39,9 @@ UNIT_UNSPECIFIED: Unit
 SERVE: Unit
 ACTIONS: Unit
 CACHES: Unit
+LINUX: Platform
+DARWIN: Platform
+ANY_PLATFORM: Platform
 FAILURE_KIND_UNSPECIFIED: FailureKind
 INVALID_ARGUMENT: FailureKind
 REFUSED: FailureKind
@@ -46,21 +55,23 @@ ACTION_FIELD_NUMBER: _ClassVar[int]
 action: _descriptor.FieldDescriptor
 
 class ActionSpec(_message.Message):
-    __slots__ = ("capability", "unit", "capabilities", "write_paths", "disruptive")
+    __slots__ = ("capability", "unit", "capabilities", "write_paths", "disruptive", "platform")
     CAPABILITY_FIELD_NUMBER: _ClassVar[int]
     UNIT_FIELD_NUMBER: _ClassVar[int]
     CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
     WRITE_PATHS_FIELD_NUMBER: _ClassVar[int]
     DISRUPTIVE_FIELD_NUMBER: _ClassVar[int]
+    PLATFORM_FIELD_NUMBER: _ClassVar[int]
     capability: str
     unit: Unit
     capabilities: _containers.RepeatedScalarFieldContainer[str]
     write_paths: _containers.RepeatedScalarFieldContainer[str]
     disruptive: bool
-    def __init__(self, capability: _Optional[str] = ..., unit: _Optional[_Union[Unit, str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., write_paths: _Optional[_Iterable[str]] = ..., disruptive: _Optional[bool] = ...) -> None: ...
+    platform: Platform
+    def __init__(self, capability: _Optional[str] = ..., unit: _Optional[_Union[Unit, str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., write_paths: _Optional[_Iterable[str]] = ..., disruptive: _Optional[bool] = ..., platform: _Optional[_Union[Platform, str]] = ...) -> None: ...
 
 class HelperRequest(_message.Message):
-    __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs", "update_helper", "chown_engine_caches", "enable_linger", "add_agent_user_to_group", "restart_docker", "restart_user_manager", "move_aside_buildkit_db", "set_tuning", "set_consequential_tuning", "set_gpu_persistence", "set_time_sync", "set_kernel_cmdline_snippet", "configure_fabric_port", "read_stall_summaries")
+    __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs", "update_helper", "chown_engine_caches", "enable_linger", "add_agent_user_to_group", "restart_docker", "restart_user_manager", "move_aside_buildkit_db", "set_tuning", "set_consequential_tuning", "set_gpu_persistence", "set_time_sync", "set_kernel_cmdline_snippet", "set_gpu_wired_limit", "purge_caches", "set_serving_power", "sample_powermetrics", "configure_fabric_port", "read_stall_summaries")
     ID_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
     PING_FIELD_NUMBER: _ClassVar[int]
@@ -78,6 +89,10 @@ class HelperRequest(_message.Message):
     SET_GPU_PERSISTENCE_FIELD_NUMBER: _ClassVar[int]
     SET_TIME_SYNC_FIELD_NUMBER: _ClassVar[int]
     SET_KERNEL_CMDLINE_SNIPPET_FIELD_NUMBER: _ClassVar[int]
+    SET_GPU_WIRED_LIMIT_FIELD_NUMBER: _ClassVar[int]
+    PURGE_CACHES_FIELD_NUMBER: _ClassVar[int]
+    SET_SERVING_POWER_FIELD_NUMBER: _ClassVar[int]
+    SAMPLE_POWERMETRICS_FIELD_NUMBER: _ClassVar[int]
     CONFIGURE_FABRIC_PORT_FIELD_NUMBER: _ClassVar[int]
     READ_STALL_SUMMARIES_FIELD_NUMBER: _ClassVar[int]
     id: int
@@ -97,12 +112,16 @@ class HelperRequest(_message.Message):
     set_gpu_persistence: SetGpuPersistence
     set_time_sync: SetTimeSync
     set_kernel_cmdline_snippet: SetKernelCmdlineSnippet
+    set_gpu_wired_limit: SetGpuWiredLimit
+    purge_caches: PurgeCaches
+    set_serving_power: SetServingPower
+    sample_powermetrics: SamplePowermetrics
     configure_fabric_port: ConfigureFabricPort
     read_stall_summaries: ReadStallSummaries
-    def __init__(self, id: _Optional[int] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., ping: _Optional[_Union[Ping, _Mapping]] = ..., poll_events: _Optional[_Union[PollEvents, _Mapping]] = ..., write_kernel_knobs: _Optional[_Union[WriteKernelKnobs, _Mapping]] = ..., update_helper: _Optional[_Union[UpdateHelper, _Mapping]] = ..., chown_engine_caches: _Optional[_Union[ChownEngineCaches, _Mapping]] = ..., enable_linger: _Optional[_Union[EnableLinger, _Mapping]] = ..., add_agent_user_to_group: _Optional[_Union[AddAgentUserToGroup, _Mapping]] = ..., restart_docker: _Optional[_Union[RestartDocker, _Mapping]] = ..., restart_user_manager: _Optional[_Union[RestartUserManager, _Mapping]] = ..., move_aside_buildkit_db: _Optional[_Union[MoveAsideBuildkitDb, _Mapping]] = ..., set_tuning: _Optional[_Union[SetTuning, _Mapping]] = ..., set_consequential_tuning: _Optional[_Union[SetConsequentialTuning, _Mapping]] = ..., set_gpu_persistence: _Optional[_Union[SetGpuPersistence, _Mapping]] = ..., set_time_sync: _Optional[_Union[SetTimeSync, _Mapping]] = ..., set_kernel_cmdline_snippet: _Optional[_Union[SetKernelCmdlineSnippet, _Mapping]] = ..., configure_fabric_port: _Optional[_Union[ConfigureFabricPort, _Mapping]] = ..., read_stall_summaries: _Optional[_Union[ReadStallSummaries, _Mapping]] = ...) -> None: ...
+    def __init__(self, id: _Optional[int] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., ping: _Optional[_Union[Ping, _Mapping]] = ..., poll_events: _Optional[_Union[PollEvents, _Mapping]] = ..., write_kernel_knobs: _Optional[_Union[WriteKernelKnobs, _Mapping]] = ..., update_helper: _Optional[_Union[UpdateHelper, _Mapping]] = ..., chown_engine_caches: _Optional[_Union[ChownEngineCaches, _Mapping]] = ..., enable_linger: _Optional[_Union[EnableLinger, _Mapping]] = ..., add_agent_user_to_group: _Optional[_Union[AddAgentUserToGroup, _Mapping]] = ..., restart_docker: _Optional[_Union[RestartDocker, _Mapping]] = ..., restart_user_manager: _Optional[_Union[RestartUserManager, _Mapping]] = ..., move_aside_buildkit_db: _Optional[_Union[MoveAsideBuildkitDb, _Mapping]] = ..., set_tuning: _Optional[_Union[SetTuning, _Mapping]] = ..., set_consequential_tuning: _Optional[_Union[SetConsequentialTuning, _Mapping]] = ..., set_gpu_persistence: _Optional[_Union[SetGpuPersistence, _Mapping]] = ..., set_time_sync: _Optional[_Union[SetTimeSync, _Mapping]] = ..., set_kernel_cmdline_snippet: _Optional[_Union[SetKernelCmdlineSnippet, _Mapping]] = ..., set_gpu_wired_limit: _Optional[_Union[SetGpuWiredLimit, _Mapping]] = ..., purge_caches: _Optional[_Union[PurgeCaches, _Mapping]] = ..., set_serving_power: _Optional[_Union[SetServingPower, _Mapping]] = ..., sample_powermetrics: _Optional[_Union[SamplePowermetrics, _Mapping]] = ..., configure_fabric_port: _Optional[_Union[ConfigureFabricPort, _Mapping]] = ..., read_stall_summaries: _Optional[_Union[ReadStallSummaries, _Mapping]] = ...) -> None: ...
 
 class HelperReply(_message.Message):
-    __slots__ = ("id", "failure", "hello", "pong", "events", "knobs", "updated", "caches_chowned", "linger_enabled", "group_added", "docker_restarted", "user_manager_restarting", "buildkit_moved", "tuning_set", "gpu_persistence_set", "time_sync_set", "kernel_cmdline_snippet_set", "fabric_port", "stalls")
+    __slots__ = ("id", "failure", "hello", "pong", "events", "knobs", "updated", "caches_chowned", "linger_enabled", "group_added", "docker_restarted", "user_manager_restarting", "buildkit_moved", "tuning_set", "gpu_persistence_set", "time_sync_set", "kernel_cmdline_snippet_set", "gpu_wired_limit_set", "caches_purged", "serving_power_set", "powermetrics_sample", "fabric_port", "stalls")
     ID_FIELD_NUMBER: _ClassVar[int]
     FAILURE_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
@@ -120,6 +139,10 @@ class HelperReply(_message.Message):
     GPU_PERSISTENCE_SET_FIELD_NUMBER: _ClassVar[int]
     TIME_SYNC_SET_FIELD_NUMBER: _ClassVar[int]
     KERNEL_CMDLINE_SNIPPET_SET_FIELD_NUMBER: _ClassVar[int]
+    GPU_WIRED_LIMIT_SET_FIELD_NUMBER: _ClassVar[int]
+    CACHES_PURGED_FIELD_NUMBER: _ClassVar[int]
+    SERVING_POWER_SET_FIELD_NUMBER: _ClassVar[int]
+    POWERMETRICS_SAMPLE_FIELD_NUMBER: _ClassVar[int]
     FABRIC_PORT_FIELD_NUMBER: _ClassVar[int]
     STALLS_FIELD_NUMBER: _ClassVar[int]
     id: int
@@ -139,9 +162,13 @@ class HelperReply(_message.Message):
     gpu_persistence_set: GpuPersistenceSet
     time_sync_set: TimeSyncSet
     kernel_cmdline_snippet_set: KernelCmdlineSnippetSet
+    gpu_wired_limit_set: GpuWiredLimitSet
+    caches_purged: CachesPurged
+    serving_power_set: ServingPowerSet
+    powermetrics_sample: PowermetricsSample
     fabric_port: FabricPortConfigured
     stalls: StallSummaries
-    def __init__(self, id: _Optional[int] = ..., failure: _Optional[_Union[Failure, _Mapping]] = ..., hello: _Optional[_Union[HelloReply, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., events: _Optional[_Union[HelperEvents, _Mapping]] = ..., knobs: _Optional[_Union[KnobsWritten, _Mapping]] = ..., updated: _Optional[_Union[HelperUpdated, _Mapping]] = ..., caches_chowned: _Optional[_Union[CachesChowned, _Mapping]] = ..., linger_enabled: _Optional[_Union[LingerEnabled, _Mapping]] = ..., group_added: _Optional[_Union[GroupAdded, _Mapping]] = ..., docker_restarted: _Optional[_Union[DockerRestarted, _Mapping]] = ..., user_manager_restarting: _Optional[_Union[UserManagerRestarting, _Mapping]] = ..., buildkit_moved: _Optional[_Union[BuildkitMoved, _Mapping]] = ..., tuning_set: _Optional[_Union[TuningSet, _Mapping]] = ..., gpu_persistence_set: _Optional[_Union[GpuPersistenceSet, _Mapping]] = ..., time_sync_set: _Optional[_Union[TimeSyncSet, _Mapping]] = ..., kernel_cmdline_snippet_set: _Optional[_Union[KernelCmdlineSnippetSet, _Mapping]] = ..., fabric_port: _Optional[_Union[FabricPortConfigured, _Mapping]] = ..., stalls: _Optional[_Union[StallSummaries, _Mapping]] = ...) -> None: ...
+    def __init__(self, id: _Optional[int] = ..., failure: _Optional[_Union[Failure, _Mapping]] = ..., hello: _Optional[_Union[HelloReply, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., events: _Optional[_Union[HelperEvents, _Mapping]] = ..., knobs: _Optional[_Union[KnobsWritten, _Mapping]] = ..., updated: _Optional[_Union[HelperUpdated, _Mapping]] = ..., caches_chowned: _Optional[_Union[CachesChowned, _Mapping]] = ..., linger_enabled: _Optional[_Union[LingerEnabled, _Mapping]] = ..., group_added: _Optional[_Union[GroupAdded, _Mapping]] = ..., docker_restarted: _Optional[_Union[DockerRestarted, _Mapping]] = ..., user_manager_restarting: _Optional[_Union[UserManagerRestarting, _Mapping]] = ..., buildkit_moved: _Optional[_Union[BuildkitMoved, _Mapping]] = ..., tuning_set: _Optional[_Union[TuningSet, _Mapping]] = ..., gpu_persistence_set: _Optional[_Union[GpuPersistenceSet, _Mapping]] = ..., time_sync_set: _Optional[_Union[TimeSyncSet, _Mapping]] = ..., kernel_cmdline_snippet_set: _Optional[_Union[KernelCmdlineSnippetSet, _Mapping]] = ..., gpu_wired_limit_set: _Optional[_Union[GpuWiredLimitSet, _Mapping]] = ..., caches_purged: _Optional[_Union[CachesPurged, _Mapping]] = ..., serving_power_set: _Optional[_Union[ServingPowerSet, _Mapping]] = ..., powermetrics_sample: _Optional[_Union[PowermetricsSample, _Mapping]] = ..., fabric_port: _Optional[_Union[FabricPortConfigured, _Mapping]] = ..., stalls: _Optional[_Union[StallSummaries, _Mapping]] = ...) -> None: ...
 
 class Hello(_message.Message):
     __slots__ = ()
@@ -467,6 +494,50 @@ class KernelCmdlineSnippetSet(_message.Message):
     changed: bool
     path: str
     def __init__(self, id: _Optional[_Union[KernelSnippetId, str]] = ..., enabled: _Optional[bool] = ..., changed: _Optional[bool] = ..., path: _Optional[str] = ...) -> None: ...
+
+class SetGpuWiredLimit(_message.Message):
+    __slots__ = ("limit_mb",)
+    LIMIT_MB_FIELD_NUMBER: _ClassVar[int]
+    limit_mb: int
+    def __init__(self, limit_mb: _Optional[int] = ...) -> None: ...
+
+class GpuWiredLimitSet(_message.Message):
+    __slots__ = ("limit_mb",)
+    LIMIT_MB_FIELD_NUMBER: _ClassVar[int]
+    limit_mb: int
+    def __init__(self, limit_mb: _Optional[int] = ...) -> None: ...
+
+class SamplePowermetrics(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class PowermetricsSample(_message.Message):
+    __slots__ = ("gpu_mhz", "gpu_max_mhz")
+    GPU_MHZ_FIELD_NUMBER: _ClassVar[int]
+    GPU_MAX_MHZ_FIELD_NUMBER: _ClassVar[int]
+    gpu_mhz: int
+    gpu_max_mhz: int
+    def __init__(self, gpu_mhz: _Optional[int] = ..., gpu_max_mhz: _Optional[int] = ...) -> None: ...
+
+class PurgeCaches(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class CachesPurged(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class SetServingPower(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class ServingPowerSet(_message.Message):
+    __slots__ = ("sleep_minutes", "previous_sleep_minutes")
+    SLEEP_MINUTES_FIELD_NUMBER: _ClassVar[int]
+    PREVIOUS_SLEEP_MINUTES_FIELD_NUMBER: _ClassVar[int]
+    sleep_minutes: int
+    previous_sleep_minutes: int
+    def __init__(self, sleep_minutes: _Optional[int] = ..., previous_sleep_minutes: _Optional[int] = ...) -> None: ...
 
 class ConfigureFabricPort(_message.Message):
     __slots__ = ("netdev", "cidr", "mtu", "validate_only")

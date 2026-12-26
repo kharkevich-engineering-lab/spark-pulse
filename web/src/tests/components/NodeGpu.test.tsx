@@ -69,6 +69,20 @@ describe("NodeGpu", () => {
     expect(screen.queryByText("Set by macOS")).toBeNull();
   });
 
+  it("shows a Mac's clock against its fastest state, or says why there is none", () => {
+    const mac = (detail: string | null, clock: number | null) =>
+      stats({
+        gpu_source: "iokit",
+        gpu_source_detail: detail,
+        gpu: [gpu({ name: "Apple M6", working_set: 12288, graphics_clock_mhz: clock, graphics_clock_max_mhz: clock && 1735 })],
+      });
+    const { rerender } = render(<NodeGpu stats={mac(null, 1354)} />);
+    expect(screen.getByText(/1354.*1735/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Why there is no clock" })).toBeNull();
+    rerender(<NodeGpu stats={mac("GPU clock: helper: not running", null)} />);
+    expect(screen.getByRole("button", { name: "Why there is no clock" })).toBeInTheDocument();
+  });
+
   it("draws no card when nvidia-smi answered and reported none of it", () => {
     const { container } = render(
       <NodeGpu

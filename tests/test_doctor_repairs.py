@@ -45,6 +45,7 @@ EXPECTED_UNIT = {
     "SetTimeSync": "ACTIONS",
     "SetKernelCmdlineSnippet": "ACTIONS",
     "SetGpuPersistence": "ACTIONS",
+    "SetServingPower": "ACTIONS",
 }
 
 ADDRESS = HELPER_ADDRESS

@@ -106,6 +106,12 @@ def reset() -> None:
     _nodes.clear()
 
 
+def _platform(profile: Any) -> str:
+    """The catalogue's name for the platform a profile's node runs."""
+    darwin = profile.platform.startswith("darwin/")
+    return helper_registry.DARWIN if darwin else helper_registry.LINUX
+
+
 def capabilities_for(unit: int, profile: Any) -> list[str]:
     """What a running helper on this unit reports: the profile's list, else
     the capability of every action it hosts that has a handler."""
@@ -114,7 +120,7 @@ def capabilities_for(unit: int, profile: Any) -> list[str]:
     name = helper_pb2.Unit.Name(unit)
     capabilities = [
         a.capability
-        for a in helper_registry.hosted_by(name)
+        for a in helper_registry.hosted_by(name, _platform(profile))
         if a.name in _HANDLERS or a.name in ("Hello", "Ping")
     ]
     # The probes are the serve unit's, and are capabilities of their own.
@@ -174,7 +180,7 @@ def unit_facts(profile: Any) -> list[Any]:
     from spark_pulse.agent import agent_pb2 as pb
 
     units = []
-    for name in ("SERVE", "ACTIONS", "CACHES"):
+    for name in helper_registry.units_on(profile.platform):
         full = unit_status(name, profile.helper_units.get(name, "UNKNOWN"), profile)
         units.append(
             pb.UnitStatus(
@@ -217,6 +223,14 @@ def dispatch(unit: int, request: bytes, profile: Any, node: Any | None) -> bytes
             helper_pb2.Failure(
                 kind=helper_pb2.UNSUPPORTED,
                 detail=f"{declaration.name} is not hosted by this unit",
+            )
+        )
+        return reply.SerializeToString()
+    if not declaration.on(_platform(profile)):
+        reply.failure.CopyFrom(
+            helper_pb2.Failure(
+                kind=helper_pb2.UNSUPPORTED,
+                detail=f"{declaration.name} is not an action of this platform",
             )
         )
         return reply.SerializeToString()
@@ -640,6 +654,37 @@ def _set_time_sync(request: Any, node: Any) -> Any:
             node.signals.sync_in_reads = 3
             node.signals.time_service_age = 2
     return helper_pb2.TimeSyncSet(enabled=request.enabled)
+
+
+# A Mac's three (#532). The real helper reads each setting back; here it took.
+
+
+@simulated_action("SetGpuWiredLimit")
+def _set_gpu_wired_limit(request: Any, node: Any) -> Any:
+    memory = current().profile.memory_total_bytes >> 20
+    least, most = memory // 2, memory - max(3 * 1024, memory // 8)
+    if request.limit_mb and not least <= request.limit_mb <= most:
+        return _failure(
+            helper_pb2.INVALID_ARGUMENT,
+            f"a Mac with {memory} MB takes a limit of {least} to {most} MB, or 0, "
+            f"not {request.limit_mb}",
+        )
+    return helper_pb2.GpuWiredLimitSet(limit_mb=request.limit_mb)
+
+
+@simulated_action("PurgeCaches")
+def _purge_caches(request: Any, node: Any) -> Any:
+    return helper_pb2.CachesPurged()
+
+
+@simulated_action("SetServingPower")
+def _set_serving_power(request: Any, node: Any) -> Any:
+    return helper_pb2.ServingPowerSet(sleep_minutes=0)
+
+
+@simulated_action("SamplePowermetrics")
+def _sample_powermetrics(request: Any, node: Any) -> Any:
+    return helper_pb2.PowermetricsSample(gpu_mhz=1354, gpu_max_mhz=1735)
 
 
 @simulated_action("SetKernelCmdlineSnippet")

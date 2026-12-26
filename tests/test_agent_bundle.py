@@ -484,8 +484,10 @@ def test_helper_targets_are_gnu_for_both_architectures():
         == "x86_64-unknown-linux-gnu"
     )
     assert helper_target_for_agent_target("sparc64-unknown-nothing") == ""
-    # A macOS host target has an architecture the helper knows, and no Linux.
-    assert helper_target_for_agent_target("aarch64-apple-darwin") == ""
+    # A Mac's helper is built for the agent's own triple (#532).
+    assert (
+        helper_target_for_agent_target("aarch64-apple-darwin") == "aarch64-apple-darwin"
+    )
 
 
 def test_a_platform_that_maps_to_no_helper_is_never_current(fake_binaries):

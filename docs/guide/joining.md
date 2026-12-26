@@ -12,7 +12,9 @@ There are two ways in. Both end the same way: the agent holds a mutually authent
 
 Pick the browser when you can already SSH to the node. Pick the join command when the control plane cannot reach the node (NAT, another network), when somebody else owns the node, or on an HA control plane, where the load balancer answers the node's calls.
 
-An Apple silicon Mac joins either way. Its agent runs as your own launchd job and needs no sudo password; for the browser, turn on **Remote Login** in the Mac's Sharing settings first. A Mac reports its readings but takes no runs yet.
+An Apple silicon Mac joins either way. Its agent runs as your own launchd job and needs no sudo password; for the browser, turn on **Remote Login** in the Mac's Sharing settings first.
+
+The agent starts when you log in. For a Mac that serves with nobody logged in, add `--boot` to the join command, or use the doctor's **Starts at boot** repair; either needs `sudo` once. With FileVault on, a Mac still waits for your password after a reboot before anything can start.
 
 ## From the browser
 

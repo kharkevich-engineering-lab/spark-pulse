@@ -175,6 +175,12 @@ def _register_leader_loops() -> None:
         lambda: tools.registry.start_keeper(),
         lambda: tools.registry.stop_keeper(),
     )
+    # Benchmarks a restart cut short are failed, so they can be deleted.
+    register(
+        "benchmark-sweeper",
+        lambda: tools.benchmarking.start_sweeper(),
+        lambda: tools.benchmarking.stop_sweeper(),
+    )
     # Last: the reconciler's first sweep sees a settled store.
     register(
         "reconciler",

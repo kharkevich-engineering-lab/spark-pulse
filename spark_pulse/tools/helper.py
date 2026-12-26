@@ -158,7 +158,17 @@ class HelperReport:
     reason: str = ""
 
     def unit(self, name: str) -> UnitReading:
-        return next(u for u in self.units if u.unit == name)
+        """The reading of ``name``. A unit this node does not run (a Mac's
+        ``serve``) is ``ABSENT`` and says so: it is known not to be there."""
+        found = next((u for u in self.units if u.unit == name), None)
+        if found is not None:
+            return found
+        return UnitReading(
+            unit=name, state="ABSENT", detail=f"this node runs no {name} unit"
+        )
+
+    def names(self) -> list[str]:
+        return [u.unit for u in self.units]
 
     def to_dict(self) -> dict[str, Any]:
         return {"units": [u.to_dict() for u in self.units], "reason": self.reason}
@@ -217,41 +227,45 @@ def _reading(unit: Any) -> UnitReading:
     )
 
 
-def _unknown(reason: str) -> HelperReport:
+def _unknown(reason: str, units: tuple[str, ...] = UNITS) -> HelperReport:
     return HelperReport(
-        units=tuple(UnitReading(unit=u, state="UNKNOWN", detail=reason) for u in UNITS),
+        units=tuple(UnitReading(unit=u, state="UNKNOWN", detail=reason) for u in units),
         reason=reason,
     )
 
 
-def unreadable(exc: BaseException) -> HelperReport:
+def unreadable(exc: BaseException, units: tuple[str, ...] = UNITS) -> HelperReport:
     """What a failed ``GetHelperStatus`` reads as: ``UNKNOWN`` for both units
     with the reason. Anything that is not the node or its transport failing is
     a bug and is re-raised, so it surfaces rather than reading as a node."""
     if isinstance(exc, NodeUnreachable):
-        return _unknown(f"the node's agent could not be reached: {exc}")
+        return _unknown(f"the node's agent could not be reached: {exc}", units)
     if isinstance(exc, NodeOperationError):
         if _NO_OP in exc.error_message:
             return _unknown(
                 "the node's agent is older than the helper protocol "
-                f"({_NO_OP}); update it"
+                f"({_NO_OP}); update it",
+                units,
             )
-        return _unknown(f"{exc.error_type}: {exc.error_message}")
+        return _unknown(f"{exc.error_type}: {exc.error_message}", units)
     if isinstance(exc, (AgentError, OSError, TimeoutError, asyncio.TimeoutError)):
         # The transport's own failures: the node could not be asked.
-        return _unknown(f"the node could not be asked: {exc}")
+        return _unknown(f"the node could not be asked: {exc}", units)
     raise exc
 
 
-def report_of(answer: Any) -> HelperReport:
-    """The agent's ``HelperStatus`` as a report. The agent answers both units;
-    one it left out is not known, not absent."""
+def report_of(answer: Any, units: tuple[str, ...] | None = UNITS) -> HelperReport:
+    """The agent's ``HelperStatus`` as a report. The agent answers every unit
+    its platform runs (``units``); one it left out is not known, not absent.
+    ``None`` when the platform is not known: the units are the ones it answered."""
     readings = {r.unit: r for r in (_reading(u) for u in answer.units)}
+    if units is None:
+        units = tuple(readings) or UNITS
     return HelperReport(
         units=tuple(
             readings.get(u)
             or UnitReading(unit=u, state="UNKNOWN", detail="the agent did not say")
-            for u in UNITS
+            for u in units
         )
     )
 
@@ -263,16 +277,20 @@ def status(node: Any, services: Any | None = None) -> HelperReport:
     ``UNKNOWN`` for both units with the reason: never ``ABSENT``, which is a
     finding the agent has to make. Nothing here raises for an unreachable node.
     """
+    node_id = str(getattr(node, "id", "") or "")
+    platform = tools.node_facts.platform_of(node_id) if node_id else ""
+    # Not known: what the agent answers is the list (a Mac says `actions`).
+    units = helper_registry.units_on(platform) if platform else None
     try:
         answer = _service(node, services).get_helper_status()
     except Exception as exc:
         try:
-            return unreadable(exc)
+            return unreadable(exc, units or UNITS)
         except Exception:
             # A bug, not an unreachable node: say so loudly and let it surface.
             logger.error("reading the helper status failed unexpectedly", exc_info=exc)
             raise
-    return report_of(answer)
+    return report_of(answer, units)
 
 
 def available(node: Any, unit: str, services: Any | None = None) -> bool:

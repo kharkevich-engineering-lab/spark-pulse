@@ -567,7 +567,7 @@
       "passphraseNote": "Seulement si la clé est chiffrée.",
       "controlPlaneKeyNote": "Pour un nœud dont authorized_keys contient déjà la clé publique de ce plan de contrôle — une réinstallation, ou une clé copiée à la main.",
       "sudoPassword": "Mot de passe sudo",
-      "sudoNote": "Utilisé seulement si le nœud a besoin d'une élévation, par exemple pour activer le linger ou une unité système. Laisser vide si sudo n'en demande pas.",
+      "sudoNote": "Utilisé seulement pour ce qui demande root, comme installer l'assistant. Laisser vide si sudo n'en demande pas.",
       "checkHostKey": "Vérifier la clé d'hôte",
       "checking": "Demande de la clé d'hôte au nœud…",
       "hostKey": "Clé d'hôte",
@@ -669,6 +669,7 @@
         "docker_storage": "Stockage des conteneurs",
         "memory_pressure": "Pression mémoire",
         "sleep": "Mise en veille",
+        "boot": "Lancement au démarrage",
         "swap": "Mémoire d'échange",
         "nvme_health": "État du disque",
         "kernel_known_issues": "Problèmes connus du noyau",
@@ -1753,6 +1754,12 @@
     "pressureWarning": "Élevée",
     "pressureCritical": "Critique",
     "pressureUnknown": "Inconnue",
+    "thermalState": "État thermique",
+    "thermalNominal": "Normal",
+    "thermalFair": "Un peu chaud",
+    "thermalSerious": "Chaud",
+    "thermalCritical": "Très chaud",
+    "gpuPower": "Puissance du GPU",
     "killFor": "Tuer {name} (PID {pid})",
     "hostAndDisk": "Mémoire hôte et disque",
     "diskFree": "{free} libres · {percent} % utilisés",
@@ -1890,7 +1897,6 @@
   },
   "helper": {
     "title": "Assistant privilégié",
-    "linuxOnly": "L’assistant privilégié ne fonctionne que sous Linux.",
     "unit": {
       "serve": "Serve · lectures et événements",
       "actions": "Actions · changements root",
@@ -1905,6 +1911,7 @@
       "unknown": "Non lu"
     },
     "loses": {
+      "mac": "Sans lui, ce Mac renonce à la limite de mémoire GPU et au réglage de veille.",
       "serve": "Sans lui, ce nœud renonce aux événements eBPF et aux lectures privilégiées derrière les contrôles de mémoire et de noyau.",
       "actions": "Sans lui, ce nœud renonce à la compaction mémoire par l'assistant et aux réparations root.",
       "caches": "Sans lui, ce nœud ne peut pas rendre les caches des moteurs à l'opérateur par l'assistant."
@@ -1995,8 +2002,14 @@
     "workingSet": "Mémoire GPU",
     "workingSetOf": "{used} utilisés, {limit} recommandés au plus",
     "wiredLimit": "Limite de mémoire câblée",
+    "wiredLimitChange": "Modifier",
+    "wiredLimitGb": "Limite en Go",
+    "gb": "Go",
+    "wiredLimitApply": "Appliquer",
+    "wiredLimitReset": "Laisser macOS choisir",
     "wiredLimitDefault": "Choisie par macOS",
     "whyNotNvml": "Pourquoi pas NVML",
+    "whyNoClock": "Pourquoi la fréquence manque",
     "finding": "{gpu} est bridé : {reasons}.",
     "fault": {
       "powerCap": "Limite de puissance",

@@ -961,9 +961,27 @@ def start_download(
         "started_at": None,
         "finished_at": None,
     }
+    # Looked again under the lock that inserts: the checks above and this
+    # insert are separate acquisitions, and two requests that both passed them
+    # would otherwise start two jobs writing one cache directory.
     with _jobs_lock:
-        _jobs[job_id] = job
-        snapshot = dict(job)
+        raced = next(
+            (
+                dict(other)
+                for other in _jobs.values()
+                if other.get("status") in _ACTIVE_DOWNLOAD_STATES
+                and other.get("model") == model
+                and _same_target(other, target)
+            ),
+            None,
+        )
+        if raced is None:
+            _jobs[job_id] = job
+            snapshot = dict(job)
+    if raced is not None:
+        if not _same_request(raced, src.get("name"), revision, allow_patterns):
+            raise DownloadInProgress(raced)
+        return raced
     _publish_job(EVENT_QUEUED, snapshot)
 
     # The plan travels as a thread argument rather than on the job: it is

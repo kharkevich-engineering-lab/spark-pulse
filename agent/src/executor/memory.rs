@@ -13,6 +13,9 @@
 //! running (`WriteKernelKnobs`), and the sudo path below is the fallback for a
 //! node without one, kept until every node has it (#301).
 //!
+//! A Mac has no such knobs and no sudo rule: its helper's `PurgeCaches` drops the
+//! file cache, and there is nothing to compact (#532).
+//!
 //! Nothing here fails the operation: the caller wants the numbers and a reason,
 //! never an error, because a refused compaction must not stop a deploy.
 
@@ -145,41 +148,95 @@ impl ViaHelper {
     }
 }
 
-fn write_via_helper(paths: &Paths, drop_caches: u32, compact_memory: bool) -> ViaHelper {
+/// Ask the `actions` unit for one action: what it answered, or why not.
+fn ask_actions(
+    paths: &Paths,
+    action: hp::helper_request::Action,
+) -> Result<hp::helper_reply::Outcome, ViaHelper> {
     let request = hp::HelperRequest {
         id: 1,
-        action: Some(hp::helper_request::Action::WriteKernelKnobs(
-            hp::WriteKernelKnobs {
-                drop_caches,
-                compact_memory,
-            },
-        )),
+        action: Some(action),
     }
     .encode_to_vec();
     let invoke = InvokeHelper {
         unit: hp::Unit::Actions as i32,
         request,
     };
-    let answer = match helper::invoke(paths, &invoke) {
-        Ok(answer) => answer,
-        Err(error) => return ViaHelper::from_error(&error),
-    };
-    match hp::HelperReply::decode(answer.reply.as_slice()) {
-        Ok(hp::HelperReply {
-            outcome: Some(hp::helper_reply::Outcome::Knobs(written)),
-            ..
-        }) => ViaHelper::Written(written),
-        Ok(hp::HelperReply {
-            outcome: Some(hp::helper_reply::Outcome::Failure(failure)),
-            ..
-        }) if failure.kind == hp::FailureKind::Refused as i32 => {
-            ViaHelper::Refused(format!("helper refused: {}", failure.detail))
+    let answer = helper::invoke(paths, &invoke).map_err(|e| ViaHelper::from_error(&e))?;
+    match hp::HelperReply::decode(answer.reply.as_slice()).map(|reply| reply.outcome) {
+        Ok(Some(hp::helper_reply::Outcome::Failure(failure))) => {
+            Err(if failure.kind == hp::FailureKind::Refused as i32 {
+                ViaHelper::Refused(format!("helper refused: {}", failure.detail))
+            } else {
+                ViaHelper::Unavailable(format!("helper: {}", failure.detail))
+            })
         }
-        Ok(hp::HelperReply {
-            outcome: Some(hp::helper_reply::Outcome::Failure(failure)),
-            ..
-        }) => ViaHelper::Unavailable(format!("helper: {}", failure.detail)),
-        _ => ViaHelper::Unavailable("helper: an answer this agent does not understand".into()),
+        Ok(Some(outcome)) => Ok(outcome),
+        _ => Err(not_understood()),
+    }
+}
+
+/// A Mac's GPU clock and its maximum, in MHz, or why the helper gave none.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn gpu_clock(paths: &Paths) -> Result<(Option<u32>, Option<u32>), String> {
+    let asked = hp::helper_request::Action::SamplePowermetrics(hp::SamplePowermetrics {});
+    match ask_actions(paths, asked) {
+        Ok(hp::helper_reply::Outcome::PowermetricsSample(s)) => Ok((s.gpu_mhz, s.gpu_max_mhz)),
+        Ok(_) => Err("helper: an answer this agent does not understand".into()),
+        Err(ViaHelper::Refused(why) | ViaHelper::Silent(why) | ViaHelper::Unavailable(why)) => {
+            Err(why)
+        }
+        Err(ViaHelper::Written(_)) => Err("helper: an answer to something else".into()),
+    }
+}
+
+fn not_understood() -> ViaHelper {
+    ViaHelper::Unavailable("helper: an answer this agent does not understand".into())
+}
+
+fn write_via_helper(paths: &Paths, drop_caches: u32, compact_memory: bool) -> ViaHelper {
+    let knobs = hp::WriteKernelKnobs {
+        drop_caches,
+        compact_memory,
+    };
+    match ask_actions(paths, hp::helper_request::Action::WriteKernelKnobs(knobs)) {
+        Ok(hp::helper_reply::Outcome::Knobs(written)) => ViaHelper::Written(written),
+        Ok(_) => not_understood(),
+        Err(why) => why,
+    }
+}
+
+/// A Mac's answer: `purge`, through the helper or not at all.
+fn purge(request: &CompactMemory, paths: &Paths) -> MemoryCompaction {
+    let answer = |dropped_caches: bool, via: &str, detail: String| MemoryCompaction {
+        dropped_caches,
+        via: via.to_string(),
+        detail,
+        ..Default::default()
+    };
+    if !request.drop_caches {
+        return answer(false, VIA_NONE, "macOS compacts its own memory".into());
+    }
+    if !helper_running(paths) {
+        let why = "only the privileged helper can drop a Mac's file cache, and it is not running";
+        return answer(false, VIA_NONE, why.into());
+    }
+    let purge = hp::helper_request::Action::PurgeCaches(hp::PurgeCaches {});
+    match ask_actions(paths, purge) {
+        Ok(hp::helper_reply::Outcome::CachesPurged(_)) => answer(true, VIA_HELPER, String::new()),
+        Err(ViaHelper::Silent(detail)) => answer(
+            false,
+            VIA_UNKNOWN,
+            format!("{detail}; the cache may have been dropped"),
+        ),
+        Err(ViaHelper::Refused(detail) | ViaHelper::Unavailable(detail)) => {
+            answer(false, VIA_NONE, detail)
+        }
+        Ok(_) | Err(ViaHelper::Written(_)) => answer(
+            false,
+            VIA_NONE,
+            "helper: an answer this agent does not understand".into(),
+        ),
     }
 }
 
@@ -188,6 +245,9 @@ fn write_via_helper(paths: &Paths, drop_caches: u32, compact_memory: bool) -> Vi
 /// answer says which; the sudo path is the one this function used to be, kept
 /// whole until every node runs the helper (#301).
 pub fn compact(request: &CompactMemory, paths: &Paths) -> MemoryCompaction {
+    if cfg!(target_os = "macos") {
+        return purge(request, paths);
+    }
     compact_with(request, paths, &privileged_write)
 }
 
@@ -405,6 +465,14 @@ mod tests {
                             ..Default::default()
                         })
                     }
+                    Some(hp::helper_request::Action::PurgeCaches(_)) => match behaviour {
+                        Unit::Refusing => hp::helper_reply::Outcome::Failure(hp::Failure {
+                            kind: hp::FailureKind::Refused as i32,
+                            detail: "not for this user".into(),
+                        }),
+                        Unit::Closing => continue,
+                        _ => hp::helper_reply::Outcome::CachesPurged(hp::CachesPurged {}),
+                    },
                     Some(hp::helper_request::Action::WriteKernelKnobs(w)) => {
                         kept.lock().unwrap().push((w.drop_caches, w.compact_memory));
                         match behaviour {
@@ -527,6 +595,29 @@ mod tests {
             result.detail
         );
         assert_eq!(*calls.borrow(), 0);
+    }
+
+    #[test]
+    fn a_mac_drops_its_file_cache_through_the_helper_alone() {
+        let (_dir, paths) = scratch();
+        let without = purge(&asked(true, false), &paths);
+        assert_eq!(without.via, VIA_NONE);
+        assert!(without.detail.contains("not running"), "{}", without.detail);
+        unit_for(&paths.actions, Unit::Working);
+        let with = purge(&asked(true, false), &paths);
+        assert_eq!(with.via, VIA_HELPER);
+        // macOS has no compaction to claim.
+        assert!(with.dropped_caches && !with.compacted);
+    }
+
+    #[test]
+    fn a_macs_helper_that_refuses_dropped_nothing() {
+        let (_dir, paths) = scratch();
+        unit_for(&paths.actions, Unit::Refusing);
+        let result = purge(&asked(true, false), &paths);
+        assert_eq!(result.via, VIA_NONE);
+        assert!(!result.dropped_caches);
+        assert!(result.detail.contains("not for this user"));
     }
 
     #[test]

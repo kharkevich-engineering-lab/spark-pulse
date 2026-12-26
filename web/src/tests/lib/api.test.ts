@@ -746,6 +746,13 @@ const CASES: Case[] = [
     method: "GET",
   },
   {
+    name: "setGpuWiredLimit",
+    call: () => api.setGpuWiredLimit("node/1", 12800),
+    path: "/api/nodes/node%2F1/gpu-wired-limit",
+    method: "POST",
+    body: { limit_mb: 12800 },
+  },
+  {
     name: "installNodeHelper",
     call: () =>
       api.installNodeHelper("node-1", {

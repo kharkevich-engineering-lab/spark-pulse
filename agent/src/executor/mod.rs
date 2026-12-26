@@ -27,6 +27,7 @@ pub mod copy;
 pub mod download;
 pub mod fabric;
 pub mod gpu_sensor;
+mod gpu_settle;
 pub mod helper;
 pub mod host_events;
 pub mod images;
@@ -336,8 +337,8 @@ impl Executor {
     /// and installs only after re-reading it under the same locks, so no store
     /// or install can land between the bump and the clearing.
     pub fn stop_outbound(&self) {
-        let mut reach = self.reach.lock().unwrap();
-        let mut task = self.reach_task.lock().unwrap();
+        let mut reach = self.reach.lock().unwrap_or_else(|e| e.into_inner());
+        let mut task = self.reach_task.lock().unwrap_or_else(|e| e.into_inner());
         self.generation.fetch_add(1, Ordering::SeqCst);
         if let Some(task) = task.take() {
             task.abort();
@@ -357,7 +358,7 @@ impl Executor {
     /// the reading was stored; `checked_unix` is only for display. The age goes
     /// out with it so the control plane never has to compare two wall clocks.
     fn current_reading(&self) -> Option<crate::proto::OutboundReach> {
-        let mut slot = self.reach.lock().unwrap();
+        let mut slot = self.reach.lock().unwrap_or_else(|e| e.into_inner());
         let stored = slot.as_ref()?;
         let age = stored.at.elapsed();
         if stored.manual && age >= self.manual_ttl {
@@ -403,8 +404,8 @@ impl Executor {
             return crate::proto::OutboundReach::default();
         }
         let first = outbound::check(&hf_endpoints, &registries).await;
-        let mut reach = self.reach.lock().unwrap();
-        let mut handle = self.reach_task.lock().unwrap();
+        let mut reach = self.reach.lock().unwrap_or_else(|e| e.into_inner());
+        let mut handle = self.reach_task.lock().unwrap_or_else(|e| e.into_inner());
         if self.generation.load(Ordering::SeqCst) != generation {
             return first;
         }
@@ -419,7 +420,7 @@ impl Executor {
             let alive = Arc::clone(&self.loops_alive);
             let period = self.period;
             alive.fetch_add(1, Ordering::SeqCst);
-            let task = tokio::spawn(async move {
+            let task = crate::tasks::vital("outbound check", async move {
                 struct Alive(Arc<AtomicUsize>);
                 impl Drop for Alive {
                     fn drop(&mut self) {
@@ -430,7 +431,7 @@ impl Executor {
                 loop {
                     tokio::time::sleep(period).await;
                     let next = outbound::check(&hf_endpoints, &registries).await;
-                    let mut slot = slot.lock().unwrap();
+                    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
                     if current.load(Ordering::SeqCst) != generation {
                         return;
                     }
@@ -1259,14 +1260,11 @@ fn not_on_a_mac(what: &str) -> String {
     format!("{what} needs Linux; this node runs macOS")
 }
 
-/// What `op` does that only Linux has: the page cache and the buddy allocator,
-/// `nmcli`, and the helper's systemd units. Pure.
+/// What `op` does that only Linux has. Pure.
 fn linux_only(op: &command::Op) -> Option<&'static str> {
     use command::Op;
     match op {
-        Op::CompactMemory(_) => Some("compacting memory"),
         Op::ConfigureFabric(_) => Some("configuring the ConnectX fabric"),
-        Op::InvokeHelper(_) | Op::GetHelperStatus(_) => Some("the privileged helper"),
         _ => None,
     }
 }
@@ -1312,13 +1310,11 @@ mod tests {
 
     #[test]
     fn what_only_linux_has_is_named_and_the_rest_is_not() {
-        assert_eq!(
-            linux_only(&Op::CompactMemory(Default::default())),
-            Some("compacting memory")
-        );
         assert!(linux_only(&Op::ConfigureFabric(Default::default())).is_some());
-        assert!(linux_only(&Op::InvokeHelper(Default::default())).is_some());
-        assert!(linux_only(&Op::GetHelperStatus(Default::default())).is_some());
+        // A Mac's helper answers these (#532).
+        assert_eq!(linux_only(&Op::CompactMemory(Default::default())), None);
+        assert_eq!(linux_only(&Op::InvokeHelper(Default::default())), None);
+        assert_eq!(linux_only(&Op::GetHelperStatus(Default::default())), None);
         assert_eq!(linux_only(&Op::GetNodeStats(Default::default())), None);
         assert_eq!(linux_only(&Op::ListSnapshot(Default::default())), None);
         assert!(mac_only(&Op::RunNative(Default::default())));

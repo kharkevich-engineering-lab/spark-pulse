@@ -5,7 +5,7 @@
 //! `serve` and `actions` are the two root services (#248): a typed protocol over
 //! a unix socket, a closed catalogue of actions, and nothing a caller can use to
 //! name a path or a command. `gpu-sensor` is the unprivileged NVML reader the
-//! agent supervises (#251).
+//! agent supervises (#251), and `gpu-settle` what it runs after a stop (#545).
 
 pub mod catalogue;
 pub mod client;
@@ -14,11 +14,13 @@ pub mod ebpf;
 pub mod gpu;
 pub mod gpu_events;
 pub mod kernel;
+pub mod mac;
 pub mod proto;
 pub mod repairs;
 pub mod sensor;
 pub mod server;
 pub mod services;
+pub mod settle;
 pub mod trust;
 pub mod tunings;
 pub mod units;
@@ -39,12 +41,31 @@ pub const INSTALLED_BINARY: &str = "/usr/local/lib/spark-pulse/spark-pulse-helpe
 /// `spark_pulse/agent/bundle.py`, which the bundle manifest records.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// What a caught panic said.
+pub(crate) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// Start a thread the process is no use without: a panic in it ends the
+/// process, and the service manager or the agent starts it again.
+pub(crate) fn vital(work: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(move || {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+            std::process::abort();
+        }
+    });
+}
+
 /// What `--version` prints.
 pub fn version_line() -> String {
     format!("spark-pulse-helper {VERSION}")
 }
 
-const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | caches | list-actions --json | dry-run <name> [--infiniband-dir D] [--nmcli P] | hello <socket> | trust-status | gpu-sensor";
+const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | caches | list-actions --json | dry-run <name> [--infiniband-dir D] [--nmcli P] | hello <socket> | trust-status | gpu-sensor | gpu-settle";
 
 /// Run one invocation; returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
@@ -81,6 +102,13 @@ pub fn run(args: &[String]) -> i32 {
             None => usage(),
         },
         Some("gpu-sensor") => sensor::run_sensor(),
+        Some("gpu-settle") => match settle::settle() {
+            Ok(_) => 0,
+            Err(why) => {
+                eprintln!("{why}");
+                1
+            }
+        },
         Some(other) => {
             eprintln!("spark-pulse-helper: unknown argument {other:?}");
             usage()
@@ -94,7 +122,38 @@ fn usage() -> i32 {
     2
 }
 
+/// Serve the socket the service manager opened.
+fn serve_activated(unit: Unit, activated: std::io::Result<server::Server>) -> i32 {
+    match activated {
+        Ok(s) => {
+            let s = with_probes(s, unit);
+            eprintln!(
+                "spark-pulse-helper: {} serving the activated socket",
+                unit.as_str_name()
+            );
+            if units::def(unit).publishes_digest {
+                server::publish_digest(unit, &server::default_runtime_dir(unit));
+            }
+            s.run();
+            0
+        }
+        Err(e) => {
+            eprintln!("spark-pulse-helper: {e}");
+            1
+        }
+    }
+}
+
 fn serve(unit: Unit) -> i32 {
+    if !units::on_host().iter().any(|d| d.unit == unit) {
+        eprintln!(
+            "spark-pulse-helper: this platform has no {} unit",
+            unit.as_str_name()
+        );
+        return 2;
+    }
+    #[cfg(target_os = "macos")]
+    server::executable_sha256();
     let config = match config::load(&config::config_path()) {
         Ok(c) => c,
         Err(e) => {
@@ -102,30 +161,24 @@ fn serve(unit: Unit) -> i32 {
             return 2;
         }
     };
+    let env = || catalogue::Env::for_config(&config);
+    if unit == Unit::Actions && catalogue::HOST_PLATFORM == proto::Platform::Darwin {
+        match mac::reapply_wired_limit(&env()) {
+            Some(Ok(mb)) => eprintln!("spark-pulse-helper: GPU wired limit set to {mb} MB"),
+            Some(Err(e)) => eprintln!("spark-pulse-helper: GPU wired limit not applied: {e}"),
+            None => {}
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(activated) = server::Server::from_launchd(unit, config.agent_uid, env()) {
+        return serve_activated(unit, activated);
+    }
     // Under systemd the `.socket` unit owns the socket and hands it over.
     if std::env::var_os("LISTEN_FDS").is_some() {
-        return match server::Server::from_activation(
+        return serve_activated(
             unit,
-            config.agent_uid,
-            catalogue::Env::for_config(&config),
-        ) {
-            Ok(s) => {
-                let s = with_probes(s, unit);
-                eprintln!(
-                    "spark-pulse-helper: {} serving the activated socket",
-                    unit.as_str_name()
-                );
-                if units::def(unit).publishes_digest {
-                    server::publish_digest(unit, &server::default_runtime_dir(unit));
-                }
-                s.run();
-                0
-            }
-            Err(e) => {
-                eprintln!("spark-pulse-helper: {e}");
-                1
-            }
-        };
+            server::Server::from_activation(unit, config.agent_uid, env()),
+        );
     }
     let dir = match std::env::var_os(server::RUNTIME_DIR_ENV) {
         Some(d) if !d.is_empty() && config::overrides_allowed() => std::path::PathBuf::from(d),
@@ -135,12 +188,7 @@ fn serve(unit: Unit) -> i32 {
         eprintln!("{}", missing_socket_message(unit));
         return 1;
     }
-    match server::Server::bind(
-        unit,
-        &dir,
-        config.agent_uid,
-        catalogue::Env::for_config(&config),
-    ) {
+    match server::Server::bind(unit, &dir, config.agent_uid, env()) {
         Ok(s) => {
             let s = with_probes(s, unit);
             if units::def(unit).publishes_digest {
@@ -240,13 +288,18 @@ pub fn registry_json() -> String {
             let unit = Unit::try_from(s.unit).map(|u| u.as_str_name()).unwrap_or("?");
             let registered = timeouts.iter().find(|(n, _)| *n == s.name);
             format!(
-                "{{\"name\":{},\"capability\":{},\"unit\":{},\"capabilities\":[{}],\"write_paths\":[{}],\"disruptive\":{},\"registered\":{},\"timeout_seconds\":{}}}",
+                "{{\"name\":{},\"capability\":{},\"unit\":{},\"capabilities\":[{}],\"write_paths\":[{}],\"disruptive\":{},\"platform\":{},\"registered\":{},\"timeout_seconds\":{}}}",
                 json_string(s.name),
                 json_string(s.capability),
                 json_string(unit),
                 list(s.capabilities),
                 list(s.write_paths),
                 s.disruptive,
+                json_string(
+                    proto::Platform::try_from(s.platform)
+                        .map(|p| p.as_str_name())
+                        .unwrap_or("?")
+                ),
                 registered.is_some(),
                 registered.map(|(_, t)| t.to_string()).unwrap_or_else(|| "null".into()),
             )

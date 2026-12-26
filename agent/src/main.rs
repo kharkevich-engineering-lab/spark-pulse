@@ -157,6 +157,9 @@ enum InstallCommand {
         #[command(subcommand)]
         what: install::RenderWhat,
     },
+    /// Load the agent's launchd job. What a Mac's boot daemon runs.
+    #[command(hide = true)]
+    LoadJob,
     /// Serve the model macOS ships. What a run of it starts; not for a person.
     #[command(name = apple_model::NAME, hide = true)]
     AppleModel(apple_model::ServeArgs),
@@ -185,6 +188,7 @@ fn run_subcommand(cli: InstallCli) -> ExitCode {
         }
         InstallCommand::Uninstall(args) => install::run_uninstall(args),
         InstallCommand::Render { what } => install::run_render(what),
+        InstallCommand::LoadJob => install::run_load_job(),
         InstallCommand::AppleModel(args) => match runtime.block_on(apple_model::serve(args)) {
             Ok(()) => 0,
             Err(error) => {
@@ -261,7 +265,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(run(args)) {
+    // A panic here would drop the runtime, which waits for every blocking read
+    // still running: a wedged driver would keep a dead agent up. End at once.
+    let ran =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(run(args))))
+            .unwrap_or_else(|_| std::process::abort());
+    match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // `{:#}` prints the whole context chain. An operator reading a
@@ -447,7 +456,7 @@ async fn run(args: Args) -> Result<()> {
     // that is told to stop should close its stream, which the control plane
     // reads as a clean end rather than as a node that vanished.
     let (tx, rx) = tokio::sync::watch::channel(false);
-    tokio::spawn(async move {
+    spark_pulse_agent::tasks::vital("signals", async move {
         let mut term = match signal(SignalKind::terminate()) {
             Ok(term) => term,
             Err(error) => {

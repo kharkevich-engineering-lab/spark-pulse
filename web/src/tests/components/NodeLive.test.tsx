@@ -84,11 +84,12 @@ describe("NodeLive pieces", () => {
   it("shows a Mac's pressure and GPU time, and offers to kill nothing", () => {
     const mac = stats({
       gpu_source: "iokit",
+      thermal_state: "serious",
       mac_pressure: { level: "warning", available_percent: 40, wired: 2048, compressed: 1024, swap_used: 0 },
       gpu: [
         {
           index: 0, gpu: "GPU 0", uuid: "", name: "Apple M6", memory_total: 0, memory_used: 110, memory_free: 0,
-          memory_supported: false, temperature: null, utilization: 41, power_draw: null, power_limit: null,
+          memory_supported: false, temperature: null, utilization: 41, power_draw: 8.13, power_limit: null,
         },
       ],
       processes: [
@@ -104,10 +105,26 @@ describe("NodeLive pieces", () => {
     );
     expect(within(screen.getByTestId("mac-pressure-n")).getByText("Warning")).toHaveClass("text-warn");
     expect(screen.queryByText("Temperature")).toBeNull();
-    expect(screen.queryByText("Power")).toBeNull();
+    expect(within(screen.getByTestId("mac-thermal-n")).getByText("Hot")).toHaveClass("text-warn");
+    expect(screen.getByText("8.1 W")).toBeInTheDocument();
     expect(screen.getByText("41.5%")).toBeInTheDocument();
     expect(screen.getByText("—")).toBeInTheDocument();
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("says a Mac's thermal state and power were not read, never zero", () => {
+    const quiet = stats({
+      gpu_source: "iokit",
+      gpu: [
+        {
+          index: 0, gpu: "GPU 0", uuid: "", name: "Apple M6", memory_total: 0, memory_used: 110, memory_free: 0,
+          memory_supported: false, temperature: null, utilization: 3, power_draw: null, power_limit: null,
+        },
+      ],
+    });
+    render(<NodeStatStrip node={NODE} stats={quiet} layout={null} loading={false} />);
+    expect(within(screen.getByTestId("mac-thermal-n")).getByText("—")).toBeInTheDocument();
+    expect(screen.queryByText(/ W$/)).toBeNull();
   });
 
   it("reads several GPUs one value each, with their memory and a chart per reading", () => {

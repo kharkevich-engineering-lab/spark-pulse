@@ -166,7 +166,7 @@ pub fn running_digests_with(
     runtime_dir: &dyn Fn(crate::proto::Unit) -> PathBuf,
     own: Option<[u8; 32]>,
 ) -> Vec<Option<[u8; 32]>> {
-    crate::units::UNITS
+    crate::units::on_host()
         .iter()
         .filter_map(|def| {
             if def.unit == crate::units::UPDATER {
@@ -181,9 +181,10 @@ pub fn running_digests_with(
 }
 
 fn real_running_digests() -> Vec<Option<[u8; 32]>> {
-    let own = std::fs::read("/proc/self/exe")
+    // What this process started from: a Mac has no `/proc` to read it back.
+    let own = trust::from_hex(crate::server::executable_sha256())
         .ok()
-        .map(|bytes| trust::sha256(&bytes));
+        .and_then(|digest| <[u8; 32]>::try_from(digest.as_slice()).ok());
     running_digests_with(&service_is_active, &crate::server::default_runtime_dir, own)
 }
 
@@ -191,11 +192,11 @@ fn real_running_digests() -> Vec<Option<[u8; 32]>> {
 ///
 /// On Linux the bytes go into a sealed `memfd` and are executed from a
 /// read-only descriptor of it (what `fexecve` does): no path names a file that
-/// anything else could replace between the signature check and the exec. The
-/// helper is a Linux product; elsewhere (a developer's laptop running the unit
-/// tests) the signature alone stands.
+/// anything else could replace between the signature check and the exec. macOS
+/// has nothing like it: there the bytes go to a new file in `dir`, the install
+/// directory, which only root can write.
 #[cfg(target_os = "linux")]
-fn run_version(binary: &[u8], _version: &str) -> Result<String, Failure> {
+fn run_version(binary: &[u8], _dir: &Path) -> Result<String, Failure> {
     const MFD_EXEC: libc::c_uint = 0x0010;
     let name = std::ffi::CString::new(BINARY_NAME).expect("no NUL");
     let seals = libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE;
@@ -260,8 +261,23 @@ fn run_version(binary: &[u8], _version: &str) -> Result<String, Failure> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn run_version(_binary: &[u8], version: &str) -> Result<String, Failure> {
-    Ok(format!("{BINARY_NAME} {version}"))
+fn run_version(binary: &[u8], dir: &Path) -> Result<String, Failure> {
+    // `prune` takes a `.new` that a crash left behind.
+    let candidate = dir.join(format!("{BINARY_NAME}-check.new"));
+    let _ = std::fs::remove_file(&candidate);
+    write_private(&candidate, binary, 0o700)?;
+    let out = std::process::Command::new(&candidate)
+        .arg("--version")
+        .output();
+    let _ = std::fs::remove_file(&candidate);
+    let out = out.map_err(|e| refused("staged helper does not run", e))?;
+    if !out.status.success() {
+        return Err(refused(
+            "staged helper does not run",
+            format!("`--version` exited with {}", out.status),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn refused(name: &str, detail: impl std::fmt::Display) -> Failure {
@@ -768,7 +784,7 @@ fn verify_and_install(
 
     // The verified bytes must run, and say what the signature (or, unsigned,
     // the metadata) said: a disagreement is refused by name.
-    let said = run_version(binary, &version)?;
+    let said = run_version(binary, &env.install_dir)?;
     let reported = said
         .trim()
         .strip_prefix(BINARY_NAME)
@@ -874,10 +890,14 @@ fn prune(dir: &Path, keep: &str, previous: Option<&str>) {
 /// clean exit; the explicit restarts are what put each on the new binary. The
 /// order is every service but the one running the update, then that one last
 /// (its own restart is queued, `--no-block`, before this process exits).
-/// Detached, after the reply.
+/// Detached, after the reply. A Mac has the one unit, and launchd starts it from
+/// the new binary at the next connection, so leaving is the whole restart.
 pub fn schedule_restart() {
-    std::thread::spawn(|| {
+    crate::vital(|| {
         std::thread::sleep(Duration::from_millis(1000));
+        if cfg!(target_os = "macos") {
+            std::process::exit(0);
+        }
         let systemctl = if Path::new("/usr/bin/systemctl").exists() {
             "/usr/bin/systemctl"
         } else {

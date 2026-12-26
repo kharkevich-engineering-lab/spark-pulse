@@ -40,6 +40,9 @@ def test_the_control_plane_and_the_helper_list_the_same_units():
 
 
 class Report:
+    def names(self):
+        return ["SERVE", "ACTIONS", "CACHES"]
+
     def __init__(self, digests: dict[str, str], states: dict[str, str] | None = None):
         self.digests = digests
         self.states = states or {}

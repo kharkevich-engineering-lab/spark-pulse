@@ -1638,6 +1638,17 @@ TOOLS: list[Tool] = [
         read_only=True,
     ),
     Tool(
+        "set_gpu_wired_limit",
+        "Set a Mac's GPU memory limit",
+        "How much of a Mac's memory its GPU may keep, in MB; 0 lets macOS "
+        "choose. The node's helper sets it, refuses a figure outside its bounds "
+        "and applies it again after a reboot",
+        "POST",
+        "/nodes/{node_id}/gpu-wired-limit",
+        properties={"node_id": NODE_ID, "limit_mb": _i("The limit in MB, or 0")},
+        required=("node_id", "limit_mb"),
+    ),
+    Tool(
         "probe_node_outbound",
         "Check a node's internet",
         "Check now whether a node reaches the Hugging Face Hub and the image "
@@ -1754,7 +1765,8 @@ TOOLS: list[Tool] = [
         "and driver versions. A field the device does not report is null, "
         "never zero. gpu_source per node says which reader answered: nvml, "
         "nvidia-smi, iokit (a Mac) or none. A Mac also reports mac_pressure "
-        "(level normal, warning or critical), the GPU's working_set in MiB, "
+        "(level normal, warning or critical), thermal_state (nominal, fair, "
+        "serious or critical) in place of a temperature, the GPU's working_set in MiB, "
         "and gpu_percent per process instead of memory",
         "GET",
         "/memory",

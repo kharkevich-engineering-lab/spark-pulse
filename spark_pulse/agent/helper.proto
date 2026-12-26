@@ -32,6 +32,14 @@ enum Unit {
   CACHES = 3;
 }
 
+// Which nodes have the action (#532). A helper offers only its own platform's,
+// and never mentions another's.
+enum Platform {
+  LINUX = 0;
+  DARWIN = 1;
+  ANY_PLATFORM = 2;
+}
+
 message ActionSpec {
   // The capability name the helper reports in `HelloReply.capabilities` once
   // the action is available, e.g. `action.write_kernel_knobs`.
@@ -47,6 +55,7 @@ message ActionSpec {
   // The action interrupts running work or changes network or boot
   // configuration, so the doctor gates it behind a confirmation.
   bool disruptive = 5;
+  Platform platform = 6;
 }
 
 // An absent `capabilities` or `write_paths` is the empty list: the action
@@ -83,6 +92,12 @@ message HelperRequest {
     // A kernel command-line snippet for a known kernel problem (#267).
     SetKernelCmdlineSnippet set_kernel_cmdline_snippet = 30;
 
+    // A Mac's (#532).
+    SetGpuWiredLimit set_gpu_wired_limit = 40;
+    PurgeCaches purge_caches = 41;
+    SetServingPower set_serving_power = 42;
+    SamplePowermetrics sample_powermetrics = 43;
+
     ConfigureFabricPort configure_fabric_port = 7;
     // Reclaim and compaction stall histograms, per container (#256).
     ReadStallSummaries read_stall_summaries = 8;
@@ -110,6 +125,11 @@ message HelperReply {
     TimeSyncSet time_sync_set = 28;
     KernelCmdlineSnippetSet kernel_cmdline_snippet_set = 29;
 
+    GpuWiredLimitSet gpu_wired_limit_set = 40;
+    CachesPurged caches_purged = 41;
+    ServingPowerSet serving_power_set = 42;
+    PowermetricsSample powermetrics_sample = 43;
+
     FabricPortConfigured fabric_port = 8;
     StallSummaries stalls = 9;
   }
@@ -119,6 +139,7 @@ message Hello {
   option (action) = {
     capability: "protocol.hello"
     unit: UNIT_UNSPECIFIED
+    platform: ANY_PLATFORM
     disruptive: false
   };
 }
@@ -147,6 +168,7 @@ message Ping {
   option (action) = {
     capability: "protocol.ping"
     unit: UNIT_UNSPECIFIED
+    platform: ANY_PLATFORM
     disruptive: false
   };
 }
@@ -588,6 +610,76 @@ message KernelCmdlineSnippetSet {
   string path = 4;
 }
 
+// How much memory a Mac's GPU may keep resident (`iogpu.wired_limit_mb`, #532).
+// The helper bounds it by the Mac's own memory. macOS forgets it at a reboot, so
+// it is recorded under `/etc/spark-pulse` and applied again when the helper
+// starts.
+message SetGpuWiredLimit {
+  option (action) = {
+    capability: "action.set_gpu_wired_limit"
+    unit: ACTIONS
+    write_paths: ["/etc/spark-pulse"]
+    disruptive: false
+    platform: DARWIN
+  };
+  // 0 gives the choice back to macOS.
+  uint32 limit_mb = 1;
+}
+
+message GpuWiredLimitSet {
+  // As read back after the change.
+  uint32 limit_mb = 1;
+}
+
+// One 200 ms look at a Mac's GPU with `powermetrics` (#536), which only root may
+// run. The GPU's power is not here: the agent reads it without root.
+message SamplePowermetrics {
+  option (action) = {
+    capability: "action.sample_powermetrics"
+    unit: ACTIONS
+    disruptive: false
+    platform: DARWIN
+  };
+}
+
+message PowermetricsSample {
+  // What the GPU ran at while it was busy, and the fastest state it lists.
+  // Absent when `powermetrics` named none.
+  optional uint32 gpu_mhz = 1;
+  optional uint32 gpu_max_mhz = 2;
+}
+
+// `purge`: drop a Mac's file cache.
+message PurgeCaches {
+  option (action) = {
+    capability: "action.purge_caches"
+    unit: ACTIONS
+    disruptive: false
+    platform: DARWIN
+  };
+}
+
+message CachesPurged {}
+
+// Stop a Mac on mains power from sleeping by itself (`pmset -c sleep 0`). macOS
+// keeps it across a reboot. It takes no number of minutes: a Mac nobody has
+// touched for longer than that goes to sleep the moment it is set.
+message SetServingPower {
+  option (action) = {
+    capability: "action.set_serving_power"
+    unit: ACTIONS
+    disruptive: false
+    platform: DARWIN
+  };
+}
+
+message ServingPowerSet {
+  // As read back after the change: 0 is never.
+  uint32 sleep_minutes = 1;
+  // What it was before, to tell the operator.
+  uint32 previous_sleep_minutes = 2;
+}
+
 // Give one ConnectX port its fabric address through NetworkManager (#306): quiet
 // any other profile on the device, add or modify the profile named
 // `spark-pulse-<netdev>`, bring it up. The caller names no connection and no
@@ -637,6 +729,7 @@ message UpdateHelper {
     capabilities: ["CAP_DAC_READ_SEARCH"]
     write_paths: ["/usr/local/lib/spark-pulse", "/etc/spark-pulse"]
     disruptive: true
+    platform: ANY_PLATFORM
   };
 }
 

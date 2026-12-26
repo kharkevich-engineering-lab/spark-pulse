@@ -300,6 +300,14 @@ fn a_foreign_caller_is_closed_with_no_reply() {
     ));
 }
 
+fn run_dir() -> PathBuf {
+    PathBuf::from(if cfg!(target_os = "macos") {
+        "/var/run"
+    } else {
+        "/run"
+    })
+}
+
 #[test]
 fn each_units_runtime_directory_is_its_own() {
     use spark_pulse_helper::server::{default_runtime_dir, socket_name};
@@ -309,11 +317,11 @@ fn each_units_runtime_directory_is_its_own() {
     );
     assert_eq!(
         default_runtime_dir(Unit::Serve).join(socket_name(Unit::Serve)),
-        PathBuf::from("/run/spark-pulse-helper/helper.sock")
+        run_dir().join("spark-pulse-helper/helper.sock")
     );
     assert_eq!(
         default_runtime_dir(Unit::Actions).join(socket_name(Unit::Actions)),
-        PathBuf::from("/run/spark-pulse-actions/actions.sock")
+        run_dir().join("spark-pulse-actions/actions.sock")
     );
     // Removing one socket (what stopping a unit does to its directory) leaves
     // the other answering.

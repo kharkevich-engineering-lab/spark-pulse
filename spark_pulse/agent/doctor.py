@@ -65,6 +65,7 @@ from spark_pulse.agent import (
     diagnosis,
     doctor_repairs,
     helper_pb2,
+    helper_registry,
     known_issues,
     node_tuning,
 )
@@ -445,16 +446,14 @@ async def _diagnose_core(
         facts = connection.facts if connection is not None else None
         # The helper is read first: what it serves is an input to the privilege
         # check, which stops calling a drop-in it covers a gap.
-        # A Mac has none.
-        if not on_mac:
-            inventory["helper"] = await _check_helper(
-                server,
-                node_id,
-                entry,
-                report,
-                facts=facts,
-                ssh=access is not None,
-            )
+        inventory["helper"] = await _check_helper(
+            server,
+            node_id,
+            entry,
+            report,
+            facts=facts,
+            ssh=access is not None,
+        )
         unanswered, reads = await _check_catalogue(
             entry,
             report,
@@ -732,9 +731,9 @@ def _agent_did_not_answer(
         and c.runs_on(ctx)
         and not (skip_fabric and c.category == "fabric")
     }
-    if system == "linux":  # a Mac has no helper
-        for finding in unknown_helper_findings("the agent did not answer"):
-            found[finding.check] = finding
+    units = helper_registry.units_on("darwin/arm64" if system == "darwin" else "")
+    for finding in unknown_helper_findings("the agent did not answer", units):
+        found[finding.check] = finding
     return found
 
 
@@ -1034,17 +1033,17 @@ async def _check_helper(
     node's own agent. An agent too old to be asked, or one that could not be,
     is ``unknown`` with the reason, never ``absent``. Returns the reading
     (``None`` when it could not be made at all), which a repair chooses its
-    transport from. A Mac has no helper, so nothing is asked or found."""
-    if tools.node_facts.facts_are_mac(facts):
-        return None
+    transport from."""
     helper = None
+    mac = report.system == "darwin"
+    platform = "darwin/arm64" if mac else str(getattr(facts, "platform", "") or "")
     try:
         ops = NodeOperations(server.hub, node_id, timeout=RUNTIME_PROBE_TIMEOUT)
+        units = helper_registry.units_on(platform) if platform else None
         try:
-            helper = tools.helper.report_of(await ops.get_helper_status())
+            helper = tools.helper.report_of(await ops.get_helper_status(), units)
         except Exception as exc:  # noqa: BLE001 - unreadable() decides what is a bug
-            helper = tools.helper.unreadable(exc)
-        platform = str(getattr(facts, "platform", "") or "")
+            helper = tools.helper.unreadable(exc, units or helper_registry.UNITS)
         # Nothing packaged (a source checkout) is nothing to be out of date from.
         current, shipped = helper_standing(platform)
         found = evaluate_helper(
@@ -1055,11 +1054,13 @@ async def _check_helper(
             current=current,
             shipped_version=shipped,
             installable=_helper_installable(platform),
+            mac=mac,
         )
     except Exception as exc:  # noqa: BLE001 - a bug here must not end the doctor
         logger.exception("doctor: reading the helper failed for %s", node_id)
         found = unknown_helper_findings(
-            f"the helper could not be read: {str(exc)[:160] or type(exc).__name__}"
+            f"the helper could not be read: {str(exc)[:160] or type(exc).__name__}",
+            helper_registry.units_on(platform),
         )
     for finding in found:
         report.add(finding)
@@ -3283,6 +3284,12 @@ async def _helper_detail(
             if reply.enabled
             else "the node's time service still reads off"
         )
+    if row.id == "set-serving-power":
+        return reply.sleep_minutes == 0, (
+            "this Mac no longer sleeps by itself on mains power"
+            if reply.sleep_minutes == 0
+            else f"pmset still says {reply.sleep_minutes} minutes"
+        )
     if row.id == "set-kernel-snippet":
         return True, _snippet_outcome(reply)
     return True, "done"
@@ -3863,6 +3870,34 @@ async def _ssh_set_time_sync(step: _SshStep, finding: Finding) -> Repair:
     return Repair(finding.check, action, True, "the node's time service is switched on")
 
 
+async def _ssh_set_serving_power(step: _SshStep, finding: Finding) -> Repair:
+    result = await step.runner.run("pmset -c sleep 0", why="stop this Mac sleeping")
+    return Repair(
+        finding.check,
+        "pmset -c sleep 0",
+        result.ok,
+        (
+            "this Mac no longer sleeps by itself on mains power"
+            if result.ok
+            else result.stderr.strip()[:200]
+        ),
+    )
+
+
+async def _ssh_start_at_boot(step: _SshStep, finding: Finding) -> Repair:
+    from spark_pulse.agent.bootstrap import InstallReport, start_at_boot
+
+    action = "spark-pulse-agent install --boot-only"
+    install = InstallReport(host="", username=step.caps.user)
+    try:
+        await start_at_boot(step.session, step.runner, step.caps, step.paths, install)
+    except (BootstrapError, bundle.MissingAgentBinary) as exc:
+        return Repair(finding.check, action, False, str(exc)[:300])
+    return Repair(
+        finding.check, action, True, "the agent starts at boot, with nobody logged in"
+    )
+
+
 #: How long the SSH step waits for the persistence daemon to set the mode, as
 #: the helper's own wait does.
 PERSISTENCE_SETTLE_SECONDS = 8.0
@@ -4137,6 +4172,8 @@ _SSH_STEPS: dict[str, Any] = {
     "restart-agent": _ssh_restart_agent,
     "enable-linger": _ssh_enable_linger,
     "set-time-sync": _ssh_set_time_sync,
+    "set-serving-power": _ssh_set_serving_power,
+    "start-at-boot": _ssh_start_at_boot,
     "set-kernel-snippet": _ssh_set_kernel_snippet,
     "enable-gpu-persistence": _ssh_enable_gpu_persistence,
     "add-docker-group": _ssh_add_docker_group,

@@ -28,7 +28,7 @@
  *   the control plane's public key.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { getConfig, useConfig } from "@/lib/config";
 import { useI18n } from "@/lib/i18n";
@@ -44,7 +44,7 @@ import {
   removeNode,
 } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
-import { useNodeHealthChanged } from "@/hooks/useNodeHealth";
+import type { NodeHealthFeed } from "@/hooks/useNodeHealth";
 import {
   Button,
   ConfirmModal,
@@ -823,6 +823,9 @@ export interface NodeRegistryProps {
   stats?: NodeStats[];
   /** Memory cut by run, per node id. */
   layouts?: Record<string, MemoryLayout | null>;
+  /** Says when the health sweep found something else on a node, over the
+   *  stream the page already holds. */
+  nodeHealth?: NodeHealthFeed;
 }
 
 /** What a node's agent is, in one cell. */
@@ -945,6 +948,9 @@ export function useNodeActions({ reload, onForgotten }: { reload: () => void; on
   const [updating, setUpdating] = useState<string | null>(null);
   const [forgetting, setForgetting] = useState<ClusterNode | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Cancelled when the page is left: nothing is reloaded for a page that is gone.
+  const reloadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(reloadTimer.current), []);
 
   const runUpdate = useCallback(
     async (node: ClusterNode) => {
@@ -963,7 +969,8 @@ export function useNodeActions({ reload, onForgotten }: { reload: () => void; on
           setError(`${node.name}: ${result.detail || t("nodes.updateFailed")}`);
         }
         // The agent restarts onto the new binary; reload once it reconnects.
-        setTimeout(reload, 4000);
+        clearTimeout(reloadTimer.current);
+        reloadTimer.current = setTimeout(reload, 4000);
       } catch (e) {
         setError(e instanceof Error ? e.message : t("nodes.updateFailed"));
       } finally {
@@ -1027,11 +1034,12 @@ export default function NodeRegistry({
   onJoinOpenChange,
   stats,
   layouts,
+  nodeHealth,
 }: NodeRegistryProps = {}) {
   const { t } = useI18n();
   const { data: nodes, loading, error, refetch } = useQuery<ClusterNode[]>(fetchNodes);
   // The health sweep says so, once, when what it found on a node changes.
-  useNodeHealthChanged(refetch);
+  useEffect(() => nodeHealth?.subscribe(refetch), [nodeHealth, refetch]);
   const [findings, setFindings] = useState<NodeFinding[]>([]);
   const [ownAdd, setOwnAdd] = useState(false);
 

@@ -254,7 +254,12 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
     [refetch],
   );
 
-  const sseStatus = useSSEConnection("/sse/images", onEvent);
+  const onResume = useCallback(() => {
+    reloadJobs();
+    refetch();
+  }, [reloadJobs, refetch]);
+
+  const sseStatus = useSSEConnection("/sse/images", onEvent, { onResume });
   const connected = sseStatus.state === SSEConnectionState.CONNECTED;
 
   const rows = useMemo(() => joinEngines(images, engineData?.engines ?? null), [images, engineData]);

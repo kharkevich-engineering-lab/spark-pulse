@@ -532,3 +532,56 @@ def test_the_route_says_how_each_running_unit_stands_against_the_shipped_helper(
     monkeypatch.setattr(bundle, "helper_version_of", lambda path: "99.0.0")
     units = client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
     assert {u["currency"] for u in units} == {"out_of_date"}
+
+
+# ── a Mac's actions (#532) ──────────────────────────────────────────────────
+
+
+def test_a_node_is_offered_its_own_platforms_actions_only():
+    mac = next(p for p in vars(profiles).values() if _is_mac(p))
+    offered = helper_sim.capabilities_for(helper_pb2.ACTIONS, mac)
+    assert "action.purge_caches" in offered
+    assert "action.restart_docker" not in offered
+    assert "action.purge_caches" not in helper_sim.capabilities_for(
+        helper_pb2.ACTIONS, profiles.SPARK_WITH_HELPER
+    )
+
+    def ask(profile, limit_mb=0):
+        request = helper_pb2.HelperRequest(id=1)
+        request.set_gpu_wired_limit.limit_mb = limit_mb
+        return helper_pb2.HelperReply.FromString(
+            helper_sim.dispatch(
+                helper_pb2.ACTIONS, request.SerializeToString(), profile, None
+            )
+        )
+
+    assert ask(mac).WhichOneof("outcome") == "gpu_wired_limit_set"
+    assert ask(mac, limit_mb=100).failure.kind == helper_pb2.INVALID_ARGUMENT
+    assert ask(profiles.SPARK_WITH_HELPER).failure.kind == helper_pb2.UNSUPPORTED
+
+
+def _is_mac(value) -> bool:
+    return str(getattr(value, "platform", "")).startswith("darwin/")
+
+
+def test_a_mac_runs_the_actions_unit_and_no_other():
+    from spark_pulse.agent import helper_registry
+
+    assert helper_registry.units_on("darwin/arm64") == ("ACTIONS",)
+    assert helper_registry.units_on("linux/arm64") == helper_registry.UNITS
+    assert helper_registry.units_on("") == helper_registry.UNITS
+    mac = next(p for p in vars(profiles).values() if _is_mac(p))
+    svc = service(mac, actions="RUNNING")
+    answer = svc.get_helper_status()
+    assert [helper_pb2.Unit.Name(u.unit) for u in answer.units] == ["ACTIONS"]
+    report = helper.report_of(answer, helper_registry.units_on(mac.platform))
+    assert report.names() == ["ACTIONS"]
+    assert report.unit("ACTIONS").state == "RUNNING"
+    # A unit it does not run is known not to be there, never an error.
+    serve = report.unit("SERVE")
+    assert (serve.state, serve.detail) == ("ABSENT", "this node runs no SERVE unit")
+    # A platform not known yet: the units are the ones the agent answered.
+    assert helper.report_of(answer, None).names() == ["ACTIONS"]
+    # Unreadable, it is still the one unit, unknown with the reason.
+    unknown = helper.unreadable(NodeUnreachable("n1"), ("ACTIONS",))
+    assert [(u.unit, u.state) for u in unknown.units] == [("ACTIONS", "UNKNOWN")]

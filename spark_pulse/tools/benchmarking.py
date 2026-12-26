@@ -44,6 +44,55 @@ _BENCHMARKS_PATH = Path.home() / ".config" / "spark-pulse" / "benchmarks.json"
 _BENCHMARKS_LOCK = FileLock(f"{_BENCHMARKS_PATH}.lock", timeout=30)
 _RETENTION_DAYS = 90
 
+#: A benchmark in one of these is being run (or about to be) by some process.
+ACTIVE_STATUSES = frozenset({"running", "queued", "pending"})
+
+#: How often the process running a benchmark says so, and how long a record
+#: may stay silent before it is taken for one whose process is gone. The
+#: silence is measured on the record, not on this process, so a second replica
+#: or a restarted one reaches the same verdict about a benchmark it did not
+#: start.
+HEARTBEAT_SECONDS = 20.0
+STALE_AFTER_SECONDS = 120.0
+SWEEP_SECONDS = 60.0
+
+#: What an operator reads on a benchmark a restart cut short.
+INTERRUPTED_REASON = (
+    "interrupted: the control plane stopped before this benchmark finished; "
+    "start it again"
+)
+
+
+class BenchmarkBusy(RuntimeError):
+    """Another benchmark is measuring the same run; a second would spoil both."""
+
+
+def _alive_at(record: dict) -> datetime | None:
+    """When a running benchmark was last known to be alive."""
+    for key in ("heartbeat_at", "started_at"):
+        raw = record.get(key)
+        if not raw:
+            continue
+        try:
+            at = datetime.fromisoformat(str(raw))
+        except ValueError:
+            continue
+        return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+    return None
+
+
+def is_stale(record: dict, *, now: datetime | None = None) -> bool:
+    """An active benchmark whose process stopped reporting."""
+    if str(record.get("status") or "") not in ACTIVE_STATUSES:
+        return False
+    at = _alive_at(record)
+    if at is None:
+        return True
+    return ((now or datetime.now(timezone.utc)) - at).total_seconds() > (
+        STALE_AFTER_SECONDS
+    )
+
+
 # ── In-memory cache ──────────────────────────────────────────────────────────
 
 # Cached data: {benchmark_id: record}
@@ -159,7 +208,7 @@ def _transaction(*, timeout: float | None = None) -> AbstractContextManager[Any]
 
     ``timeout`` overrides the lock's own for one acquisition; ``0`` means
     "take it or raise", which is how a read path declines to wait behind a
-    running benchmark.
+    writer. No caller holds it across a benchmark run.
     """
     if timeout is None:
         return _BENCHMARKS_LOCK
@@ -280,7 +329,7 @@ def _delete_row(benchmark_id: str, *, timeout: float | None = None) -> bool:
 
     ``timeout=0`` asks for the lock without waiting, and raises
     ``filelock.Timeout`` rather than blocking — which is what a *read* path
-    wants, since the write mutex is held for the length of a benchmark run.
+    wants: housekeeping is not worth waiting for.
     """
     with _transaction(timeout=timeout):
         _migrate_from_json()
@@ -349,8 +398,21 @@ def create_benchmark(
     }
 
     # One insert. Appending to the loaded list and saving it back would have
-    # rewritten every benchmark ever run to record this one starting.
-    _upsert_row(record)
+    # rewritten every benchmark ever run to record this one starting. The
+    # check for a benchmark already measuring this run is in the same
+    # transaction as the insert, so two requests cannot both pass it.
+    with _transaction():
+        for other in _load():
+            if (
+                other.get("deployment_id") == deployment_id
+                and other.get("status") in ACTIVE_STATUSES
+                and not is_stale(other)
+            ):
+                raise BenchmarkBusy(
+                    f"benchmark {other['benchmark_id']} is still measuring run "
+                    f"{deployment_id}; wait for it to finish, then start another"
+                )
+        _upsert_row(record)
     _cache_put(record)
     logger.info(
         "Created benchmark %s for deployment %s (recipe: %s)",
@@ -362,27 +424,72 @@ def create_benchmark(
     return record
 
 
+def _beat(benchmark_id: str) -> None:
+    """Say, on the record, that its benchmark is still being run."""
+    with _transaction():
+        record = _get_row(benchmark_id)
+        if record is None or record.get("status") not in ACTIVE_STATUSES:
+            return
+        record["heartbeat_at"] = datetime.now(timezone.utc).isoformat()
+        _upsert_row(record)
+        _cache_put(record)
+
+
+class _Heartbeat:
+    """Keeps a running benchmark's record fresh from a thread of its own."""
+
+    def __init__(self, benchmark_id: str) -> None:
+        self._id = benchmark_id
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, name=f"benchmark-beat-{benchmark_id[:8]}", daemon=True
+        )
+
+    def _run(self) -> None:
+        while not self._stop.wait(HEARTBEAT_SECONDS):
+            try:
+                _beat(self._id)
+            except Exception as exc:  # noqa: BLE001 — a missed beat is not a failure
+                logger.debug("benchmark %s heartbeat failed: %s", self._id, exc)
+
+    def __enter__(self) -> "_Heartbeat":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+
 def execute_benchmark(benchmark_id: str) -> None:
     """Load a 'running' benchmark record, run its kind's driver, and update its status.
 
-    The node rank zero is on is sampled while the driver runs, whatever the
-    kind: see `_host_figures` for what is added to the results.
+    The node rank zero is sampled while the driver runs, whatever the kind: see
+    `_host_figures` for what is added to the results.
+
+    The store's lock is held only for each read and write, never across the
+    run: a benchmark takes minutes, and holding it made every other read and
+    write of the history wait out the run and then fail. What the lock used to
+    prevent is kept by other means. A second benchmark on the same run is
+    refused when it is created (`BenchmarkBusy`), and the record is written
+    back as a field-level update of the row as it is then, and only if it still
+    exists, so a delete or a retention purge during the run is not undone.
     """
     logger.info("Executing benchmark %s", benchmark_id)
 
-    # The mutex spans the run, exactly as it did when this was a whole-set
-    # read-modify-write. The record read here is written back when the run
-    # ends, so releasing in between would let a concurrent whole-set save
-    # delete the benchmark and this call quietly resurrect it.
     with _transaction():
         record = _get_row(benchmark_id)
         if record is None:
             logger.warning("Benchmark %s not found for execution", benchmark_id)
             return
-
         record["status"] = "running"
-        params = record.get("params", {})
+        record["heartbeat_at"] = datetime.now(timezone.utc).isoformat()
+        _upsert_row(record)
+        _cache_put(record)
 
+    params = record.get("params", {})
+    outcome: dict[str, Any]
+    with _Heartbeat(benchmark_id):
         try:
             # A kind with no driver is refused by the router before a record
             # exists; one that reaches here anyway fails with the same words.
@@ -402,25 +509,93 @@ def execute_benchmark(benchmark_id: str) -> None:
                 bench_results.setdefault("engine", engine)
             bench_results.update(_host_figures(host, bench_results, kind))
             bench_results["ready_seconds"] = _ready_seconds(deployment)
-
-            record["status"] = "completed"
-            record["completed_at"] = datetime.now(timezone.utc).isoformat()
-            record["results"] = bench_results
+            outcome = {"status": "completed", "results": bench_results}
             logger.info("Benchmark %s completed successfully", benchmark_id)
-
         except (KeyboardInterrupt, SystemExit):
             raise
         except Exception as e:
-            record["status"] = "error"
-            record["completed_at"] = datetime.now(timezone.utc).isoformat()
-            record["results"] = {"error": str(e)}
+            outcome = {"status": "error", "results": {"error": str(e)}}
             logger.error("Benchmark %s failed: %s", benchmark_id, e)
 
-        # One row: the benchmark that just finished. The record this writes is
-        # the one read above, so it can only clobber fields of the benchmark
-        # this call owns.
-        _upsert_row(record)
-        _cache_put(record)
+    with _transaction():
+        current = _get_row(benchmark_id)
+        if current is None:
+            logger.info("Benchmark %s was removed while it ran", benchmark_id)
+            return
+        current.update(outcome)
+        current["completed_at"] = datetime.now(timezone.utc).isoformat()
+        current.pop("heartbeat_at", None)
+        _upsert_row(current)
+        _cache_put(current)
+
+
+def sweep_interrupted() -> int:
+    """Mark benchmarks whose process is gone as failed; the number marked.
+
+    A restart leaves records `running` that nothing will finish, and a
+    running record cannot be deleted. Only a record that has been silent past
+    `STALE_AFTER_SECONDS` is touched, so a benchmark another live process is
+    running is left alone, and the verdict is re-read under the lock.
+    """
+    marked = 0
+    for record in _load():
+        if not is_stale(record):
+            continue
+        with _transaction():
+            current = _get_row(record["benchmark_id"])
+            if current is None or not is_stale(current):
+                continue
+            current["status"] = "error"
+            current["completed_at"] = datetime.now(timezone.utc).isoformat()
+            current["results"] = {"error": INTERRUPTED_REASON}
+            current.pop("heartbeat_at", None)
+            _upsert_row(current)
+            _cache_put(current)
+            marked += 1
+    if marked:
+        logger.warning("Marked %d interrupted benchmark(s) as failed", marked)
+    return marked
+
+
+_sweeper_stop: threading.Event | None = None
+_sweeper_thread: threading.Thread | None = None
+_sweeper_lock = threading.Lock()
+
+
+def _sweep_loop(stop: threading.Event) -> None:
+    while not stop.is_set():
+        try:
+            sweep_interrupted()
+        except Exception as exc:  # noqa: BLE001 — try again next round
+            logger.warning("benchmark sweep failed: %s", exc)
+        stop.wait(SWEEP_SECONDS)
+
+
+def start_sweeper() -> None:
+    """Leader loop: now and every minute, fail the benchmarks nothing runs."""
+    global _sweeper_stop, _sweeper_thread
+    with _sweeper_lock:
+        if _sweeper_thread is not None and _sweeper_thread.is_alive():
+            return
+        _sweeper_stop = threading.Event()
+        _sweeper_thread = threading.Thread(
+            target=_sweep_loop,
+            args=(_sweeper_stop,),
+            name="benchmark-sweeper",
+            daemon=True,
+        )
+        _sweeper_thread.start()
+
+
+def stop_sweeper() -> None:
+    global _sweeper_stop, _sweeper_thread
+    with _sweeper_lock:
+        stop, thread = _sweeper_stop, _sweeper_thread
+        _sweeper_stop = _sweeper_thread = None
+    if stop is not None:
+        stop.set()
+    if thread is not None:
+        thread.join(timeout=5)
 
 
 # ── What the node did meanwhile ──────────────────────────────────────────────
@@ -656,6 +831,41 @@ BENCHY_DEFAULTS: dict[str, Any] = {
 }
 
 
+def _tokenizer_repo(model: str) -> str:
+    """The repository to load the tokenizer from when the model's own has none.
+
+    A GGUF repository often carries the weights alone, since the engine reads
+    the tokenizer inside the file. llama-benchy then builds an empty one from
+    ``config.json`` and dies dividing by zero, so it is pointed at the model
+    the repository says it was made from. Empty when the model's own will do,
+    or when the hub does not say.
+    """
+    if "/" not in model:
+        return ""
+    try:
+        from huggingface_hub import HfApi  # noqa: PLC0415
+
+        from spark_pulse.config import config  # noqa: PLC0415
+
+        info = HfApi(token=config.hf_token or None).model_info(model, timeout=10)
+        names = {
+            str(getattr(f, "rfilename", "")).lower()
+            for f in getattr(info, "siblings", None) or []
+        }
+        if not any(n.endswith(".gguf") for n in names) or names & {
+            "tokenizer.json",
+            "tokenizer_config.json",
+        }:
+            return ""
+        base = getattr(getattr(info, "card_data", None), "base_model", None)
+        if isinstance(base, (list, tuple)):
+            base = base[0] if base else ""
+        return str(base or "").strip()
+    except Exception as exc:  # noqa: BLE001 — without it the tool decides alone
+        logger.info("No tokenizer repository for %s: %s", model, exc)
+        return ""
+
+
 def _benchy_command(base_url: str, out_path: str, params: dict) -> list[str]:
     """The ``llama-benchy`` invocation for one run.
 
@@ -705,6 +915,9 @@ def _benchy_command(base_url: str, out_path: str, params: dict) -> list[str]:
         served = str(params.get("served_model") or "").strip()
         if served and served != model:
             cmd += ["--served-model-name", served]
+        tokenizer = str(params.get("tokenizer") or "").strip()
+        if tokenizer:
+            cmd += ["--tokenizer", tokenizer]
     return cmd
 
 
@@ -2396,6 +2609,8 @@ def _run_llama_benchy(record: dict, params: dict) -> dict:
     run_params = dict(params)
     run_params.setdefault("model", deployment.get("model") or "")
     run_params.setdefault("served_model", deployment.get("served_model") or "")
+    if not run_params.get("tokenizer"):
+        run_params["tokenizer"] = _tokenizer_repo(str(run_params["model"]))
 
     fd, out_path = tempfile.mkstemp(prefix="spark-pulse-benchy-", suffix=".json")
     os.close(fd)
@@ -2481,14 +2696,9 @@ def list_benchmarks() -> list[dict]:
             reverse=True,
         )
 
-    # The purge is *offered*, never waited for. `_delete_row` takes the file
-    # mutex, and `execute_benchmark` holds that mutex for the whole length of a
-    # benchmark run — minutes. Blocking here meant that listing benchmarks
-    # while one was running waited 30 seconds and then raised
-    # `filelock.Timeout`, i.e. a 500 on a read-only endpoint for the duration
-    # of every run. Reading is not the moment to insist on housekeeping: the
-    # expired records are already absent from the answer, and the next attempt
-    # will take them.
+    # The purge is *offered*, never waited for: reading is not the moment to
+    # insist on housekeeping. The expired records are already absent from the
+    # answer, and the next attempt will take them.
     if len(kept) != len(records):
         surviving = {b["benchmark_id"] for b in kept}
         for record in records:
@@ -2530,8 +2740,7 @@ def delete_benchmark(benchmark_id: str) -> bool:
     the eviction below either lands before such a reader starts (and its load
     then misses the deleted row) or after it finishes (and evicts what it just
     put there). Holding the cache lock over ``_delete_row`` instead would
-    serialise every read behind the write mutex, which a benchmark run holds
-    for minutes.
+    serialise every read behind the write mutex.
 
     One entry, not :func:`_reset_cache`: reloading ninety days of history to
     learn that one record is gone is the cost the per-row writes exist to

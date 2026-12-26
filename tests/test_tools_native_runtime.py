@@ -2279,6 +2279,85 @@ class TestLifecycle:
 
         assert "deployment_stopped" not in captured
 
+    def test_a_run_found_stopped_has_an_end_time(self, native, docker):
+        """The key was there, holding None, so `setdefault` left it empty and
+        the page showed a finished run with no "Ended" and no "Lasted"."""
+        plan = self._running(native, docker)
+        docker.stop_container(plan.container.name)
+
+        native.list_deployments(docker=docker)
+
+        assert native.get_deployment(plan.deployment_id)["stopped_at"]
+
+    def test_listing_keeps_what_was_written_while_the_nodes_answered(
+        self, native, docker
+    ):
+        """The list saved back the records it had loaded before asking the
+        nodes: a run created meanwhile was dropped, and one deleted meanwhile
+        came back."""
+        dead = self._running(native, docker)
+        docker.stop_container(dead.container.name)
+        store = tools.deployment_records
+        stored = store.get(dead.deployment_id)
+        store.upsert({**stored, "id": "deleted-meanwhile"})
+        ask = docker.list_managed_containers
+
+        def _slow(*args, **kwargs):
+            store.delete("deleted-meanwhile")
+            store.upsert({**stored, "id": "created-meanwhile"})
+            return ask(*args, **kwargs)
+
+        with patch.object(docker, "list_managed_containers", side_effect=_slow):
+            listed = native.list_deployments(docker=docker)
+
+        assert {r["id"]: r["status"] for r in store.load()} == {
+            dead.deployment_id: "stopped",
+            "created-meanwhile": "running",
+        }
+        assert "deleted-meanwhile" not in [d["id"] for d in listed]
+
+    def test_a_verdict_does_not_overwrite_a_restart_that_landed_first(
+        self, native, docker
+    ):
+        """Judged on generation 1's missing container; generation 2 is up."""
+        plan = self._running(native, docker)
+        docker.stop_container(plan.container.name)
+        store = tools.deployment_records
+        ask = docker.list_managed_containers
+
+        def _slow(*args, **kwargs):
+            store.update(plan.deployment_id, generation=99)
+            return ask(*args, **kwargs)
+
+        with (
+            patch.object(docker, "list_managed_containers", side_effect=_slow),
+            patch.object(docker_state, "publish_event") as published,
+        ):
+            listed = native.list_deployments(docker=docker)
+
+        assert [(d["status"], d["generation"]) for d in listed] == [("running", 99)]
+        assert store.get(plan.deployment_id)["status"] == "running"
+        published.assert_not_called()
+
+    def test_a_run_recorded_while_the_nodes_answered_is_not_adopted_over(
+        self, native, docker
+    ):
+        plan = self._running(native, docker)
+        store = tools.deployment_records
+        stored = store.get(plan.deployment_id)
+        store.delete(plan.deployment_id)
+        ask = docker.list_managed_containers
+
+        def _slow(*args, **kwargs):
+            store.upsert(stored)
+            return ask(*args, **kwargs)
+
+        with patch.object(docker, "list_managed_containers", side_effect=_slow):
+            listed = native.list_deployments(docker=docker)
+
+        assert store.get(plan.deployment_id) == stored
+        assert [d["name"] for d in listed] == [stored["name"]]
+
     def test_list_leaves_a_pulling_record_alone(self, native, docker):
         """A record mid-creation has no container yet; the creator owns it
         under the lifecycle lock. Reconciling must not mark it stopped on the
@@ -5182,8 +5261,12 @@ class TestTheRunsFilesAreCopiedToItsNodesFirst:
     def test_a_node_slow_to_say_what_it_holds_does_not_hold_up_the_create(
         self, native, fleet
     ):
+        create_returned = threading.Event()
+        answered_after_it = []
+
         def _slow(_plan):
-            time.sleep(0.5)
+            # Bounded, so a create that does wait fails here and does not hang.
+            answered_after_it.append(create_returned.wait(10))
             return [], []
 
         with (
@@ -5191,12 +5274,11 @@ class TestTheRunsFilesAreCopiedToItsNodesFirst:
             patch.object(docker_lifecycle, "ASK_NODES_SECONDS", 0.05),
             patch.object(docker_replication, "needed", side_effect=_slow),
         ):
-            began = time.monotonic()
             record = native.create_deployment("qwen3-8b-tp2", nodes=PAIR)
-            returned_after = time.monotonic() - began
+            create_returned.set()
             settled = _settled(record["id"], ("running", "error", "stopped"))
 
-        assert returned_after < 0.4
+        assert answered_after_it == [True]
         # The start moved to the background and took the answer there.
         assert record["status"] == "pulling"
         assert settled["status"] == "running"

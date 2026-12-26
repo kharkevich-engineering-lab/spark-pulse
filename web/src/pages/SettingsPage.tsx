@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import {
   deleteSecret,
@@ -83,6 +83,9 @@ const TABS = [
 type TabId = (typeof TABS)[number]["id"];
 
 const isTabId = (v: string): v is TabId => TABS.some((t) => t.id === v);
+
+/** How long "Saved" stays on screen. */
+const SAID_FOR_MS = 3000;
 
 /** Where the operator was last looking, so a save does not send them back to
  *  the first tab. Per-browser and disposable — a lost value costs one click. */
@@ -360,8 +363,21 @@ export default function SettingsPage() {
     setForm({ ...settings });
   }
 
+  // Cancelled when the page is left, so nothing is set on a page that is gone.
+  useEffect(() => {
+    if (!saved) return;
+    const timer = setTimeout(() => setSaved(false), SAID_FOR_MS);
+    return () => clearTimeout(timer);
+  }, [saved]);
+  useEffect(() => {
+    if (!savedToken) return;
+    const timer = setTimeout(() => setSavedToken(false), SAID_FOR_MS);
+    return () => clearTimeout(timer);
+  }, [savedToken]);
+
   const handleSave = async () => {
     setSaving(true);
+    setSaved(false);
     setSaveError(null);
     try {
       if (settingsDirty) await updateSettings(form as Parameters<typeof updateSettings>[0]);
@@ -369,7 +385,6 @@ export default function SettingsPage() {
       // feature switched on here stayed off elsewhere until a reload.
       if (settingsDirty) await reloadConfig();
       setSaved(true);
-      setTimeout(() => setSaved(false), 3000);
       refetch();
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : t("settings.saveFailed"));
@@ -380,12 +395,12 @@ export default function SettingsPage() {
 
   const handleSaveToken = async () => {
     setSavingToken(true);
+    setSavedToken(false);
     setTokenError(null);
     try {
       await saveSecrets({ hf_token: hfToken });
       setHfToken("");
       setSavedToken(true);
-      setTimeout(() => setSavedToken(false), 3000);
       refetchSecrets();
     } catch (e) {
       setTokenError(e instanceof Error ? e.message : t("settings.tokenSaveFailed"));

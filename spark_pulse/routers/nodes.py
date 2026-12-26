@@ -38,6 +38,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request
 from spark_pulse import tools
 from spark_pulse.tools import leadership
 from spark_pulse.agent import doctor as node_doctor
+from spark_pulse.agent import helper_pb2
 from spark_pulse.agent import known_issues
 from spark_pulse.agent import node_tuning
 from spark_pulse.agent import join as agent_join
@@ -45,6 +46,7 @@ from spark_pulse.agent import onboarding
 from spark_pulse.agent.doctor_checks import helper_currency
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.agent.bootstrap import ExistingIdentity
+from spark_pulse.agent.errors import NodeOperationError, NodeUnreachable
 from spark_pulse.config import config
 from spark_pulse.agent.bootstrap_transport import (
     AuthFailed,
@@ -800,16 +802,13 @@ def get_node_helper(node_id: str) -> dict[str, Any]:
     ``RUNNING``, ``STOPPED``, ``ABSENT``, ``INCOMPATIBLE``, ``REFUSED`` or
     ``UNKNOWN`` (an agent too old to ask, or a node that could not be asked,
     with the ``reason``: unknown is never reported as absent). Nothing here
-    fails for a node without a helper. ``applicable`` is false on a Mac, which
-    has no helper to be missing: the units are then empty.
+    fails for a node without a helper. A Mac has the one unit, ``actions``.
     """
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
-    if tools.node_facts.is_mac(node.id):
-        return {"units": [], "reason": "", "applicable": False}
     report = tools.helper.status(node)
-    data = {**report.to_dict(), "applicable": True}
+    data = report.to_dict()
     # How each running unit stands against the helper this control plane ships.
     facts = tools.node_facts.facts_for(node.id)
     current, shipped = node_doctor.helper_standing(
@@ -901,6 +900,45 @@ async def install_node_agent(node_id: str, body: dict[str, Any] = Body(...)):
     return report
 
 
+@router.post("/{node_id}/gpu-wired-limit")
+def set_gpu_wired_limit(
+    node_id: str, limit_mb: int = Body(..., embed=True, ge=0, le=2**32 - 1)
+) -> dict[str, Any]:
+    """Set how much of a Mac's memory its GPU may keep (``iogpu.wired_limit_mb``).
+
+    ``limit_mb`` of 0 gives the choice back to macOS. The node's helper sets it,
+    holds the bounds (half the memory to all but the larger of 3 GiB and an
+    eighth of it) and applies it again after a reboot. Answers ``{limit_mb}`` as
+    read back. 400 for a node that is not a Mac or a figure out of bounds, 409
+    when the helper cannot be asked, 502 when the node or the helper did not
+    answer; the limit may then have been set.
+    """
+    node = _reachable_or_404(node_id)
+    if not tools.node_facts.is_mac(node.id):
+        raise HTTPException(
+            status_code=400, detail="only a Mac has a GPU memory limit to set"
+        )
+    try:
+        reply = tools.helper.invoke(
+            node, helper_pb2.SetGpuWiredLimit(limit_mb=limit_mb)
+        )
+    except tools.helper.HelperRefused as exc:
+        bad = exc.kind == "INVALID_ARGUMENT"
+        raise HTTPException(
+            status_code=400 if bad else 409, detail=exc.detail or str(exc)
+        ) from exc
+    except tools.helper.HelperOutcomeUnknown as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"{exc}; the limit may have been set, so read it again before retrying",
+        ) from exc
+    except (tools.helper.HelperError, NodeOperationError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except NodeUnreachable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"limit_mb": int(reply.limit_mb)}
+
+
 @router.post("/{node_id}/helper/install")
 async def install_node_helper(
     node_id: str, request: Request, body: dict[str, Any] = Body(...)
@@ -922,11 +960,6 @@ async def install_node_helper(
             status_code=409,
             detail="this control plane runs no agent of its own (control-only), "
             "so there is nothing a helper would serve",
-        )
-    if tools.node_facts.is_mac(node.id):
-        raise HTTPException(
-            status_code=409,
-            detail="this node is a Mac, and the privileged helper runs on Linux only",
         )
     runtime = agent_runtime.current()
     if runtime is None:

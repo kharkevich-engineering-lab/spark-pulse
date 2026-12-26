@@ -429,18 +429,23 @@ fn netstat_ports() -> Option<BTreeSet<u16>> {
         .status
         .is_some_and(|status| status.success())
         .then(|| parse_netstat(&String::from_utf8_lossy(&output.stdout)))
+        .flatten()
 }
 
 /// The ports in LISTEN state out of `netstat -an -p tcp`: the local address is
 /// the fourth column, its port after the last dot.
-pub fn parse_netstat(table: &str) -> BTreeSet<u16> {
-    table
+/// `None` for a table without its heading: a macOS that will not show the
+/// sockets prints nothing and still exits 0, which is not "no port is taken".
+pub fn parse_netstat(table: &str) -> Option<BTreeSet<u16>> {
+    table.contains("Local Address").then_some(())?;
+    let ports = table
         .lines()
         .map(|line| line.split_whitespace().collect::<Vec<_>>())
         .filter(|fields| fields.get(5) == Some(&"LISTEN"))
         .filter_map(|fields| fields[3].rsplit_once('.')?.1.parse().ok())
         .filter(|port| *port > 0)
-        .collect()
+        .collect();
+    Some(ports)
 }
 
 // ── The GPU ──────────────────────────────────────────────────────────────────
@@ -964,8 +969,9 @@ tcp46      0      0  *.3283                 *.*                    LISTEN     \n
 tcp6       0      0  fe80::1%lo0.8080       *.*                    LISTEN     \n\
 tcp4       0      0  127.0.0.1.8000         *.*                    LISTEN     \n\
 tcp4       0      0  *.*                    *.*                    CLOSED     \n";
-        let ports: Vec<u16> = parse_netstat(table).into_iter().collect();
+        let ports: Vec<u16> = parse_netstat(table).unwrap().into_iter().collect();
         assert_eq!(ports, vec![3283, 8000, 8080]);
+        assert_eq!(parse_netstat(""), None);
     }
 
     #[cfg(target_os = "macos")]
@@ -973,8 +979,10 @@ tcp4       0      0  *.*                    *.*                    CLOSED     \n
     fn this_mac_answers_for_itself() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let host = Host::real();
-        let ports = host.listening_ports().expect("netstat answers");
-        assert!(ports.contains(&listener.local_addr().unwrap().port()));
+        // `None` where macOS keeps the table to itself.
+        if let Some(ports) = host.listening_ports() {
+            assert!(ports.contains(&listener.local_addr().unwrap().port()));
+        }
         let memory = host.meminfo().expect("the kernel answers");
         assert!(memory.available.unwrap() <= memory.total);
     }

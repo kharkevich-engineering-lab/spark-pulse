@@ -173,6 +173,7 @@ def test_a_mac_has_only_the_checks_that_mean_something_on_one():
         "model-disk",
         "memory-pressure",
         "sleep",
+        "boot",
     }
     linux = {c.id for c in dc.CHECKS if c.runs_on(CheckContext())}
     assert {"docker-socket", "linger", "swap", "gpu-driver"} <= linux
@@ -212,8 +213,17 @@ def test_a_mac_that_sleeps_by_itself_is_warned_about():
     assert _mac("sleep", sleep_minutes=0).ok
     warned = _mac("sleep", sleep_minutes=10)
     assert warned.status == "warn" and "10 idle minutes" in warned.detail
-    assert warned.remedy == "sudo pmset -a sleep 0"
+    assert warned.remedy == "sudo pmset -c sleep 0"
     assert _mac("sleep", pressure_level=1).status == "unknown"
+
+
+def test_a_mac_that_waits_for_a_login_is_warned_about():
+    assert _mac("boot", boot_job=True, auto_login=False).ok
+    assert _mac("boot", boot_job=False, auto_login=True).ok
+    warned = _mac("boot", boot_job=False, auto_login=False)
+    assert warned.status == "warn" and "install --boot-only" in warned.remedy
+    # An agent from before this check says neither.
+    assert _mac("boot", sleep_minutes=0).status == "unknown"
 
 
 def test_an_unreadable_linger_is_unknown_not_a_fault():
