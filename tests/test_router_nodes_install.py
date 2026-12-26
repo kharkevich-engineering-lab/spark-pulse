@@ -26,7 +26,13 @@ from spark_pulse.agent.bootstrap_transport import generate_keypair
 from spark_pulse.agent.runtime import ControlPlaneRuntime
 from spark_pulse.app import create_app
 from spark_pulse.mock import node_registry as mock_registry
-from tests.agent_bootstrap_fixtures import PASSWORD, SUDO_PASSWORD, USER, make_node
+from tests.agent_bootstrap_fixtures import (
+    PASSWORD,
+    SUDO_PASSWORD,
+    USER,
+    make_mac,
+    make_node,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -1409,6 +1415,22 @@ async def test_the_helper_is_installed_over_ssh_on_any_node_and_leaves_no_secret
     )
     for text in (response.text, json.dumps(history)):
         assert PASSWORD not in text and SUDO_PASSWORD not in text
+
+
+async def test_the_helper_is_installed_on_a_mac(
+    client, running, fleet_hooks, tmp_path, helper_shipped, monkeypatch
+):
+    from spark_pulse import tools
+
+    monkeypatch.setattr(tools.node_facts, "is_mac", lambda node_id: node_id == PEER_ID)
+    host = mock_registry.get_node(PEER_ID).address
+    node = fleet_hooks.add(make_mac(tmp_path, host=host, sudo_password=SUDO_PASSWORD))
+    response = await client.post(
+        f"/api/nodes/{PEER_ID}/helper/install", json=await _helper_body(client)
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "installed", response.text
+    assert node.exists("/Library/LaunchDaemons/com.sparkpulse.helper.actions.plist")
 
 
 async def test_the_login_password_stands_in_for_sudo(

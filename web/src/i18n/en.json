@@ -567,7 +567,7 @@
       "passphraseNote": "Only if the key is encrypted.",
       "controlPlaneKeyNote": "For a node whose authorized_keys already holds this control plane's public key — a reinstall, or a key you copied by hand.",
       "sudoPassword": "sudo password",
-      "sudoNote": "Used only if the node needs something elevated, such as enabling lingering or a system unit. Leave blank for passwordless sudo.",
+      "sudoNote": "Used only for what needs root, such as installing the helper. Leave blank for passwordless sudo.",
       "checkHostKey": "Check host key",
       "checking": "Asking the node for its host key…",
       "hostKey": "Host key",
@@ -1896,7 +1896,6 @@
   },
   "helper": {
     "title": "Helper",
-    "linuxOnly": "The helper runs on Linux only.",
     "unit": {
       "serve": "Serve · reads and events",
       "actions": "Actions · root changes",
@@ -1911,6 +1910,7 @@
       "unknown": "Not read"
     },
     "loses": {
+      "mac": "Without it this Mac gives up the GPU memory limit and the sleep setting.",
       "serve": "Without it this node gives up eBPF events and the privileged reads behind the memory and kernel checks.",
       "actions": "Without it this node gives up memory compaction through the helper and the root repairs.",
       "caches": "Without it this node cannot give the engine caches back to the operator through the helper."

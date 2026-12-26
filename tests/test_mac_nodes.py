@@ -118,13 +118,10 @@ async def test_the_doctor_finds_nothing_about_a_macs_helper():
     assert answer is None
 
 
-def test_the_api_says_the_helper_does_not_apply(client, mac):
+def test_a_macs_helper_has_one_unit(client, mac):
     helper = client.get(f"/api/nodes/{mac.id}/helper")
     assert helper.status_code == 200
-    assert helper.json() == {"units": [], "reason": "", "applicable": False}
-    install = client.post(f"/api/nodes/{mac.id}/helper/install", json={})
-    assert install.status_code == 409
-    assert "Linux only" in install.json()["detail"]
+    assert [u["unit"] for u in helper.json()["units"]] == ["ACTIONS"]
     listed = {n["id"]: n for n in client.get("/api/nodes").json()}
     assert listed[mac.id]["platform"] == "darwin/arm64"
 

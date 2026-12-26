@@ -26,6 +26,7 @@ from tests.agent_bootstrap_fixtures import (
     SUDO_PASSWORD,
     USER,
     do_install,
+    make_mac,
     make_node,
 )
 
@@ -64,6 +65,26 @@ def shipped(stand_in_agent_binary, helper_build):
         )
 
     return build
+
+
+async def test_a_macs_helper_is_installed_from_a_copy_only_root_can_change(
+    agent_server, agent_fleet, tmp_path, shipped
+):
+    node = make_mac(tmp_path, sudo_password=SUDO_PASSWORD)
+    report = await install(agent_server, agent_fleet, node, shipped, offer_sudoers=True)
+    assert report.helper["status"] == "installed", report.helper
+    assert node.exists("/Library/LaunchDaemons/com.sparkpulse.helper.actions.plist")
+    commands = [entry["command"] for entry in node.commands]
+    assert any("-o root -g wheel" in c and "installer." in c for c in commands)
+    assert any("shasum -a 256 /var/root/" in c for c in commands)
+    as_root = [e["command"] for e in node.commands if e["user"] == "root"]
+    assert as_root
+    assert not [c for c in as_root if "systemctl" in c or "sha256sum" in c]
+    root = node.path("/var/root", "root")
+    assert not [p for p in root.glob("spark-pulse-installer.*")]
+
+    again = await install(agent_server, agent_fleet, node, shipped)
+    assert again.helper["status"] == "unchanged"
 
 
 def sudoer(tmp_path, **kw):
@@ -635,7 +656,7 @@ async def test_a_command_root_cannot_run_skips_the_helper_and_removes_what_was_m
     report = await install(agent_server, agent_fleet, node, shipped)
     assert report.connected
     assert report.helper["status"] == "skipped"
-    assert "no root through systemd" in report.helper["reason"]
+    assert "no root to" in report.helper["reason"]
     assert not any(
         " install-helper " in e["command"] and e["command"].startswith("sudo ")
         for e in node.commands
@@ -667,7 +688,7 @@ async def test_a_sudo_policy_that_allows_only_mktemp_makes_no_directory(
     node = sudoer(tmp_path)
     report = await install(agent_server, agent_fleet, node, shipped)
     assert report.helper["status"] == "skipped", report.helper
-    assert "no root through systemd" in report.helper["reason"]
+    assert "no root to" in report.helper["reason"]
     assert not any("mktemp" in e["command"] for e in node.commands)
     var_lib = node.path("/var/lib", "root")
     left = [p.name for p in var_lib.iterdir()] if var_lib.exists() else []
@@ -803,7 +824,7 @@ async def test_a_removal_refused_for_the_real_directory_is_skipped_and_names_it(
     assert report.helper["status"] == "skipped", report.helper
     assert "/var/lib/spark-pulse-installer." in report.helper["reason"]
     assert "refused to remove the directory" in report.helper["reason"]
-    assert "no root through systemd" not in report.helper["reason"]
+    assert "no root to" not in report.helper["reason"]
 
 
 def test_a_part_of_thousands_of_digits_is_not_a_version_and_does_not_raise():

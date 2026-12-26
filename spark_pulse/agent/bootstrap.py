@@ -147,7 +147,6 @@ ENROL_ANSWER_GRACE = 1.5
 INSTALL_TIMEOUT = 300.0
 #: The helper install restarts three sockets and waits for their services.
 HELPER_TIMEOUT = 300.0
-HELPER_ROOT_DIR = "/var/lib/spark-pulse-installer"
 
 #: Stopping the unit and removing the tree.
 UNINSTALL_TIMEOUT = 120.0
@@ -208,6 +207,9 @@ class InstallPaths:
     #: What prints a file's SHA-256 first on its line. An older macOS has no
     #: ``sha256sum``.
     digest: str = "sha256sum"
+    #: Root's own group, and where its copy of the helper's installer goes.
+    root_group: str = "root"
+    helper_root_dir: str = "/var/lib/spark-pulse-installer"
     #: What says how the agent's service is, for a person to run.
     status_command: str = ""
 
@@ -232,6 +234,8 @@ def paths_for(scope: str, caps: NodeCapabilities) -> InstallPaths:
             unit_name=LAUNCHD_LABEL,
             unit_file=f"{LAUNCHD_LABEL}.plist",
             digest="shasum -a 256",
+            root_group="wheel",
+            helper_root_dir="/var/root/spark-pulse-installer",
             status_command=f"launchctl print user/{caps.uid}/{LAUNCHD_LABEL}",
         )
     if scope == "user":
@@ -1088,10 +1092,10 @@ async def _install_over(
     )
     if caps.is_mac:
         # The agent runs as the login user's launchd job, and what the drop-ins
-        # and the helper do is Linux's. Nothing on a Mac needs root.
-        if offer_sudoers or install_helper:
-            report.note("a Mac needs no sudoers drop-ins and has no helper")
-        offer_sudoers = install_helper = False
+        # allow is Linux's. Only the helper needs root there (#532).
+        if offer_sudoers:
+            report.note("a Mac needs no sudoers drop-ins")
+        offer_sudoers = False
 
     chosen, reason = _choose_scope(caps, scope)
     if not caps.is_mac:
@@ -1219,7 +1223,11 @@ async def _install_helper(
     root, or an architecture with no helper build, is ``skipped`` with the
     reason. ``agent_user`` is the one account the helper will answer, the login
     user when it is empty."""
-    cost = "no eBPF telemetry or privileged repairs on this node"
+    cost = (
+        "no GPU memory limit or sleep setting on this Mac"
+        if caps.is_mac
+        else "no eBPF telemetry or privileged repairs on this node"
+    )
     force_hint = (
         "; pass force_helper in the install request (or run `spark-pulse "
         "install-helper --force` on the control node) to replace it regardless"
@@ -1313,16 +1321,16 @@ async def _run_helper_installer(
         # Root runs a copy it owns, after checking the copy's digest: the file
         # the login user uploaded stays theirs to replace until the moment it
         # is executed, so root never execs it.
-        make = f"mktemp -d {HELPER_ROOT_DIR}.XXXXXX"
+        make = f"mktemp -d {paths.helper_root_dir}.XXXXXX"
 
         def commands_in(directory: str) -> tuple[str, str, str, str]:
             copy = f"{directory}/spark-pulse-agent"
             return (
                 shlex.join(
-                    ["install", "-m", "0755", "-o", "root", "-g", "root"]
+                    ["install", "-m", "0755", "-o", "root", "-g", paths.root_group]
                     + [installer, copy]
                 ),
-                f"sha256sum {shlex.quote(copy)}",
+                f"{paths.digest} {shlex.quote(copy)}",
                 shlex.join(
                     helper_agent.install_argv(
                         copy,
@@ -1348,12 +1356,12 @@ async def _run_helper_installer(
             "remove the directory",
         )
         for label, command in zip(
-            steps, (make, *commands_in(f"{HELPER_ROOT_DIR}.XXXXXX"))
+            steps, (make, *commands_in(f"{paths.helper_root_dir}.XXXXXX"))
         ):
             if not runner.can(command):
                 return skipped(
                     "skipped",
-                    f"no root through systemd to {label} for `install-helper`: "
+                    f"no root to {label} for `install-helper`: "
                     + runner.why_not(command),
                 )
         try:
@@ -1413,7 +1421,7 @@ async def _run_helper_installer(
             stderr=done.stderr,
         )
     finally:
-        if root_dir.startswith("/var/lib/"):
+        if root_dir.startswith(f"{paths.helper_root_dir}."):
             try:
                 gone = await runner.run(
                     f"rm -rf {shlex.quote(root_dir)}",

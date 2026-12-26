@@ -983,11 +983,11 @@ async def test_the_probe_records_the_nodes_architecture(agent_fleet, tmp_path):
     assert caps.system == "Linux"
 
 
-async def test_a_mac_installs_as_a_launchd_job_and_never_asks_for_root(
+async def test_a_macs_agent_installs_as_a_launchd_job_and_never_asks_for_root(
     agent_server, agent_fleet, tmp_path, agent_bundle
 ):
     async def never(_question):
-        pytest.fail("nothing on a Mac needs a sudo password")
+        pytest.fail("a Mac's agent needs no sudo password")
 
     node = make_mac(tmp_path)
     report = await do_install(
@@ -997,7 +997,6 @@ async def test_a_mac_installs_as_a_launchd_job_and_never_asks_for_root(
         agent_bundle,
         sudo_password_prompt=never,
         offer_sudoers=True,
-        install_helper=True,
     )
     assert report.connected and report.node_id
     assert report.unit_path.endswith("Library/LaunchAgents/com.sparkpulse.agent.plist")

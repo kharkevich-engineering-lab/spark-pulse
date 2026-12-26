@@ -87,7 +87,8 @@ def _platform(node: Any) -> str:
 
 
 def _is_mac(node: Any) -> bool:
-    """A Mac has no privileged helper, so none is pushed to it or awaited."""
+    """A Mac's helper is not updated over the stream (#532), so none is pushed
+    to it or awaited."""
     from spark_pulse import tools
 
     return tools.node_facts.is_mac(getattr(node, "id", ""))
@@ -301,7 +302,7 @@ def _packaged_helper(node: Any) -> tuple[str, str, Key] | str:
         if agent_target
         else ""
     )
-    # A Mac's is shipped, and nothing installs or updates it there yet (#532).
+    # A Mac's is installed over SSH, and nothing updates it there yet (#532).
     if not helper_target or platform.startswith("darwin/"):
         return "no helper is shipped for this platform"
     packaged = agent_bundle.helper_digests().get(helper_target, "")
