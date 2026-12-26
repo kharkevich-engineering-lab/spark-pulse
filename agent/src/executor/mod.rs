@@ -1260,14 +1260,11 @@ fn not_on_a_mac(what: &str) -> String {
     format!("{what} needs Linux; this node runs macOS")
 }
 
-/// What `op` does that only Linux has: the page cache and the buddy allocator,
-/// `nmcli`, and the helper's systemd units. Pure.
+/// What `op` does that only Linux has. Pure.
 fn linux_only(op: &command::Op) -> Option<&'static str> {
     use command::Op;
     match op {
-        Op::CompactMemory(_) => Some("compacting memory"),
         Op::ConfigureFabric(_) => Some("configuring the ConnectX fabric"),
-        Op::InvokeHelper(_) | Op::GetHelperStatus(_) => Some("the privileged helper"),
         _ => None,
     }
 }
@@ -1313,13 +1310,11 @@ mod tests {
 
     #[test]
     fn what_only_linux_has_is_named_and_the_rest_is_not() {
-        assert_eq!(
-            linux_only(&Op::CompactMemory(Default::default())),
-            Some("compacting memory")
-        );
         assert!(linux_only(&Op::ConfigureFabric(Default::default())).is_some());
-        assert!(linux_only(&Op::InvokeHelper(Default::default())).is_some());
-        assert!(linux_only(&Op::GetHelperStatus(Default::default())).is_some());
+        // A Mac's helper answers these (#532).
+        assert_eq!(linux_only(&Op::CompactMemory(Default::default())), None);
+        assert_eq!(linux_only(&Op::InvokeHelper(Default::default())), None);
+        assert_eq!(linux_only(&Op::GetHelperStatus(Default::default())), None);
         assert_eq!(linux_only(&Op::GetNodeStats(Default::default())), None);
         assert_eq!(linux_only(&Op::ListSnapshot(Default::default())), None);
         assert!(mac_only(&Op::RunNative(Default::default())));

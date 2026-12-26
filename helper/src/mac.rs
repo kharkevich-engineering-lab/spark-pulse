@@ -373,7 +373,8 @@ mod tests {
                 "Ping",
                 "SetGpuWiredLimit",
                 "PurgeCaches",
-                "SetServingPower"
+                "SetServingPower",
+                "UpdateHelper"
             ]
         );
         assert!(!of(Platform::Linux).contains(&"PurgeCaches"));

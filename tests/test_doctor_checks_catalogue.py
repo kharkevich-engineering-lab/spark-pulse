@@ -212,7 +212,7 @@ def test_a_mac_that_sleeps_by_itself_is_warned_about():
     assert _mac("sleep", sleep_minutes=0).ok
     warned = _mac("sleep", sleep_minutes=10)
     assert warned.status == "warn" and "10 idle minutes" in warned.detail
-    assert warned.remedy == "sudo pmset -a sleep 0"
+    assert warned.remedy == "sudo pmset -c sleep 0"
     assert _mac("sleep", pressure_level=1).status == "unknown"
 
 

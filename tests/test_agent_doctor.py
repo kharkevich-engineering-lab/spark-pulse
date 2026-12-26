@@ -254,7 +254,8 @@ async def test_a_healthy_mac_shows_no_linux_check(
     assert {"unit", "disk", "memory-pressure", "sleep", "reachability"} <= found
     linux = {"linger", "docker-socket", "agent-privilege", "swap", ENGINE_CACHE_CHECK}
     assert not found & linux
-    assert not [c for c in found if c.startswith(("helper", "gpu", "fabric"))]
+    assert not [c for c in found if c.startswith(("gpu", "fabric"))]
+    assert {c for c in found if c.startswith("helper")} == {"helper-actions"}
 
 
 async def test_a_macs_stopped_job_is_loaded_again_without_root(

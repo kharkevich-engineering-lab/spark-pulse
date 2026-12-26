@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from spark_pulse.agent.doctor_checks.model import (
+    FIXABLE,
     NEEDS_HUMAN,
     Check,
     CheckContext,
@@ -12,6 +13,10 @@ from spark_pulse.agent.doctor_checks.model import (
 
 #: ``kern.memorystatus_vm_pressure_level``.
 _NORMAL, _WARNING, _CRITICAL = 1, 2, 4
+
+#: What the ``set-serving-power`` repair does, and the line a person runs. Only
+#: ever 0: another number puts a Mac nobody is touching to sleep at once.
+SLEEP_REMEDY = "sudo pmset -c sleep 0"
 
 
 def evaluate_memory_pressure(reads: Reads, ctx: CheckContext) -> Finding:
@@ -47,8 +52,8 @@ def evaluate_sleep(reads: Reads, ctx: CheckContext) -> Finding:
         "warn",
         f"this Mac sleeps after {minutes} idle minutes, and the node goes offline "
         "when it does",
-        verdict=NEEDS_HUMAN,
-        remedy="sudo pmset -a sleep 0",
+        verdict=FIXABLE,
+        remedy=SLEEP_REMEDY,
     )
 
 

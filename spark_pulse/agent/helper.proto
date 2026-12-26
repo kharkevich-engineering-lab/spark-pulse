@@ -709,6 +709,7 @@ message UpdateHelper {
     capabilities: ["CAP_DAC_READ_SEARCH"]
     write_paths: ["/usr/local/lib/spark-pulse", "/etc/spark-pulse"]
     disruptive: true
+    platform: ANY_PLATFORM
   };
 }
 

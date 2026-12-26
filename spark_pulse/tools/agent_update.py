@@ -86,14 +86,6 @@ def _platform(node: Any) -> str:
     return str(getattr(connection.facts, "platform", "") or "")
 
 
-def _is_mac(node: Any) -> bool:
-    """A Mac's helper is not updated over the stream (#532), so none is pushed
-    to it or awaited."""
-    from spark_pulse import tools
-
-    return tools.node_facts.is_mac(getattr(node, "id", ""))
-
-
 def update_node(node: Any) -> dict[str, Any]:
     """Push this control plane's agent bundle to ``node`` over its stream.
 
@@ -164,7 +156,7 @@ def update_node(node: Any) -> dict[str, Any]:
         return base
     helper_error = getattr(bundle, "helper_error", "")
     helper_note = ""
-    if helper_error and not _is_mac(node):
+    if helper_error:
         # The agent updated; `build_bundle` left the helper out and said why.
         # The reason is the helper's state until a release verifies, recorded
         # only now that the push has succeeded.
@@ -302,8 +294,7 @@ def _packaged_helper(node: Any) -> tuple[str, str, Key] | str:
         if agent_target
         else ""
     )
-    # A Mac's is installed over SSH, and nothing updates it there yet (#532).
-    if not helper_target or platform.startswith("darwin/"):
+    if not helper_target:
         return "no helper is shipped for this platform"
     packaged = agent_bundle.helper_digests().get(helper_target, "")
     if not packaged:
@@ -510,7 +501,7 @@ def _helper_state_now(node: Any) -> str | None:
     since settled is never shown. Only the reason a helper is ``unavailable``
     for comes from the last look; a node with no heartbeat reading keeps what
     was recorded."""
-    if node.is_control_plane or _is_mac(node):
+    if node.is_control_plane:
         return None
     recorded = _helper_state.get(node.id)
     plan = _packaged_helper(node)
@@ -673,8 +664,6 @@ def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
     route's pass and a retry never decide and push for one node at once. A node
     whose helper an operator is reinstalling is left to the next pass, so one
     slow login does not hold up the helpers of every node after it."""
-    if _is_mac(node):
-        return {"node_id": node.id, "state": None, "pushed": False}
     with _lock:
         if node.id in _reinstalling:
             return {"node_id": node.id, "state": "pending", "pushed": False}
@@ -907,7 +896,7 @@ def helper_after_update(node: Any, report: dict[str, Any]) -> str | None:
     once: a pushed bundle records ``pending`` (never over a known verdict) and
     the helper pass runs in the background; with no push, what the heartbeat
     says. ``None`` for the control node."""
-    if node.is_control_plane or _is_mac(node):
+    if node.is_control_plane:
         return None
     try:
         if not report.get("updated"):
