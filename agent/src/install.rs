@@ -1146,13 +1146,13 @@ pub fn validate_install(args: &InstallArgs, account: &Account) -> Result<Checked
     if args.sudoers_only && (args.sudoers.is_empty() || args.helper || args.join.is_some()) {
         bail!("--sudoers-only writes the drop-ins named by --sudoers and nothing else");
     }
-    if args.boot_only {
-        if account.platform != Platform::Mac {
-            bail!("--boot-only is for a Mac; on Linux the agent starts at boot by lingering");
-        }
-        if args.helper || args.sudoers_only || args.join.is_some() {
-            bail!("--boot-only makes the installed agent start at boot and nothing else");
-        }
+    if (args.boot || args.boot_only) && account.platform != Platform::Mac {
+        bail!(
+            "--boot and --boot-only are for a Mac; on Linux the agent starts at boot by lingering"
+        );
+    }
+    if args.boot_only && (args.helper || args.sudoers_only || args.join.is_some()) {
+        bail!("--boot-only makes the installed agent start at boot and nothing else");
     }
     let control = match (&args.control, args.sudoers_only || args.boot_only) {
         (Some(control), _) => control.clone(),
@@ -1271,6 +1271,12 @@ async fn install_steps(
         if !args.dry_run {
             check_sudo(request.runner, doer.sudo_password.as_deref())
                 .map_err(|why| anyhow!("starting at boot needs sudo ({why})"))?;
+            // The daemon runs the installed agent, which may be older than this
+            // one and not know the command: it would fail at every boot.
+            let known = [&layout.launcher(), "load-job", "--help"].map(str::to_string);
+            if !request.runner.run(&known)?.ok() {
+                bail!("the installed agent is too old to be started at boot; update it first");
+            }
         }
         return place_boot_job(doer, &Work::create(args.dry_run)?, &layout, account);
     }
@@ -2990,8 +2996,15 @@ mod tests {
         quiet(&mut a);
         let fake = Fake::new(&[]);
         assert!(run_on_mac(&a, home.path(), &fake).await.ok);
-        assert_eq!(fake.calls().len(), 2, "{:?}", fake.calls());
+        assert_eq!(fake.calls().len(), 3, "{:?}", fake.calls());
         assert!(!home.path().join("Library").exists());
+        let old = Fake::new(&["load-job"]);
+        let refused = run_on_mac(&a, home.path(), &old).await;
+        assert!(refused.error.unwrap().contains("too old"));
+        assert!(!old
+            .calls()
+            .iter()
+            .any(|call| call.contains("sudo -n install")));
         let refused = run_on_mac(&a, home.path(), &Fake::new(&["sudo"])).await;
         assert!(refused
             .error
