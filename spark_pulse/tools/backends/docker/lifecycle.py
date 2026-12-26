@@ -2032,6 +2032,12 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
     moment one was not: a rank of a multi-node deployment carries
     ``mode=cluster``, so it was never enumerated, and a running deployment was
     marked stopped on the absence of a container the filter had excluded.
+
+    Asking the nodes takes as long as the slowest of them, and runs are
+    created, stopped and deleted meanwhile. So what this finds is written one
+    record at a time and only over the state it was judged from, never by
+    saving the list it loaded: that wrote a deleted run back and dropped one
+    created since.
     """
     docker_arg = docker
     records = state._load_records()
@@ -2045,12 +2051,11 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
 
     by_name = {c.name: c for c in containers if not is_infrastructure(c.labels)}
     known_ids = {r.get("id") for r in native}
-    changed = False
+    answer: list[dict[str, Any]] = []
     # Runs found stopped here, and why, told to the event log once the records
     # are written: without it a run that died while nobody watched kept
     # "is serving on port 8000" as the last thing its timeline said.
     found_stopped: list[tuple[str, str]] = []
-    found_errors: list[tuple[str, str]] = []
 
     for record in native:
         # "pulling" and a not-yet-launched "starting" are records mid-creation:
@@ -2078,17 +2083,21 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
             # for a start in flight to have written its next state.
             if _abandoned_mid_creation(record):
                 dep_id = str(record.get("id") or "")
-                record["status"] = "error"
-                record["error_message"] = (
+                current = state._record_error(
+                    dep_id,
                     "this run was being started by a control plane that stopped "
-                    "before it finished; no container was launched. Start it again."
-                )
-                record.setdefault("stopped_at", state._now())
-                changed = True
-                found_errors.append((dep_id, str(record["error_message"])))
+                    "before it finished; no container was launched. Start it again.",
+                    only_if=_as_judged(record),
+                ) or tools.deployment_records.get(dep_id)
+                if current is not None:
+                    answer.append(current)
+            else:
+                answer.append(record)
             continue
         if record.get("status") in ("stopped", "error"):
+            answer.append(record)
             continue
+        current = record
         # Only ranks on the machine we just enumerated produce evidence. A
         # rank on a node we did not ask about says nothing either way, and
         # marking the deployment stopped on that silence is the inference this
@@ -2098,13 +2107,19 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
                 continue
             container = by_name.get(str(entry.get("container_name") or ""))
             if container is None or container.status not in ("running", "created"):
-                record["status"] = "stopped"
-                record.setdefault("stopped_at", state._now())
-                changed = True
+                dep_id = str(record.get("id") or "")
+                settled = state._update_record(
+                    dep_id,
+                    only_if=_as_judged(record),
+                    status="stopped",
+                    stopped_at=state._now(),
+                )
+                current = settled or tools.deployment_records.get(dep_id)
+                if settled is None:
+                    break
                 # A stop or create holding this run's lock owns the transition
                 # and tells the timeline itself; a container it has just
                 # removed is not news, and saying so twice reads as two stops.
-                dep_id = str(record.get("id") or "")
                 lock = _lifecycle_lock(dep_id)
                 if lock.acquire(blocking=False):
                     lock.release()
@@ -2112,6 +2127,8 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
                     why = "is gone" if container is None else f"is {container.status}"
                     found_stopped.append((dep_id, f"stopped: {name} {why}"))
                 break
+        if current is not None:
+            answer.append(current)
 
     for container in containers:
         if not container.name.startswith(state.CONTAINER_PREFIX):
@@ -2141,7 +2158,6 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
             "pid": None,
             "port": None,
             "launch_command": "",
-            "log_path": None,
             "runtime": state.RUNTIME_NAME,
             # Adopted from a container: the backend is known, the intent that
             # started it is not, so there is no hash to claim.
@@ -2168,16 +2184,17 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
             ],
             "orphans": [],
         }
-        native.append(adopted)
-        records.append(adopted)
-        changed = True
+        with tools.deployment_records.transaction():
+            # A run created since the records were loaded has its own record.
+            stored = tools.deployment_records.get(dep_id)
+            if stored is None:
+                tools.deployment_records.upsert(adopted)
+        # A second rank of the same run is the same run.
+        known_ids.add(dep_id)
+        answer.append(stored or adopted)
 
-    if changed:
-        state._save_records(records)
     for dep_id, message in found_stopped:
         state.publish_event(EventType.DEPLOYMENT_STOPPED, dep_id, message)
-    for dep_id, message in found_errors:
-        state.publish_event(EventType.DEPLOYMENT_ERROR, dep_id, message)
 
     if docker_arg is None:
         # Only with the real resolver: asking this machine's daemon about a
@@ -2188,7 +2205,24 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
         except Exception as exc:  # pragma: no cover - best effort
             logger.debug("orphan sweep skipped: %s", exc)
 
-    return native
+    return answer
+
+
+def _as_judged(record: dict[str, Any]) -> Callable[[dict[str, Any]], bool]:
+    """Whether a stored record is still the one a verdict was reached on.
+
+    The verdict took calls to the nodes, so a stop, a restart or a delete that
+    landed since wins over it.
+    """
+    judged = (
+        "status",
+        "generation",
+        "started_at",
+        "progress_at",
+        "ready_at",
+        "sync_intent",
+    )
+    return lambda stored: all(stored.get(key) == record.get(key) for key in judged)
 
 
 #: How long a pulling or starting run may go without a progress stamp before

@@ -325,10 +325,11 @@ def dispatch(monkeypatch):
     """A scriptable stand-in for ``tools.deploy_dispatch``."""
     state = {"deployments": [], "logs": [], "records": []}
 
-    def _list():
-        # The real dispatcher rebuilds these dicts from the record store on
-        # every call, so a generator holding one holds a snapshot.
-        return [dict(record) for record in state["deployments"]]
+    def _get(deployment_id):
+        state.setdefault("record_threads", []).append(threading.get_ident())
+        return next(
+            (dict(r) for r in state["deployments"] if r["id"] == deployment_id), None
+        )
 
     def _get_logs(_deployment_id, _lines):
         state.setdefault("log_threads", []).append(threading.get_ident())
@@ -341,31 +342,22 @@ def dispatch(monkeypatch):
             else (state["records"][0] if state["records"] else None)
         )
 
-    monkeypatch.setattr(tools.deploy_dispatch, "list_deployments", _list)
+    monkeypatch.setattr(tools.deployment_records, "get", _get)
     monkeypatch.setattr(tools.deploy_dispatch, "get_logs", _get_logs)
     monkeypatch.setattr(tools.deploy_dispatch, "get_deployment", _get_deployment)
     return state
 
 
-class TestFileLogStream:
-    """Tailing the log file a container deployment writes."""
-
+class TestLogStreamEnds:
     async def test_an_unknown_deployment_gets_one_error_frame(self, sleeps, dispatch):
         frames = await drain(sse.log_generator("ghost"))
 
         assert len(frames) == 1
         assert parse(frames[0]) == ("error", {"message": "Deployment not found"})
 
-    @pytest.mark.parametrize(
-        "deployment,records",
-        [
-            ("ghost", []),
-            ("d1", [{"id": "d1", "status": "running"}]),
-            ("d1", [{"id": "d1", "status": "stopped", "log_path": ""}]),
-        ],
-    )
+    @pytest.mark.parametrize("deployment", ["ghost", "d1"])
     async def test_every_way_out_ends_with_the_end_marker(
-        self, sleeps, dispatch, deployment, records
+        self, sleeps, dispatch, deployment
     ):
         """``EventSource`` reconnects whenever the server closes the stream and
         cannot be told not to. A stopped deployment was therefore re-streamed
@@ -373,126 +365,32 @@ class TestFileLogStream:
         again, which an operator reads as a repeating log. The marker is what
         lets the client close it, so an exit path that forgets it is the bug.
         """
-        dispatch["deployments"] = records
+        dispatch["deployments"] = [{"id": "d1"}]
+        dispatch["logs"] = ["boot\n"]
+        dispatch["records"] = [{"status": "stopped"}]
 
         frames = await drain(sse._terminated_log_generator(deployment))
 
         assert parse(frames[-1]) == ("end", {})
 
-    async def test_a_finished_stream_ends_after_its_last_line(
-        self, sleeps, dispatch, tmp_path
+    async def test_opening_a_log_lists_no_runs_and_reads_off_the_loop(
+        self, sleeps, dispatch, monkeypatch
     ):
-        log = tmp_path / "d1.log"
-        log.write_text("boot\n")
-        dispatch["deployments"] = [
-            {"id": "d1", "status": "stopped", "log_path": str(log)}
-        ]
+        """Listing asks every node, and it ran on the event loop: one slow node
+        held up every other request while a log was opened."""
 
-        frames = [parse(f) for f in await drain(sse._terminated_log_generator("d1"))]
+        def _list():
+            raise AssertionError("a log stream does not list the runs")
 
-        assert frames[0] == ("log", {"text": "boot"})
-        assert frames[-1] == ("end", {})
+        monkeypatch.setattr(tools.deploy_dispatch, "list_deployments", _list)
+        dispatch["deployments"] = [{"id": "d1"}]
+        dispatch["logs"] = ["alpha\n"]
+        dispatch["records"] = [{"status": "stopped"}]
 
-    async def test_a_deployment_without_a_log_file_says_so(self, sleeps, dispatch):
-        dispatch["deployments"] = [{"id": "d1", "status": "running"}]
+        await drain(sse.log_generator("d1"))
 
-        frames = await drain(sse.log_generator("d1"))
-
-        assert len(frames) == 1
-        assert parse(frames[0]) == (
-            "error",
-            {"message": "No log file for this deployment"},
-        )
-
-    async def test_existing_lines_are_replayed_then_new_ones_tailed(
-        self, sleeps, dispatch, tmp_path
-    ):
-        log = tmp_path / "d1.log"
-        log.write_text("first\n\nsecond\n")
-        record = {"id": "d1", "status": "running", "log_path": str(log)}
-        dispatch["deployments"] = [record]
-
-        agen = sse.log_generator("d1")
-        replayed = await take(agen, 2)
-
-        # The blank line is not a log line.
-        assert [parse(f) for f in replayed] == [
-            ("log", {"text": "first"}),
-            ("log", {"text": "second"}),
-        ]
-
-        record["status"] = "stopped"
-        rest = await drain(agen)
-
-        assert [parse(f) for f in rest] == [("status", {"status": "stopped"})]
-
-    async def test_the_tail_polls_twice_a_second(self, sleeps, dispatch, tmp_path):
-        log = tmp_path / "d1.log"
-        log.write_text("only\n")
-        record = {"id": "d1", "status": "running", "log_path": str(log)}
-        dispatch["deployments"] = [record]
-
-        agen = sse.log_generator("d1")
-        await take(agen, 1)
-        record["status"] = "error"
-        await drain(agen)
-
-        assert sleeps == [0.5]
-
-    async def test_a_status_change_is_announced_before_the_stream_ends(
-        self, sleeps, dispatch, tmp_path
-    ):
-        log = tmp_path / "d1.log"
-        log.write_text("boot\n")
-        record = {"id": "d1", "status": "pending", "log_path": str(log)}
-        dispatch["deployments"] = [record]
-
-        agen = sse.log_generator("d1")
-        assert [parse(f) for f in await take(agen, 1)] == [("log", {"text": "boot"})]
-
-        record["status"] = "running"
-        running = await take(agen, 1)
-        assert [parse(f) for f in running] == [("status", {"status": "running"})]
-
-        # Now that the generator is polling, a line appended to the file is
-        # picked up from the offset it stopped at rather than replayed whole.
-        with log.open("a") as handle:
-            handle.write("serving\n")
-        assert [parse(f) for f in await take(agen, 1)] == [("log", {"text": "serving"})]
-
-        record["status"] = "error"
-        rest = await drain(agen)
-
-        assert [parse(f) for f in rest] == [("status", {"status": "error"})]
-
-    async def test_a_deleted_deployment_ends_the_stream_quietly(
-        self, sleeps, dispatch, tmp_path
-    ):
-        log = tmp_path / "d1.log"
-        log.write_text("boot\n")
-        dispatch["deployments"] = [
-            {"id": "d1", "status": "running", "log_path": str(log)}
-        ]
-
-        agen = sse.log_generator("d1")
-        await take(agen, 1)
-        dispatch["deployments"] = []
-
-        assert await drain(agen) == []
-
-    async def test_a_deployment_that_already_failed_emits_nothing_further(
-        self, sleeps, dispatch, tmp_path
-    ):
-        """No file yet and a terminal status: one poll, then done."""
-        dispatch["deployments"] = [
-            {
-                "id": "d1",
-                "status": "error",
-                "log_path": str(tmp_path / "never-written.log"),
-            }
-        ]
-
-        assert await drain(sse.log_generator("d1")) == []
+        assert dispatch["record_threads"]
+        assert threading.get_ident() not in dispatch["record_threads"]
 
 
 class TestNativeLogStream:

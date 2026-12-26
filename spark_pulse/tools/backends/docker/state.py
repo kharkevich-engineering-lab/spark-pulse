@@ -739,7 +739,6 @@ def _record_from_plan(plan_obj: DeployPlan, status: str) -> dict[str, Any]:
         "rendezvous_port": plan_obj.rendezvous_port,
         "rpc_port": plan_obj.rpc_port,
         "launch_command": plan_obj.launch_command,
-        "log_path": None,
         # Native additions.
         "runtime": RUNTIME_NAME,
         # Which backend runs it and what it is (#162). The intent is the
