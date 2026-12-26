@@ -613,7 +613,16 @@ impl Server {
         std::thread::spawn(move || {
             let _slot = slot; // held until the action ends, even past its timeout
             let Registered { invoke, .. } = registered;
-            let _ = tx.send(invoke(&action, &env));
+            let ran = std::panic::AssertUnwindSafe(|| invoke(&action, &env));
+            let _ = tx.send(std::panic::catch_unwind(ran).unwrap_or_else(|panic| {
+                Some(Err(Failure::new(
+                    FailureKind::Failed,
+                    format!(
+                        "the action crashed ({}); what it had done by then is unknown",
+                        crate::panic_text(&*panic)
+                    ),
+                )))
+            }));
         });
         let received = rx.recv_timeout(timeout);
         if restart.load(std::sync::atomic::Ordering::SeqCst) {
@@ -629,13 +638,7 @@ impl Server {
                 outcome: Some(Outcome::Failure(failure)),
             },
             Ok(None) => reply_failure(id, FailureKind::Unsupported, "no handler"),
-            // The thread is gone without a word: the action panicked.
-            Err(mpsc::RecvTimeoutError::Disconnected) => reply_failure(
-                id,
-                FailureKind::Failed,
-                "the action crashed; what it had done by then is unknown",
-            ),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
+            Err(_) => {
                 cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
                 reply_failure(
                     id,
