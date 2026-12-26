@@ -33,6 +33,7 @@ import NodeSweep, { sweepProblems, sweepSpeaks } from "@/components/nodes/NodeSw
 import NodeRole from "@/components/nodes/NodeRole";
 import HelperChip from "@/components/nodes/HelperChip";
 import HelperInstallDialog, { helperNeedsInstall } from "@/components/nodes/HelperInstallDialog";
+import GpuWiredLimit from "@/components/nodes/GpuWiredLimit";
 import NodeGpu, { gpuThrottleFindings } from "@/components/nodes/NodeGpu";
 
 /** The agent's stale window: twice its ten-minute interval. */
@@ -231,6 +232,7 @@ export default function NodeDetailPage() {
 
   const node = nodes?.find((n) => n.id === id);
   const live: NodeStats | undefined = stats.nodes.find((s) => s.id === id);
+  const canSetWiredLimit = !!helper?.units.some((u) => u.capabilities?.includes("action.set_gpu_wired_limit"));
 
   const layout = useMemo(() => {
     if (!live) return null;
@@ -423,7 +425,14 @@ export default function NodeDetailPage() {
             {/* Not before the sweep has answered: "nothing found" would be a guess. */}
             {problems === 0 && !healthLoading && findingsSection}
             {live && hasStorage && <NodeStorage stats={live} />}
-            {live && <NodeGpu stats={live} />}
+            {live && (
+              <NodeGpu
+                stats={live}
+                limit={(mb) => (
+                  <GpuWiredLimit nodeId={node.id} limitMb={mb} canSet={canSetWiredLimit} onChanged={stats.refresh} />
+                )}
+              />
+            )}
             <Section
               title={t("helper.title")}
               actions={

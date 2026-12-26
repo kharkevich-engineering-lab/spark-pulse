@@ -99,6 +99,42 @@ def test_a_mac_is_left_out_of_the_fabric_plan(mac):
     assert mac.id not in {f.node_id for f in fabric_router._node_fabrics(None)}
 
 
+def test_a_macs_gpu_limit_is_set_by_its_helper_which_holds_the_bounds(
+    client, mac, monkeypatch
+):
+    asked: list[int] = []
+
+    def answer(node, request, **_kw):
+        asked.append(request.limit_mb)
+        if request.limit_mb > 13_312:
+            raise tools.helper.HelperRefused("INVALID_ARGUMENT", "8192 to 13312 MB")
+        if request.limit_mb == 9_000:
+            raise tools.helper.HelperUnavailable("ACTIONS", "ABSENT", "not here")
+        if request.limit_mb == 9_001:
+            raise tools.helper.HelperOutcomeUnknown("ACTIONS", "no answer in time")
+        return helper_pb2.GpuWiredLimitSet(limit_mb=request.limit_mb)
+
+    monkeypatch.setattr(tools.helper, "invoke", answer)
+
+    def post(node_id, mb):
+        return client.post(
+            f"/api/nodes/{node_id}/gpu-wired-limit", json={"limit_mb": mb}
+        )
+
+    assert post(mac.id, 13_000).json() == {"limit_mb": 13_000}
+    assert post(mac.id, 0).json() == {"limit_mb": 0}
+    refused = post(mac.id, 16_000)
+    assert refused.status_code == 400 and "13312" in refused.json()["detail"]
+    assert post(mac.id, 9_000).status_code == 409
+    silent = post(mac.id, 9_001)
+    assert silent.status_code == 502 and "may have been set" in silent.json()["detail"]
+    assert post(mac.id, -1).status_code == 422
+    # A Spark is refused before anything is asked of it.
+    spark = tools.node_registry.add_node(name="spark", address="10.9.0.9")
+    assert post(spark.id, 13_000).status_code == 400
+    assert asked == [13_000, 0, 16_000, 9_000, 9_001]
+
+
 async def test_the_doctor_reads_a_macs_one_unit(monkeypatch):
     from spark_pulse.agent import doctor
 

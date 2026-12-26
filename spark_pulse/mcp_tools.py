@@ -1638,6 +1638,17 @@ TOOLS: list[Tool] = [
         read_only=True,
     ),
     Tool(
+        "set_gpu_wired_limit",
+        "Set a Mac's GPU memory limit",
+        "How much of a Mac's memory its GPU may keep, in MB; 0 lets macOS "
+        "choose. The node's helper sets it, refuses a figure outside its bounds "
+        "and applies it again after a reboot",
+        "POST",
+        "/nodes/{node_id}/gpu-wired-limit",
+        properties={"node_id": NODE_ID, "limit_mb": _i("The limit in MB, or 0")},
+        required=("node_id", "limit_mb"),
+    ),
+    Tool(
         "probe_node_outbound",
         "Check a node's internet",
         "Check now whether a node reaches the Hugging Face Hub and the image "

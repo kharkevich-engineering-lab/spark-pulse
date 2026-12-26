@@ -13,7 +13,7 @@ Every measurement in the agent protocol is optional, and this rule holds at ever
 
 ## The GPU, on a Mac
 
-`gpu_source` is `iokit`. The node page shows utilization, the GPU memory in use against the working set Metal recommends, the wired limit, and each process's share of the GPU's time. It also shows the GPU's power, from macOS's own energy counter, and the thermal state (normal, slightly warm, hot or very hot): macOS gives a temperature only to root. With the privileged helper it also shows the GPU's clock against its fastest state, which `powermetrics` gives only to root; without it the page says why there is none. CPU power is not shown: on an M6 with macOS 27, `powermetrics` itself answers 0 mW for a CPU at full load. Memory pressure is the kernel's own level: normal, warning or critical.
+`gpu_source` is `iokit`. The node page shows utilization, the GPU memory in use against the working set Metal recommends, the wired limit (which **Change** sets, when the node's helper runs), and each process's share of the GPU's time. It also shows the GPU's power, from macOS's own energy counter, and the thermal state (normal, slightly warm, hot or very hot): macOS gives a temperature only to root. With the privileged helper it also shows the GPU's clock against its fastest state, which `powermetrics` gives only to root; without it the page says why there is none. CPU power is not shown: on an M6 with macOS 27, `powermetrics` itself answers 0 mW for a CPU at full load. Memory pressure is the kernel's own level: normal, warning or critical.
 
 ## The GPU, through NVML
 

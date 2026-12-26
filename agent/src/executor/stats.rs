@@ -587,7 +587,10 @@ fn read_metal(unavailable: &mut Vec<String>) -> (Vec<GpuStat>, Vec<GpuProcess>, 
     };
     let activity = crate::macos::gpu_activity();
     if activity.working_set_bytes.is_none() {
-        unavailable.push("GPU working set: Metal gave this agent no device".to_string());
+        unavailable.push(
+            "GPU working set: Metal gave none that holds now; after a limit is removed, restarting the agent asks again"
+                .to_string(),
+        );
     }
     let (clock, detail) = match metal_clock() {
         Ok((None, most)) => ((None, most), "GPU clock: the GPU is idle".to_string()),

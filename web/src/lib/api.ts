@@ -754,6 +754,11 @@ export async function installNodeHelper(id: string, body: InstallHelperRequest):
   return json<HelperInstallResult>(`/nodes/${encodeURIComponent(id)}/helper/install`, { method: "POST", body: JSON.stringify(body) });
 }
 
+/** How much of a Mac's memory its GPU may keep, in MB; 0 is macOS's own choice. */
+export async function setGpuWiredLimit(id: string, limitMb: number): Promise<{ limit_mb: number }> {
+  return json(`/nodes/${encodeURIComponent(id)}/gpu-wired-limit`, { method: "POST", body: JSON.stringify({ limit_mb: limitMb }) });
+}
+
 // ── The ConnectX fabric ─────────────────────────────────────────────────────
 
 /** Every node's ports as its agent last reported them, and the plan for all. */
