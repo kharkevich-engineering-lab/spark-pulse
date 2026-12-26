@@ -6,11 +6,9 @@ import { cn } from "@/lib/utils";
 
 // ── Health History Chart ─────────────────────────────────────────────────────
 //
-// Nothing in the browser stores a series. This chart draws only what arrived
-// while the page was open — the metrics frame every five seconds, and whatever
-// the page hands it from the backend's own bounded window. Either way the
-// series is short-lived, and the caption says so rather than implying a history
-// that survives.
+// Nothing in the browser stores a series. This chart draws what the page hands
+// it from the backend's own bounded window: an hour at most, in memory, and the
+// page says so rather than implying a history that survives.
 //
 // It never invents a point, and it never invents a line. Fewer than two real
 // samples is not a chart, and is rendered as the sentence "not enough history
@@ -44,13 +42,19 @@ export interface HealthSeries {
    * millisecond timestamp of the sample the line may not reach.
    */
   breaks?: number[];
+  /**
+   * When the series was last known to be complete, in epoch milliseconds. A
+   * node that stopped answering has no reading since its last one: the axis
+   * then runs on to here with the silence shaded, and the headline figure is a
+   * dash, because the last reading is not what it is doing now.
+   */
+  until?: number;
 }
 
 interface HealthHistoryChartProps {
   series: HealthSeries[];
   className?: string;
-  /** One series in a section that already names it: a taller plot, and no
-   *  label of its own. */
+  /** A taller plot. */
   tall?: boolean;
 }
 
@@ -211,7 +215,23 @@ function formatValue(value: number, unit: string, language: string): string {
   }).format(value)}${unit}`;
 }
 
-function Sparkline({ series, tall = false }: { series: HealthSeries; tall?: boolean }) {
+/** How much of the axis the samples cover: 1 when they reach the present, less
+ *  when `until` says nothing has come for longer than a slow tick. */
+export function coveredShare(samples: HealthSample[], until?: number): number {
+  if (until === undefined || samples.length < MIN_SAMPLES) return 1;
+  const last = samples[samples.length - 1].t;
+  if (until - last <= medianInterval(samples) * GAP_FACTOR) return 1;
+  return (last - samples[0].t) / (until - samples[0].t);
+}
+
+interface SparklineProps {
+  series: HealthSeries;
+  tall?: boolean;
+  /** For a card that already prints the figure: a line of text and a low plot. */
+  compact?: boolean;
+}
+
+export function Sparkline({ series, tall = false, compact = false }: SparklineProps) {
   const { t, plural, language } = useI18n();
   // The reading under the pointer. It takes the place of the latest one in the
   // figure above the plot, where the reader is already looking.
@@ -224,28 +244,45 @@ function Sparkline({ series, tall = false }: { series: HealthSeries; tall?: bool
   const low = Math.min(...values);
   const top = axisTop(peak, series.max);
   const spanMs = samples[samples.length - 1].t - samples[0].t;
-  const span = formatSpan(spanMs);
-  const bands = sparklineGapBands(samples, series.breaks);
+  const share = coveredShare(samples, series.until);
+  const silent = share < 1;
+  const span = formatSpan(spanMs / share);
+  const bands = sparklineGapBands(samples, series.breaks).map((b) => ({ x: b.x * share, width: b.width * share }));
+  if (silent) bands.push({ x: share * VIEW_W, width: (1 - share) * VIEW_W });
   const gapNote = bands.length === 0 ? "" : `, ${plural("health.gapsMeasured", bands.length)}`;
   const point = held === null ? null : samples[Math.min(held, samples.length - 1)];
+  const pointX = point ? xFor(point.t, samples[0].t, spanMs) * share : 0;
+  const now = silent ? "—" : show(latest);
+  const timeOf = (at: HealthSample) => new Date(at.t).toLocaleTimeString(language);
 
   return (
     <div className="flex min-w-0 flex-col" title={series.hint}>
-      {!tall && <p className="text-[12.5px] text-muted">{series.label}</p>}
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-        <span className="font-mono text-[18px] tabular-nums" data-testid="sparkline-value">
-          {show(point ? point.value : latest)}
-        </span>
-        <span className="font-mono text-[12px] tabular-nums text-muted">
-          {t("health.lowPeak", { low: show(low), peak: show(peak) })}
-        </span>
-      </div>
+      {compact ? (
+        <p className="flex justify-between gap-3 text-[11.5px] text-muted">
+          <span>{t("health.lastSpan", { label: series.label, span })}</span>
+          <span className="font-mono tabular-nums" data-testid="sparkline-value">
+            {point ? `${show(point.value)} · ${timeOf(point)}` : t("health.peak", { peak: show(peak) })}
+          </span>
+        </p>
+      ) : (
+        <>
+          <p className="text-[12.5px] text-muted">{series.label}</p>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+            <span className="font-mono text-[18px] tabular-nums" data-testid="sparkline-value">
+              {point ? show(point.value) : now}
+            </span>
+            <span className="font-mono text-[12px] tabular-nums text-muted">
+              {t("health.lowPeak", { low: show(low), peak: show(peak) })}
+            </span>
+          </div>
+        </>
+      )}
       <div
         data-testid="sparkline-plot"
-        className={cn("mt-auto pt-1.5", tall ? "h-24" : "h-16")}
+        className={cn("mt-auto pt-1.5", compact ? "h-10" : tall ? "h-24" : "h-16")}
         onPointerMove={(e) => {
           const box = e.currentTarget.getBoundingClientRect();
-          if (box.width > 0) setHeld(nearestSample(samples, (e.clientX - box.left) / box.width));
+          if (box.width > 0) setHeld(nearestSample(samples, (e.clientX - box.left) / box.width / share));
         }}
         onPointerLeave={() => setHeld(null)}
       >
@@ -255,7 +292,7 @@ function Sparkline({ series, tall = false }: { series: HealthSeries; tall?: bool
           className="h-full w-full text-primary"
           role="img"
           aria-label={`${series.label}, ${plural("health.samplesOver", samples.length, { span })}, ${t("health.now", {
-            value: show(latest),
+            value: now,
           })}${gapNote}`}
         >
           {bands.map((band, i) => (
@@ -270,22 +307,24 @@ function Sparkline({ series, tall = false }: { series: HealthSeries; tall?: bool
               opacity="0.12"
             />
           ))}
-          <path d={sparklineArea(samples, series.breaks, top)} fill="currentColor" opacity="0.14" />
           <line x1={0} x2={VIEW_W} y1={FLOOR} y2={FLOOR} stroke="var(--line)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
-          <path
-            d={sparklinePath(samples, series.breaks, top)}
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            vectorEffect="non-scaling-stroke"
-          />
+          <g transform={silent ? `scale(${share.toFixed(4)} 1)` : undefined}>
+            <path d={sparklineArea(samples, series.breaks, top)} fill="currentColor" opacity="0.14" />
+            <path
+              d={sparklinePath(samples, series.breaks, top)}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          </g>
           {point && (
             <line
               data-testid="sparkline-crosshair"
-              x1={xFor(point.t, samples[0].t, spanMs)}
-              x2={xFor(point.t, samples[0].t, spanMs)}
+              x1={pointX}
+              x2={pointX}
               y1={0}
               y2={VIEW_H}
               stroke="var(--color-text-muted)"
@@ -295,11 +334,17 @@ function Sparkline({ series, tall = false }: { series: HealthSeries; tall?: bool
           )}
         </svg>
       </div>
-      <p className="mt-1 flex justify-between gap-2 text-[11.5px] text-muted">
-        <span>{point ? new Date(point.t).toLocaleTimeString(language) : t("health.ago", { span })}</span>
-        {bands.length > 0 && <span>{plural("health.gapsNoMeasurement", bands.length)}</span>}
-        <span>{t("health.nowLabel")}</span>
-      </p>
+      {!compact && (
+        <p className="mt-1 flex justify-between gap-2 text-[11.5px] text-muted">
+          <span className="whitespace-nowrap">{point ? timeOf(point) : t("health.ago", { span })}</span>
+          {bands.length > 0 && (
+            <span className="min-w-0 truncate" title={plural("health.gapsNoMeasurement", bands.length)}>
+              {plural("health.gapsNoMeasurement", bands.length)}
+            </span>
+          )}
+          <span>{t("health.nowLabel")}</span>
+        </p>
+      )}
     </div>
   );
 }

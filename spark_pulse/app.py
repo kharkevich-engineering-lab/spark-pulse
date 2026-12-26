@@ -160,6 +160,11 @@ def _register_leader_loops() -> None:
         lambda: tools.host_signals.stop_sampler(),
     )
     register(
+        "usage-history",
+        lambda: tools.usage_history.start_sampler(),
+        lambda: tools.usage_history.stop_sampler(),
+    )
+    register(
         "node-health",
         lambda: tools.node_health.start_sampler(),
         lambda: tools.node_health.stop_sampler(),
@@ -711,6 +716,7 @@ async def lifespan(app: FastAPI):
         tools.engine_metrics.stop_sampler()
         tools.footprints.stop_sampler()
         tools.host_signals.stop_sampler()
+        tools.usage_history.stop_sampler()
         tools.node_events.stop_sampler()
         tools.node_health.stop_sampler()
         tools.reconciler.stop_reconciler()

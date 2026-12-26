@@ -348,6 +348,34 @@ test("a node's page charts its memory pressure, from the simulated node's PSI", 
   await expectNoCrash(page);
 });
 
+test("a node's page has the last minutes of its GPU and memory before anybody looked", async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const nodes = (await (await request.get("/api/nodes")).json()) as { id: string; name: string }[];
+  const node = nodes[0];
+  // Four readings, ten seconds apart, are the fewest a line is drawn from.
+  await expect
+    .poll(
+      async () => {
+        const w = (await (await request.get(`/api/memory/history?node_id=${node.id}`)).json()) as {
+          nodes: { series: unknown[] }[];
+        };
+        return w.nodes[0].series.length;
+      },
+      { timeout: 60_000 },
+    )
+    .toBeGreaterThan(3);
+  await gotoPage(page, `/cluster/${node.id}`);
+  const history = page.getByTestId(`node-history-${node.id}`);
+  for (const name of [/^GPU utilization/, /^Temperature/, /^Power/, /^Memory/]) {
+    await expect(history.getByRole("img", { name })).toBeVisible();
+  }
+  await page.getByRole("tab", { name: "60 min" }).click();
+  await expect(history.getByRole("img", { name: /^GPU utilization/ })).toBeVisible();
+  await gotoPage(page, "/");
+  await expect(page.getByTestId(`node-card-${node.id}`).getByRole("img", { name: /^GPU utilization/ })).toBeVisible();
+  await expectNoCrash(page);
+});
+
 test("a node's page lists what its host reported, and says so when it reported nothing", async ({ page, request }) => {
   const nodes = (await (await request.get("/api/nodes")).json()) as { id: string; name: string }[];
   const node = nodes[0];

@@ -253,7 +253,9 @@
     },
     "lowPeak": "low {low} · peak {peak}",
     "ago": "{span} ago",
-    "nowLabel": "now"
+    "nowLabel": "now",
+    "lastSpan": "{label}, last {span}",
+    "peak": "peak {peak}"
   },
   "cluster": {
     "heading": "Nodes"
@@ -1808,7 +1810,15 @@
     "colRole": "Role",
     "schedulable": "Schedulable",
     "schedulableHelp": "When on, new runs may be placed on this node. Runs already on it are left alone.",
-    "schedulableFailed": "Could not change this node: {error}"
+    "schedulableFailed": "Could not change this node: {error}",
+    "history": "History",
+    "historyRange": "Time range",
+    "minutes": "{count} min",
+    "wholeNode": "Whole node",
+    "historyEmpty": "Nothing was read in this window.",
+    "gpuMemory": "GPU memory",
+    "historyAbout": "About the history",
+    "historyCaption": "Read from the node every ten seconds and held in the control plane's memory only. Restarting Spark Pulse empties it."
   },
   "memorySettings": {
     "tab": "Memory",

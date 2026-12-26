@@ -1,6 +1,6 @@
 """Monitoring API — what every node is doing.
 
-One endpoint, and it answers for the whole cluster: ``nodes`` carries one block
+``GET /api/memory`` answers for the whole cluster: ``nodes`` carries one block
 per registered node, control plane first. There were three sub-endpoints
 answering for this machine alone; nothing called them, and an endpoint that
 silently means "the control node" is the defect this page was fixed for.
@@ -20,6 +20,26 @@ router = APIRouter(prefix="/api/memory", tags=["memory"])
 @router.get("")
 def get_all_memory():
     return tools.node_stats.collect()
+
+
+@router.get("/history")
+def get_usage_history(
+    window: int = Query(
+        3600, ge=10, le=3600, description="Seconds of history, at most an hour"
+    ),
+    since: float | None = Query(
+        None, description="Unix seconds: return only readings newer than this"
+    ),
+    node_id: str = Query("", description="Only this node"),
+):
+    """GPU use, temperature, power and memory of every node over the last hour.
+
+    In this process's memory and empty after a restart; ``started_at`` says when
+    it began. ``since`` returns only what is newer, so a page loads the window
+    once and then polls for the difference. A node that stopped answering keeps
+    the readings it gave: ``available`` is false and ``reason`` says why.
+    """
+    return tools.usage_history.snapshot(float(window), since, node_id)
 
 
 @router.delete("/processes/{pid}")

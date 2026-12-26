@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import {
   HealthHistoryChart,
+  Sparkline,
   axisTop,
   medianInterval,
   nearestSample,
@@ -354,5 +355,29 @@ describe("the chart shows a gap rather than hiding it", () => {
 
     expect(screen.queryByTestId("sparkline-gap")).toBeNull();
     expect(screen.queryByText(/gap/)).toBeNull();
+  });
+
+  it("runs the axis on to the present when a series went silent", () => {
+    const four = utilization([10, 20, 30, 40]);
+    const last = four.samples[3].t;
+    const { rerender } = render(<HealthHistoryChart series={[{ ...four, until: last + 45_000 }]} />);
+    // 15 s of line, 45 s of silence: a quarter of the axis, and no figure for now.
+    expect(screen.getByTestId("sparkline-value")).toHaveTextContent("—");
+    expect(screen.getByTestId("sparkline-gap")).toHaveAttribute("x", "75");
+    expect(screen.getByText("1 min ago")).toBeInTheDocument();
+    // One slow tick is not silence.
+    rerender(<HealthHistoryChart series={[{ ...four, until: last + 9_000 }]} />);
+    expect(screen.getByTestId("sparkline-value")).toHaveTextContent("40%");
+    expect(screen.queryByTestId("sparkline-gap")).toBeNull();
+  });
+
+  it("fits a card: the peak, and the reading under the pointer", () => {
+    render(<Sparkline compact series={utilization([10, 20, 30, 40])} />);
+    expect(screen.getByText("GPU utilization, last 15 s")).toBeInTheDocument();
+    expect(screen.getByTestId("sparkline-value")).toHaveTextContent("peak 40%");
+    const plot = screen.getByTestId("sparkline-plot");
+    plot.getBoundingClientRect = () => ({ left: 0, width: 300 }) as DOMRect;
+    fireEvent.pointerMove(plot, { clientX: 0 });
+    expect(screen.getByTestId("sparkline-value")).toHaveTextContent(/^10% · /);
   });
 });

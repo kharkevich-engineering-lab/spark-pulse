@@ -140,6 +140,18 @@ const CASES: Case[] = [
     method: "GET",
   },
   {
+    name: "fetchUsageHistory",
+    call: () => api.fetchUsageHistory(900),
+    path: "/api/memory/history?window=900",
+    method: "GET",
+  },
+  {
+    name: "fetchUsageHistory incremental",
+    call: () => api.fetchUsageHistory(3600, "n1", 1700000005),
+    path: "/api/memory/history?window=3600&node_id=n1&since=1700000005",
+    method: "GET",
+  },
+  {
     name: "fetchNodeSignals",
     call: () => api.fetchNodeSignals("n1", 600),
     path: "/api/nodes/n1/signals?window=600",

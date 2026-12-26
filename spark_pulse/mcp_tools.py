@@ -1773,6 +1773,32 @@ TOOLS: list[Tool] = [
         read_only=True,
     ),
     Tool(
+        "get_usage_history",
+        "Get GPU and memory use over the last hour",
+        "GPU utilization, temperature, power and memory in use for every node "
+        "(or one), sampled every 10 seconds from its agent. A figure a device "
+        "does not report is null. A node that stopped answering keeps its "
+        "readings and says why. Held in memory: empty after a control plane "
+        "restart",
+        "GET",
+        "/memory/history",
+        properties={
+            "node_id": _s("Only this node"),
+            "window": {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 3600,
+                "description": "Seconds of history (10 to 3600)",
+            },
+            "since": {
+                "type": "number",
+                "description": "Unix seconds; return only readings newer than this",
+            },
+        },
+        query=("node_id", "window", "since"),
+        read_only=True,
+    ),
+    Tool(
         "kill_gpu_process",
         "End a GPU process",
         "End a GPU process on a node. A process of one of our runs is ended "

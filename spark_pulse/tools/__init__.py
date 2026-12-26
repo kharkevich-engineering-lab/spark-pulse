@@ -24,7 +24,8 @@ import os
 # same code and the same table in both modes, only a different database file;
 # ``footprints``, the peak each run was seen holding, a table and a sampler
 # that reaches every node through the switch, for the same reason;
-# ``host_signals``, the pressure sampler, likewise; ``node_events``, the
+# ``host_signals``, the pressure sampler, and ``usage_history``, the GPU and
+# memory one, likewise; ``node_events``, the
 # durable timeline of what each node's host reported, a table and a poller
 # that reaches every node through the switch, for the same reason;
 # ``node_health``, the doctor's light checks swept over every node and kept in a
@@ -73,6 +74,7 @@ from spark_pulse.tools import recipe_schema as recipe_schema
 from spark_pulse.tools import recipe_sources as recipe_sources
 from spark_pulse.tools import redaction as redaction
 from spark_pulse.tools import run_state as run_state
+from spark_pulse.tools import usage_history as usage_history
 from spark_pulse.tools import runtime_errors as runtime_errors
 from spark_pulse.tools import scheduled_deploys as scheduled_deploys
 from spark_pulse.tools import snapshot_ticket as snapshot_ticket

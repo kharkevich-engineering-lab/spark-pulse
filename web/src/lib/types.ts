@@ -291,6 +291,44 @@ export interface NodeSignalsWindow {
   series: NodeSignalSample[];
 }
 
+/** One GPU at one instant. A figure the device does not report is null. */
+export interface GpuUsage {
+  uuid: string;
+  utilization: number | null;
+  temperature: number | null;
+  power: number | null;
+  /** Megabytes, for a card with memory of its own only. */
+  memory_used: number | null;
+  memory_total: number | null;
+}
+
+/** One node at one instant (epoch seconds); its memory in megabytes. */
+export interface UsageReading {
+  t: number;
+  memory_used: number | null;
+  memory_total: number | null;
+  gpus: GpuUsage[];
+}
+
+/** One node's last hour, and whether it is being read now. */
+export interface NodeUsage {
+  id: string;
+  available: boolean;
+  reason: string | null;
+  detail: string | null;
+  series: UsageReading[];
+}
+
+/** Every node's usage window: in the control plane's memory, an hour at most. */
+export interface UsageHistory {
+  /** The control plane's clock when it answered, in epoch seconds. */
+  now: number;
+  sample_interval_seconds: number;
+  window_seconds: number;
+  started_at: number;
+  nodes: NodeUsage[];
+}
+
 /** One thing a node's host reported, or a marker that some were missed. */
 export interface NodeEvent {
   id: number;

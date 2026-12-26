@@ -20,6 +20,7 @@ type T = (key: string, vars?: Record<string, string | number>) => string;
 import { useQuery } from "@/hooks/useQuery";
 import { useDeployments, isLiveRun } from "@/hooks/useDeployments";
 import { useNodeStats } from "@/hooks/useNodeStats";
+import { useUsageHistory } from "@/hooks/useUsageHistory";
 import { fetchDeploymentEvents, fetchNodeDiagnostics, fetchNodes } from "@/lib/api";
 import { eventFromFrame, mergeEvents, type DeploymentEvent } from "@/lib/operations";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
@@ -30,6 +31,8 @@ import { placement } from "@/components/RunRow";
 import { openCommandPalette, paletteShortcut } from "@/components/CommandPalette";
 import type { ClusterNode, Deployment, NodeFinding } from "@/lib/types";
 
+/** The GPU line on each node's card, in seconds. */
+const CARD_WINDOW = 900;
 /** How many events the activity column shows. */
 const ACTIVITY_LIMIT = 10;
 /** How many finished runs sit under the live ones. */
@@ -254,6 +257,7 @@ export default function OverviewPage() {
   const navigate = useNavigate();
   const { deployments, loading: runsLoading, error: runsError, events: liveEvents } = useDeployments();
   const { nodes: stats, loading: statsLoading, error: statsError } = useNodeStats();
+  const usage = useUsageHistory(CARD_WINDOW);
   const { data: registry } = useQuery<ClusterNode[]>(fetchNodes);
   const { data: diagnostics } = useQuery(fetchNodeDiagnostics);
   const [stored, setStored] = useState<DeploymentEvent[]>([]);
@@ -342,7 +346,14 @@ export default function OverviewPage() {
           <ErrorLine>{statsError}</ErrorLine>
           <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,340px),1fr))] gap-3">
             {stats.map((s) => (
-              <NodeCard key={s.id} stats={s} node={byId.get(s.id)} layout={memoryLayout(s, live, colors)} />
+              <NodeCard
+                key={s.id}
+                stats={s}
+                node={byId.get(s.id)}
+                layout={memoryLayout(s, live, colors)}
+                usage={usage.nodes.get(s.id)}
+                now={usage.now}
+              />
             ))}
           </div>
         </>

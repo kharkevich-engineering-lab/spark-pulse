@@ -62,7 +62,7 @@ Every tool is one request against the app's own REST API, made in-process. A pat
 | Images | `list_images`, `pull_image`, `image_pull_status`, `cancel_image_pull`, `get_image_presence`, `sync_image`, `delete_image`, `get_image_registry`, `start_image_registry`, `stop_image_registry`, `seed_image_registry` |
 | Nodes | `list_nodes`, `get_node`, `discover_nodes`, `get_node_diagnostics`, `add_node`, `update_node`, `remove_node`, `get_node_host_key`, `install_node_agent`, `update_node_agent`, `probe_node_outbound`, `get_fabric`, `apply_fabric`, `run_discovery`, `get_discovery_validation` |
 | Node health | `get_node_signals`, `get_node_events`, `get_node_helper`, `get_node_health`, `diagnose_node`, `treat_node`, `get_node_doctor_history` |
-| Memory and caches | `get_memory`, `kill_gpu_process`, `list_cache`, `clean_cache`, `clean_all_caches` |
+| Memory and caches | `get_memory`, `get_usage_history`, `kill_gpu_process`, `list_cache`, `clean_cache`, `clean_all_caches` |
 
 `create_deployment` takes everything a deploy does: `recipe_id`, `name`, `engine`, `variant`, `model`, `params`, `extra_args`, `nodes` (node addresses, head first) and `allow_missing_model`, plus `skip_preflight`. `plan_deployment`, `run_preflight` and `schedule_deployment` take the same knobs. `tools/list` gives each tool's full schema, and `server/discover`'s `instructions` give the model the usual sequence: plan, pre-flight, create, then poll `get_deployment`.
 

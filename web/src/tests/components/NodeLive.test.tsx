@@ -4,8 +4,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
-import type { ClusterNode, NodeStats } from "@/lib/types";
+import { NodeHistory, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
+import type { ClusterNode, NodeStats, NodeUsage, UsageReading } from "@/lib/types";
 
 const NODE = { id: "n", name: "n", address: "", is_control_plane: true, state: "healthy" } as ClusterNode;
 
@@ -19,6 +19,10 @@ function stats(over: Partial<NodeStats> = {}): NodeStats {
     ...over,
   } as NodeStats;
 }
+
+const usage = (series: UsageReading[], over: Partial<NodeUsage> = {}): NodeUsage => ({
+  id: "n", available: true, reason: null, detail: null, series, ...over,
+});
 
 describe("NodeLive pieces", () => {
   beforeEach(() => vi.clearAllMocks());
@@ -134,24 +138,24 @@ describe("NodeLive pieces", () => {
         memory_supported: true, temperature: 40, utilization: 10 * (i + 1), power_draw: 50, power_limit: null, ...over,
       }) as never;
     const two = stats({ gpu: [gpu(0, {}), gpu(1, { temperature: null })] });
-    const history = {
-      "n|u0": [
-        { label: "GPU utilization", unit: "%", samples: [] },
-        { label: "Temperature", unit: "°C", samples: [] },
-      ],
-    };
+    const reading = (t: number): UsageReading => ({
+      t, memory_used: 2048, memory_total: 4096,
+      gpus: [0, 1].map((i) => ({ uuid: `u${i}`, utilization: 10, temperature: i ? null : 40, power: 50, memory_used: 1024, memory_total: 2048 })),
+    });
     render(
       <>
         <NodeStatStrip node={NODE} stats={two} layout={null} loading={false} />
-        <NodeCharts stats={two} history={history} />
+        <NodeHistory stats={two} usage={usage([10, 20, 30, 40].map(reading))} now={41} />
       </>,
     );
     expect(screen.getByText("10% · 20%")).toBeInTheDocument();
     expect(screen.getByText("50 W · 50 W")).toBeInTheDocument();
-    expect(screen.getByText("40°C")).toBeInTheDocument();
-    // Two charts for the first GPU, each naming it because there are two.
-    expect(screen.getAllByRole("heading", { name: "GPU utilization" })).toHaveLength(1);
-    expect(screen.getAllByText("G0")).toHaveLength(2);
+    expect(within(screen.getByTestId("node-strip-n")).getByText("40°C")).toBeInTheDocument();
+    // A row per GPU, named because there are two, and one for the node's memory.
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["G0", "G1", "Whole node"]);
+    // The second GPU never gave a temperature, so it has no chart of one.
+    expect(screen.getAllByRole("img", { name: /^Temperature/ })).toHaveLength(1);
+    expect(screen.getAllByRole("img", { name: /^GPU memory/ })).toHaveLength(2);
   });
 
   it("names each run's share of the memory under the bar", () => {
@@ -200,27 +204,39 @@ describe("NodeLive pieces", () => {
     expect(screen.queryByTestId("memory-shape-n")).toBeNull();
   });
 
-  it("draws a chart once there are samples, with no label of its own", () => {
-    const one = stats({
-      gpu: [{ index: 0, gpu: "0", uuid: "u", name: "G", memory_supported: false, temperature: 1, utilization: 1 } as never],
+  it("draws the window the reader picks, and says when it holds nothing", async () => {
+    const user = userEvent.setup();
+    const reading = (t: number, utilization: number): UsageReading => ({
+      t, memory_used: null, memory_total: null,
+      gpus: [{ uuid: "u", utilization, temperature: null, power: null, memory_used: null, memory_total: null }],
     });
-    const samples = [
-      { t: 0, value: 1 },
-      { t: 5000, value: 2 },
-      { t: 10000, value: 2 },
-      { t: 15000, value: 3 },
-    ];
-    render(
-      <NodeCharts stats={one} history={{ "n|u": [{ label: "GPU utilization", unit: "%", samples }] }} />,
+    const old = [10, 20, 30, 40].map((t) => reading(t, 90));
+    const late = [3000, 3010, 3020, 3030].map((t) => reading(t, 7));
+    render(<NodeHistory usage={usage([...old, ...late])} now={3035} />);
+    expect(screen.getByText("low 7% · peak 7%")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "60 min" }));
+    expect(screen.getByText("low 7% · peak 90%")).toBeInTheDocument();
+  });
+
+  it("keeps the lines of a node that stopped answering, and says why", () => {
+    const reading = (t: number): UsageReading => ({ t, memory_used: 1024, memory_total: 2048, gpus: [] });
+    const { rerender } = render(
+      <NodeHistory
+        usage={usage([10, 20, 30, 40].map(reading), { available: false, reason: "unreachable", detail: "agent gone" })}
+        now={400}
+      />,
     );
-    expect(screen.getByRole("img", { name: /^GPU utilization/ })).toBeInTheDocument();
-    expect(screen.getByTestId("sparkline-value")).toHaveTextContent("3%");
+    expect(screen.getByText(/agent gone$/)).toBeInTheDocument();
+    expect(screen.getByTestId("sparkline-value")).toHaveTextContent("—");
+    expect(screen.getByTestId("sparkline-gap")).toBeInTheDocument();
+    rerender(<NodeHistory usage={usage([])} now={400} />);
+    expect(screen.getByText("Nothing was read in this window.")).toBeInTheDocument();
   });
 
   it("renders nothing for an unreachable node's charts, processes and storage", () => {
     const { container } = render(
       <>
-        <NodeCharts stats={stats({ reachable: false })} history={{}} />
+        <NodeHistory stats={stats({ reachable: false })} now={0} />
         <NodeProcesses stats={stats({ reachable: false })} onChanged={() => {}} />
         <NodeStorage stats={stats({ reachable: false })} />
       </>,

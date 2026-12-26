@@ -340,7 +340,13 @@ class SignalRing:
 
 
 class SignalSampler:
-    """One thread asking every registered node for its pressure on a timer."""
+    """One thread asking every registered node for its pressure on a timer.
+
+    ``usage_history`` asks another question with the same thread, pool and
+    bookkeeping: it overrides ``sample_node`` and ``snapshot``.
+    """
+
+    thread_name = "host-signals"
 
     def __init__(
         self,
@@ -380,7 +386,7 @@ class SignalSampler:
                 return
             self._stop.clear()
             self._thread = threading.Thread(
-                target=self._loop, name="host-signals", daemon=True
+                target=self._loop, name=self.thread_name, daemon=True
             )
             self._thread.start()
 
@@ -402,7 +408,7 @@ class SignalSampler:
             try:
                 self.sample_once()
             except Exception as exc:  # noqa: BLE001 — one bad sweep is not the last
-                logger.warning("Host signals sweep failed: %s", exc)
+                logger.warning("%s sweep failed: %s", self.thread_name, exc)
             # The cadence is the interval from one sweep's start to the next's.
             self._stop.wait(max(0.0, self._interval - (time.monotonic() - began)))
 
@@ -447,7 +453,7 @@ class SignalSampler:
                     raise
                 started[future] = node_id
             except Exception as exc:  # noqa: BLE001 — one bad record, not the sweep
-                logger.warning("host signals: skipping a node record: %s", exc)
+                logger.warning("%s: skipping a node record: %s", self.thread_name, exc)
         _done, late = wait(started, timeout=CALL_TIMEOUT_SECONDS)
         with self._lock:
             for future in late:
@@ -473,7 +479,7 @@ class SignalSampler:
                 if self._pool is not None:
                     self._pool.shutdown(wait=False)
                 self._pool = ThreadPoolExecutor(
-                    max_workers=wanted, thread_name_prefix="host-signals"
+                    max_workers=wanted, thread_name_prefix=self.thread_name
                 )
                 self._pool_size = wanted
             return self._pool
@@ -482,7 +488,7 @@ class SignalSampler:
         try:
             return self.sample_node(node_id, node, resolve)
         except Exception as exc:  # noqa: BLE001 — never lose the thread to one node
-            logger.debug("host signals: %s failed: %s", node_id, exc)
+            logger.debug("%s: %s failed: %s", self.thread_name, node_id, exc)
             return None
         finally:
             with self._lock:

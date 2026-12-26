@@ -31,6 +31,12 @@ Two halves decide whether a GPU process is *ours*: the node says which container
 
 **A node that could not be asked keeps its section** and says *Could not be asked*, with why. A missing section and an idle machine look identical on a page.
 
+### The last hour
+
+The node page's **History** section draws GPU utilization, temperature, power and memory over the last 5, 15 or 60 minutes, and each node's card on **Overview** has a line of its GPU use over the last 15. Point at a line to read a moment. The control plane reads every node every ten seconds whether or not a page is open, so what happened before you looked is there. It is held in memory only: restarting Spark Pulse empties it.
+
+A stretch with no reading is shaded, never bridged. A node that stopped answering keeps its lines, the silence since is shaded, and the figure above the line is a dash. A figure the device doesn't report has no chart: a Mac has no temperature, and a GB10 has no GPU memory of its own. The same series is `GET /api/memory/history`.
+
 ### Clocks, throttling and ECC
 
 Where the NVML sensor answers (`spark-pulse-helper gpu-sensor`, run by the agent as its own user, so it needs the helper binary but not its root services), each GPU in `/api/memory` also carries its graphics, SM, video and memory clocks against their maxima (MHz), the performance state, `throttle_reasons`, ECC counters, the energy counter, the PCIe link and the driver and CUDA versions. Each node block says which reader answered in `gpu_source`: `nvml`, `nvidia-smi` (the fallback, which reads none of these) or `none`. A field the device does not support is `null`. A GB10 has no memory clock, no ECC and no meaningful PCIe link, so the node page's **GPU** section shows no row for them, and never "0 MHz".

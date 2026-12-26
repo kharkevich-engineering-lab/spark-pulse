@@ -14,11 +14,12 @@ import { translate, useI18n, type Language } from "@/lib/i18n";
 import { killGpuProcess } from "@/lib/api";
 import { cn, formatSize } from "@/lib/utils";
 import { formatMb, type MemoryLayout } from "@/lib/memoryLayout";
-import { AlertModal, ConfirmModal, IconButton, NodeState, READING, Section, Spinner, Stat, StatStrip, Table, THead, Th, Tr, Td } from "@/ui";
-import { HealthHistoryChart, type HealthSeries } from "@/components/HealthHistoryChart";
+import { AlertModal, ConfirmModal, IconButton, InfoTip, NodeState, READING, Section, Spinner, Stat, StatStrip, Table, Tabs, THead, Th, Tr, Td } from "@/ui";
+import { HealthHistoryChart } from "@/components/HealthHistoryChart";
+import { reasonText } from "@/components/nodes/NodePressure";
 import { MemoryBar } from "@/components/overview/NodeCard";
-import { seriesKey } from "@/hooks/useGpuHistory";
-import type { ClusterNode, GPUProcess, MacPressure, NodeStats, ThermalState } from "@/lib/types";
+import { usageCharts } from "@/lib/usageCharts";
+import type { ClusterNode, GPUProcess, MacPressure, NodeStats, NodeUsage, ThermalState } from "@/lib/types";
 
 function tempTone(c: number | null | undefined): string | undefined {
   if (c == null) return undefined;
@@ -247,25 +248,57 @@ export function NodeStatStrip({
   );
 }
 
-/** One section per GPU and reading: the history since the page opened, side
- *  by side so a chart is never a half-empty row. */
-export function NodeCharts({ stats, history }: { stats: NodeStats; history: Record<string, HealthSeries[]> }) {
-  if (!stats.reachable || stats.gpu.length === 0) return null;
+/** The windows the history can be read over, in minutes. */
+const RANGES = [5, 15, 60] as const;
+
+/** What the node's GPU and memory did, over a window the reader picks. A node
+ *  that stopped answering keeps its lines, with the silence since shaded. */
+export function NodeHistory({ stats, usage, now }: { stats?: NodeStats; usage?: NodeUsage; now: number }) {
+  const { t } = useI18n();
+  const [minutes, setMinutes] = useState<number>(15);
+  if (!usage) return null;
+  const from = now - minutes * 60;
+  const series = usage.series.filter((r) => r.t >= from);
+  const groups = usageCharts({ ...usage, series }, now, t);
+  const nameOf = (uuid: string) => {
+    const gpu = stats?.gpu.find((g) => g.uuid === uuid);
+    return gpu ? gpu.name || gpu.gpu : uuid;
+  };
   return (
-    <>
-      {stats.gpu.map((gpu) => {
-        const series = history[seriesKey(stats.id, gpu)] ?? [];
-        return (
-          <div key={gpu.uuid || gpu.gpu} className="grid gap-3 min-[900px]:grid-cols-2">
-            {series.map((one) => (
-              <Section key={one.label} title={one.label} meta={stats.gpu.length > 1 ? gpu.name || gpu.gpu : undefined}>
-                <HealthHistoryChart tall series={[one]} />
-              </Section>
-            ))}
+    <Section
+      title={t("nodesPage.history")}
+      className="overflow-visible"
+      actions={
+        <>
+          <InfoTip label={t("nodesPage.historyAbout")}>{t("nodesPage.historyCaption")}</InfoTip>
+          <Tabs
+            label={t("nodesPage.historyRange")}
+            tabs={RANGES.map((n) => ({ id: String(n), label: t("nodesPage.minutes", { count: n }) }))}
+            value={String(minutes)}
+            onChange={(id) => setMinutes(Number(id))}
+          />
+        </>
+      }
+    >
+      <div className="space-y-5" data-testid={`node-history-${usage.id}`}>
+        {!usage.available && (
+          <p className="text-[12.5px] text-muted">
+            {[reasonText(usage.reason, t), usage.detail].filter(Boolean).join(": ")}
+          </p>
+        )}
+        {groups.map((group) => (
+          <div key={group.gpu ?? "node"}>
+            {groups.length > 1 && (
+              <h3 className="mb-2 text-[13px]">{group.gpu === null ? t("nodesPage.wholeNode") : nameOf(group.gpu)}</h3>
+            )}
+            <HealthHistoryChart tall series={group.series} />
           </div>
-        );
-      })}
-    </>
+        ))}
+        {usage.available && groups.length === 0 && (
+          <p className="text-[12.5px] text-muted">{t("nodesPage.historyEmpty")}</p>
+        )}
+      </div>
+    </Section>
   );
 }
 
