@@ -575,17 +575,43 @@ pub struct GpuActivity {
 pub fn gpu_activity() -> GpuActivity {
     let counters = property("IOAccelerator", "PerformanceStatistics");
     let counter = |key: &str| counters.as_ref()?.get(key)?.number();
+    let wired_limit_mb = wired_limit_mb();
     GpuActivity {
         utilization_percent: counter("Device Utilization %").map(|n| n as f64),
         in_use_bytes: counter("In use system memory").and_then(|n| u64::try_from(n).ok()),
-        working_set_bytes: working_set_bytes(),
-        wired_limit_mb: sysctl_number("iogpu.wired_limit_mb").and_then(|n| u32::try_from(n).ok()),
+        working_set_bytes: working_set_bytes(wired_limit_mb),
+        wired_limit_mb,
     }
 }
 
-/// Metal's `recommendedMaxWorkingSetSize`. Asked of a new device each time: it
-/// follows `iogpu.wired_limit_mb`, which can change under a running agent.
-fn working_set_bytes() -> Option<u64> {
+fn wired_limit_mb() -> Option<u32> {
+    sysctl_number("iogpu.wired_limit_mb").and_then(|n| u32::try_from(n).ok())
+}
+
+/// The working set Metal recommends to a process that starts now.
+///
+/// Metal answers a process once and repeats itself, new device or not, while
+/// `iogpu.wired_limit_mb` can change under a running agent. A limit that is set
+/// *is* the recommendation (measured: 12,288 and 13,312 MB), so it is read
+/// itself; without one Metal's answer stands, if it was given without one.
+fn working_set_bytes(limit_mb: Option<u32>) -> Option<u64> {
+    static ANSWERED: std::sync::OnceLock<(Option<u32>, Option<u64>)> = std::sync::OnceLock::new();
+    let &(limit_then, metal) = ANSWERED.get_or_init(|| (limit_mb, metal_working_set_bytes()));
+    working_set(limit_mb, limit_then, metal)
+}
+
+/// [`working_set_bytes`], given what Metal said and under which limit. Pure.
+fn working_set(limit: Option<u32>, limit_then: Option<u32>, metal: Option<u64>) -> Option<u64> {
+    match limit {
+        Some(mb) if mb > 0 => Some(u64::from(mb) << 20),
+        // macOS chooses again, and this process cannot learn what.
+        _ if limit_then.is_some_and(|mb| mb > 0) => None,
+        _ => metal,
+    }
+}
+
+/// Metal's `recommendedMaxWorkingSetSize`.
+fn metal_working_set_bytes() -> Option<u64> {
     // SAFETY: the device is returned retained and released once; the selector
     // names a property every MTLDevice has, read as the NSUInteger-sized
     // integer it is declared as.
@@ -1005,6 +1031,19 @@ mod tests {
         assert!(total > 0 && used > 0 && free > 0 && used < total);
         assert_eq!(disk("/no/such/mount"), None);
         assert!(load_average().is_some());
+    }
+
+    #[test]
+    fn a_limit_that_is_set_is_the_working_set_and_metals_old_answer_is_not() {
+        let metal = Some(12_124 << 20);
+        assert_eq!(working_set(Some(0), Some(0), metal), metal);
+        assert_eq!(
+            working_set(Some(13_000), Some(0), metal),
+            Some(13_000 << 20)
+        );
+        // Metal answered while a limit held; macOS has since chosen again.
+        assert_eq!(working_set(Some(0), Some(13_000), Some(13_000 << 20)), None);
+        assert_eq!(working_set(None, None, metal), metal);
     }
 
     #[test]

@@ -38,6 +38,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request
 from spark_pulse import tools
 from spark_pulse.tools import leadership
 from spark_pulse.agent import doctor as node_doctor
+from spark_pulse.agent import helper_pb2
 from spark_pulse.agent import known_issues
 from spark_pulse.agent import node_tuning
 from spark_pulse.agent import join as agent_join
@@ -45,6 +46,7 @@ from spark_pulse.agent import onboarding
 from spark_pulse.agent.doctor_checks import helper_currency
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.agent.bootstrap import ExistingIdentity
+from spark_pulse.agent.errors import NodeUnreachable
 from spark_pulse.config import config
 from spark_pulse.agent.bootstrap_transport import (
     AuthFailed,
@@ -896,6 +898,39 @@ async def install_node_agent(node_id: str, body: dict[str, Any] = Body(...)):
     tools.node_registry.update_node(node.id, **changes)
     report["node"] = _node_payload(tools.node_registry.get_node(node.id))
     return report
+
+
+@router.post("/{node_id}/gpu-wired-limit")
+def set_gpu_wired_limit(
+    node_id: str, limit_mb: int = Body(..., embed=True, ge=0, le=2**32 - 1)
+) -> dict[str, Any]:
+    """Set how much of a Mac's memory its GPU may keep (``iogpu.wired_limit_mb``).
+
+    ``limit_mb`` of 0 gives the choice back to macOS. The node's helper sets it,
+    holds the bounds (half the memory to all but the larger of 3 GiB and an
+    eighth of it) and applies it again after a reboot. Answers ``{limit_mb}`` as
+    read back. 400 for a node that is not a Mac or a figure out of bounds, 409
+    when the helper cannot be asked.
+    """
+    node = _reachable_or_404(node_id)
+    if not tools.node_facts.is_mac(node.id):
+        raise HTTPException(
+            status_code=400, detail="only a Mac has a GPU memory limit to set"
+        )
+    try:
+        reply = tools.helper.invoke(
+            node, helper_pb2.SetGpuWiredLimit(limit_mb=limit_mb)
+        )
+    except tools.helper.HelperRefused as exc:
+        bad = exc.kind == "INVALID_ARGUMENT"
+        raise HTTPException(
+            status_code=400 if bad else 409, detail=exc.detail or str(exc)
+        ) from exc
+    except tools.helper.HelperError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except NodeUnreachable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"limit_mb": int(reply.limit_mb)}
 
 
 @router.post("/{node_id}/helper/install")

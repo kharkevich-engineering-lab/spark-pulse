@@ -65,8 +65,8 @@ def platform_of(node_id: str) -> str:
 def is_mac(node_id: str) -> bool:
     """Whether the node is a Mac, connected or not.
 
-    A Mac has no container daemon, ConnectX fabric or privileged helper, so
-    whatever plans one of those asks this first. Unknown is not a Mac.
+    A Mac has no container daemon or ConnectX fabric, so whatever plans one of
+    those asks this first. Unknown is not a Mac.
     """
     return platform_of(node_id).startswith("darwin/")
 
