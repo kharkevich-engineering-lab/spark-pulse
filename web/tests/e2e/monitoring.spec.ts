@@ -81,11 +81,13 @@ test("renders a GPU whose memory usage is not reported", async ({ page, request 
   // full or NaN-wide bar. The unified pool is the node's memory cell.
   await expect(panel.getByText("GPU memory", { exact: true })).toHaveCount(0);
 
-  // What nvidia-smi does report is still shown.
+  // What nvidia-smi does report is still shown. In the strip: the history
+  // below it draws the same figures.
+  const strip = panel.getByTestId(`node-strip-${control}`);
   const gpu = UNIFIED_MEMORY_NODE.gpu[0];
-  await expect(panel.getByText(`${gpu.utilization}%`, { exact: true })).toBeVisible();
-  await expect(panel.getByText(`${gpu.temperature}°C`, { exact: true })).toBeVisible();
-  await expect(panel.getByText("—", { exact: true })).toHaveCount(1); // power, neither drawn nor limited
+  await expect(strip.getByText(`${gpu.utilization}%`, { exact: true })).toBeVisible();
+  await expect(strip.getByText(`${gpu.temperature}°C`, { exact: true })).toBeVisible();
+  await expect(strip.getByText("—", { exact: true })).toHaveCount(1); // power, neither drawn nor limited
   await expectNoCrash(page);
 });
 

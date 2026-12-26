@@ -47,7 +47,7 @@ Simulation is not a stub layer: each simulated node has *its own* in-memory Dock
 | `tools/preflight` | The three-way verdict before a deploy, from each node's `CheckNode`. |
 | `agent/doctor.py`, `agent/doctor_checks/` | The doctor: a catalogue of checks read through the agent, repairs through the helper or SSH. |
 | `tools/leadership` | The leader lease, in HA. |
-| `tools/node_stats`, `tools/host_signals`, `tools/node_events` | Every node's live GPU, memory, disk and GPU processes; its pressure series; its host events (Xid, stalls). |
+| `tools/node_stats`, `tools/usage_history`, `tools/host_signals`, `tools/node_events` | Every node's live GPU, memory, disk and GPU processes; the last hour of its GPU and memory; its pressure series; its host events (Xid, stalls). |
 | `tools/models`, `tools/hub_cache` | The model cache, its manifests and its verdicts. |
 | `engines/` | Engine specs, the index and the registry. |
 | `tools/oci_registry` | Recipe collections published as OCI artifacts. |

@@ -1,4 +1,4 @@
-import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineDetail, EngineIndexRefreshResult, RenderRequest, RenderResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy } from "@/lib/types";
+import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineDetail, EngineIndexRefreshResult, RenderRequest, RenderResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy } from "@/lib/types";
 
 import type { DeploymentEventPage } from "@/lib/operations";
 
@@ -115,6 +115,13 @@ export async function cancelScheduledDeploy(id: string, keepDownload = false): P
   return json<ScheduledDeploy>(`/scheduled-deploys/${id}?cancel_download=${keepDownload ? "false" : "true"}`, { method: "DELETE" });
 }
 export async function fetchLogs(id: string, n = 200): Promise<{ logs: string }> { return json(`/deployments/${id}/logs?lines=${n}`); }
+/** GPU use, temperature, power and memory for the last `window` seconds, of
+ *  every node or of `nodeId`; with `since`, only the readings newer than that. */
+export async function fetchUsageHistory(window = 3600, nodeId?: string, since?: number): Promise<UsageHistory> {
+  const node = nodeId === undefined ? "" : `&node_id=${encodeURIComponent(nodeId)}`;
+  const tail = since === undefined ? "" : `&since=${since}`;
+  return json<UsageHistory>(`/memory/history?window=${window}${node}${tail}`);
+}
 /** A node's memory pressure (PSI, reclaim) for the last `window` seconds;
  *  with `since` (unix seconds), only the readings newer than that. */
 export async function fetchNodeSignals(id: string, window = 3600, since?: number): Promise<NodeSignalsWindow> {

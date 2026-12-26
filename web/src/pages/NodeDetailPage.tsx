@@ -16,14 +16,14 @@ import { fetchFabric, fetchNodeDiagnostics, fetchNodeHelper, fetchNodeSignals, f
 import { isSchedulable } from "@/lib/nodeRole";
 import { useQuery } from "@/hooks/useQuery";
 import { useNodeStats } from "@/hooks/useNodeStats";
-import { useGpuHistory } from "@/hooks/useGpuHistory";
+import { useUsageHistory } from "@/hooks/useUsageHistory";
 import { useSharedNodeHealth } from "@/hooks/useNodeHealth";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import type { ClusterNode, FabricResponse, NodeHelper, NodeFinding, NodeOutbound, NodeSignalsWindow, NodeStats } from "@/lib/types";
 import { Button, DetailHeader, EmptyState, ErrorLine, InfoTip, NodeState as NodeStateBadge, Section, Spinner, Skeleton, Toggle } from "@/ui";
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
-import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
+import { NodeHistory, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
 import NodeEvents from "@/components/nodes/NodeEvents";
 import NodeDoctorHistory from "@/components/nodes/NodeDoctorHistory";
@@ -156,7 +156,7 @@ export default function NodeDetailPage() {
 
   const { data: nodes, loading, error, refetch } = useQuery<ClusterNode[]>(fetchNodes);
   const stats = useNodeStats();
-  const history = useGpuHistory(stats.nodes);
+  const usage = useUsageHistory(3600, id);
   const { deployments, nodeHealth } = useDeployments();
   const [findings, setFindings] = useState<NodeFinding[]>([]);
   // One connection: the deployments hook already holds the stream the sweep's
@@ -349,7 +349,8 @@ export default function NodeDetailPage() {
         {/* Something wrong is read first; nothing wrong is a line at the side. */}
         {problems > 0 && findingsSection}
 
-        {live && <NodeCharts stats={live} history={history} />}
+        <NodeHistory stats={live} usage={usage.nodes.get(id)} now={usage.now} />
+        <ErrorLine>{usage.error}</ErrorLine>
 
         {/* PSI is Linux's; a Mac's pressure is in the strip above. */}
         {!isMac && (

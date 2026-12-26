@@ -81,7 +81,8 @@ Measured on the Spark kernels 6.17.0-1021-nvidia and 7.0.0-1019-nvidia ([eBPF on
 
 | Reading | Kept | Lost on |
 |---|---|---|
-| GPU stats (NVML or `nvidia-smi`) | not kept: read live by `/api/memory` and `/sse/metrics` | nothing to lose |
+| Every other GPU reading (NVML or `nvidia-smi`) | not kept: read live by `/api/memory` and `/sse/metrics` | nothing to lose |
+| GPU use, temperature, power and memory over time | in memory, 360 readings per node every 10 s (one hour), read by `GET /api/memory/history` (MCP `get_usage_history`) | a control-plane restart |
 | Memory pressure, vmstat counters, stall series | in memory, 720 readings per node every 5 s (one hour), read by `GET /api/nodes/{id}/signals` (MCP `get_node_signals`) | a control-plane restart (the page says when its window began) |
 | Host events (`gpu.xid`, `gpu.throttle`, `mem.oom_kill`, `mem.reclaim_stall`, `net.rdma_reg_mr_failed`) | the `node_events` table, 1000 rows per node and 30 days, read by `GET /api/nodes/{id}/events` (MCP `get_node_events`) | nothing; agent, helper and control-plane restarts neither lose nor repeat them, and a loss before they were read is stored as a gap |
 | Events attributed to a run | that run's event timeline, 1000 per run and 30 days | the run's record being deleted |

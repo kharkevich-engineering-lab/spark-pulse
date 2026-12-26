@@ -11,7 +11,9 @@ import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { NodeState, type NodeCondition } from "@/ui";
 import { formatMb, type MemoryLayout } from "@/lib/memoryLayout";
-import type { ClusterNode, NodeStats } from "@/lib/types";
+import { DRAW_MIN_SAMPLES, Sparkline } from "@/components/HealthHistoryChart";
+import { gpuUseSeries } from "@/lib/usageCharts";
+import type { ClusterNode, NodeStats, NodeUsage } from "@/lib/types";
 
 const CONDITION: Record<string, NodeCondition> = { healthy: "ok", unknown: "unknown", dead: "bad" };
 
@@ -62,10 +64,14 @@ export interface NodeCardProps {
   stats: NodeStats;
   node?: ClusterNode;
   layout: MemoryLayout | null;
+  /** What the node did lately, and the control plane's clock it was read by. */
+  usage?: NodeUsage;
+  now?: number;
 }
 
-export default function NodeCard({ stats, node, layout }: NodeCardProps) {
+export default function NodeCard({ stats, node, layout, usage, now = 0 }: NodeCardProps) {
   const t = useT();
+  const line = usage && gpuUseSeries(usage, now, t);
   const gpu = stats.gpu?.[0];
   const condition = nodeCondition(stats, node);
   const outdated = condition === "warn";
@@ -117,6 +123,8 @@ export default function NodeCard({ stats, node, layout }: NodeCardProps) {
         <Stat label={t("overview.temp")} value={gpu?.temperature != null ? `${gpu.temperature}°` : dash} />
         <Stat label={t("overview.power")} value={gpu?.power_draw != null ? `${Math.round(gpu.power_draw)} W` : dash} />
       </div>
+
+      {line && line.samples.length >= DRAW_MIN_SAMPLES && <Sparkline compact series={line} />}
     </article>
   );
 }

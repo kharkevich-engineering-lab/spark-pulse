@@ -17,6 +17,7 @@ vi.mock("@/lib/api", () => ({
   fetchDeployments: vi.fn(),
   fetchDeploymentEvents: vi.fn(),
   fetchMemory: vi.fn(),
+  fetchUsageHistory: vi.fn(() => Promise.reject(new Error("not asked"))),
   connectMetricsStream: vi.fn(),
   fetchNodes: vi.fn(),
   fetchNodeDiagnostics: vi.fn(),
