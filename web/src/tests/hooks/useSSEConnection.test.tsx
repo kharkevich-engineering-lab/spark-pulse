@@ -263,6 +263,50 @@ describe("useSSEConnection, live", () => {
     expect(result.current.error).not.toContain("unknown");
   });
 
+  /** A control plane upgrade outlasts the retry budget; the tab is still on
+   *  screen when it comes back. */
+  it("keeps trying at the capped delay after reporting the stream lost", () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() =>
+      useSSEConnection("/sse/deployments", vi.fn(), { maxRetries: 1, retryDelayMs: 1000 }),
+    );
+
+    act(() => {
+      latest().drop();
+      vi.advanceTimersByTime(1000);
+    });
+    act(() => latest().drop());
+    expect(result.current.state).toBe(SSEConnectionState.DISCONNECTED);
+    const before = FakeEventSource.instances.length;
+
+    act(() => void vi.advanceTimersByTime(29_999));
+    expect(FakeEventSource.instances).toHaveLength(before);
+    act(() => void vi.advanceTimersByTime(1));
+    expect(FakeEventSource.instances).toHaveLength(before + 1);
+
+    // Still down: it says so again and waits the same capped delay.
+    act(() => latest().drop());
+    expect(result.current.state).toBe(SSEConnectionState.DISCONNECTED);
+    act(() => void vi.advanceTimersByTime(30_000));
+    expect(FakeEventSource.instances).toHaveLength(before + 2);
+
+    act(() => latest().open());
+    expect(result.current.state).toBe(SSEConnectionState.CONNECTED);
+  });
+
+  it("leaves no slow retry behind when the page is left", () => {
+    vi.useFakeTimers();
+    const { unmount } = renderHook(() =>
+      useSSEConnection("/sse/deployments", vi.fn(), { maxRetries: 0, retryDelayMs: 1000 }),
+    );
+
+    act(() => latest().drop());
+    unmount();
+    act(() => void vi.advanceTimersByTime(60_000));
+
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
   it("says the last update is unknown when the stream never opened at all", () => {
     vi.useFakeTimers();
     const { result } = renderHook(() =>

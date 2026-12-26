@@ -27,6 +27,29 @@ function deferred<T>() {
 }
 
 describe("useQuery", () => {
+  it("lets a caller wait for the refetch to land", async () => {
+    const d = deferred<string>();
+    const fetcher = vi.fn().mockResolvedValueOnce("old").mockReturnValueOnce(d.promise);
+    const { result } = renderHook(() => useQuery(fetcher));
+    await waitFor(() => expect(result.current.data).toBe("old"));
+
+    let landed = false;
+    let done: Promise<void> | undefined;
+    act(() => {
+      done = result.current.refetch().then(() => {
+        landed = true;
+      });
+    });
+    await Promise.resolve();
+    expect(landed).toBe(false);
+
+    await act(async () => {
+      d.resolve("new");
+      await done;
+    });
+    expect(result.current.data).toBe("new");
+  });
+
   it("starts loading with nothing to show", () => {
     const never = () => new Promise<string[]>(() => {});
     const { result } = renderHook(() => useQuery(never));

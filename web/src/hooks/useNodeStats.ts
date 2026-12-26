@@ -19,7 +19,7 @@ export interface UseNodeStatsResult {
 }
 
 export function useNodeStats(): UseNodeStatsResult {
-  const { data, loading, error, refetch } = useQuery(fetchMemory);
+  const { data, loading, error } = useQuery(fetchMemory);
   const [live, setLive] = useState<MemoryResponse | null>(null);
 
   const visible = usePageVisible();
@@ -36,9 +36,13 @@ export function useNodeStats(): UseNodeStatsResult {
     nodes: current?.nodes ?? [],
     loading: loading && !current,
     error: current ? null : error,
+    // The answer replaces the reading on screen when it lands; until then
+    // the last one stays. Dropping `live` first showed the reading from page
+    // mount, and the history chart took that for a new sample.
     refresh: () => {
-      setLive(null);
-      void refetch();
+      fetchMemory()
+        .then(setLive)
+        .catch(() => {});
     },
   };
 }

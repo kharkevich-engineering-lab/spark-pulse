@@ -94,6 +94,24 @@ describe("EngineSources", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "Save changes" })).toBeNull());
   });
 
+  /** `refetch` used to return nothing, so the save awaited nothing: the form
+   *  dropped its edit and read the old values until the re-read landed. */
+  it("keeps showing the saved values while the settings are read again", async () => {
+    const user = userEvent.setup();
+    render(<EngineSources />);
+    await user.selectOptions(await screen.findByLabelText("Default engine"), "sglang");
+
+    let land!: (v: never) => void;
+    vi.mocked(fetchSettings).mockReturnValueOnce(new Promise((r) => (land = r)));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(fetchSettings).toHaveBeenCalledTimes(2));
+
+    expect(screen.getByLabelText("Default engine")).toHaveValue("sglang");
+    land({ default_engine: "sglang", engine_indexes: ["idx-a", "idx-b"], engine_index_cache_ttl_seconds: 600 } as never);
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Save changes" })).toBeNull());
+    expect(screen.getByLabelText("Default engine")).toHaveValue("sglang");
+  });
+
   it("discards an edit, ignores a blank line, trims a typed one", async () => {
     const user = userEvent.setup();
     const { rerender } = render(<EngineSources addTick={0} />);
@@ -196,6 +214,22 @@ describe("ModelSources", () => {
       expect(updateSettings).toHaveBeenCalledWith({ models: { download_on: "node:n2" } }),
     );
     expect(saveModelSources).not.toHaveBeenCalled();
+  });
+
+  it("keeps showing the saved choice while the settings are read again", async () => {
+    const user = userEvent.setup();
+    render(<ModelSources />);
+    await user.selectOptions(await screen.findByLabelText("Download on"), "node:n2");
+
+    let land!: (v: never) => void;
+    vi.mocked(fetchSettings).mockReturnValueOnce(new Promise((r) => (land = r)));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(fetchSettings).toHaveBeenCalledTimes(2));
+
+    expect(screen.getByLabelText("Download on")).toHaveValue("node:n2");
+    land({ models: { download_on: "node:n2" } } as never);
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Save changes" })).toBeNull());
+    expect(screen.getByLabelText("Download on")).toHaveValue("node:n2");
   });
 
   it("saves how a model is copied between nodes as its own key", async () => {

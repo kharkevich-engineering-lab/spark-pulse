@@ -21,6 +21,9 @@ const DEFAULT_OPTIONS: Required<Omit<UseSSEConnectionOptions, "onResume">> = {
   heartbeatIntervalMs: 15000,
 };
 
+/** The longest wait between reconnects, however many have failed. */
+const MAX_RETRY_DELAY_MS = 30000;
+
 /**
  * SSE Connection Hook (AF-3)
  *
@@ -122,7 +125,7 @@ export function useSSEConnection(
 
       const delay = Math.min(
         mergedOptions.retryDelayMs * Math.pow(2, attempt - 1),
-        30000 // Cap at 30s
+        MAX_RETRY_DELAY_MS
       );
 
       updateConnection(url, {
@@ -254,6 +257,11 @@ export function useSSEConnection(
           state: SSEConnectionState.DISCONNECTED,
           error: `Connection lost. Last update: ${lastConnectedRef.current ? new Date(lastConnectedRef.current).toLocaleTimeString() : "unknown"}`,
         });
+        // The retries it had are spent and the indicator says so, but a
+        // control plane that is restarting comes back after them. Keep trying
+        // at the capped delay rather than leave a visible tab dead for good.
+        if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = setTimeout(() => connectRef.current(), MAX_RETRY_DELAY_MS);
       }
     };
   }, [url, mergedOptions, updateConnection, clearHeartbeat, startHeartbeat]);

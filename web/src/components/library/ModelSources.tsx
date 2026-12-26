@@ -97,11 +97,13 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
         models.narrow_after_start = narrowDraft;
       }
       if (Object.keys(models).length > 0) await updateSettings({ models });
+      // The drafts go once the saved values are back, not before: until then
+      // the form would read the old ones and look unsaved.
+      await Promise.all([refetch(), refetchSettings()]);
       setDraft(null);
       setDownloadDraft(null);
       setViaDraft(null);
       setNarrowDraft(null);
-      await Promise.all([refetch(), refetchSettings()]);
     } catch (e) {
       setError(e instanceof Error ? e.message : t("common.unknownError"));
     } finally {

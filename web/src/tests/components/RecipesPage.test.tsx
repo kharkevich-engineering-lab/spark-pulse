@@ -17,7 +17,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useNavigate } from "react-router-dom";
 import RecipesPage from "@/pages/RecipesPage";
 import type {
   CustomModInfo,
@@ -322,6 +322,37 @@ describe("RecipesPage", () => {
     );
     await waitFor(() => expect(fetchRecipe).toHaveBeenCalledWith(SOLO.id));
     expect(await screen.findByTestId("drawer-footer")).toBeInTheDocument();
+  });
+
+  /** The drawer is one component for every recipe; its form state must not
+   *  outlive the recipe it was filled in for. */
+  it("does not carry one recipe's options into the next a link opens", async () => {
+    const OTHER = summary({ id: "bundled/other", name: "Other" });
+    vi.mocked(fetchRecipes).mockResolvedValue([SOLO, OTHER]);
+    vi.mocked(fetchRecipe).mockImplementation((id: string) =>
+      Promise.resolve(detail({ id, name: id === OTHER.id ? "Other" : "Qwen3 8B" })),
+    );
+    const Go = () => {
+      const navigate = useNavigate();
+      return <button onClick={() => navigate("/recipes?recipe=" + encodeURIComponent(OTHER.id))}>go</button>;
+    };
+    render(
+      <MemoryRouter initialEntries={["/recipes"]}>
+        <Go />
+        <RecipesPage />
+      </MemoryRouter>,
+    );
+    await openDeployDrawer();
+    await userEvent.click(screen.getByRole("button", { name: /deploy options/i }));
+    await userEvent.type(screen.getByLabelText("Extra args"), "--foo");
+
+    await userEvent.click(screen.getByRole("button", { name: "go" }));
+    await screen.findByRole("heading", { name: "Other" });
+    await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
+
+    await waitFor(() => expect(createDeployment).toHaveBeenCalled());
+    expect(vi.mocked(createDeployment).mock.calls[0][0]).toMatchObject({ recipe_id: OTHER.id });
+    expect(vi.mocked(createDeployment).mock.calls[0][0].extra_args).toBeUndefined();
   });
 
   it("ignores a link to a recipe it does not have", async () => {
@@ -674,6 +705,8 @@ describe("RecipesPage", () => {
 
       expect(await screen.findByText("API 400: port 9000 is already bound")).toBeInTheDocument();
       expect(screen.queryByTestId("preflight-block-modal")).not.toBeInTheDocument();
+      // The drawer stays: closing it would lose the options typed into it.
+      expect(screen.getByRole("button", { name: "Deploy" })).toBeInTheDocument();
     });
 
     it("shows the pre-flight report, not an alert, when the gate refuses", async () => {

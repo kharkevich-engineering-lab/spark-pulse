@@ -499,7 +499,9 @@ export default function RecipesPage() {
         setMissingModelDeploy({ recipeId: selected.recipe.id, name, params, options, model });
         return;
       }
-      setAlertModal({ title: t("common.error"), message: e instanceof Error ? e.message : t("recipes.deployFailed") });
+      // The drawer reports it and stays open: closing it would throw away
+      // the options the operator had typed.
+      throw e;
     }
   };
 
@@ -858,6 +860,7 @@ export default function RecipesPage() {
       {/* ── Drawers ─────────────────────────────────────────────────────── */}
       {selected && (
         <RecipeDrawer
+          key={selected.recipe.id}
           recipe={selected.recipe}
           customization={selected.customization}
           isRunning={runningIds.has(selected.recipe.id)}
