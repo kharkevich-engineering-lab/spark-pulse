@@ -96,6 +96,7 @@ message HelperRequest {
     SetGpuWiredLimit set_gpu_wired_limit = 40;
     PurgeCaches purge_caches = 41;
     SetServingPower set_serving_power = 42;
+    SamplePowermetrics sample_powermetrics = 43;
 
     ConfigureFabricPort configure_fabric_port = 7;
     // Reclaim and compaction stall histograms, per container (#256).
@@ -127,6 +128,7 @@ message HelperReply {
     GpuWiredLimitSet gpu_wired_limit_set = 40;
     CachesPurged caches_purged = 41;
     ServingPowerSet serving_power_set = 42;
+    PowermetricsSample powermetrics_sample = 43;
 
     FabricPortConfigured fabric_port = 8;
     StallSummaries stalls = 9;
@@ -627,6 +629,24 @@ message SetGpuWiredLimit {
 message GpuWiredLimitSet {
   // As read back after the change.
   uint32 limit_mb = 1;
+}
+
+// One 200 ms look at a Mac's GPU with `powermetrics` (#536), which only root may
+// run. The GPU's power is not here: the agent reads it without root.
+message SamplePowermetrics {
+  option (action) = {
+    capability: "action.sample_powermetrics"
+    unit: ACTIONS
+    disruptive: false
+    platform: DARWIN
+  };
+}
+
+message PowermetricsSample {
+  // What the GPU ran at while it was busy, and the fastest state it lists.
+  // Absent when `powermetrics` named none.
+  optional uint32 gpu_mhz = 1;
+  optional uint32 gpu_max_mhz = 2;
 }
 
 // `purge`: drop a Mac's file cache.

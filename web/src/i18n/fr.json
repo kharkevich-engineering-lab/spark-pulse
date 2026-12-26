@@ -2004,6 +2004,7 @@
     "wiredLimit": "Limite de mémoire câblée",
     "wiredLimitDefault": "Choisie par macOS",
     "whyNotNvml": "Pourquoi pas NVML",
+    "whyNoClock": "Pourquoi la fréquence manque",
     "finding": "{gpu} est bridé : {reasons}.",
     "fault": {
       "powerCap": "Limite de puissance",

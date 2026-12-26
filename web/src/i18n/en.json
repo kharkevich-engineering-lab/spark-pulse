@@ -2004,6 +2004,7 @@
     "wiredLimit": "Wired limit",
     "wiredLimitDefault": "Set by macOS",
     "whyNotNvml": "Why not NVML",
+    "whyNoClock": "Why there is no clock",
     "finding": "{gpu} is throttled: {reasons}.",
     "fault": {
       "powerCap": "Power cap",
