@@ -3884,6 +3884,20 @@ async def _ssh_set_serving_power(step: _SshStep, finding: Finding) -> Repair:
     )
 
 
+async def _ssh_start_at_boot(step: _SshStep, finding: Finding) -> Repair:
+    from spark_pulse.agent.bootstrap import InstallReport, start_at_boot
+
+    action = "spark-pulse-agent install --boot-only"
+    install = InstallReport(host="", username=step.caps.user)
+    try:
+        await start_at_boot(step.session, step.runner, step.caps, step.paths, install)
+    except (BootstrapError, bundle.MissingAgentBinary) as exc:
+        return Repair(finding.check, action, False, str(exc)[:300])
+    return Repair(
+        finding.check, action, True, "the agent starts at boot, with nobody logged in"
+    )
+
+
 #: How long the SSH step waits for the persistence daemon to set the mode, as
 #: the helper's own wait does.
 PERSISTENCE_SETTLE_SECONDS = 8.0
@@ -4159,6 +4173,7 @@ _SSH_STEPS: dict[str, Any] = {
     "enable-linger": _ssh_enable_linger,
     "set-time-sync": _ssh_set_time_sync,
     "set-serving-power": _ssh_set_serving_power,
+    "start-at-boot": _ssh_start_at_boot,
     "set-kernel-snippet": _ssh_set_kernel_snippet,
     "enable-gpu-persistence": _ssh_enable_gpu_persistence,
     "add-docker-group": _ssh_add_docker_group,

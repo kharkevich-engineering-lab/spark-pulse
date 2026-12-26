@@ -612,7 +612,7 @@ fn mac(env: &Env) -> CheckFinding {
         .ok()
         .then(|| sleep_minutes(&settings.stdout))
         .flatten();
-    let readings: Vec<_> = [
+    let mut readings: Vec<_> = [
         ("pressure_level", level.map(u64::from)),
         ("available_percent", available.map(u64::from)),
         ("sleep_minutes", minutes),
@@ -623,6 +623,10 @@ fn mac(env: &Env) -> CheckFinding {
     if readings.is_empty() {
         return unreadable("mac", "unmeasured");
     }
+    // Both files can be seen by anybody; only the second's content is root's.
+    let there = |path: &str| env.host.path(path).symlink_metadata().is_ok();
+    readings.push(flag("boot_job", there(crate::render::BOOT_JOB)));
+    readings.push(flag("auto_login", there("/etc/kcpassword")));
     read_ok("mac", readings)
 }
 

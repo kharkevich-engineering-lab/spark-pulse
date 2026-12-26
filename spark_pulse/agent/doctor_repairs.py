@@ -297,6 +297,15 @@ REPAIRS: tuple[RepairAction, ...] = (
         verify="sleep",
     ),
     RepairAction(
+        id="start-at-boot",
+        checks=("boot",),
+        # Root's part is the agent's own installer, which no helper runs.
+        transports=(SSH, HUMAN),
+        ssh_privileged=True,
+        reversible="sudo rm /Library/LaunchDaemons/com.sparkpulse.agent.boot.plist",
+        verify="boot",
+    ),
+    RepairAction(
         id="set-kernel-snippet",
         checks=("kernel-known-issues", "cma-signature"),
         transports=(HELPER, SSH, HUMAN),

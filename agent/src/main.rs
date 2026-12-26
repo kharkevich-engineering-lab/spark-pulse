@@ -157,6 +157,9 @@ enum InstallCommand {
         #[command(subcommand)]
         what: install::RenderWhat,
     },
+    /// Load the agent's launchd job. What a Mac's boot daemon runs.
+    #[command(hide = true)]
+    LoadJob,
     /// Serve the model macOS ships. What a run of it starts; not for a person.
     #[command(name = apple_model::NAME, hide = true)]
     AppleModel(apple_model::ServeArgs),
@@ -185,6 +188,7 @@ fn run_subcommand(cli: InstallCli) -> ExitCode {
         }
         InstallCommand::Uninstall(args) => install::run_uninstall(args),
         InstallCommand::Render { what } => install::run_render(what),
+        InstallCommand::LoadJob => install::run_load_job(),
         InstallCommand::AppleModel(args) => match runtime.block_on(apple_model::serve(args)) {
             Ok(()) => 0,
             Err(error) => {

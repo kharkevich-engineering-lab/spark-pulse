@@ -59,6 +59,16 @@ pub struct InstallArgs {
     #[arg(long)]
     pub sudoers_only: bool,
 
+    /// On a Mac, start the agent at boot with nobody logged in (needs sudo).
+    /// Linux does it without being asked, by lingering.
+    #[arg(long)]
+    pub boot: bool,
+
+    /// Only do what `--boot` does (the doctor's repair): no release, no
+    /// enrolment, nothing restarted. --control is not asked.
+    #[arg(long)]
+    pub boot_only: bool,
+
     /// Install the privileged helper too (needs sudo and a bundle).
     #[arg(long)]
     pub helper: bool,
@@ -1136,7 +1146,15 @@ pub fn validate_install(args: &InstallArgs, account: &Account) -> Result<Checked
     if args.sudoers_only && (args.sudoers.is_empty() || args.helper || args.join.is_some()) {
         bail!("--sudoers-only writes the drop-ins named by --sudoers and nothing else");
     }
-    let control = match (&args.control, args.sudoers_only) {
+    if args.boot_only {
+        if account.platform != Platform::Mac {
+            bail!("--boot-only is for a Mac; on Linux the agent starts at boot by lingering");
+        }
+        if args.helper || args.sudoers_only || args.join.is_some() {
+            bail!("--boot-only makes the installed agent start at boot and nothing else");
+        }
+    }
+    let control = match (&args.control, args.sudoers_only || args.boot_only) {
         (Some(control), _) => control.clone(),
         (None, true) => String::new(),
         (None, false) => bail!("--control is required"),
@@ -1242,6 +1260,17 @@ async fn install_steps(
     } else {
         None
     };
+
+    if args.boot_only {
+        if request.runner.presence(Path::new(&layout.unit_path())) == Presence::Absent {
+            bail!("no agent is installed for {}; there is nothing to start at boot", account.user);
+        }
+        if !args.dry_run {
+            check_sudo(request.runner, doer.sudo_password.as_deref())
+                .map_err(|why| anyhow!("starting at boot needs sudo ({why})"))?;
+        }
+        return place_boot_job(doer, &Work::create(args.dry_run)?, &layout, account);
+    }
 
     // --sudoers and --helper write under /etc through sudo: find out it works
     // before the token is spent, not after.
@@ -1437,7 +1466,25 @@ async fn install_steps(
 
     match account.platform {
         Platform::Linux => start_unit(doer, account)?,
-        Platform::Mac => start_job(doer, account, &layout)?,
+        Platform::Mac => {
+            start_job(doer, account, &layout)?;
+            if args.boot {
+                // The agent is up already: what is lost is only the next boot.
+                let placed = if args.dry_run {
+                    Ok(())
+                } else {
+                    check_sudo(request.runner, doer.sudo_password.as_deref())
+                        .map_err(|why| anyhow!(why))
+                }
+                .and_then(|()| place_boot_job(doer, &work, &layout, account));
+                if let Err(why) = placed {
+                    doer.warn(
+                        "boot",
+                        &format!("{why:#}; the agent starts only once {} logs in", account.user),
+                    );
+                }
+            }
+        }
     }
     let service = account.platform.service_name();
     if let Some(id) = node_id.as_deref() {
@@ -1923,6 +1970,78 @@ fn start_job(doer: &mut Doer<'_>, account: &Account, layout: &UserLayout) -> Res
     }
 }
 
+/// Make launchd load the user's job at boot. The daemon is root's file but runs
+/// as the user, and all it does is what a login would have done, so the agent
+/// stays the user's one job whichever way it was started.
+fn place_boot_job(
+    doer: &mut Doer<'_>,
+    work: &Work,
+    layout: &UserLayout,
+    account: &Account,
+) -> Result<()> {
+    let staged = work.path.join("boot.plist");
+    let text = render::boot_plist(layout, &account.user)?;
+    doer.write(&staged, text.as_bytes(), 0o644)?;
+    let place = doer.privileged(&[
+        "install",
+        "-m",
+        "0644",
+        "-o",
+        "root",
+        "-g",
+        "wheel",
+        &staged.display().to_string(),
+        render::BOOT_JOB,
+    ]);
+    doer.run_ok(place, &format!("could not write {}", render::BOOT_JOB))?;
+    doer.say(&format!(
+        "{} starts the agent at boot, with nobody logged in",
+        render::BOOT_JOB
+    ));
+    Ok(())
+}
+
+/// `spark-pulse-agent load-job`: what the boot daemon runs, as the user.
+/// Loaded already, by a login that came first, is the state wanted.
+pub fn run_load_job() -> i32 {
+    let loaded = Account::current().and_then(|account| {
+        let layout = UserLayout::on(Platform::Mac, &account.home);
+        load_job(&SystemRunner, &account, &layout)
+    });
+    match loaded {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("spark-pulse-agent: {error:#}");
+            1
+        }
+    }
+}
+
+fn load_job(runner: &dyn Runner, account: &Account, layout: &UserLayout) -> Result<()> {
+    let domain = launchd_domain(account);
+    let job = format!("{domain}/{}", render::LAUNCHD_LABEL);
+    let mut said = String::new();
+    for attempt in 0..BOOTSTRAP_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(BOOTSTRAP_PAUSE);
+        }
+        if runner.run(&argv(&["launchctl", "print", &job]))?.ok() {
+            return Ok(());
+        }
+        let loaded = runner.run(&argv(&[
+            "launchctl",
+            "bootstrap",
+            &domain,
+            &layout.unit_path(),
+        ]))?;
+        if loaded.ok() {
+            return Ok(());
+        }
+        said = loaded.stderr.trim().to_string();
+    }
+    bail!("could not start {}: {said}", render::LAUNCHD_LABEL)
+}
+
 const BOOTSTRAP_ATTEMPTS: u32 = 35;
 #[cfg(not(test))]
 const BOOTSTRAP_PAUSE: Duration = Duration::from_secs(1);
@@ -2225,8 +2344,12 @@ fn uninstall_steps(
     let system = !mac
         && (doer.runner.presence(Path::new(SYSTEM_UNIT)) == Presence::Present
             || doer.runner.presence(Path::new(SYSTEM_ROOT)) == Presence::Present);
+    // One boot job for the Mac: another account's is not this one's to remove.
+    let boot = mac
+        && doer.runner.presence(Path::new(render::BOOT_JOB)) == Presence::Present
+        && boot_job_is_for(Path::new(render::BOOT_JOB), &layout);
     let user_install = !is_root && (unit_path.exists() || root.exists());
-    findings.found = user_install || system;
+    findings.found = user_install || system || boot;
     if !is_root {
         if let Ok(Some(held)) = identity::AgentIdentity::load(&identity_dir) {
             findings.node_id = Some(held.meta.node_id.clone());
@@ -2294,8 +2417,20 @@ fn uninstall_steps(
             ));
         }
     }
-    // Nothing on a Mac was installed as root.
-    if mac || !(owed || args.privileged_only) {
+    if mac {
+        // The one thing of the agent's own that root holds on a Mac.
+        if boot {
+            if let Err(why) = check_boot_removal(doer, is_root) {
+                findings.sudo_pending = true;
+                doer.warn(
+                    "boot",
+                    &format!("{why}; {} was left in place", render::BOOT_JOB),
+                );
+            }
+        }
+        return Ok(());
+    }
+    if !(owed || args.privileged_only) {
         return Ok(());
     }
 
@@ -2415,6 +2550,29 @@ fn uninstall_steps(
             doer.say(&format!("wiped {SYSTEM_IDENTITY}"));
         }
     }
+    Ok(())
+}
+
+/// Whether the boot job at `path` starts this layout's agent. One that cannot
+/// be read is taken for this user's: launchd's files are readable by all.
+fn boot_job_is_for(path: &Path, layout: &UserLayout) -> bool {
+    match (
+        std::fs::read_to_string(path),
+        render::plist_text("a launcher path", &layout.launcher()),
+    ) {
+        (Ok(text), Ok(launcher)) => text.contains(&launcher),
+        _ => true,
+    }
+}
+
+fn check_boot_removal(doer: &mut Doer<'_>, is_root: bool) -> std::result::Result<(), String> {
+    if !doer.dry_run && !is_root {
+        check_sudo(doer.runner, doer.sudo_password.as_deref())?;
+    }
+    let remove = doer.privileged(&["rm", "-f", render::BOOT_JOB]);
+    doer.run_ok(remove, "could not remove the boot job")
+        .map_err(|error| format!("{error:#}"))?;
+    doer.say(&format!("removed {}", render::BOOT_JOB));
     Ok(())
 }
 
