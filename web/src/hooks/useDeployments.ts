@@ -102,7 +102,13 @@ export function useDeployments(): UseDeploymentsResult {
     [refetch, publish],
   );
 
-  useSSEConnection("/sse/events/deployments", onMessage);
+  // What changed while the tab was hidden sent its frames to nobody.
+  const onResume = useCallback(() => {
+    refetch();
+    publish(null);
+  }, [refetch, publish]);
+
+  useSSEConnection("/sse/events/deployments", onMessage, { onResume });
 
   // The poll exists for what the stream cannot tell us: a connection that
   // dropped, a frame the backend does not emit. Nothing live means nothing can

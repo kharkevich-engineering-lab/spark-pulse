@@ -4,14 +4,18 @@ import {
   type SSEConnectionStatus,
 } from "@/lib/operations";
 import { useSSEStore } from "@/lib/operationStore";
+import { usePageVisible } from "@/hooks/usePageVisible";
 
 interface UseSSEConnectionOptions {
   maxRetries?: number;
   retryDelayMs?: number;
   heartbeatIntervalMs?: number;
+  /** The tab is visible again and the stream is being reopened. Frames sent
+   *  while it was hidden are not replayed, so read again what they drive. */
+  onResume?: () => void;
 }
 
-const DEFAULT_OPTIONS: Required<UseSSEConnectionOptions> = {
+const DEFAULT_OPTIONS: Required<Omit<UseSSEConnectionOptions, "onResume">> = {
   maxRetries: 5,
   retryDelayMs: 1000,
   heartbeatIntervalMs: 15000,
@@ -21,7 +25,8 @@ const DEFAULT_OPTIONS: Required<UseSSEConnectionOptions> = {
  * SSE Connection Hook (AF-3)
  *
  * Manages EventSource connections with automatic reconnection,
- * exponential backoff, and browser sleep/wake handling.
+ * exponential backoff, and browser sleep/wake handling. The connection is
+ * closed while the tab is hidden (see `usePageVisible`).
  *
  * Usage:
  * ```ts
@@ -65,9 +70,16 @@ export function useSSEConnection(
   const updateConnection = useSSEStore((s) => s.updateConnection);
 
   const stableOnMessage = useRef(onMessage);
+  const stableOnResume = useRef(options.onResume);
   useEffect(() => {
     stableOnMessage.current = onMessage;
-  }, [onMessage]);
+    stableOnResume.current = options.onResume;
+  }, [onMessage, options.onResume]);
+
+  const visible = usePageVisible();
+  /** Whether this hook has had a stream open, so a tab that starts in the
+   *  background does not read everything twice when it is first looked at. */
+  const openedRef = useRef(false);
 
   const clearHeartbeat = useCallback(() => {
     if (heartbeatRef.current) {
@@ -251,8 +263,17 @@ export function useSSEConnection(
   }, [connect]);
 
   useEffect(() => {
+    if (!visible) {
+      updateConnection(url, { state: SSEConnectionState.DISCONNECTED, reconnect_attempts: 0 });
+      return;
+    }
     isMountedRef.current = true;
+    // A page coming back starts afresh: the retries it had used up belong to
+    // the connection that was closed.
+    retryCountRef.current = 0;
     connect();
+    if (openedRef.current) stableOnResume.current?.();
+    openedRef.current = true;
 
     return () => {
       isMountedRef.current = false;
@@ -266,7 +287,7 @@ export function useSSEConnection(
       }
       clearHeartbeat();
     };
-  }, [url, connect]);
+  }, [url, connect, visible, updateConnection]);
 
   // Return current status or defaults
   return (

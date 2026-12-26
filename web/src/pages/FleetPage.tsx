@@ -27,7 +27,7 @@ export default function FleetPage() {
   const { t, plural } = useI18n();
   const { data: nodes } = useQuery<ClusterNode[]>(fetchNodes);
   const stats = useNodeStats();
-  const { deployments } = useDeployments();
+  const { deployments, nodeHealth } = useDeployments();
   const [addOpen, setAddOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
 
@@ -78,6 +78,7 @@ export default function FleetPage() {
         onJoinOpenChange={setJoinOpen}
         stats={stats.nodes}
         layouts={layouts}
+        nodeHealth={nodeHealth}
       />
 
       <FabricCard />

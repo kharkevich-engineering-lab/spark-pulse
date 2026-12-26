@@ -6,6 +6,7 @@
 
 import { useEffect, useState } from "react";
 import { connectMetricsStream, fetchMemory } from "@/lib/api";
+import { usePageVisible } from "@/hooks/usePageVisible";
 import { useQuery } from "@/hooks/useQuery";
 import type { MemoryResponse, NodeStats } from "@/lib/types";
 
@@ -21,13 +22,14 @@ export function useNodeStats(): UseNodeStatsResult {
   const { data, loading, error, refetch } = useQuery(fetchMemory);
   const [live, setLive] = useState<MemoryResponse | null>(null);
 
-  useEffect(
-    () =>
-      connectMetricsStream((event, payload) => {
-        if (event === "metrics") setLive(payload as MemoryResponse);
-      }),
-    [],
-  );
+  const visible = usePageVisible();
+
+  useEffect(() => {
+    if (!visible) return;
+    return connectMetricsStream((event, payload) => {
+      if (event === "metrics") setLive(payload as MemoryResponse);
+    });
+  }, [visible]);
 
   const current = live ?? data;
   return {

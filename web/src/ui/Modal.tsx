@@ -42,6 +42,14 @@ export interface ModalProps {
 const FOCUSABLE_SELECTOR =
   "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
 
+/** The dialogs that are up, the last opened on top. A key is for that one: a
+ *  confirm over a form used to close both on one Escape. */
+const openDialogs: HTMLElement[] = [];
+
+/** The Escape already answered. The dialog under a closing one is on top
+ *  before its own handler hears the same press. */
+let answeredEscape: KeyboardEvent | null = null;
+
 export function Modal({
   open,
   onClose,
@@ -64,7 +72,7 @@ export function Modal({
     openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const el = modalRef.current;
     if (el) {
-      const focusable = el.querySelector(FOCUSABLE_SELECTOR);
+      const focusable = el.querySelector("[data-initial-focus]") ?? el.querySelector(FOCUSABLE_SELECTOR);
       if (focusable instanceof HTMLElement) focusable.focus();
       else el.querySelector("h3")?.focus();
     }
@@ -80,8 +88,20 @@ export function Modal({
 
   useEffect(() => {
     if (!open) return;
+    const el = modalRef.current;
+    if (!el) return;
+    openDialogs.push(el);
+    return () => {
+      openDialogs.splice(openDialogs.indexOf(el), 1);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") handleClose();
+      if (e.key !== "Escape" || e === answeredEscape || openDialogs.at(-1) !== modalRef.current) return;
+      answeredEscape = e;
+      handleClose();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
@@ -93,7 +113,7 @@ export function Modal({
   useEffect(() => {
     if (!open) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key !== "Tab") return;
+      if (e.key !== "Tab" || openDialogs.at(-1) !== modalRef.current) return;
       const el = modalRef.current;
       if (!el) return;
       const focusables = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
@@ -170,6 +190,14 @@ export interface ConfirmModalProps {
   confirmVariant?: "danger" | "primary";
 }
 
+/** Whether Enter already means something to the element it was pressed on. */
+function ownsEnter(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    target.closest("button, a[href], input, select, textarea, [contenteditable]") !== null
+  );
+}
+
 export function ConfirmModal({
   open,
   onClose,
@@ -181,6 +209,7 @@ export function ConfirmModal({
 }: ConfirmModalProps) {
   const t = useT();
   const [confirming, setConfirming] = useState(false);
+  const frameRef = useRef<HTMLDivElement>(null);
   const label = confirmLabel ?? t("common.confirm");
 
   const handleConfirm = async () => {
@@ -192,11 +221,14 @@ export function ConfirmModal({
     }
   };
 
-  // Enter confirms, Escape cancels (the frame handles Escape).
+  // Enter confirms, Escape cancels (the frame handles Escape). A focused
+  // button keeps its own Enter: this used to take it from Cancel and from the
+  // close button too, so pressing either one from the keyboard confirmed.
   useEffect(() => {
     if (!open) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Enter" && !confirming && !(e.target instanceof HTMLInputElement)) {
+      const onTop = frameRef.current?.contains(openDialogs.at(-1) ?? null);
+      if (e.key === "Enter" && onTop && !confirming && !ownsEnter(e.target)) {
         e.preventDefault();
         handleConfirm();
       }
@@ -206,7 +238,7 @@ export function ConfirmModal({
   }, [open, confirming, onConfirm]);
 
   return (
-    <div data-confirm-modal="true">
+    <div ref={frameRef} data-confirm-modal="true">
       <Modal
         open={open}
         onClose={() => !confirming && onClose()}
@@ -219,7 +251,12 @@ export function ConfirmModal({
         }
         actions={
           <>
-            <Button size="sm" onClick={onClose} disabled={confirming}>
+            <Button
+              size="sm"
+              onClick={onClose}
+              disabled={confirming}
+              data-initial-focus={confirmVariant === "danger" || undefined}
+            >
               {t("common.cancel")}
             </Button>
             <Button
@@ -227,6 +264,7 @@ export function ConfirmModal({
               variant={confirmVariant === "danger" ? "danger" : "primary"}
               onClick={handleConfirm}
               loading={confirming}
+              data-initial-focus={confirmVariant !== "danger" || undefined}
             >
               {confirming ? t("common.working") : label}
             </Button>

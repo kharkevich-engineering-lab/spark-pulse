@@ -44,7 +44,7 @@ import {
   removeNode,
 } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
-import { useNodeHealthChanged } from "@/hooks/useNodeHealth";
+import type { NodeHealthFeed } from "@/hooks/useNodeHealth";
 import {
   Button,
   ConfirmModal,
@@ -823,6 +823,9 @@ export interface NodeRegistryProps {
   stats?: NodeStats[];
   /** Memory cut by run, per node id. */
   layouts?: Record<string, MemoryLayout | null>;
+  /** Says when the health sweep found something else on a node, over the
+   *  stream the page already holds. */
+  nodeHealth?: NodeHealthFeed;
 }
 
 /** What a node's agent is, in one cell. */
@@ -1031,11 +1034,12 @@ export default function NodeRegistry({
   onJoinOpenChange,
   stats,
   layouts,
+  nodeHealth,
 }: NodeRegistryProps = {}) {
   const { t } = useI18n();
   const { data: nodes, loading, error, refetch } = useQuery<ClusterNode[]>(fetchNodes);
   // The health sweep says so, once, when what it found on a node changes.
-  useNodeHealthChanged(refetch);
+  useEffect(() => nodeHealth?.subscribe(refetch), [nodeHealth, refetch]);
   const [findings, setFindings] = useState<NodeFinding[]>([]);
   const [ownAdd, setOwnAdd] = useState(false);
 

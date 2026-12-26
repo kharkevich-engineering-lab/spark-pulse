@@ -246,6 +246,45 @@ describe("RunDetailPage overview and logs", () => {
     expect(screen.queryByText("Streaming")).toBeNull();
   });
 
+  /** A stream in a background tab holds one of the browser's six connections
+   *  to this host. The stream replays the log when it opens, so what is on
+   *  screen is replaced and not repeated, and a finished log is left alone. */
+  it("lets go of the stream while the tab is hidden, and does not repeat the log", async () => {
+    let visibility: DocumentVisibilityState = "visible";
+    const spy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    const look = (next: DocumentVisibilityState) =>
+      act(() => {
+        visibility = next;
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    const close = vi.fn();
+    let push: ((event: string, data: unknown) => void) | undefined;
+    vi.mocked(connectLogStream).mockImplementation((_id, onMessage) => {
+      push = onMessage;
+      return close;
+    });
+    show();
+    await expand("native job", "Logs");
+    act(() => push!("log", { text: "INFO boot" }));
+
+    look("hidden");
+    expect(close).toHaveBeenCalled();
+    expect(screen.getByText("INFO boot")).toBeInTheDocument();
+
+    look("visible");
+    expect(connectLogStream).toHaveBeenCalledTimes(2);
+    act(() => push!("log", { text: "INFO boot" }));
+    act(() => push!("log", { text: "INFO serving" }));
+    expect(screen.getAllByText("INFO boot")).toHaveLength(1);
+    expect(screen.getByText("INFO serving")).toBeInTheDocument();
+
+    act(() => push!("end", {}));
+    look("hidden");
+    look("visible");
+    expect(connectLogStream).toHaveBeenCalledTimes(2);
+    spy.mockRestore();
+  });
+
   /** A `status` frame means the run moved on — the row's badge is stale until
    *  the list is re-read, so the stream has to trigger that. */
   it("re-reads the list when the stream reports a status change", async () => {
