@@ -612,6 +612,27 @@ fn sleep_minutes(settings: &str) -> Option<u64> {
     None
 }
 
+/// Whether the boot job starts this user's agent: the file is one per Mac, and
+/// another account's says nothing about this one's.
+fn starts_for(job: &str, user: &str) -> bool {
+    crate::render::plist_text("a user name", user)
+        .is_ok_and(|user| job.contains(&format!("<string>{user}</string>")))
+}
+
+/// Whether macOS logs `user` in after a boot: it names them, and holds the
+/// password it needs to. Anybody can see that file; its content is root's.
+fn logs_in_by_itself(env: &Env, user: &str) -> bool {
+    const LOGIN_WINDOW: &str = "/Library/Preferences/com.apple.loginwindow";
+    let named = env.exec.run(
+        "defaults",
+        &["read", LOGIN_WINDOW, "autoLoginUser"],
+        EXEC_TIMEOUT,
+    );
+    named.ok()
+        && named.stdout.trim() == user
+        && env.host.at("/etc/kcpassword").symlink_metadata().is_ok()
+}
+
 /// What only a Mac has. A value that could not be read is left out.
 fn mac(env: &Env) -> CheckFinding {
     let (level, available) = mac_memory();
@@ -620,7 +641,7 @@ fn mac(env: &Env) -> CheckFinding {
         .ok()
         .then(|| sleep_minutes(&settings.stdout))
         .flatten();
-    let readings: Vec<_> = [
+    let mut readings: Vec<_> = [
         ("pressure_level", level.map(u64::from)),
         ("available_percent", available.map(u64::from)),
         ("sleep_minutes", minutes),
@@ -631,6 +652,13 @@ fn mac(env: &Env) -> CheckFinding {
     if readings.is_empty() {
         return unreadable("mac", "unmeasured");
     }
+    let user = env.identity.user.as_str();
+    let job = std::fs::read_to_string(env.host.at(crate::render::BOOT_JOB));
+    readings.push(flag(
+        "boot_job",
+        job.is_ok_and(|job| starts_for(&job, user)),
+    ));
+    readings.push(flag("auto_login", logs_in_by_itself(env, user)));
     read_ok("mac", readings)
 }
 
@@ -2711,6 +2739,14 @@ mod tests {
             Some(15)
         );
         assert_eq!(sleep_minutes(&settings("")), None);
+    }
+
+    #[test]
+    fn a_macs_boot_is_this_users_or_nobodys() {
+        let layout = crate::render::UserLayout::on(crate::render::Platform::Mac, "/Users/sp");
+        let job = crate::render::boot_plist(&layout, "sp").unwrap();
+        assert!(starts_for(&job, "sp"));
+        assert!(!starts_for(&job, "s") && !starts_for(&job, "other"));
     }
 
     #[test]

@@ -72,6 +72,8 @@ class MacReadings:
     pressure_level: int = 1
     #: ``pmset``'s idle minutes before sleep, 0 for never.
     sleep_minutes: int = 0
+    #: Whether macOS logs somebody in by itself after a boot.
+    auto_login: bool = True
     #: ``NSProcessInfo.thermalState``: 0 nominal to 3 critical.
     thermal_state: int = 0
 
