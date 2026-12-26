@@ -460,3 +460,50 @@ describe("the named stream hooks", () => {
     expect(onEvent).toHaveBeenCalledWith("event", { type: "deployment_stop" });
   });
 });
+
+/** A browser allows six connections to one host. A stream in every background
+ * tab used them all, and then no tab could make a request. */
+describe("useSSEConnection, in a tab nobody is looking at", () => {
+  let visibility: DocumentVisibilityState = "visible";
+  const show = (next: DocumentVisibilityState) =>
+    act(() => {
+      visibility = next;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+  beforeEach(() => {
+    visibility = "visible";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    FakeEventSource.instances = [];
+    useSSEStore.setState({ connections: new Map() } as never);
+    vi.stubGlobal("EventSource", FakeEventSource as never);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("closes the stream while hidden, reopens it on return and says so once", () => {
+    const onResume = vi.fn();
+    renderHook(() => useSSEConnection("/sse/deployments", vi.fn(), { onResume }));
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(onResume).not.toHaveBeenCalled();
+
+    show("hidden");
+    expect(latest().closed).toBe(true);
+    expect(FakeEventSource.instances).toHaveLength(1);
+
+    show("visible");
+    expect(FakeEventSource.instances).toHaveLength(2);
+    expect(latest().closed).toBe(false);
+    expect(onResume).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens nothing for a tab that starts in the background", () => {
+    visibility = "hidden";
+    renderHook(() => useSSEConnection("/sse/deployments", vi.fn()));
+    expect(FakeEventSource.instances).toHaveLength(0);
+    show("visible");
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+});

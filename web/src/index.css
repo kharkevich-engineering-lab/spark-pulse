@@ -40,8 +40,7 @@
   --color-blue-cta: var(--blue-cta);
   --color-brand-accent: var(--brand-accent);
 
-  /* Semantic, a Spark Pulse addition — the hub has no status vocabulary.
-     Identical in both themes. */
+  /* Semantic, a Spark Pulse addition — the hub has no status vocabulary. */
   --color-good: var(--good);
   --color-warn: var(--warn);
   --color-bad: var(--bad);
@@ -115,6 +114,11 @@ html.light {
   --run-4: #d6337f;
   --run-5: #8b72e8;
   --mem-system: #b7c6d6;
+  /* Darker than the dark theme's: those are 2.2 to 3.8 to 1 on white, and
+     status is written in them. These hold 4.5 on --bg, --bg2 and --surface. */
+  --good: #047857;
+  --warn: #9a4a06;
+  --bad: #b91c1c;
   color-scheme: light;
 }
 

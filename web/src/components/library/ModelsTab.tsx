@@ -373,7 +373,15 @@ export default function ModelsTab({
     [refetch, reloadScheduled],
   );
 
-  const sseStatus = useSSEConnection("/sse/models", onEvent);
+  const onResume = useCallback(() => {
+    // A download may have finished unseen, so every node is asked again.
+    asked.current.clear();
+    reloadJobs();
+    reloadScheduled();
+    refetch();
+  }, [reloadJobs, reloadScheduled, refetch]);
+
+  const sseStatus = useSSEConnection("/sse/models", onEvent, { onResume });
   const connected = sseStatus.state === SSEConnectionState.CONNECTED;
 
   const active = useMemo(() => jobs.filter((j) => ACTIVE_STATES.includes(j.status)), [jobs]);

@@ -14,6 +14,7 @@
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { AlertModal, ConfirmModal, Modal } from "@/components/Modal";
 
 /** A promise plus the handle to settle it, so a test can hold a confirm open. */
@@ -26,6 +27,31 @@ function deferred() {
 }
 
 describe("Modal", () => {
+  it("closes only the dialog on top on Escape", () => {
+    const closeForm = vi.fn();
+    function Stacked() {
+      const [asking, setAsking] = useState(true);
+      return (
+        <>
+          <Modal open onClose={closeForm} title="Form">
+            <button>Save</button>
+          </Modal>
+          <Modal open={asking} onClose={() => setAsking(false)} title="Discard?">
+            <button>Discard</button>
+          </Modal>
+        </>
+      );
+    }
+    render(<Stacked />);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Discard?" })).toBeNull();
+    expect(closeForm).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(closeForm).toHaveBeenCalledTimes(1);
+  });
+
   it("labels the dialog with its own title, for a screen reader that announces it", () => {
     render(
       <Modal open onClose={vi.fn()} title="Node details">
@@ -201,6 +227,49 @@ describe("ConfirmModal", () => {
 
     fireEvent.keyDown(window, { key: "Enter" });
     expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  /** It took Enter from whichever button had focus, so answering "Cancel" from
+   *  the keyboard stopped the run. */
+  it.each(["Cancel", "Close"])("leaves Enter on %s to that button", async (name) => {
+    const onConfirm = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <ConfirmModal open onClose={onClose} onConfirm={onConfirm} title="Stop" message="Stop it?" />,
+    );
+
+    screen.getByRole("button", { name }).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("confirms once on Enter pressed on the confirm button", async () => {
+    const onConfirm = vi.fn();
+    render(
+      <ConfirmModal open onClose={vi.fn()} onConfirm={onConfirm} title="Stop" message="Stop it?" />,
+    );
+
+    screen.getByRole("button", { name: "Confirm" }).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["danger", "Cancel"],
+    ["primary", "Confirm"],
+  ] as const)("starts a %s dialog on %s", (confirmVariant, name) => {
+    render(
+      <ConfirmModal
+        open
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+        title="Stop"
+        message="Stop it?"
+        confirmVariant={confirmVariant}
+      />,
+    );
+    expect(screen.getByRole("button", { name })).toHaveFocus();
   });
 
   it("does not confirm on Enter pressed inside a text field", () => {
