@@ -14,6 +14,7 @@ from spark_pulse.tools import leadership
 from spark_pulse.tools.leadership import ControlLease
 
 LOOPS = {
+    "benchmark-sweeper",
     "oci-updater",
     "engine-metrics",
     "footprints",
