@@ -2214,7 +2214,14 @@ def _as_judged(record: dict[str, Any]) -> Callable[[dict[str, Any]], bool]:
     The verdict took calls to the nodes, so a stop, a restart or a delete that
     landed since wins over it.
     """
-    judged = ("status", "generation", "started_at", "progress_at")
+    judged = (
+        "status",
+        "generation",
+        "started_at",
+        "progress_at",
+        "ready_at",
+        "sync_intent",
+    )
     return lambda stored: all(stored.get(key) == record.get(key) for key in judged)
 
 
