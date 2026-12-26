@@ -19,7 +19,7 @@ export default function RecipeDrawer({ recipe, customization, isRunning, cluster
   clusterAvailable: boolean;
   onClose: () => void;
   onError: (msg: string) => void;
-  onDeploy?: (name: string, params: Record<string, unknown>, options?: DeployOptionsValue) => Promise<void>;
+  onDeploy?: (name: string, params: Record<string, unknown>, options?: DeployOptionsValue) => Promise<void | boolean>;
   onSaveCustomization?: (fields: Partial<RecipeCustomization>) => void;
   onReset?: () => void | Promise<void>;
   /** Uninstalls a recipe installed from a collection; only passed for one. */
@@ -50,8 +50,9 @@ export default function RecipeDrawer({ recipe, customization, isRunning, cluster
       // The parallelism the form is showing, not an empty dict: it is what
       // the Preview was planned against, and a deploy that quietly dropped it
       // would start something other than what the operator was shown.
-      await onDeploy(name, deployParams(recipe, deployOptions), deployOptions);
-      onClose();
+      // `false`: the page parked the deploy behind a dialog and the options
+      // are still wanted.
+      if ((await onDeploy(name, deployParams(recipe, deployOptions), deployOptions)) !== false) onClose();
     } catch (e) { onError(e instanceof Error ? e.message : t("recipes.deployFailed")); }
     finally { setDeploying(false); }
   };

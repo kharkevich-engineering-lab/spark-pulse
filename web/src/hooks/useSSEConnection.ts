@@ -21,6 +21,9 @@ const DEFAULT_OPTIONS: Required<Omit<UseSSEConnectionOptions, "onResume">> = {
   heartbeatIntervalMs: 15000,
 };
 
+/** The longest wait between reconnects, however many have failed. */
+const MAX_RETRY_DELAY_MS = 30000;
+
 /**
  * SSE Connection Hook (AF-3)
  *
@@ -65,6 +68,9 @@ export function useSSEConnection(
   /** `connect`, kept current for the heartbeat's own closure so starting it
    *  does not have to depend on — and thereby be redefined by — `connect`. */
   const connectRef = useRef<() => void>(() => {});
+  /** Set while a capped retry after giving up is under way, so the indicator
+   *  keeps saying disconnected instead of flickering to "connecting". */
+  const slowRetryRef = useRef(false);
 
   const connectionStatus = useSSEStore((s) => s.getConnection(url));
   const updateConnection = useSSEStore((s) => s.updateConnection);
@@ -116,13 +122,25 @@ export function useSSEConnection(
     }, mergedOptions.heartbeatIntervalMs);
   }, [clearHeartbeat, mergedOptions.heartbeatIntervalMs]);
 
+  /** The retry after the budget is spent: the capped delay, once. A timer
+   *  already pending is left alone, or the browser's own error events would
+   *  keep pushing it back. */
+  const scheduleSlowRetry = useCallback(() => {
+    if (!isMountedRef.current || reconnectTimerRef.current) return;
+    reconnectTimerRef.current = setTimeout(() => {
+      reconnectTimerRef.current = null;
+      slowRetryRef.current = true;
+      connectRef.current();
+    }, MAX_RETRY_DELAY_MS);
+  }, []);
+
   const scheduleReconnect = useCallback(
     (attempt: number) => {
       if (!isMountedRef.current) return;
 
       const delay = Math.min(
         mergedOptions.retryDelayMs * Math.pow(2, attempt - 1),
-        30000 // Cap at 30s
+        MAX_RETRY_DELAY_MS
       );
 
       updateConnection(url, {
@@ -132,6 +150,7 @@ export function useSSEConnection(
       });
 
       reconnectTimerRef.current = setTimeout(() => {
+        reconnectTimerRef.current = null;
         retryCountRef.current = attempt;
         connect();
       }, delay);
@@ -157,15 +176,18 @@ export function useSSEConnection(
     esRef.current = es;
     intentionalCloseRef.current = false;
 
-    updateConnection(url, {
-      state: SSEConnectionState.RECONNECTING,
-      reconnect_attempts: retryCountRef.current,
-      error: `Connecting... (${retryCountRef.current}/${mergedOptions.maxRetries})`,
-    });
+    if (!slowRetryRef.current) {
+      updateConnection(url, {
+        state: SSEConnectionState.RECONNECTING,
+        reconnect_attempts: retryCountRef.current,
+        error: `Connecting... (${retryCountRef.current}/${mergedOptions.maxRetries})`,
+      });
+    }
 
     es.onopen = () => {
       if (!isMountedRef.current) return;
 
+      slowRetryRef.current = false;
       lastConnectedRef.current = new Date().toISOString();
       updateConnection(url, {
         state: SSEConnectionState.CONNECTED,
@@ -243,6 +265,10 @@ export function useSSEConnection(
             ? `Connection closed by the server. Last update: ${new Date(lastConnectedRef.current).toLocaleTimeString()}`
             : "Connection refused by the server.",
         });
+        // A control plane restarting behind a proxy answers with an error
+        // page, which closes the stream the same way; a 401 does too and
+        // cannot be told apart, and a retry every 30 s costs nothing.
+        scheduleSlowRetry();
         return;
       }
 
@@ -254,9 +280,13 @@ export function useSSEConnection(
           state: SSEConnectionState.DISCONNECTED,
           error: `Connection lost. Last update: ${lastConnectedRef.current ? new Date(lastConnectedRef.current).toLocaleTimeString() : "unknown"}`,
         });
+        // The retries it had are spent and the indicator says so, but a
+        // control plane that is restarting comes back after them. Keep trying
+        // at the capped delay rather than leave a visible tab dead for good.
+        scheduleSlowRetry();
       }
     };
-  }, [url, mergedOptions, updateConnection, clearHeartbeat, startHeartbeat]);
+  }, [url, mergedOptions, updateConnection, clearHeartbeat, startHeartbeat, scheduleSlowRetry]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -271,6 +301,7 @@ export function useSSEConnection(
     // A page coming back starts afresh: the retries it had used up belong to
     // the connection that was closed.
     retryCountRef.current = 0;
+    slowRetryRef.current = false;
     connect();
     if (openedRef.current) stableOnResume.current?.();
     openedRef.current = true;
@@ -284,6 +315,7 @@ export function useSSEConnection(
       }
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
       }
       clearHeartbeat();
     };

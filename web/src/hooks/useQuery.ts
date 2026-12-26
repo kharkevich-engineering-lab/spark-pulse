@@ -4,7 +4,10 @@ export interface UseQueryResult<T> {
   data: T | null;
   loading: boolean;
   error: string | null;
-  refetch: () => void;
+  /** Resolves once the request is settled: `true` if fresh data landed,
+   *  `false` if it failed or was superseded. A caller that saves and then
+   *  re-reads can wait for it, and know whether what it holds is the new answer. */
+  refetch: () => Promise<boolean>;
 }
 
 /** A fetcher may ignore the signal entirely — most just resolve a promise —
@@ -17,24 +20,26 @@ export function useQuery<T>(fetcher: (signal?: AbortSignal) => Promise<T>): UseQ
   const abortRef = useRef<AbortController | null>(null);
   const hasDataRef = useRef(false);
 
-  const refetch = useCallback(() => {
+  const refetch = useCallback((): Promise<boolean> => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     const signal = controller.signal;
     if (!hasDataRef.current) setLoading(true);
     setError(null);
-    fetcher(signal).then((res) => {
+    return fetcher(signal).then((res) => {
       if (!signal.aborted) {
         setData(res);
         hasDataRef.current = true;
         setLoading(false);
       }
+      return !signal.aborted;
     }).catch((e) => {
       if (!signal.aborted && e.name !== "AbortError") {
         setError(e.message);
         setLoading(false);
       }
+      return false;
     });
   }, [fetcher]);
 
