@@ -367,10 +367,12 @@ export interface NodeEvent {
 export interface NodeEventsWindow {
   node_id: string;
   events: NodeEvent[];
+  /** How many are stored, or how many of them match the search. */
   total: number;
+  /** How many of those are newer than this page. */
+  offset: number;
   limit: number;
-  /** The oldest id the server still holds; a list kept by a reader drops
-   *  anything older, because retention removed it. */
+  /** The oldest id the server still holds. */
   oldest_id: number | null;
   /** Send as `before_id` for the next (older) page; `null` on the last. */
   next_before_id: number | null;

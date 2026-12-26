@@ -5,10 +5,8 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import NodeEvents, {
-  dropRetired,
   eventDetail,
   gapText,
-  mergeEvents,
   whenOf,
 } from "@/components/nodes/NodeEvents";
 import type { NodeEvent, NodeEventsWindow } from "@/lib/types";
@@ -47,8 +45,9 @@ function win(
     node_id: "n1",
     events,
     total: events.length,
+    offset: 0,
     oldest_id: events.length ? 1 : null,
-    limit: 50,
+    limit: 25,
     next_before_id: null,
     reachable: true,
     reason: null,
@@ -222,154 +221,133 @@ describe("NodeEvents", () => {
     expect(await screen.findByText("boom")).toBeInTheDocument();
   });
 
-  it("reads, then loads older events before the oldest one held", async () => {
-    const newest = [event(5), event(4)];
-    vi.mocked(fetchNodeEvents).mockImplementation((_id, opts) =>
-      Promise.resolve(
-        opts?.before_id === 4
-          ? win([event(3), event(2)], { total: 5, next_before_id: 2 })
-          : opts?.before_id === 2
-            ? win([event(1)], { total: 5, next_before_id: null })
-            : win(newest, { total: 5, next_before_id: 4 }),
-      ),
-    );
+  /** A server holding events 5 to 1, two to a page. */
+  function paged(ids = [5, 4, 3, 2, 1]) {
+    vi.mocked(fetchNodeEvents).mockImplementation((_id, opts) => {
+      const older = ids.filter((id) => id < (opts?.before_id ?? Infinity));
+      const page = older.slice(0, 2);
+      return Promise.resolve(
+        win(
+          page.map((id) => event(id, { comm: `p${id}`, pid: 0 })),
+          {
+            total: ids.length,
+            offset: ids.length - older.length,
+            next_before_id: older.length > 2 ? page[1] : null,
+          },
+        ),
+      );
+    });
+  }
+  const shownRows = () =>
+    screen.getAllByTestId("node-event").map((r) => r.textContent?.slice(-2));
+  const button = (name: string) => screen.getByRole("button", { name });
+
+  it("goes a page older and back, saying which events are shown", async () => {
+    paged();
     renderList();
     expect(screen.getByText("Reading the node's events…")).toBeInTheDocument();
-    await screen.findAllByTestId("node-event");
-    await userEvent.click(screen.getByRole("button", { name: "Show older" }));
-    await waitFor(() =>
-      expect(screen.getAllByTestId("node-event")).toHaveLength(4),
-    );
-    expect(vi.mocked(fetchNodeEvents)).toHaveBeenLastCalledWith("n1", {
-      limit: 50,
-      before_id: 4,
-    });
-    // The next page follows the cursor the last one returned, and the last page ends it.
-    await userEvent.click(screen.getByRole("button", { name: "Show older" }));
-    await waitFor(() =>
-      expect(screen.getAllByTestId("node-event")).toHaveLength(5),
-    );
-    expect(vi.mocked(fetchNodeEvents)).toHaveBeenLastCalledWith("n1", {
-      limit: 50,
-      before_id: 2,
-    });
-    expect(
-      screen.queryByRole("button", { name: "Show older" }),
-    ).not.toBeInTheDocument();
+    expect(await screen.findByText("1–2 of 5")).toBeInTheDocument();
+    expect(button("Newer")).toBeDisabled();
+    await userEvent.click(button("Older"));
+    expect(await screen.findByText("3–4 of 5")).toBeInTheDocument();
+    expect(shownRows()).toEqual(["p3", "p2"]);
+    await userEvent.click(button("Older"));
+    expect(await screen.findByText("5–5 of 5")).toBeInTheDocument();
+    expect(button("Older")).toBeDisabled();
+    await userEvent.click(button("Newer"));
+    expect(await screen.findByText("3–4 of 5")).toBeInTheDocument();
   });
 
-  it("polls for new events while the page is open", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+  it("draws no pager for a single page", async () => {
     vi.mocked(fetchNodeEvents).mockResolvedValue(win([event(1)]));
     renderList();
     await screen.findAllByTestId("node-event");
-    vi.mocked(fetchNodeEvents).mockResolvedValue(win([event(2), event(1)]));
-    await vi.advanceTimersByTimeAsync(10_500);
-    await waitFor(() =>
-      expect(screen.getAllByTestId("node-event")).toHaveLength(2),
-    );
-  });
-
-  it("merges a poll into what is held: older pages stay and nothing vanishes", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    vi.mocked(fetchNodeEvents).mockImplementation((_id, opts) =>
-      Promise.resolve(
-        opts?.before_id === 4
-          ? win([event(3), event(2)], { next_before_id: null })
-          : win([event(5), event(4)], { next_before_id: 4 }),
-      ),
-    );
-    renderList();
-    await screen.findAllByTestId("node-event");
-    await userEvent.click(screen.getByRole("button", { name: "Show older" }));
-    await waitFor(() =>
-      expect(screen.getAllByTestId("node-event")).toHaveLength(4),
-    );
-    // A poll arrives with one new row and the same newest page.
-    vi.mocked(fetchNodeEvents).mockImplementation((_id, opts) =>
-      Promise.resolve(
-        opts?.before_id === 4
-          ? win([event(3), event(2)], { next_before_id: null })
-          : win([event(6), event(5)], { next_before_id: 5, oldest_id: 2 }),
-      ),
-    );
-    await vi.advanceTimersByTimeAsync(10_500);
-    await waitFor(() =>
-      expect(screen.getAllByTestId("node-event")).toHaveLength(5),
-    );
-    // Row 4 sat between the new page and the older ones: it is still there.
-    const kinds = screen.getAllByTestId("node-event").length;
-    expect(kinds).toBe(5);
     expect(
-      screen.queryByRole("button", { name: "Show older" }),
+      screen.queryByRole("button", { name: "Older" }),
     ).not.toBeInTheDocument();
   });
 
-  it("follows the cursor down when more arrived between polls than a page holds", async () => {
+  it("polls for new events, and keeps an older page's rows while they arrive", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    vi.mocked(fetchNodeEvents).mockResolvedValue(win([event(2), event(1)]));
+    paged();
     renderList();
-    await screen.findAllByTestId("node-event");
-    vi.mocked(fetchNodeEvents).mockImplementation((_id, opts) =>
-      Promise.resolve(
-        opts?.before_id === 6
-          ? win([event(5), event(4), event(3)], { next_before_id: 3 })
-          : opts?.before_id === 3
-            ? win([event(2)], { next_before_id: null })
-            : win([event(8), event(7), event(6)], { next_before_id: 6 }),
-      ),
-    );
+    await screen.findByText("1–2 of 5");
+    paged([6, 5, 4, 3, 2, 1]);
     await vi.advanceTimersByTimeAsync(10_500);
-    await waitFor(() =>
-      expect(screen.getAllByTestId("node-event")).toHaveLength(8),
-    );
+    await waitFor(() => expect(shownRows()).toEqual(["p6", "p5"]));
+    await userEvent.click(button("Older"));
+    await screen.findByText("3–4 of 6");
+    paged([7, 6, 5, 4, 3, 2, 1]);
+    await vi.advanceTimersByTimeAsync(10_500);
+    expect(await screen.findByText("4–5 of 7")).toBeInTheDocument();
+    expect(shownRows()).toEqual(["p4", "p3"]);
   });
 
-  it("drops an older page that arrives after the node changed", async () => {
-    let release: (w: NodeEventsWindow) => void = () => {};
-    vi.mocked(fetchNodeEvents).mockImplementation((id, opts) => {
-      if (opts?.before_id)
-        return new Promise<NodeEventsWindow>((resolve) => (release = resolve));
-      return Promise.resolve(
-        id === "n1"
-          ? win([event(5)], { next_before_id: 5 })
-          : win([event(90, { node_id: "n2" })], { node_id: "n2" }),
-      );
+  it("goes back a page when retention removed the one shown", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    paged();
+    renderList();
+    await screen.findByText("1–2 of 5");
+    await userEvent.click(button("Older"));
+    await screen.findByText("3–4 of 5");
+    paged([7, 6, 5, 4]);
+    await vi.advanceTimersByTimeAsync(10_500);
+    expect(await screen.findByText("1–2 of 4")).toBeInTheDocument();
+  });
+
+  it("searches on the server from the first page, and says when nothing matches", async () => {
+    paged();
+    renderList();
+    await screen.findByText("1–2 of 5");
+    await userEvent.click(button("Older"));
+    await screen.findByText("3–4 of 5");
+    vi.mocked(fetchNodeEvents).mockResolvedValue(win([]));
+    const box = screen.getByRole("searchbox", { name: "Search events" });
+    await userEvent.type(box, " power cap ");
+    expect(
+      await screen.findByText("No stored event matches."),
+    ).toBeInTheDocument();
+    expect(vi.mocked(fetchNodeEvents)).toHaveBeenLastCalledWith("n1", {
+      limit: 25,
+      before_id: undefined,
+      q: "power cap",
     });
-    const view = render(
-      <MemoryRouter>
-        <NodeEvents nodeId="n1" />
-      </MemoryRouter>,
+    paged();
+    await userEvent.click(button("Clear"));
+    expect(await screen.findByText("1–2 of 5")).toBeInTheDocument();
+  });
+
+  it("keeps what is shown when a page cannot be read, and can ask again", async () => {
+    paged();
+    renderList();
+    await screen.findByText("1–2 of 5");
+    vi.mocked(fetchNodeEvents).mockRejectedValue(new Error("boom"));
+    await userEvent.click(button("Older"));
+    expect(await screen.findByText("boom")).toBeInTheDocument();
+    expect(shownRows()).toEqual(["p5", "p4"]);
+    paged();
+    await userEvent.click(button("Older"));
+    expect(await screen.findByText("3–4 of 5")).toBeInTheDocument();
+    expect(screen.queryByText("boom")).not.toBeInTheDocument();
+  });
+
+  it("drops an answer that arrives after the node changed", async () => {
+    let release: (w: NodeEventsWindow) => void = () => {};
+    vi.mocked(fetchNodeEvents).mockImplementation((id) =>
+      id === "n1"
+        ? new Promise<NodeEventsWindow>((resolve) => (release = resolve))
+        : Promise.resolve(win([event(90)])),
     );
-    await screen.findAllByTestId("node-event");
-    await userEvent.click(screen.getByRole("button", { name: "Show older" }));
+    const view = renderList();
     view.rerender(
       <MemoryRouter>
         <NodeEvents nodeId="n2" />
       </MemoryRouter>,
     );
-    await waitFor(() =>
-      expect(screen.getAllByTestId("node-event")).toHaveLength(1),
-    );
+    await screen.findAllByTestId("node-event");
     release(win([event(4), event(3)]));
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.getAllByTestId("node-event")).toHaveLength(1);
-  });
-
-  it("drops an older page that arrives after unmount without a warning", async () => {
-    let release: (w: NodeEventsWindow) => void = () => {};
-    vi.mocked(fetchNodeEvents).mockImplementation((_id, opts) => {
-      if (opts?.before_id)
-        return new Promise<NodeEventsWindow>((resolve) => (release = resolve));
-      return Promise.resolve(win([event(5)], { next_before_id: 5 }));
-    });
-    const view = renderList();
-    await screen.findAllByTestId("node-event");
-    await userEvent.click(screen.getByRole("button", { name: "Show older" }));
-    view.unmount();
-    release(win([event(4)]));
-    await new Promise((r) => setTimeout(r, 20));
-    expect(vi.mocked(fetchNodeEvents)).toHaveBeenCalledTimes(2);
   });
 
   it("says why a gap row exists, and stays neutral about a reason it does not know", async () => {
@@ -470,100 +448,7 @@ describe("not read", () => {
   });
 });
 
-describe("a catch-up that cannot close the gap", () => {
-  it("starts the list over from the newest page instead of showing a hole", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    vi.mocked(fetchNodeEvents).mockResolvedValue(win([event(2), event(1)]));
-    renderList();
-    await screen.findAllByTestId("node-event");
-    // Far more arrived than five pages hold: every page is full and the gap
-    // to what is held never closes.
-    vi.mocked(fetchNodeEvents).mockImplementation((_id, opts) => {
-      const before = opts?.before_id ?? 1000;
-      return Promise.resolve(
-        win([event(before - 1), event(before - 2)], {
-          next_before_id: before - 2,
-          oldest_id: 1,
-        }),
-      );
-    });
-    await vi.advanceTimersByTimeAsync(10_500);
-    await waitFor(() => {
-      const rows = screen.getAllByTestId("node-event");
-      // Newest page and its catch-up only: 6 pages of 2 rows, no old row 2 or 1.
-      expect(rows).toHaveLength(12);
-    });
-    expect(
-      screen.getByRole("button", { name: "Show older" }),
-    ).toBeInTheDocument();
-  });
-});
-
-describe("a cursor that appears later", () => {
-  it("is taken from the oldest row held when older events show up after a poll", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    vi.mocked(fetchNodeEvents).mockResolvedValue(win([event(3), event(2)]));
-    renderList();
-    await screen.findAllByTestId("node-event");
-    expect(
-      screen.queryByRole("button", { name: "Show older" }),
-    ).not.toBeInTheDocument();
-    vi.mocked(fetchNodeEvents).mockResolvedValue(
-      win([event(5), event(4)], { next_before_id: 4 }),
-    );
-    await vi.advanceTimersByTimeAsync(10_500);
-    expect(
-      await screen.findByRole("button", { name: "Show older" }),
-    ).toBeInTheDocument();
-  });
-});
-
-describe("retention", () => {
-  it("drops rows the server no longer holds, and all of them when it holds none", () => {
-    const rows = [event(5), event(4), event(3)];
-    expect(dropRetired(rows, 4).map((e) => e.id)).toEqual([5, 4]);
-    expect(dropRetired(rows, null)).toEqual([]);
-  });
-
-  it("takes the node's standing from the newest page and drops what retention removed", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    vi.mocked(fetchNodeEvents).mockResolvedValue(
-      win([event(3), event(2), event(1)]),
-    );
-    renderList();
-    await waitFor(() =>
-      expect(screen.getAllByTestId("node-event")).toHaveLength(3),
-    );
-    // The server trimmed id 1 and the node stopped answering.
-    vi.mocked(fetchNodeEvents).mockResolvedValue(
-      win([event(4), event(3), event(2)], {
-        oldest_id: 2,
-        reachable: false,
-        reason: "unreachable",
-        detail: "gone",
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(10_500);
-    await waitFor(() =>
-      expect(screen.getAllByTestId("node-event")).toHaveLength(3),
-    );
-    expect(screen.getByTestId("node-events-unreachable")).toBeInTheDocument();
-    expect(
-      screen.queryByText(new Date(NOW - 1000).toLocaleString()),
-    ).not.toBeInTheDocument();
-  });
-});
-
-describe("merge", () => {
-  it("keeps one row per id, newest first, the incoming copy winning", () => {
-    const merged = mergeEvents(
-      [event(1), event(3)],
-      [event(2), event(3, { run_id: "run-1" })],
-    );
-    expect(merged.map((e) => e.id)).toEqual([3, 2, 1]);
-    expect(merged[0].run_id).toBe("run-1");
-  });
-
+describe("gap text", () => {
   it("falls back to the neutral text without a detail", () => {
     expect(
       gapText(

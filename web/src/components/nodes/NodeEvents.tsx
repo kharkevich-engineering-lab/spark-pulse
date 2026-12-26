@@ -1,9 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { fetchNodeEvents } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { NodeEvent, NodeEventsWindow } from "@/lib/types";
-import { Button, EmptyRow, ErrorLine, Table, Td, THead, Th, Tr } from "@/ui";
+import {
+  EmptyRow,
+  ErrorLine,
+  Pager,
+  SearchInput,
+  Table,
+  Td,
+  THead,
+  Th,
+  Toolbar,
+  Tr,
+} from "@/ui";
 
 /**
  * What the node's host reported: Xid, OOM kills, stalls.
@@ -12,10 +23,15 @@ import { Button, EmptyRow, ErrorLine, Table, Td, THead, Th, Tr } from "@/ui";
  * A node that cannot be asked says so rather than showing an empty list, and a
  * gap says events were missed rather than being hidden. The kind is the
  * reporter's own short identifier (`gpu.xid`), shown as it is.
+ *
+ * Read a page at a time, and searched by the server, so a search covers every
+ * stored event and not only the page shown.
  */
 
 const POLL_MS = 10_000;
-const PAGE = 50;
+const PAGE = 25;
+/** How long typing rests before the search is asked for. */
+const SEARCH_DELAY_MS = 250;
 const COLUMNS = 4;
 
 /** The process and any extra detail, as one short line. */
@@ -49,32 +65,6 @@ export function whenOf(e: NodeEvent): string {
   return new Date(e.time_unix_ms).toLocaleString();
 }
 
-/** Merge rows into the held list by id, newest first. A row already held is
- *  replaced (its run may have been resolved since), never duplicated. */
-export function mergeEvents(
-  held: NodeEvent[],
-  incoming: NodeEvent[],
-): NodeEvent[] {
-  const byId = new Map<number, NodeEvent>();
-  for (const e of held) byId.set(e.id, e);
-  for (const e of incoming) byId.set(e.id, e);
-  return [...byId.values()].sort((x, y) => y.id - x.id);
-}
-
-/** Drop rows older than the oldest id the server still holds: retention
- *  removed them there, and a list that kept them would show what is gone.
- *  `null` is a server holding none. */
-export function dropRetired(
-  rows: NodeEvent[],
-  oldestId: number | null,
-): NodeEvent[] {
-  return oldestId === null ? [] : rows.filter((e) => e.id >= oldestId);
-}
-
-/** Pages one poll follows to reach what it already holds, so a burst between
- *  two polls leaves no hole between the newest page and the older ones. */
-const CATCH_UP_PAGES = 5;
-
 /** The kinds that have a name an operator reads; any other shows its own id. */
 const KIND_LABELS: Record<string, string> = {
   "mem.oom_kill": "nodeEvents.kindLabel.oomKill",
@@ -82,128 +72,92 @@ const KIND_LABELS: Record<string, string> = {
   "net.rdma_reg_mr_failed": "nodeEvents.kindLabel.rdmaRegistration",
 };
 
-export default function NodeEvents({ nodeId }: { nodeId: string }) {
-  const { t } = useI18n();
-  // One accumulated list, keyed by id. A poll merges new rows in; it never
-  // replaces what is held, so nothing vanishes between pages.
-  const [events, setEvents] = useState<NodeEvent[]>([]);
-  // How the node stands now (reachable, why not, how many are stored).
-  const [meta, setMeta] = useState<NodeEventsWindow | null>(null);
-  // The cursor for the next older page, owned by loading older pages and
-  // never moved by a poll; `null` when there is none.
-  const [cursor, setCursor] = useState<number | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [more, setMore] = useState(false);
-  // Which node and mount a response belongs to: a late answer for another
-  // node, or after unmount, is dropped.
-  const generation = useRef(0);
-  const held = useRef<NodeEvent[]>([]);
-  const started = useRef(false);
+/** Where the reader is: the search, and the cursor of each page gone through
+ *  to get here (none on the newest). A cursor is an event's id, so an older
+ *  page keeps its rows while new events arrive. */
+interface Place {
+  q: string;
+  cursors: number[];
+}
 
-  const load = useCallback(
-    (gen: number) => {
-      const current = () => generation.current === gen;
-      const newest = held.current.length ? held.current[0].id : 0;
-      const first = !started.current;
-      const catchUp = async () => {
-        const newestPage = await fetchNodeEvents(nodeId, { limit: PAGE });
-        if (!current()) return;
-        let page = newestPage;
-        let rows = page.events;
-        // A full page of rows newer than anything held means more arrived
-        // than one page carries: follow the cursor down to what is held.
-        let hops = 0;
-        const gapBelow = () =>
-          page.next_before_id !== null &&
-          rows.length > 0 &&
-          rows[rows.length - 1].id > newest;
-        while (!first && gapBelow() && hops < CATCH_UP_PAGES) {
-          hops += 1;
-          page = await fetchNodeEvents(nodeId, {
-            limit: PAGE,
-            before_id: page.next_before_id as number,
-          });
-          if (!current()) return;
-          rows = [...rows, ...page.events];
-        }
-        // The standing of the node is the newest page's, not the last page
-        // a catch-up reached; and what retention removed is dropped.
-        // The hop limit reached with the gap still open: what is held and what
-        // was just read are not contiguous, so the list starts over from the
-        // newest page rather than showing a hole.
-        const holed = !first && gapBelow();
-        held.current = dropRetired(
-          mergeEvents(holed ? [] : held.current, rows),
-          newestPage.oldest_id,
-        );
-        setEvents(held.current);
-        setMeta(newestPage);
-        if (first || holed) {
-          started.current = true;
-          setCursor(page.next_before_id);
-        } else if (newestPage.next_before_id !== null) {
-          // There was nothing older when the list opened and now there is: the
-          // cursor is the oldest row held, so Show older appears.
-          const oldestHeld = held.current[held.current.length - 1]?.id ?? null;
-          const serverOldest = newestPage.oldest_id;
-          const older =
-            oldestHeld !== null &&
-            serverOldest !== null &&
-            oldestHeld > serverOldest;
-          setCursor((prev) => (prev === null && older ? oldestHeld : prev));
-        }
-        setError(null);
-      };
-      return catchUp()
-        .catch((e: unknown) => {
-          if (current()) setError(e instanceof Error ? e.message : String(e));
-        })
-        .finally(() => {
-          if (current()) setLoading(false);
-        });
-    },
-    [nodeId],
-  );
+const START: Place = { q: "", cursors: [] };
+
+/** One node's list: a different node is a different list, from its start. */
+export default function NodeEvents({ nodeId }: { nodeId: string }) {
+  return <EventList key={nodeId} nodeId={nodeId} />;
+}
+
+function EventList({ nodeId }: { nodeId: string }) {
+  const { t } = useI18n();
+  const [typed, setTyped] = useState("");
+  const [place, setPlace] = useState<Place>(START);
+  // The last page that arrived and the place it was read for: it stays up
+  // until the next one is here.
+  const [shown, setShown] = useState<{
+    place: Place;
+    win: NodeEventsWindow;
+  } | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    generation.current += 1;
-    const gen = generation.current;
-    held.current = [];
-    started.current = false;
-    setEvents([]);
-    setMeta(null);
-    setCursor(null);
-    setLoading(true);
-    void load(gen);
+    const q = typed.trim();
+    if (q === place.q) return;
+    const timer = setTimeout(() => setPlace({ q, cursors: [] }), SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [typed, place.q]);
+
+  useEffect(() => {
+    // An answer for a place the reader has left, or after unmount, is dropped.
+    let left = false;
+    const load = () =>
+      fetchNodeEvents(nodeId, {
+        limit: PAGE,
+        before_id: place.cursors.at(-1),
+        q: place.q || undefined,
+      })
+        .then((win) => {
+          if (left) return;
+          setError(null);
+          if (win.events.length === 0 && place.cursors.length > 0) {
+            // Retention removed the whole page: the one before it is the last.
+            setPlace({ ...place, cursors: place.cursors.slice(0, -1) });
+            return;
+          }
+          setShown({ place, win });
+        })
+        .catch((e: unknown) => {
+          if (!left) setError(e instanceof Error ? e.message : String(e));
+        });
+    void load();
     const tick = () => {
-      if (!document.hidden) void load(gen);
+      if (!document.hidden) void load();
     };
     const timer = setInterval(tick, POLL_MS);
     document.addEventListener("visibilitychange", tick);
     return () => {
-      // Invalidate every request still in flight for this node and mount.
-      generation.current += 1;
+      left = true;
       clearInterval(timer);
       document.removeEventListener("visibilitychange", tick);
     };
-  }, [load]);
+  }, [nodeId, place]);
 
-  if (!meta) {
+  if (!shown) {
     return (
       <>
         <ErrorLine>{error}</ErrorLine>
         {!error && (
           <p className="text-[12.5px] text-muted">
-            {loading ? t("nodeEvents.reading") : t("nodeEvents.none")}
+            {t("nodeEvents.reading")}
           </p>
         )}
       </>
     );
   }
 
-  const win = meta;
-  const showOlder = cursor !== null;
+  const { win } = shown;
+  const { events } = win;
+  const { q, cursors } = shown.place;
+  const older = win.next_before_id;
   const failed = win.reason === "store_failed";
   // "Nothing reported" is an answer only a node that was actually read can
   // give: one not read yet, or whose agent cannot report, says so instead.
@@ -211,26 +165,6 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
   // Whether Xid errors are being watched: an empty list is only "no errors"
   // when the sensor says it is watching.
   const sensor = win.sources?.find((s) => s.source === "sensor");
-
-  const loadOlder = () => {
-    if (cursor === null) return;
-    const gen = generation.current;
-    setMore(true);
-    fetchNodeEvents(nodeId, { limit: PAGE, before_id: cursor })
-      .then((w) => {
-        if (generation.current !== gen) return;
-        held.current = mergeEvents(held.current, w.events);
-        setEvents(held.current);
-        setCursor(w.next_before_id);
-      })
-      .catch((e: unknown) => {
-        if (generation.current === gen)
-          setError(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        if (generation.current === gen) setMore(false);
-      });
-  };
 
   return (
     <div className="space-y-2" data-testid="node-events">
@@ -275,8 +209,17 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
             : t("nodeEvents.notRead")}
         </p>
       )}
-      {(win.reachable !== false || events.length > 0) &&
-        !(notRead && events.length === 0) && (
+      {(events.length > 0 || typed || q) && (
+        <Toolbar className="mb-0">
+          <SearchInput
+            value={typed}
+            onChange={setTyped}
+            label={t("nodeEvents.search")}
+            clearLabel={t("common.clear")}
+          />
+        </Toolbar>
+      )}
+      {(events.length > 0 || q || (win.reachable !== false && !notRead)) && (
           <Table>
             <THead>
               <Th>{t("nodeEvents.time")}</Th>
@@ -285,12 +228,11 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
               <Th>{t("nodeEvents.detail")}</Th>
             </THead>
             <tbody>
-              {events.length === 0 &&
-                win.reachable !== false &&
-                !failed &&
-                !notRead && (
-                  <EmptyRow colSpan={COLUMNS}>{t("nodeEvents.none")}</EmptyRow>
-                )}
+              {events.length === 0 && (q || !failed) && (
+                <EmptyRow colSpan={COLUMNS}>
+                  {q ? t("nodeEvents.noMatch") : t("nodeEvents.none")}
+                </EmptyRow>
+              )}
               {events.map((e) =>
                 e.gap ? (
                   <Tr
@@ -340,11 +282,27 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
             </tbody>
           </Table>
         )}
-      {showOlder && (
-        <Button size="sm" onClick={loadOlder} disabled={more}>
-          {t("nodeEvents.older")}
-        </Button>
-      )}
+      <Pager
+        range={t("nodeEvents.range", {
+          from: win.offset + 1,
+          to: win.offset + events.length,
+          total: win.total,
+        })}
+        newerLabel={t("nodeEvents.newer")}
+        olderLabel={t("nodeEvents.older")}
+        onNewer={
+          cursors.length > 0
+            ? () => setPlace({ q, cursors: cursors.slice(0, -1) })
+            : null
+        }
+        onOlder={
+          older !== null
+            ? () => setPlace({ q, cursors: [...cursors, older] })
+            : null
+        }
+        // A page that failed can be asked for again.
+        busy={shown.place !== place && !error}
+      />
     </div>
   );
 }
