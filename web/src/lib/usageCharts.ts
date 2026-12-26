@@ -4,6 +4,7 @@
  * own and a Mac no temperature, and neither gets an empty chart.
  */
 
+import { carried } from "@/lib/fabricLinks";
 import type { Translator } from "@/lib/i18n";
 import type { HealthSeries } from "@/components/HealthHistoryChart";
 import type { NodeUsage, UsageReading } from "@/lib/types";
@@ -75,4 +76,17 @@ export function gpuUseSeries(usage: NodeUsage, now: number, t: T): HealthSeries 
       return used.length > 0 ? Math.max(...used) : null;
     }),
   };
+}
+
+/** What the node sent and received over its RoCE ports, all of them together. */
+export function fabricSeries(usage: NodeUsage, now: number, t: T): HealthSeries[] {
+  const total = (way: "tx" | "rx") =>
+    points(usage.series, (r) =>
+      r.fabric?.length ? carried(new Map(r.fabric.map((p) => [p.netdev, p])), r.fabric.map((p) => p.netdev), way) : null,
+    );
+  const unit = ` ${t("fabric.gbpsUnit")}`;
+  return [
+    { label: t("fabric.sent"), unit, until: now * 1000, samples: total("tx") },
+    { label: t("fabric.received"), unit, until: now * 1000, samples: total("rx") },
+  ].filter((s) => s.samples.length > 0);
 }

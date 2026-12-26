@@ -376,6 +376,49 @@ test("a node's page has the last minutes of its GPU and memory before anybody lo
   await expectNoCrash(page);
 });
 
+test("the fabric card draws the cable between two nodes with what it carries", async ({ page, request }) => {
+  const nodes = (await (await request.get("/api/nodes")).json()) as { id: string; name: string }[];
+  const [a, b] = nodes;
+  // The simulated nodes enrol no agent, so the plan is given here; the traffic
+  // is the simulated ports' own.
+  const lane = (netdev: string, hca: string, subnet: string, host: number, peer: number, name: string) => ({
+    port: { hca, netdev, is_up: true, cidr: `${subnet}.${host}/24`, mtu: 9000 },
+    assignment: {
+      netdev, hca, cidr: `${subnet}.${host}/24`, mtu: 9000, current_cidr: "", current_mtu: 9000, changes: false,
+      peers: [{ name, address: `${subnet}.${peer}` }],
+    },
+  });
+  const side = (node: { id: string; name: string }, host: number, peer: number, name: string) => {
+    const lanes = [
+      lane("enp1s0f1np1", "rocep1s0f1", "192.168.177", host, peer, name),
+      lane("enP2p1s0f1np1", "roceP2p1s0f1", "192.168.178", host, peer, name),
+    ];
+    const common = { node_id: node.id, name: node.name, is_control_plane: false };
+    return {
+      node: { ...common, reported: true, mode: "direct", ports: lanes.map((l) => l.port), ib_hca: "", errors: [], warnings: [] },
+      plan: { ...common, status: "configured", assignments: lanes.map((l) => l.assignment), reasons: [], netplan: "", netplan_path: "" },
+    };
+  };
+  const sides = [side(a, 11, 12, b.name), side(b, 12, 11, a.name)];
+  await page.route("**/api/fabric", (route) =>
+    route.fulfill({
+      json: {
+        transport: true,
+        nodes: sides.map((s) => s.node),
+        plan: { mode: "direct", nodes: sides.map((s) => s.plan), problems: [], advice: [], proposed: [] },
+      },
+    }),
+  );
+  await gotoPage(page, "/cluster");
+  const link = page.getByTestId("fabric-links").getByRole("listitem");
+  await expect(link).toHaveCount(1);
+  await expect(link).toContainText("Link up");
+  // Two readings ten seconds apart make the first rate.
+  await expect(link.getByLabel(new RegExp(`^${a.name} to ${b.name}: [0-9.]+ Gbit/s$`))).toBeVisible({ timeout: 40_000 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await expectNoCrash(page);
+});
+
 test("a node's page lists what its host reported, and says so when it reported nothing", async ({ page, request }) => {
   const nodes = (await (await request.get("/api/nodes")).json()) as { id: string; name: string }[];
   const node = nodes[0];

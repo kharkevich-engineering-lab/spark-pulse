@@ -54,7 +54,7 @@ The join command fetches the agent from `GET /agent/bin?platform=` (the bundle i
 | | |
 |---|---|
 | `GET /api/memory` | `{"nodes": [...]}` — one block per registered node, control plane first. |
-| `GET /api/memory/history?window=&since=&node_id=` | GPU use, temperature, power and memory per node, up to an hour, in memory only. |
+| `GET /api/memory/history?window=&since=&node_id=` | GPU use, temperature, power, memory and fabric traffic per node, up to an hour, in memory only. |
 | `DELETE /api/memory/processes/{pid}?node=&force=` | End a GPU process on the node that has it. |
 | `GET /sse/metrics` | The same answer, streamed every 5s. |
 | `GET /sse/events/deployments` | Deployment events, including `deployment_sync` and `deployment_deleted`. |

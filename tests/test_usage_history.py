@@ -6,6 +6,8 @@ not report is ``None``, and a node that cannot be asked adds no reading.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -65,7 +67,7 @@ def _sample(sampler, service, monkeypatch, at):
 def test_a_reading_carries_what_the_node_reports_and_no_zeros(sampler, monkeypatch):
     service = Service(_stats(GB10, CARD))
     _sample(sampler, service, monkeypatch, 100.0)
-    assert service.includes == [["gpus", "memory"]]
+    assert service.includes == [["gpus", "memory", "fabric"]]
     shown = sampler.snapshot("n1")
     assert shown["available"] is True and shown["reason"] is None
     (reading,) = shown["series"]
@@ -168,3 +170,96 @@ def test_the_route_answers_for_every_node_or_one(monkeypatch):
             assert client.get("/api/memory/history?node_id=x").status_code == 404
     finally:
         usage_history.stop_sampler()
+
+
+def _port(tx, rx=0, net=0, up=True, hca="rocep1s0f1") -> pb.FabricPortStat:
+    port = pb.FabricPortStat(
+        hca=hca, netdev="enp1s0f1np1", is_up=up, net_tx_bytes=net, net_rx_bytes=0
+    )
+    if up:
+        port.speed_mbps = 200_000
+    if tx is not None:
+        port.rdma_tx_bytes, port.rdma_rx_bytes = tx, rx
+    return port
+
+
+def _fabric(*ports, uptime=0.0) -> pb.NodeStats:
+    stats = _stats()
+    stats.fabric.SetInParent()
+    stats.fabric.uptime_ms = int(uptime * 1000)
+    stats.fabric.ports.extend(ports)
+    return stats
+
+
+def test_a_ports_rate_adds_rdma_and_the_kernels_traffic(sampler, monkeypatch):
+    gb = 10**9
+    down = _port(0, up=False, hca="rocep1s0f0")
+    service = Service(
+        _fabric(_port(5 * gb), down, uptime=100),
+        _fabric(_port(11 * gb, gb, net=gb // 2), down, uptime=110),
+    )
+    first = _sample(sampler, service, monkeypatch, 0.0)
+    assert [(p["tx"], p["rx"]) for p in first.fabric] == [(None, None)]
+    # The second answer was asked for late; the node's own ten seconds count.
+    _sample(sampler, service, monkeypatch, 13.0)
+    # The port with no cable is not a line, and the raw counters stay inside.
+    (reading,) = sampler.snapshot("n1", since=0.0)["series"]
+    assert set(reading) == {"t", "memory_used", "memory_total", "gpus", "fabric"}
+    assert reading["fabric"] == [
+        {
+            "hca": "rocep1s0f1",
+            "netdev": "enp1s0f1np1",
+            "speed": 200.0,
+            "tx": 5.2,
+            "rx": 0.8,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "after, at",
+    [
+        # The RDMA count went back; the kernel's did, under more RDMA; the node
+        # rebooted; too long since the last reading; the count was not read.
+        (_fabric(_port(50, net=500), uptime=110), 10.0),
+        (_fabric(_port(9000, net=10), uptime=110), 10.0),
+        (_fabric(_port(9000, net=500), uptime=5), 10.0),
+        (_fabric(_port(9000, net=500), uptime=200), 100.0),
+        (_fabric(_port(None, net=500), uptime=110), 10.0),
+    ],
+)
+def test_a_rate_that_cannot_be_known_is_not_claimed(sampler, monkeypatch, after, at):
+    service = Service(_fabric(_port(100, net=400), uptime=100), after)
+    _sample(sampler, service, monkeypatch, 0.0)
+    assert _sample(sampler, service, monkeypatch, at).fabric[0]["tx"] is None
+
+
+def test_a_port_with_no_interface_carries_rdma_only():
+    def stats(sent, uptime):
+        port = pb.FabricPortStat(
+            hca="h", is_up=True, rdma_tx_bytes=sent, rdma_rx_bytes=0
+        )
+        return _fabric(port, uptime=uptime)
+
+    first = usage_history.reading_from(0.0, stats(0, 1))
+    second = usage_history.reading_from(10.0, stats(10**9, 2), first)
+    assert second.fabric[0]["tx"] == 8.0
+
+
+def test_an_older_agent_says_nothing_of_the_fabric(sampler, monkeypatch):
+    service = Service(_stats(GB10), _fabric())
+    assert _sample(sampler, service, monkeypatch, 0.0).fabric is None
+    # A node that looked and has no port with a link is an answer.
+    assert _sample(sampler, service, monkeypatch, 10.0).fabric == []
+
+
+def test_the_simulated_ports_carry_traffic():
+    sampler = usage_history.UsageSampler()
+    record = tools.node_registry.list_nodes()[0]
+    node = tools.node_stats._node_for(record)
+    resolve = tools.node_stats._services(None)
+    assert sampler.sample_node("n", node, resolve).fabric
+    time.sleep(0.05)
+    assert all(
+        p["tx"] is not None for p in sampler.sample_node("n", node, resolve).fabric
+    )

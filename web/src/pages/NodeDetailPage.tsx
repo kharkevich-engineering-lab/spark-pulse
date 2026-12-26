@@ -17,6 +17,8 @@ import { isSchedulable } from "@/lib/nodeRole";
 import { useQuery } from "@/hooks/useQuery";
 import { useNodeStats } from "@/hooks/useNodeStats";
 import { useUsageHistory } from "@/hooks/useUsageHistory";
+import { fabricSeries } from "@/lib/usageCharts";
+import { HealthHistoryChart } from "@/components/HealthHistoryChart";
 import { useSharedNodeHealth } from "@/hooks/useNodeHealth";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
@@ -119,6 +121,9 @@ function NodeReach({ node }: { node: ClusterNode }) {
     </Section>
   );
 }
+
+/** How far back the fabric's lines go, in seconds. */
+const FABRIC_WINDOW = 900;
 
 /** Whether new runs may be placed here. One switch, applied at once; the
  *  server's refusal (the last schedulable node cannot be switched off) is
@@ -233,6 +238,15 @@ export default function NodeDetailPage() {
   const node = nodes?.find((n) => n.id === id);
   const live: NodeStats | undefined = stats.nodes.find((s) => s.id === id);
   const canSetWiredLimit = !!helper?.units.some((u) => u.capabilities?.includes("action.set_gpu_wired_limit"));
+
+  const nodeUsage = usage.nodes.get(id);
+  const traffic = useMemo(
+    () =>
+      nodeUsage
+        ? fabricSeries({ ...nodeUsage, series: nodeUsage.series.filter((r) => r.t >= usage.now - FABRIC_WINDOW) }, usage.now, t)
+        : [],
+    [nodeUsage, usage.now, t],
+  );
 
   const layout = useMemo(() => {
     if (!live) return null;
@@ -349,7 +363,7 @@ export default function NodeDetailPage() {
         {/* Something wrong is read first; nothing wrong is a line at the side. */}
         {problems > 0 && findingsSection}
 
-        <NodeHistory stats={live} usage={usage.nodes.get(id)} now={usage.now} />
+        <NodeHistory stats={live} usage={nodeUsage} now={usage.now} />
         <ErrorLine>{usage.error}</ErrorLine>
 
         {/* PSI is Linux's; a Mac's pressure is in the strip above. */}
@@ -411,10 +425,13 @@ export default function NodeDetailPage() {
                   <NodeFabricPorts
                     node={fabric?.nodes.find((n) => n.node_id === node.id)}
                     plan={fabric?.plan?.nodes.find((n) => n.node_id === node.id)}
+                    usage={nodeUsage}
+                    now={usage.now}
                   />
                 ) : (
                   <Spinner size="sm" label={t("common.loading")} />
                 )}
+                {traffic.length > 0 && <HealthHistoryChart series={traffic} className="mt-4" />}
               </Section>
             )}
 

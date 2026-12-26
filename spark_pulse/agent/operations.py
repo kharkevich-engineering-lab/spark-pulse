@@ -410,7 +410,8 @@ class NodeOperations:
 
         ``include`` names the sections to read (``gpus``, ``memory``,
         ``buddy``, ``disks``, ``load``, ``proc_pressure``, ``stalls``); empty is
-        everything but the last two. A sampler that wants ``proc_pressure``
+        everything but the last two and ``fabric`` (each RoCE port's byte
+        counters), which are read only when named. A sampler that wants ``proc_pressure``
         alone makes the agent start no process. ``stalls`` asks the helper's
         eBPF probe for the last minute of reclaim and compaction stalls (#256);
         ``stall_event_ms`` is the length of a single stall that becomes a node

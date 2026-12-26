@@ -1775,8 +1775,8 @@ TOOLS: list[Tool] = [
     Tool(
         "get_usage_history",
         "Get GPU and memory use over the last hour",
-        "GPU utilization, temperature, power and memory in use for every node "
-        "(or one), sampled every 10 seconds from its agent. A figure a device "
+        "GPU utilization, temperature, power, memory in use and the traffic of "
+        "each RoCE port (Gbit/s, RDMA included) for every node (or one), sampled every 10 seconds from its agent. A figure a device "
         "does not report is null. A node that stopped answering keeps its "
         "readings and says why. Held in memory: empty after a control plane "
         "restart",

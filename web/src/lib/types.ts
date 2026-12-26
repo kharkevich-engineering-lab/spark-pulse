@@ -302,12 +302,23 @@ export interface GpuUsage {
   memory_total: number | null;
 }
 
+/** One RoCE port with a link: its speed and what it carries, in Gbit/s. */
+export interface FabricTraffic {
+  hca: string;
+  netdev: string;
+  speed: number | null;
+  tx: number | null;
+  rx: number | null;
+}
+
 /** One node at one instant (epoch seconds); its memory in megabytes. */
 export interface UsageReading {
   t: number;
   memory_used: number | null;
   memory_total: number | null;
   gpus: GpuUsage[];
+  /** Null from an agent that does not read the ports' counters. */
+  fabric?: FabricTraffic[] | null;
 }
 
 /** One node's last hour, and whether it is being read now. */
