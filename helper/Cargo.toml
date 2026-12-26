@@ -76,12 +76,6 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
-
-# For `examples/nvml_dump.rs` only: release's `panic = "abort"` would let one
-# panicking NVML call end the whole run, and the example records it instead.
-[profile.dump]
-inherits = "release"
+# Unwinds, on purpose: a probe that panics is detached (`src/ebpf/mod.rs`) and
+# an action that does is that action's failure, not the end of the unit.
 panic = "unwind"
-lto = false
-strip = false

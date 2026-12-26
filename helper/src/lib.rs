@@ -41,6 +41,16 @@ pub const INSTALLED_BINARY: &str = "/usr/local/lib/spark-pulse/spark-pulse-helpe
 /// `spark_pulse/agent/bundle.py`, which the bundle manifest records.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// Start a thread the process is no use without: a panic in it ends the
+/// process, and the service manager or the agent starts it again.
+pub(crate) fn vital(work: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(move || {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+            std::process::abort();
+        }
+    });
+}
+
 /// What `--version` prints.
 pub fn version_line() -> String {
     format!("spark-pulse-helper {VERSION}")

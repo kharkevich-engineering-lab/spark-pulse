@@ -876,7 +876,7 @@ fn prune(dir: &Path, keep: &str, previous: Option<&str>) {
 /// (its own restart is queued, `--no-block`, before this process exits).
 /// Detached, after the reply.
 pub fn schedule_restart() {
-    std::thread::spawn(|| {
+    crate::vital(|| {
         std::thread::sleep(Duration::from_millis(1000));
         let systemctl = if Path::new("/usr/bin/systemctl").exists() {
             "/usr/bin/systemctl"

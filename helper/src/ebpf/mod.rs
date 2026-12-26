@@ -458,7 +458,7 @@ impl ProbeSet {
         // The cgroup index is walked once before the first kill can need it.
         resolver.warm(Instant::now());
         let set = Arc::clone(self);
-        std::thread::spawn(move || {
+        crate::vital(move || {
             let mut epoll = Epoll::new(&fds);
             let mut seen = 0;
             loop {
