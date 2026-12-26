@@ -288,11 +288,28 @@ impl Hub {
             Err(std::sync::TryLockError::WouldBlock) => None,
         };
         if let Some(mut sources) = sources {
+            // One source that panics is that source not watching: the others
+            // are still read, and the answer says which one and that it broke.
+            let mut broken = Vec::new();
             for source in sources.iter_mut() {
-                self.ring.push(source.name(), source.poll());
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.poll())) {
+                    Ok(batch) => self.ring.push(source.name(), batch),
+                    Err(_) => {
+                        tracing::error!(source = source.name(), "reading host events panicked");
+                        broken.push(source.name().to_string());
+                    }
+                }
             }
-            *self.availability.lock().unwrap_or_else(|e| e.into_inner()) =
-                Self::availability_of(&sources);
+            let mut availability = Self::availability_of(&sources);
+            for name in broken {
+                availability.retain(|a| a.source != name);
+                availability.push(HostEventSource {
+                    source: name,
+                    state: SourceState::NotWatching as i32,
+                    reason: "reading it failed inside the agent; see the agent's log".into(),
+                });
+            }
+            *self.availability.lock().unwrap_or_else(|e| e.into_inner()) = availability;
         }
         let mut answer = self.ring.read(request);
         // Whoever polled, the answer says what the last poll left: a caller
@@ -735,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn a_source_that_panicked_once_is_still_polled() {
+    fn a_source_that_panics_stops_neither_the_others_nor_its_own_next_poll() {
         struct Shaky(u32);
         impl Source for Shaky {
             fn name(&self) -> &'static str {
@@ -749,18 +766,22 @@ mod tests {
                 batch(&[])
             }
             fn availability(&self) -> Option<Availability> {
-                Some(Availability {
-                    state: SourceState::Watching,
-                    reason: format!("polled {}", self.0),
-                })
+                Some(Availability::watching())
             }
         }
-        let hub = std::sync::Arc::new(Hub::with_sources(Ring::new(7), vec![Box::new(Shaky(0))]));
-        let first = hub.clone();
-        assert!(std::thread::spawn(move || first.poll(&ask(0, 7)))
-            .join()
-            .is_err());
-        assert_eq!(hub.poll(&ask(0, 7)).sources[0].reason, "polled 2");
+        let queue = Queue(Arc::new(Mutex::new(vec![batch(&["behind"])])));
+        let hub = Hub::with_sources(
+            Ring::with_epoch(10, 7),
+            vec![Box::new(Shaky(0)), Box::new(queue)],
+        );
+
+        let first = hub.poll(&ask(0, 7));
+        assert_eq!(kinds_of(&first), ["behind"]);
+        assert_eq!(first.sources[0].state, SourceState::NotWatching as i32);
+        assert!(!first.sources[0].reason.is_empty());
+
+        let second = hub.poll(&ask(0, 7));
+        assert_eq!(second.sources[0].state, SourceState::Watching as i32);
     }
 
     /// A scratch `serve` unit answering `PollEvents` from a script; returns the

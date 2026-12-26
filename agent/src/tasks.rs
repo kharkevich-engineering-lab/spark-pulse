@@ -64,6 +64,30 @@ mod tests {
         );
     }
 
+    /// Run in a process of its own, because the point is that it dies.
+    #[test]
+    fn a_panic_in_a_vital_task_ends_the_process() {
+        const CHILD: &str = "SPARK_PULSE_TEST_VITAL_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async {
+                let _ = vital("test", async { panic!("on purpose") }).await;
+            });
+            return;
+        }
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tasks::tests::a_panic_in_a_vital_task_ends_the_process",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap()
+            .status;
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(ended.signal(), Some(libc::SIGABRT), "{ended}");
+    }
+
     #[tokio::test]
     async fn a_vital_task_that_ends_ends_quietly() {
         vital("test", async {}).await.unwrap();
