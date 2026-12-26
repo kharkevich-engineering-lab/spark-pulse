@@ -272,6 +272,21 @@ describe("ConfirmModal", () => {
     expect(screen.getByRole("button", { name })).toHaveFocus();
   });
 
+  it("gives Enter only to the confirm on top", () => {
+    const under = vi.fn();
+    const over = vi.fn();
+    render(
+      <>
+        <ConfirmModal open onClose={vi.fn()} onConfirm={under} title="Stop" message="Stop it?" />
+        <ConfirmModal open onClose={vi.fn()} onConfirm={over} title="Anyway?" message="Sure?" />
+      </>,
+    );
+
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(over).toHaveBeenCalledTimes(1);
+    expect(under).not.toHaveBeenCalled();
+  });
+
   it("does not confirm on Enter pressed inside a text field", () => {
     const onConfirm = vi.fn();
     render(

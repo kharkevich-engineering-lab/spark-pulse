@@ -77,7 +77,9 @@ export function useSSEConnection(
   }, [onMessage, options.onResume]);
 
   const visible = usePageVisible();
-  const wasHiddenRef = useRef(false);
+  /** Whether this hook has had a stream open, so a tab that starts in the
+   *  background does not read everything twice when it is first looked at. */
+  const openedRef = useRef(false);
 
   const clearHeartbeat = useCallback(() => {
     if (heartbeatRef.current) {
@@ -262,7 +264,7 @@ export function useSSEConnection(
 
   useEffect(() => {
     if (!visible) {
-      wasHiddenRef.current = true;
+      updateConnection(url, { state: SSEConnectionState.DISCONNECTED, reconnect_attempts: 0 });
       return;
     }
     isMountedRef.current = true;
@@ -270,10 +272,8 @@ export function useSSEConnection(
     // the connection that was closed.
     retryCountRef.current = 0;
     connect();
-    if (wasHiddenRef.current) {
-      wasHiddenRef.current = false;
-      stableOnResume.current?.();
-    }
+    if (openedRef.current) stableOnResume.current?.();
+    openedRef.current = true;
 
     return () => {
       isMountedRef.current = false;
@@ -287,7 +287,7 @@ export function useSSEConnection(
       }
       clearHeartbeat();
     };
-  }, [url, connect, visible]);
+  }, [url, connect, visible, updateConnection]);
 
   // Return current status or defaults
   return (

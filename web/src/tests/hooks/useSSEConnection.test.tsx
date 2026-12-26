@@ -501,9 +501,12 @@ describe("useSSEConnection, in a tab nobody is looking at", () => {
 
   it("opens nothing for a tab that starts in the background", () => {
     visibility = "hidden";
-    renderHook(() => useSSEConnection("/sse/deployments", vi.fn()));
+    const onResume = vi.fn();
+    renderHook(() => useSSEConnection("/sse/deployments", vi.fn(), { onResume }));
     expect(FakeEventSource.instances).toHaveLength(0);
     show("visible");
     expect(FakeEventSource.instances).toHaveLength(1);
+    // Nothing was missed: the page read everything when it loaded.
+    expect(onResume).not.toHaveBeenCalled();
   });
 });

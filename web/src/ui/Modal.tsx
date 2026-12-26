@@ -44,7 +44,11 @@ const FOCUSABLE_SELECTOR =
 
 /** The dialogs that are up, the last opened on top. A key is for that one: a
  *  confirm over a form used to close both on one Escape. */
-const openDialogs: string[] = [];
+const openDialogs: HTMLElement[] = [];
+
+/** The Escape already answered. The dialog under a closing one is on top
+ *  before its own handler hears the same press. */
+let answeredEscape: KeyboardEvent | null = null;
 
 export function Modal({
   open,
@@ -84,24 +88,24 @@ export function Modal({
 
   useEffect(() => {
     if (!open) return;
-    openDialogs.push(titleId);
+    const el = modalRef.current;
+    if (!el) return;
+    openDialogs.push(el);
     return () => {
-      openDialogs.splice(openDialogs.indexOf(titleId), 1);
+      openDialogs.splice(openDialogs.indexOf(el), 1);
     };
-  }, [open, titleId]);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || openDialogs.at(-1) !== titleId) return;
-      // The dialog under this one is on top as soon as this one closes, which
-      // may be before its own handler hears the same press.
-      e.stopImmediatePropagation();
+      if (e.key !== "Escape" || e === answeredEscape || openDialogs.at(-1) !== modalRef.current) return;
+      answeredEscape = e;
       handleClose();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [open, handleClose, titleId]);
+  }, [open, handleClose]);
 
   // Trap Tab inside the dialog: nothing behind it should be reachable by
   // keyboard while it is up, and cycling off either end wraps rather than
@@ -109,7 +113,7 @@ export function Modal({
   useEffect(() => {
     if (!open) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key !== "Tab" || openDialogs.at(-1) !== titleId) return;
+      if (e.key !== "Tab" || openDialogs.at(-1) !== modalRef.current) return;
       const el = modalRef.current;
       if (!el) return;
       const focusables = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
@@ -129,7 +133,7 @@ export function Modal({
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [open, titleId]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -205,6 +209,7 @@ export function ConfirmModal({
 }: ConfirmModalProps) {
   const t = useT();
   const [confirming, setConfirming] = useState(false);
+  const frameRef = useRef<HTMLDivElement>(null);
   const label = confirmLabel ?? t("common.confirm");
 
   const handleConfirm = async () => {
@@ -222,7 +227,8 @@ export function ConfirmModal({
   useEffect(() => {
     if (!open) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Enter" && !confirming && !ownsEnter(e.target)) {
+      const onTop = frameRef.current?.contains(openDialogs.at(-1) ?? null);
+      if (e.key === "Enter" && onTop && !confirming && !ownsEnter(e.target)) {
         e.preventDefault();
         handleConfirm();
       }
@@ -232,7 +238,7 @@ export function ConfirmModal({
   }, [open, confirming, onConfirm]);
 
   return (
-    <div data-confirm-modal="true">
+    <div ref={frameRef} data-confirm-modal="true">
       <Modal
         open={open}
         onClose={() => !confirming && onClose()}

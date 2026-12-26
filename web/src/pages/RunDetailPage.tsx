@@ -34,6 +34,7 @@ import {
 import { EventType, eventFromFrame, latestPullProgress, mergeEvents } from "@/lib/operations";
 import type { DeploymentEvent } from "@/lib/operations";
 import { benchmarkKind, cn, formatSize } from "@/lib/utils";
+import { usePageVisible } from "@/hooks/usePageVisible";
 import { useQuery } from "@/hooks/useQuery";
 import { useDeployments, isLiveRun } from "@/hooks/useDeployments";
 import {
@@ -255,28 +256,41 @@ export default function RunDetailPage() {
   }, [events, history, id]);
   const hostEvents = useMemo(() => timeline.events.filter((e) => HOST_EVENT_TYPES.has(e.event_type)), [timeline]);
 
-  // ── The log stream, for as long as the page is open ──────────────────────
+  // ── The log stream, for as long as the page is open and looked at ────────
   const [logs, setLogs] = useState<string[]>([]);
   const [streaming, setStreaming] = useState(true);
   const logRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
+  const visible = usePageVisible();
+  /** The run whose log is complete, so there is nothing to reopen. */
+  const endedRef = useRef<string | null>(null);
   useEffect(() => {
+    endedRef.current = null;
     setLogs([]);
     setStreaming(true);
     pinnedRef.current = true;
+  }, [id]);
+  useEffect(() => {
+    if (!visible || endedRef.current === id) return;
+    // A stream starts with the log so far, so its first line replaces what an
+    // earlier one left here rather than following it.
+    let first = true;
     const stop = connectLogStream(id, (event, data) => {
       if (event === "log") {
-        setLogs((prev) => [...prev.slice(-(LOG_LINES - 1)), (data as { text: string }).text]);
+        const fresh = first;
+        first = false;
+        setLogs((prev) => fresh ? [(data as { text: string }).text] : [...prev.slice(-(LOG_LINES - 1)), (data as { text: string }).text]);
       } else if (event === "status") {
         refetch();
         loadDetail(id);
       } else if (event === "end") {
         // The run is no longer serving; the connection has closed itself.
+        endedRef.current = id;
         setStreaming(false);
       }
     });
     return () => stop?.();
-  }, [id, refetch, loadDetail]);
+  }, [id, visible, refetch, loadDetail]);
   // Follow the tail only while the reader is at the bottom.
   useEffect(() => {
     const el = logRef.current;
