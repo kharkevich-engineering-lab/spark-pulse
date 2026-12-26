@@ -1051,6 +1051,10 @@ def _searchable(row: NodeEventRow) -> str:
     return " ".join(part for part in parts if part).lower()
 
 
+def _holds(text: str, words: list[str]) -> bool:
+    return all(word in text for word in words)
+
+
 def history(
     node_id: str,
     limit: int = DEFAULT_LIMIT,
@@ -1077,33 +1081,35 @@ def history(
         kept = [NodeEventRow.node_id == node_id]
         if kind:
             kept.append(NodeEventRow.kind == kind)
+        newest_first = (
+            select(NodeEventRow).where(*kept).order_by(NodeEventRow.id.desc())
+        )
         if words:
             # Read and matched here: retention holds a node to about a thousand
             # rows, and the detail is JSON that SQL would match by its quoting.
-            stored = db.execute(select(NodeEventRow).where(*kept)).scalars()
-            texts = {row.id: _searchable(row) for row in stored}
-            kept.append(
-                NodeEventRow.id.in_(
-                    [i for i, text in texts.items() if all(w in text for w in words)]
-                )
-            )
-        total, oldest = db.execute(
-            select(func.count(), func.min(NodeEventRow.id)).where(*kept)
-        ).one()
-        offset = 0
-        page = select(NodeEventRow).where(*kept)
-        if before_id is not None:
-            page = page.where(NodeEventRow.id < int(before_id))
-            offset = db.execute(
-                select(func.count())
-                .select_from(NodeEventRow)
-                .where(*kept, NodeEventRow.id >= int(before_id))
-            ).scalar_one()
-        rows = (
-            db.execute(page.order_by(NodeEventRow.id.desc()).limit(capped + 1))
-            .scalars()
-            .all()
-        )
+            matching = [
+                row
+                for row in db.execute(newest_first).scalars()
+                if _holds(_searchable(row), words)
+            ]
+            total = len(matching)
+            oldest = matching[-1].id if matching else None
+            rows = [r for r in matching if before_id is None or r.id < before_id]
+            offset = total - len(rows)
+            rows = rows[: capped + 1]
+        else:
+            total, oldest = db.execute(
+                select(func.count(), func.min(NodeEventRow.id)).where(*kept)
+            ).one()
+            offset = 0
+            if before_id is not None:
+                newest_first = newest_first.where(NodeEventRow.id < int(before_id))
+                offset = db.execute(
+                    select(func.count())
+                    .select_from(NodeEventRow)
+                    .where(*kept, NodeEventRow.id >= int(before_id))
+                ).scalar_one()
+            rows = db.execute(newest_first.limit(capped + 1)).scalars().all()
         more = len(rows) > capped
         rows = rows[:capped]
         frames = [frame_of(r) for r in rows]

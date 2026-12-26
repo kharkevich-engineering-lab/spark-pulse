@@ -317,7 +317,7 @@ describe("NodeEvents", () => {
     expect(await screen.findByText("1–2 of 5")).toBeInTheDocument();
   });
 
-  it("keeps what is shown and says so when a page cannot be read", async () => {
+  it("keeps what is shown when a page cannot be read, and can ask again", async () => {
     paged();
     renderList();
     await screen.findByText("1–2 of 5");
@@ -325,6 +325,10 @@ describe("NodeEvents", () => {
     await userEvent.click(button("Older"));
     expect(await screen.findByText("boom")).toBeInTheDocument();
     expect(shownRows()).toEqual(["p5", "p4"]);
+    paged();
+    await userEvent.click(button("Older"));
+    expect(await screen.findByText("3–4 of 5")).toBeInTheDocument();
+    expect(screen.queryByText("boom")).not.toBeInTheDocument();
   });
 
   it("drops an answer that arrives after the node changed", async () => {

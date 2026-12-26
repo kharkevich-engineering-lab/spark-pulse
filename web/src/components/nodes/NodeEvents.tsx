@@ -300,7 +300,8 @@ function EventList({ nodeId }: { nodeId: string }) {
             ? () => setPlace({ q, cursors: [...cursors, older] })
             : null
         }
-        busy={shown.place !== place}
+        // A page that failed can be asked for again.
+        busy={shown.place !== place && !error}
       />
     </div>
   );
