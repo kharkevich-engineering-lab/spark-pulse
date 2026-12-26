@@ -77,12 +77,20 @@ Measured on the Spark kernels 6.17.0-1021-nvidia and 7.0.0-1019-nvidia ([eBPF on
 - **Lockdown.** Secure Boot with lockdown *integrity* allows every probe here. Lockdown blocks only `bpf_probe_write_user`, which none of them uses.
 - **Not usable.** `fexit` on `ib_umem_get` (module BTF carries no function entries) and `__mlx5_ib_reg_user_mr` (inlined).
 
+## The fabric's traffic
+
+With `fabric` in `GetNodeStats.include` the agent reads each RoCE port's cumulative byte counters from sysfs (`facts.rs`, `fabric_stats`): no root, no process, about 1 ms a file.
+
+RDMA bypasses the network stack, so the interface's `statistics/tx_bytes` does not see it, and the HCA's `port_xmit_data` counts RDMA only, in 4-byte words. The port's traffic is the sum. Measured on a Spark under load (2026-12-26): over two seconds `port_xmit_data` × 4 grew by 899.9 MB and the driver's own `tx_vport_rdma_unicast_bytes` by 900.3 MB, while the interface's counter hardly moved. Both PCIe halves of one ConnectX port are devices of their own, and their traffic on the one cable adds up.
+
+The control plane differences the counters every ten seconds into Gbit/s. A counter that went backwards, a silence, or a count that could not be read is an unknown rate, never zero. An agent older than the field sends no `fabric`, and the page asks for its update.
+
 ## Where it is kept
 
 | Reading | Kept | Lost on |
 |---|---|---|
 | Every other GPU reading (NVML or `nvidia-smi`) | not kept: read live by `/api/memory` and `/sse/metrics` | nothing to lose |
-| GPU use, temperature, power and memory over time | in memory, 360 readings per node every 10 s (one hour), read by `GET /api/memory/history` (MCP `get_usage_history`) | a control-plane restart |
+| GPU use, temperature, power, memory and fabric traffic over time | in memory, 360 readings per node every 10 s (one hour), read by `GET /api/memory/history` (MCP `get_usage_history`) | a control-plane restart |
 | Memory pressure, vmstat counters, stall series | in memory, 720 readings per node every 5 s (one hour), read by `GET /api/nodes/{id}/signals` (MCP `get_node_signals`) | a control-plane restart (the page says when its window began) |
 | Host events (`gpu.xid`, `gpu.throttle`, `mem.oom_kill`, `mem.reclaim_stall`, `net.rdma_reg_mr_failed`) | the `node_events` table, 1000 rows per node and 30 days, read by `GET /api/nodes/{id}/events` (MCP `get_node_events`) | nothing; agent, helper and control-plane restarts neither lose nor repeat them, and a loss before they were read is stored as a gap |
 | Events attributed to a run | that run's event timeline, 1000 per run and 30 days | the run's record being deleted |

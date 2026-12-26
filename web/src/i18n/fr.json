@@ -1322,7 +1322,17 @@
     "showPlan": "Adresses prévues pour {name}",
     "applyFailed": "L'application a échoué",
     "readFailed": "Impossible de lire le fabric",
-    "about": "À propos du fabric"
+    "about": "À propos du fabric",
+    "switch": "Commutateur",
+    "linkUp": "Lien actif",
+    "linkDown": "Pas de lien",
+    "gbps": "{rate} Gbit/s",
+    "gbpsUnit": "Gbit/s",
+    "fromTo": "{from} vers {to} : {rate}",
+    "portTraffic": "↑ {tx} ↓ {rx} Gbit/s",
+    "trafficOldAgent": "L'agent de ce nœud ne rapporte pas le trafic ; mettez-le à jour.",
+    "sent": "Fabric, envoyé",
+    "received": "Fabric, reçu"
   },
   "runs": {
     "heading": "Exécutions",

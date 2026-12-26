@@ -32,7 +32,7 @@ use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
 
-use crate::proto::{NetworkInterface, NodeFacts, RoceLink};
+use crate::proto::{FabricPortStat, FabricStats, NetworkInterface, NodeFacts, RoceLink};
 
 /// The agent's version, which is *spark-pulse's* version, stamped in at build
 /// time from `pyproject.toml`.
@@ -668,12 +668,7 @@ pub fn roce_links() -> Vec<RoceLink> {
     names.sort();
     for hca in names {
         let base = Path::new("/sys/class/infiniband").join(&hca);
-        let netdev = fs::read_dir(base.join("device/net"))
-            .ok()
-            .and_then(|mut entries| entries.next())
-            .and_then(|entry| entry.ok())
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let netdev = netdev_of(&base);
         let state = read_trimmed(base.join("ports/1/state")).unwrap_or_default();
         links.push(RoceLink {
             hca,
@@ -682,6 +677,68 @@ pub fn roce_links() -> Vec<RoceLink> {
         });
     }
     links
+}
+
+/// The interface a RoCE device drives, or empty.
+fn netdev_of(hca: &Path) -> String {
+    fs::read_dir(hca.join("device/net"))
+        .ok()
+        .and_then(|mut entries| entries.next())
+        .and_then(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// What every RoCE port has carried, from sysfs under `class` (`/sys/class`).
+///
+/// The HCA counts RDMA in 4-byte words (`port_xmit_data`), and the interface's
+/// own counters see only what went through the network stack, so both are read.
+pub fn fabric_stats(class: &Path) -> FabricStats {
+    let count = |path: std::path::PathBuf| read_trimmed(path).and_then(|t| t.parse::<u64>().ok());
+    let mut names: Vec<String> = fs::read_dir(class.join("infiniband"))
+        .map(|devices| {
+            devices
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    let ports = names
+        .into_iter()
+        .map(|hca| {
+            let base = class.join("infiniband").join(&hca);
+            let netdev = netdev_of(&base);
+            let words = |name: &str| {
+                count(base.join("ports/1/counters").join(name)).and_then(|n| n.checked_mul(4))
+            };
+            let net = class.join("net").join(&netdev);
+            // An interface that has no name has no counters to read.
+            let bytes = |name: &str| {
+                (!netdev.is_empty())
+                    .then(|| count(net.join("statistics").join(name)))
+                    .flatten()
+            };
+            FabricPortStat {
+                is_up: port_is_active(
+                    &read_trimmed(base.join("ports/1/state")).unwrap_or_default(),
+                ),
+                // `-1` on a port with no link, which is not a speed.
+                speed_mbps: (!netdev.is_empty())
+                    .then(|| read_trimmed(net.join("speed")))
+                    .flatten()
+                    .and_then(|t| t.parse().ok())
+                    .filter(|speed| *speed > 0),
+                rdma_tx_bytes: words("port_xmit_data"),
+                rdma_rx_bytes: words("port_rcv_data"),
+                net_tx_bytes: bytes("tx_bytes"),
+                net_rx_bytes: bytes("rx_bytes"),
+                hca,
+                netdev,
+            }
+        })
+        .collect();
+    FabricStats { ports }
 }
 
 /// `4: ACTIVE` is up; everything else (`1: DOWN`, `2: INIT`, empty) is not.

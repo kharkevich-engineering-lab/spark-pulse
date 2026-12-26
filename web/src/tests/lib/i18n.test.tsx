@@ -80,6 +80,9 @@ describe("the dictionaries", () => {
     // "Normal" is the same word in French.
     "nodesPage.thermalNominal",
     "nodesPage.minutes",
+    "fabric.gbps",
+    "fabric.gbpsUnit",
+    "fabric.portTraffic",
     "nodesPage.tabGpu",
     "nodesPage.reachHub",
     "nodesPage.gpu",

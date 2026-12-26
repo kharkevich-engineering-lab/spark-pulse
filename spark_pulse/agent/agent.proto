@@ -535,7 +535,8 @@ message GetNodeStats {
   // `buddy`, `disks`, `load` and `proc_pressure` (PSI and the vmstat
   // counters). Empty means what the call always returned, which does not
   // include `proc_pressure`: that is read, and its failures reported, only
-  // when named. A sampler that wants only the cheap /proc files names them
+  // when named, and so is `fabric` (each RoCE port's byte counters, from
+  // sysfs). A sampler that wants only the cheap /proc files names them
   // and the agent starts no process for it.
   repeated string include = 1;
   // With `stalls` in `include`: a single reclaim or compaction stall at least
@@ -962,6 +963,29 @@ message NodeStats {
   // `gpus`: 0 nominal, 1 fair, 2 serious, 3 critical. macOS gives a program
   // that is not root no temperature. Absent elsewhere.
   optional uint32 thermal_state = 17;
+  // What each RoCE port has carried. Read only when `fabric` is named in
+  // `include`. Absent from an agent older than the field; present and empty on a
+  // node with no RoCE port.
+  FabricStats fabric = 18;
+}
+
+message FabricStats {
+  repeated FabricPortStat ports = 1;
+}
+
+// One RoCE port. The byte counts are cumulative since the driver loaded. RDMA
+// bypasses the network stack, so the interface's own counters do not see it and
+// the port's traffic is the sum of the two pairs. A count that could not be read
+// is absent.
+message FabricPortStat {
+  string hca = 1;
+  string netdev = 2;
+  bool is_up = 3;
+  optional uint32 speed_mbps = 4;
+  optional uint64 rdma_tx_bytes = 5;
+  optional uint64 rdma_rx_bytes = 6;
+  optional uint64 net_tx_bytes = 7;
+  optional uint64 net_rx_bytes = 8;
 }
 
 message HubSpace {

@@ -16,6 +16,10 @@ make an agent read the GPU: on a node without the NVML sensor that starts
   ones it had. ``now`` in the answer is what lets a page show the silence since.
 * **A reading a device does not have is ``None``.** A GB10 has no memory of its
   own to report, and a Mac no temperature.
+* **A port's rate is differenced from its byte counters.** RDMA bypasses the
+  network stack, so the HCA's count and the interface's are added; when either is
+  unread, the total is unknown rather than half of it. A counter that went
+  backwards (a reboot), or a silence, gives no rate for that interval.
 * In memory only: a restart empties it, and ``started_at`` says when it began.
 
 Real-only, like :mod:`host_signals`: it reaches every node through the switch.
@@ -41,7 +45,7 @@ SAMPLE_INTERVAL_SECONDS = 10.0
 RING_SIZE = 360
 
 #: The sections of ``GetNodeStats`` this sampler asks for.
-INCLUDE = ("gpus", "memory")
+INCLUDE = ("gpus", "memory", "fabric")
 
 MIB = 1024 * 1024
 
@@ -55,6 +59,16 @@ class UsageReading:
     memory_used: int | None = None
     memory_total: int | None = None
     gpus: list[dict[str, Any]] = field(default_factory=list)
+    #: The RoCE ports with a link, with their rates in Gbit/s. ``None`` from an
+    #: agent that does not read them.
+    fabric: list[dict[str, Any]] | None = None
+    #: Each port's cumulative ``(sent, received)`` bytes, for the next rate.
+    counters: dict[str, tuple[int | None, int | None]] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data.pop("counters")
+        return data
 
 
 def _gpu(stat: Any) -> dict[str, Any]:
@@ -71,17 +85,61 @@ def _gpu(stat: Any) -> dict[str, Any]:
     }
 
 
-def reading_from(t: float, stats: Any) -> UsageReading:
-    """Build a reading from one node's answer."""
+def _carried(port: Any, way: str) -> int | None:
+    """Everything a port has sent (``tx``) or received (``rx``), in bytes."""
+    names = (f"rdma_{way}_bytes", f"net_{way}_bytes")
+    if not all(port.HasField(name) for name in names):
+        return None
+    return sum(int(getattr(port, name)) for name in names)
+
+
+def _gbps(before: int | None, now: int | None, dt: float) -> float | None:
+    if before is None or now is None or now < before or dt <= 0:
+        return None
+    return round((now - before) * 8 / dt / 1e9, 3)
+
+
+def reading_from(
+    t: float,
+    stats: Any,
+    previous: UsageReading | None = None,
+    max_gap: float = host_signals.GAP_FACTOR * SAMPLE_INTERVAL_SECONDS,
+) -> UsageReading:
+    """Build a reading from one node's answer and the reading before it."""
     used = total = None
     if stats.HasField("memory") and stats.memory.total_bytes > 0:
         used = int(stats.memory.used_bytes // MIB)
         total = int(stats.memory.total_bytes // MIB)
+    fabric = None
+    counters = {}
+    if stats.HasField("fabric"):
+        dt = t - previous.t if previous is not None else 0.0
+        before = previous.counters if previous is not None and dt <= max_gap else {}
+        fabric = []
+        for port in stats.fabric.ports:
+            sent, received = _carried(port, "tx"), _carried(port, "rx")
+            counters[port.hca] = (sent, received)
+            if not port.is_up:
+                continue
+            old = before.get(port.hca, (None, None))
+            fabric.append(
+                {
+                    "hca": port.hca,
+                    "netdev": port.netdev,
+                    "speed": (
+                        port.speed_mbps / 1000 if port.HasField("speed_mbps") else None
+                    ),
+                    "tx": _gbps(old[0], sent, dt),
+                    "rx": _gbps(old[1], received, dt),
+                }
+            )
     return UsageReading(
         t=t,
         memory_used=used,
         memory_total=total,
         gpus=[_gpu(gpu) for gpu in stats.gpus],
+        fabric=fabric,
+        counters=counters,
     )
 
 
@@ -126,13 +184,18 @@ class UsageSampler(host_signals.SignalSampler):
             logger.debug("usage history: %s not asked: %s", node_id, exc)
             self._set_status(node_id, (host_signals.REASON_UNREACHABLE, str(exc)[:200]))
             return None
-        reading = reading_from(issued, stats)
+        with self._lock:
+            ring = self._rings.setdefault(node_id, deque(maxlen=self._ring_size))
+            previous = ring[-1] if ring else None
+        # One call per node is in flight at a time, so nothing else appends.
+        reading = reading_from(
+            issued, stats, previous, host_signals.GAP_FACTOR * self._interval
+        )
         self._set_status(node_id, _unread(stats, reading))
-        if reading.memory_total is None and not reading.gpus:
+        if reading.memory_total is None and not (reading.gpus or reading.fabric):
             # It answered and had nothing to say: no point to draw.
             return None
         with self._lock:
-            ring = self._rings.setdefault(node_id, deque(maxlen=self._ring_size))
             ring.append(reading)
         return reading
 
@@ -160,7 +223,7 @@ class UsageSampler(host_signals.SignalSampler):
             "available": reason is None,
             "reason": reason,
             "detail": detail,
-            "series": [asdict(r) for r in readings],
+            "series": [r.to_dict() for r in readings],
         }
 
 

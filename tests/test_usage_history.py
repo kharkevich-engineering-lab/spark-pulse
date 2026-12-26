@@ -65,7 +65,7 @@ def _sample(sampler, service, monkeypatch, at):
 def test_a_reading_carries_what_the_node_reports_and_no_zeros(sampler, monkeypatch):
     service = Service(_stats(GB10, CARD))
     _sample(sampler, service, monkeypatch, 100.0)
-    assert service.includes == [["gpus", "memory"]]
+    assert service.includes == [["gpus", "memory", "fabric"]]
     shown = sampler.snapshot("n1")
     assert shown["available"] is True and shown["reason"] is None
     (reading,) = shown["series"]
@@ -168,3 +168,78 @@ def test_the_route_answers_for_every_node_or_one(monkeypatch):
             assert client.get("/api/memory/history?node_id=x").status_code == 404
     finally:
         usage_history.stop_sampler()
+
+
+def _port(tx, rx=0, net=0, up=True, hca="rocep1s0f1") -> pb.FabricPortStat:
+    port = pb.FabricPortStat(
+        hca=hca, netdev="enp1s0f1np1", is_up=up, net_tx_bytes=net, net_rx_bytes=0
+    )
+    if up:
+        port.speed_mbps = 200_000
+    if tx is not None:
+        port.rdma_tx_bytes, port.rdma_rx_bytes = tx, rx
+    return port
+
+
+def _fabric(*ports) -> pb.NodeStats:
+    stats = _stats()
+    stats.fabric.SetInParent()
+    stats.fabric.ports.extend(ports)
+    return stats
+
+
+def test_a_ports_rate_adds_rdma_and_the_kernels_traffic(sampler, monkeypatch):
+    gb = 10**9
+    down = _port(0, up=False, hca="rocep1s0f0")
+    service = Service(
+        _fabric(_port(5 * gb), down), _fabric(_port(11 * gb, gb, net=gb // 2), down)
+    )
+    first = _sample(sampler, service, monkeypatch, 0.0)
+    assert [(p["tx"], p["rx"]) for p in first.fabric] == [(None, None)]
+    _sample(sampler, service, monkeypatch, 10.0)
+    # The port with no cable is not a line, and the raw counters stay inside.
+    (reading,) = sampler.snapshot("n1", since=0.0)["series"]
+    assert "counters" not in reading
+    assert reading["fabric"] == [
+        {
+            "hca": "rocep1s0f1",
+            "netdev": "enp1s0f1np1",
+            "speed": 200.0,
+            "tx": 5.2,
+            "rx": 0.8,
+        }
+    ]
+
+
+def test_no_rate_across_a_reboot_a_silence_or_an_unread_counter(sampler, monkeypatch):
+    service = Service(
+        _fabric(_port(100)),
+        _fabric(_port(50)),
+        _fabric(_port(10**9)),
+        _fabric(_port(None)),
+    )
+    rates = [
+        _sample(sampler, service, monkeypatch, at).fabric[0]["tx"]
+        for at in (0.0, 10.0, 100.0, 110.0)
+    ]
+    assert rates == [None, None, None, None]
+
+
+def test_an_older_agent_says_nothing_of_the_fabric(sampler, monkeypatch):
+    service = Service(_stats(GB10), _fabric())
+    assert _sample(sampler, service, monkeypatch, 0.0).fabric is None
+    # A node that looked and has no port with a link is an answer.
+    assert _sample(sampler, service, monkeypatch, 10.0).fabric == []
+
+
+def test_the_simulated_ports_carry_traffic(monkeypatch):
+    sampler = usage_history.UsageSampler()
+    record = tools.node_registry.list_nodes()[0]
+    node = tools.node_stats._node_for(record)
+    resolve = tools.node_stats._services(None)
+    assert sampler.sample_node("n", node, resolve).fabric
+    before = host_signals._now()
+    monkeypatch.setattr(host_signals, "_now", lambda: before + 1)
+    assert all(
+        p["tx"] is not None for p in sampler.sample_node("n", node, resolve).fabric
+    )

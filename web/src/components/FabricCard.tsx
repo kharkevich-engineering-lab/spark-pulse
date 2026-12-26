@@ -13,6 +13,9 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, Cable, CheckCircle2, RefreshCw } from "lucide-react";
 import { applyFabric, fetchFabric } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { fabricLinks, formatGbps, liveTraffic } from "@/lib/fabricLinks";
+import { useUsageHistory } from "@/hooks/useUsageHistory";
+import { FabricLinks } from "@/components/FabricLinks";
 import {
   Button,
   ErrorLine,
@@ -32,6 +35,7 @@ import type {
   FabricNodePlan,
   FabricNodeStatus,
   FabricResponse,
+  NodeUsage,
 } from "@/lib/types";
 
 /** The fabric's four words in the one node vocabulary. `proposed` is a warning
@@ -246,11 +250,17 @@ function ApplyDialog({ plan, onClose, onApplied }: ApplyDialogProps) {
 export function NodeFabricPorts({
   node,
   plan,
+  usage,
+  now = 0,
 }: {
   node?: FabricNode;
   plan?: FabricNodePlan;
+  /** What the ports carry, and the control plane's clock it was read by. */
+  usage?: NodeUsage;
+  now?: number;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const traffic = liveTraffic(usage, now);
   if (!node || !node.reported) {
     return <p className="text-[13px] text-muted">{t("fleet.fabricNone")}</p>;
   }
@@ -278,9 +288,18 @@ export function NodeFabricPorts({
             <span className="text-muted">
               {t("fleet.labelMtu")} {p.mtu || "—"}
             </span>
+            {traffic && (
+              <span className="tabular-nums" data-testid={`fabric-traffic-${p.netdev}`}>
+                {t("fabric.portTraffic", {
+                  tx: formatGbps(traffic.get(p.netdev)?.tx, language),
+                  rx: formatGbps(traffic.get(p.netdev)?.rx, language),
+                })}
+              </span>
+            )}
           </div>
         );
       })}
+      {traffic === null && <p className="py-1.5 text-[12.5px] text-muted">{t("fabric.trafficOldAgent")}</p>}
     </div>
   );
 }
@@ -291,6 +310,8 @@ export default function FabricCard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [configuring, setConfiguring] = useState(false);
+  // The last minute: what the ports are carrying now.
+  const usage = useUsageHistory(60);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -375,6 +396,7 @@ export default function FabricCard() {
               ))}
             </ul>
           )}
+          <FabricLinks links={fabricLinks(plan, data.nodes)} usage={usage.nodes} now={usage.now} />
           {/* Rows, not a table: a node's ports are a short list under its name,
               which reads the same at 1280 and at 390 — the five-column table
               this replaced could only be scrolled sideways on a phone. */}
@@ -407,7 +429,7 @@ export default function FabricCard() {
                       <span className="text-[13px] text-warn">{t("fabric.noWired")}</span>
                     )}
                   </div>
-                  <NodeFabricPorts node={node} plan={nodePlan} />
+                  <NodeFabricPorts node={node} plan={nodePlan} usage={usage.nodes.get(node.node_id)} now={usage.now} />
                 </div>
               );
             })}

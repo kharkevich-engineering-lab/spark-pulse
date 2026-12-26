@@ -1322,7 +1322,17 @@
     "showPlan": "Planned addresses for {name}",
     "applyFailed": "The apply failed",
     "readFailed": "Could not read the fabric",
-    "about": "About the fabric"
+    "about": "About the fabric",
+    "switch": "Switch",
+    "linkUp": "Link up",
+    "linkDown": "No link",
+    "gbps": "{rate} Gbit/s",
+    "gbpsUnit": "Gbit/s",
+    "fromTo": "{from} to {to}: {rate}",
+    "portTraffic": "↑ {tx} ↓ {rx} Gbit/s",
+    "trafficOldAgent": "This node's agent does not report traffic; update it.",
+    "sent": "Fabric, sent",
+    "received": "Fabric, received"
   },
   "runs": {
     "heading": "Runs",

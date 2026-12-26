@@ -37,6 +37,10 @@ The node page's **History** section draws GPU utilization, temperature, power an
 
 A stretch with no reading is shaded, never bridged. A node that stopped answering keeps its lines, the silence since is shaded, and the figure above the line is a dash. A figure the device doesn't report has no chart: a Mac has no temperature, and a GB10 has no GPU memory of its own. The same series is `GET /api/memory/history`.
 
+### Fabric traffic
+
+**Nodes** draws the cable between each pair of nodes, or from each node to a switch, with the Gbit/s each way: green when it is up and configured, dashed when it has no link or the plan is not applied. The node page's **Fabric ports** adds each port's rate and 15 minutes of what the node sent and received. The rates include RDMA, which `ip -s link` and most network monitors do not show. They need this version's agent on the node.
+
 ### Clocks, throttling and ECC
 
 Where the NVML sensor answers (`spark-pulse-helper gpu-sensor`, run by the agent as its own user, so it needs the helper binary but not its root services), each GPU in `/api/memory` also carries its graphics, SM, video and memory clocks against their maxima (MHz), the performance state, `throttle_reasons`, ECC counters, the energy counter, the PCIe link and the driver and CUDA versions. Each node block says which reader answered in `gpu_source`: `nvml`, `nvidia-smi` (the fallback, which reads none of these) or `none`. A field the device does not support is `null`. A GB10 has no memory clock, no ECC and no meaningful PCIe link, so the node page's **GPU** section shows no row for them, and never "0 MHz".

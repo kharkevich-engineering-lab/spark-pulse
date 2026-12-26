@@ -737,7 +737,27 @@ class MockDockerService(DockerService):
                 stats.vm_counters.clear()
         if "stalls" in include:
             self._simulated_stalls(stats, profile)
+        if "fabric" in include:
+            self._simulated_fabric(stats, profile)
         return stats
+
+    def _simulated_fabric(self, stats: Any, profile: Any) -> None:
+        """Each port's counters, moving on the ones with a cable: a little
+        over 5 Gbit/s of RDMA, and next to nothing through the kernel."""
+        from spark_pulse.mock import node_checks
+
+        stats.fabric.SetInParent()
+        links, _ = node_checks._fabric_messages(node_checks.host_for(profile))
+        elapsed = time.time() - _SIMULATION_STARTED
+        for link in links:
+            port = stats.fabric.ports.add(
+                hca=link.hca, netdev=link.netdev, is_up=link.is_up
+            )
+            if link.is_up:
+                port.speed_mbps = 200_000
+            carried = int(elapsed * 660_000_000) if link.is_up else 0
+            port.rdma_tx_bytes = port.rdma_rx_bytes = carried
+            port.net_tx_bytes = port.net_rx_bytes = carried // 100_000
 
     def _mac_stats(self, profile: Any, include: Sequence[str]) -> Any:
         """A Mac's stats, as ``read_metal`` and ``mac_pressure`` report them:

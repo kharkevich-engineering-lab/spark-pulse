@@ -263,6 +263,10 @@ pub fn collect(include: &[String]) -> NodeStats {
         } else {
             None
         },
+        fabric: include
+            .iter()
+            .any(|s| s == "fabric")
+            .then(|| crate::facts::fabric_stats(std::path::Path::new("/sys/class"))),
         hub: if wants(include, "hub") {
             hub_space()
         } else {
