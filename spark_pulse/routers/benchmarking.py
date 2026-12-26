@@ -14,7 +14,6 @@ router = APIRouter(prefix="/api/benchmarks", tags=["benchmarking"])
 #: gone. They can delete it once it has stopped, including by failing. One a
 #: restart cut short is marked failed by the benchmark sweeper, so it is never
 #: stuck here.
-_ACTIVE_STATUSES = frozenset({"running", "queued", "pending"})
 
 
 class RunBenchmarkRequest(BaseModel):
@@ -115,7 +114,7 @@ def delete_benchmark(benchmark_id: str) -> dict:
     if record is None:
         raise HTTPException(status_code=404, detail="Benchmark not found")
     status = str(record.get("status") or "")
-    if status in _ACTIVE_STATUSES:
+    if status in tools.benchmarking.ACTIVE_STATUSES:
         raise HTTPException(
             status_code=409,
             detail=(

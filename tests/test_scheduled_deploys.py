@@ -644,6 +644,24 @@ class TestCancellingWhileTheRunIsBeingCreated:
         assert "already being created" in response.json()["detail"]
         assert scheduled_deploys.get(entry["id"])["status"] == "deploying"
 
+    def test_a_second_cancel_is_told_cancelled_and_not_being_created(self, monkeypatch):
+        entry = scheduled_deploys.schedule(
+            model=ABSENT, download_job_id="job1", request={"recipe_id": RECIPE}
+        )
+        update = scheduled_deploys.update
+        raced = []
+
+        def racing(table):
+            # The other request lands between this one's read and its write.
+            if not raced:
+                raced.append(True)
+                scheduled_deploys.cancel(entry["id"], cancel_download=False)
+            return update(table)
+
+        monkeypatch.setattr(scheduled_deploys, "update", racing)
+        settled = scheduled_deploys.cancel(entry["id"], cancel_download=False)
+        assert settled["status"] == "cancelled"
+
     def test_the_tool_raises_rather_than_record_cancelled(self):
         entry = scheduled_deploys.schedule(
             model=ABSENT, download_job_id="job1", request={"recipe_id": RECIPE}

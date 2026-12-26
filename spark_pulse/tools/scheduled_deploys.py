@@ -247,13 +247,6 @@ def cancel(entry_id: str, *, cancel_download: bool = True) -> dict[str, Any] | N
         row = db.get(ScheduledDeploy, entry_id)
         if row is None:
             return None
-        if row.status == STATUS_DEPLOYING:
-            raise AlreadyDeploying(
-                f"scheduled deploy '{entry_id}' is already being created; it "
-                "cannot be called off now. Stop the run once it appears."
-            )
-        if row.status not in _ACTIVE:
-            return row.to_dict()
         # Only a waiting entry can be cancelled. The claim that starts the
         # deploy is a conditional UPDATE on ``waiting``, so this one is too:
         # whichever lands first wins, and the other is told.
@@ -265,13 +258,16 @@ def cancel(entry_id: str, *, cancel_download: bool = True) -> dict[str, Any] | N
             )
             .values(status=STATUS_CANCELLED, finished_at=_now())
         )
-        if not result.rowcount:
-            raise AlreadyDeploying(
-                f"scheduled deploy '{entry_id}' is already being created; it "
-                "cannot be called off now. Stop the run once it appears."
-            )
         db.refresh(row)
         stored = row.to_dict()
+        if not result.rowcount:
+            if stored["status"] == STATUS_DEPLOYING:
+                raise AlreadyDeploying(
+                    f"scheduled deploy '{entry_id}' is already being created; it "
+                    "cannot be called off now. Stop the run once it appears."
+                )
+            # Settled already, by another cancel or by itself: it is what it is.
+            return stored
 
     if cancel_download:
         # Only when nothing else is waiting on the same download: two
