@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from pathlib import Path
 from typing import AsyncGenerator
 
 from fastapi import APIRouter
@@ -98,87 +97,24 @@ END_EVENT = "event: end\ndata: {}\n\n"
 
 
 async def log_generator(deployment_id: str) -> AsyncGenerator[str, None]:
-    """Emit existing log lines then tail for new ones until deployment stops.
+    """Emit a run's log lines until it stops, or say there is no such run.
 
-    Always ends with :data:`END_EVENT`; see there for why silence is not
-    enough.
+    Its record is read by id: listing the runs asks every node, and a stream
+    being opened is no reason to.
     """
-    dep = next(
-        (
-            d
-            for d in tools.deploy_dispatch.list_deployments()
-            if d.get("id") == deployment_id
-        ),
-        None,
-    )
+    dep = await run_in_threadpool(tools.deployment_records.get, deployment_id)
     if not dep:
         yield f"event: error\ndata: {json.dumps({'message': 'Deployment not found'})}\n\n"
         return
-
-    if dep.get("runtime") == "native":
-        async for chunk in _native_log_generator(deployment_id):
-            yield chunk
-        return
-
-    log_path = dep.get("log_path")
-    if not log_path:
-        yield f"event: error\ndata: {json.dumps({'message': 'No log file for this deployment'})}\n\n"
-        return
-
-    path = Path(log_path)
-    pos = 0
-
-    # Emit existing lines first
-    if path.exists():
-        with open(path, errors="replace") as f:
-            for line in f:
-                text = line.rstrip("\n")
-                if text:
-                    yield f"event: log\ndata: {json.dumps({'text': text})}\n\n"
-        pos = path.stat().st_size
-
-    last_status = dep.get("status")
-
-    # Tail for new content
-    while True:
-        await asyncio.sleep(0.5)
-
-        # Stream any new lines
-        if path.exists():
-            size = path.stat().st_size
-            if size > pos:
-                with open(path, errors="replace") as f:
-                    f.seek(pos)
-                    for line in f:
-                        text = line.rstrip("\n")
-                        if text:
-                            yield f"event: log\ndata: {json.dumps({'text': text})}\n\n"
-                pos = size
-
-        # Check for status changes
-        dep = next(
-            (
-                d
-                for d in tools.deploy_dispatch.list_deployments()
-                if d.get("id") == deployment_id
-            ),
-            None,
-        )
-        if not dep:
-            break
-        new_status = dep.get("status")
-        if new_status != last_status:
-            last_status = new_status
-            yield f"event: status\ndata: {json.dumps({'status': new_status})}\n\n"
-        if new_status in ("stopped", "error"):
-            break
+    async for chunk in _native_log_generator(deployment_id):
+        yield chunk
 
 
 async def _terminated_log_generator(deployment_id: str) -> AsyncGenerator[str, None]:
     """``log_generator`` with the end marker guaranteed on every exit path.
 
     A wrapper rather than a ``yield`` before each ``return``: the generator has
-    five ways out and the one that gets forgotten is the one that leaves a
+    several ways out and the one that gets forgotten is the one that leaves a
     client reconnecting for ever.
 
     ``else``, not ``finally``: a client that has already gone away closes this
