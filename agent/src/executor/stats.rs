@@ -27,6 +27,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
+#[cfg(target_os = "macos")]
+use std::time::Instant;
 
 use super::bounded;
 use std::collections::HashMap;
@@ -541,6 +543,40 @@ const MEMORY_SOURCE: &str = "host_statistics64";
 #[cfg(not(target_os = "macos"))]
 const MEMORY_SOURCE: &str = "/proc/meminfo";
 
+/// The helper's last answer for the GPU's clock, and when it was given.
+#[cfg(target_os = "macos")]
+type Clock = Result<(Option<u32>, Option<u32>), String>;
+#[cfg(target_os = "macos")]
+static CLOCK: std::sync::Mutex<(Option<(Instant, Clock)>, bool)> =
+    std::sync::Mutex::new((None, false));
+
+/// The GPU's clock as the helper last read it, asked again in the background:
+/// a sample takes a third of a second and starts a process, which no reading of
+/// the page waits for. An answer nobody has refreshed for a while is not told.
+#[cfg(target_os = "macos")]
+fn metal_clock() -> Clock {
+    const AGAIN: Duration = Duration::from_secs(4);
+    const STALE: Duration = Duration::from_secs(20);
+    let mut held = CLOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let age = held.0.as_ref().map(|(at, _)| at.elapsed());
+    if !held.1 && age.is_none_or(|age| age >= AGAIN) {
+        held.1 = true;
+        std::thread::spawn(|| {
+            // A read that panics is an answer too, or nothing would ask again.
+            let read = std::panic::catch_unwind(|| {
+                super::memory::gpu_clock(&super::helper::Paths::default())
+            })
+            .unwrap_or_else(|_| Err("reading it failed".to_string()));
+            *CLOCK.lock().unwrap_or_else(|e| e.into_inner()) =
+                (Some((Instant::now(), read)), false);
+        });
+    }
+    match &held.0 {
+        Some((at, read)) if at.elapsed() < STALE => read.clone(),
+        _ => Err("the GPU's clock is being read".to_string()),
+    }
+}
+
 /// The Metal GPU, from the IO registry, and who used it since the last reading.
 /// Its memory is the host's, so no total is reported, as on a DGX Spark.
 #[cfg(target_os = "macos")]
@@ -553,7 +589,14 @@ fn read_metal(unavailable: &mut Vec<String>) -> (Vec<GpuStat>, Vec<GpuProcess>, 
     if activity.working_set_bytes.is_none() {
         unavailable.push("GPU working set: Metal gave this agent no device".to_string());
     }
+    let (clock, detail) = match metal_clock() {
+        Ok((None, most)) => ((None, most), "GPU clock: the GPU is idle".to_string()),
+        Ok(clock) => (clock, String::new()),
+        Err(why) => ((None, None), format!("GPU clock: {why}")),
+    };
     let stat = GpuStat {
+        graphics_clock_mhz: clock.0,
+        graphics_clock_max_mhz: clock.1,
         name: gpu.model,
         utilization_percent: activity.utilization_percent,
         memory_used_bytes: activity.in_use_bytes,
@@ -575,7 +618,7 @@ fn read_metal(unavailable: &mut Vec<String>) -> (Vec<GpuStat>, Vec<GpuProcess>, 
         .map(|jobs| super::native::processes(&jobs))
         .unwrap_or_default();
     let processes = with_runs(users, runs, crate::macos::resident_bytes);
-    (vec![stat], processes, "iokit".to_string(), String::new())
+    (vec![stat], processes, "iokit".to_string(), detail)
 }
 
 /// The GPU's users with this node's runs named among them, and what each run

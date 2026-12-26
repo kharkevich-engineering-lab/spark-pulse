@@ -30,8 +30,7 @@ The same job builds the Mac's helper (`scripts/build-helper.sh` with
 identifier `com.sparkpulse.helper`. Like the Linux helpers it may fail without
 stopping the release, and the Mac's bundle then carries the agent alone; one that
 Apple did not notarize is not shipped. A join with
-`--helper`, `install-helper` or the node page installs it; helper updates skip
-Macs (#532).
+`--helper`, `install-helper` or the node page installs it.
 
 | Secret | What it is |
 |---|---|

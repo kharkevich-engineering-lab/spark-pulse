@@ -1058,7 +1058,9 @@ class TestPerRowWrites:
         with _rows_written() as statements:
             benchmarking.execute_benchmark(record["benchmark_id"])
 
-        assert len(statements) == 1
+        # Its own row, twice: once as the run starts (so it says it is alive),
+        # once as it finishes. Never the other benchmarks.
+        assert len(statements) == 2
 
     def test_the_whole_set_save_writes_only_the_records_that_changed(self, store):
         """The kept API, no longer paying for the rows it was handed unchanged."""
@@ -1253,3 +1255,159 @@ class TestRetention:
         benchmarking.execute_benchmark("from-json")
 
         assert benchmarking.get_benchmark("from-json")["status"] == "completed"
+
+
+# ── A run does not hold the store ────────────────────────────────────────────
+
+
+class TestARunDoesNotHoldTheStore:
+    """A benchmark takes minutes; nothing else may wait for it."""
+
+    @staticmethod
+    def _slow_driver(monkeypatch):
+        started, release = threading.Event(), threading.Event()
+
+        def driver(record, params):
+            started.set()
+            assert release.wait(30)
+            return {"throughput": 1.0}
+
+        monkeypatch.setattr(benchmarking, "_read_host", lambda address: None)
+        monkeypatch.setitem(benchmarking.DRIVERS, "chat", driver)
+        return started, release
+
+    def test_reads_and_writes_go_through_while_one_runs(self, store, monkeypatch):
+        started, release = self._slow_driver(monkeypatch)
+        _seed(store, [_record("old")])
+        running = benchmarking.create_benchmark("dep-1")
+        worker = threading.Thread(
+            target=benchmarking.execute_benchmark, args=(running["benchmark_id"],)
+        )
+        worker.start()
+        try:
+            assert started.wait(10)
+            # The lock's own timeout here is 5 s: held for the run, each of
+            # these would raise filelock.Timeout.
+            other = benchmarking.create_benchmark("dep-2")
+            assert benchmarking.delete_benchmark("old") is True
+            listed = {b["benchmark_id"] for b in benchmarking.list_benchmarks()}
+            assert listed == {running["benchmark_id"], other["benchmark_id"]}
+        finally:
+            release.set()
+            worker.join(10)
+        done = benchmarking.get_benchmark(running["benchmark_id"])
+        assert done["status"] == "completed"
+        assert "heartbeat_at" not in done
+        # The write-back did not undo what happened meanwhile.
+        assert benchmarking.get_benchmark("old") is None
+        assert benchmarking.get_benchmark(other["benchmark_id"]) is not None
+
+    def test_a_benchmark_removed_while_it_ran_is_not_brought_back(
+        self, store, monkeypatch
+    ):
+        started, release = self._slow_driver(monkeypatch)
+        running = benchmarking.create_benchmark("dep-1")
+        worker = threading.Thread(
+            target=benchmarking.execute_benchmark, args=(running["benchmark_id"],)
+        )
+        worker.start()
+        assert started.wait(10)
+        benchmarking.delete_benchmark(running["benchmark_id"])
+        release.set()
+        worker.join(10)
+        assert benchmarking.get_benchmark(running["benchmark_id"]) is None
+        assert _on_disk(store) == []
+
+
+class TestOneBenchmarkPerRun:
+    """Two benchmarks on one run measure each other, so the second is refused."""
+
+    def test_a_second_on_the_same_run_is_refused(self, store):
+        first = benchmarking.create_benchmark("dep-1")
+        with pytest.raises(benchmarking.BenchmarkBusy) as raised:
+            benchmarking.create_benchmark("dep-1")
+        assert first["benchmark_id"] in str(raised.value)
+        assert len(_on_disk(store)) == 1
+
+    def test_another_run_or_a_finished_benchmark_does_not_block(self, store):
+        first = benchmarking.create_benchmark("dep-1")
+        benchmarking.create_benchmark("dep-2")
+        first["status"] = "completed"
+        benchmarking._upsert_row(first)
+        benchmarking.create_benchmark("dep-1")
+
+    def test_a_benchmark_nothing_runs_any_more_does_not_block(self, store):
+        old = _record("stale", deployment_id="dep-1", status="running")
+        old["started_at"] = (
+            datetime.now(timezone.utc) - timedelta(hours=1)
+        ).isoformat()
+        _seed(store, [old])
+        benchmarking.create_benchmark("dep-1")
+
+
+class TestInterruptedBenchmarks:
+    """A restart leaves `running` records that nothing finishes."""
+
+    def _aged(self, benchmark_id, *, seconds, key="started_at", **extra):
+        rec = _record(benchmark_id, status="running", **extra)
+        rec[key] = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
+        return rec
+
+    def test_a_silent_one_fails_with_a_reason_and_can_then_be_deleted(self, store):
+        _seed(store, [self._aged("gone", seconds=3600)])
+
+        assert benchmarking.sweep_interrupted() == 1
+
+        record = benchmarking.get_benchmark("gone")
+        assert record["status"] == "error"
+        assert "interrupted" in record["results"]["error"]
+        assert record["completed_at"]
+        assert benchmarking.delete_benchmark("gone") is True
+
+    def test_one_another_process_is_still_running_is_left_alone(self, store):
+        # Started long ago, but its process is still saying so.
+        alive = self._aged("alive", seconds=3600)
+        alive["heartbeat_at"] = datetime.now(timezone.utc).isoformat()
+        fresh = self._aged("fresh", seconds=5)
+        _seed(store, [alive, fresh])
+
+        assert benchmarking.sweep_interrupted() == 0
+        assert benchmarking.get_benchmark("alive")["status"] == "running"
+        assert benchmarking.get_benchmark("fresh")["status"] == "running"
+
+    def test_a_finished_benchmark_is_not_touched(self, store):
+        done = _record("done", status="completed")
+        done["started_at"] = "2020-01-01T00:00:00+00:00"
+        _seed(store, [done])
+        assert benchmarking.sweep_interrupted() == 0
+        assert benchmarking.get_benchmark("done")["status"] == "completed"
+
+    def test_the_sweeper_is_a_registered_leader_loop(self):
+        from spark_pulse import app
+        from spark_pulse.tools import leadership
+
+        app._register_leader_loops()
+        assert "benchmark-sweeper" in leadership.registered_loop_names()
+
+
+def test_simulation_keeps_its_benchmarks_out_of_the_repository():
+    """The simulated store is a file git ignores, not a tracked one."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    code = "from spark_pulse.mock import benchmarking as b; print(b._BENCHMARKS_PATH)"
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    path = Path(out.stdout.strip().splitlines()[-1])
+    tracked = subprocess.run(
+        ["git", "ls-files", "--error-unmatch", str(path)],
+        cwd=path.parent,
+        capture_output=True,
+    )
+    ignored = subprocess.run(
+        ["git", "check-ignore", "-q", str(path)], cwd=path.parent, capture_output=True
+    )
+    assert tracked.returncode != 0, f"{path} is tracked"
+    assert ignored.returncode == 0, f"{path} is not gitignored"

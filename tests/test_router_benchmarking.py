@@ -731,3 +731,21 @@ class TestTheToolMissing:
         ):
             tool = app_client.get("/api/config").json()["benchmarking_tool"]
         assert tool == self.MISSING
+
+
+class TestSecondBenchmarkOnOneRun:
+    def test_it_answers_409_with_the_reason_not_a_500(self):
+        from fastapi.testclient import TestClient
+
+        from spark_pulse.tools.benchmarking import BenchmarkBusy
+
+        with patch(
+            "spark_pulse.routers.benchmarking.tools.benchmarking.create_benchmark",
+            side_effect=BenchmarkBusy("benchmark b1 is still measuring run d1"),
+        ):
+            response = TestClient(create_app()).post(
+                "/api/benchmarks", json={"deployment_id": "d1"}
+            )
+
+        assert response.status_code == 409
+        assert "still measuring run d1" in response.json()["detail"]

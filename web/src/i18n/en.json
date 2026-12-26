@@ -669,6 +669,7 @@
         "docker_storage": "Container storage",
         "memory_pressure": "Memory pressure",
         "sleep": "Sleep",
+        "boot": "Starts at boot",
         "swap": "Swap",
         "nvme_health": "Drive health",
         "kernel_known_issues": "Known kernel problems",
@@ -2003,6 +2004,7 @@
     "wiredLimit": "Wired limit",
     "wiredLimitDefault": "Set by macOS",
     "whyNotNvml": "Why not NVML",
+    "whyNoClock": "Why there is no clock",
     "finding": "{gpu} is throttled: {reasons}.",
     "fault": {
       "powerCap": "Power cap",

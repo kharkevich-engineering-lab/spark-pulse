@@ -669,6 +669,7 @@
         "docker_storage": "Stockage des conteneurs",
         "memory_pressure": "Pression mémoire",
         "sleep": "Mise en veille",
+        "boot": "Lancement au démarrage",
         "swap": "Mémoire d'échange",
         "nvme_health": "État du disque",
         "kernel_known_issues": "Problèmes connus du noyau",
@@ -2003,6 +2004,7 @@
     "wiredLimit": "Limite de mémoire câblée",
     "wiredLimitDefault": "Choisie par macOS",
     "whyNotNvml": "Pourquoi pas NVML",
+    "whyNoClock": "Pourquoi la fréquence manque",
     "finding": "{gpu} est bridé : {reasons}.",
     "fault": {
       "powerCap": "Limite de puissance",

@@ -17,6 +17,7 @@ The three properties that matter more than coverage:
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -254,7 +255,44 @@ async def test_a_healthy_mac_shows_no_linux_check(
     assert {"unit", "disk", "memory-pressure", "sleep", "reachability"} <= found
     linux = {"linger", "docker-socket", "agent-privilege", "swap", ENGINE_CACHE_CHECK}
     assert not found & linux
-    assert not [c for c in found if c.startswith(("helper", "gpu", "fabric"))]
+    assert not [c for c in found if c.startswith(("gpu", "fabric"))]
+    assert {c for c in found if c.startswith("helper")} == {"helper-actions"}
+
+
+async def test_a_mac_is_made_to_start_at_boot_and_uninstall_takes_it_back(
+    agent_server,
+    agent_fleet,
+    agent_bundle,
+    tmp_path,
+    mac_node,
+    monkeypatch,
+    stand_in_agent_binary,
+):
+    from spark_pulse.agent import bootstrap
+    from spark_pulse.mock import profiles
+    from spark_pulse.mock.bootstrap_node import BOOT_JOB
+
+    monkeypatch.setattr(bootstrap, "agent_binary", lambda _t: stand_in_agent_binary)
+    node = make_mac(tmp_path)
+    mac = replace(profiles.MAC_MINI_M6.mac, auto_login=False)
+    monkeypatch.setattr(node, "profile", replace(profiles.MAC_MINI_M6, mac=mac))
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    who = {"access": access(), "connector": agent_fleet}
+    found = await diagnose(agent_server, report.node_id, **who)
+    assert found.get("boot").status == "warn"
+
+    async def password(_question: str) -> str:
+        return PASSWORD
+
+    treated = await treat(
+        agent_server, report.node_id, sudo_password_prompt=password, **who
+    )
+    assert treated.get("boot").ok, treated.repairs
+    assert node.path(BOOT_JOB, "root").exists()
+    await bootstrap.uninstall_agent_keep_identity(
+        agent_server, access(), connector=agent_fleet, sudo_password_prompt=password
+    )
+    assert not node.path(BOOT_JOB, "root").exists()
 
 
 async def test_a_macs_stopped_job_is_loaded_again_without_root(

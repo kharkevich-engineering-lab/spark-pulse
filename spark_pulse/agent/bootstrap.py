@@ -1921,12 +1921,41 @@ async def install_sudoers_dropins(
     code the install runs, with no release laid out, no unit written and no
     enrolment. Raises :class:`BootstrapError` when it could not.
     """
+    kinds = ",".join(d.name for d in SUDOERS_DROPINS)
+    asked = ["--sudoers-only", "--sudoers", kinds]
+    await _run_shipped_installer(session, runner, caps, paths, report, asked, bundle)
+
+
+async def start_at_boot(
+    session: NodeSession,
+    runner: PrivilegedRunner,
+    caps: NodeCapabilities,
+    paths: InstallPaths,
+    report: InstallReport,
+) -> None:
+    """Make a Mac's agent start with nobody logged in (``install --boot-only``)."""
+    await _run_shipped_installer(
+        session, runner, caps, paths, report, ["--boot-only"], None
+    )
+
+
+async def _run_shipped_installer(
+    session: NodeSession,
+    runner: PrivilegedRunner,
+    caps: NodeCapabilities,
+    paths: InstallPaths,
+    report: InstallReport,
+    asked: list[str],
+    bundle: AgentBundle | None,
+) -> None:
+    """Upload the shipped agent and run one part of its ``install``: the agent
+    on the node may be too old to know the flag."""
     if bundle is None:
         target = target_for_machine(caps.machine, caps.system)
         if not target:
             raise MissingAgentBinary(
                 f"{caps.machine or 'an unknown architecture'} has no shipped agent "
-                "to write the drop-ins with"
+                "to run the installer with"
             )
         binary = agent_binary(target).read_bytes()
     else:
@@ -1934,14 +1963,7 @@ async def install_sudoers_dropins(
     installer = await _stage_installer(session, paths, binary, report)
     try:
         sudo_stdin, _usable = await _sudo_for_agent(runner, report)
-        argv = [
-            installer,
-            "install",
-            "--json",
-            "--sudoers-only",
-            "--sudoers",
-            ",".join(d.name for d in SUDOERS_DROPINS),
-        ]
+        argv = [installer, "install", "--json", *asked]
         if sudo_stdin is not None:
             argv.append("--sudo-password-stdin")
         result = await session.run(

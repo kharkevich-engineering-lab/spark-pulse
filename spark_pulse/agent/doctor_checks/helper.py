@@ -46,6 +46,12 @@ LOSES = {
     "CACHES": "giving the engine caches back to the operator through the helper",
 }
 
+#: The same, on a Mac, whose one unit is ``ACTIONS`` (#532).
+MAC_LOSES = {
+    "ACTIONS": "what needs root on a Mac: turning sleep off, dropping the file "
+    "cache and raising the GPU's memory limit",
+}
+
 #: The state the agent reports, in words.
 _STATE = {
     "ABSENT": "not installed",
@@ -122,6 +128,7 @@ def evaluate_helper(
     current: Callable[[Any], bool] | None = None,
     shipped_version: str = "",
     installable: bool = True,
+    mac: bool = False,
 ) -> list[Finding]:
     """One finding per unit, from the units as ``tools.helper`` read them.
 
@@ -138,6 +145,7 @@ def evaluate_helper(
     or a helper newer than the shipped one (refused as a downgrade). The doctor
     narrows it further once it knows how the login went.
     """
+    loses = MAC_LOSES if mac else LOSES
     findings: list[Finding] = []
     for unit in units:
         name = unit.unit
@@ -217,7 +225,7 @@ def evaluate_helper(
                 CHECK_IDS[name],
                 "ok",
                 f"the {label} helper unit is not installed: this node goes "
-                f"without {LOSES[name]}",
+                f"without {loses[name]}",
                 remedy=remedy,
             )
         else:
@@ -226,7 +234,7 @@ def evaluate_helper(
                 CHECK_IDS[name],
                 "warn",
                 f"the {label} helper unit is {_STATE.get(state, state.lower())}: "
-                f"this node loses {LOSES[name]}"
+                f"this node loses {loses[name]}"
                 + (f" ({unit.detail})" if unit.detail else ""),
                 verdict=verdict,
                 remedy=remedy,
@@ -243,18 +251,20 @@ def evaluate_helper(
     return findings
 
 
-def unknown_findings(reason: str) -> list[Finding]:
+def unknown_findings(
+    reason: str, units: Iterable[str] = tuple(CHECK_IDS)
+) -> list[Finding]:
     """Every unit ``unknown` with the reason: nothing could be read."""
     return [
         Finding(
-            check,
+            CHECK_IDS[unit],
             "unknown",
             reason,
             channel="agent",
             category=CATEGORY,
             tier=TIER,
         )
-        for check in CHECK_IDS.values()
+        for unit in units
     ]
 
 

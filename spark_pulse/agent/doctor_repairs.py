@@ -287,6 +287,25 @@ REPAIRS: tuple[RepairAction, ...] = (
         when=_time_sync_off,
     ),
     RepairAction(
+        id="set-serving-power",
+        checks=("sleep",),
+        transports=(HELPER, SSH, HUMAN),
+        helper_action="SetServingPower",
+        build=lambda facts: {},
+        ssh_privileged=True,
+        reversible="sudo pmset -c sleep <minutes>, at that Mac: it may sleep at once",
+        verify="sleep",
+    ),
+    RepairAction(
+        id="start-at-boot",
+        checks=("boot",),
+        # Root's part is the agent's own installer, which no helper runs.
+        transports=(SSH, HUMAN),
+        ssh_privileged=True,
+        reversible="sudo rm /Library/LaunchDaemons/com.sparkpulse.agent.boot.plist",
+        verify="boot",
+    ),
+    RepairAction(
         id="set-kernel-snippet",
         checks=("kernel-known-issues", "cma-signature"),
         transports=(HELPER, SSH, HUMAN),

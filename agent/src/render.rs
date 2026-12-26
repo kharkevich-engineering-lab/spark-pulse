@@ -258,6 +258,35 @@ fn launchd_plist(layout: &UserLayout, control: &str) -> Result<String> {
     ))
 }
 
+/// The daemon that loads the user's job at boot. `UserName` makes it the user's
+/// process: nothing of the agent runs as root.
+pub const BOOT_JOB: &str = "/Library/LaunchDaemons/com.sparkpulse.agent.boot.plist";
+
+pub fn boot_plist(layout: &UserLayout, user: &str) -> Result<String> {
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{LAUNCHD_LABEL}.boot</string>
+	<key>UserName</key>
+	<string>{user}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{launcher}</string>
+		<string>load-job</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+</dict>
+</plist>
+"#,
+        user = plist_text("a user name", user)?,
+        launcher = plist_text("a launcher path", &layout.launcher())?,
+    ))
+}
+
 /// Whether `path` can be written into a unit: ASCII letters, digits, and
 /// `. _ / - @ + , = ~ :` and the space (which the unit quotes). Anything else
 /// (a control character, `%` which systemd expands, `$`, quotes, backslash) is

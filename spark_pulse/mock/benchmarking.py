@@ -12,6 +12,8 @@ from typing import Any
 from filelock import FileLock
 
 from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not re-implemented
+    ACTIVE_STATUSES,
+    BenchmarkBusy,
     DECISION_DEFAULTS,
     EMBEDDING_DEFAULTS,
     ENERGY_ITEM,
@@ -29,6 +31,7 @@ from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not 
     decision_probabilities,
     decision_scores,
     fit_temperature,
+    is_stale,
     latest_rows,
     mixed_kinds_reason,
     no_driver_reason,
@@ -40,8 +43,12 @@ logger = logging.getLogger(__name__)
 # ── Constants (must match real module for monkeypatching to work) ────────────
 
 _RETENTION_DAYS = 90
+#: Where simulation keeps its benchmarks: the package's gitignored ``data/``
+#: directory, beside the simulation database (``db.default_database_url``), and
+#: not a file the repository tracks. A simulation run used to rewrite
+#: ``data/benchmarks.json`` and leave the checkout dirty.
 _BENCHMARKS_PATH: Path = (
-    Path(__file__).resolve().parent.parent / "data" / "benchmarks.json"
+    Path(__file__).resolve().parent.parent / "data" / "simulation-benchmarks.json"
 )
 _BENCHMARKS_LOCK = FileLock(f"{_BENCHMARKS_PATH}.lock", timeout=30)
 
@@ -212,8 +219,31 @@ def create_benchmark(
         "params": params or {},
     }
     with _atomic_benchmarks() as benchmarks:
+        for other in benchmarks:
+            if (
+                other.get("deployment_id") == deployment_id
+                and other.get("status") in ACTIVE_STATUSES
+                and not is_stale(other)
+            ):
+                raise BenchmarkBusy(
+                    f"benchmark {other['benchmark_id']} is still measuring run "
+                    f"{deployment_id}; wait for it to finish, then start another"
+                )
         benchmarks.append(record)
     return record
+
+
+def sweep_interrupted() -> int:
+    """Simulation runs a benchmark to the end inside one request: none is cut short."""
+    return 0
+
+
+def start_sweeper() -> None:
+    """Nothing to sweep in simulation."""
+
+
+def stop_sweeper() -> None:
+    """Nothing to stop in simulation."""
 
 
 #: Seconds for one picture or clip in simulation: the order of what a GB10

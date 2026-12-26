@@ -9,6 +9,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from spark_pulse import tools
+from spark_pulse.agent import agent_pb2 as pb
+from spark_pulse.agent import helper_pb2
 from spark_pulse.app import create_app
 from spark_pulse.routers import fabric as fabric_router
 from spark_pulse.tools import agent_update, intent, recipe_fit
@@ -97,25 +99,36 @@ def test_a_mac_is_left_out_of_the_fabric_plan(mac):
     assert mac.id not in {f.node_id for f in fabric_router._node_fabrics(None)}
 
 
-def test_a_macs_helper_is_never_pushed_or_pending(mac):
-    assert agent_update.update_helper(mac) == {
-        "node_id": mac.id,
-        "state": None,
-        "pushed": False,
-    }
-    assert agent_update.helper_state_now(mac) is None
-    assert agent_update.helper_after_update(mac, {"updated": True}) is None
-
-
-async def test_the_doctor_finds_nothing_about_a_macs_helper():
+async def test_the_doctor_reads_a_macs_one_unit(monkeypatch):
     from spark_pulse.agent import doctor
 
-    # Neither the server nor the report is touched: nothing is asked.
-    facts = SimpleNamespace(platform="darwin/arm64")
-    answer = await doctor._check_helper(
-        None, "n", None, None, facts=facts, ssh=False  # type: ignore[arg-type]
+    class Ops:
+        def __init__(self, *_a, **_k):
+            pass
+
+        async def get_helper_status(self):
+            return pb.HelperStatus(
+                units=[
+                    pb.UnitStatus(
+                        unit=helper_pb2.ACTIONS, state=pb.UnitStatus.State.ABSENT
+                    )
+                ]
+            )
+
+    monkeypatch.setattr(doctor, "NodeOperations", Ops)
+    report = doctor.DoctorReport(node_id="n", host="")
+    report.system = "darwin"
+    await doctor._check_helper(
+        SimpleNamespace(hub=None),  # type: ignore[arg-type]
+        "n",
+        None,
+        report,
+        facts=SimpleNamespace(platform="darwin/arm64"),
+        ssh=False,
     )
-    assert answer is None
+    (finding,) = report.findings
+    assert (finding.check, finding.status) == ("helper-actions", "ok")
+    assert "turning sleep off" in finding.detail
 
 
 def test_a_macs_helper_has_one_unit(client, mac):
@@ -180,14 +193,12 @@ def test_the_sweep_finds_a_simulated_mac_healthy(mixed):
     assert not [f for f in found if f and not f.ok]
 
 
-def test_a_shipped_mac_helper_is_not_pushed_to_a_mac_yet(monkeypatch):
-    """The release builds one (#532); nothing on a Mac could install it."""
+def test_a_shipped_mac_helper_is_pushed_to_a_mac(monkeypatch):
     from spark_pulse.agent import bundle
-    from spark_pulse.tools import agent_update
 
     monkeypatch.setattr(
         bundle, "helper_digests", lambda: {"aarch64-apple-darwin": "a" * 64}
     )
     monkeypatch.setattr(agent_update, "_platform", lambda node: "darwin/arm64")
-    plan = agent_update._packaged_helper(object())
-    assert plan == "no helper is shipped for this platform"
+    target, packaged, _key = agent_update._packaged_helper(SimpleNamespace(id="m"))
+    assert (target, packaged) == ("aarch64-apple-darwin", "a" * 64)

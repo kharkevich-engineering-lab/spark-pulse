@@ -130,15 +130,16 @@ This table is generated from the catalogue (`spark_pulse/agent/helper_registry.a
 | `SetKernelCmdlineSnippet` | `action.set_kernel_cmdline_snippet` | actions | none | `/etc/default/grub.d`, `/boot/grub` | yes |
 | `ConfigureFabricPort` | `action.configure_fabric_port` | actions | none | none (D-Bus to NetworkManager) | yes |
 
-A Mac's helper runs one unit, `actions`, at `/var/run/spark-pulse-actions/actions.sock`. It has actions of its own, and offers none of the above but `Hello` and `Ping`. They need no Linux capabilities. `SetGpuWiredLimit` changes `iogpu.wired_limit_mb` and `SetServingPower` turns sleep off on mains power (`pmset -c sleep 0`). It takes no number of minutes, because a Mac left idle for longer than that sleeps the moment it is set.
+A Mac's helper runs one unit, `actions`, at `/var/run/spark-pulse-actions/actions.sock`. It has actions of its own, and offers none of the above but `Hello`, `Ping` and `UpdateHelper`. They need no Linux capabilities. `SetGpuWiredLimit` changes `iogpu.wired_limit_mb` and `SetServingPower` turns sleep off on mains power (`pmset -c sleep 0`). It takes no number of minutes, because a Mac left idle for longer than that sleeps the moment it is set.
 
-`sudo spark-pulse-agent install-helper` installs it there too, as one LaunchDaemon, `/Library/LaunchDaemons/com.sparkpulse.helper.actions.plist`, whose socket only the agent's user can open. The files, checks and rollback are the ones above. A Mac that joins with `--helper` installs it when `sudo` works without a password and the release carries a Mac helper; otherwise it joins without it and says so. The node page's **Install** and **Reinstall** do the same over SSH. Updating over the stream is for Linux nodes: on a Mac, reinstall it.
+`sudo spark-pulse-agent install-helper` installs it there too, as one LaunchDaemon, `/Library/LaunchDaemons/com.sparkpulse.helper.actions.plist`, whose socket only the agent's user can open. The files, checks and rollback are the ones above. A Mac that joins with `--helper` installs it when `sudo` works without a password and the release carries a Mac helper; otherwise it joins without it and says so. The node page's **Install** and **Reinstall** do the same over SSH. It is updated over the stream as on Linux. macOS has no sealed memory file, so the new binary's version check runs from the root-owned install directory instead, and launchd starts the new helper at the next connection.
 
 | Request | Capability name | Unit | Writes | Disruptive |
 |---|---|---|---|---|
 | `SetGpuWiredLimit` | `action.set_gpu_wired_limit` | actions | `/etc/spark-pulse` | no |
 | `PurgeCaches` | `action.purge_caches` | actions | none | no |
 | `SetServingPower` | `action.set_serving_power` | actions | none | no |
+| `SamplePowermetrics` | `action.sample_powermetrics` | actions | none | no |
 
 A probe that could not attach is reported in `Hello.unavailable` as `ebpf.oom`, `ebpf.reclaim` or `ebpf.rdma`, with the kernel's reason. It never stops the unit.
 
