@@ -971,6 +971,9 @@ message NodeStats {
 
 message FabricStats {
   repeated FabricPortStat ports = 1;
+  // The node's uptime when the counts were read, in milliseconds: what a rate is
+  // timed by, so a slow answer does not distort it.
+  uint64 uptime_ms = 2;
 }
 
 // One RoCE port. The byte counts are cumulative since the driver loaded. RDMA

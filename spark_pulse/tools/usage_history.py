@@ -62,12 +62,14 @@ class UsageReading:
     #: The RoCE ports with a link, with their rates in Gbit/s. ``None`` from an
     #: agent that does not read them.
     fabric: list[dict[str, Any]] | None = None
-    #: Each port's cumulative ``(sent, received)`` bytes, for the next rate.
-    counters: dict[str, tuple[int | None, int | None]] = field(default_factory=dict)
+    #: Each port's cumulative ``(sent, received)`` counts, and the node's uptime
+    #: in milliseconds when it read them: what the next rate is made from.
+    counters: dict[str, tuple[Any, Any]] = field(default_factory=dict)
+    uptime_ms: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
-        data.pop("counters")
+        del data["counters"], data["uptime_ms"]
         return data
 
 
@@ -85,18 +87,27 @@ def _gpu(stat: Any) -> dict[str, Any]:
     }
 
 
-def _carried(port: Any, way: str) -> int | None:
-    """Everything a port has sent (``tx``) or received (``rx``), in bytes."""
-    names = (f"rdma_{way}_bytes", f"net_{way}_bytes")
+def _counts(port: Any, way: str) -> tuple[int, ...] | None:
+    """What a port has sent (``tx``) or received (``rx``) in bytes, one count
+    for RDMA and one for the kernel's own traffic; ``None`` when either is
+    unread. A port with no interface has nothing but RDMA to carry."""
+    names = [f"rdma_{way}_bytes"]
+    if port.netdev:
+        names.append(f"net_{way}_bytes")
     if not all(port.HasField(name) for name in names):
         return None
-    return sum(int(getattr(port, name)) for name in names)
+    return tuple(int(getattr(port, name)) for name in names)
 
 
-def _gbps(before: int | None, now: int | None, dt: float) -> float | None:
-    if before is None or now is None or now < before or dt <= 0:
+def _gbps(
+    before: tuple[int, ...] | None, now: tuple[int, ...] | None, dt: float
+) -> float | None:
+    if before is None or now is None or len(before) != len(now) or dt <= 0:
         return None
-    return round((now - before) * 8 / dt / 1e9, 3)
+    # Each on its own: a reset of one is hidden in the sum by the other's growth.
+    if any(new < old for old, new in zip(before, now)):
+        return None
+    return round((sum(now) - sum(before)) * 8 / dt / 1e9, 3)
 
 
 def reading_from(
@@ -112,12 +123,19 @@ def reading_from(
         total = int(stats.memory.total_bytes // MIB)
     fabric = None
     counters = {}
+    uptime_ms = 0
     if stats.HasField("fabric"):
-        dt = t - previous.t if previous is not None else 0.0
-        before = previous.counters if previous is not None and dt <= max_gap else {}
+        uptime_ms = int(stats.fabric.uptime_ms)
+        before: dict[str, tuple[Any, Any]] = {}
+        dt = 0.0
+        if previous is not None and t - previous.t <= max_gap:
+            before = previous.counters
+            # By the node's clock, which a slow answer does not stretch. Less
+            # than before is a reboot, and no rate.
+            dt = (uptime_ms - previous.uptime_ms) / 1000
         fabric = []
         for port in stats.fabric.ports:
-            sent, received = _carried(port, "tx"), _carried(port, "rx")
+            sent, received = _counts(port, "tx"), _counts(port, "rx")
             counters[port.hca] = (sent, received)
             if not port.is_up:
                 continue
@@ -140,6 +158,7 @@ def reading_from(
         gpus=[_gpu(gpu) for gpu in stats.gpus],
         fabric=fabric,
         counters=counters,
+        uptime_ms=uptime_ms,
     )
 
 

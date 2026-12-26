@@ -693,7 +693,7 @@ fn netdev_of(hca: &Path) -> String {
 ///
 /// The HCA counts RDMA in 4-byte words (`port_xmit_data`), and the interface's
 /// own counters see only what went through the network stack, so both are read.
-pub fn fabric_stats(class: &Path) -> FabricStats {
+pub fn fabric_stats(class: &Path, uptime: &Path) -> FabricStats {
     let count = |path: std::path::PathBuf| read_trimmed(path).and_then(|t| t.parse::<u64>().ok());
     let mut names: Vec<String> = fs::read_dir(class.join("infiniband"))
         .map(|devices| {
@@ -704,6 +704,10 @@ pub fn fabric_stats(class: &Path) -> FabricStats {
         })
         .unwrap_or_default();
     names.sort();
+    // "12345.67 54321.00": seconds since boot, then idle time.
+    let uptime_ms = read_trimmed(uptime)
+        .and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok())
+        .map_or(0, |seconds| (seconds * 1000.0) as u64);
     let ports = names
         .into_iter()
         .map(|hca| {
@@ -738,7 +742,7 @@ pub fn fabric_stats(class: &Path) -> FabricStats {
             }
         })
         .collect();
-    FabricStats { ports }
+    FabricStats { ports, uptime_ms }
 }
 
 /// `4: ACTIVE` is up; everything else (`1: DOWN`, `2: INIT`, empty) is not.

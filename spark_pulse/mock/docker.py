@@ -749,6 +749,7 @@ class MockDockerService(DockerService):
         stats.fabric.SetInParent()
         links, _ = node_checks._fabric_messages(node_checks.host_for(profile))
         elapsed = time.time() - _SIMULATION_STARTED
+        stats.fabric.uptime_ms = int(elapsed * 1000) + 1
         for link in links:
             port = stats.fabric.ports.add(
                 hca=link.hca, netdev=link.netdev, is_up=link.is_up

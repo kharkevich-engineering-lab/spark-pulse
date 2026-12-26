@@ -31,7 +31,9 @@ fn fabric_counters_are_bytes_and_absent_when_unread() {
     put("infiniband/rocep1s0f0/ports/1/state", "1: DOWN\n");
     put("net/enp1s0f0np0/speed", "-1\n");
 
-    let read = fabric_stats(&root);
+    put("uptime", "12345.67 54321.00\n");
+
+    let read = fabric_stats(&root, &root.join("uptime"));
     let _ = fs::remove_dir_all(&root);
     let [down, up] = read.ports.as_slice() else {
         panic!("two ports, by name: {read:?}");
@@ -41,10 +43,15 @@ fn fabric_counters_are_bytes_and_absent_when_unread() {
         ("rocep1s0f1", "enp1s0f1np1")
     );
     assert!(up.is_up && !down.is_up);
+    assert_eq!(read.uptime_ms, 12_345_670);
     // The HCA counts 4-byte words.
     assert_eq!((up.rdma_tx_bytes, up.rdma_rx_bytes), (Some(4000), Some(0)));
     assert_eq!((up.net_tx_bytes, up.net_rx_bytes), (Some(7), None));
     assert_eq!((up.speed_mbps, down.speed_mbps), (Some(200_000), None));
     assert_eq!(down.rdma_tx_bytes, None);
-    assert!(fabric_stats(Path::new("/nonexistent")).ports.is_empty());
+    assert!(
+        fabric_stats(Path::new("/nonexistent"), Path::new("/nonexistent"))
+            .ports
+            .is_empty()
+    );
 }

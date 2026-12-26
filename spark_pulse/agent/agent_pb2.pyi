@@ -1137,10 +1137,12 @@ class NodeStats(_message.Message):
     def __init__(self, gpus: _Optional[_Iterable[_Union[GpuStat, _Mapping]]] = ..., memory: _Optional[_Union[MemoryStat, _Mapping]] = ..., disks: _Optional[_Iterable[_Union[DiskStat, _Mapping]]] = ..., processes: _Optional[_Iterable[_Union[GpuProcess, _Mapping]]] = ..., cpu_count: _Optional[int] = ..., load_average_1m: _Optional[float] = ..., unavailable: _Optional[_Iterable[str]] = ..., buddy: _Optional[_Union[BuddyInfo, _Mapping]] = ..., pressure: _Optional[_Union[PressureStat, _Mapping]] = ..., vm_counters: _Optional[_Mapping[str, int]] = ..., hub: _Optional[_Union[HubSpace, _Mapping]] = ..., stalls: _Optional[_Iterable[_Union[StallSummary, _Mapping]]] = ..., stalls_window_seconds: _Optional[int] = ..., gpu_source: _Optional[str] = ..., gpu_source_detail: _Optional[str] = ..., mac_pressure: _Optional[_Union[MacPressure, _Mapping]] = ..., thermal_state: _Optional[int] = ..., fabric: _Optional[_Union[FabricStats, _Mapping]] = ...) -> None: ...
 
 class FabricStats(_message.Message):
-    __slots__ = ("ports",)
+    __slots__ = ("ports", "uptime_ms")
     PORTS_FIELD_NUMBER: _ClassVar[int]
+    UPTIME_MS_FIELD_NUMBER: _ClassVar[int]
     ports: _containers.RepeatedCompositeFieldContainer[FabricPortStat]
-    def __init__(self, ports: _Optional[_Iterable[_Union[FabricPortStat, _Mapping]]] = ...) -> None: ...
+    uptime_ms: int
+    def __init__(self, ports: _Optional[_Iterable[_Union[FabricPortStat, _Mapping]]] = ..., uptime_ms: _Optional[int] = ...) -> None: ...
 
 class FabricPortStat(_message.Message):
     __slots__ = ("hca", "netdev", "is_up", "speed_mbps", "rdma_tx_bytes", "rdma_rx_bytes", "net_tx_bytes", "net_rx_bytes")

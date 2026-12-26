@@ -83,7 +83,7 @@ With `fabric` in `GetNodeStats.include` the agent reads each RoCE port's cumulat
 
 RDMA bypasses the network stack, so the interface's `statistics/tx_bytes` does not see it, and the HCA's `port_xmit_data` counts RDMA only, in 4-byte words. The port's traffic is the sum. Measured on a Spark under load (2026-12-26): over two seconds `port_xmit_data` × 4 grew by 899.9 MB and the driver's own `tx_vport_rdma_unicast_bytes` by 900.3 MB, while the interface's counter hardly moved. Both PCIe halves of one ConnectX port are devices of their own, and their traffic on the one cable adds up.
 
-The control plane differences the counters every ten seconds into Gbit/s. A counter that went backwards, a silence, or a count that could not be read is an unknown rate, never zero. An agent older than the field sends no `fabric`, and the page asks for its update.
+The control plane differences the counters every ten seconds into Gbit/s, timed by the node's own uptime at the read so a slow answer does not distort the rate. A counter that went backwards, a silence, or a count that could not be read is an unknown rate, never zero. An agent older than the field sends no `fabric`, and the page asks for its update.
 
 ## Where it is kept
 
