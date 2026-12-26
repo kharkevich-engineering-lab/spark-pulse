@@ -723,6 +723,8 @@ async fn supervise(
         Stopped,
         Finished,
     }
+    // However this ends, a panic included, the serve is no longer listed.
+    let _listed = Listed { live, serve_id };
     let started = tokio::time::Instant::now();
     let connections: Arc<Mutex<JoinSet<()>>> = Arc::new(Mutex::new(JoinSet::new()));
     let permits = Arc::new(tokio::sync::Semaphore::new(limits.max_connections));
@@ -743,6 +745,12 @@ async fn supervise(
         _ = tokio::time::sleep(ttl) => End::Expired,
         _ = stop.notified() => End::Stopped,
         _ = serve.finished.notified() => End::Finished,
+        // An accept loop never returns, so one that ended panicked. A port
+        // nobody answers would hold the peer to its timeout: close it all.
+        Some(ended) = accepts.join_next() => {
+            tracing::error!("a snapshot serve stopped accepting: {ended:?}");
+            End::Stopped
+        }
     };
     serve.closed.store(true, Ordering::SeqCst);
     // The listening sockets close here, before anything else.
@@ -772,9 +780,21 @@ async fn supervise(
     }
     let mut set = std::mem::take(&mut *connections.lock().unwrap_or_else(|e| e.into_inner()));
     set.shutdown().await;
-    live.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&serve_id);
+}
+
+/// Takes a serve off the list of live ones when dropped.
+struct Listed {
+    live: Arc<Mutex<HashMap<String, Live>>>,
+    serve_id: String,
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        self.live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.serve_id);
+    }
 }
 
 /// Counts one connection as open until it is dropped, however the task ends.

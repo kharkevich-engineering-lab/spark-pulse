@@ -337,8 +337,8 @@ impl Executor {
     /// and installs only after re-reading it under the same locks, so no store
     /// or install can land between the bump and the clearing.
     pub fn stop_outbound(&self) {
-        let mut reach = self.reach.lock().unwrap();
-        let mut task = self.reach_task.lock().unwrap();
+        let mut reach = self.reach.lock().unwrap_or_else(|e| e.into_inner());
+        let mut task = self.reach_task.lock().unwrap_or_else(|e| e.into_inner());
         self.generation.fetch_add(1, Ordering::SeqCst);
         if let Some(task) = task.take() {
             task.abort();
@@ -358,7 +358,7 @@ impl Executor {
     /// the reading was stored; `checked_unix` is only for display. The age goes
     /// out with it so the control plane never has to compare two wall clocks.
     fn current_reading(&self) -> Option<crate::proto::OutboundReach> {
-        let mut slot = self.reach.lock().unwrap();
+        let mut slot = self.reach.lock().unwrap_or_else(|e| e.into_inner());
         let stored = slot.as_ref()?;
         let age = stored.at.elapsed();
         if stored.manual && age >= self.manual_ttl {
@@ -404,8 +404,8 @@ impl Executor {
             return crate::proto::OutboundReach::default();
         }
         let first = outbound::check(&hf_endpoints, &registries).await;
-        let mut reach = self.reach.lock().unwrap();
-        let mut handle = self.reach_task.lock().unwrap();
+        let mut reach = self.reach.lock().unwrap_or_else(|e| e.into_inner());
+        let mut handle = self.reach_task.lock().unwrap_or_else(|e| e.into_inner());
         if self.generation.load(Ordering::SeqCst) != generation {
             return first;
         }
@@ -420,7 +420,7 @@ impl Executor {
             let alive = Arc::clone(&self.loops_alive);
             let period = self.period;
             alive.fetch_add(1, Ordering::SeqCst);
-            let task = tokio::spawn(async move {
+            let task = crate::tasks::vital("outbound check", async move {
                 struct Alive(Arc<AtomicUsize>);
                 impl Drop for Alive {
                     fn drop(&mut self) {
@@ -431,7 +431,7 @@ impl Executor {
                 loop {
                     tokio::time::sleep(period).await;
                     let next = outbound::check(&hf_endpoints, &registries).await;
-                    let mut slot = slot.lock().unwrap();
+                    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
                     if current.load(Ordering::SeqCst) != generation {
                         return;
                     }

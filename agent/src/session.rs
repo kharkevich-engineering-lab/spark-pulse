@@ -35,6 +35,7 @@ use crate::proto::agent_message::Body as AgentBody;
 use crate::proto::control_message::Body as ControlBody;
 use crate::proto::node_session_client::NodeSessionClient;
 use crate::proto::{AgentMessage, Command, Heartbeat, Hello};
+use crate::tasks;
 
 /// How often the agent reports in. The hub calls a node *suspect* at 15s and
 /// *unknown* at 60s, so this is comfortably inside both.
@@ -485,12 +486,18 @@ impl Agent {
             .map_err(|status| refusal(&status))?
             .into_inner();
 
-        let beat = tokio::spawn(heartbeat_loop(
-            outbox.clone(),
-            Arc::clone(&self.executor),
-            self.heartbeat_interval,
-        ));
-        let renew = tokio::spawn(renewal_loop(channel, self.renewal_state()));
+        let beat = tasks::vital(
+            "heartbeat",
+            heartbeat_loop(
+                outbox.clone(),
+                Arc::clone(&self.executor),
+                self.heartbeat_interval,
+            ),
+        );
+        let renew = tasks::vital(
+            "certificate renewal",
+            renewal_loop(channel, self.renewal_state()),
+        );
 
         let result = self.read_loop(target, &mut inbound, &outbox, stop).await;
 
@@ -699,7 +706,7 @@ impl Agent {
             progress: Some(ProgressSink::new(id.clone(), outbox.clone())),
         };
         tokio::spawn(async move {
-            let result = executor.execute(command, context).await;
+            let result = answered(&id, executor.execute(command, context)).await;
             lock(&running).remove(&id);
             // A closed outbox means the stream went away while we worked. The
             // result is dropped rather than logged as an error: the caller has
@@ -715,6 +722,23 @@ impl Agent {
             }
         });
     }
+}
+
+/// A command's result, whatever happened to it. One that panicked is a failed
+/// command with a reason: the control plane would otherwise wait out its whole
+/// deadline for an answer that was never coming.
+async fn answered(
+    id: &str,
+    work: impl std::future::Future<Output = crate::proto::CommandResult>,
+) -> crate::proto::CommandResult {
+    tasks::caught(work).await.unwrap_or_else(|panic| {
+        tracing::error!(command = %id, "a command panicked: {panic}");
+        crate::executor::failure(
+            id.to_string(),
+            "NativeRuntimeError",
+            format!("the agent failed while running this command: {panic}"),
+        )
+    })
 }
 
 /// Aborts the task it holds when dropped.
@@ -920,6 +944,20 @@ fn apply_cancel(
 #[cfg(test)]
 mod tests {
     use super::Standing;
+
+    #[tokio::test]
+    async fn a_command_that_panics_is_a_failed_command_with_the_reason() {
+        let result = super::answered("c1", async { panic!("no such rank") }).await;
+        assert_eq!(result.command_id, "c1");
+        let Some(crate::proto::command_result::Outcome::Failure(failure)) = result.outcome else {
+            panic!("a panicking command must answer as failed");
+        };
+        assert!(
+            failure.message.contains("no such rank"),
+            "{}",
+            failure.message
+        );
+    }
 
     #[test]
     fn a_refused_certificate_is_its_own_standing_and_a_network_failure_is_not() {

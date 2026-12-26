@@ -99,4 +99,7 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+# Unwinds, on purpose: a panic in one command is that command's failure, not
+# the end of the agent and of everything else it was doing. `src/tasks.rs` says
+# which tasks still end the process.
+panic = "unwind"

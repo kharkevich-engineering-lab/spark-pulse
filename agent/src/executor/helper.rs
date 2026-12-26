@@ -427,7 +427,8 @@ impl Cache {
     /// Store a status just taken (a `GetHelperStatus` answers from the wire and
     /// leaves the cache fresh).
     pub fn store(&self, status: &HelperStatus) {
-        *self.last.lock().unwrap() = Some((Instant::now(), status.clone()));
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((Instant::now(), status.clone()));
     }
 
     /// The cached units, reduced to what a heartbeat carries (unit, state,
@@ -435,7 +436,7 @@ impl Cache {
     /// A stale cache starts one refresh and answers with what it has.
     pub fn units_for_facts(&self) -> Vec<UnitStatus> {
         let (fresh, units) = {
-            let last = self.last.lock().unwrap();
+            let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
             match last.as_ref() {
                 Some((at, status)) => (at.elapsed() < STATUS_TTL, status.units.clone()),
                 None => (false, Vec::new()),
