@@ -50,8 +50,8 @@ test("the doctor asks a Mac only what a Mac has", async ({ request }) => {
     findings: { check: string }[];
   };
   const checks = report.findings.map((f) => f.check);
-  expect(checks).toEqual(expect.arrayContaining(["unit", "memory-pressure", "sleep"]));
-  const linux = /^(linger|docker|gpu|fabric|helper|swap|tuning|engine-cache|kernel)/;
+  expect(checks).toEqual(expect.arrayContaining(["unit", "memory-pressure", "sleep", "helper-actions"]));
+  const linux = /^(linger|docker|gpu|fabric|helper-serve|helper-caches|swap|tuning|engine-cache|kernel)/;
   expect(checks.filter((c) => linux.test(c))).toEqual([]);
 });
 
