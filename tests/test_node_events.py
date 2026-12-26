@@ -205,6 +205,67 @@ def test_history_pages_backwards_by_row_id():
     assert last["next_before_id"] is None, "the last page names no next one"
 
 
+def test_a_page_says_how_many_events_are_newer_than_it():
+    node_events.record("n1", _answer([(i, f"k{i}") for i in range(1, 6)], 5))
+    first = node_events.history("n1", limit=2)
+    second = node_events.history("n1", limit=2, before_id=first["next_before_id"])
+    assert (first["offset"], second["offset"]) == (0, 2)
+    # New arrivals move an older page down the list, not its rows.
+    node_events.record("n1", _answer([(6, "k6")], 6))
+    again = node_events.history("n1", limit=2, before_id=first["next_before_id"])
+    assert again["events"] == second["events"]
+    assert (again["offset"], again["total"]) == (3, 6)
+
+
+def _searchable_node() -> None:
+    answer = _answer(
+        [(1, "gpu.throttle"), (2, "net.rdma_reg_mr_failed"), (3, "gpu.throttle")], 3
+    )
+    answer.events[0].event.detail["reasons"] = "sw_power_cap"
+    answer.events[1].event.container_id = "21b15b01371a"
+    answer.events[2].event.detail["reasons"] = "sw_thermal_slowdown"
+    node_events.record("n1", answer)
+
+
+@pytest.mark.parametrize(
+    "q, seqs",
+    [
+        ("reasons=sw_power_cap", [1]),
+        ("THROTTLE thermal", [3]),
+        ("throttle", [3, 1]),
+        ("21b15b", [2]),
+        ("rdma registration failed", [2]),
+        ("102", [2]),
+        ("sw_power_cap thermal", []),
+        ("100%", []),
+        ("  ", [3, 2, 1]),
+    ],
+)
+def test_a_search_finds_the_events_holding_every_word(q, seqs):
+    _searchable_node()
+    found = node_events.history("n1", q=q)
+    assert [e["seq"] for e in found["events"]] == seqs
+    assert found["total"] == len(seqs)
+
+
+def test_a_search_covers_every_stored_event_and_is_paged():
+    _searchable_node()
+    first = node_events.history("n1", limit=1, q="throttle")
+    assert ([e["seq"] for e in first["events"]], first["total"]) == ([3], 2)
+    last = node_events.history(
+        "n1", limit=1, q="throttle", before_id=first["next_before_id"]
+    )
+    assert [e["seq"] for e in last["events"]] == [1]
+    assert (last["offset"], last["next_before_id"]) == (1, None)
+
+
+def test_a_gap_is_found_by_what_the_page_says_of_it():
+    node_events.record("n1", _answer([(1, "gpu.xid")], 1, epoch=7))
+    node_events.record("n1", _answer([(1, "gpu.xid")], 1, epoch=8))
+    found = node_events.history("n1", q="missed agent restarted")
+    assert [e["gap"] for e in found["events"]] == [True]
+
+
 def test_events_in_the_same_millisecond_are_not_skipped_by_paging():
     # A timestamp cursor would drop siblings; the id has no ties.
     answer = _answer([(i, f"k{i}") for i in range(1, 5)], 4)
@@ -521,6 +582,10 @@ def test_the_route_filters_and_limits(client):
     assert [e["kind"] for e in only["events"]] == ["gpu.xid"]
     one = client.get(f"/api/nodes/{node['id']}/events?limit=1").json()
     assert len(one["events"]) == 1 and one["total"] == 2
+    found = client.get(f"/api/nodes/{node['id']}/events?q=oom").json()
+    assert [e["kind"] for e in found["events"]] == ["mem.oom_kill"]
+    too_long = client.get(f"/api/nodes/{node['id']}/events?q={'x' * 201}")
+    assert too_long.status_code == 422
 
 
 def test_the_route_pages_by_id(client):

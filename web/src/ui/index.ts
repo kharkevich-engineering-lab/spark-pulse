@@ -34,6 +34,8 @@ export type { NodeCondition, NodeStateProps } from "./NodeState";
 export { READING, Stat, StatStrip } from "./StatStrip";
 export type { StatProps } from "./StatStrip";
 
+export { Pager } from "./Pager";
+export type { PagerProps } from "./Pager";
 export { PageHeader } from "./PageHeader";
 export type { PageHeaderProps } from "./PageHeader";
 

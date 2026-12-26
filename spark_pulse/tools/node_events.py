@@ -1026,12 +1026,38 @@ def _attribute(
     return found
 
 
+#: What an operator reads on the page for a kind whose id does not say it.
+_SEARCH_WORDS = {
+    "net.rdma_reg_mr_failed": "registration",
+    GAP_KIND: "events missed restarted",
+}
+
+
+def _searchable(row: NodeEventRow) -> str:
+    """A row as the page shows it, for :func:`history`'s ``q``."""
+    frame = frame_of(row)
+    detail = " ".join(f"{key}={value}" for key, value in frame["detail"].items())
+    parts = (
+        frame["timestamp"],
+        row.kind,
+        _SEARCH_WORDS.get(row.kind, ""),
+        row.source,
+        row.comm,
+        str(row.pid or ""),
+        row.container_id,
+        row.run_id,
+        detail,
+    )
+    return " ".join(part for part in parts if part).lower()
+
+
 def history(
     node_id: str,
     limit: int = DEFAULT_LIMIT,
     before_id: int | None = None,
     kind: str | None = None,
     owners_of: Any = None,
+    q: str | None = None,
 ) -> dict[str, Any]:
     """One node's stored events, newest first, with how many are held.
 
@@ -1039,31 +1065,42 @@ def history(
     returns only rows with a smaller id, and ``next_before_id`` is the value to
     send for the next page (``None`` when this was the last). ``kind`` narrows
     to one kind; gap markers are always in an unfiltered read and left out of a
-    filtered one. ``owners_of`` returns container id -> run id for the node and
-    is called only when a row names a container that is not resolved yet.
+    filtered one. ``q`` keeps the rows holding every one of its words, over
+    everything stored. ``total``, ``offset`` (how many are newer than this
+    page) and ``oldest_id`` count what ``kind`` and ``q`` keep. ``owners_of``
+    returns container id -> run id for the node and is called only when a row
+    names a container that is not resolved yet.
     """
     capped = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
+    words = (q or "").lower().split()
     with session_scope() as db:
-        base = select(NodeEventRow).where(NodeEventRow.node_id == node_id)
-        counted = (
-            select(func.count())
-            .select_from(NodeEventRow)
-            .where(NodeEventRow.node_id == node_id)
-        )
+        kept = [NodeEventRow.node_id == node_id]
         if kind:
-            base = base.where(NodeEventRow.kind == kind)
-            counted = counted.where(NodeEventRow.kind == kind)
-        total = db.execute(counted).scalar() or 0
-        oldest = db.execute(
-            select(func.min(NodeEventRow.id)).where(
-                NodeEventRow.node_id == node_id,
-                *([NodeEventRow.kind == kind] if kind else []),
+            kept.append(NodeEventRow.kind == kind)
+        if words:
+            # Read and matched here: retention holds a node to about a thousand
+            # rows, and the detail is JSON that SQL would match by its quoting.
+            stored = db.execute(select(NodeEventRow).where(*kept)).scalars()
+            texts = {row.id: _searchable(row) for row in stored}
+            kept.append(
+                NodeEventRow.id.in_(
+                    [i for i, text in texts.items() if all(w in text for w in words)]
+                )
             )
-        ).scalar()
+        total, oldest = db.execute(
+            select(func.count(), func.min(NodeEventRow.id)).where(*kept)
+        ).one()
+        offset = 0
+        page = select(NodeEventRow).where(*kept)
         if before_id is not None:
-            base = base.where(NodeEventRow.id < int(before_id))
+            page = page.where(NodeEventRow.id < int(before_id))
+            offset = db.execute(
+                select(func.count())
+                .select_from(NodeEventRow)
+                .where(*kept, NodeEventRow.id >= int(before_id))
+            ).scalar_one()
         rows = (
-            db.execute(base.order_by(NodeEventRow.id.desc()).limit(capped + 1))
+            db.execute(page.order_by(NodeEventRow.id.desc()).limit(capped + 1))
             .scalars()
             .all()
         )
@@ -1084,6 +1121,7 @@ def history(
         "node_id": node_id,
         "events": frames,
         "total": int(total),
+        "offset": int(offset),
         #: The oldest id still held: a reader keeping a list drops what
         #: is older, because retention removed it.
         "oldest_id": int(oldest) if oldest is not None else None,
@@ -1454,6 +1492,7 @@ def snapshot(
     before_id: int | None = None,
     kind: str | None = None,
     node: Any = None,
+    q: str | None = None,
 ) -> dict[str, Any]:
     """What the API says about one node: its stored events and whether it can
     be asked right now. ``node`` (its registry record) lets the read resolve
@@ -1467,6 +1506,6 @@ def snapshot(
     # A node known to be unreachable is not asked anything for the sake of a
     # label: its stored events read as they are.
     ask = node is not None and status["reason"] != REASON_UNREACHABLE
-    answer = history(node_id, limit, before_id, kind, owners_of if ask else None)
+    answer = history(node_id, limit, before_id, kind, owners_of if ask else None, q)
     answer.update(status)
     return answer
