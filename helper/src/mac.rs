@@ -371,10 +371,10 @@ mod tests {
             [
                 "Hello",
                 "Ping",
+                "UpdateHelper",
                 "SetGpuWiredLimit",
                 "PurgeCaches",
-                "SetServingPower",
-                "UpdateHelper"
+                "SetServingPower"
             ]
         );
         assert!(!of(Platform::Linux).contains(&"PurgeCaches"));
