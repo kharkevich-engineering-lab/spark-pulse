@@ -283,7 +283,10 @@ export function NodeHistory({ stats, usage, now }: { stats?: NodeStats; usage?: 
       <div className="space-y-5" data-testid={`node-history-${usage.id}`}>
         {!usage.available && (
           <p className="text-[12.5px] text-muted">
-            {[reasonText(usage.reason, t), usage.detail].filter(Boolean).join(": ")}
+            {/* What a read that failed says is the agent's own sentence. */}
+            {usage.reason === "no_data"
+              ? usage.detail ?? t("nodesPage.historyEmpty")
+              : [reasonText(usage.reason, t), usage.detail].filter(Boolean).join(": ")}
           </p>
         )}
         {groups.map((group) => (

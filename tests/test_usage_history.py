@@ -101,7 +101,20 @@ def test_a_silent_node_keeps_its_readings_and_adds_none(sampler, monkeypatch):
 
 def test_an_answer_with_nothing_in_it_is_no_reading(sampler, monkeypatch):
     assert _sample(sampler, Service(pb.NodeStats()), monkeypatch, 0.0) is None
-    assert sampler.snapshot("n1")["series"] == []
+    shown = sampler.snapshot("n1")
+    assert shown["series"] == []
+    assert (shown["available"], shown["reason"]) == (False, "no_data")
+
+
+def test_a_gpu_that_could_not_be_read_says_why(sampler, monkeypatch):
+    failed = _stats()
+    failed.unavailable.append("GPUs: nvidia-smi timed out")
+    _sample(sampler, Service(failed), monkeypatch, 0.0)
+    shown = sampler.snapshot("n1")
+    # The memory is still a reading; what stopped is named.
+    assert len(shown["series"]) == 1
+    assert shown["available"] is False
+    assert shown["detail"] == "GPUs: nvidia-smi timed out"
 
 
 def test_a_node_never_sampled_says_so(sampler):
@@ -152,5 +165,6 @@ def test_the_route_answers_for_every_node_or_one(monkeypatch):
             after = client.get(f"/api/memory/history?since={newest}").json()
             assert after["nodes"][0]["series"] == []
             assert client.get("/api/memory/history?window=99999").status_code == 422
+            assert client.get("/api/memory/history?node_id=x").status_code == 404
     finally:
         usage_history.stop_sampler()

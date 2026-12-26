@@ -229,6 +229,11 @@ describe("NodeLive pieces", () => {
     expect(screen.getByText(/agent gone$/)).toBeInTheDocument();
     expect(screen.getByTestId("sparkline-value")).toHaveTextContent("—");
     expect(screen.getByTestId("sparkline-gap")).toBeInTheDocument();
+    const failed = { available: false, reason: "no_data" };
+    rerender(<NodeHistory usage={usage([], { ...failed, detail: "GPUs: timed out" })} now={400} />);
+    expect(screen.getByText("GPUs: timed out")).toBeInTheDocument();
+    rerender(<NodeHistory usage={usage([], failed)} now={400} />);
+    expect(screen.getByText("Nothing was read in this window.")).toBeInTheDocument();
     rerender(<NodeHistory usage={usage([])} now={400} />);
     expect(screen.getByText("Nothing was read in this window.")).toBeInTheDocument();
   });

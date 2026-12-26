@@ -85,6 +85,23 @@ def reading_from(t: float, stats: Any) -> UsageReading:
     )
 
 
+def _unread(stats: Any, reading: UsageReading) -> tuple[str, str] | None:
+    """Why the node's answer has no GPU or no memory, or ``None`` when it has.
+
+    A read that failed is not a quiet node: the page says it in the agent's own
+    words beside the lines that stopped.
+    """
+    missing = []
+    if not reading.gpus:
+        missing.append("GPUs:")
+    if reading.memory_total is None:
+        missing.append("memory:")
+    said = [u for u in stats.unavailable if u.startswith(tuple(missing))]
+    if said or len(missing) == 2:
+        return host_signals.REASON_NO_DATA, "; ".join(said)
+    return None
+
+
 class UsageSampler(host_signals.SignalSampler):
     """One thread asking every registered node what its GPU and memory do."""
 
@@ -109,8 +126,8 @@ class UsageSampler(host_signals.SignalSampler):
             logger.debug("usage history: %s not asked: %s", node_id, exc)
             self._set_status(node_id, (host_signals.REASON_UNREACHABLE, str(exc)[:200]))
             return None
-        self._set_status(node_id, None)
         reading = reading_from(issued, stats)
+        self._set_status(node_id, _unread(stats, reading))
         if reading.memory_total is None and not reading.gpus:
             # It answered and had nothing to say: no point to draw.
             return None

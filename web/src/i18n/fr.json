@@ -254,7 +254,7 @@
     "lowPeak": "min {low} · max {peak}",
     "ago": "il y a {span}",
     "nowLabel": "maintenant",
-    "lastSpan": "{label}, {span} écoulées",
+    "lastSpan": "{label}, sur {span}",
     "peak": "max. {peak}"
   },
   "cluster": {

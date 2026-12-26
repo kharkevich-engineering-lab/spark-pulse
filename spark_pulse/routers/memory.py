@@ -39,6 +39,8 @@ def get_usage_history(
     once and then polls for the difference. A node that stopped answering keeps
     the readings it gave: ``available`` is false and ``reason`` says why.
     """
+    if node_id and tools.node_registry.get_node(node_id) is None:
+        raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
     return tools.usage_history.snapshot(float(window), since, node_id)
 
 

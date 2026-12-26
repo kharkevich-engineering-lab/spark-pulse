@@ -1,7 +1,7 @@
 /** Every node's own stats: one read of `/api/memory`, then the metrics stream.
  *
  * The overview's node cards and the Nodes page read the latest answer here;
- * `useGpuHistory` keeps the readings that went past.
+ * `useUsageHistory` reads the hour the control plane keeps.
  */
 
 import { useEffect, useRef, useState } from "react";
