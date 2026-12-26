@@ -588,7 +588,7 @@ fn read_metal(unavailable: &mut Vec<String>) -> (Vec<GpuStat>, Vec<GpuProcess>, 
     let activity = crate::macos::gpu_activity();
     if activity.working_set_bytes.is_none() {
         unavailable.push(
-            "GPU working set: Metal has not said it to this agent; restarting the agent asks again"
+            "GPU working set: Metal gave none that holds now; after a limit is removed, restarting the agent asks again"
                 .to_string(),
         );
     }

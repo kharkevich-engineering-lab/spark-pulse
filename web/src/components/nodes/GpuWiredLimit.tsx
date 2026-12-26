@@ -24,7 +24,7 @@ export default function GpuWiredLimit({
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const gib = Number(draft);
+  const draftMb = Math.round(Number(draft) * 1024);
 
   const apply = async (mb: number) => {
     setBusy(true);
@@ -32,11 +32,12 @@ export default function GpuWiredLimit({
     try {
       await setGpuWiredLimit(nodeId, mb);
       setDraft(null);
-      onChanged?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
+      // After a failure too: the helper can set a limit and fail to record it.
+      onChanged?.();
     }
   };
 
@@ -55,13 +56,14 @@ export default function GpuWiredLimit({
           className="flex flex-wrap items-center gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            void apply(Math.round(gib * 1024));
+            void apply(draftMb);
           }}
         >
           <Input
             type="number"
-            min={1}
-            step={0.5}
+            min={0}
+            // A limit set elsewhere need not be a round figure of GB.
+            step="any"
             autoFocus
             className="w-24"
             aria-label={t("nodeGpu.wiredLimitGb")}
@@ -69,7 +71,7 @@ export default function GpuWiredLimit({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
           />
-          <Button size="sm" type="submit" disabled={busy || !(gib > 0)}>
+          <Button size="sm" type="submit" disabled={busy || !(draftMb > 0)}>
             {t("nodeGpu.wiredLimitApply")}
           </Button>
           {limitMb > 0 && (

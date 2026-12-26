@@ -45,6 +45,16 @@ describe("GpuWiredLimit", () => {
     expect(screen.queryByText(/8192 to 13312/)).toBeNull();
   });
 
+  it("takes a figure that is not a round one, and none that comes to nothing", async () => {
+    render(<GpuWiredLimit nodeId="m" limitMb={13000} canSet />);
+    await userEvent.click(screen.getByRole("button", { name: "Change" }));
+    const input = screen.getByLabelText<HTMLInputElement>("Limit in GB");
+    expect(input.validity.valid).toBe(true);
+    await userEvent.clear(input);
+    await userEvent.type(input, "0.0001");
+    expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+  });
+
   it("gives the choice back to macOS", async () => {
     vi.mocked(setGpuWiredLimit).mockResolvedValue({ limit_mb: 0 });
     render(<GpuWiredLimit nodeId="m" limitMb={12288} canSet />);

@@ -46,7 +46,7 @@ from spark_pulse.agent import onboarding
 from spark_pulse.agent.doctor_checks import helper_currency
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.agent.bootstrap import ExistingIdentity
-from spark_pulse.agent.errors import NodeUnreachable
+from spark_pulse.agent.errors import NodeOperationError, NodeUnreachable
 from spark_pulse.config import config
 from spark_pulse.agent.bootstrap_transport import (
     AuthFailed,
@@ -910,7 +910,8 @@ def set_gpu_wired_limit(
     holds the bounds (half the memory to all but the larger of 3 GiB and an
     eighth of it) and applies it again after a reboot. Answers ``{limit_mb}`` as
     read back. 400 for a node that is not a Mac or a figure out of bounds, 409
-    when the helper cannot be asked.
+    when the helper cannot be asked, 502 when the node or the helper did not
+    answer; the limit may then have been set.
     """
     node = _reachable_or_404(node_id)
     if not tools.node_facts.is_mac(node.id):
@@ -926,7 +927,12 @@ def set_gpu_wired_limit(
         raise HTTPException(
             status_code=400 if bad else 409, detail=exc.detail or str(exc)
         ) from exc
-    except tools.helper.HelperError as exc:
+    except tools.helper.HelperOutcomeUnknown as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"{exc}; the limit may have been set, so read it again before retrying",
+        ) from exc
+    except (tools.helper.HelperError, NodeOperationError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except NodeUnreachable as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc

@@ -110,6 +110,8 @@ def test_a_macs_gpu_limit_is_set_by_its_helper_which_holds_the_bounds(
             raise tools.helper.HelperRefused("INVALID_ARGUMENT", "8192 to 13312 MB")
         if request.limit_mb == 9_000:
             raise tools.helper.HelperUnavailable("ACTIONS", "ABSENT", "not here")
+        if request.limit_mb == 9_001:
+            raise tools.helper.HelperOutcomeUnknown("ACTIONS", "no answer in time")
         return helper_pb2.GpuWiredLimitSet(limit_mb=request.limit_mb)
 
     monkeypatch.setattr(tools.helper, "invoke", answer)
@@ -124,11 +126,13 @@ def test_a_macs_gpu_limit_is_set_by_its_helper_which_holds_the_bounds(
     refused = post(mac.id, 16_000)
     assert refused.status_code == 400 and "13312" in refused.json()["detail"]
     assert post(mac.id, 9_000).status_code == 409
+    silent = post(mac.id, 9_001)
+    assert silent.status_code == 502 and "may have been set" in silent.json()["detail"]
     assert post(mac.id, -1).status_code == 422
     # A Spark is refused before anything is asked of it.
     spark = tools.node_registry.add_node(name="spark", address="10.9.0.9")
     assert post(spark.id, 13_000).status_code == 400
-    assert asked == [13_000, 0, 16_000, 9_000]
+    assert asked == [13_000, 0, 16_000, 9_000, 9_001]
 
 
 async def test_the_doctor_reads_a_macs_one_unit(monkeypatch):
