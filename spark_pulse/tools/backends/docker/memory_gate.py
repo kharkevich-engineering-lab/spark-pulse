@@ -148,6 +148,22 @@ def _holders_text(
     return "; ".join(parts) or "no run of ours is on it"
 
 
+def _drop_caches(services: Callable[[str], Any], address: str, compact: bool) -> str:
+    """Drop the node's file cache, best effort; what came of it, in a clause."""
+    try:
+        result = services(address).compact_memory(True, compact)
+        why = compaction.could_not_drop_caches(result)
+        done = compaction.what_was_done(result, compact)
+    except Exception as exc:  # noqa: BLE001 — best effort
+        logger.debug("drop caches on %s failed: %s", address, exc)
+        return "could not drop the page cache"
+    return why or (
+        f"{done} (via {compaction.path_name(result)})"
+        if done
+        else "could not tell what was written"
+    )
+
+
 def wait_for_room(
     services: Callable[[str], Any],
     plan_obj: state.DeployPlan,
@@ -200,7 +216,7 @@ def wait_for_room(
                 )
                 break
             if memory.pressure:
-                dropped = True  # no page cache to drop
+                dropped = True  # a Mac's free memory already counts its cache
             if memory.pressure == "critical":
                 if clock() >= deadline:
                     return (
@@ -210,11 +226,12 @@ def wait_for_room(
                     )
                 if not strained:
                     strained = True
+                    what = _drop_caches(services, address, compact=False)
                     state.publish_event(
                         EventType.DEPLOYMENT_MEMORY_WAIT,
                         dep_id,
                         f"{label}: macOS reports critical memory pressure; "
-                        f"waiting up to {timeout:g}s for it to pass",
+                        f"{what}; waiting up to {timeout:g}s for it to pass",
                         {"node": label, "pressure": memory.pressure},
                     )
                 sleep(interval)
@@ -238,18 +255,7 @@ def wait_for_room(
             if not dropped:
                 dropped = True
                 busy = bool(tenants)
-                try:
-                    result = services(address).compact_memory(True, not busy)
-                    why = compaction.could_not_drop_caches(result)
-                    done = compaction.what_was_done(result, not busy)
-                    what = why or (
-                        f"{done} (via {compaction.path_name(result)})"
-                        if done
-                        else "could not tell what was written"
-                    )
-                except Exception as exc:  # noqa: BLE001 — best effort
-                    logger.debug("drop caches on %s failed: %s", label, exc)
-                    what = "could not drop the page cache"
+                what = _drop_caches(services, address, compact=not busy)
                 state.publish_event(
                     EventType.DEPLOYMENT_MEMORY_WAIT,
                     dep_id,

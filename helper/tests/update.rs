@@ -620,7 +620,6 @@ fn unknown_stage_metadata_keys_are_ignored() {
     assert!(update::apply(&f.env).is_ok());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_different_version_printed_is_refused_by_name() {
     let f = fixture(Offer {
@@ -832,12 +831,17 @@ fn a_bare_phase_is_phase_zero_in_both_spellings_and_semver_tags_order_as_semver(
 #[test]
 fn liveness_comes_from_systemd_and_a_running_unit_without_a_digest_is_restarted() {
     use spark_pulse_helper::proto::Unit;
-    use spark_pulse_helper::units::{def, UNITS};
+    use spark_pulse_helper::units::{def, on_host, UNITS};
     let dir = tempfile::tempdir().unwrap();
     let own = Some([1u8; 32]);
     let run = |active: fn(&str) -> Option<bool>| {
         update::running_digests_with(&active, &|_| dir.path().to_path_buf(), own)
     };
+    if on_host().len() == 1 {
+        // A Mac's one unit is the updater, which knows its own.
+        assert_eq!(run(|_| Some(true)), vec![own]);
+        return;
+    }
     let caches = def(Unit::Caches);
     // The upgrade: the old caches unit is active and never published a file.
     let found = run(|_| Some(true));

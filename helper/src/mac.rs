@@ -371,6 +371,7 @@ mod tests {
             [
                 "Hello",
                 "Ping",
+                "UpdateHelper",
                 "SetGpuWiredLimit",
                 "PurgeCaches",
                 "SetServingPower"

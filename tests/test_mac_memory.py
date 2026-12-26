@@ -168,9 +168,14 @@ def test_unknown_is_said_and_does_not_block(monkeypatch):
 # ── The launch gate ─────────────────────────────────────────────────────────
 
 
+#: What the gate asked the last ``_gate`` node to drop.
+purges: list[tuple] = []
+
+
 def _gate(monkeypatch, *levels, free=10 * GIB, claim=0):
     """Run the gate over one pressure reading per ask, the last one repeated."""
     readings, events, clock = list(levels), [], SimpleNamespace(now=0.0)
+    purges.clear()
 
     def memory(_service):
         level = readings.pop(0) if len(readings) > 1 else readings[0]
@@ -178,8 +183,9 @@ def _gate(monkeypatch, *levels, free=10 * GIB, claim=0):
             model="unified", total_bytes=11 * GIB, free_bytes=free, pressure=level
         )
 
-    def compact(*_a):
-        raise AssertionError("a Mac has no page cache to drop")
+    def compact(*asked):
+        purges.append(asked)
+        return pb.MemoryCompaction(dropped_caches=True, via="helper")
 
     monkeypatch.setattr(tools.node_stats, "node_memory", memory)
     monkeypatch.setattr(gate.placement, "_load_records", lambda: [])
@@ -214,6 +220,9 @@ def test_the_gate_waits_for_the_pressure_to_pass(monkeypatch):
     result, events, waited = _gate(monkeypatch, "critical", "critical", "warning")
     assert result is None and waited == 10.0
     assert len(events) == 1 and "critical memory pressure" in events[0]
+    # The helper's `purge`, once, and never a compaction (#532).
+    assert purges == [(True, False)]
+    assert "dropped the page cache (via the helper)" in events[0]
 
 
 def test_pressure_that_stays_critical_fails_the_start(monkeypatch):
@@ -231,6 +240,7 @@ def test_at_warning_a_run_that_fits_starts_at_once(monkeypatch):
 def test_a_run_that_does_not_fit_drops_no_cache(monkeypatch):
     result, _events, _w = _gate(monkeypatch, "normal", free=2 * GIB, claim=5 * GIB)
     assert "5.0 GiB" in result and "2.0 GiB is free" in result
+    assert purges == []  # what is free already counts the cache
 
 
 # ── The Recipes page ────────────────────────────────────────────────────────

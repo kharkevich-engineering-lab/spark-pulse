@@ -866,6 +866,8 @@ class MockDockerService(DockerService):
 
         self.compactions.append(bool(drop_caches))
         profile = profiles.profile_for(self.address)
+        if profile.mac is not None:
+            return self._purge(bool(drop_caches))
         result = pb.MemoryCompaction(
             dropped_caches=bool(drop_caches), compacted=bool(compact)
         )
@@ -902,6 +904,19 @@ class MockDockerService(DockerService):
         result.after.page_size_bytes = page
         result.after.free_blocks.extend(folded)
         return result
+
+    def _purge(self, drop_caches: bool) -> Any:
+        """A Mac's answer: its helper drops the file cache, or nothing does."""
+        from spark_pulse.agent import agent_pb2 as pb
+
+        if not drop_caches or self._helper_state("ACTIONS") != "RUNNING":
+            return pb.MemoryCompaction(
+                via="none",
+                detail="only the privileged helper can drop a Mac's file cache, "
+                "and it is not running",
+            )
+        self.helper_calls.append(("ACTIONS", "purge_caches"))
+        return pb.MemoryCompaction(dropped_caches=True, via="helper")
 
     def _compact_through_helper(self, drop_caches: bool, compact: bool) -> None:
         """The request the agent would relay to the `actions` unit, answered by
