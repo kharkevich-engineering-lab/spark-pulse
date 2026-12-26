@@ -893,7 +893,7 @@ fn prune(dir: &Path, keep: &str, previous: Option<&str>) {
 /// Detached, after the reply. A Mac has the one unit, and launchd starts it from
 /// the new binary at the next connection, so leaving is the whole restart.
 pub fn schedule_restart() {
-    std::thread::spawn(|| {
+    crate::vital(|| {
         std::thread::sleep(Duration::from_millis(1000));
         if cfg!(target_os = "macos") {
             std::process::exit(0);

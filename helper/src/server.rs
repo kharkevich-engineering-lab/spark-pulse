@@ -199,7 +199,7 @@ pub fn reply_failure(id: u64, kind: FailureKind, detail: impl Into<String>) -> H
 /// mount namespace. Waits for in-flight actions (up to a minute, so a stuck
 /// one cannot keep a stale process forever) rather than cutting them off.
 fn exit_when_idle(actions: Arc<AtomicUsize>) {
-    std::thread::spawn(move || {
+    crate::vital(move || {
         std::thread::sleep(Duration::from_millis(500));
         for _ in 0..600 {
             if actions.load(Ordering::SeqCst) == 0 {
@@ -613,7 +613,16 @@ impl Server {
         std::thread::spawn(move || {
             let _slot = slot; // held until the action ends, even past its timeout
             let Registered { invoke, .. } = registered;
-            let _ = tx.send(invoke(&action, &env));
+            let ran = std::panic::AssertUnwindSafe(|| invoke(&action, &env));
+            let _ = tx.send(std::panic::catch_unwind(ran).unwrap_or_else(|panic| {
+                Some(Err(Failure::new(
+                    FailureKind::Failed,
+                    format!(
+                        "the action crashed ({}); what it had done by then is unknown",
+                        crate::panic_text(&*panic)
+                    ),
+                )))
+            }));
         });
         let received = rx.recv_timeout(timeout);
         if restart.load(std::sync::atomic::Ordering::SeqCst) {

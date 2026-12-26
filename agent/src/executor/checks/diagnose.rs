@@ -3537,19 +3537,33 @@ mod tests {
         let root = scratch("swap-twice");
         write(&root, "/proc/swaps", "Filename Type Size Used Priority\n");
         write(&root, "/proc/vmstat", "pswpin 10\npswpout 20\n");
-        // The node swaps while the read waits.
-        let vmstat = root.join("proc/vmstat");
+        // The node swaps the whole time, so which moment a read hits is not
+        // this test's to guess. Renamed into place: a read never sees half.
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (proc, stop) = (root.join("proc"), done.clone());
         let mover = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(15));
-            std::fs::write(vmstat, "pswpin 5010\npswpout 20\n").unwrap();
+            for swapped in (10..).step_by(5) {
+                let next = format!("pswpin {swapped}\npswpout 20\n");
+                std::fs::write(proc.join("next"), next).unwrap();
+                std::fs::rename(proc.join("next"), proc.join("vmstat")).unwrap();
+                if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    return swapped;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            unreachable!()
         });
         let found = ask(&root, &Table::new(&[]), "swap", |_| {});
-        mover.join().unwrap();
-        assert_eq!(int_of(&found[0], "pswpin_delta"), 5000);
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        let last: i64 = mover.join().unwrap();
+        let (first, moved) = (
+            int_of(&found[0], "pswpin"),
+            int_of(&found[0], "pswpin_delta"),
+        );
+        // The reading itself is the first one, and the difference comes on top.
+        assert!(first >= 10 && moved > 0 && first + moved <= last);
         assert_eq!(int_of(&found[0], "pswpout_delta"), 0);
         assert!(int_of(&found[0], "sample_seconds") >= 1);
-        // The reading itself is still the first one.
-        assert_eq!(int_of(&found[0], "pswpin"), 10);
 
         // A light sweep never waits for a second sample.
         let found = ask(&root, &Table::new(&[]), "swap", |r| {

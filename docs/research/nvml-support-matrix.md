@@ -108,11 +108,11 @@ podman run --rm --platform linux/arm64 -v "$PWD":/src:z -v "$PWD/.helper-build-c
     apt-get install -y -qq --no-install-recommends curl ca-certificates gcc libc6-dev binutils protobuf-compiler libprotobuf-dev >/dev/null
     export RUSTUP_HOME=/root/.rustup CARGO_HOME=/root/.cargo PATH=/root/.cargo/bin:$PATH
     curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1 >/dev/null
-    cargo build --locked --profile dump --example nvml_dump
-    install -m 755 /target/dump/examples/nvml_dump /target/nvml_dump'
+    cargo build --locked --release --example nvml_dump
+    install -m 755 /target/release/examples/nvml_dump /target/nvml_dump'
 ```
 
-On a node with a Rust toolchain, `cd helper && cargo build --profile dump --example nvml_dump` gives `helper/target/dump/examples/nvml_dump`. The `dump` profile is release with unwinding, so a panicking call is recorded as `Panicked` rather than ending the run. Copy the binary to the node.
+On a node with a Rust toolchain, `cd helper && cargo build --release --example nvml_dump` gives `helper/target/release/examples/nvml_dump`. The release build unwinds, so a panicking call is recorded as `Panicked` rather than ending the run. Copy the binary to the node.
 
 Run it twice, as the operator and as root. A raw dump contains the host name and the GPU UUID, so it must be redacted before it is copied into the fixtures: `--redact` replaces the host name and every UUID inside the file (the default file name still carries the host, to keep two nodes apart, and is ignored by the repository). Rename the file to the fixture name when you copy it.
 

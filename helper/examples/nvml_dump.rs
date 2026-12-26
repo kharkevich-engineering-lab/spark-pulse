@@ -114,8 +114,6 @@ mod linux {
         let answer = match rx.recv_timeout(limit) {
             Ok(a) => a,
             // The worker dropped its sender without answering: it panicked.
-            // (Needs the `dump` profile, which unwinds; the release profile
-            // aborts, and one panic would end the run.)
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(Fail {
                 code: "Panicked".into(),
                 detail: "the call panicked before it answered".into(),

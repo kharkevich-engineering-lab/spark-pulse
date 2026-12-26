@@ -458,7 +458,7 @@ impl ProbeSet {
         // The cgroup index is walked once before the first kill can need it.
         resolver.warm(Instant::now());
         let set = Arc::clone(self);
-        std::thread::spawn(move || {
+        crate::vital(move || {
             let mut epoll = Epoll::new(&fds);
             let mut seen = 0;
             loop {
@@ -497,11 +497,7 @@ impl ProbeSet {
             let events = match drained {
                 Ok(events) => events,
                 Err(panic) => {
-                    let what = panic
-                        .downcast_ref::<&str>()
-                        .map(|s| s.to_string())
-                        .or_else(|| panic.downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "unknown".to_string());
+                    let what = crate::panic_text(&*panic);
                     self.detach(slot, i, format!("the probe panicked: {what}"));
                     continue;
                 }
@@ -967,6 +963,14 @@ mod tests {
         fn attach(&self, _: &ProbeEnv, _: &dyn Loader) -> Result<Box<dyn Handle>, String> {
             Ok(Box::new(Panics))
         }
+    }
+
+    /// Tests unwind whatever the release does, so it is read where it is set.
+    #[test]
+    fn the_release_unwinds_or_nothing_here_would_catch_a_panic() {
+        let manifest = include_str!("../../Cargo.toml");
+        let release = manifest.split("[profile.release]").nth(1).unwrap();
+        assert!(release.contains("\npanic = \"unwind\"\n"));
     }
 
     #[test]
