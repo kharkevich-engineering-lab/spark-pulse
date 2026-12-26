@@ -177,7 +177,7 @@ impl Ring {
 
     /// Stamp and keep one batch. Every event gets the next `seq`, in order.
     pub fn push(&self, source: &'static str, batch: Batch) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         for item in batch.events {
             inner.last_seq += 1;
             let seq = inner.last_seq;
@@ -195,7 +195,7 @@ impl Ring {
 
     /// The events after `request.after_seq`, oldest first.
     pub fn read(&self, request: &GetHostEvents) -> HostEvents {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         // A cursor from another ring is not a position in this one.
         let after = if request.boot_epoch != 0 && request.boot_epoch != self.epoch {
             0
@@ -282,7 +282,12 @@ impl Hub {
         // ring as it stands rather than waiting on, or repeating, the poll.
         // Polling is what mutates a source's cursor, so two at once would read
         // the same page twice and push it twice.
-        if let Ok(mut sources) = self.sources.try_lock() {
+        let sources = match self.sources.try_lock() {
+            Ok(sources) => Some(sources),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if let Some(mut sources) = sources {
             for source in sources.iter_mut() {
                 self.ring.push(source.name(), source.poll());
             }
@@ -727,6 +732,35 @@ mod tests {
         let second = ring.read(&ask(first.next_seq, 7));
         assert_eq!(second.events.len(), 1);
         assert_eq!(second.events[0].seq, 2);
+    }
+
+    #[test]
+    fn a_source_that_panicked_once_is_still_polled() {
+        struct Shaky(u32);
+        impl Source for Shaky {
+            fn name(&self) -> &'static str {
+                "shaky"
+            }
+            fn poll(&mut self) -> Batch {
+                self.0 += 1;
+                if self.0 == 1 {
+                    panic!("once");
+                }
+                batch(&[])
+            }
+            fn availability(&self) -> Option<Availability> {
+                Some(Availability {
+                    state: SourceState::Watching,
+                    reason: format!("polled {}", self.0),
+                })
+            }
+        }
+        let hub = std::sync::Arc::new(Hub::with_sources(Ring::new(7), vec![Box::new(Shaky(0))]));
+        let first = hub.clone();
+        assert!(std::thread::spawn(move || first.poll(&ask(0, 7)))
+            .join()
+            .is_err());
+        assert_eq!(hub.poll(&ask(0, 7)).sources[0].reason, "polled 2");
     }
 
     /// A scratch `serve` unit answering `PollEvents` from a script; returns the

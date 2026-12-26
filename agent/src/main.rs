@@ -261,7 +261,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(run(args)) {
+    // A panic here would drop the runtime, which waits for every blocking read
+    // still running: a wedged driver would keep a dead agent up. End at once.
+    let ran =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(run(args))))
+            .unwrap_or_else(|_| std::process::abort());
+    match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // `{:#}` prints the whole context chain. An operator reading a
@@ -447,7 +452,7 @@ async fn run(args: Args) -> Result<()> {
     // that is told to stop should close its stream, which the control plane
     // reads as a clean end rather than as a node that vanished.
     let (tx, rx) = tokio::sync::watch::channel(false);
-    tokio::spawn(async move {
+    spark_pulse_agent::tasks::vital("signals", async move {
         let mut term = match signal(SignalKind::terminate()) {
             Ok(term) => term,
             Err(error) => {

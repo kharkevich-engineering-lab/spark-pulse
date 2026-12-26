@@ -511,17 +511,20 @@ impl Serves {
         let stop = Arc::new(Notify::new());
         let expires = now() + i64::from(ttl);
 
-        let task = tokio::spawn(supervise(
-            serve,
-            listeners,
-            tokio_rustls::TlsAcceptor::from(config),
-            Duration::from_secs(u64::from(ttl)),
-            drain,
-            self.limits,
-            Arc::clone(&stop),
-            Arc::clone(&self.live),
-            serve_id.clone(),
-        ));
+        let task = crate::tasks::vital(
+            "snapshot serve",
+            supervise(
+                serve,
+                listeners,
+                tokio_rustls::TlsAcceptor::from(config),
+                Duration::from_secs(u64::from(ttl)),
+                drain,
+                self.limits,
+                Arc::clone(&stop),
+                Arc::clone(&self.live),
+                serve_id.clone(),
+            ),
+        );
         self.live
             .lock()
             .unwrap_or_else(|e| e.into_inner())
