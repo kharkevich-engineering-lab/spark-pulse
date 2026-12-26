@@ -14,6 +14,8 @@ Pick the browser when you can already SSH to the node. Pick the join command whe
 
 An Apple silicon Mac joins either way. Its agent runs as your own launchd job and needs no sudo password; for the browser, turn on **Remote Login** in the Mac's Sharing settings first.
 
+The agent starts when you log in. For a Mac that serves with nobody logged in, add `--boot` to the join command, or use the doctor's **Starts at boot** repair; either needs `sudo` once. With FileVault on, a Mac still waits for your password after a reboot before anything can start.
+
 ## From the browser
 
 On **Nodes**, add the address, then **Install agent**. Enter the SSH user and a password, a key, or choose the control plane's key. Check the host key fingerprint the dialog shows against `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the node. A sudo password is optional. The report lists every step.

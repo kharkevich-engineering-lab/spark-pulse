@@ -632,7 +632,7 @@ fn mac(env: &Env) -> CheckFinding {
         return unreadable("mac", "unmeasured");
     }
     // Both files can be seen by anybody; only the second's content is root's.
-    let there = |path: &str| env.host.path(path).symlink_metadata().is_ok();
+    let there = |path: &str| env.host.at(path).symlink_metadata().is_ok();
     readings.push(flag("boot_job", there(crate::render::BOOT_JOB)));
     readings.push(flag("auto_login", there("/etc/kcpassword")));
     read_ok("mac", readings)

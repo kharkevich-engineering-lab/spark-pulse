@@ -669,6 +669,7 @@
         "docker_storage": "Stockage des conteneurs",
         "memory_pressure": "Pression mémoire",
         "sleep": "Mise en veille",
+        "boot": "Lancement au démarrage",
         "swap": "Mémoire d'échange",
         "nvme_health": "État du disque",
         "kernel_known_issues": "Problèmes connus du noyau",

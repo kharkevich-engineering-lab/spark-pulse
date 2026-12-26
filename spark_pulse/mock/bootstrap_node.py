@@ -2208,7 +2208,11 @@ _INSTALL_VALUES = {
     "--pin": "pin",
     "--token-file": "token_file",
 }
+#: The daemon that loads a Mac's agent at boot (``render::BOOT_JOB``).
+BOOT_JOB = "/Library/LaunchDaemons/com.sparkpulse.agent.boot.plist"
+
 _INSTALL_SWITCHES = {
+    "--boot-only": "boot_only",
     "--json": "json",
     "--sudoers-only": "sudoers_only",
     "--sudo-password-stdin": "sudo_password_stdin",
@@ -2383,6 +2387,8 @@ class _SimulatedInstaller:
         kinds = [k for k in str(flags["sudoers"]).split(",") if k]
         if user.uid == 0:
             return self._result(False, "run this as the user the agent should run as")
+        if flags["boot_only"]:
+            return await self._start_at_boot()
         if kinds:
             if not (await self._sudo("true")).ok:
                 if flags["sudoers_only"]:
@@ -2499,6 +2505,23 @@ class _SimulatedInstaller:
             )
         return self._result(True, node_id=node_id)
 
+    async def _start_at_boot(self) -> RunResult:
+        """``--boot-only``: root's one file, staged by the user."""
+        node, user = self.node, self.user
+        if not self.mac:
+            return self._result(False, "--boot-only is for a Mac")
+        if not node.path(self.unit_path, user.name).exists():
+            return self._result(False, f"no agent is installed for {user.name}")
+        if not (await self._sudo("true")).ok:
+            return self._result(False, "starting at boot needs sudo")
+        staged = f"{self.home}/boot.plist"
+        node.path(staged, user.name).write_text(f"{self.root}/current load-job\n")
+        placed = await self._sudo(
+            *("install -m 0644 -o root -g wheel".split()), staged, BOOT_JOB
+        )
+        node.path(staged, user.name).unlink()
+        return self._result(placed.ok, None if placed.ok else placed.stderr.strip())
+
     async def _load_job(self, control: str, node_id: str | None) -> RunResult:
         """The launchd half: the property list, then ``launchctl``."""
         plist = self.node.path(self.unit_path, self.user.name)
@@ -2544,7 +2567,8 @@ class _SimulatedInstaller:
             node.path(self.unit_path, user.name).exists()
             or node.path(self.root, user.name).exists()
         )
-        found = user_install or system
+        boot = self.mac and node.path(BOOT_JOB, "root").exists()
+        found = user_install or system or boot
         identity_held = node.path(self.identity_dir, user.name).exists()
         try:
             held = AgentIdentity.load(node.path(self.identity_dir, user.name))
@@ -2589,6 +2613,11 @@ class _SimulatedInstaller:
                     f"rm -rf {shlex.quote(self.identity_dir)}", None, as_root=False
                 )
                 removed_identity = True
+        if boot:
+            if not (await self._sudo("true")).ok:
+                self._warn("boot", f"sudo needs a password; {BOOT_JOB} was left")
+                return done(sudo_pending=True)
+            await self._sudo("rm", "-f", BOOT_JOB)
         if self.mac or not (owed or flags["privileged_only"]):
             return done()
 
