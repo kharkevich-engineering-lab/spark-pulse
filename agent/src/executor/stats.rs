@@ -562,7 +562,11 @@ fn metal_clock() -> Clock {
     if !held.1 && age.is_none_or(|age| age >= AGAIN) {
         held.1 = true;
         std::thread::spawn(|| {
-            let read = super::memory::gpu_clock(&super::helper::Paths::default());
+            // A read that panics is an answer too, or nothing would ask again.
+            let read = std::panic::catch_unwind(|| {
+                super::memory::gpu_clock(&super::helper::Paths::default())
+            })
+            .unwrap_or_else(|_| Err("reading it failed".to_string()));
             *CLOCK.lock().unwrap_or_else(|e| e.into_inner()) =
                 (Some((Instant::now(), read)), false);
         });
@@ -586,6 +590,7 @@ fn read_metal(unavailable: &mut Vec<String>) -> (Vec<GpuStat>, Vec<GpuProcess>, 
         unavailable.push("GPU working set: Metal gave this agent no device".to_string());
     }
     let (clock, detail) = match metal_clock() {
+        Ok((None, most)) => ((None, most), "GPU clock: the GPU is idle".to_string()),
         Ok(clock) => (clock, String::new()),
         Err(why) => ((None, None), format!("GPU clock: {why}")),
     };
