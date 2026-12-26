@@ -631,6 +631,39 @@ class TestCancelling:
 # ── Surviving a restart ─────────────────────────────────────────────────────
 
 
+class TestCancellingWhileTheRunIsBeingCreated:
+    def test_it_is_refused_and_the_entry_still_says_deploying(self, client):
+        entry = scheduled_deploys.schedule(
+            model=ABSENT, download_job_id="job1", request={"recipe_id": RECIPE}
+        )
+        assert scheduled_deploys._claim(entry["id"])  # the model arrived
+
+        response = client.delete(f"/api/scheduled-deploys/{entry['id']}")
+
+        assert response.status_code == 409
+        assert "already being created" in response.json()["detail"]
+        assert scheduled_deploys.get(entry["id"])["status"] == "deploying"
+
+    def test_the_tool_raises_rather_than_record_cancelled(self):
+        entry = scheduled_deploys.schedule(
+            model=ABSENT, download_job_id="job1", request={"recipe_id": RECIPE}
+        )
+        scheduled_deploys._claim(entry["id"])
+
+        with pytest.raises(scheduled_deploys.AlreadyDeploying):
+            scheduled_deploys.cancel(entry["id"])
+
+        scheduled_deploys._finish(entry["id"], "done", deployment_id="d1")
+        assert scheduled_deploys.get(entry["id"])["status"] == "done"
+
+    def test_a_waiting_entry_is_still_cancelled(self):
+        entry = scheduled_deploys.schedule(
+            model=ABSENT, download_job_id="job1", request={"recipe_id": RECIPE}
+        )
+        assert scheduled_deploys.cancel(entry["id"])["status"] == "cancelled"
+        assert not scheduled_deploys._claim(entry["id"])
+
+
 class TestReconcile:
     def test_a_model_that_arrived_while_it_was_down_still_deploys(self):
         """The hook is an optimisation; this is the guarantee."""

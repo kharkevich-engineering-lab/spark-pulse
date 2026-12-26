@@ -1269,3 +1269,46 @@ class TestOneDownloadPerModel:
         second = models.start_download("org/model")
 
         assert second["id"] != first["id"]
+
+
+class TestTwoStartsAtOnce:
+    def test_two_simultaneous_starts_make_one_job(self, monkeypatch):
+        """The checks and the insert are separate acquisitions of the jobs lock.
+
+        Both requests pass the "already downloading?" look before either has
+        inserted; the insert has to look again, or two jobs write one cache.
+        """
+        import threading
+
+        models = TestOneDownloadPerModel._real_models()
+        TestOneDownloadPerModel()._stub(monkeypatch, models)
+        from spark_pulse.tools import download_target
+
+        gate = threading.Barrier(2)
+        resolve = download_target.resolve
+
+        def resolve_together(**kwargs):
+            gate.wait(10)  # both have passed the first check
+            return resolve(**kwargs)
+
+        monkeypatch.setattr(download_target, "resolve", resolve_together)
+        results: list[dict] = []
+        errors: list[BaseException] = []
+
+        def start():
+            try:
+                results.append(models.start_download("org/raced"))
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=start) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(15)
+
+        assert not errors
+        assert len({r["id"] for r in results}) == 1
+        assert (
+            len([j for j in models.list_downloads() if j["model"] == "org/raced"]) == 1
+        )

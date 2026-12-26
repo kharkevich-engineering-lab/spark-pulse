@@ -52,6 +52,7 @@ __all__ = [
     "get",
     "listing",
     "for_model",
+    "AlreadyDeploying",
     "cancel",
     "on_download_finished",
     "reconcile",
@@ -223,6 +224,10 @@ def for_model(model: str) -> list[dict[str, Any]]:
     ]
 
 
+class AlreadyDeploying(RuntimeError):
+    """The model arrived and the run is being created: too late to call it off."""
+
+
 def cancel(entry_id: str, *, cancel_download: bool = True) -> dict[str, Any] | None:
     """Call off a scheduled deploy, and by default the download behind it.
 
@@ -230,6 +235,11 @@ def cancel(entry_id: str, *, cancel_download: bool = True) -> dict[str, Any] | N
     assumption, because the two are not the same wish: "do not deploy this"
     and "stop fetching 20 GB" usually travel together, but an operator who
     wants the model anyway must be able to keep it.
+
+    Only a *waiting* entry can be cancelled. Once the model has arrived the run
+    is being created and nothing here can take that back, so it raises
+    :class:`AlreadyDeploying` rather than record ``cancelled`` for an entry the
+    deploy then settles as ``done`` or ``failed``.
     """
     from spark_pulse import tools
 
@@ -237,10 +247,30 @@ def cancel(entry_id: str, *, cancel_download: bool = True) -> dict[str, Any] | N
         row = db.get(ScheduledDeploy, entry_id)
         if row is None:
             return None
+        if row.status == STATUS_DEPLOYING:
+            raise AlreadyDeploying(
+                f"scheduled deploy '{entry_id}' is already being created; it "
+                "cannot be called off now. Stop the run once it appears."
+            )
         if row.status not in _ACTIVE:
             return row.to_dict()
-        row.status = STATUS_CANCELLED
-        row.finished_at = _now()
+        # Only a waiting entry can be cancelled. The claim that starts the
+        # deploy is a conditional UPDATE on ``waiting``, so this one is too:
+        # whichever lands first wins, and the other is told.
+        result = db.execute(
+            update(ScheduledDeploy)
+            .where(
+                ScheduledDeploy.id == entry_id,
+                ScheduledDeploy.status == STATUS_WAITING,
+            )
+            .values(status=STATUS_CANCELLED, finished_at=_now())
+        )
+        if not result.rowcount:
+            raise AlreadyDeploying(
+                f"scheduled deploy '{entry_id}' is already being created; it "
+                "cannot be called off now. Stop the run once it appears."
+            )
+        db.refresh(row)
         stored = row.to_dict()
 
     if cancel_download:
