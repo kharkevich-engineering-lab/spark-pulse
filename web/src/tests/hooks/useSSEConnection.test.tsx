@@ -284,6 +284,10 @@ describe("useSSEConnection, live", () => {
     act(() => void vi.advanceTimersByTime(1));
     expect(FakeEventSource.instances).toHaveLength(before + 1);
 
+    // The attempt does not flicker the badge to "connecting".
+    expect(result.current.state).toBe(SSEConnectionState.DISCONNECTED);
+    expect(result.current.error).toContain("Connection lost");
+
     // Still down: it says so again and waits the same capped delay.
     act(() => latest().drop());
     expect(result.current.state).toBe(SSEConnectionState.DISCONNECTED);
@@ -292,6 +296,50 @@ describe("useSSEConnection, live", () => {
 
     act(() => latest().open());
     expect(result.current.state).toBe(SSEConnectionState.CONNECTED);
+  });
+
+  /** A control plane restarting behind a proxy answers 502/503, which closes
+   *  the stream outright instead of leaving it to the browser's retries. */
+  it("retries a stream the server closed, once per capped delay", () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useSSEConnection("/sse/deployments", vi.fn()));
+    const close = () => {
+      latest().readyState = FakeEventSource.CLOSED;
+      latest().onerror?.();
+    };
+
+    act(() => close());
+    expect(result.current.state).toBe(SSEConnectionState.DISCONNECTED);
+    // A second error while the retry is pending does not push it back.
+    act(() => void vi.advanceTimersByTime(20_000));
+    act(() => close());
+    act(() => void vi.advanceTimersByTime(9_999));
+    expect(FakeEventSource.instances).toHaveLength(1);
+    act(() => void vi.advanceTimersByTime(1));
+    expect(FakeEventSource.instances).toHaveLength(2);
+    // The attempt does not flicker the badge to "connecting".
+    expect(result.current.state).toBe(SSEConnectionState.DISCONNECTED);
+
+    act(() => latest().open());
+    expect(result.current.state).toBe(SSEConnectionState.CONNECTED);
+  });
+
+  it("does not retry a closed stream from a hidden tab", () => {
+    vi.useFakeTimers();
+    let visibility: DocumentVisibilityState = "visible";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    renderHook(() => useSSEConnection("/sse/deployments", vi.fn()));
+    act(() => {
+      latest().readyState = FakeEventSource.CLOSED;
+      latest().onerror?.();
+    });
+
+    visibility = "hidden";
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    act(() => void vi.advanceTimersByTime(60_000));
+
+    expect(FakeEventSource.instances).toHaveLength(1);
+    vi.restoreAllMocks();
   });
 
   it("leaves no slow retry behind when the page is left", () => {

@@ -110,8 +110,10 @@ export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
       await updateSettings(trimmed(draft));
       // The draft is dropped once the saved values are back, not before:
       // until then the form would read the old ones and look unsaved.
-      await Promise.all([refetchSettings(), refetchEngines()]);
-      setDraft(null);
+      const fresh = await Promise.all([refetchSettings(), refetchEngines()]);
+      // Only when both re-reads landed: a failed one leaves the old values,
+      // and dropping the edit then would show them as if the save had not taken.
+      if (fresh.every(Boolean)) setDraft(null);
     } catch (e) {
       setSaveError(message(e, t("engines.saveFailed")));
     } finally {

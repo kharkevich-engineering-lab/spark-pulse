@@ -50,6 +50,18 @@ describe("useQuery", () => {
     expect(result.current.data).toBe("new");
   });
 
+  it("says whether the refetch brought fresh data", async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce("old").mockRejectedValueOnce(new Error("down"));
+    const { result } = renderHook(() => useQuery(fetcher));
+    await waitFor(() => expect(result.current.data).toBe("old"));
+
+    let landed: boolean | undefined;
+    await act(async () => {
+      landed = await result.current.refetch();
+    });
+    expect(landed).toBe(false);
+  });
+
   it("starts loading with nothing to show", () => {
     const never = () => new Promise<string[]>(() => {});
     const { result } = renderHook(() => useQuery(never));

@@ -37,9 +37,9 @@ import type { DeployOptionsValue } from "@/components/DeployOptions";
  *  anyway" can re-issue the exact same create with `skip_preflight`. */
 interface BlockedDeploy {
   /** The recipe the create was for. Held here rather than read back off
-   *  `selected`, because the drawer closes itself the moment `onDeploy`
-   *  resolves — and a gated create resolves, it does not throw. Reading
-   *  `selected` left "Deploy anyway" with nothing to deploy. */
+   *  `selected`, so the stashed deploy does not depend on the drawer being
+   *  open. The drawer stays open under the dialog, with its options, until
+   *  the deploy goes through. */
   recipeId: string;
   name: string;
   params: Record<string, unknown>;
@@ -467,6 +467,8 @@ export default function RecipesPage() {
     }, { replace: true });
   }, [linkedRecipe, recipes]);
 
+  /** Resolves `false` when the deploy is parked behind a dialog, so the drawer
+   *  keeps the options the operator typed. */
   const handleDeploy = async (name: string, params: Record<string, unknown>, options?: DeployOptionsValue) => {
     if (!selected) return;
     try {
@@ -488,7 +490,7 @@ export default function RecipesPage() {
       const preflight = e instanceof ApiError && e.status === 409 ? blockingPreflight(e.payload) : null;
       if (preflight) {
         setBlockedDeploy({ recipeId: selected.recipe.id, name, params, options, preflight });
-        return;
+        return false;
       }
       // "The model is not here" is the one deploy failure with an obvious
       // next step, and telling the operator to go and download it themselves
@@ -497,7 +499,7 @@ export default function RecipesPage() {
       const model = e instanceof ApiError && e.status === 400 ? missingModel(e.payload) : null;
       if (model) {
         setMissingModelDeploy({ recipeId: selected.recipe.id, name, params, options, model });
-        return;
+        return false;
       }
       // The drawer reports it and stays open: closing it would throw away
       // the options the operator had typed.

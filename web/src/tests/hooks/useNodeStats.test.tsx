@@ -44,6 +44,20 @@ describe("useNodeStats", () => {
     expect(names(result.current)).toEqual(["refreshed"]);
   });
 
+  it("drops a refresh answer that lands after a newer frame", async () => {
+    vi.mocked(fetchMemory).mockResolvedValueOnce(reading("mount"));
+    const { result } = renderHook(() => useNodeStats());
+    await waitFor(() => expect(names(result.current)).toEqual(["mount"]));
+
+    let land!: (v: MemoryResponse) => void;
+    vi.mocked(fetchMemory).mockReturnValueOnce(new Promise((r) => (land = r)));
+    act(() => result.current.refresh());
+    act(() => push("metrics", reading("newer frame")));
+    await act(async () => land(reading("older answer")));
+
+    expect(names(result.current)).toEqual(["newer frame"]);
+  });
+
   it("keeps the last reading when the refresh fails", async () => {
     vi.mocked(fetchMemory).mockResolvedValueOnce(reading("mount"));
     const { result } = renderHook(() => useNodeStats());

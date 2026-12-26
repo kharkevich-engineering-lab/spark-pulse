@@ -4,7 +4,7 @@
  * `useGpuHistory` keeps the readings that went past.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { connectMetricsStream, fetchMemory } from "@/lib/api";
 import { usePageVisible } from "@/hooks/usePageVisible";
 import { useQuery } from "@/hooks/useQuery";
@@ -23,11 +23,16 @@ export function useNodeStats(): UseNodeStatsResult {
   const [live, setLive] = useState<MemoryResponse | null>(null);
 
   const visible = usePageVisible();
+  /** Counts every reading that took over the screen and every refresh that
+   *  started, so an answer that lost the race to a newer one is dropped. */
+  const latest = useRef(0);
 
   useEffect(() => {
     if (!visible) return;
     return connectMetricsStream((event, payload) => {
-      if (event === "metrics") setLive(payload as MemoryResponse);
+      if (event !== "metrics") return;
+      latest.current += 1;
+      setLive(payload as MemoryResponse);
     });
   }, [visible]);
 
@@ -40,8 +45,11 @@ export function useNodeStats(): UseNodeStatsResult {
     // the last one stays. Dropping `live` first showed the reading from page
     // mount, and the history chart took that for a new sample.
     refresh: () => {
+      const mine = ++latest.current;
       fetchMemory()
-        .then(setLive)
+        .then((r) => {
+          if (mine === latest.current) setLive(r);
+        })
         .catch(() => {});
     },
   };

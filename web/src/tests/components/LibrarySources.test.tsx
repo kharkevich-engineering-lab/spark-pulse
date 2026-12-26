@@ -112,6 +112,20 @@ describe("EngineSources", () => {
     expect(screen.getByLabelText("Default engine")).toHaveValue("sglang");
   });
 
+  it("keeps the edit when the settings could not be read again", async () => {
+    const user = userEvent.setup();
+    render(<EngineSources />);
+    await user.selectOptions(await screen.findByLabelText("Default engine"), "sglang");
+
+    vi.mocked(fetchSettings).mockRejectedValueOnce(new Error("offline"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(fetchSettings).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+
+    expect(screen.getByLabelText("Default engine")).toHaveValue("sglang");
+    expect(screen.getByRole("region", { name: "Save changes" })).toBeInTheDocument();
+  });
+
   it("discards an edit, ignores a blank line, trims a typed one", async () => {
     const user = userEvent.setup();
     const { rerender } = render(<EngineSources addTick={0} />);
@@ -229,6 +243,19 @@ describe("ModelSources", () => {
     expect(screen.getByLabelText("Download on")).toHaveValue("node:n2");
     land({ models: { download_on: "node:n2" } } as never);
     await waitFor(() => expect(screen.queryByRole("region", { name: "Save changes" })).toBeNull());
+    expect(screen.getByLabelText("Download on")).toHaveValue("node:n2");
+  });
+
+  it("keeps the choice when the settings could not be read again", async () => {
+    const user = userEvent.setup();
+    render(<ModelSources />);
+    await user.selectOptions(await screen.findByLabelText("Download on"), "node:n2");
+
+    vi.mocked(fetchSettings).mockRejectedValueOnce(new Error("offline"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(fetchSettings).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+
     expect(screen.getByLabelText("Download on")).toHaveValue("node:n2");
   });
 

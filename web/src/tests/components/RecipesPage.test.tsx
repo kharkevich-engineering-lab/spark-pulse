@@ -742,8 +742,8 @@ describe("RecipesPage", () => {
       await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
       await screen.findByTestId("preflight-block-modal");
 
-      // The drawer has already closed itself; the override stands alone.
-      expect(screen.queryByRole("button", { name: "Deploy options" })).not.toBeInTheDocument();
+      // The drawer stays under the dialog until the deploy goes through.
+      expect(screen.getByRole("button", { name: "Deploy options" })).toBeInTheDocument();
 
       await userEvent.click(screen.getByRole("button", { name: "Deploy anyway" }));
 
@@ -755,6 +755,7 @@ describe("RecipesPage", () => {
       await waitFor(() =>
         expect(screen.queryByTestId("preflight-block-modal")).not.toBeInTheDocument(),
       );
+      expect(screen.queryByRole("button", { name: "Deploy options" })).not.toBeInTheDocument();
     });
 
     it("falls back to a plain alert when even the override is refused", async () => {
@@ -777,6 +778,8 @@ describe("RecipesPage", () => {
       vi.mocked(createDeployment).mockRejectedValue(gateError(blockedReport()));
       renderPage();
       await openDeployDrawer();
+      await userEvent.click(screen.getByRole("button", { name: /deploy options/i }));
+      await userEvent.type(screen.getByLabelText("Extra args"), "--foo");
       await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
       await screen.findByTestId("preflight-block-modal");
 
@@ -784,6 +787,8 @@ describe("RecipesPage", () => {
 
       expect(screen.queryByTestId("preflight-block-modal")).not.toBeInTheDocument();
       expect(createDeployment).toHaveBeenCalledTimes(1);
+      // The drawer is still there, with what was typed into it.
+      expect(screen.getByLabelText("Extra args")).toHaveValue("--foo");
     });
 
     /** A 409 whose body is not a report is still just an error; treating it
@@ -866,6 +871,7 @@ describe("RecipesPage", () => {
 
       expect(screen.queryByTestId("missing-model-modal")).not.toBeInTheDocument();
       expect(scheduleDeploy).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Deploy" })).toBeInTheDocument();
     });
 
     it("reports a download that could not even be started", async () => {
