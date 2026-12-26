@@ -139,6 +139,7 @@ A Mac's helper runs one unit, `actions`, at `/var/run/spark-pulse-actions/action
 | `SetGpuWiredLimit` | `action.set_gpu_wired_limit` | actions | `/etc/spark-pulse` | no |
 | `PurgeCaches` | `action.purge_caches` | actions | none | no |
 | `SetServingPower` | `action.set_serving_power` | actions | none | no |
+| `SamplePowermetrics` | `action.sample_powermetrics` | actions | none | no |
 
 A probe that could not attach is reported in `Hello.unavailable` as `ebpf.oom`, `ebpf.reclaim` or `ebpf.rdma`, with the kernel's reason. It never stops the unit.
 

@@ -16,7 +16,9 @@ const STEP: Duration = Duration::from_secs(10);
 const PURGE: Duration = Duration::from_secs(60);
 const WIRED_LIMIT: &str = "iogpu.wired_limit_mb";
 /// What the GPU may never be given: macOS and the agent need it. The larger of
-/// 3 GiB and an eighth of the memory, until #530 has measured it.
+/// 3 GiB and an eighth of the memory. Measured on 16 GB (#530): macOS itself
+/// gives the GPU 12,124 MB, and under a limit of 13,312 MB 12,800 MB was filled
+/// and used with memory pressure normal and no swap.
 const KEEP_MB: u64 = 3 * 1024;
 const KEEP_SHARE: u64 = 8;
 /// A limit under half the memory would be below macOS's own choice.
@@ -27,6 +29,7 @@ pub struct MacEnv {
     pub sysctl: PathBuf,
     pub purge: PathBuf,
     pub pmset: PathBuf,
+    pub powermetrics: PathBuf,
     /// The wired limit to apply again after a reboot. No file is macOS's own.
     pub wired_limit_file: PathBuf,
 }
@@ -37,6 +40,7 @@ impl Default for MacEnv {
             sysctl: PathBuf::from("/usr/sbin/sysctl"),
             purge: PathBuf::from("/usr/sbin/purge"),
             pmset: PathBuf::from("/usr/bin/pmset"),
+            powermetrics: PathBuf::from("/usr/bin/powermetrics"),
             wired_limit_file: PathBuf::from("/etc/spark-pulse/gpu-wired-limit-mb"),
         }
     }
@@ -280,6 +284,74 @@ impl Action for SetServingPower {
     }
 }
 
+/// The GPU's clock and its fastest state in `powermetrics`' text: `GPU HW active
+/// frequency: 502 MHz`, and the states in brackets after `active residency`.
+/// Pure.
+fn gpu_clock(text: &str) -> proto::PowermetricsSample {
+    let after = |name: &str| text.lines().find_map(|line| line.strip_prefix(name));
+    let mhz = |words: &str| -> Vec<u32> {
+        let words: Vec<&str> = words
+            .split(|c: char| c.is_whitespace() || matches!(c, '(' | ':'))
+            .filter(|word| !word.is_empty())
+            .collect();
+        words
+            .windows(2)
+            .filter(|pair| pair[1] == "MHz")
+            .filter_map(|pair| pair[0].parse().ok())
+            .collect()
+    };
+    proto::PowermetricsSample {
+        gpu_mhz: after("GPU HW active frequency:")
+            .and_then(|rest| mhz(rest).first().copied())
+            // An idle GPU has no clock to give, and 0 is not one.
+            .filter(|&clock| clock > 0),
+        gpu_max_mhz: after("GPU HW active residency:").and_then(|rest| mhz(rest).into_iter().max()),
+    }
+}
+
+pub struct SamplePowermetrics;
+
+impl Action for SamplePowermetrics {
+    type Req = proto::SamplePowermetrics;
+    type Rep = proto::PowermetricsSample;
+    const NAME: &'static str = "SamplePowermetrics";
+    const TIMEOUT: Duration = Duration::from_secs(15);
+
+    fn available(env: &Env) -> Result<(), String> {
+        there(&env.mac.powermetrics)
+    }
+
+    fn validate(_req: &Self::Req) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn run(_req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
+        let argv = ["-n", "1", "-i", "200", "--samplers", "gpu_power"];
+        run_bounded(&env.mac.powermetrics, &argv, STEP)
+            .map(|text| gpu_clock(&text))
+            .map_err(failed)
+    }
+
+    fn sample() -> Self::Req {
+        proto::SamplePowermetrics {}
+    }
+
+    fn dry_run(_req: &Self::Req, env: &Env) -> Result<(), String> {
+        there(&env.mac.powermetrics)
+    }
+
+    fn pick(action: &helper_request::Action) -> Option<&Self::Req> {
+        match action {
+            helper_request::Action::SamplePowermetrics(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn outcome(rep: Self::Rep) -> Outcome {
+        Outcome::PowermetricsSample(rep)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,6 +377,22 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(failure.kind, FailureKind::Failed as i32);
+    }
+
+    #[test]
+    fn the_gpu_clock_is_read_from_powermetrics_and_an_idle_one_is_absent() {
+        // An M6 on macOS 27.0.
+        let busy = "\n**** GPU usage ****\n\nGPU HW active frequency: 1735 MHz\n\
+                    GPU HW active residency: 100.00% (502 MHz:   0% 669 MHz: .01% 1735 MHz: 100%)\n\
+                    GPU idle residency:   0.00%\nGPU Power: 10590 mW\n";
+        let read = gpu_clock(busy);
+        assert_eq!((read.gpu_mhz, read.gpu_max_mhz), (Some(1735), Some(1735)));
+        let idle = "GPU HW active frequency: 0 MHz\n\
+                    GPU HW active residency:   0.00% (502 MHz:   0% 1735 MHz:   0%)\n";
+        let read = gpu_clock(idle);
+        assert_eq!((read.gpu_mhz, read.gpu_max_mhz), (None, Some(1735)));
+        let nothing = gpu_clock("Machine model: Mac18,5\n");
+        assert_eq!((nothing.gpu_mhz, nothing.gpu_max_mhz), (None, None));
     }
 
     #[test]
@@ -374,7 +462,8 @@ mod tests {
                 "UpdateHelper",
                 "SetGpuWiredLimit",
                 "PurgeCaches",
-                "SetServingPower"
+                "SetServingPower",
+                "SamplePowermetrics"
             ]
         );
         assert!(!of(Platform::Linux).contains(&"PurgeCaches"));

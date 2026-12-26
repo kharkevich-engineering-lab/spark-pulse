@@ -176,6 +176,20 @@ fn ask_actions(
     }
 }
 
+/// A Mac's GPU clock and its maximum, in MHz, or why the helper gave none.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn gpu_clock(paths: &Paths) -> Result<(Option<u32>, Option<u32>), String> {
+    let asked = hp::helper_request::Action::SamplePowermetrics(hp::SamplePowermetrics {});
+    match ask_actions(paths, asked) {
+        Ok(hp::helper_reply::Outcome::PowermetricsSample(s)) => Ok((s.gpu_mhz, s.gpu_max_mhz)),
+        Ok(_) => Err("helper: an answer this agent does not understand".into()),
+        Err(ViaHelper::Refused(why) | ViaHelper::Silent(why) | ViaHelper::Unavailable(why)) => {
+            Err(why)
+        }
+        Err(ViaHelper::Written(_)) => Err("helper: an answer to something else".into()),
+    }
+}
+
 fn not_understood() -> ViaHelper {
     ViaHelper::Unavailable("helper: an answer this agent does not understand".into())
 }

@@ -8,7 +8,7 @@
 
 use crate::gpu::SetGpuPersistence;
 use crate::kernel::SetKernelCmdlineSnippet;
-use crate::mac::{PurgeCaches, SetGpuWiredLimit, SetServingPower};
+use crate::mac::{PurgeCaches, SamplePowermetrics, SetGpuWiredLimit, SetServingPower};
 use crate::proto::{
     self, helper_reply::Outcome, helper_request, Failure, FailureKind, Platform, Unit,
 };
@@ -358,7 +358,8 @@ registry![
     SetKernelCmdlineSnippet,
     SetGpuWiredLimit,
     PurgeCaches,
-    SetServingPower
+    SetServingPower,
+    SamplePowermetrics
 ];
 
 /// Write `drop_caches`, then `compact_memory`. Writing `/proc/sys/vm/*` works
@@ -1060,6 +1061,7 @@ pub fn action_name(action: &helper_request::Action) -> &'static str {
         helper_request::Action::SetGpuWiredLimit(_) => "SetGpuWiredLimit",
         helper_request::Action::PurgeCaches(_) => "PurgeCaches",
         helper_request::Action::SetServingPower(_) => "SetServingPower",
+        helper_request::Action::SamplePowermetrics(_) => "SamplePowermetrics",
     }
 }
 

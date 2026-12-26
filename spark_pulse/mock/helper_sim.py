@@ -682,6 +682,11 @@ def _set_serving_power(request: Any, node: Any) -> Any:
     return helper_pb2.ServingPowerSet(sleep_minutes=0)
 
 
+@simulated_action("SamplePowermetrics")
+def _sample_powermetrics(request: Any, node: Any) -> Any:
+    return helper_pb2.PowermetricsSample(gpu_mhz=1354, gpu_max_mhz=1735)
+
+
 @simulated_action("SetKernelCmdlineSnippet")
 def _set_kernel_cmdline_snippet(request: Any, node: Any) -> Any:
     """What the real helper does (#267): write or remove the fixed GRUB drop-in

@@ -214,7 +214,7 @@ export default function NodeGpu({ stats }: { stats: NodeStats }) {
           <p className="flex items-center gap-1.5 text-[12px] text-muted" data-testid="gpu-source">
             {source}
             {stats.gpu_source_detail && (
-              <InfoTip label={t("nodeGpu.whyNotNvml")}>
+              <InfoTip label={stats.gpu_source === "iokit" ? t("nodeGpu.whyNoClock") : t("nodeGpu.whyNotNvml")}>
                 <span className="break-words">{stats.gpu_source_detail}</span>
               </InfoTip>
             )}

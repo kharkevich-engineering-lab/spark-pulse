@@ -62,7 +62,12 @@ fn the_gpu_sensor_exits_cleanly_when_its_input_closes() {
 #[test]
 fn serve_and_actions_exit_2_when_the_config_is_missing() {
     // The test build has `dev-overrides`, so the environment can name the file.
-    for sub in ["serve", "actions"] {
+    let units: &[&str] = if cfg!(target_os = "macos") {
+        &["actions"]
+    } else {
+        &["serve", "actions"]
+    };
+    for sub in units {
         let out = helper()
             .arg(sub)
             .env(
