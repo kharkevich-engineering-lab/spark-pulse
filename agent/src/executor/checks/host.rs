@@ -60,6 +60,12 @@ impl Host {
         }
     }
 
+    /// Where the host's files live, for the tests.
+    #[cfg(test)]
+    pub fn root_for_tests(&self) -> &Path {
+        &self.root
+    }
+
     /// A host whose files live under `root`, for the tests.
     pub fn for_tests(root: &Path) -> Self {
         Self {

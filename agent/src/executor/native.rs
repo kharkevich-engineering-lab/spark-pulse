@@ -1141,7 +1141,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn launchd_itself_runs_reports_and_stops_a_job() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         // SAFETY: `getuid` has no preconditions and cannot fail.
         let uid = unsafe { libc::getuid() };
@@ -1149,8 +1148,7 @@ mod tests {
         let start = |name: &str, script: &str| {
             fs::create_dir_all(&jobs.engines).unwrap();
             let program = jobs.engines.join(name);
-            fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testutil::write_executable(&program, format!("#!/bin/sh\n{script}\n"));
             let mut asked = request(&jobs, name);
             asked.argv = vec![program.display().to_string(), "a b".into()];
             run(&jobs, asked).unwrap();
