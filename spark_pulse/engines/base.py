@@ -117,6 +117,90 @@ class EngineRuntime(BaseModel):
     #: single-node engine needs only its spec in the index, not a release.
     renderer: str | None = None
 
+    @field_validator("cache_mounts", mode="after")
+    @classmethod
+    def _cache_mounts_under_home_caches(cls, value: list[str]) -> list[str]:
+        """Keep a spec's cache mounts to directories that are caches.
+
+        A spec chooses host directories the engine container may write, so it
+        may name only a place under the operator's home that is not one of the
+        directories that hold credentials or configuration. The rest is
+        dropped with a warning and the spec stays usable.
+        """
+        kept: list[str] = []
+        for raw in value:
+            reason = cache_mount_refusal(raw)
+            if reason:
+                logger.warning("Ignoring engine cache mount %r: %s", raw, reason)
+            else:
+                kept.append(raw)
+        return kept
+
+
+#: Directories directly under the home that a spec may mount besides a named
+#: directory of ``~/.cache``: the caches the published engine specs use
+#: (``vllm.yaml``: ``~/.triton`` and ``~/.tilelang``; ``sglang.yaml``:
+#: ``~/tiktoken_encodings``). Compared case-folded.
+CACHE_HOME_DIRS = frozenset({".triton", ".tilelang", "tiktoken_encodings"})
+
+#: This product's own state under ``~/.cache``: never mounted into an engine.
+_OWN_STATE = ".cache/spark-pulse"
+
+
+#: Names under ``~/.cache`` that hold credentials, never a cache. Matched as a
+#: whole name (``exact``) or as part of one (``part``), case-folded.
+_CREDENTIAL_EXACT = frozenset(
+    {"ssh", "gnupg", "gpg", "aws", "azure", "gcloud", "kube", "docker", "pki"}
+)
+_CREDENTIAL_PART = (
+    "keyring",
+    "keychain",
+    "secret",
+    "credential",
+    "token",
+    "password",
+    "passwd",
+    "oauth",
+    "netrc",
+)
+
+
+def cache_mount_refusal(raw: str) -> str | None:
+    """Why a spec's cache mount is not allowed, or ``None`` when it is.
+
+    An allowlist: a named directory under ``~/.cache`` (spelled exactly so,
+    never ``~/.cache`` itself, which holds every other program's caches, and
+    never a name that says credentials), or one of :data:`CACHE_HOME_DIRS`.
+    Refusals compare case-folded after normalising, so no spelling of this
+    product's own ``~/.cache/spark-pulse`` (or anything under it) gets in. A
+    path with ``..`` is refused rather than resolved.
+    """
+    if not isinstance(raw, str) or not raw.startswith("~/"):
+        return "must be under ~/"
+    exact = [p for p in raw[2:].split("/") if p not in ("", ".")]
+    if ".." in exact:
+        return "must not contain .."
+    if not exact:
+        return "must name a directory below ~/"
+    folded = [p.casefold() for p in exact]
+    relative = "/".join(folded)
+    if relative == _OWN_STATE or relative.startswith(_OWN_STATE + "/"):
+        return "~/.cache/spark-pulse is this product's own state"
+    if folded[0] == ".cache":
+        if exact[0] != ".cache":
+            return "write ~/.cache exactly"
+        if len(exact) == 1:
+            return (
+                "~/.cache itself holds every program's caches; name a directory in it"
+            )
+        name = folded[1]
+        if name in _CREDENTIAL_EXACT or any(w in name for w in _CREDENTIAL_PART):
+            return f"~/.cache/{exact[1]} looks like credentials, not a cache"
+        return None
+    if exact[0] in CACHE_HOME_DIRS:
+        return None
+    return "must be a named directory under ~/.cache"
+
 
 class EngineCapabilities(BaseModel):
     """What an engine image claims it can do.

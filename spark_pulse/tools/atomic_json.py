@@ -36,7 +36,37 @@ __all__ = [
     "write_text_atomic",
     "read_state_file",
     "quarantine_corrupt",
+    "harden_config_dir",
 ]
+
+#: Files in the config directory that carry credentials.
+CREDENTIAL_FILES = ("secrets.json", "settings.json", "registries.yaml")
+
+
+def harden_config_dir(directory: Path | str | None = None) -> list[str]:
+    """Make the config directory 0700 and its credential files 0600.
+
+    Installs from earlier versions left them world-readable; this is run at
+    start so an existing install is tightened, not only a new one. Returns
+    what it changed. A path that is missing or not ours to change is skipped.
+    """
+    if directory is None:
+        from spark_pulse import config as config_module
+
+        directory = config_module._SETTINGS_PATH.parent
+    root = Path(directory)
+    changed: list[str] = []
+    targets = [(root, 0o700)] + [(root / name, 0o600) for name in CREDENTIAL_FILES]
+    for target, mode in targets:
+        try:
+            if target.is_symlink() or not target.exists():
+                continue
+            if (target.stat().st_mode & 0o777) != mode:
+                os.chmod(target, mode)
+                changed.append(str(target))
+        except OSError:
+            continue
+    return changed
 
 
 class StateFileError(RuntimeError):
@@ -79,7 +109,9 @@ def _fsync_dir(directory: Path) -> None:
         os.close(dir_fd)
 
 
-def write_text_atomic(path: Path | str, text: str, *, mode: int = 0o644) -> None:
+def write_text_atomic(
+    path: Path | str, text: str, *, mode: int = 0o644, private_dir: bool = False
+) -> None:
     """Write ``text`` to ``path`` atomically and durably.
 
     The sequence is: temp file in the same directory, write, ``flush``,
@@ -97,7 +129,9 @@ def write_text_atomic(path: Path | str, text: str, *, mode: int = 0o644) -> None
     """
     path = Path(path)
     directory = path.parent
-    directory.mkdir(parents=True, exist_ok=True)
+    # ``private_dir``: the config directory, which holds credentials, is 0700
+    # when this write is what creates it. No other directory is touched.
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700 if private_dir else 0o777)
 
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(directory)
@@ -123,6 +157,7 @@ def write_json_atomic(
     mode: int = 0o644,
     indent: int | None = 2,
     default: Any = None,
+    private_dir: bool = False,
 ) -> None:
     """Write ``data`` as JSON to ``path`` atomically and durably.
 
@@ -134,6 +169,7 @@ def write_json_atomic(
         path,
         json.dumps(data, indent=indent, default=default),
         mode=mode,
+        private_dir=private_dir,
     )
 
 

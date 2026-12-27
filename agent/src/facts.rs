@@ -1160,6 +1160,10 @@ pub const CAPABILITIES: &[&str] = &[
     "peer_pull",
     // `PruneSnapshot`: cut one revision down to a list of kept files.
     "prune_snapshot",
+    // `CompactMemory.skip_compaction`: drop the caches without compacting. An
+    // agent without it ignores the field and compacts, which a node with a
+    // co-tenant run must not have done to it.
+    "compact_memory_skip",
     // `RunNative` and the ops beside it (#524).
     #[cfg(target_os = "macos")]
     "native_runs",

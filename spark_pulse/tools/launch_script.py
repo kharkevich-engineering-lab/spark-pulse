@@ -366,6 +366,105 @@ class LaunchScriptDistributor:
         )
 
 
+#: The most one file of a mod is read for the content check.
+_MAX_SCANNED_FILE = 2 * 1024 * 1024
+
+
+def _mod_text_files(mod_path: Path) -> tuple[list[Path], list[str]]:
+    """Every regular text file in a mod directory, ``run.sh`` first, and the
+    names of those that were not read (binary, or too large to be a script).
+    Links are not followed; they are refused separately."""
+    if not mod_path.is_dir():
+        return [], []
+    found: list[Path] = []
+    skipped: list[str] = []
+    for path in sorted(mod_path.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        name = str(path.relative_to(mod_path))
+        try:
+            if path.stat().st_size > _MAX_SCANNED_FILE:
+                skipped.append(f"{name} (too large to scan)")
+                continue
+            with open(path, "rb") as handle:
+                if b"\0" in handle.read(4096):
+                    skipped.append(f"{name} (binary)")
+                    continue
+        except OSError:
+            skipped.append(f"{name} (unreadable)")
+            continue
+        found.append(path)
+    found.sort(key=lambda p: (p != mod_path / "run.sh", str(p)))
+    return found, skipped
+
+
+def _resolved(path: Path) -> Path | None:
+    """``path`` with every link followed, or ``None`` when that cannot be done
+    (a loop, a dangling link, a name the filesystem refuses)."""
+    try:
+        return path.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def resolve_mod_dir(mod: str) -> Path:
+    """Locate a recipe's mod on disk: one plain directory name under the
+    operator's ``custom-mods`` (``mods/x``, ``x`` or ``custom-x``), with a
+    ``run.sh``. ``FileNotFoundError`` names where it looked."""
+    from spark_pulse.tools import custom_files
+
+    name = mod.removeprefix("mods/")
+    custom_root = custom_files.custom_mods_dir()
+    prefix = custom_files.CUSTOM_PREFIX
+    names = [name]
+    if name.startswith(prefix):
+        names.append(name.removeprefix(prefix))
+    candidates: list[Path] = []
+    for plain in names:
+        # One plain directory name, so ``../x``, ``a/b`` and an absolute path
+        # name nothing.
+        if not plain or plain in {".", ".."} or "/" in plain or "\\" in plain:
+            continue
+        candidates.append(custom_root / plain)
+    root = _resolved(custom_root)
+    problems: list[str] = []
+    for candidate in candidates:
+        if not candidate.exists() and not candidate.is_symlink():
+            continue
+        # Resolved, so a symlink that leaves custom-mods is refused too.
+        target = _resolved(candidate)
+        if root is None or target is None:
+            problems.append(
+                f"{candidate} cannot be resolved (a link loop or a dangling link)"
+            )
+            continue
+        if not target.is_relative_to(root):
+            problems.append(f"{candidate} leads out of custom-mods")
+            continue
+        if (candidate / "run.sh").is_file():
+            return candidate
+    detail = "; ".join(problems) or "looked in " + ", ".join(str(c) for c in candidates)
+    raise FileNotFoundError(f"mod '{mod}' has no run.sh; {detail}")
+
+
+def check_mods(mods: list[str], network_policy: str = "warn") -> ValidationResult:
+    """Resolve and check every mod a deploy names, once, before anything is
+    pulled or started. Errors refuse the deploy; warnings are shown in the
+    preview."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    for mod in mods:
+        try:
+            path = resolve_mod_dir(mod)
+        except FileNotFoundError as exc:
+            errors.append(str(exc))
+            continue
+        result = validate_mod_content(path, network_policy=network_policy)
+        warnings.extend(f"mod '{mod}': {w}" for w in result.warnings)
+        errors.extend(f"mod '{mod}' refused: {e}" for e in result.errors)
+    return ValidationResult(healthy=not errors, warnings=warnings, errors=errors)
+
+
 def validate_mod_content(
     mod_path: Path,
     network_policy: str = "warn",
@@ -410,44 +509,65 @@ def validate_mod_content(
         errors.append(f"Cannot stat mod path: {e}")
         return ValidationResult.fail(errors=errors)
 
-    # Scan run.sh for dangerous patterns
-    run_sh = mod_path / "run.sh"
-    if run_sh.exists():
+    # Symlinks that lead out of the mod are refused: every entry is copied
+    # into the container, and a link would carry a file from elsewhere in.
+    if mod_path.is_dir():
+        root = _resolved(mod_path) or mod_path
+        for entry in sorted(mod_path.rglob("*")):
+            if not entry.is_symlink():
+                continue
+            target = _resolved(entry)
+            if target is None:
+                errors.append(
+                    f"{entry.relative_to(mod_path)} is a symlink that cannot be "
+                    "resolved (a loop or a dangling link)"
+                )
+            elif not target.is_relative_to(root):
+                errors.append(
+                    f"{entry.relative_to(mod_path)} is a symlink that leads out of the mod"
+                )
+
+    # Scan every text file the mod carries (run.sh first), not run.sh alone:
+    # whatever is in the directory is copied and run.sh may call any of it.
+    network_patterns = [
+        r"\bcurl\b",
+        r"\bwget\b",
+        r"\bpip\s+install\b",
+        r"\bapt\b",
+        r"\byum\b",
+        r"\bdnf\b",
+    ]
+    has_network = False
+    scanned, skipped = _mod_text_files(mod_path)
+    if skipped:
+        warnings.append("not scanned: " + ", ".join(skipped))
+    for path in scanned:
+        name = path.name if path.parent == mod_path else str(path.relative_to(mod_path))
         try:
-            content = run_sh.read_text(errors="replace")
-            for pattern in DANGEROUS_PATTERNS:
-                if re.search(pattern, content):
-                    errors.append(f"Dangerous pattern detected in run.sh: {pattern}")
-
-            # Warn on sudo usage
-            if "sudo" in content:
-                warnings.append("run.sh uses sudo")
-
-            # Network access check
-            network_patterns = [
-                r"\bcurl\b",
-                r"\bwget\b",
-                r"\bpip\s+install\b",
-                r"\bapt\b",
-                r"\byum\b",
-                r"\bdnf\b",
-            ]
-            has_network = any(re.search(p, content) for p in network_patterns)
-
-            if has_network:
-                if network_policy == "deny":
-                    errors.append(
-                        "Mod contains network access commands (curl/wget/pip). "
-                        "Network access is denied by policy."
-                    )
-                elif network_policy == "warn":
-                    warnings.append(
-                        "Mod contains network access commands (curl/wget/pip). "
-                        "Ensure this is expected behavior."
-                    )
-                # "allow": no action
+            content = path.read_text(errors="replace")
         except OSError as e:
-            errors.append(f"Cannot read run.sh: {e}")
+            errors.append(f"Cannot read {name}: {e}")
+            continue
+        for pattern in DANGEROUS_PATTERNS:
+            if re.search(pattern, content):
+                errors.append(f"Dangerous pattern detected in {name}: {pattern}")
+        if "sudo" in content:
+            warnings.append(f"{name} uses sudo")
+        has_network = has_network or any(
+            re.search(p, content) for p in network_patterns
+        )
+    if has_network:
+        if network_policy == "deny":
+            errors.append(
+                "Mod contains network access commands (curl/wget/pip). "
+                "Network access is denied by policy."
+            )
+        elif network_policy == "warn":
+            warnings.append(
+                "Mod contains network access commands (curl/wget/pip). "
+                "Ensure this is expected behavior."
+            )
+        # "allow": no action
 
     # Zip bomb detection
     if mod_path.suffix == ".zip":

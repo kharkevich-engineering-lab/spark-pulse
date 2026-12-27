@@ -676,12 +676,25 @@ mod tests {
     }
 
     #[test]
-    fn a_helper_that_went_away_mid_request_falls_back_to_sudo() {
+    fn a_helper_that_hung_up_after_the_write_was_sent_is_unknown_not_sudo() {
+        // It is alive (it answers a Hello) and dropped the connection with the
+        // request written: the knobs may have been written, so nothing is
+        // claimed and sudo does not write them a second time.
         let (_dir, paths) = scratch();
-        unit_for(&paths.actions, Unit::Closing);
-        let result = compact_with(&asked(true, false), &paths, &|_, _| Write::Done);
-        assert_eq!(result.via, VIA_SUDO, "{}", result.detail);
-        assert!(result.dropped_caches && result.compacted);
+        let writes = unit_for(&paths.actions, Unit::Closing);
+        let sudo = Arc::new(Mutex::new(0));
+        let counted = sudo.clone();
+        let result = compact_with(&asked(true, false), &paths, &move |_, _| {
+            *counted.lock().unwrap() += 1;
+            Write::Done
+        });
+        assert_eq!(result.via, VIA_UNKNOWN, "{}", result.detail);
+        assert_eq!(
+            *sudo.lock().unwrap(),
+            0,
+            "sudo wrote behind an unknown outcome"
+        );
+        assert_eq!(writes.lock().unwrap().len(), 1);
     }
 
     #[test]

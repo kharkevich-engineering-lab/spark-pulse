@@ -20,11 +20,17 @@ come out empty for some routes, so a route with nothing in it checks nothing;
 
 from __future__ import annotations
 
+import ast
+import importlib
 import json
 import re
+import sys
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
+
+from spark_pulse import tools
 
 from spark_pulse.app import create_app
 from tests import ts_types
@@ -68,6 +74,47 @@ SCENARIOS = {
     "spark-with-helper": {"SPARK_PULSE_SIM_PROFILE": "spark-with-helper"},
     "control-only": {"SPARK_PULSE_CONTROL_AGENT": "off"},
 }
+
+
+def _simulated_modules() -> list[str]:
+    """Every module the package swaps for its mock twin, read from its source."""
+    tree = ast.parse(Path(tools.__file__).read_text())
+    return [
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "spark_pulse.mock"
+        for alias in node.names
+    ]
+
+
+@pytest.fixture(autouse=True)
+def simulated_tools(monkeypatch):
+    """This survey reads the simulation, whatever ran before it.
+
+    A test that imports ``spark_pulse.tools.recipes`` (the real module) rebinds
+    ``tools.recipes`` to it for the rest of the process, and a router imported
+    afterwards (``from spark_pulse.tools import mods``) keeps the real one, so
+    which answers the survey saw depended on test order. Each swapped module is
+    pointed at its mock twin here, in the package and in every module that
+    holds the real one, and put back afterwards.
+    """
+    for name in _simulated_modules():
+        mock = importlib.import_module(f"spark_pulse.mock.{name}")
+        try:
+            real = importlib.import_module(f"spark_pulse.tools.{name}")
+        except ImportError:
+            real = None
+        monkeypatch.setattr(tools, name, mock)
+        if real is None or real is mock:
+            continue
+        for module in list(sys.modules.values()):
+            if module is None or not getattr(module, "__name__", "").startswith(
+                "spark_pulse.routers"
+            ):
+                continue
+            for attr, value in list(vars(module).items()):
+                if value is real:
+                    monkeypatch.setattr(module, attr, mock)
 
 
 def parse_type(text: str):

@@ -58,7 +58,12 @@ const MEMORY_SYSCTL_PATHS: [&str; 2] = ["/proc/sys/vm/drop_caches", "/proc/sys/v
 /// pins one literal argv per line, so nothing here is a pattern. Kept in step
 /// with `spark_pulse/agent/node_tuning.py`'s catalogue by a Python test that
 /// holds that catalogue to `render sudoers tuning`.
-const TUNING_COMMANDS: [&str; 37] = [
+///
+/// No `tee` of a `/etc/sysctl.d` file is here: sudoers cannot pin what `tee`
+/// is fed, so a grant on it is a grant to write any content into a file the
+/// kernel reads as root. The persistent half of a sysctl tuning goes through
+/// the helper's fixed action, or the operator's own sudo over SSH.
+const TUNING_COMMANDS: [&str; 35] = [
     "/usr/bin/systemctl set-default multi-user.target",
     "/usr/bin/systemctl disable --now gdm3.service",
     "/usr/bin/systemctl set-default graphical.target",
@@ -88,11 +93,9 @@ const TUNING_COMMANDS: [&str; 37] = [
     "/usr/bin/systemctl disable --now fwupd-refresh.timer",
     "/usr/bin/systemctl stop fwupd.service",
     "/usr/bin/systemctl enable --now fwupd-refresh.timer",
-    "/usr/bin/tee /etc/sysctl.d/90-watermark-boost.conf",
     "/usr/sbin/sysctl -w vm.watermark_boost_factor=0",
     "/usr/bin/rm -f /etc/sysctl.d/90-watermark-boost.conf",
     "/usr/sbin/sysctl -w vm.watermark_boost_factor=15000",
-    "/usr/bin/tee /etc/sysctl.d/90-swappiness.conf",
     "/usr/sbin/sysctl -w vm.swappiness=10",
     "/usr/bin/rm -f /etc/sysctl.d/90-swappiness.conf",
     "/usr/sbin/sysctl -w vm.swappiness=60",
@@ -353,18 +356,32 @@ WantedBy=default.target
     ))
 }
 
-/// A drop-in granting `nmcli connection add|modify|up|down` and nothing else.
+/// The five `nmcli` shapes `agent/src/executor/fabric.rs` issues under
+/// `sudo -n`. What sudoers enforces: the command, the verb and the words that
+/// follow each `*` (so every line ends in its fixed tail). A `*` stands for a
+/// value (a connection name or uuid, an interface, an address, an MTU) but a
+/// sudoers `*` also matches spaces, so a value may carry further `nmcli`
+/// properties. Sudoers regular expressions would pin that, but they need sudo
+/// 1.9.10 and a drop-in an older sudo rejects would break `sudo` for the user,
+/// so they are not used.
+const NMCLI_COMMANDS: [&str; 5] = [
+    "/usr/bin/nmcli connection modify uuid * connection.autoconnect no",
+    "/usr/bin/nmcli connection down uuid *",
+    "/usr/bin/nmcli connection modify * ipv4.method manual ipv4.addresses * ipv6.method disabled 802-3-ethernet.mtu * connection.autoconnect yes",
+    "/usr/bin/nmcli connection add type ethernet con-name * ifname * ipv4.method manual ipv4.addresses * ipv6.method disabled 802-3-ethernet.mtu * connection.autoconnect yes",
+    "/usr/bin/nmcli connection up *",
+];
+
+/// A drop-in granting those five `nmcli connection` commands and nothing else.
 fn nmcli_sudoers(user: &str) -> String {
-    let verbs = ["add", "modify", "up", "down"]
-        .iter()
-        .map(|verb| format!("/usr/bin/nmcli connection {verb} *"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let commands = NMCLI_COMMANDS.join(", ");
     format!(
-        "# Installed by spark-pulse. Covers connection add/modify/up/down \u{2014}\n\
-         # what agent/src/executor/fabric.rs issues under sudo -n \u{2014} and\n\
-         # nothing else: no other nmcli object, no shell, no arbitrary command.\n\
-         {user} ALL=(root) NOPASSWD: {verbs}\n"
+        "# Installed by spark-pulse. Covers the five nmcli connection commands\n\
+         # that agent/src/executor/fabric.rs issues under sudo -n. Each pins the\n\
+         # verb and the words after its wildcards; a wildcard also matches\n\
+         # spaces, so a name may carry more nmcli properties. No other nmcli\n\
+         # object, no shell, no other command.\n\
+         {user} ALL=(root) NOPASSWD: {commands}\n"
     )
 }
 
@@ -452,6 +469,34 @@ mod tests {
                 "{kind}"
             );
         }
+    }
+
+    #[test]
+    fn the_nmcli_and_tuning_grants_are_exactly_these() {
+        assert_eq!(
+            NMCLI_COMMANDS,
+            [
+                "/usr/bin/nmcli connection modify uuid * connection.autoconnect no",
+                "/usr/bin/nmcli connection down uuid *",
+                "/usr/bin/nmcli connection modify * ipv4.method manual ipv4.addresses * ipv6.method disabled 802-3-ethernet.mtu * connection.autoconnect yes",
+                "/usr/bin/nmcli connection add type ethernet con-name * ifname * ipv4.method manual ipv4.addresses * ipv6.method disabled 802-3-ethernet.mtu * connection.autoconnect yes",
+                "/usr/bin/nmcli connection up *",
+            ]
+        );
+        let granted: Vec<String> = sudoers("nmcli", "spark")
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            granted,
+            vec![format!(
+                "spark ALL=(root) NOPASSWD: {}",
+                NMCLI_COMMANDS.join(", ")
+            )]
+        );
+        assert!(!sudoers("tuning", "spark").unwrap().contains("/usr/bin/tee"));
     }
 
     #[test]

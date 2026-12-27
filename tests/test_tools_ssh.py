@@ -116,6 +116,35 @@ class TestArgumentBuilding:
         assert argv[-1] == "ubuntu@10.0.0.5"
 
 
+class TestOperandsAfterDoubleDash:
+    """A host or path is an operand: ``--`` stops it being read as an option."""
+
+    HOSTILE = "-oProxyCommand=touch-x"
+
+    def test_ssh_puts_the_host_after_a_double_dash(self, control_dir):
+        argv = OpenSSHClient(user="").remote_shell_command(self.HOSTILE, "id")
+        assert argv[-3:] == ["--", self.HOSTILE, "id"]
+
+    def test_copy_and_tree_copy_put_operands_after_a_double_dash(
+        self, control_dir, monkeypatch
+    ):
+        run = _FakeRun()
+        monkeypatch.setattr(ssh_mod.subprocess, "run", run)
+        client = OpenSSHClient(user="")
+        client.copy("/tmp/a", self.HOSTILE, "/tmp/b")
+        assert run.argv[run.argv.index("--") + 1 :][0] == "/tmp/a"
+        monkeypatch.setattr(ssh_mod.shutil, "which", lambda _name: "/usr/bin/rsync")
+        run.calls.clear()
+        client.copy_dir("/tmp/a", self.HOSTILE, "/tmp/b")
+        argv = run.argv
+        assert argv[0] == "rsync"
+        assert argv[argv.index("--") + 1 :] == ["/tmp/a/", f"{self.HOSTILE}:/tmp/b/"]
+        monkeypatch.setattr(ssh_mod.shutil, "which", lambda _name: None)
+        run.calls.clear()
+        client.copy_dir("/tmp/a", self.HOSTILE, "/tmp/b")
+        assert run.argv[run.argv.index("--") + 1 :][0] == "/tmp/a/"
+
+
 class TestHostKeyPolicy:
     """The flag used to be inverted: True meant StrictHostKeyChecking=no."""
 

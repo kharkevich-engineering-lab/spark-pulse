@@ -393,10 +393,16 @@ def sudoers_commands() -> list[str]:
 
     Derived from the same functions the doctor runs, with every unit assumed
     present, so a unit added to the catalogue is in the rule by construction.
+    Not the ``tee`` of a sysctl drop-in: see below.
     """
     seen: dict[str, None] = {}
     for tuning in TUNINGS:
         for command in (*apply_commands(tuning), *restore_commands(tuning)):
+            if tee_input(command) is not None:
+                # Sudoers cannot pin what `tee` is fed, so a grant on it would
+                # let any content into a file the kernel reads as root. Those
+                # go through the helper, or the operator's own sudo.
+                continue
             seen[command] = None
     return list(seen)
 

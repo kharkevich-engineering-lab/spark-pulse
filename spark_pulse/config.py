@@ -101,7 +101,7 @@ def _save_secrets(data: dict) -> None:
     # through the same durable path as deployment state.
     from spark_pulse.tools.atomic_json import write_json_atomic
 
-    write_json_atomic(_SECRETS_PATH, data, mode=0o600, indent=None)
+    write_json_atomic(_SECRETS_PATH, data, mode=0o600, indent=None, private_dir=True)
 
 
 def _load_user_settings() -> dict:
@@ -120,7 +120,7 @@ def _save_user_settings(data: dict) -> None:
     # 0600, not the default 0644: ``oidc_client_secret`` is read from this file
     # (see the property below), so it is a secrets file whenever OIDC is
     # configured through settings rather than through secrets.json.
-    write_json_atomic(_SETTINGS_PATH, data, mode=0o600, indent=2)
+    write_json_atomic(_SETTINGS_PATH, data, mode=0o600, indent=2, private_dir=True)
 
 
 _UNREAD = object()
@@ -349,8 +349,8 @@ class _Config:
         page the operator visits into a client of this control plane — able to
         read deployments and to write settings, and able to *read the answers*.
 
-        The default covers the two origins the product actually has: the port
-        it serves the SPA on, and the Vite dev server that proxies to it.
+        The default is the port the SPA is served on; in simulation (the dev
+        server) also the Vite ports that proxy to it.
         ``cors_allowed_origins`` in settings.json replaces the list for anyone
         serving the UI from somewhere else.
         """
@@ -361,13 +361,17 @@ class _Config:
         origins = [
             f"http://localhost:{port}",
             f"http://127.0.0.1:{port}",
-            # The dev server (`scripts/run-dev-server.sh`) proxies /api to the
-            # backend, so the browser's Origin is Vite's, not the backend's.
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
         ]
+        if os.environ.get("SIMULATION_MODE", "0") == "1":
+            # The dev server (`scripts/run-dev-server.sh`, simulation) proxies
+            # /api to the backend, so the browser's Origin is Vite's. A real
+            # install does not trust another program's port on this machine.
+            origins += [
+                "http://localhost:3000",
+                "http://127.0.0.1:3000",
+                "http://localhost:5173",
+                "http://127.0.0.1:5173",
+            ]
         # De-duplicated but order-preserving: the webui port may be 3000.
         return list(dict.fromkeys(origins))
 
@@ -503,13 +507,60 @@ class _Config:
         return max(1, int(self._data.get("thread_pool_size", 40)))
 
     @property
+    def auth_enabled_raw(self) -> str:
+        """The configured value as text: the env var, else settings.json."""
+        value = os.environ.get("SPARK_PULSE_AUTH_ENABLED")
+        if value is None:
+            value = self._data.get("auth_enabled")
+        return "" if value is None else str(value)
+
+    @property
     def auth_enabled(self) -> bool:
-        return (
-            os.environ.get(
-                "SPARK_PULSE_AUTH_ENABLED", str(self._data.get("auth_enabled", False))
-            ).lower()
-            == "true"
-        )
+        """Whether sign-in is required.
+
+        Read with the same truthy set as every other flag (``1``, ``true``,
+        ``yes``, ``on``). A value that is neither truthy nor falsy counts as
+        *on* here, so a typo can never leave the API open; startup refuses it
+        by name (``assert_auth_config_complete``).
+        """
+        return parse_flag(self.auth_enabled_raw) is not False
+
+    @property
+    def allowed_hosts(self) -> list[str]:
+        """Extra ``Host`` names accepted while sign-in is off.
+
+        Names or IP literals, no port. See ``auth.host_is_allowed``.
+        """
+        value = self._data.get("allowed_hosts")
+        if isinstance(value, str):
+            value = [part for part in value.split(",")]
+        if not isinstance(value, list):
+            return []
+        return [str(h).strip().lower() for h in value if str(h).strip()]
+
+    @property
+    def auth_allow(self) -> dict:
+        """Optional sign-in allowlist: ``subjects``, ``emails``, ``groups``.
+
+        Empty means anyone the identity provider authenticates may sign in.
+        """
+        raw = self._data.get("auth_allow")
+        out: dict[str, list[str]] = {}
+        if isinstance(raw, dict):
+            for key in ("subjects", "emails", "groups"):
+                values = raw.get(key)
+                if isinstance(values, str):
+                    values = [values]
+                if isinstance(values, list):
+                    cleaned = [str(v).strip() for v in values if str(v).strip()]
+                    if cleaned:
+                        out[key] = cleaned
+        return out
+
+    @property
+    def auth_group_claim(self) -> str:
+        """Claim carrying group names (default ``groups``)."""
+        return str(self._data.get("auth_group_claim") or "groups")
 
     @property
     def benchmarking_enabled(self) -> bool:
@@ -963,6 +1014,17 @@ BIND_HOST_ENV = "SPARK_PULSE_BIND_HOST"
 ALLOW_INSECURE_BIND_ENV = "SPARK_PULSE_ALLOW_INSECURE_BIND"
 
 _TRUTHY = {"1", "true", "yes", "on"}
+_FALSY = {"", "0", "false", "no", "off"}
+
+
+def parse_flag(value: str | None) -> bool | None:
+    """``True``/``False`` for a recognised flag value, ``None`` for any other."""
+    text = (value or "").strip().lower()
+    if text in _TRUTHY:
+        return True
+    if text in _FALSY:
+        return False
+    return None
 
 
 class InsecureBindError(RuntimeError):
@@ -1003,6 +1065,12 @@ def assert_auth_config_complete() -> None:
     nothing would enforce auth. Fail closed instead — an operator who asked
     for auth and fumbled the config gets told, not a silently public API.
     """
+    if parse_flag(config.auth_enabled_raw) is None:
+        raise AuthConfigError(
+            f"auth_enabled is {config.auth_enabled_raw!r}, which is not a "
+            "recognised value. Use true/false (also 1, yes, on, 0, no, off). "
+            "Refusing to start rather than guess whether sign-in is wanted."
+        )
     if not config.auth_enabled:
         return
     missing = [

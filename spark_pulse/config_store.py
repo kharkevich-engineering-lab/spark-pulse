@@ -654,7 +654,9 @@ def scrub_files(
                             kept.append(f"model_sources[{index}].{field}")
             if clean != settings:
                 clean[NOTE_KEY] = NOTE
-                write_json_atomic(settings_path, clean, mode=0o600, indent=2)
+                write_json_atomic(
+                    settings_path, clean, mode=0o600, indent=2, private_dir=True
+                )
         if secrets_path.exists():
             local = _read_strict(secrets_path)
             remaining = {
@@ -665,7 +667,9 @@ def scrub_files(
             kept.extend(k for k in remaining)
             wanted = {**remaining, "_note": NOTE}
             if local != wanted and not (not remaining and not local):
-                write_json_atomic(secrets_path, wanted, mode=0o600, indent=None)
+                write_json_atomic(
+                    secrets_path, wanted, mode=0o600, indent=None, private_dir=True
+                )
     except (ConfigImportError, OSError):
         logger.warning(
             "could not scrub the secrets from the local files", exc_info=True

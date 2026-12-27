@@ -300,3 +300,14 @@ def test_customized_env_and_mods_reach_a_v2_engine_block(tmp_path, monkeypatch):
     assert engine.block_env(out) == {"NCCL_DEBUG": "INFO"}
     assert engine.block_mods(out) == ["other-mod"]
     assert out["engine_specs"]["sglang"]["env"] == {}
+
+
+def test_a_bundled_id_cannot_leave_the_bundled_directory(tmp_path, monkeypatch):
+    bundled = tmp_path / "bundled-set"
+    bundled.mkdir()
+    (bundled / "inside.yaml").write_text("name: Inside\nmodel: org/inside\n")
+    (tmp_path / "outside.yaml").write_text("name: Outside\nmodel: org/outside\n")
+    monkeypatch.setattr(recipe_sources, "bundled_recipes_dir", lambda: bundled)
+
+    assert recipe_sources.resolve_recipe("bundled/inside")["id"] == "bundled/inside"
+    assert recipe_sources.resolve_recipe("bundled/../outside") is None

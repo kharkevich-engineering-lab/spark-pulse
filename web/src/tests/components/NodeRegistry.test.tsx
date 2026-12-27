@@ -280,7 +280,7 @@ describe("NodeRegistry", () => {
     await screen.findByRole("row", { name: /spark-02/ });
 
     await user.click(screen.getByRole("button", { name: "Forget spark-02" }));
-    expect(screen.getByText(/does not touch the node itself/i)).toBeInTheDocument();
+    expect(screen.getByText(/ends its identity/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Forget" }));
 
     await waitFor(() => expect(removeNode).toHaveBeenCalledWith("peer"));

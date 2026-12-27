@@ -420,6 +420,12 @@ def realise(
     """
     services = services or state.rank_services()
     warnings = list(intent.warnings)
+    # Once, before anything is pulled or started, and in the preview too.
+    checked = tools.launch_script.check_mods(
+        intent.mods, network_policy=config.mod_network_policy
+    )
+    warnings.extend(checked.warnings)
+    warnings.extend(checked.errors)
     recipe = intent.recipe
     recipe_id = intent.recipe_id
     engine_obj = intent.engine
@@ -647,6 +653,7 @@ def realise(
         memory_budget=budget,
         serves=intent.serves,
         warnings=warnings,
+        mod_errors=list(checked.errors),
         backend=state.BACKEND_NAME,
         intent=intent.to_dict(),
         intent_hash=intent.intent_hash(),
