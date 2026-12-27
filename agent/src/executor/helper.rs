@@ -340,10 +340,23 @@ pub fn invoke(paths: &Paths, req: &InvokeHelper) -> Result<HelperAnswer, OpError
     };
     match relay(socket, &req.request, read) {
         Relay::Reply(reply) => Ok(HelperAnswer { reply }),
-        Relay::Closed => Err(OpError::new(
-            UNAVAILABLE,
-            "REFUSED: the helper closed the connection without a reply: this agent's user is not the one it serves",
-        )),
+        // The helper hung up after the request was written. Told apart by a
+        // Hello: a helper that refuses this user hangs up on that too and
+        // never read the request (not acted on); one that answers it is alive
+        // and dropped this connection, so the action may have run.
+        Relay::Closed => match relay(socket, &hello_bytes(), HELLO_TIMEOUT) {
+            Relay::Closed => Err(OpError::new(
+                UNAVAILABLE,
+                "REFUSED: the helper closed the connection without a reply: this agent's user is not the one it serves",
+            )),
+            _ => Err(OpError::new(
+                TIMEOUT,
+                format!(
+                    "the {} unit closed the connection without a reply; the request may have been carried out, so the outcome is unknown",
+                    unit.as_str_name(),
+                ),
+            )),
+        },
         // Nothing was sent: the unit is unavailable, the request not acted on.
         Relay::Connect(e) | Relay::Write(e) => Err(unavailable(&e)),
         Relay::Read(e) if e.kind() == ErrorKind::InvalidData => {
@@ -502,12 +515,15 @@ mod tests {
         Close,
         /// Read the request, then never answer.
         Silence,
+        /// Close the first connection, answer every later one with this frame.
+        CloseOnce(Vec<u8>),
         /// Send a length prefix over the limit.
         Oversize,
     }
 
     fn serve(listener: UnixListener, behaviour: Behaviour, requests: Arc<Mutex<Vec<Vec<u8>>>>) {
         std::thread::spawn(move || {
+            let mut seen = 0usize;
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
                 let mut len = [0u8; 4];
@@ -517,7 +533,13 @@ mod tests {
                 let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
                 let _ = stream.read_exact(&mut body);
                 requests.lock().unwrap().push(body);
+                seen += 1;
                 match &behaviour {
+                    Behaviour::CloseOnce(reply) if seen > 1 => {
+                        let _ = stream.write_all(&(reply.len() as u32).to_be_bytes());
+                        let _ = stream.write_all(reply);
+                    }
+                    Behaviour::CloseOnce(_) => {}
                     Behaviour::Reply(reply) => {
                         let _ = stream.write_all(&(reply.len() as u32).to_be_bytes());
                         let _ = stream.write_all(reply);
@@ -659,10 +681,15 @@ mod tests {
         drop(UnixListener::bind(&f.paths.serve).unwrap());
         let stale = invoke(&f.paths, &invoke_of(hp::Unit::Serve, hello_bytes())).unwrap_err();
         assert!(never_reached(&stale), "{stale:?}");
-        // The unit took the connection and hung up: it may have been mid-request.
-        f.listen(hp::Unit::Actions, Behaviour::Close);
+        // The unit took the connection and hung up while it stayed alive: it
+        // may have been mid-request, so the outcome is unknown, not "not acted on".
+        f.listen(
+            hp::Unit::Actions,
+            Behaviour::CloseOnce(hello_reply(hp::Unit::Actions, PROTOCOL_VERSION)),
+        );
         let closed = invoke(&f.paths, &invoke_of(hp::Unit::Actions, hello_bytes())).unwrap_err();
-        assert_eq!(closed.kind, UNAVAILABLE);
+        assert_eq!(closed.kind, TIMEOUT);
+        assert!(!is_unavailable(&closed.kind), "{closed:?}");
         assert!(!never_reached(&closed), "{closed:?}");
         // The kinds that say the outcome is unknown are never proof.
         for kind in [TIMEOUT, PROTOCOL, UNAVAILABLE, "ValueError"] {

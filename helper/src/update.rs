@@ -134,11 +134,14 @@ fn service_is_active(service: &str) -> Option<bool> {
     } else {
         "systemctl"
     };
-    let out = std::process::Command::new(systemctl)
-        .args(["is-active", &format!("{service}.service")])
-        .output()
-        .ok()?;
-    match String::from_utf8_lossy(&out.stdout).trim() {
+    let out = crate::tunings::run_captured(
+        Path::new(systemctl),
+        &["is-active", &format!("{service}.service")],
+        Duration::from_secs(10),
+        &[],
+    )
+    .ok()?;
+    match out.stdout.trim() {
         "active" => Some(true),
         // Only `inactive` is idle. `failed`, `activating` and `deactivating`
         // are not: they are restarted.
@@ -247,16 +250,17 @@ fn run_version(binary: &[u8], _dir: &Path) -> Result<String, Failure> {
             }
             Ok(())
         });
-        let out = command.output();
+        let out =
+            crate::tunings::spawn_within(command, VERSION_LIMIT, "the staged helper --version");
         libc::close(ro);
         let out = out.map_err(|e| refused("staged helper does not run", e))?;
-        if !out.status.success() {
+        if !out.success {
             return Err(refused(
                 "staged helper does not run",
-                format!("`--version` exited with {}", out.status),
+                format!("`--version` failed: {}", out.stderr.trim()),
             ));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(out.stdout)
     }
 }
 
@@ -266,19 +270,22 @@ fn run_version(binary: &[u8], dir: &Path) -> Result<String, Failure> {
     let candidate = dir.join(format!("{BINARY_NAME}-check.new"));
     let _ = std::fs::remove_file(&candidate);
     write_private(&candidate, binary, 0o700)?;
-    let out = std::process::Command::new(&candidate)
-        .arg("--version")
-        .output();
+    let mut command = std::process::Command::new(&candidate);
+    command.arg("--version");
+    let out = crate::tunings::spawn_within(command, VERSION_LIMIT, "the staged helper --version");
     let _ = std::fs::remove_file(&candidate);
     let out = out.map_err(|e| refused("staged helper does not run", e))?;
-    if !out.status.success() {
+    if !out.success {
         return Err(refused(
             "staged helper does not run",
-            format!("`--version` exited with {}", out.status),
+            format!("`--version` failed: {}", out.stderr.trim()),
         ));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(out.stdout)
 }
+
+/// How long a staged helper's `--version` may take: it only prints one line.
+const VERSION_LIMIT: Duration = Duration::from_secs(10);
 
 fn refused(name: &str, detail: impl std::fmt::Display) -> Failure {
     let text = if detail.to_string().is_empty() {
@@ -892,9 +899,16 @@ fn prune(dir: &Path, keep: &str, previous: Option<&str>) {
 /// (its own restart is queued, `--no-block`, before this process exits).
 /// Detached, after the reply. A Mac has the one unit, and launchd starts it from
 /// the new binary at the next connection, so leaving is the whole restart.
-pub fn schedule_restart() {
-    crate::vital(|| {
+///
+/// `in_flight` is this process's running actions: the restart waits for every
+/// other one to end (up to the longest action timeout) before it begins.
+pub fn schedule_restart(in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    crate::vital(move || {
         std::thread::sleep(Duration::from_millis(1000));
+        // The update's own action still holds a slot until its thread ends.
+        if !crate::server::wait_idle(&in_flight, 0, crate::server::idle_cap()) {
+            eprintln!("spark-pulse-helper: restarting with actions still running after the cap");
+        }
         if cfg!(target_os = "macos") {
             std::process::exit(0);
         }
@@ -920,16 +934,20 @@ pub fn schedule_restart() {
             } else {
                 "try-restart"
             };
-            match std::process::Command::new(systemctl)
-                .args([verb, "--no-block", &unit])
-                .status()
+            match crate::tunings::run_captured(
+                Path::new(systemctl),
+                &[verb, "--no-block", &unit],
+                Duration::from_secs(20),
+                &[],
+            )
+            .map(|out| out.success)
             {
-                Ok(status) if status.success() => {
+                Ok(true) => {
                     own_queued |= service == own;
                     eprintln!("spark-pulse-helper: {verb} of {unit} queued");
                 }
-                Ok(status) => {
-                    eprintln!("spark-pulse-helper: `systemctl {verb} {unit}` failed: {status}")
+                Ok(false) => {
+                    eprintln!("spark-pulse-helper: `systemctl {verb} {unit}` failed")
                 }
                 Err(e) => eprintln!("spark-pulse-helper: cannot run systemctl: {e}"),
             }
@@ -980,5 +998,22 @@ mod tests {
         assert!(!version_at_least("1.2.3-rc.1", "1.2.3"));
         assert!(version_at_least("1.2.3", "1.2.3-rc.1"));
         assert!(!version_at_least("junk", "1.0.0"));
+    }
+
+    #[test]
+    fn a_restart_waits_for_actions_in_flight() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let busy = std::sync::Arc::new(AtomicUsize::new(1));
+        assert!(!crate::server::wait_idle(
+            &busy,
+            0,
+            Duration::from_millis(250)
+        ));
+        let done = busy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            done.store(0, Ordering::SeqCst);
+        });
+        assert!(crate::server::wait_idle(&busy, 0, Duration::from_secs(5)));
     }
 }

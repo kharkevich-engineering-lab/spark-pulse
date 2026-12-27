@@ -10,10 +10,10 @@
 
 use crate::catalogue::{agent_of, Action, Env};
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure, FailureKind};
+use crate::tunings::run_captured;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) fn failed(detail: impl Into<String>) -> Failure {
@@ -78,15 +78,13 @@ fn not_listening(socket: &Path) -> bool {
 /// What `systemctl is-active` says of Docker's unit, whatever its exit status
 /// (it exits non-zero for every state but `active`).
 fn docker_unit_down(env: &Env) -> bool {
-    let output = Command::new(&env.systemctl)
-        .args(["is-active", DOCKER_UNIT])
-        .env_clear()
-        .output();
-    match output {
-        Ok(out) => matches!(
-            String::from_utf8_lossy(&out.stdout).trim(),
-            "inactive" | "failed"
-        ),
+    match run_captured(
+        &env.systemctl,
+        &["is-active", DOCKER_UNIT],
+        SYSTEMCTL_LIMIT,
+        &[],
+    ) {
+        Ok(out) => matches!(out.stdout.trim(), "inactive" | "failed"),
         Err(_) => false,
     }
 }
@@ -199,21 +197,76 @@ fn count_objects(body: &str) -> Result<u32, String> {
     Ok(count)
 }
 
-/// Run `systemctl` with a fixed argv and an empty environment.
+/// The most one `systemctl` call may take (cut to the action's remaining time).
+const SYSTEMCTL_LIMIT: Duration = Duration::from_secs(20);
+
+/// Run `systemctl` with a fixed argv and an empty environment, bounded: a
+/// manager that never answers must not pin an action slot.
 pub(crate) fn systemctl(env: &Env, args: &[&str]) -> Result<String, String> {
-    let output = Command::new(&env.systemctl)
-        .args(args)
-        .env_clear()
-        .output()
-        .map_err(|e| format!("cannot run {}: {e}", env.systemctl.display()))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    let output = run_captured(&env.systemctl, args, SYSTEMCTL_LIMIT, &[])
+        .map_err(|e| format!("systemctl {}: {e}", args.join(" ")))?;
+    if output.success {
+        Ok(output.stdout.trim().to_string())
     } else {
         Err(format!(
             "systemctl {} failed: {}",
             args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
+            output.stderr.trim()
         ))
+    }
+}
+
+/// How long a restarted Docker may take to be active again.
+const DOCKER_UP_WAIT: Duration = Duration::from_secs(60);
+
+/// `ActiveState` and the monotonic time the unit last became active.
+fn unit_activity(env: &Env, unit: &str) -> Result<(String, String), String> {
+    let text = systemctl(
+        env,
+        &[
+            "show",
+            "--property=ActiveState,ActiveEnterTimestampMonotonic",
+            unit,
+        ],
+    )?;
+    let field = |name: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("{name}=")))
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    Ok((field("ActiveState"), field("ActiveEnterTimestampMonotonic")))
+}
+
+/// Queue the restart of Docker (`--no-block`, so systemd's own start timeout is
+/// not ours) and poll until the unit is active again, a failed one or the wait
+/// ends. "Again" is a new `ActiveEnterTimestampMonotonic`, so the instant
+/// before the stop runs does not read as done.
+pub(crate) fn restart_docker(env: &Env) -> Result<(), String> {
+    let before = unit_activity(env, DOCKER_UNIT).ok();
+    systemctl(env, &["restart", "--no-block", DOCKER_UNIT])?;
+    let started = std::time::Instant::now();
+    let wait = crate::budget::clamp(DOCKER_UP_WAIT);
+    loop {
+        std::thread::sleep(Duration::from_millis(250));
+        match unit_activity(env, DOCKER_UNIT) {
+            Ok((state, since))
+                if state == "active" && Some(&since) != before.as_ref().map(|b| &b.1) =>
+            {
+                return Ok(())
+            }
+            Ok((state, _)) if state == "failed" => {
+                return Err(format!("{DOCKER_UNIT} failed to start"))
+            }
+            _ => {}
+        }
+        if started.elapsed() >= wait {
+            return Err(format!(
+                "{DOCKER_UNIT} was not active again after {}s; the restart is still queued",
+                wait.as_secs()
+            ));
+        }
     }
 }
 
@@ -286,7 +339,7 @@ impl Action for RestartDocker {
 
     fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
         let running = restart_gate(env, req.force)?;
-        systemctl(env, &["restart", DOCKER_UNIT]).map_err(failed)?;
+        restart_docker(env).map_err(failed)?;
         Ok(proto::DockerRestarted {
             managed_running: running.unwrap_or(0),
             managed_running_known: running.is_some(),
@@ -370,17 +423,25 @@ impl Action for RestartUserManager {
     fn run(_req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
         let agent = agent_of(env).map_err(failed)?;
         let unit = user_manager_unit(agent.uid);
-        let output = Command::new(&env.systemd_run)
-            .args(["--quiet", "--no-block", RESTART_AFTER])
-            .arg(&env.systemctl)
-            .args(["restart", &unit])
-            .env_clear()
-            .output()
-            .map_err(|e| failed(format!("cannot run {}: {e}", env.systemd_run.display())))?;
-        if !output.status.success() {
+        let systemctl = env.systemctl.to_string_lossy().into_owned();
+        let output = run_captured(
+            &env.systemd_run,
+            &[
+                "--quiet",
+                "--no-block",
+                RESTART_AFTER,
+                &systemctl,
+                "restart",
+                &unit,
+            ],
+            SYSTEMCTL_LIMIT,
+            &[],
+        )
+        .map_err(failed)?;
+        if !output.success {
             return Err(failed(format!(
                 "queuing the restart of {unit} failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
+                output.stderr.trim()
             )));
         }
         Ok(proto::UserManagerRestarting { unit })
@@ -471,7 +532,7 @@ impl Action for MoveAsideBuildkitDb {
         // The move is done whatever the restart does: a failed restart is a
         // reply of its own (never a failure, which a caller may retry another
         // way over a database that is no longer there).
-        let restart_error = systemctl(env, &["restart", DOCKER_UNIT]).err();
+        let restart_error = restart_docker(env).err();
         Ok(proto::BuildkitMoved {
             moved_to,
             restart_failed: restart_error.is_some(),
@@ -534,6 +595,34 @@ mod tests {
         path
     }
 
+    /// A `systemctl` that answers the reads the restart makes: `is-active` says
+    /// `word`, a unit's activity is "active since" a counter that a `restart`
+    /// moves on, and anything else is `loaded`. Every call is logged.
+    fn docker_systemctl(dir: &Path, word: &str) -> PathBuf {
+        let path = dir.join("systemctl");
+        let d = dir.display();
+        crate::testutil::write_executable(
+            &path,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> {d}/systemctl.log\ncase \"$*\" in\n\
+                 *ActiveEnterTimestampMonotonic*) n=$(cat {d}/ts 2>/dev/null || echo 1); echo ActiveState=active; echo ActiveEnterTimestampMonotonic=$n;;\n\
+                 restart*) n=$(cat {d}/ts 2>/dev/null || echo 1); echo $((n+1)) > {d}/ts;;\n\
+                 is-active*) echo {word};;\n\
+                 *) echo loaded;;\nesac\n"
+            ),
+        );
+        path
+    }
+
+    /// The restarts the fake `systemctl` was asked for.
+    fn restarts(dir: &Path) -> String {
+        log(dir, "systemctl")
+            .lines()
+            .filter(|l| l.starts_with("restart"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn log(dir: &Path, name: &str) -> String {
         fs::read_to_string(dir.join(format!("{name}.log"))).unwrap_or_default()
     }
@@ -546,7 +635,7 @@ mod tests {
                 name: "spark".to_string(),
                 home: dir.to_path_buf(),
             }),
-            systemctl: recorder(dir, "systemctl", "loaded"),
+            systemctl: docker_systemctl(dir, "active"),
             systemd_run: recorder(dir, "systemd-run", ""),
             docker_socket: dir.join("docker.sock"),
             docker_dir: dir.join("docker"),
@@ -635,10 +724,27 @@ mod tests {
         assert_eq!(log(dir.path(), "systemctl"), "");
         let done = RestartDocker::run(&proto::RestartDocker { force: true }, &env).unwrap();
         assert_eq!(done.managed_running, 1);
-        assert_eq!(
-            log(dir.path(), "systemctl").trim(),
-            "restart docker.service"
+        assert_eq!(restarts(dir.path()), "restart --no-block docker.service");
+    }
+
+    #[test]
+    fn a_restart_that_never_comes_back_is_a_failure_within_the_actions_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = env_in(dir.path());
+        // The unit never becomes active again: the activity time stays put and
+        // the state reads `activating`.
+        let path = dir.path().join("systemctl");
+        crate::testutil::write_executable(
+            &path,
+            "#!/bin/sh\ncase \"$*\" in *ActiveEnterTimestampMonotonic*) echo ActiveState=activating;; *) echo loaded;; esac\n",
         );
+        env.systemctl = path;
+        docker_answering(&env.docker_socket, "200 OK", "[]");
+        crate::budget::start(Duration::from_secs(2));
+        let started = std::time::Instant::now();
+        let err = RestartDocker::run(&proto::RestartDocker { force: false }, &env).unwrap_err();
+        assert!(err.detail.contains("not active again"), "{err:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
@@ -648,10 +754,7 @@ mod tests {
         docker_answering(&env.docker_socket, "200 OK", "[]");
         let done = RestartDocker::run(&proto::RestartDocker { force: false }, &env).unwrap();
         assert_eq!(done.managed_running, 0);
-        assert_eq!(
-            log(dir.path(), "systemctl").trim(),
-            "restart docker.service"
-        );
+        assert_eq!(restarts(dir.path()), "restart --no-block docker.service");
     }
 
     #[test]
@@ -697,7 +800,7 @@ mod tests {
     fn down_env(dir: &Path) -> Env {
         let mut env = env_in(dir);
         // `systemctl is-active docker.service` says the unit is failed.
-        env.systemctl = recorder(dir, "systemctl", "failed");
+        env.systemctl = docker_systemctl(dir, "failed");
         env
     }
 
@@ -819,10 +922,7 @@ mod tests {
             .unwrap()
             .starts_with("buildkit.bak-"));
         assert_eq!(fs::read_to_string(moved.join("cache.db")).unwrap(), "x");
-        assert_eq!(
-            log(dir.path(), "systemctl").trim(),
-            "restart docker.service"
-        );
+        assert_eq!(restarts(dir.path()), "restart --no-block docker.service");
     }
 
     #[test]

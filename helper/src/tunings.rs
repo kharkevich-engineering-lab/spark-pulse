@@ -96,13 +96,21 @@ fn budget(steps: usize) -> Duration {
     (STEP_TIMEOUT * steps as u32).min(BUDGET_CAP)
 }
 
-/// Run `program` with `args` and an empty environment, for at most `limit`.
+/// Run `program` with `args` and an empty environment, for at most `limit`
+/// (and never past the action's own deadline, see [`crate::budget`]).
 pub(crate) fn run_bounded(
     program: &Path,
     args: &[&str],
     limit: Duration,
 ) -> Result<String, String> {
     run_bounded_env(program, args, limit, &[])
+}
+
+/// What a bounded child said, whatever its exit status.
+pub(crate) struct Captured {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 /// [`run_bounded`] with the named variables and nothing else in the
@@ -113,15 +121,70 @@ pub(crate) fn run_bounded_env(
     limit: Duration,
     vars: &[(&str, &str)],
 ) -> Result<String, String> {
+    let out = run_captured(program, args, limit, vars)?;
+    if out.success {
+        Ok(out.stdout.trim().to_string())
+    } else {
+        Err(format!(
+            "{} {} failed: {}",
+            program.display(),
+            args.join(" "),
+            out.stderr.trim()
+        ))
+    }
+}
+
+/// Run a child to the end or to `limit` (cut to the action's remaining time):
+/// its output is drained as it runs, so a chatty child cannot fill a pipe and
+/// stall, and a child that outlives the limit is killed and reaped. The wait
+/// for its output after the kill is bounded too: a grandchild that kept the
+/// pipe open is abandoned, not waited for.
+pub(crate) fn run_captured(
+    program: &Path,
+    args: &[&str],
+    limit: Duration,
+    vars: &[(&str, &str)],
+) -> Result<Captured, String> {
+    let mut command = Command::new(program);
+    command.args(args).env_clear().envs(vars.iter().copied());
+    spawn_within(
+        command,
+        limit,
+        &format!("{} {}", program.display(), args.join(" ")),
+    )
+}
+
+/// Spawn `command` (stdin closed, output captured) and wait for it as
+/// [`run_captured`] does; `label` names it in an error.
+pub(crate) fn spawn_within(
+    mut command: Command,
+    limit: Duration,
+    label: &str,
+) -> Result<Captured, String> {
     use std::io::Read;
-    let mut child = Command::new(program)
-        .args(args)
-        .env_clear()
-        .envs(vars.iter().copied())
+    let limit = crate::budget::clamp(limit);
+    if limit.is_zero() {
+        return Err(format!("{label}: the action's time ran out"));
+    }
+    let mut child = command
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+        .map_err(|e| format!("cannot run {label}: {e}"))?;
+    fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::sync::mpsc::Receiver<String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
+        });
+        rx
+    }
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
     let started = std::time::Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -130,33 +193,20 @@ pub(crate) fn run_bounded_env(
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!(
-                    "{} {} did not finish in {}s",
-                    program.display(),
-                    args.join(" "),
-                    limit.as_secs()
+                    "{label} did not finish in {}s",
+                    limit.as_secs().max(1)
                 ));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(format!("cannot wait for {}: {e}", program.display())),
+            Err(e) => return Err(format!("cannot wait for {label}: {e}")),
         }
     };
-    let (mut out, mut err) = (String::new(), String::new());
-    if let Some(mut pipe) = child.stdout.take() {
-        let _ = pipe.read_to_string(&mut out);
-    }
-    if let Some(mut pipe) = child.stderr.take() {
-        let _ = pipe.read_to_string(&mut err);
-    }
-    if status.success() {
-        Ok(out.trim().to_string())
-    } else {
-        Err(format!(
-            "{} {} failed: {}",
-            program.display(),
-            args.join(" "),
-            err.trim()
-        ))
-    }
+    let grace = Duration::from_secs(1);
+    Ok(Captured {
+        success: status.success(),
+        stdout: out.recv_timeout(grace).unwrap_or_default(),
+        stderr: err.recv_timeout(grace).unwrap_or_default(),
+    })
 }
 
 /// Whether systemd has no such unit (`LoadState=not-found`).
@@ -878,6 +928,29 @@ mod tests {
         let err = run_bounded(&script, &[], Duration::from_millis(200)).unwrap_err();
         assert!(err.contains("did not finish"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_child_is_never_given_longer_than_the_action_has_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = recorder(dir.path(), "slow", "sleep 5");
+        crate::budget::start(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        let err = run_bounded(&script, &[], Duration::from_secs(60)).unwrap_err();
+        crate::budget::start(Duration::ZERO);
+        let spent = run_bounded(&script, &[], Duration::from_secs(60)).unwrap_err();
+        crate::budget::start(Duration::from_secs(3600));
+        assert!(err.contains("did not finish"), "{err}");
+        assert!(spent.contains("time ran out"), "{spent}");
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_chatty_child_does_not_stall_on_a_full_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = recorder(dir.path(), "loud", "head -c 300000 /dev/zero | tr '\\0' x");
+        let said = run_bounded(&script, &[], Duration::from_secs(10)).unwrap();
+        assert!(said.len() >= 300_000);
     }
 
     #[test]

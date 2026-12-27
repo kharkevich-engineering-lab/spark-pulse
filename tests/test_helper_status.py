@@ -489,25 +489,30 @@ def test_the_catalogue_has_a_read_only_tool_for_the_route():
     assert tool.path == "/nodes/{node_id}/helper" and tool.read_only
 
 
-def test_the_invoke_timeout_outlasts_the_longest_action_plus_the_agents_margin():
+def test_the_invoke_timeout_outlasts_the_longest_declared_action_plus_the_agents_margin():
     import re
     from pathlib import Path
 
-    root = Path(__file__).resolve().parents[1] / "helper" / "src"
-    longest = max(
-        int(n)
-        for n in re.findall(
-            r"const TIMEOUT: Duration = Duration::from_secs\((\d+)\)",
-            (root / "catalogue.rs").read_text(),
-        )
-    )
+    from spark_pulse.agent import helper_registry
+
+    longest = max(a.timeout_seconds for a in helper_registry.actions())
+    assert longest >= 160  # SetKernelCmdlineSnippet: the longest today
     margin = int(
         re.search(
             r"const MARGIN: Duration = Duration::from_secs\((\d+)\)",
-            (root / "client.rs").read_text(),
+            (Path(__file__).resolve().parents[1] / "helper/src/client.rs").read_text(),
         ).group(1)
     )
+    assert helper.AGENT_READ_MARGIN == margin
     assert helper.INVOKE_TIMEOUT >= longest + margin + 20
+
+
+def test_every_action_that_runs_work_declares_a_timeout():
+    from spark_pulse.agent import helper_registry
+
+    plumbing = {"Hello", "Ping", "PollEvents", "ReadStallSummaries"}
+    for decl in helper_registry.actions():
+        assert (decl.timeout_seconds == 0) == (decl.name in plumbing), decl.name
 
 
 def test_the_route_says_how_each_running_unit_stands_against_the_shipped_helper(

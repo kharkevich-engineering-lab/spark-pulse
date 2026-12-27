@@ -87,6 +87,11 @@ NODE_OPERATIONS: tuple[str, ...] = (
 )
 
 
+#: What an agent lists in ``NodeFacts.capabilities`` when it honours
+#: ``CompactMemory.skip_compaction``.
+CAP_COMPACT_MEMORY_SKIP = "compact_memory_skip"
+
+
 class NodeOperations:
     """Container operations on exactly one node, over its agent."""
 
@@ -97,6 +102,14 @@ class NodeOperations:
 
     def __repr__(self) -> str:  # pragma: no cover — diagnostics only
         return f"<NodeOperations {self.node_id}>"
+
+    def _lists(self, capability: str) -> bool:
+        """Whether this node's connected agent says it has ``capability``. A
+        node with no connection is not judged here: the call itself says so."""
+        connection = self.hub.get(self.node_id)
+        if connection is None:
+            return True
+        return capability in list(getattr(connection.facts, "capabilities", None) or [])
 
     # ── The one place a result is unwrapped ──────────────────────────────
 
@@ -744,7 +757,18 @@ class NodeOperations:
         after, and says in ``detail`` why a write did not happen (a missing
         sudo rule included). It does not raise for a refusal: a caller that
         only wants memory in better shape must not have its deploy depend on it.
+
+        ``compact=False`` is a field an older agent does not know: it would read
+        the request as "drop and compact", the one thing a caller asking for it
+        is avoiding (a co-tenant run is using the node). An agent that does not
+        list :data:`CAP_COMPACT_MEMORY_SKIP` is not sent it; the answer says so.
         """
+        if not compact and not self._lists(CAP_COMPACT_MEMORY_SKIP):
+            return pb.MemoryCompaction(
+                via="none",
+                detail="this node's agent is older than the request to drop "
+                "caches without compacting; update the agent",
+            )
         command = self.hub.new_command(
             compact_memory=pb.CompactMemory(
                 drop_caches=bool(drop_caches), skip_compaction=not compact

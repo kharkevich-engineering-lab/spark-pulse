@@ -63,11 +63,21 @@ UNITS = helper_registry.UNITS
 #: The states a unit reports, by the ``UnitStatus.State`` enum's names.
 STATES = tuple(pb.UnitStatus.State.keys())
 
-#: The wait for a relayed request. The agent bounds its own read by the helper
-#: registry's longest action timeout plus a margin (65 s today: 60 + 5); this
-#: is longer so the agent's answer, not this deadline, is what a slow action
-#: produces. `tests/test_helper_status.py` holds the two in step.
-INVOKE_TIMEOUT = 90.0
+#: What the agent adds to the longest action's timeout when it bounds its own
+#: read of the helper's reply (``MARGIN`` in ``helper/src/client.rs``, held to
+#: this by ``tests/test_helper_status.py``), and what this side adds beyond
+#: that so the agent's answer, not this deadline, is what a slow action
+#: produces.
+AGENT_READ_MARGIN = 5
+INVOKE_SLACK = 25
+
+#: The wait for a relayed request, derived from the timeouts the proto declares
+#: (``timeout_seconds``, exported through the generated registry and held to
+#: each action's Rust ``TIMEOUT`` by a helper test), so a longer action is
+#: waited for without a number here being edited.
+INVOKE_TIMEOUT = float(
+    helper_registry.longest_timeout() + AGENT_READ_MARGIN + INVOKE_SLACK
+)
 
 #: What an agent older than the helper ops answers to one of them.
 _NO_OP = "command carries no op"

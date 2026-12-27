@@ -217,14 +217,15 @@ fn a_request_with_no_action_is_invalid_argument() {
 }
 
 #[test]
-fn unknown_fields_and_oneof_members_are_invalid_argument() {
+fn unknown_fields_and_oneof_members_are_unsupported_with_the_requests_id() {
     let s = start(Unit::Actions, me());
-    let valid = request(Action::Ping(Ping {})).encode_to_vec();
+    let valid = request(Action::Ping(Ping {}));
+    let id = valid.id;
 
     // An unknown top-level field (number 99, varint 1).
-    let mut unknown_field = valid.clone();
+    let mut unknown_field = valid.encode_to_vec();
     unknown_field.extend_from_slice(&[0x98, 0x06, 0x01]);
-    // An unknown oneof member: field 9 as an empty message.
+    // An unknown oneof member: field 9 as an empty message, under id 7.
     let unknown_member = vec![0x08, 0x07, 0x4a, 0x00];
     // An unknown field inside a known message (field 5, the knobs request).
     let nested = {
@@ -234,23 +235,20 @@ fn unknown_fields_and_oneof_members_are_invalid_argument() {
         }
         .encode_to_vec();
         inner.extend_from_slice(&[0x98, 0x06, 0x01]);
-        let mut outer = vec![0x2a, inner.len() as u8];
+        let mut outer = vec![0x08, 0x09, 0x2a, inner.len() as u8];
         outer.extend(inner);
         outer
     };
-    for body in [
-        unknown_field,
-        unknown_member,
-        nested,
-        vec![0xff, 0xff, 0xff],
-    ] {
+    // A newer caller's field is not a malformed request: the helper says it is
+    // too old (UNSUPPORTED) and names the request, so the caller can go
+    // another way instead of reading a final refusal.
+    for (body, want_id) in [(unknown_field, id), (unknown_member, 7), (nested, 9)] {
         let reply = call_raw(&s.socket, &body).unwrap().unwrap();
-        assert_eq!(
-            failure_kind(reply),
-            FailureKind::InvalidArgument,
-            "{body:?}"
-        );
+        assert_eq!(reply.id, want_id, "{body:?}");
+        assert_eq!(failure_kind(reply), FailureKind::Unsupported, "{body:?}");
     }
+    let reply = call_raw(&s.socket, &[0xff, 0xff, 0xff]).unwrap().unwrap();
+    assert_eq!(failure_kind(reply), FailureKind::InvalidArgument);
     assert_eq!(knob(&s, "drop_caches"), "");
     // The server is still up.
     assert!(call(&s.socket, &request(Action::Ping(Ping {})))

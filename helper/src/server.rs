@@ -173,17 +173,53 @@ fn has_unknown(message: &prost_reflect::DynamicMessage) -> bool {
     message.unknown_fields().next().is_some() || message.fields().any(|(_, v)| value(v))
 }
 
+/// Why a request did not decode: the id it carried (0 when it could not be
+/// read), the kind of answer and the words.
+#[derive(Debug)]
+pub struct Undecodable {
+    pub id: u64,
+    pub kind: FailureKind,
+    pub detail: String,
+}
+
+impl Undecodable {
+    /// The refusal, carrying the request's own id.
+    pub fn reply(self) -> HelperReply {
+        reply_failure(self.id, self.kind, self.detail)
+    }
+}
+
 /// Decode one request, refusing unknown fields and unknown oneof members.
-pub fn decode_request(bytes: &[u8]) -> Result<HelperRequest, String> {
+///
+/// A request this build does not fully understand (a newer control plane's
+/// field, or oneof member) is `UNSUPPORTED` and answered with its own id, so a
+/// caller reads it as "this helper is too old for that" and may go another
+/// way. Only bytes that are not a request at all are `INVALID_ARGUMENT`.
+pub fn decode_request(bytes: &[u8]) -> Result<HelperRequest, Undecodable> {
     let descriptor = pool()
         .get_message_by_name("sparkpulse.helper.v1.HelperRequest")
         .expect("HelperRequest is in the descriptor set");
-    let dynamic = prost_reflect::DynamicMessage::decode(descriptor, bytes)
-        .map_err(|e| format!("malformed request: {e}"))?;
+    let malformed = |e: &dyn std::fmt::Display| Undecodable {
+        id: 0,
+        kind: FailureKind::InvalidArgument,
+        detail: format!("malformed request: {e}"),
+    };
+    let dynamic =
+        prost_reflect::DynamicMessage::decode(descriptor, bytes).map_err(|e| malformed(&e))?;
     if has_unknown(&dynamic) {
-        return Err("request carries a field this protocol does not define".to_string());
+        let id = dynamic
+            .get_field_by_name("id")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        return Err(Undecodable {
+            id,
+            kind: FailureKind::Unsupported,
+            detail: "request carries a field or an action this helper's protocol does not define: \
+                     the helper is older than the caller expects"
+                .to_string(),
+        });
     }
-    HelperRequest::decode(bytes).map_err(|e| format!("malformed request: {e}"))
+    HelperRequest::decode(bytes).map_err(|e| malformed(&e))
 }
 
 pub fn reply_failure(id: u64, kind: FailureKind, detail: impl Into<String>) -> HelperReply {
@@ -193,24 +229,41 @@ pub fn reply_failure(id: u64, kind: FailureKind, detail: impl Into<String>) -> H
     }
 }
 
-/// A counter that gives back its slot when dropped.
 /// Exit once the reply is out and no other action holds a slot: the units are
 /// socket-activated, so the next connection starts a fresh process in a fresh
-/// mount namespace. Waits for in-flight actions (up to a minute, so a stuck
-/// one cannot keep a stale process forever) rather than cutting them off.
+/// mount namespace. Waits for in-flight actions (up to the longest action
+/// timeout, so a stuck one cannot keep a stale process forever) rather than
+/// cutting them off.
 fn exit_when_idle(actions: Arc<AtomicUsize>) {
     crate::vital(move || {
         std::thread::sleep(Duration::from_millis(500));
-        for _ in 0..600 {
-            if actions.load(Ordering::SeqCst) == 0 {
-                std::process::exit(0);
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        wait_idle(&actions, 0, idle_cap());
         std::process::exit(0);
     });
 }
 
+/// How long a restart waits for the actions in flight: the longest an action
+/// may run (its caller has been told to expect nothing later) and a margin.
+pub(crate) fn idle_cap() -> Duration {
+    crate::catalogue::longest_timeout() + Duration::from_secs(10)
+}
+
+/// Wait until at most `others` actions are running, or `cap` has passed.
+/// `true` when the helper went idle; `false` when the cap ended the wait.
+pub(crate) fn wait_idle(actions: &AtomicUsize, others: usize, cap: Duration) -> bool {
+    let deadline = std::time::Instant::now() + cap;
+    loop {
+        if actions.load(Ordering::SeqCst) <= others {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A counter that gives back its slot when dropped.
 struct Slot(Arc<AtomicUsize>);
 
 impl Slot {
@@ -429,7 +482,7 @@ impl Server {
     /// Accept forever; one thread per connection, bounded.
     pub fn run(self) {
         let connections = Arc::new(AtomicUsize::new(0));
-        let actions = Arc::new(AtomicUsize::new(0));
+        let actions = self.env.in_flight.clone();
         let shared = Arc::new(self);
         loop {
             let stream = match shared.listener.accept() {
@@ -482,7 +535,7 @@ impl Server {
             return;
         }
         let reply = match decode_request(&body) {
-            Err(detail) => reply_failure(0, FailureKind::InvalidArgument, detail),
+            Err(undecodable) => undecodable.reply(),
             Ok(request) => self.dispatch(request, peer, actions),
         };
         let _ = write_frame(stream, &reply);
@@ -612,6 +665,8 @@ impl Server {
         let counter = actions.clone();
         std::thread::spawn(move || {
             let _slot = slot; // held until the action ends, even past its timeout
+                              // Every child the action runs is bounded by what is left of this.
+            crate::budget::start(timeout);
             let Registered { invoke, .. } = registered;
             let ran = std::panic::AssertUnwindSafe(|| invoke(&action, &env));
             let _ = tx.send(std::panic::catch_unwind(ran).unwrap_or_else(|panic| {
