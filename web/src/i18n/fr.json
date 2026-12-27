@@ -1195,7 +1195,6 @@
     "sectionTests": "Chaque test",
     "sectionNode": "Ce qu'a fait le nœud",
     "sectionSettings": "Réglages utilisés",
-    "sectionChange": "Par rapport au précédent",
     "sectionRaw": "Résultat brut",
     "moreFigures": "Autres chiffres",
     "chartUsers": "Vitesse selon les utilisateurs en parallèle",
@@ -1233,7 +1232,10 @@
       "num_frames": "Images",
       "fps": "Images par seconde",
       "guidance_scale": "Guidage",
-      "tokens": "Compté d'après"
+      "tokens": "Compté d'après",
+      "response_format": "Format",
+      "stream": "En flux",
+      "voice": "Voix"
     },
     "tokenCounting": {
       "token_ids": "Les identifiants de jetons du moteur",
@@ -1282,7 +1284,8 @@
       "noFigures": "Ces benchmarks n'ont aucun chiffre en commun.",
       "failed": "Comparaison impossible : {error}",
       "kinds": "Ces benchmarks ont mesuré des travaux de types différents. Leurs chiffres ne se comparent pas ; choisissez des benchmarks du même type.",
-      "empty": "L'un d'eux n'a rien mesuré : il n'y a rien à comparer."
+      "empty": "L'un d'eux n'a rien mesuré : il n'y a rien à comparer.",
+      "and": "{first} et {second}"
     },
     "preset": {
       "heading": "Que voulez-vous savoir ?",
@@ -1300,7 +1303,7 @@
       }
     },
     "contextUnknown": "La recette n'indique pas de limite de contexte : une longue question ne peut pas être dimensionnée sans risque.",
-    "takes": "Jusqu'à environ {time}, d'après le dernier benchmark de cette recette.",
+    "takes": "Jusqu'à environ {time}",
     "takesUnknown": "Aucun benchmark antérieur de cette recette pour estimer la durée.",
     "advanced": "Avancé",
     "advancedHint": "Ce qui est donné à l'outil. Les listes sont séparées par des virgules.",
@@ -1432,10 +1435,6 @@
         "label": "Un lot, lent",
         "help": "Le temps des lots les plus lents, 1 sur 20."
       },
-      "gpu_energy_wh_per_item": {
-        "label": "Énergie pour un élément",
-        "help": "Ce que le GPU a consommé pour produire un élément, en wattheures."
-      },
       "gpu_power_mean_w": {
         "label": "Puissance du GPU",
         "help": "La puissance moyenne du GPU pendant la mesure."
@@ -1467,7 +1466,28 @@
       "wait": "Attente",
       "quality": "Qualité",
       "node": "Nœud"
-    }
+    },
+    "energyFor": {
+      "chat": "Énergie, benchmark entier",
+      "image": "Énergie par image",
+      "video": "Énergie par clip",
+      "embedding": "Énergie par requête",
+      "speech": "Énergie par requête",
+      "transcription": "Énergie par requête",
+      "music": "Énergie par morceau",
+      "decision": "Énergie par question"
+    },
+    "energyHelp": {
+      "chat": "Ce que le GPU a consommé sur tout le benchmark, en wattheures.",
+      "image": "Ce que le GPU a consommé pour produire une image, en wattheures.",
+      "video": "Ce que le GPU a consommé pour produire un clip, en wattheures.",
+      "embedding": "Ce que le GPU a consommé pour une requête, en wattheures.",
+      "speech": "Ce que le GPU a consommé pour une requête, en wattheures.",
+      "transcription": "Ce que le GPU a consommé pour une requête, en wattheures.",
+      "music": "Ce que le GPU a consommé pour produire un morceau, en wattheures.",
+      "decision": "Ce que le GPU a consommé pour répondre à une question, en wattheures."
+    },
+    "takesBasis": "Les durées sont des plafonds, estimés d'après le dernier benchmark de cette recette."
   },
   "oci": {
     "noRegistries": "Aucun registre configuré",

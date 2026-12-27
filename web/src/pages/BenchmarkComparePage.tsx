@@ -18,7 +18,7 @@ import { useI18n } from "@/lib/i18n";
 import { ApiError, compareRuns } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { DetailHeader, EmptyState, ErrorLine, Field, Section, Select, Skeleton, Table, Td, Th, Tr } from "@/ui";
-import { benchmarkName, directionText, formatDay, formatFigure, formatNumber, formatWhen, verdictClass } from "@/lib/benchmarks";
+import { benchmarkName, directionText, figureLabel, formatDay, formatFigure, formatNumber, formatWhen, verdictClass } from "@/lib/benchmarks";
 import { Scale } from "lucide-react";
 import type { BenchmarkComparison } from "@/lib/types";
 
@@ -27,7 +27,7 @@ type Answer = BenchmarkComparison | { refused: string };
 /** What a setting differing between benchmarks is called, and how it reads. */
 function settingText(value: unknown, yes: string): string {
   if (value === null || value === undefined) return "—";
-  if (Array.isArray(value)) return value.join(", ");
+  if (Array.isArray(value)) return value.map((v) => (typeof v === "number" ? formatNumber(v) : String(v))).join(", ");
   if (value === true) return yes;
   return String(value);
 }
@@ -98,6 +98,13 @@ export default function BenchmarkComparePage() {
     if (!crowded(withEngine, id)) return withEngine(id);
     return `${withEngine(id)} · ${formatWhen(data.runs[id].started_at, language)}`;
   };
+  // What differed, in column order: "sglang and vllm" for two, and the columns
+  // named only when there are more than two.
+  const differing = (values: Record<string, unknown>): string => {
+    const said = data.run_ids.map((id) => settingText(values[id], t("benchmarking.yes")));
+    if (said.length === 2) return t("benchmarking.compare.and", { first: said[0], second: said[1] });
+    return data.run_ids.map((id, i) => `${named(id)}: ${said[i]}`).join("; ");
+  };
   const rows = data.groups.flatMap((g) => [{ group: g.group }, ...g.figures.map((f) => ({ figure: f }))]);
 
   return (
@@ -136,9 +143,7 @@ export default function BenchmarkComparePage() {
               <li key={d.key}>
                 <span className="font-medium">{t(`benchmarking.setting.${d.key}`)}</span>
                 {": "}
-                {data.run_ids
-                  .map((id) => `${named(id)} → ${settingText(d.values[id], t("benchmarking.yes"))}`)
-                  .join("; ")}
+                {differing(d.values)}
               </li>
             ))}
           </ul>
@@ -174,7 +179,7 @@ export default function BenchmarkComparePage() {
                 ) : (
                   <Tr key={row.figure.key} data-testid={`compare-row-${row.figure.key}`}>
                     <Td>
-                      <span className="block">{t(`benchmarking.metric.${row.figure.key}.label`)}</span>
+                      <span className="block">{figureLabel(row.figure.key, data.kind, t)}</span>
                       <span className="block text-[12px] text-muted">{directionText(row.figure.direction, t)}</span>
                     </Td>
                     {data.run_ids.map((id) => {

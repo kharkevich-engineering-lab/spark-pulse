@@ -3,6 +3,7 @@
 import json
 import logging
 import random
+import re
 import sys
 import uuid
 from contextlib import contextmanager
@@ -28,6 +29,7 @@ from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not 
     SPEECH_TEXTS,
     TRANSCRIPTION_DEFAULTS,
     _media_speeds,
+    _refuses_token_ids,
     _summarize_benchy,
     build_comparison,
     bench_audio,
@@ -62,6 +64,10 @@ _BENCHMARKS_LOCK = FileLock(f"{_BENCHMARKS_PATH}.lock", timeout=30)
 #: made from these and read by the real `_summarize_benchy`, so what the page
 #: shows follows the real path from the tool's report on.
 _FAMILY_SPEED: dict[str, tuple[float, float]] = {
+    "gemma": (64.0, 4300.0),
+    "nemotron": (47.5, 3400.0),
+    "llama": (33.0, 2600.0),
+    "mistral": (58.0, 4100.0),
     "qwen": (52.8, 3900.0),
     "gpt": (61.5, 4600.0),
     "minimax": (38.5, 2900.0),
@@ -136,6 +142,12 @@ def _family_speed(recipe_id: str, recipe_name: str) -> tuple[float, float]:
     for key, speeds in _FAMILY_SPEED.items():
         if key in text:
             return speeds
+    # An unnamed family reads at what a model of its size does on a GB10:
+    # decode is bound by reading the weights, so it falls with their number.
+    size = re.search(r"(\d+(?:\.\d+)?)\s*b\b", text)
+    if size and float(size.group(1)) > 0:
+        decode = round(700 / float(size.group(1)) ** 0.85, 1)
+        return decode, round(decode * 70, 0)
     return _FAMILY_SPEED["qwen"]
 
 
@@ -312,6 +324,10 @@ def _name_engine(results: dict, deployment_id: str) -> dict:
     """``results`` with what the run was, as the real module records it."""
     for fact, value in benchmark_figures.run_facts(_deployment(deployment_id)).items():
         results.setdefault(fact, value)
+    if "token_counting" in results and _refuses_token_ids(results.get("engine")):
+        # The real driver tells SGLang not to ask for token ids and the tool then
+        # counts from the stream's usage: the twin takes the same decision.
+        results["token_counting"] = "usage"
     return results
 
 

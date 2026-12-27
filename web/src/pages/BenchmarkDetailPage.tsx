@@ -40,6 +40,8 @@ import {
   benchmarkName,
   changeText,
   directionText,
+  figureHelp,
+  figureLabel,
   formatFigure,
   formatNumber,
   formatWhen,
@@ -52,14 +54,24 @@ import type { BenchmarkFigure, BenchmarkResult } from "@/lib/types";
 
 const READ_MS = 3000;
 
+/** The columns of a test table that give way on a phone: speed and the first
+ *  word stay beside the users and the prompt, so nothing needs a sideways scroll. */
+const WIDE_ONLY = "max-[599px]:hidden";
+
+/** Tighter cells on a phone, and headings that may wrap, so four columns fit. */
+const SNUG = "max-[599px]:px-2 max-[599px]:whitespace-normal";
+
+/** A reading, or a dash for one the test did not return: never a zero. */
+const figureOrDash = (value: number | null, unit?: string) => (value === null ? "—" : formatNumber(value, unit));
+
 /** A figure's own words: its name, what it means, and which way is better. */
-function FigureCell({ figure }: { figure: BenchmarkFigure }) {
+function FigureCell({ figure, kind }: { figure: BenchmarkFigure; kind: string }) {
   const { t } = useI18n();
   return (
-    <Stat label={t(`benchmarking.metric.${figure.key}.label`)} width="roomy" data-testid={`figure-${figure.key}`}>
+    <Stat label={figureLabel(figure.key, kind, t)} width="roomy" data-testid={`figure-${figure.key}`}>
       <p className={READING}>{formatFigure(figure)}</p>
       <p className="mt-1 text-[12.5px] text-muted">
-        {t(`benchmarking.metric.${figure.key}.help`)}
+        {figureHelp(figure.key, kind, t)}
         {figure.users ? ` ${t("benchmarking.atUsers", { users: figure.users })}` : ""}
       </p>
       <p className="mt-0.5 text-[12px] text-muted">{directionText(figure.direction, t)}</p>
@@ -68,9 +80,9 @@ function FigureCell({ figure }: { figure: BenchmarkFigure }) {
 }
 
 function settingValue(value: unknown, yes: string): string {
-  if (Array.isArray(value)) return value.join(", ");
+  if (Array.isArray(value)) return value.map((v) => (typeof v === "number" ? formatNumber(v) : String(v))).join(", ");
   if (value === true) return yes;
-  return String(value);
+  return typeof value === "number" ? formatNumber(value) : String(value);
 }
 
 export default function BenchmarkDetailPage() {
@@ -193,10 +205,44 @@ export default function BenchmarkDetailPage() {
       <ErrorLine>{problem}</ErrorLine>
 
       {view.state === "measured" && (
-        <p className="text-[18px] font-semibold leading-snug" data-testid="benchmark-sentence">
-          {sentence}
-          {change && <span className={cn("ml-2 text-[14px] font-normal", verdictClass(view.change?.verdict))}>{change}</span>}
-        </p>
+        <div className="space-y-1">
+          <p className="text-[18px] font-semibold leading-snug" data-testid="benchmark-sentence">
+            {sentence}
+          </p>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]" data-testid="benchmark-change">
+            {view.change ? (
+              <span>
+                {change && view.change.verdict !== "neutral" ? (
+                  <span className={cn("font-medium", verdictClass(view.change.verdict))}>
+                    {t("benchmarking.changeFrom", { change, when: formatWhen(view.change.previous_at, language) })}
+                  </span>
+                ) : (
+                  t("benchmarking.changeFromNeutral", { when: formatWhen(view.change.previous_at, language) })
+                )}{" "}
+                <Link to={`/benchmarking/${encodeURIComponent(view.change.previous_id)}`}>{t("benchmarking.viewPrevious")}</Link>
+              </span>
+            ) : (
+              <span className="text-muted">{t("benchmarking.noPrevious")}</span>
+            )}
+            {partners.length > 0 && (
+              <Select
+                className="py-0! min-[600px]:w-[300px]!"
+                aria-label={t("benchmarking.compareWith")}
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) void navigate(`/benchmarking/compare?ids=${encodeURIComponent(id)},${encodeURIComponent(e.target.value)}`);
+                }}
+              >
+                <option value="">{t("benchmarking.compareWithNone")}</option>
+                {partners.map((b) => (
+                  <option key={b.benchmark_id} value={b.benchmark_id}>
+                    {benchmarkName(b)} · {formatWhen(b.started_at, language)}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </div>
+        </div>
       )}
       {view.state === "measuring" && (
         <div data-testid="benchmark-measuring">
@@ -224,21 +270,21 @@ export default function BenchmarkDetailPage() {
       {headlineCards.length > 0 && (
         <StatStrip data-testid="benchmark-figures">
           {headlineCards.map((f) => (
-            <FigureCell key={f.key} figure={f} />
+            <FigureCell key={f.key} figure={f} kind={view.kind} />
           ))}
         </StatStrip>
       )}
       {more.length > 0 && (
         <Section title={t("benchmarking.moreFigures")} bodyClassName="space-y-0">
           <KeyValues
-            items={more.map((f) => [t(`benchmarking.metric.${f.key}.label`), `${formatFigure(f)} · ${directionText(f.direction, t)}`])}
+            items={more.map((f) => [figureLabel(f.key, view.kind, t), `${formatFigure(f)} · ${directionText(f.direction, t)}`])}
           />
         </Section>
       )}
 
       {(series.by_users || series.by_context) && (
         <Section title={t("benchmarking.sectionCharts")}>
-          <div className="grid gap-6 min-[900px]:grid-cols-2" data-testid="benchmark-charts">
+          <div className={cn("grid gap-6", series.by_users && series.by_context && "min-[900px]:grid-cols-2")} data-testid="benchmark-charts">
             {series.by_users && (
               <BenchmarkChart
                 data-testid="chart-users"
@@ -272,24 +318,24 @@ export default function BenchmarkDetailPage() {
         <Section title={t("benchmarking.sectionTests")} flush>
           <Table data-testid="benchmark-tests">
             <THead>
-              <Th numeric>{t("benchmarking.colUsers")}</Th>
-              <Th numeric>{t("benchmarking.colPrompt")}</Th>
-              <Th numeric>{t("benchmarking.colReply")}</Th>
-              <Th numeric>{t("benchmarking.colRead")}</Th>
-              <Th numeric>{t("benchmarking.colTotal")}</Th>
-              <Th numeric>{t("benchmarking.colPeak")}</Th>
-              <Th numeric>{t("benchmarking.colFirst")}</Th>
+              <Th numeric className={SNUG}>{t("benchmarking.colUsers")}</Th>
+              <Th numeric className={SNUG}>{t("benchmarking.colPrompt")}</Th>
+              <Th numeric className={SNUG}>{t("benchmarking.colTotal")}</Th>
+              <Th numeric className={SNUG}>{t("benchmarking.colFirst")}</Th>
+              <Th numeric className={WIDE_ONLY}>{t("benchmarking.colReply")}</Th>
+              <Th numeric className={WIDE_ONLY}>{t("benchmarking.colRead")}</Th>
+              <Th numeric className={WIDE_ONLY}>{t("benchmarking.colPeak")}</Th>
             </THead>
             <tbody>
               {view.tests.map((row, i) => (
                 <Tr key={i}>
-                  <Td numeric mono>{row.users}</Td>
-                  <Td numeric mono>{row.context_tokens}</Td>
-                  <Td numeric mono>{row.reply_tokens ?? "—"}</Td>
-                  <Td numeric mono>{row.prefill_tps === null ? "—" : formatNumber(row.prefill_tps)}</Td>
-                  <Td numeric mono>{row.total_tps === null ? "—" : formatNumber(row.total_tps)}</Td>
-                  <Td numeric mono>{row.peak_tps === null ? "—" : formatNumber(row.peak_tps)}</Td>
-                  <Td numeric mono>{row.first_token_seconds === null ? "—" : formatNumber(row.first_token_seconds)}</Td>
+                  <Td numeric mono className="max-[599px]:px-2">{row.users}</Td>
+                  <Td numeric mono className="max-[599px]:px-2">{formatNumber(row.context_tokens)}</Td>
+                  <Td numeric mono className="max-[599px]:px-2">{figureOrDash(row.total_tps)}</Td>
+                  <Td numeric mono className="max-[599px]:px-2">{figureOrDash(row.first_token_seconds, "s")}</Td>
+                  <Td numeric mono className={WIDE_ONLY}>{row.reply_tokens === null ? "—" : formatNumber(row.reply_tokens)}</Td>
+                  <Td numeric mono className={WIDE_ONLY}>{figureOrDash(row.prefill_tps)}</Td>
+                  <Td numeric mono className={WIDE_ONLY}>{figureOrDash(row.peak_tps)}</Td>
                 </Tr>
               ))}
             </tbody>
@@ -297,51 +343,18 @@ export default function BenchmarkDetailPage() {
         </Section>
       )}
 
-      {nodeFigures.length > 0 && (
-        <Section title={t("benchmarking.sectionNode")}>
-          <KeyValues items={nodeFigures.map((f) => [t(`benchmarking.metric.${f.key}.label`), formatFigure(f)])} />
-        </Section>
-      )}
-
-      {settings.length > 0 && (
-        <Section title={t("benchmarking.sectionSettings")}>
-          <KeyValues items={settings} />
-        </Section>
-      )}
-
-      {view.state === "measured" && (
-        <Section title={t("benchmarking.sectionChange")}>
-          <div className="space-y-2 text-[13px]">
-            {view.change ? (
-              <p data-testid="benchmark-change">
-                {change && view.change.verdict !== "neutral"
-                  ? t("benchmarking.changeFrom", { change, when: formatWhen(view.change.previous_at, language) })
-                  : t("benchmarking.changeFromNeutral", { when: formatWhen(view.change.previous_at, language) })}{" "}
-                <Link to={`/benchmarking/${encodeURIComponent(view.change.previous_id)}`}>{t("benchmarking.viewPrevious")}</Link>
-              </p>
-            ) : (
-              <p className="text-muted">{t("benchmarking.noPrevious")}</p>
-            )}
-            {partners.length > 0 && (
-              <Select
-                className="py-0! min-[600px]:w-[320px]!"
-                aria-label={t("benchmarking.compareWith")}
-                value=""
-                onChange={(e) => {
-                  if (e.target.value) void navigate(`/benchmarking/compare?ids=${encodeURIComponent(id)},${encodeURIComponent(e.target.value)}`);
-                }}
-              >
-                <option value="">{t("benchmarking.compareWithNone")}</option>
-                {partners.map((b) => (
-                  <option key={b.benchmark_id} value={b.benchmark_id}>
-                    {benchmarkName(b)} · {formatWhen(b.started_at, language)}
-                  </option>
-                ))}
-              </Select>
-            )}
-          </div>
-        </Section>
-      )}
+      <div className="grid items-start gap-4 min-[900px]:grid-cols-2">
+        {nodeFigures.length > 0 && (
+          <Section title={t("benchmarking.sectionNode")}>
+            <KeyValues items={nodeFigures.map((f) => [figureLabel(f.key, view.kind, t), formatFigure(f)])} />
+          </Section>
+        )}
+        {settings.length > 0 && (
+          <Section title={t("benchmarking.sectionSettings")}>
+            <KeyValues items={settings} />
+          </Section>
+        )}
+      </div>
 
       <Section title={t("benchmarking.sectionRaw")}>
         <details>

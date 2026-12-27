@@ -456,3 +456,17 @@ class TestDetail:
         }
         assert figures.run_facts({}) == {}
         assert figures.run_facts(None) == {}
+
+
+class TestTheNoiseThreshold:
+    """One threshold for the list, a benchmark's page and the comparison."""
+
+    def test_a_move_under_three_percent_is_the_same_whichever_way_better_lies(self):
+        assert figures.SAME_WITHIN_PERCENT == 3.0
+        for direction in (figures.HIGHER, figures.LOWER):
+            assert figures.verdict(direction, 2.9) == "same"
+            assert figures.verdict(direction, -2.9) == "same"
+
+    def test_three_percent_is_a_move(self):
+        assert figures.verdict(figures.HIGHER, 3.0) == "better"
+        assert figures.verdict(figures.LOWER, 3.0) == "worse"

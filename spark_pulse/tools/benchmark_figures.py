@@ -90,6 +90,11 @@ METRICS: dict[str, dict[str, str]] = {
     "ready_seconds": _m("s", LOWER, "node"),
 }
 
+#: A change smaller than this, in percent, is noise: two runs of one setup differ
+#: by a few percent without anything having changed. One threshold for the list,
+#: the benchmark's page and the comparison, beside the directions it applies to.
+SAME_WITHIN_PERCENT = 3.0
+
 #: Figures kept as a share (0.0625) and shown as a percentage.
 SHARES = frozenset(
     {
@@ -187,10 +192,6 @@ _NODE_FIGURES = (
     "gpu_memory_peak_gb",
     "ready_seconds",
 )
-
-#: A change smaller than this is noise: two runs of one setup differ by a few
-#: percent without anything having changed.
-SAME_WITHIN_PERCENT = 2.0
 
 
 def kind_of(results: dict | None) -> str:

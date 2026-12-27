@@ -303,6 +303,35 @@ class TestExecuteBenchmark:
             data = json.loads(path.read_text())
             assert len(data) == 0
 
+    @pytest.mark.parametrize(
+        ("engine", "counted"), [("sglang", "usage"), ("vllm", "token_ids")]
+    )
+    def test_a_simulated_chat_counts_tokens_as_the_real_driver_would(
+        self, monkeypatch, _bench_path, engine, counted
+    ):
+        """SGLang is told not to ask for token ids, so the tool counts from the
+        stream's usage: the twin takes the same decision."""
+        from spark_pulse import tools
+        from spark_pulse.tools import benchmarking
+
+        run = {"id": "dep-1", "serves": "chat", "engine": engine}
+        monkeypatch.setattr(tools.deploy_dispatch, "get_deployment", lambda _id: run)
+        record = benchmarking.create_benchmark("dep-1", recipe_id="r")
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        done = benchmarking.get_benchmark(record["benchmark_id"])
+        assert done["results"]["token_counting"] == counted
+
+    def test_simulated_models_differ_in_speed_by_family_and_by_size(self):
+        from spark_pulse.mock import benchmarking as mock
+
+        gemma = mock._family_speed("custom-gemma-4-12b", "Gemma 4 12B")[0]
+        qwen = mock._family_speed("bundled/qwen3.8-27b", "Qwen3.8-27B")[0]
+        small = mock._family_speed("x", "Mystery 8B")[0]
+        large = mock._family_speed("x", "Mystery 70B")[0]
+        assert len({gemma, qwen, small, large}) == 4
+        assert small > large
+
     def test_a_simulated_failure_ends_as_an_error_with_the_engines_reason(
         self, monkeypatch, _bench_path
     ):

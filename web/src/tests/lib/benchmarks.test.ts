@@ -6,6 +6,8 @@ import {
   benchmarkName,
   changeText,
   directionText,
+  figureHelp,
+  figureLabel,
   formatDay,
   formatFigure,
   formatNumber,
@@ -55,6 +57,39 @@ describe("formatNumber", () => {
     [-52.84, "-52.8"],
   ])("writes %s as %s", (value, text) => {
     expect(formatNumber(value)).toBe(text);
+  });
+});
+
+describe("formatNumber with a unit and a locale", () => {
+  it("keeps two significant digits for seconds, so 0.177 s is 0.18 s", () => {
+    expect(formatNumber(0.177, "s")).toBe("0.18");
+    expect(formatNumber(2.13, "s")).toBe("2.1");
+    expect(formatNumber(13.4, "s")).toBe("13");
+    expect(formatNumber(95, "s")).toBe("95");
+    expect(formatNumber(0, "s")).toBe("0");
+    expect(formatNumber(1234.5, "s")).toBe("1,235");
+  });
+
+  it("separates thousands, in the page's own language", () => {
+    expect(formatNumber(3794.4)).toBe("3,794");
+    document.documentElement.lang = "fr";
+    try {
+      expect(formatNumber(3794.4).replace(/\s/g, " ")).toBe("3 794");
+      expect(formatNumber(0.5)).toBe("0,5");
+    } finally {
+      document.documentElement.lang = "";
+    }
+  });
+});
+
+describe("what an item of energy is", () => {
+  it("names the whole benchmark for chat and a unit of work for the others", () => {
+    expect(figureLabel("gpu_energy_wh_per_item", "chat", en.t)).toBe("Energy, whole benchmark");
+    expect(figureLabel("gpu_energy_wh_per_item", "image", en.t)).toBe("Energy a picture");
+    expect(figureLabel("gpu_energy_wh_per_item", "decision", fr.t)).toBe("Énergie par question");
+    expect(figureHelp("gpu_energy_wh_per_item", "chat", en.t)).toContain("whole benchmark");
+    expect(figureLabel("single_user_tps", "chat", en.t)).toBe("Speed for one user");
+    expect(figureHelp("single_user_tps", "chat", en.t)).toMatch(/second/);
   });
 });
 

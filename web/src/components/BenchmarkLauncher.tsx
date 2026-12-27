@@ -551,24 +551,25 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                       setPreset(id);
                       setAdvanced(null);
                     }}
-                    className={`rounded-md border p-3 text-left disabled:opacity-50 ${on ? "border-blue2 bg-bg2" : "border-line hover:border-blue2"}`}
+                    className={`flex flex-col items-start justify-start rounded-md border p-3 text-left disabled:opacity-50 ${on ? "border-blue2 bg-bg2" : "border-line hover:border-blue2"}`}
                   >
                     <span className="block text-[14px] font-medium">{t(`benchmarking.preset.${id}.title`)}</span>
                     <span className="mt-0.5 block text-[12.5px] text-muted">{t(`benchmarking.preset.${id}.says`)}</span>
-                    <span className="mt-1 block text-[12px] text-muted">
-                      {!params
-                        ? t("benchmarking.contextUnknown")
-                        : seconds
-                          ? t("benchmarking.takes", { time: estimateText(seconds) })
-                          : t("benchmarking.takesUnknown")}
-                    </span>
+                    {(!params || seconds) && (
+                      <span className="mt-1 block text-[12px] text-muted">
+                        {!params ? t("benchmarking.contextUnknown") : t("benchmarking.takes", { time: estimateText(seconds ?? 0) })}
+                      </span>
+                    )}
                   </button>
                 );
               })}
             </div>
-            {advanced !== null && estimate !== null && (
-              <p className="text-[12.5px] text-muted">{t("benchmarking.takes", { time: estimateText(estimate) })}</p>
-            )}
+            <p className="text-[12.5px] text-muted" data-testid="benchmark-estimate-basis">
+              {previous && estimateSeconds(presetParams("quick", null)!, previous) !== null
+                ? t("benchmarking.takesBasis")
+                : t("benchmarking.takesUnknown")}
+              {advanced !== null && estimate !== null && ` ${t("benchmarking.takes", { time: estimateText(estimate) })}.`}
+            </p>
             <details open={advanced !== null} onToggle={(e) => (e.currentTarget.open ? openAdvanced() : setAdvanced(null))}>
               <summary className="cursor-pointer text-[13px] font-medium">{t("benchmarking.advanced")}</summary>
               {advanced !== null && (

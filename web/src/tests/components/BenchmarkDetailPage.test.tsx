@@ -43,7 +43,7 @@ const FULL = benchmark({
       { key: "peak_tps", value: 60, unit: "tok/s", direction: "higher", group: "speed" },
       { key: "ttft_p95", value: 0.9, unit: "s", direction: "lower", group: "wait" },
     ],
-    settings: { pp: [512], concurrency: [1, 4], runs: 2, stream: true },
+    settings: { users: [1, 4], context_tokens: [512], reply_tokens: [128], stream: true },
     series: {
       by_users: [
         { users: 1, total_tps: 45, per_user_tps: 45 },
@@ -73,7 +73,10 @@ describe("BenchmarkDetailPage", () => {
 
     const sentence = await screen.findByTestId("benchmark-sentence");
     expect(sentence).toHaveTextContent("45.2 tok/s for one user · first word in 0.4 s");
-    expect(within(sentence).getByText("8% faster")).toHaveClass("text-good");
+    // The change is the second thing said, directly under the sentence.
+    const change = screen.getByTestId("benchmark-change");
+    expect(sentence.nextElementSibling).toBe(change);
+    expect(within(change).getByText(/8% faster/)).toHaveClass("text-good");
     expect(screen.getByRole("heading", { name: "Qwen3 8B" })).toBeInTheDocument();
   });
 
@@ -114,6 +117,76 @@ describe("BenchmarkDetailPage", () => {
     expect(screen.getByText("1, 4")).toBeInTheDocument();
     expect(screen.getByText("Yes")).toBeInTheDocument();
     expect(screen.getByText("The engine's usage count")).toBeInTheDocument();
+  });
+
+  it("names the item of the energy figure by the kind, and a chat's is the whole benchmark", async () => {
+    vi.mocked(fetchBenchmark).mockResolvedValue(
+      benchmark({
+        view: {
+          kind: "image",
+          figures: [...MEASURED_VIEW.figures, { key: "gpu_energy_wh_per_item", value: 0.038, unit: "Wh", direction: "lower", group: "node" }],
+        },
+      }),
+    );
+    const { unmount } = show();
+    expect(await screen.findByText("Energy a picture")).toBeInTheDocument();
+    unmount();
+    vi.mocked(fetchBenchmark).mockResolvedValue(
+      benchmark({
+        view: { figures: [...MEASURED_VIEW.figures, { key: "gpu_energy_wh_per_item", value: 2, unit: "Wh", direction: "lower", group: "node" }] },
+      }),
+    );
+    show();
+    expect(await screen.findByText("Energy, whole benchmark")).toBeInTheDocument();
+  });
+
+  it("puts what the node did beside the settings, and keeps a phone's test table to the columns that answer", async () => {
+    show();
+
+    await screen.findByText("What the node did");
+    const row = screen.getByText("What the node did").closest("[class*='grid']");
+    expect(row).toContainElement(screen.getByText("Settings used"));
+    const table = screen.getByTestId("benchmark-tests");
+    // Speed and the first word come straight after users and the prompt;
+    // the rest give way under 600px, so nothing needs a sideways scroll.
+    const heads = within(table).getAllByRole("columnheader");
+    expect(heads.map((h) => h.textContent?.toLowerCase())).toEqual([
+      expect.stringContaining("users"),
+      expect.stringContaining("prompt"),
+      expect.stringContaining("speed"),
+      expect.stringContaining("first"),
+      expect.stringContaining("reply"),
+      expect.stringContaining("reading"),
+      expect.stringContaining("peak"),
+    ]);
+    expect(heads.slice(0, 4).every((h) => !h.className.includes("max-[599px]:hidden"))).toBe(true);
+    expect(heads.slice(4).every((h) => h.className.includes("max-[599px]:hidden"))).toBe(true);
+  });
+
+  it("writes the table's numbers with separators and two digits for a wait", async () => {
+    vi.mocked(fetchBenchmark).mockResolvedValue(
+      benchmark({
+        view: {
+          tests: [{ users: 1, context_tokens: 16896, reply_tokens: 128, prefill_tps: 3794, total_tps: 45.2, peak_tps: 50, first_token_seconds: 0.177 }],
+        },
+      }),
+    );
+    show();
+
+    const table = await screen.findByTestId("benchmark-tests");
+    expect(table).toHaveTextContent("16,896");
+    expect(table).toHaveTextContent("3,794");
+    expect(table).toHaveTextContent("0.18");
+    expect(table).not.toHaveTextContent("0.177");
+  });
+
+  it("lets a single chart take the whole card", async () => {
+    vi.mocked(fetchBenchmark).mockResolvedValue(benchmark({ view: { series: { by_users: FULL.view.series!.by_users } } }));
+    show();
+
+    const charts = await screen.findByTestId("benchmark-charts");
+    expect(charts.className).not.toContain("grid-cols-2");
+    expect(within(charts).getByTestId("chart-users")).toBeInTheDocument();
   });
 
   it("links to the previous benchmark and the run", async () => {
