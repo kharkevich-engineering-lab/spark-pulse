@@ -121,10 +121,14 @@ def resolve_commit(repo: str, revision: str | None = None) -> str | None:
         return revision.lower()
     refs = os.path.join(repo, "refs")
     if revision:
-        ref_path = os.path.join(refs, revision)
-        if os.path.isfile(ref_path):
-            return _read_ref(ref_path)
-        return None
+        # The caller names the revision: only a file under ``refs/`` is a ref,
+        # never what an absolute path, ``..`` or a link out of it leads to.
+        try:
+            ref_path = os.path.realpath(os.path.join(refs, revision))
+        except (OSError, ValueError):
+            return None
+        inside = ref_path.startswith(os.path.realpath(refs) + os.sep)
+        return _read_ref(ref_path) if inside and os.path.isfile(ref_path) else None
     main = os.path.join(refs, "main")
     if os.path.isfile(main):
         resolved = _read_ref(main)

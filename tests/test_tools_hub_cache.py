@@ -65,6 +65,22 @@ class TestLayout:
     def test_resolve_commit_accepts_a_ref_name(self, repo):
         assert hub_cache.resolve_commit(str(repo), "main") == SAMPLE_COMMIT
 
+    def test_resolve_commit_reads_nothing_outside_the_refs(self, repo, tmp_path):
+        secret = tmp_path / "secrets.json"
+        secret.write_text("canary")
+        (repo / "refs" / "linked").symlink_to(secret)
+        up = "../" * 12 + str(secret).lstrip("/")
+        for revision in (str(secret), up, "linked", "..", "bad\0name"):
+            assert hub_cache.resolve_commit(str(repo), revision) is None, revision
+        report = hub_cache.verify_snapshot(str(repo), str(secret))
+        assert "canary" not in str(report)
+
+    def test_resolve_commit_accepts_a_nested_ref(self, repo):
+        (repo / "refs" / "pr").mkdir()
+        (repo / "refs" / "pr" / "1").write_text(SAMPLE_COMMIT)
+        assert hub_cache.resolve_commit(str(repo), "refs/pr/1") is None
+        assert hub_cache.resolve_commit(str(repo), "pr/1") == SAMPLE_COMMIT
+
     def test_resolve_commit_refuses_to_guess_between_snapshots(self, tmp_path):
         hub = tmp_path / "hub"
         repo = build_cache_entry(hub, SAMPLE_MODEL, "a" * 40, dict(SAMPLE_FILES))
