@@ -25,7 +25,6 @@ vi.mock("@/lib/api", () => ({
   fetchNodeDoctorHistory: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchFabric: vi.fn(),
   fetchMemory: vi.fn(),
-  connectMetricsStream: vi.fn(),
   killGpuProcess: vi.fn(),
   fetchNodeDoctor: vi.fn(),
   treatNode: vi.fn(),
@@ -41,8 +40,17 @@ vi.mock("@/lib/api", () => ({
   connectEventStream: vi.fn(() => () => {}),
 }));
 
+// The metrics stream is the shared SSE hook; its callback is kept so a test
+// can push a frame.
+let metricsFrame: (event: string, data: unknown) => void = () => {};
+vi.mock("@/hooks/useSSEConnection", () => ({
+  useSSEConnection: vi.fn((url: string, cb: (event: string, data: unknown) => void) => {
+    if (url === "/sse/metrics") metricsFrame = cb;
+    return { state: "connected", reconnect_attempts: 0 };
+  }),
+}));
+
 import {
-  connectMetricsStream,
   fetchFabric,
   fetchMemory,
   fetchNodeDiagnostics,
@@ -125,7 +133,6 @@ describe("NodeDetailPage", () => {
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL, PEER]);
     vi.mocked(fetchNodeDiagnostics).mockResolvedValue({ findings: [] });
     vi.mocked(fetchMemory).mockResolvedValue({ nodes: [stats()] } as never);
-    vi.mocked(connectMetricsStream).mockReturnValue(() => {});
     vi.mocked(fetchFabric).mockResolvedValue({
       transport: true,
       nodes: [
@@ -162,10 +169,7 @@ describe("NodeDetailPage", () => {
 
   it("lists a throttled GPU as a finding, and drops it on the poll that clears it", async () => {
     let push: (event: string, data: unknown) => void = () => {};
-    vi.mocked(connectMetricsStream).mockImplementation((cb) => {
-      push = cb;
-      return () => {};
-    });
+    push = (event, data) => metricsFrame(event, data);
     const throttled = stats();
     throttled.gpu = [{ ...throttled.gpu[0], throttle_reasons: ["sw_power_cap"], throttle_faults: ["power_cap"] }];
     vi.mocked(fetchMemory).mockResolvedValue({ nodes: [throttled] } as never);

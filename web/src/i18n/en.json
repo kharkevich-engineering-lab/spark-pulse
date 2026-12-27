@@ -2045,5 +2045,9 @@
   "nodeEventSources": {
     "notWatching": "GPU errors are not being watched on this node.",
     "unknown": "Whether GPU errors are being watched is not known yet."
+  },
+  "streams": {
+    "logGap": "Some lines were not read: more were written than one read holds.",
+    "readingsStale": "Live readings stopped. These are the last ones received."
   }
 }

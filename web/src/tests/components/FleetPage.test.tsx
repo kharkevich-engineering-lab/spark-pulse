@@ -30,7 +30,6 @@ vi.mock("@/lib/api", () => ({
   installNodeAgent: vi.fn(),
   runDiscovery: vi.fn(),
   fetchMemory: vi.fn(),
-  connectMetricsStream: vi.fn(),
   fetchDeployments: vi.fn(() => Promise.resolve([])),
   connectEventStream: vi.fn(() => () => {}),
   admitNode: vi.fn(),
@@ -40,7 +39,6 @@ vi.mock("@/lib/api", () => ({
 }));
 
 import {
-  connectMetricsStream,
   fetchFabric,
   fetchMemory,
   fetchNodeDiagnostics,
@@ -83,7 +81,6 @@ describe("FleetPage", () => {
       plan: { mode: "", nodes: [], problems: [], proposed: [] },
     });
     vi.mocked(fetchMemory).mockResolvedValue({ nodes: [] });
-    vi.mocked(connectMetricsStream).mockReturnValue(() => {});
   });
 
   /** The page carried a line saying multi-node was experimental. Two nodes

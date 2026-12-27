@@ -9,13 +9,24 @@ import useNodeStats from "@/hooks/useNodeStats";
 import type { MemoryResponse } from "@/lib/types";
 
 let push: (event: string, payload: unknown) => void = () => {};
+let resume: (() => void) | undefined;
+let connection: { state: string; reconnect_attempts: number; error?: string } = {
+  state: "connected",
+  reconnect_attempts: 0,
+};
+
+vi.mock("@/hooks/useSSEConnection", () => ({
+  useSSEConnection: vi.fn(
+    (_url: string, cb: (event: string, payload: unknown) => void, options?: { onResume?: () => void }) => {
+      push = cb;
+      resume = options?.onResume;
+      return connection;
+    },
+  ),
+}));
 
 vi.mock("@/lib/api", () => ({
   fetchMemory: vi.fn(),
-  connectMetricsStream: vi.fn((cb: (event: string, payload: unknown) => void) => {
-    push = cb;
-    return () => {};
-  }),
 }));
 
 import { fetchMemory } from "@/lib/api";
@@ -26,6 +37,52 @@ const names = (r: { nodes: { name: string }[] }) => r.nodes.map((n) => n.name);
 describe("useNodeStats", () => {
   beforeEach(() => {
     vi.mocked(fetchMemory).mockReset();
+    connection = { state: "connected", reconnect_attempts: 0 };
+  });
+
+  it("flags the readings stale after 15 s without a frame, and clears it on the next", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(fetchMemory).mockResolvedValue(reading("mount"));
+      const { result } = renderHook(() => useNodeStats());
+      await act(async () => {});
+      expect(result.current.stale).toBe(false);
+
+      act(() => void vi.advanceTimersByTime(14000));
+      expect(result.current.stale).toBe(false);
+      act(() => void vi.advanceTimersByTime(1500));
+      expect(result.current.stale).toBe(true);
+      expect(names(result.current)).toEqual(["mount"]);
+
+      act(() => push("metrics", reading("again")));
+      expect(result.current.stale).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the readings and says why when the server sends an error frame", async () => {
+    vi.mocked(fetchMemory).mockResolvedValueOnce(reading("mount"));
+    const { result } = renderHook(() => useNodeStats());
+    await waitFor(() => expect(names(result.current)).toEqual(["mount"]));
+
+    act(() => push("error", { message: "nvidia-smi failed" }));
+    expect(result.current.streamError).toBe("nvidia-smi failed");
+    expect(names(result.current)).toEqual(["mount"]);
+
+    act(() => push("metrics", reading("ok")));
+    expect(result.current.streamError).toBeNull();
+  });
+
+  it("reads again when the stream comes back, and the answer wins over an older frame", async () => {
+    vi.mocked(fetchMemory).mockResolvedValueOnce(reading("mount"));
+    const { result } = renderHook(() => useNodeStats());
+    await waitFor(() => expect(names(result.current)).toEqual(["mount"]));
+    act(() => push("metrics", reading("frame")));
+
+    vi.mocked(fetchMemory).mockResolvedValueOnce(reading("after reconnect"));
+    await act(async () => resume?.());
+    expect(names(result.current)).toEqual(["after reconnect"]);
   });
 
   it("keeps the newest reading on screen while a refresh is in flight", async () => {

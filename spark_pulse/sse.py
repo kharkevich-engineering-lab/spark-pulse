@@ -8,11 +8,48 @@ from fastapi import APIRouter
 from starlette.responses import StreamingResponse
 
 # Use factory to get correct tools (real or mock) based on SIMULATION_MODE
-from spark_pulse.tools.events import EventBroadcaster
+from spark_pulse.tools.events import RESYNC_TYPE, EventBroadcaster
 from spark_pulse import tools
 from starlette.concurrency import run_in_threadpool
 
 router = APIRouter(prefix="/sse", tags=["sse"])
+
+#: How many lines of a run's log one poll reads.
+LOG_WINDOW = 1000
+
+
+def _frame(data: object, event: str | None = None) -> str:
+    """One SSE frame. ``default=str`` because event metadata is whatever a
+    caller put there (a datetime, a path, a set); a value JSON cannot hold
+    must not end the stream for every client."""
+    head = f"event: {event}\n" if event else ""
+    return f"{head}data: {json.dumps(data, default=str)}\n\n"
+
+
+def new_log_lines(previous: list[str], current: list[str]) -> tuple[list[str], bool]:
+    """The lines of ``current`` that ``previous`` did not already show.
+
+    Both are the last ``LOG_WINDOW`` lines of the same log, read one poll
+    apart, so ``current`` is ``previous`` slid forward: some of the oldest
+    lines have left the window and new ones have joined. The longest stretch
+    where the end of ``previous`` is the start of ``current`` is what was
+    already sent. A count cannot say that once the window is full, because the
+    number of lines in it stops changing.
+
+    Returns the new lines and whether there was no overlap at all: more lines
+    were written between two polls than the window holds (or the log was
+    cleared), so some were never seen and the caller says so.
+    """
+    if not previous:
+        return current, False
+    for shift in range(len(previous)):
+        size = len(previous) - shift
+        if size > len(current):
+            continue
+        if previous[shift] == current[0] and previous[shift:] == current[:size]:
+            return current[size:], False
+    # Nothing in common. An empty read is a log that was cleared, not a gap.
+    return current, bool(current)
 
 
 async def metrics_generator() -> AsyncGenerator[str, None]:
@@ -29,13 +66,13 @@ async def metrics_generator() -> AsyncGenerator[str, None]:
     while True:
         try:
             data = await run_in_threadpool(_collect)
-            yield f"event: metrics\ndata: {json.dumps(data)}\n\n"
+            yield _frame(data, "metrics")
         except Exception as e:
             # Interpolating the message straight into the frame produced
             # unparseable JSON the moment it held a quote, and split the frame
             # in two the moment it held a newline — which docker and nvidia-smi
             # messages routinely do.
-            yield f"event: error\ndata: {json.dumps({'message': str(e)})}\n\n"
+            yield _frame({"message": str(e)}, "error")
         await asyncio.sleep(5)
 
 
@@ -59,17 +96,23 @@ async def _native_log_generator(deployment_id: str) -> AsyncGenerator[str, None]
     A native deployment writes to its container's stdout, not to a file, so the
     tail is a diff against what was already sent rather than a file offset.
     """
-    seen = 0
+    previous: list[str] = []
     last_status: str | None = None
     while True:
         # Both calls below reach docker, and over SSH for a remote node.
         text = await run_in_threadpool(
-            tools.deploy_dispatch.get_logs, deployment_id, 1000
+            tools.deploy_dispatch.get_logs, deployment_id, LOG_WINDOW
         )
         lines = [line for line in text.splitlines() if line]
-        for line in lines[seen:]:
-            yield f"event: log\ndata: {json.dumps({'text': line})}\n\n"
-        seen = max(seen, len(lines))
+        fresh, gap = new_log_lines(previous, lines)
+        if gap:
+            # More was written between two polls than one read holds. Say so
+            # rather than let the lines either side read as consecutive.
+            yield "event: gap\ndata: {}\n\n"
+        for line in fresh:
+            yield _frame({"text": line}, "log")
+        if lines or not previous:
+            previous = lines
 
         dep = await run_in_threadpool(
             tools.deploy_dispatch.get_deployment, deployment_id
@@ -79,7 +122,7 @@ async def _native_log_generator(deployment_id: str) -> AsyncGenerator[str, None]
         status = dep.get("status")
         if status != last_status:
             last_status = status
-            yield f"event: status\ndata: {json.dumps({'status': status})}\n\n"
+            yield _frame({"status": status}, "status")
         if status in ("stopped", "error"):
             break
         await asyncio.sleep(2)
@@ -104,7 +147,7 @@ async def log_generator(deployment_id: str) -> AsyncGenerator[str, None]:
     """
     dep = await run_in_threadpool(tools.deployment_records.get, deployment_id)
     if not dep:
-        yield f"event: error\ndata: {json.dumps({'message': 'Deployment not found'})}\n\n"
+        yield _frame({"message": "Deployment not found"}, "error")
         return
     async for chunk in _native_log_generator(deployment_id):
         yield chunk
@@ -157,10 +200,12 @@ async def models_generator() -> AsyncGenerator[str, None]:
     try:
         while True:
             event_data = await queue.get()
-            if event_data.get("resource_type") != "model":
+            if event_data.get("type") != RESYNC_TYPE and (
+                event_data.get("resource_type") != "model"
+            ):
                 continue
-            yield f"data: {json.dumps(event_data)}\n\n"
-    except asyncio.CancelledError:
+            yield _frame(event_data)
+    finally:
         await broadcaster.unsubscribe(queue)
 
 
@@ -197,10 +242,12 @@ async def images_generator() -> AsyncGenerator[str, None]:
     try:
         while True:
             event_data = await queue.get()
-            if event_data.get("resource_type") != "image":
+            if event_data.get("type") != RESYNC_TYPE and (
+                event_data.get("resource_type") != "image"
+            ):
                 continue
-            yield f"data: {json.dumps(event_data)}\n\n"
-    except asyncio.CancelledError:
+            yield _frame(event_data)
+    finally:
         await broadcaster.unsubscribe(queue)
 
 
@@ -245,8 +292,8 @@ async def deployment_events_generator() -> AsyncGenerator[str, None]:
     try:
         while True:
             event_data = await queue.get()
-            yield f"data: {json.dumps(event_data)}\n\n"
-    except asyncio.CancelledError:
+            yield _frame(event_data)
+    finally:
         await broadcaster.unsubscribe(queue)
 
 

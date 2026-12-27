@@ -63,14 +63,14 @@ async def take(agen, count: int, timeout: float = 2.0) -> list[str]:
     return frames
 
 
-async def drain(agen, timeout: float = 2.0) -> list[str]:
+async def drain(agen, timeout: float = 2.0, limit: int = 200) -> list[str]:
     """Run the generator to completion. Fails loudly if it never ends."""
     frames: list[str] = []
 
     async def _run():
         async for chunk in agen:
             frames.append(chunk)
-            assert len(frames) < 200, "stream did not end"
+            assert len(frames) < limit, "stream did not end"
 
     await asyncio.wait_for(_run(), timeout)
     return frames
@@ -615,3 +615,135 @@ class TestEndpoints:
         assert response.media_type == "text/event-stream"
         frames = await drain(response.body_iterator)
         assert parse(frames[0]) == ("error", {"message": "Deployment not found"})
+
+
+# ── Following a log that is longer than its window ───────────────────────────
+
+
+class TestLogFollowsPastTheWindow:
+    """The poll reads the last 1000 lines. A count of lines already sent stops
+    moving once the window is full, so the stream went quiet for good."""
+
+    async def test_a_full_window_that_slides_still_streams(self, sleeps, dispatch):
+        window = [f"line {i}" for i in range(sse.LOG_WINDOW)]
+        slid = window[3:] + ["new a", "new b", "new c"]
+        dispatch["deployments"] = [{"id": "d1"}]
+        dispatch["logs"] = ["\n".join(window), "\n".join(slid)]
+        dispatch["records"] = [{"status": "running"}, {"status": "stopped"}]
+
+        frames = [parse(f) for f in await drain(sse.log_generator("d1"), limit=5000)]
+
+        texts = [p["text"] for e, p in frames if e == "log"]
+        assert texts[-3:] == ["new a", "new b", "new c"]
+        assert len(texts) == sse.LOG_WINDOW + 3
+        assert not any(e == "gap" for e, _ in frames)
+
+    async def test_a_burst_larger_than_the_window_says_lines_were_skipped(
+        self, sleeps, dispatch
+    ):
+        dispatch["deployments"] = [{"id": "d1"}]
+        dispatch["logs"] = ["a\nb\n", "\n".join(f"x{i}" for i in range(1000))]
+        dispatch["records"] = [{"status": "running"}, {"status": "stopped"}]
+
+        frames = [parse(f) for f in await drain(sse.log_generator("d1"), limit=5000)]
+
+        names = [e for e, _ in frames]
+        assert "gap" in names
+        assert names.index("gap") < names.index("log", 3)
+
+    async def test_an_unchanged_log_sends_nothing_twice(self, sleeps, dispatch):
+        dispatch["deployments"] = [{"id": "d1"}]
+        dispatch["logs"] = ["a\nb\n", "a\nb\n", "a\nb\nc\n"]
+        dispatch["records"] = [
+            {"status": "running"},
+            {"status": "running"},
+            {"status": "stopped"},
+        ]
+
+        frames = [parse(f) for f in await drain(sse.log_generator("d1"))]
+
+        assert [p["text"] for e, p in frames if e == "log"] == ["a", "b", "c"]
+
+    def test_overlap_is_found_by_content(self):
+        assert sse.new_log_lines(["a", "b", "c"], ["b", "c", "d"]) == (["d"], False)
+        assert sse.new_log_lines(["a", "b"], ["x", "y"]) == (["x", "y"], True)
+        assert sse.new_log_lines(["a"], []) == ([], False)
+
+
+# ── Subscribers ──────────────────────────────────────────────────────────────
+
+
+class TestSubscribersDoNotLeak:
+    @pytest.mark.parametrize(
+        "generator",
+        ["models_generator", "images_generator", "deployment_events_generator"],
+    )
+    async def test_closing_at_a_yield_unsubscribes(self, broadcaster, loops, generator):
+        """A client going away closes the generator with ``GeneratorExit``, not
+        a cancellation, and only the cancellation unsubscribed."""
+        agen = getattr(sse, generator)()
+        task = asyncio.ensure_future(take(agen, 1))
+        await until(lambda: broadcaster.subscriber_count == 1)
+        await broadcaster.emit(
+            DeploymentEvent(
+                event_type=EventType.MODEL_DOWNLOAD_PROGRESS,
+                resource="m",
+                resource_type="model" if generator == "models_generator" else "image",
+            )
+        )
+        await task
+        await agen.aclose()
+
+        assert broadcaster.subscriber_count == 0
+
+    async def test_metadata_json_cannot_hold_does_not_end_the_stream(
+        self, broadcaster, loops
+    ):
+        from datetime import datetime
+
+        agen = sse.deployment_events_generator()
+        task = asyncio.ensure_future(take(agen, 2))
+        await until(lambda: broadcaster.subscriber_count == 1)
+        for when in (datetime(2026, 1, 1), datetime(2026, 1, 2)):
+            await broadcaster.emit(
+                DeploymentEvent(
+                    event_type=EventType.MODEL_DOWNLOAD_PROGRESS,
+                    resource="m",
+                    resource_type="model",
+                    metadata={"at": when, "paths": {1, 2}},
+                )
+            )
+        frames = await task
+        await agen.aclose()
+
+        assert len(frames) == 2
+        assert parse(frames[0])[1]["metadata"]["at"].startswith("2026-01-01")
+
+    async def test_a_subscriber_that_falls_behind_is_told_to_read_again(
+        self, broadcaster
+    ):
+        from spark_pulse.tools.events import RESYNC_TYPE, SUBSCRIBER_QUEUE_SIZE
+
+        queue = await broadcaster.subscribe()
+        for _ in range(SUBSCRIBER_QUEUE_SIZE + 5):
+            await broadcaster.emit(model_event())
+
+        assert queue.qsize() <= SUBSCRIBER_QUEUE_SIZE
+        first = queue.get_nowait()
+        assert first["type"] == RESYNC_TYPE
+        assert first["metadata"]["dropped"] > 0
+
+    async def test_filtered_streams_pass_the_resync_marker_through(
+        self, broadcaster, loops
+    ):
+        from spark_pulse.tools.events import RESYNC_TYPE, SUBSCRIBER_QUEUE_SIZE
+
+        agen = sse.images_generator()
+        task = asyncio.ensure_future(take(agen, 1))
+        await until(lambda: broadcaster.subscriber_count == 1)
+        for _ in range(SUBSCRIBER_QUEUE_SIZE + 1):
+            await broadcaster.emit(model_event())
+        frames = await task
+        await agen.aclose()
+
+        assert parse(frames[0])[1]["type"] == RESYNC_TYPE
