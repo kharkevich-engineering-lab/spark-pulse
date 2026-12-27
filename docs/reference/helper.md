@@ -126,6 +126,8 @@ This table is generated from the catalogue (`spark_pulse/agent/helper_registry.a
 | `SetTuning` | `action.set_tuning` | actions | none | `/etc/systemd/system`, `/etc/sysctl.d`, `/proc/sys/vm` | no |
 | `SetConsequentialTuning` | `action.set_consequential_tuning` | actions | none | `/etc/systemd/system`, `/etc/sysctl.d`, `/proc/sys/vm` | yes |
 | `SetGpuPersistence` | `action.set_gpu_persistence` | actions | none | `/etc/systemd/system` | no |
+| `SetGpuClockLimit` | `action.set_gpu_clock_limit` | actions | none | `/etc/systemd/system` | no |
+| `GetGpuClockLimit` | `action.get_gpu_clock_limit` | actions | none | none | no |
 | `SetTimeSync` | `action.set_time_sync` | actions | none | none | no |
 | `SetKernelCmdlineSnippet` | `action.set_kernel_cmdline_snippet` | actions | none | `/etc/default/grub.d`, `/boot/grub` | yes |
 | `ConfigureFabricPort` | `action.configure_fabric_port` | actions | none | none (D-Bus to NetworkManager) | yes |

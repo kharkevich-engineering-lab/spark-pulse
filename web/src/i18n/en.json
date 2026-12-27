@@ -1969,6 +1969,10 @@
       "splash": {
         "name": "Boot splash",
         "help": "Reads the kernel command line. Advisory: a GRUB edit and a reboot, done by hand."
+      },
+      "display_memory": {
+        "name": "Display memory",
+        "help": "A tip: a GB10 with no desktop can give a screen's memory back in the firmware menu. A restart is needed."
       }
     },
     "doctor": {
@@ -1980,7 +1984,8 @@
         "applied": "Applied",
         "notApplied": "Not applied",
         "notPresent": "Not on this node",
-        "unknown": "Not read"
+        "unknown": "Not read",
+        "tip": "Check in firmware"
       },
       "holds": "Holds {size}",
       "apply": "Apply",
@@ -2077,6 +2082,35 @@
       "manual": "manual",
       "mcp": "MCP",
       "sweep": "sweep"
+    }
+  },
+  "gpuClock": {
+    "title": "GPU clock limit",
+    "subtitle": "Cooler and quieter, at a small cost in speed.",
+    "aboutLabel": "About the GPU clock limit",
+    "about": "Caps how fast the GPU clock may run (nvidia-smi -lgc) and keeps the cap after a restart. A limit set by hand cannot be read back, and removing the limit resets the clock to the driver's default. Measure your own run before and after.",
+    "none": "No limit",
+    "limited": "Limited to {mhz} MHz",
+    "kept": "Kept across restarts",
+    "applyRecommended": "Limit to {mhz} MHz (recommended)",
+    "other": "Other value",
+    "remove": "Remove limit",
+    "apply": "Apply",
+    "mhz": "MHz",
+    "mhzLabel": "Limit in MHz",
+    "range": "From {min} to {max} MHz.",
+    "effect": {
+      "wait": "Check under the next load.",
+      "in": "In effect: {mhz} MHz under load.",
+      "not": "Not in effect: {mhz} MHz under load, above the limit."
+    },
+    "reason": {
+      "no_helper": "This node has no helper, which sets the limit.",
+      "helper_down": "This node's helper is not running.",
+      "helper_old": "This node's helper is too old for this. Update it.",
+      "no_gpu": "This node has no NVIDIA driver.",
+      "unreachable": "The node did not answer.",
+      "failed": "The limit could not be read: {detail}"
     }
   },
   "nodeGpu": {

@@ -20,6 +20,8 @@ vi.mock("@/lib/api", () => ({
   fetchUsageHistory: vi.fn(() => Promise.resolve({ now: 40, started_at: 0, nodes: [] })),
   fetchNodeSignals: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchNodeHelper: vi.fn(() => Promise.reject(new Error("not asked"))),
+  fetchGpuClockLimit: vi.fn(() => Promise.reject(new Error("not asked"))),
+  setGpuClockLimit: vi.fn(),
   fetchNodeHealth: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchNodeEvents: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchNodeDoctorHistory: vi.fn(() => Promise.reject(new Error("not asked"))),
@@ -58,6 +60,7 @@ import {
   fetchNodeDoctorHistory,
   fetchNodeHealth,
   fetchNodeHelper,
+  fetchGpuClockLimit,
   fetchNodes,
   killGpuProcess,
   probeNodeOutbound,
@@ -360,6 +363,28 @@ describe("NodeDetailPage", () => {
     expect(await screen.findByText("fabric gone")).toBeInTheDocument();
     expect(await screen.findByText("Could not read the node findings: no")).toBeInTheDocument();
     expect(screen.queryByText("No findings.")).toBeNull();
+  });
+
+  it("offers the clock limit to a GB10 and to no other GPU", async () => {
+    vi.mocked(fetchGpuClockLimit).mockResolvedValue({
+      supported: true,
+      reason: "",
+      detail: "",
+      limit_mhz: 0,
+      max_mhz: 3003,
+      persisted: false,
+      min_mhz: 1400,
+      recommended_mhz: 2200,
+    });
+    const first = renderAt("/cluster/peer");
+    expect(await screen.findByRole("heading", { name: "GPU clock limit" })).toBeInTheDocument();
+    first.unmount();
+    vi.mocked(fetchMemory).mockResolvedValue({
+      nodes: [stats({ gpu: [{ ...stats().gpu[0], name: "NVIDIA GeForce RTX 3060" }] })],
+    } as never);
+    renderAt("/cluster/peer");
+    await screen.findByText("64%");
+    expect(screen.queryByRole("heading", { name: "GPU clock limit" })).toBeNull();
   });
 
   it("shows the memory, the GPU, the disks and what could not be read on one page", async () => {

@@ -97,6 +97,9 @@ message HelperRequest {
     SetTimeSync set_time_sync = 29;
     // A kernel command-line snippet for a known kernel problem (#267).
     SetKernelCmdlineSnippet set_kernel_cmdline_snippet = 30;
+    // A GB10's graphics clock limit, and the read of what is set (#664).
+    SetGpuClockLimit set_gpu_clock_limit = 31;
+    GetGpuClockLimit get_gpu_clock_limit = 32;
 
     // A Mac's (#532).
     SetGpuWiredLimit set_gpu_wired_limit = 40;
@@ -130,6 +133,8 @@ message HelperReply {
     GpuPersistenceSet gpu_persistence_set = 27;
     TimeSyncSet time_sync_set = 28;
     KernelCmdlineSnippetSet kernel_cmdline_snippet_set = 29;
+    GpuClockLimitSet gpu_clock_limit_set = 30;
+    GpuClockLimitRead gpu_clock_limit_read = 31;
 
     GpuWiredLimitSet gpu_wired_limit_set = 40;
     CachesPurged caches_purged = 41;
@@ -568,6 +573,55 @@ message GpuPersistenceSet {
   // was used without knowing whether the unit exists: the mode is not
   // known to survive a reboot.
   bool manager_unanswered = 4;
+}
+
+// Limit a GB10's graphics clock (`nvidia-smi -lgc 1400,<max_mhz>`), kept across
+// a reboot by one fixed-text oneshot unit this action writes, and take it away
+// again with `max_mhz = 0` (`nvidia-smi -rgc`, unit disabled and removed). The
+// caller names a number and nothing else: 0, or 1400 up to the GPU's own
+// `clocks.max.gr`, read from the driver on the node. A limit set by hand
+// cannot be read (the driver reports no locked-clock value), so "off" resets
+// the clocks to the driver's default, the hand-set one included. A failure
+// after the unit was written takes it back out; one that cannot says
+// `partial:` and what ran.
+message SetGpuClockLimit {
+  option (action) = {
+    capability: "action.set_gpu_clock_limit"
+    unit: ACTIONS
+    write_paths: ["/etc/systemd/system"]
+    disruptive: false
+    timeout_seconds: 60
+  };
+  // 0 removes the limit.
+  uint32 max_mhz = 1;
+}
+
+message GpuClockLimitSet {
+  // What was asked: the limit now in force, 0 for none.
+  uint32 limit_mhz = 1;
+  // The GPU's own maximum (`clocks.max.gr`), 0 when the driver did not say.
+  uint32 max_mhz = 2;
+  // The limit is applied again at boot (the unit is enabled).
+  bool persisted = 3;
+}
+
+// What this helper holds: the limit its unit applies, from the unit file, and
+// the GPU's maximum. Writes nothing. The driver does not report a locked
+// clock, so a limit set by hand is not seen here.
+message GetGpuClockLimit {
+  option (action) = {
+    capability: "action.get_gpu_clock_limit"
+    unit: ACTIONS
+    disruptive: false
+    timeout_seconds: 15
+  };
+}
+
+message GpuClockLimitRead {
+  // 0 when no limit of ours is set.
+  uint32 limit_mhz = 1;
+  uint32 max_mhz = 2;
+  bool persisted = 3;
 }
 
 // `timedatectl set-ntp true|false`, then a read of the answer back. Reversible;

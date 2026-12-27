@@ -1,4 +1,4 @@
-import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, BenchmarkComparison, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy } from "@/lib/types";
+import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, BenchmarkComparison, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy, GpuClockLimit } from "@/lib/types";
 
 import type { DeploymentEventPage } from "@/lib/operations";
 
@@ -678,6 +678,16 @@ export async function installNodeHelper(id: string, body: InstallHelperRequest):
 /** How much of a Mac's memory its GPU may keep, in MB; 0 is macOS's own choice. */
 export async function setGpuWiredLimit(id: string, limitMb: number): Promise<{ limit_mb: number }> {
   return json(`/nodes/${encodeURIComponent(id)}/gpu-wired-limit`, { method: "POST", body: JSON.stringify({ limit_mb: limitMb }) });
+}
+
+/** The graphics clock limit a node holds, and what it can be set to. */
+export async function fetchGpuClockLimit(id: string, signal?: AbortSignal): Promise<GpuClockLimit> {
+  return json<GpuClockLimit>(`/nodes/${encodeURIComponent(id)}/gpu-clock-limit`, { signal });
+}
+
+/** Limit a GB10's graphics clock in MHz, or take the limit away with 0. */
+export async function setGpuClockLimit(id: string, maxMhz: number): Promise<GpuClockLimit> {
+  return json<GpuClockLimit>(`/nodes/${encodeURIComponent(id)}/gpu-clock-limit`, { method: "POST", body: JSON.stringify({ max_mhz: maxMhz }) });
 }
 
 // ── The ConnectX fabric ─────────────────────────────────────────────────────

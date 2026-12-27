@@ -1969,6 +1969,10 @@
       "splash": {
         "name": "Écran de démarrage",
         "help": "Lit la ligne de commande du noyau. Indicatif : une modification de GRUB et un redémarrage, à la main."
+      },
+      "display_memory": {
+        "name": "Mémoire d'affichage",
+        "help": "Un conseil : un GB10 sans bureau peut rendre la mémoire d'un écran dans le menu du firmware. Un redémarrage est nécessaire."
       }
     },
     "doctor": {
@@ -1980,7 +1984,8 @@
         "applied": "Appliqué",
         "notApplied": "Non appliqué",
         "notPresent": "Absent de ce nœud",
-        "unknown": "Non lu"
+        "unknown": "Non lu",
+        "tip": "À régler dans le firmware"
       },
       "holds": "Occupe {size}",
       "apply": "Appliquer",
@@ -2077,6 +2082,35 @@
       "manual": "manuel",
       "mcp": "MCP",
       "sweep": "balayage"
+    }
+  },
+  "gpuClock": {
+    "title": "Limite d'horloge du GPU",
+    "subtitle": "Plus frais et plus silencieux, pour une petite perte de vitesse.",
+    "aboutLabel": "À propos de la limite d'horloge du GPU",
+    "about": "Plafonne la vitesse de l'horloge du GPU (nvidia-smi -lgc) et garde le plafond après un redémarrage. Une limite posée à la main ne peut pas être relue, et retirer la limite remet l'horloge au réglage par défaut du pilote. Mesurez votre propre run avant et après.",
+    "none": "Aucune limite",
+    "limited": "Limité à {mhz} MHz",
+    "kept": "Conservée après un redémarrage",
+    "applyRecommended": "Limiter à {mhz} MHz (recommandé)",
+    "other": "Autre valeur",
+    "remove": "Retirer la limite",
+    "apply": "Appliquer",
+    "mhz": "MHz",
+    "mhzLabel": "Limite en MHz",
+    "range": "De {min} à {max} MHz.",
+    "effect": {
+      "wait": "À vérifier à la prochaine charge.",
+      "in": "En vigueur : {mhz} MHz en charge.",
+      "not": "Pas en vigueur : {mhz} MHz en charge, au-dessus de la limite."
+    },
+    "reason": {
+      "no_helper": "Ce nœud n'a pas d'assistant, qui pose la limite.",
+      "helper_down": "L'assistant de ce nœud ne tourne pas.",
+      "helper_old": "L'assistant de ce nœud est trop ancien pour cela. Mettez-le à jour.",
+      "no_gpu": "Ce nœud n'a pas de pilote NVIDIA.",
+      "unreachable": "Le nœud n'a pas répondu.",
+      "failed": "La limite n'a pas pu être lue : {detail}"
     }
   },
   "nodeGpu": {
