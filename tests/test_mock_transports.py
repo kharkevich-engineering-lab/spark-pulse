@@ -73,6 +73,7 @@ class TestSimulatedSSH:
             "ssh",
             "-o",
             "BatchMode=yes",
+            "--",
             "10.0.0.2",
         ]
         assert client.remote_shell_command("10.0.0.2", "ls")[-1] == "ls"

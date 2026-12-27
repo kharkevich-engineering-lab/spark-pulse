@@ -541,7 +541,8 @@ class OpenSSHClient(SSHClient):
                 f"127.0.0.1:{remote_port}:127.0.0.1:{local_port}",
             ]
         )
-        args.append(self._user_host(host))
+        # ``--``: a host that starts with a dash is an operand, never an option.
+        args += ["--", self._user_host(host)]
         logger.debug("Opening reverse tunnel to %s: %s", host, args)
         proc = subprocess.Popen(
             args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
@@ -590,7 +591,7 @@ class OpenSSHClient(SSHClient):
         self, host: str, remote_command: str | None = None
     ) -> list[str]:
         """Argv running ``remote_command`` on ``host`` with our SSH options."""
-        args = self._build_ssh_args() + [self._user_host(host)]
+        args = self._build_ssh_args() + ["--", self._user_host(host)]
         if remote_command:
             args.append(remote_command)
         return args
@@ -689,6 +690,7 @@ class OpenSSHClient(SSHClient):
     ) -> None:
         """SCP file to remote host."""
         args = self._build_scp_args() + [
+            "--",
             local_path,
             f"{self._user_host(host)}:{remote_path}",
         ]
@@ -739,6 +741,7 @@ class OpenSSHClient(SSHClient):
                 "--copy-unsafe-links",
                 "-e",
                 self._rsync_remote_shell(),
+                "--",
                 f"{local_dir}/",
                 f"{user_host}:{remote_dir}/",
             ]
@@ -762,6 +765,7 @@ class OpenSSHClient(SSHClient):
         # Fallback: no rsync on this control node.
         args = self._build_scp_args() + [
             "-r",
+            "--",
             f"{local_dir}/",
             f"{user_host}:{remote_dir}/",
         ]

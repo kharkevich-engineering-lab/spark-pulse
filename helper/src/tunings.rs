@@ -96,7 +96,8 @@ fn budget(steps: usize) -> Duration {
     (STEP_TIMEOUT * steps as u32).min(BUDGET_CAP)
 }
 
-/// Run `program` with `args` and an empty environment, for at most `limit`.
+/// Run `program` with `args` and an empty environment, for at most `limit`
+/// (and never past the action's own deadline, see [`crate::budget`]).
 pub(crate) fn run_bounded(
     program: &Path,
     args: &[&str],
@@ -105,23 +106,154 @@ pub(crate) fn run_bounded(
     run_bounded_env(program, args, limit, &[])
 }
 
+/// What a bounded child said, whatever its exit status.
+pub(crate) struct Captured {
+    pub success: bool,
+    /// How it ended, for a message: `exit status 3`, `signal 11`.
+    pub ended: String,
+    pub stdout: String,
+    pub stderr: String,
+    /// The child ended but a descendant kept its output open past the grace
+    /// wait, so `stdout` and `stderr` are what arrived, not all of it. An empty
+    /// string here is unknown, not "said nothing".
+    pub truncated: bool,
+}
+
+/// How a child ended, in words: the exit code, or the signal that killed it
+/// (which has no code, and is what a crash or an out-of-memory kill looks like).
+pub(crate) fn describe_status(status: &std::process::ExitStatus) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    match (status.code(), status.signal()) {
+        (Some(code), _) => format!("exit status {code}"),
+        (None, Some(signal)) => format!("killed by signal {signal}"),
+        _ => "ended abnormally".to_string(),
+    }
+}
+
+impl Captured {
+    /// What the child printed, or why that is not known.
+    pub fn stdout_known(&self, label: &str) -> Result<&str, String> {
+        if self.truncated {
+            Err(format!(
+                "{label}: its output was cut short, so it is unknown"
+            ))
+        } else {
+            Ok(&self.stdout)
+        }
+    }
+
+    /// What it said on stderr, saying so when that was cut short.
+    pub fn stderr_note(&self) -> String {
+        if self.truncated {
+            format!("{} (output cut short)", self.stderr.trim())
+        } else {
+            self.stderr.trim().to_string()
+        }
+    }
+}
+
 /// [`run_bounded`] with the named variables and nothing else in the
-/// environment (a script that finds its own tools through `PATH`).
+/// environment (a script that finds its own tools through `PATH`). Its output
+/// is returned, so it is read as a whole or not at all: output cut short is an
+/// error. A command whose output is not read uses [`run_bounded_do_env`].
 pub(crate) fn run_bounded_env(
     program: &Path,
     args: &[&str],
     limit: Duration,
     vars: &[(&str, &str)],
 ) -> Result<String, String> {
+    let out = run_captured(program, args, limit, vars)?;
+    let label = format!("{} {}", program.display(), args.join(" "));
+    if out.success {
+        Ok(out.stdout_known(&label)?.trim().to_string())
+    } else {
+        Err(format!("{label} failed: {}", out.stderr_note()))
+    }
+}
+
+/// [`run_bounded_env`] for a command whose output nobody reads (a `restart`, a
+/// `set-ntp`): its success is its exit status, so a descendant that kept the
+/// pipe open past the grace does not turn a success into an error. The cut-short
+/// output is noted on stderr, where the journal has it.
+pub(crate) fn run_bounded_do_env(
+    program: &Path,
+    args: &[&str],
+    limit: Duration,
+    vars: &[(&str, &str)],
+) -> Result<(), String> {
+    let out = run_captured(program, args, limit, vars)?;
+    let label = format!("{} {}", program.display(), args.join(" "));
+    if !out.success {
+        return Err(format!(
+            "{label} failed ({}): {}",
+            out.ended,
+            out.stderr_note()
+        ));
+    }
+    if out.truncated {
+        eprintln!(
+            "spark-pulse-helper: {label}: its output was cut short (a child kept the pipe open)"
+        );
+    }
+    Ok(())
+}
+
+/// [`run_bounded_do_env`] with an empty environment.
+pub(crate) fn run_bounded_do(program: &Path, args: &[&str], limit: Duration) -> Result<(), String> {
+    run_bounded_do_env(program, args, limit, &[])
+}
+
+/// Run a child to the end or to `limit` (cut to the action's remaining time):
+/// its output is drained as it runs, so a chatty child cannot fill a pipe and
+/// stall, and a child that outlives the limit is killed and reaped. The wait
+/// for its output after the kill is bounded too: a grandchild that kept the
+/// pipe open is abandoned, not waited for.
+pub(crate) fn run_captured(
+    program: &Path,
+    args: &[&str],
+    limit: Duration,
+    vars: &[(&str, &str)],
+) -> Result<Captured, String> {
+    let mut command = Command::new(program);
+    command.args(args).env_clear().envs(vars.iter().copied());
+    spawn_within(
+        command,
+        limit,
+        &format!("{} {}", program.display(), args.join(" ")),
+    )
+}
+
+/// Spawn `command` (stdin closed, output captured) and wait for it as
+/// [`run_captured`] does; `label` names it in an error.
+pub(crate) fn spawn_within(
+    mut command: Command,
+    limit: Duration,
+    label: &str,
+) -> Result<Captured, String> {
     use std::io::Read;
-    let mut child = Command::new(program)
-        .args(args)
-        .env_clear()
-        .envs(vars.iter().copied())
+    let limit = crate::budget::clamp(limit);
+    if limit.is_zero() {
+        return Err(format!("{label}: the action's time ran out"));
+    }
+    let mut child = command
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+        .map_err(|e| format!("cannot run {label}: {e}"))?;
+    fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::sync::mpsc::Receiver<String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
+        });
+        rx
+    }
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
     let started = std::time::Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -130,33 +262,24 @@ pub(crate) fn run_bounded_env(
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!(
-                    "{} {} did not finish in {}s",
-                    program.display(),
-                    args.join(" "),
-                    limit.as_secs()
+                    "{label} did not finish in {}s",
+                    limit.as_secs().max(1)
                 ));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(format!("cannot wait for {}: {e}", program.display())),
+            Err(e) => return Err(format!("cannot wait for {label}: {e}")),
         }
     };
-    let (mut out, mut err) = (String::new(), String::new());
-    if let Some(mut pipe) = child.stdout.take() {
-        let _ = pipe.read_to_string(&mut out);
-    }
-    if let Some(mut pipe) = child.stderr.take() {
-        let _ = pipe.read_to_string(&mut err);
-    }
-    if status.success() {
-        Ok(out.trim().to_string())
-    } else {
-        Err(format!(
-            "{} {} failed: {}",
-            program.display(),
-            args.join(" "),
-            err.trim()
-        ))
-    }
+    let grace = Duration::from_secs(1);
+    let stdout = out.recv_timeout(grace);
+    let stderr = err.recv_timeout(grace);
+    Ok(Captured {
+        success: status.success(),
+        ended: describe_status(&status),
+        truncated: stdout.is_err() || stderr.is_err(),
+        stdout: stdout.unwrap_or_default(),
+        stderr: stderr.unwrap_or_default(),
+    })
 }
 
 /// Whether systemd has no such unit (`LoadState=not-found`).
@@ -206,13 +329,13 @@ fn run_step(
     match *program {
         "/usr/bin/systemctl" => {
             need_systemctl(env)?;
-            run_bounded(&env.systemctl, args, remaining(deadline)?)?;
+            run_bounded_do(&env.systemctl, args, remaining(deadline)?)?;
         }
         "/usr/sbin/sysctl" => {
             if !env.sysctl.exists() {
                 return Err(format!("{NO_SYSCTL}{}", env.sysctl.display()));
             }
-            run_bounded(&env.sysctl, args, remaining(deadline)?)?;
+            run_bounded_do(&env.sysctl, args, remaining(deadline)?)?;
         }
         "/usr/bin/tee" => {
             let [target] = args else {
@@ -583,7 +706,7 @@ impl Action for SetTimeSync {
         let deadline = std::time::Instant::now() + budget(2);
         let step = format!("timedatectl set-ntp {word}");
         let first = remaining(deadline).map_err(failed)?.min(STEP_TIMEOUT);
-        run_bounded(&env.timedatectl, &["set-ntp", word], first)
+        run_bounded_do(&env.timedatectl, &["set-ntp", word], first)
             .map_err(|why| failed(format!("{step}: {why}")))?;
         let partial =
             |why: String| failed(format!("partial: reading NTP back: {why}; ran: [{step}]"));
@@ -878,6 +1001,78 @@ mod tests {
         let err = run_bounded(&script, &[], Duration::from_millis(200)).unwrap_err();
         assert!(err.contains("did not finish"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_child_is_never_given_longer_than_the_action_has_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = recorder(dir.path(), "slow", "sleep 5");
+        crate::budget::start(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        let err = run_bounded(&script, &[], Duration::from_secs(60)).unwrap_err();
+        crate::budget::start(Duration::ZERO);
+        let spent = run_bounded(&script, &[], Duration::from_secs(60)).unwrap_err();
+        crate::budget::start(Duration::from_secs(3600));
+        assert!(err.contains("did not finish"), "{err}");
+        assert!(spent.contains("time ran out"), "{spent}");
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_child_killed_by_a_signal_says_which() {
+        let out = run_captured(
+            Path::new("/bin/sh"),
+            &["-c", "kill -SEGV $$"],
+            Duration::from_secs(5),
+            &[],
+        )
+        .unwrap();
+        assert!(!out.success);
+        assert_eq!(out.ended, "killed by signal 11");
+        let out = run_captured(
+            Path::new("/bin/sh"),
+            &["-c", "exit 3"],
+            Duration::from_secs(5),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(out.ended, "exit status 3");
+    }
+
+    #[test]
+    fn output_held_open_by_a_descendant_is_flagged_not_read_as_empty() {
+        // The child ends at once; a background sleeper keeps the pipe open.
+        let out = run_captured(
+            Path::new("/bin/sh"),
+            &["-c", "sleep 5 & echo hi"],
+            Duration::from_secs(5),
+            &[],
+        )
+        .unwrap();
+        assert!(out.success && out.truncated);
+        assert!(out.stdout_known("x").is_err());
+        let error = run_bounded(
+            Path::new("/bin/sh"),
+            &["-c", "sleep 5 & echo hi"],
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(error.contains("cut short"), "{error}");
+        // A command whose output nobody reads keeps its success.
+        assert!(run_bounded_do(
+            Path::new("/bin/sh"),
+            &["-c", "sleep 5 & echo hi"],
+            Duration::from_secs(5)
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn a_chatty_child_does_not_stall_on_a_full_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = recorder(dir.path(), "loud", "head -c 300000 /dev/zero | tr '\\0' x");
+        let said = run_bounded(&script, &[], Duration::from_secs(10)).unwrap();
+        assert!(said.len() >= 300_000);
     }
 
     #[test]

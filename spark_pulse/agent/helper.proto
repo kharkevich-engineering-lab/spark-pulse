@@ -56,6 +56,12 @@ message ActionSpec {
   // configuration, so the doctor gates it behind a confirmation.
   bool disruptive = 5;
   Platform platform = 6;
+  // How long the helper lets the action run before it answers "timed out" (its
+  // outcome then unknown). Zero for the requests the protocol itself answers.
+  // The control plane's wait for a relayed request is derived from the
+  // longest of these (`tools/helper.py`), and a test holds each action's Rust
+  // `TIMEOUT` to what is declared here.
+  uint32 timeout_seconds = 7;
 }
 
 // An absent `capabilities` or `write_paths` is the empty list: the action
@@ -298,6 +304,7 @@ message WriteKernelKnobs {
     unit: ACTIONS
     write_paths: ["/proc/sys/vm/drop_caches", "/proc/sys/vm/compact_memory"]
     disruptive: false
+    timeout_seconds: 30
   };
   // 0 leaves it alone; 1 page cache, 2 slab, 3 both.
   uint32 drop_caches = 1;
@@ -327,6 +334,7 @@ message ChownEngineCaches {
     capabilities: ["CAP_CHOWN", "CAP_FOWNER", "CAP_DAC_READ_SEARCH"]
     write_paths: ["~/.cache"]
     disruptive: false
+    timeout_seconds: 30
   };
   // `~/`-relative directories, e.g. `~/.cache/vllm`.
   repeated string dirs = 1;
@@ -369,6 +377,7 @@ message EnableLinger {
     unit: ACTIONS
     write_paths: ["/var/lib/systemd/linger"]
     disruptive: false
+    timeout_seconds: 20
   };
   string user = 1;
 }
@@ -389,6 +398,7 @@ message AddAgentUserToGroup {
     unit: ACTIONS
     write_paths: ["/etc/group", "/etc/group-", "/etc/gshadow", "/etc/gshadow-", "/etc/.pwd.lock"]
     disruptive: true
+    timeout_seconds: 20
   };
   string group = 1;
 }
@@ -409,6 +419,7 @@ message RestartDocker {
     capability: "action.restart_docker"
     unit: ACTIONS
     disruptive: true
+    timeout_seconds: 90
   };
   bool force = 1;
 }
@@ -432,6 +443,7 @@ message RestartUserManager {
     capability: "action.restart_user_manager"
     unit: ACTIONS
     disruptive: true
+    timeout_seconds: 20
   };
   uint32 uid = 1;
 }
@@ -454,6 +466,7 @@ message MoveAsideBuildkitDb {
     unit: ACTIONS
     write_paths: ["/var/lib/docker"]
     disruptive: true
+    timeout_seconds: 90
   };
   bool force = 1;
 }
@@ -482,6 +495,7 @@ message SetTuning {
     unit: ACTIONS
     write_paths: ["/etc/systemd/system", "/etc/sysctl.d", "/proc/sys/vm"]
     disruptive: false
+    timeout_seconds: 90
   };
   string id = 1;
   string direction = 2;
@@ -495,6 +509,7 @@ message SetConsequentialTuning {
     unit: ACTIONS
     write_paths: ["/etc/systemd/system", "/etc/sysctl.d", "/proc/sys/vm"]
     disruptive: true
+    timeout_seconds: 90
   };
   string id = 1;
   string direction = 2;
@@ -536,6 +551,7 @@ message SetGpuPersistence {
     unit: ACTIONS
     write_paths: ["/etc/systemd/system"]
     disruptive: false
+    timeout_seconds: 60
   };
 }
 
@@ -562,6 +578,7 @@ message SetTimeSync {
     capability: "action.set_time_sync"
     unit: ACTIONS
     disruptive: false
+    timeout_seconds: 70
   };
   bool enabled = 1;
 }
@@ -596,6 +613,7 @@ message SetKernelCmdlineSnippet {
     unit: ACTIONS
     write_paths: ["/etc/default/grub.d", "/boot/grub"]
     disruptive: true
+    timeout_seconds: 160
   };
   KernelSnippetId id = 1;
   bool enabled = 2;
@@ -621,6 +639,7 @@ message SetGpuWiredLimit {
     write_paths: ["/etc/spark-pulse"]
     disruptive: false
     platform: DARWIN
+    timeout_seconds: 45
   };
   // 0 gives the choice back to macOS.
   uint32 limit_mb = 1;
@@ -639,6 +658,7 @@ message SamplePowermetrics {
     unit: ACTIONS
     disruptive: false
     platform: DARWIN
+    timeout_seconds: 15
   };
 }
 
@@ -656,6 +676,7 @@ message PurgeCaches {
     unit: ACTIONS
     disruptive: false
     platform: DARWIN
+    timeout_seconds: 70
   };
 }
 
@@ -670,6 +691,7 @@ message SetServingPower {
     unit: ACTIONS
     disruptive: false
     platform: DARWIN
+    timeout_seconds: 30
   };
 }
 
@@ -694,6 +716,7 @@ message ConfigureFabricPort {
     capability: "action.configure_fabric_port"
     unit: ACTIONS
     disruptive: true
+    timeout_seconds: 60
   };
   string netdev = 1;
   // `<ip>/<prefix>`, e.g. `192.168.177.11/24`.
@@ -730,6 +753,7 @@ message UpdateHelper {
     write_paths: ["/usr/local/lib/spark-pulse", "/etc/spark-pulse"]
     disruptive: true
     platform: ANY_PLATFORM
+    timeout_seconds: 60
   };
 }
 
