@@ -232,6 +232,10 @@ fn protocol() -> Result<(), Box<dyn std::error::Error>> {
             .get_field_by_name("disruptive")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let timeout_seconds = spec
+            .get_field_by_name("timeout_seconds")
+            .and_then(|v| v.as_u32())
+            .unwrap_or(0);
         let capability = text("capability");
         if capability.is_empty() {
             return Err(format!("{} declares no capability name", message.name()).into());
@@ -245,7 +249,7 @@ fn protocol() -> Result<(), Box<dyn std::error::Error>> {
         };
         writeln!(
             specs,
-            "    crate::catalogue::Spec {{ name: {:?}, field: {:?}, capability: {capability:?}, unit: {unit}, capabilities: &[{}], write_paths: &[{}], disruptive: {disruptive}, platform: {platform} }},",
+            "    crate::catalogue::Spec {{ name: {:?}, field: {:?}, capability: {capability:?}, unit: {unit}, capabilities: &[{}], write_paths: &[{}], disruptive: {disruptive}, platform: {platform}, timeout_seconds: {timeout_seconds} }},",
             message.name(),
             field.name(),
             quoted(list("capabilities")),

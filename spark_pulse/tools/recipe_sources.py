@@ -448,6 +448,10 @@ def resolve_recipe(recipe_id: str) -> dict[str, Any] | None:
         base = bundled_recipes_dir()
         for suffix in (".yaml", ".yml"):
             path = base / f"{rel}{suffix}"
+            # An id names a recipe in the bundled set; one whose path leaves
+            # that directory (``bundled/../x``) names nothing.
+            if not path.resolve().is_relative_to(base.resolve()):
+                break
             if path.is_file():
                 candidates.append((recipe_id, path))
                 break

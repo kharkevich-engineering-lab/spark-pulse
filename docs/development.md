@@ -296,6 +296,16 @@ a report behind, viewable with `cd web; and npx playwright show-report`.
 
 ---
 
+## Which events start CI
+
+Pull-request workflows run on open, reopen and push. Editing a PR's title or body starts nothing (a skipped job would replace a failed result on the same commit), except the title check, which re-reads the title. A PR retargeted to another branch is not re-tested by itself: push a commit, or run the **Unit tests** workflow by hand (Actions, Run workflow, pick the branch). A new push cancels the run before it.
+
+### Which jobs run
+
+`unit-tests.yml` starts with a `changes` job (`scripts/ci-changes.py`) that diffs the PR against its own base (for a stacked PR, the other PR's branch) and sets one flag per area: `agent`, `helper`, `python`, `ui`, `e2e`, `topology`. Each job runs only when its flag is true, so a docs-only PR skips the Rust, E2E and topology jobs and a web-only PR skips the Python and Rust ones. The mapping from paths to areas is in the script and tested in `tests/test_ci_changes.py`; add a row there when a new directory matters to a job.
+
+It fails open. A path the script does not know, an empty diff, a git error, a change to `unit-tests.yml` or the script, a manual run and every PR into `main` run every job, so the release PR is always fully tested. `pre-commit` always runs. The `CI result` job runs last, always, and fails if any job failed or was cancelled (or `changes` itself failed); a job skipped on purpose passes. Require that one check, not the individual jobs.
+
 ## Build & Release
 
 ### `./scripts/build-ui.sh`

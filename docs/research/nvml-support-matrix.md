@@ -35,7 +35,7 @@ The RTX 3060 column is `not run` because the workstation was not measured; the o
 | Power limit, enforced limit | `power_limit_mw` `enforced_power_limit_mw` | NotSupported | NotSupported | not run | limit NotSupported; enforced ok (80 W) | limit NotSupported; enforced ok (80 to 93 W) |
 | Total energy counter | `total_energy_consumption_mj` | ok | ok | not run | ok | ok |
 | Graphics, SM and video clocks, and their maxima | `clock_graphics_mhz` `clock_sm_mhz` `clock_video_mhz` `max_clock_graphics_mhz` `max_clock_sm_mhz` `max_clock_video_mhz` | ok | ok | not run | ok | ok |
-| Memory clock and its maximum | `clock_memory_mhz` `max_clock_memory_mhz` | NotSupported | NotSupported | not run | ok (7001 / 9001 MHz) | ok (405 / 9001 MHz) |
+| Memory clock and its maximum | `clock_memory_mhz` `max_clock_memory_mhz` | NotSupported | NotSupported | not run | ok (7001 / 9001 MHz) | ok (405 to 810 / 9001 MHz) |
 | Performance state (P0 under load, P8 idle) | `performance_state` | ok | ok | not run | ok (P8 idle, P3 serving) | ok (P8 and P5 across the dumps) |
 | Clocks-event (throttle) reasons, supported (`0x1ff`) and current | `supported_clocks_event_reasons` `current_clocks_event_reasons` | ok | ok | not run | ok (supported `0x7ff`) | ok (supported `0x7ff`) |
 | ECC mode and counters | `ecc_mode` `ecc_errors_corrected_aggregate` `ecc_errors_uncorrected_aggregate` | NotSupported | NotSupported | not run | NotSupported | NotSupported |
@@ -80,11 +80,13 @@ Measured on the GB10 through the library:
 | The first poll, right after init | 15.6 to 28.5 ms |
 | A steady poll (every field of one device, 50 runs) | median 2.0 ms on one Spark and 3.0 ms on the other; min 2.0 / 2.7 ms, max 4.3 / 4.8 ms |
 | A maximum clock | 3 to 5 ms each, and it never changes (read once) |
+| One `nvidia-smi --query-compute-apps` fork, for comparison | 20.9 to 24.7 ms |
 
-On the RTX 4090 Laptop (x86_64, driver 620.70.06), from the dumps' own `cost`: `nvmlInit` 5.3 to 8.7 ms, the first poll 11.7 to 15.8 ms, a steady poll median 1.9 ms with an engine serving and 3.2 ms idle (max 11.9 ms idle, the card waking from P8).
+On the RTX 4090 Laptop (x86_64, driver 620.70.06), from the dump's own `cost`: `nvmlInit` 5.3 to 8.7 ms, the first poll 11.7 to 15.8 ms, a steady poll median 1.9 ms with an engine serving and 3.2 ms idle (max 11.9 ms idle, the card waking from P8).
 
 Under WSL2 on the same card (driver 621.24), every call crosses into the Windows driver and costs about ten times as much: `nvmlInit` 12 to 69 ms, the first poll 33 to 54 ms, a steady poll median 36.7 to 37.7 ms (max 59 ms), idle or serving, user or root. A one-second poll is still affordable; a poll every 100 ms is not.
-| One `nvidia-smi --query-compute-apps` fork, for comparison | 20.9 to 24.7 ms |
+
+The ranges for this card, native and WSL2, are wider than the committed dumps, whose figures fall inside them.
 
 ## The glibc floor and the static-musl failure
 
@@ -129,7 +131,7 @@ sudo ./nvml_dump --try-set --redact
 
 Run it once with a model serving, so the process list is not empty, and once idle. Output is `--out` (default `./nvml-<host>-<user|root>.json`, matching the ignored `nvml-*.json`). Other flags: `--device N`, `--lib PATH`, `--timeout-ms N` (default 10000), `--event-wait-ms N` (default 5000), `--redact`. Event types that fail to register are listed, with their error code, under `skipped` in the `event_wait` entry.
 
-Commit the files under `agent/tests/fixtures/nvml/` as `gb10-<host>-<user|root>.json` and `rtx3060-<user|root>.json`. `helper/tests/nvml_fixtures.rs` parses every one and pins the schema; #251 and #304 read the same directory.
+Commit the files under `agent/tests/fixtures/nvml/` as `gb10-<host>-<user|root>.json`, `rtx3060-<user|root>.json` and `rtx4090l-<laptop|wsl>-<user|root>.json`; a new card's prefix also goes into `file_names_say_what_they_hold`. `helper/tests/nvml_fixtures.rs` parses every one and pins the schema; #251 and #304 read the same directory.
 
 ### The fixtures
 
