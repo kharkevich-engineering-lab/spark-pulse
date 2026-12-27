@@ -246,3 +246,13 @@ starlight-lang-select select {
 .sl-markdown-content > :is(p, ul, ol, dl, blockquote, h2, h3, h4, h5, details, .starlight-aside) {
   max-width: 75ch;
 }
+
+/* A screenshot with a light twin: the one for the site's theme. */
+:root[data-theme="light"] .sl-markdown-content img.shot-dark,
+:root:not([data-theme="light"]) .sl-markdown-content img.shot-light {
+  display: none;
+}
+:root[data-theme="light"] picture.theme-dark,
+:root:not([data-theme="light"]) picture.theme-light {
+  display: none;
+}

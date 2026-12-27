@@ -1,10 +1,7 @@
 ---
 import { getImage } from "astro:assets";
 import CopyBlock from "../components/CopyBlock.astro";
-// Read from docs/assets/screenshots/ where the documentation keeps them: there
-// is no second copy, so a retaken picture shows up here at the next build.
-import shot from "../../../docs/assets/screenshots/jobs.png";
-import phoneShot from "../../../docs/assets/screenshots/mobile-runs.png";
+import Shot from "../components/Shot.astro";
 import { BASE_PREFIX, SITE, REPO_URL, REPO_BRANCH, PYPI_URL } from "../../site.config.mjs";
 import { getCollection } from "astro:content";
 import "../styles/landing.css";
@@ -22,17 +19,11 @@ const pages = (await getCollection("docs")).map((entry) => entry.id.replace(/^do
 const redirectData = { base: BASE_PREFIX, pages, repo: `${REPO_URL}/blob/${REPO_BRANCH}/docs/` };
 
 const shotAlt = "A running model in Spark Pulse, with its status, speed and recent events";
-const wide = await Promise.all([640, 960, 1280, 1920].map((width) => getImage({ src: shot, width, format: "webp" })));
-const narrow = await Promise.all([390, 780].map((width) => getImage({ src: phoneShot, width, format: "webp" })));
-const srcset = (images) => images.map((i) => `${i.src} ${i.options.width}w`).join(", ");
-const mid = wide[2];
 
-const install = `python3 -m venv ~/spark-pulse
-~/spark-pulse/bin/pip install spark-pulse
-~/spark-pulse/bin/spark-pulse install --user`;
-const simulate = `python3 -m venv ~/spark-pulse
-~/spark-pulse/bin/pip install spark-pulse
-SIMULATION_MODE=1 ~/spark-pulse/bin/spark-pulse start`;
+const install = `curl -LsSf https://astral.sh/uv/install.sh | sh
+uv tool install spark-pulse
+spark-pulse install --user`;
+const simulate = "SIMULATION_MODE=1 uvx spark-pulse start";
 
 const things = [
   ["Many kinds of models", "Chat, embeddings, images, video, speech and music, on vLLM, SGLang, llama.cpp, TensorRT-LLM and more."],
@@ -144,19 +135,7 @@ const things = [
           <a class="button" href={REPO_URL}>View on GitHub</a>
         </div>
         <figure class="shot">
-          <picture>
-            <source media="(max-width: 640px)" srcset={srcset(narrow)} sizes="94vw" width={narrow[1].options.width} height={narrow[1].options.height} type="image/webp" />
-            <img
-              src={mid.src}
-              srcset={srcset(wide)}
-              sizes="(min-width: 1100px) 1080px, 94vw"
-              width={mid.options.width}
-              height={mid.options.height}
-              alt={shotAlt}
-              decoding="async"
-              fetchpriority="high"
-            />
-          </picture>
+          <Shot wide="jobs" narrow="mobile-runs" alt={shotAlt} />
         </figure>
       </section>
 
@@ -167,6 +146,7 @@ const things = [
             <h3><span class="num" aria-hidden="true">1</span>Install it</h3>
             <p>On a Spark or a Linux PC with an NVIDIA GPU.</p>
             <CopyBlock label="Terminal" code={install} />
+            <p class="small">The first line installs uv; skip it if you have it, and open a new terminal after it.</p>
           </li>
           <li>
             <h3><span class="num" aria-hidden="true">2</span>Deploy a model</h3>
@@ -213,7 +193,7 @@ const things = [
 
       <section class="wrap section" aria-labelledby="try">
         <h2 id="try">Try it without a GPU</h2>
-        <p class="note">Simulation runs the whole app with simulated machines. It needs Python 3.10 or newer; then open <code>http://localhost:8100</code>.</p>
+        <p class="note">Simulation runs the whole app with simulated machines. One command, nothing left installed. It needs uv; then open <code>http://localhost:8100</code>.</p>
         <CopyBlock label="Terminal" code={simulate} />
       </section>
 

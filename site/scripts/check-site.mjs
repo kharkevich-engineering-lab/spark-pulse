@@ -20,7 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "parse5";
 import { SITE, BASE_PREFIX } from "../site.config.mjs";
-import { publishedPages } from "../lib/published.mjs";
+import { publishedPages, DOCS_ROOT } from "../lib/published.mjs";
 import { listedIds } from "../sidebar.mjs";
 import { SCHEMAS_DIR } from "../lib/schemas-integration.mjs";
 
@@ -160,7 +160,27 @@ for (const name of fs.readdirSync(SCHEMAS_DIR).filter((n) => n.endsWith(".json")
   }
 }
 
-// 6. The pieces that make it a site.
+// 6. Screenshots come in pairs once any light one exists: a picture without
+// its `-light` twin would stay dark in the light theme.
+const shotsDir = path.join(DOCS_ROOT, "assets", "screenshots");
+if (fs.existsSync(shotsDir)) {
+  const pngs = fs.readdirSync(shotsDir).filter((n) => n.endsWith(".png"));
+  const lights = new Set(pngs.filter((n) => n.endsWith("-light.png")));
+  if (lights.size > 0) {
+    for (const name of pngs.filter((n) => !n.endsWith("-light.png"))) {
+      if (!lights.has(name.replace(/\.png$/, "-light.png"))) {
+        fail(`docs/assets/screenshots/${name}`, "has no -light.png twin");
+      }
+    }
+    for (const name of lights) {
+      if (!pngs.includes(name.replace(/-light\.png$/, ".png"))) {
+        fail(`docs/assets/screenshots/${name}`, "has no dark original");
+      }
+    }
+  }
+}
+
+// 7. The pieces that make it a site.
 for (const needed of ["index.html", "404.html", "sitemap-index.xml", "pagefind/pagefind.js", "favicon.svg", "og.png"]) {
   if (!fs.existsSync(path.join(dist, needed))) fail(needed, "missing from the build");
 }

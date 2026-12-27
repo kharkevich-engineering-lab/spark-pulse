@@ -1,5 +1,7 @@
 // Remark plugins that make the files in docs/ read the same on GitHub and on
 // the site. They only touch files under docs/.
+import fs from "node:fs";
+import path from "node:path";
 import { visit } from "unist-util-visit";
 import { fromHtml } from "hast-util-from-html";
 import { renderMermaidSVG } from "beautiful-mermaid";
@@ -33,8 +35,18 @@ export function remarkDocLinks() {
       const next = rewriteHref(file.path, node.url);
       if (next) node.url = next;
     });
-    visit(tree, "image", (node) => {
+    // A screenshot that has a `-light` twin is two images; the stylesheet
+    // shows the one for the site's theme.
+    visit(tree, "image", (node, index, parent) => {
       rewriteHref(file.path, node.url, { image: true }); // existence only
+      const twin = node.url.replace(/\.png$/, "-light.png");
+      if (twin === node.url || index === undefined || !parent) return;
+      const target = path.resolve(path.dirname(file.path), twin);
+      if (!fs.existsSync(target)) return;
+      const dark = { ...node, data: { hProperties: { className: ["shot-dark"] } } };
+      const light = { ...node, url: twin, data: { hProperties: { className: ["shot-light"] } } };
+      parent.children.splice(index, 1, dark, light);
+      return index + 2;
     });
   };
 }

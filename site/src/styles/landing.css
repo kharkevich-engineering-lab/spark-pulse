@@ -196,6 +196,13 @@ h1 {
 .shot {
   margin: 40px 0 0;
 }
+.shot picture {
+  display: block;
+}
+:root[data-theme="light"] .theme-dark,
+:root:not([data-theme="light"]) .theme-light {
+  display: none;
+}
 .shot img {
   display: block;
   width: 100%;
@@ -440,4 +447,9 @@ p {
   .steps .copyblock {
     max-width: none;
   }
+}
+
+.steps p.small {
+  margin-top: 10px;
+  font-size: 0.8125rem;
 }
