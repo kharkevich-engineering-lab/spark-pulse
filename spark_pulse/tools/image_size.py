@@ -156,7 +156,9 @@ def _public_address(host: str, port: int) -> str | None:
             found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError:
             return None
-        addresses = [ipaddress.ip_address(str(item[4][0]).split("%")[0]) for item in found]
+        addresses = [
+            ipaddress.ip_address(str(item[4][0]).split("%")[0]) for item in found
+        ]
     if not addresses or not all(address.is_global for address in addresses):
         return None
     return str(addresses[0])
