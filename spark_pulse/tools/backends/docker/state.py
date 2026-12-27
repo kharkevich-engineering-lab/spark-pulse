@@ -38,6 +38,7 @@ from spark_pulse.tools.redaction import (
     redact_env,
     redact_script,
 )
+from spark_pulse.tools import run_state
 
 logger = logging.getLogger(__name__)
 
@@ -603,7 +604,7 @@ def _update_record(
                         if only_if is not None and not only_if(record):
                             return None
                         record.update(fields)
-                        if record.get("status") in ("pulling", "starting"):
+                        if run_state.is_in_flight(record):
                             # Every write of an in-flight run is progress: a
                             # new leader judges abandonment on this stamp.
                             record["progress_at"] = _now()

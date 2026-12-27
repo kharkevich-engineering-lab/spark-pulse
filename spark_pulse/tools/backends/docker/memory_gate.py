@@ -49,6 +49,7 @@ from spark_pulse import tools
 from spark_pulse.tools import memory_budget, placement
 from spark_pulse.tools.backends.docker import compaction, state
 from spark_pulse.tools.events import EventType
+from spark_pulse.tools import run_state
 
 logger = logging.getLogger(__name__)
 
@@ -56,10 +57,6 @@ GIB = 1024**3
 
 #: How often the gate asks again while it waits.
 POLL_INTERVAL_SECONDS = 5.0
-
-#: Statuses of a co-tenant whose claim the node's free figure does not show
-#: yet: it has been planned onto the node and has not finished mapping.
-_STARTING = ("pending", "pulling", "starting")
 
 
 def _gib(value: int | None) -> str:
@@ -114,7 +111,7 @@ def _pending_bytes(
     """What co-tenants still starting have claimed and not yet taken."""
     pending = 0
     for record in tenants:
-        if record.get("ready_at") or record.get("status") not in _STARTING:
+        if record.get("ready_at") or not run_state.is_in_flight(record):
             continue
         fraction = memory_budget.record_fraction(record)
         if fraction is None or not total:

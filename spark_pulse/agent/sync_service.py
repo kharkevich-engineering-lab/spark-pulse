@@ -43,6 +43,11 @@ from spark_pulse.agent.errors import NodeOperationError
 from spark_pulse.agent.hub import DEFAULT_COMMAND_TIMEOUT, AgentHub
 from spark_pulse.agent.operations import NodeOperations
 from spark_pulse.config import config
+from spark_pulse.tools.node_service import (
+    LIST_PROBE_TIMEOUT,
+    STATUS_PROBE_TIMEOUT,
+    status_timeout,
+)
 from spark_pulse.tools.docker import (
     PULL_PROGRESS_INTERVAL,
     ContainerInfo,
@@ -277,7 +282,10 @@ class AgentNodeService:
 
     def get_container_status(self, name: str) -> dict[str, Any]:
         """Return ``{status, running, id, state, error}`` for a container."""
-        return self._run(self.ops.get_container_status(name))
+        # Longer inside `confirming_reads`: the read that decides a container
+        # is gone must not time out on a node that is merely slow.
+        bound = status_timeout()
+        return self._run(self.ops.get_container_status(name, bound), timeout=bound)
 
     def exec_in_container(
         self,
@@ -317,29 +325,36 @@ class AgentNodeService:
         self, labels: dict[str, str] | None = None
     ) -> list[ContainerInfo]:
         """Every spark-pulse managed container on the node, filtered by label."""
-        return self._run(self.ops.list_managed_containers(labels))
+        return self._run(
+            self.ops.list_managed_containers(labels), timeout=LIST_PROBE_TIMEOUT
+        )
 
     def get_container_by_deployment(self, deployment: str) -> ContainerInfo | None:
         """The container carrying a deployment label, or None."""
-        return self._run(self.ops.get_container_by_deployment(deployment))
+        return self._run(
+            self.ops.get_container_by_deployment(deployment),
+            timeout=LIST_PROBE_TIMEOUT,
+        )
 
     def get_container_by_recipe(self, recipe: str) -> list[ContainerInfo]:
         """Every container carrying a recipe label."""
-        return self._run(self.ops.get_container_by_recipe(recipe))
+        return self._run(
+            self.ops.get_container_by_recipe(recipe), timeout=LIST_PROBE_TIMEOUT
+        )
 
     # ── Images ───────────────────────────────────────────────────────────
 
     def image_exists(self, ref: str) -> bool:
         """Whether the image reference resolves on the node."""
-        return self._run(self.ops.image_exists(ref))
+        return self._run(self.ops.image_exists(ref), timeout=LIST_PROBE_TIMEOUT)
 
     def image_info(self, ref: str) -> dict[str, Any] | None:
         """``{id, size_bytes, created, repo_tags, repo_digests}`` or None."""
-        return self._run(self.ops.image_info(ref))
+        return self._run(self.ops.image_info(ref), timeout=LIST_PROBE_TIMEOUT)
 
     def list_images(self) -> list[dict[str, Any]]:
         """Every image on the node, shaped like :meth:`image_info`."""
-        return self._run(self.ops.list_images())
+        return self._run(self.ops.list_images(), timeout=LIST_PROBE_TIMEOUT)
 
     def pull_image(
         self,
@@ -470,7 +485,7 @@ class AgentNodeService:
 
     def get_native_status(self, name: str) -> dict[str, Any]:
         """A Mac's run, in :meth:`get_container_status`'s shape."""
-        return self._run(self.ops.get_native_status(name))
+        return self._run(self.ops.get_native_status(name), timeout=STATUS_PROBE_TIMEOUT)
 
     def get_native_logs(self, name: str, tail: int = 200) -> str:
         """The tail of a Mac's run's output."""
@@ -478,7 +493,7 @@ class AgentNodeService:
 
     def list_native(self, labels: dict[str, str] | None = None) -> list[ContainerInfo]:
         """Every run on a Mac, filtered by label."""
-        return self._run(self.ops.list_native(labels))
+        return self._run(self.ops.list_native(labels), timeout=LIST_PROBE_TIMEOUT)
 
     def get_artifact(self, name: str, sha256: str, entry: str) -> Any:
         """Whether an engine archive is on the node, and its program's path."""
@@ -571,7 +586,10 @@ class AgentNodeService:
 
     def probe_serve_process(self, container: str, patterns: list[str]) -> Any:
         """Whether a run's serve process is still in ``container`` (#354)."""
-        return self._run(self.ops.probe_serve_process(container, patterns))
+        return self._run(
+            self.ops.probe_serve_process(container, patterns),
+            timeout=LIST_PROBE_TIMEOUT,
+        )
 
     def terminate_process(self, pid: int, force: bool = False) -> Any:
         """Signal one process on the node."""
