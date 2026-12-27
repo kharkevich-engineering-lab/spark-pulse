@@ -465,6 +465,7 @@ export default function RecipesPage() {
       next.delete("recipe");
       return next;
     }, { replace: true });
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the link or the recipe list changes; handleSelect and setSearchParams are not triggers
   }, [linkedRecipe, recipes]);
 
   /** Resolves `false` when the deploy is parked behind a dialog, so the drawer

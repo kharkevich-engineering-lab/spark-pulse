@@ -2,8 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cancelModelDownload,
   deleteModel,
-  fetchModel,
-  fetchModelDownload,
   fetchModelDownloads,
   fetchModelPresence,
   fetchModelSources,
@@ -47,12 +45,6 @@ describe("models api", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/models", expect.objectContaining({ credentials: "include" }));
   });
 
-  it("fetches a single model by nested id", async () => {
-    const fetchMock = mockJson(model);
-    await expect(fetchModel("acme/plain-7b")).resolves.toEqual(model);
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/models/acme/plain-7b");
-  });
-
   it("unwraps the sources envelope", async () => {
     const sources: ModelSource[] = [{ name: "hf", type: "hf_hub", endpoint: "https://huggingface.co" }];
     mockJson({ sources });
@@ -81,12 +73,6 @@ describe("models api", () => {
   it("unwraps the downloads envelope", async () => {
     mockJson({ jobs: [{ id: "job1" }] });
     await expect(fetchModelDownloads()).resolves.toEqual([{ id: "job1" }]);
-  });
-
-  it("fetches a single job", async () => {
-    const fetchMock = mockJson({ id: "job1" });
-    await fetchModelDownload("job1");
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/models/downloads/job1");
   });
 
   it("posts a cancel", async () => {

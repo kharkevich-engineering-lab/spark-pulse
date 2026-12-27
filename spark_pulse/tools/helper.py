@@ -31,10 +31,12 @@ from spark_pulse import tools
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import helper_pb2, helper_registry
 from spark_pulse.agent.errors import (
+    NO_OP_TEXT,
     AgentError,
     NodeOperationError,
     NodeUnreachable,
     UnreachableReason,
+    agent_too_old,
 )
 
 logger = logging.getLogger(__name__)
@@ -43,6 +45,8 @@ __all__ = [
     "HelperError",
     "HelperOutcomeUnknown",
     "HelperRefused",
+    "is_partial",
+    "partial_detail",
     "HelperUnavailable",
     "INVOKE_TIMEOUT",
     "invoke_timeout",
@@ -95,9 +99,6 @@ def invoke_timeout(request: Any) -> float:
     return float(declared + AGENT_READ_MARGIN + INVOKE_SLACK)
 
 
-#: What an agent older than the helper ops answers to one of them.
-_NO_OP = "command carries no op"
-
 _ids = itertools.count(1)
 
 
@@ -141,6 +142,29 @@ class HelperRefused(HelperError):
         self.kind = kind
         self.detail = detail
         super().__init__(f"the helper refused ({kind}): {detail}")
+
+
+#: What a helper older than the ``PARTIAL`` kind opened a half-done failure's
+#: detail with (``FAILED``, ``partial: ...``). Pinned by
+#: ``tests/test_agent_text_contract.py``.
+_LEGACY_PARTIAL = "partial: "
+
+
+def is_partial(exc: HelperRefused) -> bool:
+    """Whether the helper changed something and then failed, so the target is
+    half-done and the same repair must not be run again another way.
+
+    The one place that is decided, and every caller treats it as never-retry:
+    the typed ``PARTIAL`` kind, and for a helper that predates it ``FAILED``
+    with ``partial: `` opening the detail."""
+    return exc.kind == "PARTIAL" or (
+        exc.kind == "FAILED" and exc.detail.startswith(_LEGACY_PARTIAL)
+    )
+
+
+def partial_detail(exc: HelperRefused) -> str:
+    """What the helper says was done, without the legacy opening."""
+    return exc.detail.removeprefix(_LEGACY_PARTIAL)
 
 
 @dataclass(frozen=True)
@@ -267,10 +291,10 @@ def unreadable(exc: BaseException, units: tuple[str, ...] = UNITS) -> HelperRepo
     if isinstance(exc, NodeUnreachable):
         return _unknown(f"the node's agent could not be reached: {exc}", units)
     if isinstance(exc, NodeOperationError):
-        if _NO_OP in exc.error_message:
+        if agent_too_old(exc):
             return _unknown(
                 "the node's agent is older than the helper protocol "
-                f"({_NO_OP}); update it",
+                f"({NO_OP_TEXT}); update it",
                 units,
             )
         return _unknown(f"{exc.error_type}: {exc.error_message}", units)
@@ -361,9 +385,9 @@ def _translate(exc: BaseException, unit: str) -> BaseException:
             return HelperUnavailable(unit, "INCOMPATIBLE", detail)
         if exc.error_type == "HelperTimeout":
             return HelperOutcomeUnknown(unit, exc.error_message)
-        if _NO_OP in exc.error_message:
+        if agent_too_old(exc):
             return HelperUnavailable(
-                unit, "UNKNOWN", f"the node's agent is too old to relay ({_NO_OP})"
+                unit, "UNKNOWN", f"the node's agent is too old to relay ({NO_OP_TEXT})"
             )
     return exc
 

@@ -447,6 +447,18 @@ jobs:
           cat /tmp/backend.log
           cat /tmp/backend-control-only.log 2>/dev/null || true
           cat /tmp/backend-spark-with-helper.log /tmp/backend-spark-without-helper.log /tmp/backend-spark.log 2>/dev/null || true
+      # A flake passes the job, so this runs on success too: the traces
+      # Playwright keeps on a first retry are the only record of why it flaked.
+      - name: Upload the Playwright report and traces
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-${{ matrix.backend }}
+          path: |
+            web/playwright-report
+            web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
   rust-agent:
     name: Run node agent tests
     needs: changes
@@ -544,10 +556,13 @@ jobs:
           if-no-files-found: error
 
   # The agent on a Mac (#516): built, signed ad hoc and tested where it runs.
+  # The helper's `actions` unit runs there too (#532), so its lint and tests
+  # share this job: macOS runners are scarce, and the two crates need the same
+  # setup.
   rust-agent-macos:
-    name: Build and test the node agent on macOS
+    name: Build and test the node agent and helper on macOS
     needs: changes
-    if: needs.changes.outputs.agent == 'true'
+    if: needs.changes.outputs.agent == 'true' || needs.changes.outputs.helper == 'true'
     runs-on: macos-15
     permissions:
       contents: read
@@ -566,8 +581,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             agent/target
+            helper/target
             .agent-build-cache
-          key: cargo-macos-${{ hashFiles('agent/Cargo.lock') }}
+          key: cargo-macos-${{ hashFiles('agent/Cargo.lock', 'helper/Cargo.lock') }}
           restore-keys: cargo-macos-
       - name: Install protoc
         run: brew install protobuf
@@ -577,6 +593,19 @@ jobs:
       - name: Run Rust tests
         run: cargo test
         working-directory: agent
+      # The helper is pinned to the toolchain scripts/build-helper.sh builds it
+      # with, as the Linux job does.
+      - name: Install the helper's Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
+      - name: Check the helper's formatting
+        run: cargo +1.100.1 fmt --all --check
+        working-directory: helper
+      - name: Lint the helper
+        run: cargo +1.100.1 clippy --all-targets -- -D warnings
+        working-directory: helper
+      - name: Run the helper's tests
+        run: cargo +1.100.1 test
+        working-directory: helper
       - name: Build
         run: TARGET=aarch64-apple-darwin ./scripts/build-agent.sh
       - name: Upload
@@ -661,6 +690,27 @@ jobs:
           bin=$(cargo +1.100.1 test --test ebpf --no-run --message-format=json \
             | jq -r 'select(.executable != null and .target.name == "ebpf") | .executable')
           sudo SPARK_PULSE_BPF_TESTS=1 "$bin" --nocapture
+
+  # Dependency advisories for both node-side crates (they share no workspace).
+  # `deny.toml` holds the policy; an ignore there needs a written reason.
+  rust-advisories:
+    name: Check the node crates' dependencies for advisories
+    needs: changes
+    if: needs.changes.outputs.agent == 'true' || needs.changes.outputs.helper == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.20.2
+      - name: Check the agent
+        run: cargo deny --manifest-path agent/Cargo.toml --config deny.toml check advisories sources
+      - name: Check the helper
+        run: cargo deny --manifest-path helper/Cargo.toml --config deny.toml check advisories sources
 
   rust-helper:
     name: Run node helper tests
@@ -911,6 +961,7 @@ jobs:
       - rust-agent
       - agent-release-build
       - rust-agent-macos
+      - rust-advisories
       - helper-ebpf
       - helper-ebpf-attach
       - rust-helper

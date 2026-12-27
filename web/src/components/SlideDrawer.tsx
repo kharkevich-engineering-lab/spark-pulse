@@ -55,7 +55,9 @@ export default function SlideDrawer({ open, onClose, header, actions, footer, ch
   if (!open) return null;
 
   return (
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events,jsx-a11y/no-static-element-interactions -- the backdrop is not a control; Escape closes the drawer
     <div className="fixed inset-0 z-50 flex justify-end" onClick={onClose}>
+      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events,jsx-a11y/no-static-element-interactions -- the backdrop is not a control; Escape closes the drawer */}
       <div
         ref={drawerRef}
         tabIndex={-1}

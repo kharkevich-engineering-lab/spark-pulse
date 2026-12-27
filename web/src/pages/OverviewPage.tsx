@@ -307,7 +307,7 @@ export default function OverviewPage() {
     for (const known of [...storedByRun.current.keys()]) {
       if (!ids.includes(known)) storedByRun.current.delete(known);
     }
-    Promise.all(
+    void Promise.all(
       ids.map((id) =>
         fetchDeploymentEvents(id, { limit: ACTIVITY_LIMIT }).then(
           (page) => {

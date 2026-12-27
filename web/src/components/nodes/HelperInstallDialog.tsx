@@ -94,6 +94,7 @@ export default function HelperInstallDialog({ node, helper, onClose, onInstalled
           {...control}
           type="password"
           autoComplete="off"
+          // eslint-disable-next-line jsx-a11y/no-autofocus -- the field appears because the operator asked to fill it in, so focus follows
           autoFocus={autoFocus}
           value={value}
           onChange={(e) => set(e.target.value)}
@@ -159,6 +160,7 @@ export default function HelperInstallDialog({ node, helper, onClose, onInstalled
                     <Input
                       {...control}
                       autoComplete="off"
+                      // eslint-disable-next-line jsx-a11y/no-autofocus -- the field appears because the operator asked to fill it in, so focus follows
                       autoFocus
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}

@@ -485,6 +485,9 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed, onInstallHelp
   // deps so a re-render of the page never diagnoses again.
   const diagnosed = useRef(onDiagnosed);
   diagnosed.current = onDiagnosed;
+  // The same for the translator: a language change is no reason to ask the node.
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const diagnose = useCallback(async () => {
     const mine = ++latestDiagnose.current;
@@ -500,7 +503,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed, onInstallHelp
       diagnosed.current?.();
     } catch (e) {
       if (stale()) return;
-      setError(e instanceof Error ? e.message : t("nodes.doctor.diagnoseFailed"));
+      setError(e instanceof Error ? e.message : tRef.current("nodes.doctor.diagnoseFailed"));
     } finally {
       if (!stale()) {
         diagnoseInFlight.current = false;

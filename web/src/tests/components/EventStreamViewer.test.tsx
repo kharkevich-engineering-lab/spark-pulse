@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, within } from "@testing-library/react";
-import EventStreamViewer, { EventTimeline } from "@/components/EventStreamViewer";
+import EventStreamViewer from "@/components/EventStreamViewer";
 import { EventType } from "@/lib/operations";
 
 const mockEvents = [
@@ -211,50 +211,5 @@ describe("EventStreamViewer", () => {
   it("offers no Clear button when the page has nowhere to clear to", () => {
     render(<EventStreamViewer events={mockEvents} resource="cluster-1" />);
     expect(screen.queryByText("Clear")).not.toBeInTheDocument();
-  });
-});
-
-/** EventTimeline: the milestones of one deploy, with the chatter left out. */
-describe("EventTimeline", () => {
-  it("renders nothing when no lifecycle milestone has happened yet", () => {
-    const { container } = render(
-      <EventTimeline
-        events={[
-          {
-            ...mockEvents[0],
-            event_id: "only",
-            event_type: EventType.HEALTH_CHECK_PASS,
-          },
-        ]}
-      />
-    );
-    expect(container).toBeEmptyDOMElement();
-  });
-
-  it("keeps the milestones and drops everything else", () => {
-    render(
-      <EventTimeline
-        events={[
-          { ...mockEvents[0], event_id: "a", event_type: EventType.DEPLOYMENT_START },
-          { ...mockEvents[1], event_id: "b", event_type: EventType.HEALTH_CHECK_PASS, message: "probe ok" },
-          { ...mockEvents[2], event_id: "c", event_type: EventType.DEPLOYMENT_SUCCESS, message: "served" },
-        ]}
-      />
-    );
-
-    expect(screen.getByText("Run timeline")).toBeInTheDocument();
-    expect(screen.getByText("Cluster starting")).toBeInTheDocument();
-    expect(screen.getByText("served")).toBeInTheDocument();
-    expect(screen.queryByText("probe ok")).not.toBeInTheDocument();
-  });
-
-  it("takes a className from the page that placed it", () => {
-    const { container } = render(
-      <EventTimeline
-        events={[{ ...mockEvents[0], event_type: EventType.DEPLOYMENT_START }]}
-        className="mt-4"
-      />
-    );
-    expect(container.firstChild).toHaveClass("mt-4");
   });
 });

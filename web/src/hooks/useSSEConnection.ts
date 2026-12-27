@@ -60,6 +60,8 @@ export function useSSEConnection(
 ): SSEConnectionStatus {
   const mergedOptions = useMemo(
     () => ({ ...DEFAULT_OPTIONS, ...options }),
+    // `options` is a new literal every render; its three settings are what matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [options.maxRetries, options.retryDelayMs, options.heartbeatIntervalMs]
   );
   const esRef = useRef<EventSource | null>(null);
@@ -171,7 +173,7 @@ export function useSSEConnection(
       reconnectTimerRef.current = setTimeout(() => {
         reconnectTimerRef.current = null;
         retryCountRef.current = attempt;
-        connect();
+        connectRef.current();
       }, delay);
     },
     [url, mergedOptions, updateConnection]
@@ -307,7 +309,7 @@ export function useSSEConnection(
         scheduleSlowRetry();
       }
     };
-  }, [url, mergedOptions, updateConnection, clearHeartbeat, startHeartbeat, scheduleSlowRetry]);
+  }, [url, mergedOptions, updateConnection, clearHeartbeat, startHeartbeat, scheduleSlowRetry, scheduleReconnect]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -341,7 +343,7 @@ export function useSSEConnection(
       }
       clearHeartbeat();
     };
-  }, [url, connect, visible, updateConnection]);
+  }, [url, connect, visible, updateConnection, clearHeartbeat]);
 
   // Return current status or defaults
   return (
@@ -349,30 +351,5 @@ export function useSSEConnection(
       state: SSEConnectionState.DISCONNECTED,
       reconnect_attempts: 0,
     }
-  );
-}
-
-/**
- * Hook for connecting to a deployment event SSE stream.
- *
- * Usage:
- * ```ts
- * const handleEvent = useCallback((event: string, data: unknown) => {
- *   if (event === "event") {
- *     addEvent(data as DeploymentEvent);
- *   }
- * }, []);
- *
- * const eventStatus = useEventStream("my-cluster", handleEvent);
- * ```
- */
-export function useEventStream(
-  resource: string,
-  onEventUpdate: (event: string, data: unknown) => void
-): SSEConnectionStatus {
-  return useSSEConnection(
-    `/sse/events/${resource}`,
-    onEventUpdate,
-    { maxRetries: 5, retryDelayMs: 1000 }
   );
 }

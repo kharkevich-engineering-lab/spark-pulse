@@ -3,7 +3,6 @@ import {
   cancelImagePull,
   deleteImage,
   fetchImagePresence,
-  fetchImagePull,
   fetchImagePulls,
   fetchImages,
   startImagePull,
@@ -67,12 +66,6 @@ describe("images api", () => {
   it("unwraps the pulls envelope", async () => {
     mockJson({ jobs: [{ id: "job1" }] });
     await expect(fetchImagePulls()).resolves.toEqual([{ id: "job1" }]);
-  });
-
-  it("fetches a single pull job", async () => {
-    const fetchMock = mockJson({ id: "job1" });
-    await fetchImagePull("job1");
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/images/pulls/job1");
   });
 
   it("posts a cancel", async () => {

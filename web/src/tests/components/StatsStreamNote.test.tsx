@@ -26,14 +26,15 @@ describe("StatsStreamNote", () => {
     expect(screen.getByText(/Live readings stopped\..*refused the live connection/)).toBeInTheDocument();
   });
 
-  it("words it in French, with no English from the hook", () => {
+  it("words it in French, with no English from the hook", async () => {
     localStorage.setItem("spark-pulse-lang", "fr");
     render(
       <I18nProvider>
         <StatsStreamNote stats={{ stale: true, streamError: { code: "lost", at: "10:00:00" } }} />
       </I18nProvider>,
     );
-    expect(screen.getByText(/Les mesures en direct se sont arrêtées\..*perdue.*10:00:00/)).toBeInTheDocument();
+    // The French dictionary is loaded when the language asks for it.
+    expect(await screen.findByText(/Les mesures en direct se sont arrêtées\..*perdue.*10:00:00/)).toBeInTheDocument();
     expect(screen.queryByText(/Connection|Last update/)).toBeNull();
   });
 });

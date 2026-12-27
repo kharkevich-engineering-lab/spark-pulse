@@ -47,6 +47,7 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
     seenTick.current = addTick;
     if (sources) setDraft([...sources, { ...NEW_MODEL_SOURCE }]);
     // The list is read at the moment of the press, not a dependency.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the list is read at the moment of the press, not a trigger
   }, [addTick]);
 
   if (!sources) {

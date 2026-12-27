@@ -99,12 +99,6 @@ export function parseFraction(raw: string): number | undefined {
   return n > 0 && n <= 1 ? n : undefined;
 }
 
-/** The nodes in a plan's budget that somebody else is already on. Only those
- *  get a line: alone on a node, the engine's own startup check is the judge. */
-export function sharedNodes(plan: Pick<DeployPlan, "memory_budget">): MemoryBudget[] {
-  return (plan.memory_budget ?? []).filter((entry) => entry.holders.length > 0);
-}
-
 /** The names of the variables the container is given, sorted. Values are not
  *  listed here: a credential's is already replaced by the server. */
 function planEnvNames(plan: DeployPlan): string[] {
@@ -605,6 +599,7 @@ export default function DeployOptions({
     void loadEngines();
     void loadModels();
     // read once when the options mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the loaders only set state and are new every render
   }, []);
 
   // The registry is read again each time the options open: a node switched
@@ -612,6 +607,7 @@ export default function DeployOptions({
   useEffect(() => {
     void loadNodes();
     // read again when the options open
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the loader only sets state and is new every render
   }, [open]);
   // With no node list at all there is nothing to pick from, which the form
   // would otherwise draw as a cluster of one.
@@ -623,10 +619,12 @@ export default function DeployOptions({
     const timer = setInterval(() => void loadNodes(true), NODES_RETRY_MS);
     return () => clearInterval(timer);
     // loadNodes only sets state
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loadNodes is new every render; the timer follows nodesUnreadable alone
   }, [nodesUnreadable]);
   useEffect(() => {
     onNodesUnreadable?.(nodesUnreadable);
     return () => onNodesUnreadable?.(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the parent's callback is told when the state changes, not when it is redefined
   }, [nodesUnreadable]);
 
   // Control-only is what the configuration says, not what the node list lacks:
@@ -756,6 +754,7 @@ export default function DeployOptions({
     // Deliberately only `recipe.id` and the registry: `value` and `onChange`
     // are read fresh from the render that changed it, and re-running on every
     // value change would undo the operator's own edits on the next keystroke.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- seeded once per recipe and registry; value and onChange are read from the render that changed them
   }, [recipe.id, nodes, controlOnly]);
 
   /** What the form is currently asking for, whether or not the parent kept it. */

@@ -1,18 +1,8 @@
-import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineDetail, EngineIndexRefreshResult, RenderRequest, RenderResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy } from "@/lib/types";
+import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy } from "@/lib/types";
 
 import type { DeploymentEventPage } from "@/lib/operations";
 
 const API = "/api";
-
-// ── CSRF token ───────────────────────────────────────────────────────────────
-
-let csrfToken: string | null = null;
-
-/** Read CSRF token from a meta tag. Call early (e.g. in app bootstrap). */
-export function initCsrfToken(): void {
-  const el = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]');
-  csrfToken = el?.content ?? null;
-}
 
 /** An API error that keeps the parsed body around.
  *
@@ -52,11 +42,6 @@ function detailMessage(payload: unknown): string | null {
 
 async function json<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json", ...((init?.headers as Record<string, string>) || {}) };
-  // Attach CSRF token on state-changing requests
-  const method = (init?.method || "GET").toUpperCase();
-  if ((method === "POST" || method === "PUT" || method === "DELETE" || method === "PATCH") && csrfToken) {
-    headers["X-CSRF-Token"] = csrfToken;
-  }
   const res = await fetch(`${API}${path}`, { headers, credentials: "include", ...init });
   if (res.status === 401) {
     // Redirect to login on any 401 (cookie-based auth — no token to check)
@@ -117,7 +102,6 @@ export async function scheduleDeploy(body: { recipe_id: string; name: string; pa
 export async function cancelScheduledDeploy(id: string, keepDownload = false): Promise<ScheduledDeploy> {
   return json<ScheduledDeploy>(`/scheduled-deploys/${id}?cancel_download=${keepDownload ? "false" : "true"}`, { method: "DELETE" });
 }
-export async function fetchLogs(id: string, n = 200): Promise<{ logs: string }> { return json(`/deployments/${id}/logs?lines=${n}`); }
 /** GPU use, temperature, power and memory for the last `window` seconds, of
  *  every node or of `nodeId`; with `since`, only the readings newer than that. */
 export async function fetchUsageHistory(window = 3600, nodeId?: string, since?: number): Promise<UsageHistory> {
@@ -288,22 +272,6 @@ export async function deleteCustomRecipe(recipeId: string): Promise<{ deleted: b
   return json<{ deleted: boolean }>(`/custom-files/recipes/${recipeId}`, { method: "DELETE" });
 }
 
-export async function uploadCustomRecipe(file: File): Promise<{ id: string; name: string }> {
-  const formData = new FormData();
-  formData.append("file", file);
-  const headers: Record<string, string> = {};
-  if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
-  const res = await fetch(`${API}/custom-files/recipes/upload`, {
-    headers,
-    body: formData,
-    method: "POST",
-    credentials: "include",
-  });
-  if (res.status === 401) { window.location.href = "/login"; throw new Error("Unauthorized"); }
-  if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
-  return res.json();
-}
-
 export async function listCustomMods(): Promise<CustomModInfo[]> {
   return json<CustomModInfo[]>("/custom-files/mods/list");
 }
@@ -328,10 +296,6 @@ export async function deleteCustomMod(modId: string): Promise<{ deleted: boolean
 
 export async function fetchBenchmarks(signal?: AbortSignal): Promise<BenchmarkResult[]> {
   return json<BenchmarkResult[]>("/benchmarks", { signal });
-}
-
-export async function fetchBenchmark(id: string): Promise<BenchmarkResult> {
-  return json<BenchmarkResult>(`/benchmarks/${id}`);
 }
 
 /** Remove one result for good. Refused with a 409 while the run is still going. */
@@ -417,10 +381,6 @@ export async function fetchOciMeta(signal?: AbortSignal): Promise<OciRecipeMeta[
   return json<OciRecipeMeta[]>("/oci/recipes/meta", { signal });
 }
 
-export async function fetchOciMetaByName(name: string): Promise<OciRecipeMeta> {
-  return json<OciRecipeMeta>(`/oci/recipes/meta/${encodeURIComponent(name)}`);
-}
-
 export async function fetchOciAutoUpdateSettings(signal?: AbortSignal): Promise<OciAutoUpdateSettings> {
   return json<OciAutoUpdateSettings>("/oci/auto-update/settings", { signal });
 }
@@ -440,21 +400,6 @@ export async function uninstallOciRecipe(recipeName: string): Promise<{ success:
   return json<{ success: boolean; recipe: string; action: string }>(`/oci/recipes/${encodeURIComponent(recipeName)}`, {
     method: "DELETE",
   });
-}
-
-export async function clearOciCache(key?: string): Promise<{ cleared: number }> {
-  return json<{ cleared: number }>("/oci/cache/clear", {
-    method: "POST",
-    body: JSON.stringify(key ? { key } : {}),
-  });
-}
-
-export async function startOciBackgroundUpdater(): Promise<{ started: boolean }> {
-  return json<{ started: boolean }>("/oci/background/start", { method: "POST" });
-}
-
-export async function stopOciBackgroundUpdater(): Promise<{ stopped: boolean }> {
-  return json<{ stopped: boolean }>("/oci/background/stop", { method: "POST" });
 }
 
 export async function runBenchmark(body: {
@@ -518,25 +463,15 @@ export async function runDiscovery(): Promise<DiscoveryResponse> {
   return json<DiscoveryResponse>("/discovery", { method: "POST" });
 }
 
-export async function getValidation(): Promise<ValidationResult> {
-  return json<ValidationResult>("/discovery/validation");
-}
-
 // ── Engines ─────────────────────────────────────────────────────────────────
 
 export async function fetchEngines(signal?: AbortSignal): Promise<EngineListResponse> { return json<EngineListResponse>("/engines", { signal }); }
-export async function fetchEngine(engine: string, variant = "default"): Promise<EngineDetail> { return json<EngineDetail>(`/engines/${engine}/${variant}`); }
 export async function refreshEngines(): Promise<EngineIndexRefreshResult> { return json<EngineIndexRefreshResult>("/engines/refresh", { method: "POST" }); }
-export async function renderLaunch(body: RenderRequest): Promise<RenderResult> { return json<RenderResult>("/engines/render", { method: "POST", body: JSON.stringify(body) }); }
 
 // ── Models ───────────────────────────────────────────────────────────────────
 
 export async function fetchModels(signal?: AbortSignal): Promise<ModelEntry[]> {
   return (await json<{ models: ModelEntry[] }>("/models", { signal })).models;
-}
-
-export async function fetchModel(id: string): Promise<ModelEntry> {
-  return json<ModelEntry>(`/models/${id}`);
 }
 
 export async function fetchModelSources(signal?: AbortSignal): Promise<ModelSource[]> {
@@ -553,10 +488,6 @@ export async function startModelDownload(body: { model: string; source?: string;
 
 export async function fetchModelDownloads(): Promise<ModelDownloadJob[]> {
   return (await json<{ jobs: ModelDownloadJob[] }>("/models/downloads")).jobs;
-}
-
-export async function fetchModelDownload(jobId: string): Promise<ModelDownloadJob> {
-  return json<ModelDownloadJob>(`/models/downloads/${jobId}`);
 }
 
 export async function cancelModelDownload(jobId: string): Promise<ModelDownloadJob> {
@@ -608,10 +539,6 @@ export async function startImagePull(ref: string): Promise<ImagePullJob> {
 
 export async function fetchImagePulls(): Promise<ImagePullJob[]> {
   return (await json<{ jobs: ImagePullJob[] }>("/images/pulls")).jobs;
-}
-
-export async function fetchImagePull(jobId: string): Promise<ImagePullJob> {
-  return json<ImagePullJob>(`/images/pulls/${jobId}`);
 }
 
 export async function cancelImagePull(jobId: string): Promise<ImagePullJob> {

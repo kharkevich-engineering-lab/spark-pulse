@@ -114,8 +114,8 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
   const failed = (title: string, e: unknown) =>
     setAlert({ title, message: message(e, t("common.unknownError")) });
   const changed = () => {
-    refetchRegs();
-    refetchCols();
+    void refetchRegs();
+    void refetchCols();
     onChanged?.();
   };
 
@@ -137,7 +137,7 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
           message: t("library.registryUnreachable", { name: reg.name }),
         });
       }
-      refetchRegs();
+      void refetchRegs();
     } catch (e) {
       failed(t("library.testFailed"), e);
     }
@@ -191,7 +191,7 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
     setAutoError(null);
     try {
       await updateOciAutoUpdateSettings({ enabled });
-      refetchAuto();
+      void refetchAuto();
     } catch (e) {
       setAutoError(message(e, t("common.unknownError")));
     }
@@ -208,7 +208,7 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
         setAutoResult(t("settingsPage.autoUpdateDone", { count: result.updated ?? 0 }));
         onChanged?.();
       } else setAutoError(result.error || t("common.unknownError"));
-      refetchAuto();
+      void refetchAuto();
     } catch (e) {
       setAutoError(message(e, t("common.unknownError")));
     } finally {

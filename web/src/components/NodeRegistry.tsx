@@ -219,6 +219,7 @@ function AddNodeDialog({ onClose, onAdded }: AddNodeDialogProps) {
             <Input
               {...control}
               type="text"
+              // eslint-disable-next-line jsx-a11y/no-autofocus -- the field appears because the operator asked to fill it in, so focus follows
               autoFocus
               value={address}
               onChange={(e) => setAddress(e.target.value)}
@@ -385,6 +386,7 @@ function EditNodeDialog({ node, onClose, onSaved }: EditNodeDialogProps) {
             <Input
               {...control}
               type="text"
+              // eslint-disable-next-line jsx-a11y/no-autofocus -- the field appears because the operator asked to fill it in, so focus follows
               autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -567,6 +569,7 @@ function InstallAgentDialog({ node, onClose, onInstalled }: InstallAgentDialogPr
                   <Input
                     {...control}
                     type="text"
+                    // eslint-disable-next-line jsx-a11y/no-autofocus -- the field appears because the operator asked to fill it in, so focus follows
                     autoFocus
                     autoComplete="username"
                     value={username}
@@ -1068,7 +1071,7 @@ export default function NodeRegistry({
   }, [loadDiagnostics]);
 
   const reload = useCallback(() => {
-    refetch();
+    void refetch();
     loadDiagnostics();
   }, [refetch, loadDiagnostics]);
 

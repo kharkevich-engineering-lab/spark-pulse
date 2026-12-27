@@ -68,6 +68,7 @@ export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
     if (!form || indexesFromEnv) return;
     setDraft({ ...form, engine_indexes: [...form.engine_indexes, ""] });
     // The form is read at the moment of the press, not a dependency.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the form is read at the moment of the press, not a trigger
   }, [addTick]);
 
   const trimmed = (f: EngineSourcesForm): EngineSourcesForm => ({
@@ -98,7 +99,7 @@ export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
       setRefreshError(message(e, t("engines.saveFailed")));
     } finally {
       setRefreshing(false);
-      refetchEngines();
+      void refetchEngines();
     }
   };
 

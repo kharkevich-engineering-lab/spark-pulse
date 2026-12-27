@@ -22,12 +22,11 @@ import DeployOptions, {
   recipeParallelism,
   recipeFraction,
   recipePort,
-  sharedNodes,
   takesLlmParams,
   type DeployOptionsValue,
 } from "@/components/DeployOptions";
 import type { ClusterNode, EngineSummary, MemoryBudget, RecipeDetail } from "@/lib/types";
-import { translatorFor } from "@/lib/i18n";
+import { translatorFor } from "@/tests/translator";
 
 /** The helpers below take a translator; the dictionary they read is the one
  *  these assertions quote. */
@@ -1898,13 +1897,6 @@ describe("describeBudget", () => {
     expect(describeBudget({ ...SHARED, total_bytes: null, max_fraction: null }, EN)).toBe(
       "Shares spark-01 with qwen (0.80). Its memory could not be read.",
     );
-  });
-
-  it("keeps only the nodes somebody else is on", () => {
-    expect(sharedNodes({ memory_budget: [SHARED, { ...SHARED, key: "b", holders: [] }] })).toEqual(
-      [SHARED],
-    );
-    expect(sharedNodes({})).toEqual([]);
   });
 });
 

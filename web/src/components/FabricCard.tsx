@@ -9,7 +9,7 @@
  * plan assumed is a ping that fails, not a connection that was written.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Cable, CheckCircle2, RefreshCw } from "lucide-react";
 import { applyFabric, fetchFabric } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -313,13 +313,16 @@ export default function FabricCard() {
   // The last minute: what the ports are carrying now.
   const usage = useUsageHistory(60);
 
+  // Read when a read fails, so a language change does not read the fabric again.
+  const tRef = useRef(t);
+  tRef.current = t;
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       setData(await fetchFabric());
     } catch (e) {
-      setError(e instanceof Error ? e.message : t("fabric.readFailed"));
+      setError(e instanceof Error ? e.message : tRef.current("fabric.readFailed"));
     } finally {
       setLoading(false);
     }

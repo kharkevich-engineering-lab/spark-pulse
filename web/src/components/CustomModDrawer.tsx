@@ -44,14 +44,14 @@ export default function CustomModDrawer({
     try { await onSave(mod.id, { ...fileMap }); onClose(); }
     catch (e) { onError(e instanceof Error ? e.message : t("customFiles.saveFailed")); }
     finally { setSaving(false); }
-  }, [mod, fileMap, onSave, onClose, onError]);
+  }, [mod, fileMap, onSave, onClose, onError, t]);
 
   const handleDeleteConfirm = useCallback(async () => {
     if (!mod) return;
     try { await onDelete(mod.id); onClose(); }
     catch (e) { onError(e instanceof Error ? e.message : t("customFiles.deleteFailed")); }
     finally { setShowDelete(false); }
-  }, [mod, onDelete, onClose, onError]);
+  }, [mod, onDelete, onClose, onError, t]);
 
   const handleFileChange = (newVal: string) => {
     if (selectedFile) setFileMap((prev) => ({ ...prev, [selectedFile]: newVal }));
