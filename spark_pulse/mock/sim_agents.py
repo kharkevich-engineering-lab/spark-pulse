@@ -239,6 +239,8 @@ class SimulatedAgents:
                 node_facts=facts,
             )
             await stub.connect()
+            # Settles what its helper reads as before any page asks.
+            self._service(record.id)
             self.stubs[record.id] = stub
             self._beats.append(
                 asyncio.create_task(self._beat(stub), name=f"sim-beat-{record.id}")
