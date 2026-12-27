@@ -532,6 +532,119 @@ describe("useSSEConnection, live", () => {
   });
 });
 
+describe("useSSEConnection, after a failure", () => {
+  beforeEach(() => {
+    FakeEventSource.instances = [];
+    useSSEStore.setState({ connections: new Map() } as never);
+    vi.stubGlobal("EventSource", FakeEventSource as never);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("reads again on every reopen after an error, not only when a tab returns", () => {
+    vi.useFakeTimers();
+    const onResume = vi.fn();
+    renderHook(() => useSSEConnection("/sse/x", vi.fn(), { onResume, retryDelayMs: 1000 }));
+
+    act(() => latest().open());
+    expect(onResume).not.toHaveBeenCalled();
+
+    act(() => latest().drop());
+    act(() => void vi.advanceTimersByTime(1000));
+    expect(onResume).not.toHaveBeenCalled();
+    act(() => latest().open());
+    expect(onResume).toHaveBeenCalledTimes(1);
+
+    // A second drop and recovery reads again; an uneventful open does not.
+    act(() => latest().drop());
+    act(() => void vi.advanceTimersByTime(1000));
+    act(() => latest().open());
+    expect(onResume).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens one stream, not one per error the browser raises during a single outage", () => {
+    vi.useFakeTimers();
+    renderHook(() => useSSEConnection("/sse/x", vi.fn(), { retryDelayMs: 1000 }));
+    act(() => latest().open());
+    const before = FakeEventSource.instances.length;
+
+    act(() => {
+      const es = latest();
+      es.drop();
+      es.drop();
+      es.drop();
+    });
+    act(() => void vi.advanceTimersByTime(30000));
+
+    // The first retry opens one; the rest of the budget is spent on that one.
+    const opened = FakeEventSource.instances.slice(before);
+    expect(opened.filter((es) => !es.closed)).toHaveLength(1);
+    expect(opened.length).toBeLessThanOrEqual(2);
+  });
+
+  it("is not held off by the browser's own errors while a retry is waiting", () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() =>
+      useSSEConnection("/sse/x", vi.fn(), { maxRetries: 2, retryDelayMs: 4000 }),
+    );
+    act(() => latest().open());
+    const first = latest();
+
+    // The browser keeps raising `error` every 3 s for attempts of its own.
+    // Each one used to push our 4 s retry back, so it never came.
+    act(() => first.drop());
+    for (let i = 0; i < 2; i++) {
+      act(() => void vi.advanceTimersByTime(3000));
+      act(() => first.drop());
+    }
+    expect(FakeEventSource.instances.length).toBeGreaterThan(1);
+
+    // And the budget runs out: a stream that keeps failing is said to be lost.
+    for (let i = 0; i < 6; i++) {
+      act(() => void vi.advanceTimersByTime(3000));
+      act(() => latest().drop());
+    }
+    expect(result.current.state).toBe(SSEConnectionState.DISCONNECTED);
+    expect(result.current.error).toContain("Connection lost");
+  });
+
+  it("answers a resync marker with a re-read instead of delivering it", () => {
+    const onResume = vi.fn();
+    const onMessage = vi.fn();
+    renderHook(() => useSSEConnection("/sse/models", onMessage, { onResume }));
+    act(() => latest().open());
+
+    act(() => latest().message(JSON.stringify({ type: "stream.resync", metadata: { dropped: 9 } })));
+    expect(onResume).toHaveBeenCalledTimes(1);
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+
+  it("delivers extra named events, and the server's own error frame but not a connection error", () => {
+    const onMessage = vi.fn();
+    renderHook(() => useSSEConnection("/sse/metrics", onMessage, { events: ["metrics", "error"] }));
+    act(() => latest().open());
+
+    act(() => latest().emit("metrics", '{"nodes":[]}'));
+    act(() => latest().emit("error", '{"message":"boom"}'));
+    expect(onMessage).toHaveBeenCalledWith("metrics", { nodes: [] });
+    expect(onMessage).toHaveBeenCalledWith("error", { message: "boom" });
+  });
+
+  it("retries a stream the server refused, which the metrics stream used to give up on", () => {
+    vi.useFakeTimers();
+    renderHook(() => useSSEConnection("/sse/metrics", vi.fn(), { events: ["metrics"] }));
+    act(() => {
+      latest().readyState = FakeEventSource.CLOSED;
+      latest().onerror?.();
+    });
+    act(() => void vi.advanceTimersByTime(30000));
+    expect(FakeEventSource.instances.length).toBeGreaterThan(1);
+  });
+});
+
 describe("the named stream hooks", () => {
   beforeEach(() => {
     FakeEventSource.instances = [];

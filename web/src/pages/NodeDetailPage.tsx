@@ -16,6 +16,7 @@ import { fetchFabric, fetchNodeDiagnostics, fetchNodeHelper, fetchNodeSignals, f
 import { isSchedulable } from "@/lib/nodeRole";
 import { useQuery } from "@/hooks/useQuery";
 import { useNodeStats } from "@/hooks/useNodeStats";
+import StatsStreamNote from "@/components/StatsStreamNote";
 import { useUsageHistory } from "@/hooks/useUsageHistory";
 import { fabricSeries } from "@/lib/usageCharts";
 import { HealthHistoryChart } from "@/components/HealthHistoryChart";
@@ -356,6 +357,7 @@ export default function NodeDetailPage() {
       />
 
       <ErrorLine>{actions.error}</ErrorLine>
+      <StatsStreamNote stats={stats} />
 
       <div className="space-y-3">
         <NodeStatStrip node={node} stats={live} layout={layout} loading={stats.loading} />
