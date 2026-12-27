@@ -5,13 +5,11 @@ description: Try a running model from the app and check that it answers.
 
 The Playground sends a request to a run you pick and shows the answer. Use it to see that a new run works, to compare two models by eye, or to try an option before you put it in a recipe.
 
-## Turn it on
+## Turn it off
 
-The Playground is off by default. With it off, the page, its API and the **Try it** buttons do not exist.
+The Playground is on by default. To turn it off, open **Settings**, then **General**, switch off **Playground page** and save. It applies at once, with no restart. With it off, the page, its API and the **Try it** buttons do not exist.
 
-Open **Settings**, then **General**, switch on **Playground page** and save. It applies at once, with no restart.
-
-If the control plane is started with `SPARK_PULSE_PLAYGROUND_ENABLED` in its environment, that decides instead and the switch is locked. Use it to switch the Playground on or off from outside.
+If the control plane is started with `SPARK_PULSE_PLAYGROUND_ENABLED=false` in its environment, that decides instead and the switch is locked.
 
 With sign-in off, anyone who can reach the control plane can use the Playground to talk to your runs.
 

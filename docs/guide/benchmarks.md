@@ -12,10 +12,10 @@ The Benchmarks page is off by default. Open **Settings**, then **General**, swit
 A chat benchmark is driven by the `llama-benchy` tool, which is an optional extra. If it is missing, the launcher shows the command to install it into the control plane's own environment, and you restart the control plane afterwards:
 
 ```bash
-~/spark-pulse/bin/pip install 'spark-pulse[benchmarking]'
+uv tool install 'spark-pulse[benchmarking]'
 ```
 
-Every other kind of run is timed by the control plane itself and needs nothing more.
+Run it again with the extra and it replaces the installed tool in place. Every other kind of run is timed by the control plane itself and needs nothing more.
 
 ## Run one
 

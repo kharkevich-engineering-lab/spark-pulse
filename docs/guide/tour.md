@@ -7,7 +7,7 @@ The pictures here come from simulation mode, captured by `web/scripts/capture-sc
 
 ## The shell
 
-A sidebar on the left in three sections: **Operate** (Overview, Runs, Benchmarks, Playground, Nodes), **Library** (Recipes, Models, Engines, Mods) and **System** (Settings). Benchmarks and Playground appear only when they are turned on. A page keeps its sidebar entry marked for every address it covers.
+A sidebar on the left in three sections: **Operate** (Overview, Runs, Benchmarks, Playground, Nodes), **Library** (Recipes, Models, Engines, Mods) and **System** (Settings). Benchmarks appears only when it is turned on, and the Playground when it has not been turned off. A page keeps its sidebar entry marked for every address it covers.
 
 The page header is the top bar: the title, a short description, the search box and the page's own actions. The search box is the command palette (⌘K on a Mac, Ctrl K elsewhere). It deploys a recipe, finds a run, a node or a model, and jumps to a page. Theme and language are in **Settings → General**.
 
@@ -37,7 +37,7 @@ A run's name opens its page with three tabs. **Overview** has the figures, the e
 
 ![The Playground, chat](../assets/screenshots/playground.png)
 
-Turn it on in **Settings → General**. Pick a run that is ready, press **Check this model** for a verdict in plain words, or try it in the panel for its kind. Nothing typed there is kept. [The Playground](playground.md).
+It is on by default. Pick a run that is ready, press **Check this model** for a verdict in plain words, or try it in the panel for its kind. Nothing typed there is kept. [The Playground](playground.md).
 
 ## Benchmarks
 

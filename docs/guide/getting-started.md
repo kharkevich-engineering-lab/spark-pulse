@@ -23,24 +23,43 @@ Multi-node runs have been tested on two DGX Sparks. A PC with an RTX 4090 laptop
 
 ## Install
 
-DGX OS refuses `pip install` outside a virtual environment, so make one:
+Spark Pulse installs as a tool with [uv](https://docs.astral.sh/uv/), which keeps it in its own environment and puts `spark-pulse` on your path.
 
 ```bash
-python3 -m venv ~/spark-pulse
-~/spark-pulse/bin/pip install spark-pulse
+curl -LsSf https://astral.sh/uv/install.sh | sh
+uv tool install spark-pulse
 ```
 
-The command is `~/spark-pulse/bin/spark-pulse`. To type just `spark-pulse`, run `source ~/spark-pulse/bin/activate` first in each new terminal. The examples below use the short form.
+Skip the first line if `uv` is already installed. Open a new terminal afterwards so the shell finds `uv` and `spark-pulse`.
+
+To upgrade later, run `uv tool upgrade spark-pulse` and restart the service (`spark-pulse stop-service`, then `spark-pulse start-service`, with `--user` for a user service).
+
+### Without uv
+
+With pipx:
+
+```bash
+pipx install spark-pulse
+```
+
+Or in a virtual environment you make yourself:
+
+```bash
+python3 -m venv ~/spark-pulse-venv
+~/spark-pulse-venv/bin/pip install spark-pulse
+```
+
+DGX OS and Ubuntu refuse a plain `pip install` because it could break the system's own Python packages. `--break-system-packages` overrides that and is not recommended.
 
 ## Try it with no GPU
 
 Simulation runs the whole app against two simulated machines: a GB10 that reports `[N/A]` for GPU memory like the real one, an in-memory Docker, and a model catalogue. Nothing is downloaded and every run is a stand-in engine that gives made-up answers.
 
 ```bash
-SIMULATION_MODE=1 spark-pulse start
+SIMULATION_MODE=1 uvx spark-pulse start
 ```
 
-Open <http://localhost:8100>. Then go to [Get a first answer](#get-a-first-answer).
+`uvx` runs it without installing it. Open <http://localhost:8100>. Then go to [Get a first answer](#get-a-first-answer).
 
 The simulated state lives inside the installed package, so it survives a restart. `SPARK_PULSE_SIM_PROFILE` picks another machine and `SPARK_PULSE_SIM_FLEET` another fleet. [Configuration](../reference/configuration.md) lists them.
 
@@ -62,8 +81,6 @@ The control plane runs an agent for its own machine, so that machine is already 
 For a model that needs a Hugging Face login, open **Settings**, then **General**, and enter the token. It is stored in a file only you can read, and only its last four characters are ever shown again.
 
 ## Get a first answer
-
-The Playground is off until you turn it on. Open **Settings**, then **General**, switch on **Playground page** and save. It applies at once, with no restart.
 
 1. Open **Recipes** and click **Qwen2.5-0.5B-Instruct**. It is small and shares a node with other runs.
 2. Press **Deploy** in the panel that opens. **Deploy options** sets the nodes, the port and the GPU memory, and **Preview** shows the engine, image, model, command and the pre-flight verdict before you start. The recipe's own defaults are fine for now.
