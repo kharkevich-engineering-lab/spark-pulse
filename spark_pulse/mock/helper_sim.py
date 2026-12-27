@@ -727,7 +727,7 @@ def _set_kernel_cmdline_snippet(request: Any, node: Any) -> Any:
     )
 
 
-#: The graphics clock limit each simulated node holds (#664), by address. The
+#: The graphics clock limit each simulated node holds, by address. The
 #: real helper keeps it in a unit file; a node's reading of its own clock is
 #: what shows it.
 _gpu_clock_limits: dict[str, int] = {}

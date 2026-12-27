@@ -36,6 +36,8 @@ A GB10's graphics clock can be capped, which makes it cooler and quieter for a s
 - **What the card says is the limit this app set.** The driver reports no locked clock (`--query-supported-clocks=gr` answers `[N/A]` on a GB10), so a limit set by hand is not seen, and removing the limit resets the clock to the driver's default, a hand-set one included.
 - **Whether it holds is read from the clock under load.** With a limit set and the GPU at 30% or more, a graphics clock more than 50 MHz above the limit reads *Not in effect*. With no load it says to check under the next load.
 - **Two nodes, one limit.** A run over two nodes is only as fast as the slower one. The card is per node, so set the same value on both.
+- **Removing the helper leaves the limit.** Nothing uninstalls the helper's units today, so take the limit off first (**Remove limit**), or by hand: `sudo systemctl disable --now spark-pulse-gpu-clock.service`, `sudo rm /etc/systemd/system/spark-pulse-gpu-clock.service`, `sudo nvidia-smi -rgc`.
+- **The helper's unit must be able to write `/etc/systemd/system`.** It is declared with the action, so a helper installed with this release can; a unit installed long ago may not, and the card then says to reinstall the helper.
 - **A node whose helper is missing or too old** says so on the card; nothing is changed from outside the helper.
 
 `nvidia-smi -lgc` is not in NVIDIA's DGX Spark pages. The figures people quote for it, about 12 C cooler, 36% less power and 1% slower decode with two-node vLLM, are another user's measurements, not ours. Measure your own run before and after.

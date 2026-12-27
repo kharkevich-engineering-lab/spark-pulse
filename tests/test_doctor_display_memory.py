@@ -1,4 +1,4 @@
-"""The display-memory tip in the doctor's clean-up group (#664).
+"""The display-memory tip in the doctor's clean-up group.
 
 NVIDIA documents the setting as a UEFI menu and nothing else, so the doctor
 prints where it is and never writes anything.

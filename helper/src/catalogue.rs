@@ -135,7 +135,7 @@ pub struct Env {
     /// `nvidia-persistenced` unit (#406).
     pub nvidia_smi: PathBuf,
     /// Where systemd units are written, and the oneshot `SetGpuClockLimit`
-    /// keeps its limit in (#664).
+    /// keeps its limit in.
     pub systemd_dir: PathBuf,
     /// How long `SetGpuPersistence` waits for the persistence daemon to set
     /// the mode after starting it.

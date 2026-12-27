@@ -1,4 +1,4 @@
-//! A GB10's graphics clock limit as a helper action (#664), hosted by `actions`.
+//! A GB10's graphics clock limit as a helper action, hosted by `actions`.
 //!
 //! `SetGpuClockLimit {max_mhz}` names one number and nothing else. `0` takes
 //! the limit away; otherwise it is `MIN_MHZ` up to the GPU's own
@@ -111,6 +111,14 @@ fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
     };
     write().map_err(|e| {
         let _ = fs::remove_file(&temp);
+        if e.raw_os_error() == Some(30) {
+            // EROFS: a unit installed before /etc/systemd/system was among the
+            // paths it may write. Only an install writes the unit.
+            return format!(
+                "{} is read-only for this helper's unit; reinstall the helper to renew it",
+                path.parent().unwrap_or(path).display()
+            );
+        }
         format!("cannot write {}: {e}", path.display())
     })
 }
@@ -204,8 +212,11 @@ impl Action for SetGpuClockLimit {
         if let Err(why) = applied {
             // Put the node back as it was: the old unit, or none.
             let back = match &before {
+                // The failed restart has already run the old unit's ExecStop
+                // (-rgc), so the old limit is only back once it is started.
                 Some(old) => put(&path, old).and_then(|()| {
-                    run_bounded_do(&env.systemctl, &["daemon-reload"], STEP_TIMEOUT)
+                    run_bounded_do(&env.systemctl, &["daemon-reload"], STEP_TIMEOUT)?;
+                    run_bounded_do(&env.systemctl, &["restart", UNIT], STEP_TIMEOUT)
                 }),
                 None => take_away(env, Instant::now() + STEP_TIMEOUT),
             };
@@ -479,6 +490,58 @@ mod tests {
         assert_eq!(
             fs::read_to_string(env.systemd_dir.join(UNIT)).unwrap(),
             unit_text(2000)
+        );
+    }
+
+    /// A manager whose `restart` fails only while the unit file holds `bad`.
+    fn refusing(dir: &TempDir, bad: u32) -> Env {
+        let unit = dir.path().join("system").join(UNIT);
+        env_in(
+            dir,
+            &format!(
+                "if [ \"$1\" = restart ] && grep -q ',{bad}' {}; then exit 1; fi",
+                unit.display()
+            ),
+        )
+    }
+
+    #[test]
+    fn a_failed_change_over_an_old_limit_starts_the_old_unit_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = refusing(&dir, 2400);
+        SetGpuClockLimit::run(&set(2000), &env).unwrap();
+        let why = SetGpuClockLimit::run(&set(2400), &env).unwrap_err();
+        assert!(why.detail.contains("put back as it was"), "{}", why.detail);
+        assert_eq!(
+            fs::read_to_string(env.systemd_dir.join(UNIT)).unwrap(),
+            unit_text(2000)
+        );
+        // Enabling and restarting the new one, then restarting the old one.
+        let restarts = log(dir.path(), "systemctl")
+            .lines()
+            .filter(|l| l.starts_with("restart"))
+            .count();
+        assert_eq!(restarts, 3, "{}", log(dir.path(), "systemctl"));
+    }
+
+    #[test]
+    fn an_old_unit_that_will_not_start_again_is_reported_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_in(&dir, "exit 0");
+        SetGpuClockLimit::run(&set(2000), &env).unwrap();
+        let broken = Env {
+            systemctl: recorder(
+                dir.path(),
+                "broken",
+                "case \"$1\" in restart) exit 1;; esac",
+            ),
+            ..env_in(&dir, "exit 0")
+        };
+        let why = SetGpuClockLimit::run(&set(2400), &broken).unwrap_err();
+        assert!(
+            why.detail.contains("putting the node back failed"),
+            "{}",
+            why.detail
         );
     }
 

@@ -97,7 +97,7 @@ message HelperRequest {
     SetTimeSync set_time_sync = 29;
     // A kernel command-line snippet for a known kernel problem (#267).
     SetKernelCmdlineSnippet set_kernel_cmdline_snippet = 30;
-    // A GB10's graphics clock limit, and the read of what is set (#664).
+    // A GB10's graphics clock limit, and the read of what is set.
     SetGpuClockLimit set_gpu_clock_limit = 31;
     GetGpuClockLimit get_gpu_clock_limit = 32;
 

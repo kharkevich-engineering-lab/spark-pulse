@@ -465,7 +465,17 @@ export default function NodeDetailPage() {
               />
             )}
             {/* The limit rests on a GB10's own measurements: no other GPU is offered it. */}
-            {live && !isMac && isGb10(live.gpu) && <GpuClockLimit nodeId={node.id} stats={live} onChanged={stats.refresh} />}
+            {live && !isMac && isGb10(live.gpu) && (
+              <GpuClockLimit
+                nodeId={node.id}
+                nodeName={node.name}
+                peers={(nodes ?? [])
+                  .filter((n) => n.id !== node.id && isGb10(stats.nodes.find((s) => s.id === n.id)?.gpu ?? []))
+                  .map((n) => ({ id: n.id, name: n.name }))}
+                stats={live}
+                onChanged={stats.refresh}
+              />
+            )}
             <Section
               title={t("helper.title")}
               actions={

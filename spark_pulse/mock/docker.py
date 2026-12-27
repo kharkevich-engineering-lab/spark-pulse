@@ -68,7 +68,7 @@ def _nvml_fields(gpu: Any, profile: Any, address: str = "") -> None:
         value = getattr(profile, attr)
         if value is not None:
             setattr(gpu, name, value)
-    # A clock limit the node holds (#664) is what the graphics clock reads at
+    # A clock limit the node holds is what the graphics clock reads at
     # the top of a load.
     from spark_pulse.mock import helper_sim
 

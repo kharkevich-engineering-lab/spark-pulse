@@ -1,4 +1,4 @@
-"""A GB10's graphics clock limit through the node's helper (#664)."""
+"""A GB10's graphics clock limit through the node's helper."""
 
 from __future__ import annotations
 

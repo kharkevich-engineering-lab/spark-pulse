@@ -129,4 +129,40 @@ describe("GpuClockLimit", () => {
       unmount();
     }
   });
+
+  it("warns, and does not block, when another GB10 holds a different limit", async () => {
+    vi.mocked(fetchGpuClockLimit).mockImplementation((id: string) =>
+      Promise.resolve(read(id === "n" ? { limit_mhz: 2200, persisted: true } : { limit_mhz: 0 })),
+    );
+    render(
+      <GpuClockLimit nodeId="n" nodeName="spark-01" peers={[{ id: "m", name: "spark-02" }]} stats={stats(2200)} />,
+    );
+    const warning = await screen.findByTestId("gpu-clock-differs");
+    expect(warning).toHaveTextContent("spark-01 is at 2,200 MHz, spark-02 has no limit");
+    expect(screen.getByRole("button", { name: "Remove limit" })).toBeEnabled();
+  });
+
+  it("says nothing when the nodes agree, or a peer cannot be read", async () => {
+    vi.mocked(fetchGpuClockLimit).mockImplementation((id: string) =>
+      id === "x"
+        ? Promise.reject(new Error("down"))
+        : id === "y"
+          ? Promise.resolve(read({ supported: false, reason: "no_helper", limit_mhz: null }))
+          : Promise.resolve(read({ limit_mhz: 2200, persisted: true })),
+    );
+    render(
+      <GpuClockLimit
+        nodeId="n"
+        peers={[
+          { id: "m", name: "spark-02" },
+          { id: "x", name: "spark-03" },
+          { id: "y", name: "spark-04" },
+        ]}
+        stats={stats(2200)}
+      />,
+    );
+    await screen.findByText("In effect: 2,200 MHz under load.");
+    await waitFor(() => expect(fetchGpuClockLimit).toHaveBeenCalledWith("y"));
+    expect(screen.queryByTestId("gpu-clock-differs")).toBeNull();
+  });
 });

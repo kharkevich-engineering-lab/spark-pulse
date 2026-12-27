@@ -164,7 +164,7 @@ fn the_repair_declarations_match_what_the_doctor_relies_on() {
         spec("SetGpuPersistence").write_paths,
         &["/etc/systemd/system"]
     );
-    // The GPU clock limit (#664): a reversible setting, one unit file; its
+    // The GPU clock limit: a reversible setting, one unit file; its
     // read writes nothing.
     assert!(!spec("SetGpuClockLimit").disruptive);
     assert_eq!(

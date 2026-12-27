@@ -2093,7 +2093,7 @@
     "title": "GPU clock limit",
     "subtitle": "Cooler and quieter, at a small cost in speed.",
     "aboutLabel": "About the GPU clock limit",
-    "about": "Caps how fast the GPU clock may run (nvidia-smi -lgc) and keeps the cap after a restart. A limit set by hand cannot be read back, and removing the limit resets the clock to the driver's default. Measure your own run before and after.",
+    "about": "Caps how fast the GPU clock may run (nvidia-smi -lgc) and keeps the cap after a restart. A limit set by hand cannot be read back, and removing the limit resets the clock to the driver's default. Measure your own run before and after. A limit stays if the helper is removed: remove it first, or by hand with sudo systemctl disable --now spark-pulse-gpu-clock.service, then sudo rm /etc/systemd/system/spark-pulse-gpu-clock.service and sudo nvidia-smi -rgc.",
     "none": "No limit",
     "limited": "Limited to {mhz} MHz",
     "kept": "Kept across restarts",
@@ -2116,7 +2116,10 @@
       "no_gpu": "This node has no NVIDIA driver.",
       "unreachable": "The node did not answer.",
       "failed": "The limit could not be read: {detail}"
-    }
+    },
+    "peerAt": "{name} is at {mhz} MHz",
+    "peerNone": "{name} has no limit",
+    "differ": "A run over several nodes is only as fast as the slowest: {nodes}."
   },
   "nodeGpu": {
     "heading": "GPU",

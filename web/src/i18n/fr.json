@@ -2093,7 +2093,7 @@
     "title": "Limite d'horloge du GPU",
     "subtitle": "Plus frais et plus silencieux, pour une petite perte de vitesse.",
     "aboutLabel": "À propos de la limite d'horloge du GPU",
-    "about": "Plafonne la vitesse de l'horloge du GPU (nvidia-smi -lgc) et garde le plafond après un redémarrage. Une limite posée à la main ne peut pas être relue, et retirer la limite remet l'horloge au réglage par défaut du pilote. Mesurez votre propre run avant et après.",
+    "about": "Plafonne la vitesse de l'horloge du GPU (nvidia-smi -lgc) et garde le plafond après un redémarrage. Une limite posée à la main ne peut pas être relue, et retirer la limite remet l'horloge au réglage par défaut du pilote. Mesurez votre propre run avant et après. Une limite reste si l'assistant est retiré : retirez-la d'abord, ou à la main avec sudo systemctl disable --now spark-pulse-gpu-clock.service, puis sudo rm /etc/systemd/system/spark-pulse-gpu-clock.service et sudo nvidia-smi -rgc.",
     "none": "Aucune limite",
     "limited": "Limité à {mhz} MHz",
     "kept": "Conservée après un redémarrage",
@@ -2116,7 +2116,10 @@
       "no_gpu": "Ce nœud n'a pas de pilote NVIDIA.",
       "unreachable": "Le nœud n'a pas répondu.",
       "failed": "La limite n'a pas pu être lue : {detail}"
-    }
+    },
+    "peerAt": "{name} est à {mhz} MHz",
+    "peerNone": "{name} n'a pas de limite",
+    "differ": "Un run sur plusieurs nœuds va à la vitesse du plus lent : {nodes}."
   },
   "nodeGpu": {
     "heading": "GPU",

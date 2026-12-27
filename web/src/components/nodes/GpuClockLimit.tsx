@@ -4,7 +4,7 @@
  *  the driver reports no locked clock, so a limit set by hand is not seen, and
  *  whether it is in effect is read from the graphics clock under load. */
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useQuery } from "@/hooks/useQuery";
 import { clockEffect } from "@/lib/gpuClock";
 import { fetchGpuClockLimit, setGpuClockLimit } from "@/lib/api";
@@ -22,12 +22,22 @@ const REASON: Record<string, string> = {
   failed: "gpuClock.reason.failed",
 };
 
+/** The other GB10 nodes a run could share this one with. */
+export interface ClockPeer {
+  id: string;
+  name: string;
+}
+
 export default function GpuClockLimit({
   nodeId,
+  nodeName,
+  peers = [],
   stats,
   onChanged,
 }: {
   nodeId: string;
+  nodeName?: string;
+  peers?: ClockPeer[];
   stats: NodeStats;
   onChanged?: () => void;
 }) {
@@ -37,6 +47,28 @@ export default function GpuClockLimit({
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // What each peer holds, to say when a run over several nodes would not get
+  // the same clock on all of them. Only a warning: the nodes may differ on purpose.
+  const [others, setOthers] = useState<{ name: string; mhz: number }[]>([]);
+  const peerKey = peers.map((p) => p.id).join(",");
+  const seen = data?.limit_mhz ?? 0;
+  useEffect(() => {
+    let live = true;
+    void Promise.all(
+      peers.map((p) =>
+        fetchGpuClockLimit(p.id)
+          .then((r) => (r.supported ? { name: p.name, mhz: r.limit_mhz ?? 0 } : null))
+          .catch(() => null),
+      ),
+    ).then((rows) => {
+      if (live) setOthers(rows.filter((r): r is { name: string; mhz: number } => r !== null));
+    });
+    return () => {
+      live = false;
+    };
+    // The peers are read again when this node's own limit changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [peerKey, seen]);
 
   const apply = async (mhz: number) => {
     setBusy(true);
@@ -80,6 +112,9 @@ export default function GpuClockLimit({
   const inRange = draftMhz >= data.min_mhz && (max === 0 || draftMhz <= max);
   const effect = clockEffect(limit, stats.gpu[0]);
   const mhz = (n: number) => new Intl.NumberFormat(language).format(n);
+  const describe = (name: string, n: number) =>
+    n > 0 ? t("gpuClock.peerAt", { name, mhz: mhz(n) }) : t("gpuClock.peerNone", { name });
+  const differ = others.some((o) => o.mhz !== limit);
 
   return (
     <Section
@@ -151,6 +186,13 @@ export default function GpuClockLimit({
             </Button>
             <span className="text-[12.5px] text-muted">{t("gpuClock.range", { min: mhz(data.min_mhz), max: mhz(max) })}</span>
           </form>
+        )}
+        {differ && (
+          <p className="text-[12.5px] text-warn" data-testid="gpu-clock-differs">
+            {t("gpuClock.differ", {
+              nodes: [describe(nodeName ?? nodeId, limit), ...others.map((o) => describe(o.name, o.mhz))].join(", "),
+            })}
+          </p>
         )}
         <ErrorLine>{error}</ErrorLine>
       </div>
