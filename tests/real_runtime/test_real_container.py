@@ -256,7 +256,7 @@ def test_a_run_goes_from_create_to_ready_to_removal(control_plane):
         "POST",
         "/api/deployments",
         {
-            "recipe_id": "custom/ci-stub",
+            "recipe_id": "custom-ci-stub",
             "name": "ci-stub-run",
             "params": {"port": ENGINE_PORT},
             "nodes": [node["id"]],
