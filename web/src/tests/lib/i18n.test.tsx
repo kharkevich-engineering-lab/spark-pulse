@@ -69,6 +69,13 @@ describe("the dictionaries", () => {
     "benchmarking.transcriptions",
     "benchmarking.phrases",
     "benchmarking.api",
+    // The page title, its count, "Back" and the sound-on-a-unit labels are the same words in French.
+    "benchmarking.title",
+    "benchmarking.count",
+    "benchmarking.back",
+    "benchmarking.chartContextUnit",
+    "benchmarking.setting.api",
+    "benchmarking.setting.instrumental",
     "library.catalogue",
     "library.sources",
     "library.state.local",

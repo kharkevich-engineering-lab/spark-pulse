@@ -323,3 +323,14 @@ describe("the mobile menu", () => {
     expect(document.body.style.overflow).not.toBe("hidden");
   });
 });
+
+describe("activeGroup", () => {
+  it("keeps a page under a list on that list's entry", () => {
+    expect(activeGroup("/benchmarking")).toBe("/benchmarking");
+    expect(activeGroup("/benchmarking/abc")).toBe("/benchmarking");
+    expect(activeGroup("/benchmarking/compare")).toBe("/benchmarking");
+    expect(activeGroup("/jobs/run1")).toBe("/jobs");
+    expect(activeGroup("/")).toBe("/");
+    expect(activeGroup("/nowhere")).toBe("");
+  });
+});

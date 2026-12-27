@@ -1092,37 +1092,12 @@
     "stdioSignIn": "The first time, it opens your browser to sign in and approve it."
   },
   "benchmarking": {
-    "title": "Benchmarking",
-    "history": "History",
-    "summary": "Summary",
-    "comparison": "Comparison",
-    "empty": "No benchmarks run yet.",
-    "emptyHint": "Start a benchmark from a live run to see results here.",
-    "noData": "No benchmark data yet.",
-    "noDataHint": "Run benchmarks to see model comparison here.",
-    "colModel": "Model",
-    "colThroughput": "Throughput",
-    "colLatency": "Latency",
-    "colDecode": "Decode latency",
-    "colPrefill": "Pre-fill speed",
-    "colBenchmarked": "Benchmarked",
-    "colMetric": "Metric",
-    "baseline": "Baseline (optional)",
-    "baselinePlaceholder": "benchmark-id",
-    "types": "Benchmark types",
-    "contextLength": "Context length",
-    "runFailed": "Failed to run benchmark",
-    "compareFailed": "Failed to compare benchmarks",
-    "delete": "Delete this run",
-    "deleteTitle": "Delete benchmark run?",
-    "deleteMessage": "\"{name}\" and its measurements are removed for good. Nothing else changes.",
-    "deleteFailed": "Failed to delete the benchmark",
-    "offNotice": "Benchmarking is off, so nothing would be measured.",
-    "turnOn": "Turn it on in Settings → Features",
     "toolMissing": "llama-benchy, the tool that measures a run, is not installed on the control plane. Install it, then restart the control plane:",
     "toolMissingHint": "Click the command to copy it. Run it in the control plane's own Python environment.",
     "copyInstall": "Copy the install command {command}",
     "installCopied": "Copied to clipboard",
+    "offNotice": "Benchmarking is off, so nothing would be measured.",
+    "turnOn": "Turn it on in Settings → Features",
     "imageHint": "Pictures are asked for one after another and timed; the first is a warm-up and is not counted. Empty fields take the defaults.",
     "videoHint": "A clip takes minutes, so one short clip is made and timed unless you ask for more. Empty fields take the defaults.",
     "pictures": "Pictures",
@@ -1135,7 +1110,36 @@
     "embeddingRequests": "Requests",
     "batchSize": "Texts per request",
     "textWords": "Words per text",
-    "colTextsPerSecond": "Texts / s",
+    "speechHint": "Phrases are spoken one after another and timed against the length of the speech they make; the first is a warm-up and is not counted, and one more is asked for in the streaming form to time the first sound. Empty fields take the defaults: eight phrases, English and Russian, in the server's first voice.",
+    "phrases": "Phrases",
+    "voice": "Voice",
+    "language": "Language",
+    "phrase": "Phrase",
+    "phrasePlaceholder": "Two built-in phrases, English and Russian",
+    "transcriptionHint": "A recording the control plane carries (FLEURS, CC BY 4.0) is transcribed one time after another and timed; what was heard is scored against what was said. The first is a warm-up and is not counted.",
+    "transcriptions": "Transcriptions",
+    "recording": "Recording",
+    "recordingEn": "English, 10.8 s",
+    "recordingRu": "Russian, 11.5 s",
+    "api": "API",
+    "apiAuto": "Either, as the engine answers",
+    "musicHint": "Songs are made one after another and timed against the length of what came back. A song takes from a dozen seconds to a few minutes; on ACE-Step the first one loads the models and is not counted. Empty fields take the defaults: one 30-second song with a verse and a chorus.",
+    "songs": "Songs",
+    "songSeconds": "Song length, seconds",
+    "songStyle": "Style",
+    "songStylePlaceholder": "An upbeat indie pop song with bright female vocals",
+    "instrumental": "Instrumental, no lyrics",
+    "decisionHint": "Every question the control plane carries (written for it, English and Russian, a third each of choices, yes/no statements and scores) is asked once and scored; temperatures are fitted on a quarter of them to show what calibration would give, without changing the run. Then batches of questions about one state are timed for at least ten seconds. Empty fields take the defaults.",
+    "questionSet": "Questions",
+    "questionSetAll": "English and Russian, 160",
+    "questionSetEn": "English, 80",
+    "questionSetRu": "Russian, 80",
+    "questionBatch": "Questions per batch",
+    "runFailed": "Failed to run benchmark",
+    "delete": "Delete",
+    "deleteTitle": "Delete this benchmark?",
+    "deleteMessage": "\"{name}\" and its measurements are removed for good. Nothing else changes.",
+    "deleteFailed": "Failed to delete the benchmark",
     "kind": {
       "chat": "Chat",
       "image": "Pictures",
@@ -1146,122 +1150,324 @@
       "music": "Music",
       "decision": "Decisions"
     },
-    "colPerPicture": "Per picture",
-    "colRange": "Fastest–slowest",
-    "colPerMinute": "Per minute",
-    "colMegapixels": "Megapixels / s",
-    "colPerStep": "Per step",
-    "colPerClip": "Per clip",
-    "colClipLength": "Clip length",
-    "colComputePerSecond": "Work per clip second",
-    "colFramesPerSecond": "Frames / s",
-    "colRequestsPerSecond": "Requests / s",
-    "colTokensPerSecond": "Tokens / s",
-    "colPerRequest": "Per request",
-    "colPeakMemory": "Peak node memory",
-    "colGpuMemory": "Peak GPU memory",
-    "colDimensions": "Vector size",
-    "colGpuBusy": "GPU busy",
-    "colGpuPower": "GPU power",
-    "colEnergyRun": "GPU energy / run",
-    "colEnergyPicture": "GPU energy / picture",
-    "colEnergyClip": "GPU energy / clip",
-    "colEnergyRequest": "GPU energy / request",
-    "colReady": "Time to ready",
-    "compareKinds": "These runs measured different kinds of work — chat, pictures, video or embeddings — and their figures do not compare. Select runs of one kind.",
-    "metric": {
-      "seconds_per_item": "Seconds for one",
-      "seconds_min": "Fastest, seconds",
-      "seconds_max": "Slowest, seconds",
-      "items_per_minute": "Per minute",
-      "items": "Measured",
-      "warmup_seconds": "Warm-up, seconds",
-      "requests_per_second": "Requests a second",
-      "texts_per_second": "Texts a second",
-      "tokens_per_second": "Tokens a second",
-      "seconds_per_request": "Seconds for one request",
-      "requests": "Requests",
-      "texts": "Texts",
-      "tokens": "Tokens",
-      "dimensions": "Vector size",
-      "megapixels_per_second": "Megapixels a second",
-      "seconds_per_step": "Seconds for one step",
-      "clip_seconds": "Clip length, seconds",
-      "clip_frames": "Clip length, frames",
-      "compute_seconds_per_clip_second": "Seconds of work for a second of clip",
-      "frames_per_second": "Frames a second",
-      "node_memory_peak_gb": "Peak node memory, GB",
-      "node_memory_rise_gb": "Node memory rise, GB",
-      "gpu_memory_peak_gb": "Peak GPU memory, GB",
-      "gpu_utilization_mean": "GPU busy, mean %",
-      "gpu_utilization_peak": "GPU busy, peak %",
-      "gpu_power_mean_w": "GPU power, mean W",
-      "gpu_energy_wh_per_item": "GPU energy for one, Wh",
-      "host_samples": "Node readings",
-      "ready_seconds": "Time to ready, seconds",
-      "audio_seconds": "Audio, seconds",
-      "compute_seconds_per_audio_second": "Seconds of work for a second of audio",
-      "first_audio_seconds": "First sound, seconds",
-      "sample_rate": "Sample rate, Hz",
-      "word_error_rate": "Word error rate",
-      "accuracy": "Accuracy",
-      "accuracy_choice": "Accuracy on choices",
-      "accuracy_noul": "Accuracy on yes/no",
-      "accuracy_score": "Accuracy on scores",
-      "brier": "Brier score",
-      "brier_calibrated": "Brier score after fitting",
-      "ece": "Calibration error (ECE)",
-      "ece_calibrated": "Calibration error after fitting",
-      "question_seconds_p50": "One question, seconds (p50)",
-      "question_seconds_p95": "One question, seconds (p95)",
-      "batch_seconds_p50": "A batch, seconds (p50)",
-      "batch_seconds_p95": "A batch, seconds (p95)"
+    "title": "Benchmarks",
+    "newBenchmark": "New benchmark",
+    "count": "{count} benchmarks",
+    "search": "Search benchmarks",
+    "allKinds": "All",
+    "allResults": "All results",
+    "latestOnly": "Latest per model",
+    "empty": "No benchmarks yet",
+    "emptyHint": "Start one on a live run to see how fast it is.",
+    "noMatch": "No benchmark matches",
+    "noMatchHint": "Change the search or the filter.",
+    "nodes": {
+      "one": "{count} node",
+      "other": "{count} nodes"
     },
-    "speechHint": "Phrases are spoken one after another and timed against the length of the speech they make; the first is a warm-up and is not counted, and one more is asked for in the streaming form to time the first sound. Empty fields take the defaults: eight phrases, English and Russian, in the server's first voice.",
-    "transcriptionHint": "A recording the control plane carries (FLEURS, CC BY 4.0) is transcribed one time after another and timed; what was heard is scored against what was said. The first is a warm-up and is not counted.",
-    "phrases": "Phrases",
-    "voice": "Voice",
-    "voiceCloned": "cloned",
-    "language": "Language",
-    "phrase": "Phrase",
-    "phrasePlaceholder": "Two built-in phrases, English and Russian",
-    "transcriptions": "Transcriptions",
-    "recording": "Recording",
-    "recordingEn": "English, 10.8 s",
-    "recordingRu": "Russian, 11.5 s",
-    "api": "API",
-    "apiAuto": "Either, as the engine answers",
-    "colAudioPerRequest": "Audio per request",
-    "colWorkPerAudioSecond": "Work per audio second",
-    "colFirstAudio": "First sound",
-    "colWordErrorRate": "Word error rate",
-    "musicHint": "Songs are made one after another and timed against the length of what came back. A song takes from a dozen seconds to a few minutes; on ACE-Step the first one loads the models and is not counted. Empty fields take the defaults: one 30-second song with a verse and a chorus.",
-    "songs": "Songs",
-    "songSeconds": "Song length, seconds",
-    "songStyle": "Style",
-    "songStylePlaceholder": "An upbeat indie pop song with bright female vocals",
-    "instrumental": "Instrumental, no lyrics",
-    "colPerTrack": "Per track",
-    "colTrackLength": "Track length",
-    "colWorkPerTrackSecond": "Work per track second",
-    "colEnergyTrack": "GPU energy / track",
-    "decisionHint": "Every question the control plane carries (written for it, English and Russian, a third each of choices, yes/no statements and scores) is asked once and scored; temperatures are fitted on a quarter of them to show what calibration would give, without changing the run. Then batches of questions about one state are timed for at least ten seconds. Empty fields take the defaults.",
-    "questionSet": "Questions",
-    "questionSetAll": "English and Russian, 160",
-    "questionSetEn": "English, 80",
-    "questionSetRu": "Russian, 80",
-    "questionBatch": "Questions per batch",
-    "colAccuracy": "Accuracy",
-    "colAccuracyChoice": "Choice",
-    "colAccuracyNoul": "Yes/No",
-    "colAccuracyScore": "Score",
-    "colBrier": "Brier (raw → fitted)",
-    "colEce": "ECE (raw → fitted)",
-    "colQuestionP50": "One question, p50",
-    "colQuestionP95": "One question, p95",
-    "colBatchP50": "Batch, p50",
-    "colQuestionsPerMinute": "Questions / min",
-    "colEnergyQuestion": "GPU energy / question"
+    "measuring": "Measuring",
+    "measuringPercent": "Measuring, {percent}%",
+    "failedRow": "Failed: {reason}",
+    "failedNoReason": "Failed",
+    "nothingRow": "Measured nothing",
+    "selectForCompare": "Select {name} to compare",
+    "compareSelected": "Compare {count}",
+    "clearSelection": "Clear selection",
+    "pickRun": {
+      "title": "New benchmark",
+      "body": "Pick the run to measure. It keeps serving while it is measured.",
+      "none": "No run is live. Start one first, then benchmark it here.",
+      "next": "Continue"
+    },
+    "back": "Benchmarks",
+    "runAgain": "Run again",
+    "openRun": "Open the run",
+    "compareWith": "Compare with",
+    "compareWithNone": "Compare with…",
+    "ranAt": "Measured {when}",
+    "changeFrom": "{change} than the previous one ({when})",
+    "changeFromNeutral": "Previous one: {when}",
+    "noPrevious": "No earlier benchmark of this recipe with the same engine, nodes and settings to compare with.",
+    "viewPrevious": "Open the previous one",
+    "measuredNothing": "This benchmark measured nothing: no request returned a figure. It is not a result, and nothing counts it.",
+    "failedWhy": "It failed: {reason}",
+    "sectionCharts": "How it scales",
+    "sectionTests": "Every test",
+    "sectionNode": "What the node did",
+    "sectionSettings": "Settings used",
+    "sectionChange": "Against the previous one",
+    "sectionRaw": "Raw result",
+    "moreFigures": "More figures",
+    "chartUsers": "Speed against parallel users",
+    "chartUsersX": "Parallel users",
+    "chartUsersUnit": "tok/s",
+    "lineTotal": "All users together",
+    "linePer": "Each user",
+    "chartContext": "First word against prompt length",
+    "chartContextX": "Prompt, tokens",
+    "chartContextUnit": "s",
+    "lineFirst": "First word",
+    "colUsers": "Users",
+    "colPrompt": "Prompt, tokens",
+    "colReply": "Reply, tokens",
+    "colRead": "Reading, tok/s",
+    "colTotal": "Speed, tok/s",
+    "colPeak": "Peak, tok/s",
+    "colFirst": "First word, s",
+    "setting": {
+      "users": "Parallel users",
+      "context_tokens": "Prompt, tokens",
+      "reply_tokens": "Reply, tokens",
+      "engine": "Engine",
+      "nodes": "Nodes",
+      "size": "Size",
+      "steps": "Steps",
+      "seconds": "Length, seconds",
+      "batch_size": "Texts per request",
+      "words": "Words per text",
+      "language": "Language",
+      "api": "API",
+      "min_seconds": "At least, seconds",
+      "latency_requests": "Batches timed",
+      "instrumental": "Instrumental",
+      "num_frames": "Frames",
+      "fps": "Frames a second",
+      "guidance_scale": "Guidance",
+      "tokens": "Counted from"
+    },
+    "tokenCounting": {
+      "token_ids": "The engine's token ids",
+      "usage": "The engine's usage count",
+      "tokenizer": "A local tokenizer",
+      "chunks": "One token per chunk, roughly"
+    },
+    "yes": "Yes",
+    "rawHint": "The tool's own report, as stored.",
+    "direction": {
+      "higher": "Higher is better",
+      "lower": "Lower is better",
+      "neutral": "Neither is better"
+    },
+    "say": {
+      "chat": "{value} tok/s for one user",
+      "chatUsers": "{value} tok/s for {users} users",
+      "image": "{value} s a picture",
+      "imageAt": "{value} s a picture, {size}",
+      "video": "{value} s a clip",
+      "embedding": "{value} texts a second",
+      "speech": "{value} s of work for each second of speech",
+      "transcription": "{value} s of work for each second of audio",
+      "music": "{value} s of work for each second of music",
+      "decision": "{value}% of questions right"
+    },
+    "sayBeside": {
+      "first_token_seconds": "first word in {value} s",
+      "word_error_rate": "{value}% of words wrong",
+      "first_audio_seconds": "first sound in {value} s"
+    },
+    "change": {
+      "faster": "faster",
+      "slower": "slower",
+      "better": "better",
+      "worse": "worse",
+      "same": "about the same"
+    },
+    "compare": {
+      "title": "Compare benchmarks",
+      "need": "Pick at least two benchmarks of one kind to compare.",
+      "base": "Compared with",
+      "baseTag": "base",
+      "figure": "Figure",
+      "differ": "These ran with different settings, so the figures are not like for like:",
+      "noFigures": "These benchmarks share no figure to compare.",
+      "failed": "Could not compare these benchmarks: {error}",
+      "kinds": "These benchmarks measured different kinds of work. Their figures do not compare; pick benchmarks of one kind.",
+      "empty": "One of these measured nothing, so there is nothing to compare."
+    },
+    "preset": {
+      "heading": "What do you want to know?",
+      "quick": {
+        "title": "Quick check",
+        "says": "How fast is it for one person?"
+      },
+      "users": {
+        "title": "Several users",
+        "says": "How does it hold up when several people ask at once?"
+      },
+      "context": {
+        "title": "Long context",
+        "says": "How much slower does a long prompt make it?"
+      }
+    },
+    "contextUnknown": "The recipe does not state a context limit, so a long prompt cannot be sized safely.",
+    "takes": "Up to about {time}, judging by the last benchmark of this recipe.",
+    "takesUnknown": "No earlier benchmark of this recipe to judge the time by.",
+    "advanced": "Advanced",
+    "advancedHint": "What the tool is given. Lists are comma-separated.",
+    "advPrompt": "Prompt sizes, tokens",
+    "advReply": "Reply sizes, tokens",
+    "advDepth": "Context before the prompt, tokens",
+    "advUsers": "Parallel users",
+    "advRuns": "Runs for each test",
+    "advInvalid": "Each list takes whole numbers above zero, separated by commas.",
+    "warnShared": "A benchmark sends real requests to a run other people may be using. They will notice it slow down while it is measured.",
+    "metric": {
+      "single_user_tps": {
+        "label": "Speed for one user",
+        "help": "How many tokens a second it writes when one person is asking."
+      },
+      "base_tps": {
+        "label": "Speed",
+        "help": "Tokens a second at the fewest users measured."
+      },
+      "best_total_tps": {
+        "label": "Best total speed",
+        "help": "The most tokens a second it writes for everyone together, and with how many users."
+      },
+      "prefill_tps": {
+        "label": "Reading speed",
+        "help": "How fast it reads the prompt, in tokens a second."
+      },
+      "first_token_seconds": {
+        "label": "First word",
+        "help": "How long until the first word of the answer appears."
+      },
+      "seconds_per_item": {
+        "label": "Time for one",
+        "help": "How long one picture, clip, phrase, track or question took."
+      },
+      "items_per_minute": {
+        "label": "Per minute",
+        "help": "How many it makes in a minute, one after another."
+      },
+      "megapixels_per_second": {
+        "label": "Pixels a second",
+        "help": "Millions of pixels drawn each second, so sizes can be compared."
+      },
+      "seconds_per_step": {
+        "label": "Time for one step",
+        "help": "How long one denoising step took."
+      },
+      "compute_seconds_per_clip_second": {
+        "label": "Work for a second of clip",
+        "help": "Seconds of work for each second of video made. Under 1 is faster than real time."
+      },
+      "frames_per_second": {
+        "label": "Frames a second",
+        "help": "Video frames made each second."
+      },
+      "compute_seconds_per_audio_second": {
+        "label": "Work for a second of sound",
+        "help": "Seconds of work for each second of sound. Under 1 is faster than real time."
+      },
+      "first_audio_seconds": {
+        "label": "First sound",
+        "help": "How long until the first sound is heard."
+      },
+      "warmup_seconds": {
+        "label": "First request",
+        "help": "The extra time the very first request took while the engine loaded what it needed."
+      },
+      "texts_per_second": {
+        "label": "Texts a second",
+        "help": "How many texts it turns into vectors each second."
+      },
+      "requests_per_second": {
+        "label": "Requests a second",
+        "help": "How many requests it answers each second."
+      },
+      "tokens_per_second": {
+        "label": "Tokens a second",
+        "help": "How many tokens of text it reads each second."
+      },
+      "seconds_per_request": {
+        "label": "Time for a request",
+        "help": "How long one request took."
+      },
+      "word_error_rate": {
+        "label": "Words wrong",
+        "help": "The share of words it heard wrongly."
+      },
+      "accuracy": {
+        "label": "Questions right",
+        "help": "The share of the test questions it answered correctly."
+      },
+      "accuracy_choice": {
+        "label": "Right, multiple choice",
+        "help": "Right answers among the multiple-choice questions."
+      },
+      "accuracy_noul": {
+        "label": "Right, yes or no",
+        "help": "Right answers among the yes or no statements."
+      },
+      "accuracy_score": {
+        "label": "Right, scores",
+        "help": "Right answers among the questions asking for a score."
+      },
+      "brier": {
+        "label": "Brier score",
+        "help": "How far its confidence was from the truth. 0 is perfect."
+      },
+      "brier_calibrated": {
+        "label": "Brier score, fitted",
+        "help": "The same after rescaling its confidence to fit the answers."
+      },
+      "ece": {
+        "label": "Calibration error",
+        "help": "How much its stated confidence differs from how often it is right."
+      },
+      "ece_calibrated": {
+        "label": "Calibration error, fitted",
+        "help": "The same after rescaling its confidence."
+      },
+      "question_seconds_p95": {
+        "label": "Slow question",
+        "help": "How long the slower 1 in 20 questions took."
+      },
+      "batch_seconds_p50": {
+        "label": "A batch, usually",
+        "help": "How long a batch of questions usually took."
+      },
+      "batch_seconds_p95": {
+        "label": "A batch, slow",
+        "help": "How long the slower 1 in 20 batches took."
+      },
+      "gpu_energy_wh_per_item": {
+        "label": "Energy for one",
+        "help": "What the GPU drew to make one item, in watt-hours."
+      },
+      "gpu_power_mean_w": {
+        "label": "GPU power",
+        "help": "The average power the GPU drew while it measured."
+      },
+      "gpu_utilization_mean": {
+        "label": "GPU busy",
+        "help": "How busy the GPU was on average while it measured."
+      },
+      "node_memory_peak_gb": {
+        "label": "Memory, peak",
+        "help": "The most memory the node used at any moment."
+      },
+      "node_memory_rise_gb": {
+        "label": "Memory, added",
+        "help": "How much more memory the node used than before it began."
+      },
+      "gpu_memory_peak_gb": {
+        "label": "GPU memory, peak",
+        "help": "The most memory the GPU held at any moment."
+      },
+      "ready_seconds": {
+        "label": "Time to start",
+        "help": "How long the run took to start answering."
+      }
+    },
+    "atUsers": "Reached with {users} users.",
+    "group": {
+      "speed": "Speed",
+      "wait": "Waiting",
+      "quality": "Quality",
+      "node": "Node"
+    }
   },
   "oci": {
     "noRegistries": "No registries configured",
@@ -1342,7 +1548,6 @@
     "heading": "Runs",
     "tabLive": "Live",
     "tabFinished": "Finished",
-    "tabBenchmarks": "Benchmarks",
     "empty": "No runs yet — deploy a recipe.",
     "emptyHint": "Recipes are on the Deploy page.",
     "noneLive": "Nothing is serving.",
@@ -1351,8 +1556,8 @@
     "noneFinishedHint": "A run you stop stays here, with its logs.",
     "seeAll": "See the runs.",
     "thisNode": "this node",
-    "throughput": "Throughput",
-    "firstToken": "First token",
+    "throughput": "Last benchmark",
+    "firstToken": "First word",
     "serving": "Serving",
     "ended": "Ended",
     "uptime": "up {duration}",
@@ -1384,10 +1589,6 @@
     "noLogs": "No logs yet…",
     "vsBaseline": "vs baseline",
     "compare": "Compare selected",
-    "selected": {
-      "one": "{count} run selected",
-      "other": "{count} runs selected"
-    },
     "head": "head",
     "rank": "rank {rank}",
     "orphanRank": "Rank {rank} could not be confirmed stopped",
@@ -1460,10 +1661,6 @@
       "net_rdma_reg_mr_failed": "RDMA registration",
       "other": "Host event"
     },
-    "secondsPerPicture": "{seconds} s / picture",
-    "secondsPerClip": "{seconds} s / clip",
-    "textsPerSecond": "{texts} texts/s",
-    "secondsPerAudioSecond": "{seconds} s / audio second",
     "speechText": "Here is something surprising about {topic}.",
     "songLyrics": "[verse]\nI heard a story about {topic}\nAnd sang it all the way home",
     "songStyle": "A bright acoustic pop song, warm female vocals, 100 BPM",

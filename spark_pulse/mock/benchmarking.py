@@ -3,6 +3,7 @@
 import json
 import logging
 import random
+import sys
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -98,7 +99,7 @@ def tool_status() -> dict[str, Any]:
     return {
         "available": True,
         "reason": "",
-        "install": "pip install 'spark-pulse[benchmarking]'",
+        "install": f"{sys.executable} -m pip install 'spark-pulse[benchmarking]'",
     }
 
 
@@ -604,7 +605,7 @@ _AUDIO_RESULTS = {
 
 #: What ``params["simulate"]`` can ask of a simulated benchmark, so the page can
 #: be seen in every state it has: the launcher never sends it.
-SIMULATED_ENDINGS = ("failed", "empty")
+SIMULATED_ENDINGS = ("failed", "empty", "measuring")
 
 
 def execute_benchmark(benchmark_id: str) -> None:
@@ -615,6 +616,11 @@ def execute_benchmark(benchmark_id: str) -> None:
                 continue
             params = b.get("params", {})
             deployment_id = b.get("deployment_id", "")
+            if params.get("simulate") == "measuring":
+                # Never finishes: the page that shows progress is seen as it is
+                # a third of the way, and stays there.
+                b["progress"] = {"done": 4, "total": 12}
+                return
             b["completed_at"] = datetime.now(timezone.utc).isoformat()
             ending = params.get("simulate")
             if ending == "failed":

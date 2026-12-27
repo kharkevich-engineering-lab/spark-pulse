@@ -9,6 +9,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { RunsTable } from "@/components/RunsTable";
 import { I18nProvider } from "@/lib/i18n";
+import { benchmark, measuredNothing } from "@/tests/benchmarkFixtures";
 import type { BenchmarkResult, Deployment } from "@/lib/types";
 
 function run(over: Partial<Deployment> = {}): Deployment {
@@ -57,29 +58,33 @@ describe("RunsTable", () => {
     expect(screen.queryByRole("columnheader", { name: "Throughput" })).toBeNull();
   });
 
+  /** The row says the server's headline, with the server's unit. */
+  function measuredWith(key: string, unit: string, value: number, kind: string): BenchmarkResult {
+    return benchmark({
+      view: { kind, headline: { key, value, unit, direction: "higher", group: "speed", beside: [], condition: {} } },
+    } as never);
+  }
+
   it("says texts a second on a measured embedding run", () => {
-    const measured = {
-      benchmark_id: "b1",
-      status: "completed",
-      results: { kind: "embedding", texts_per_second: 212.34 },
-    } as unknown as BenchmarkResult;
+    const measured = measuredWith("texts_per_second", "texts/s", 212.34, "embedding");
     table([run({ status: "running", serves: "embedding" })], new Map([["r1", measured]]));
-    expect(screen.getByText("212.3 texts/s")).toBeInTheDocument();
+    expect(screen.getByText("212 texts/s")).toBeInTheDocument();
   });
 
   /** A picture or clip run was timed, not counted in tokens: the figure says
    *  what one costs, and never borrows the tokens unit. */
   it.each([
-    ["image", "2.1 s / picture"],
-    ["video", "68.0 s / clip"],
-  ])("says seconds for one on a measured %s run", (kind, text) => {
-    const measured = {
-      benchmark_id: "b1",
-      status: "completed",
-      results: { kind, seconds_per_item: kind === "image" ? 2.13 : 68 },
-    } as unknown as BenchmarkResult;
+    ["image", "s", 2.13, "2.13 s"],
+    ["video", "s", 68, "68 s"],
+  ])("says seconds for one on a measured %s run", (kind, unit, value, text) => {
+    const measured = measuredWith("seconds_per_item", unit, value, kind);
     table([run({ status: "running", serves: kind })], new Map([["r1", measured]]));
     expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.queryByText(/tok\/s/)).toBeNull();
+  });
+
+  it("shows no figure for a benchmark that failed or measured nothing", () => {
+    table([run({ status: "running" })], new Map([["r1", measuredNothing()]]));
     expect(screen.queryByText(/tok\/s/)).toBeNull();
   });
 

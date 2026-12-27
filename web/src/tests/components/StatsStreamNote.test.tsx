@@ -3,7 +3,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 import StatsStreamNote from "@/components/StatsStreamNote";
-import { I18nProvider } from "@/lib/i18n";
+import { I18nProvider, loadLanguage } from "@/lib/i18n";
+
+// French is fetched on demand, so a test that renders it has to have it first.
+await loadLanguage("fr");
 
 afterEach(() => localStorage.clear());
 

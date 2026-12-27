@@ -335,6 +335,22 @@ class TestExecuteBenchmark:
         assert benchmark_figures.state_of(updated) == "nothing"
         assert benchmarking.get_latest_by_recipe() == {}
 
+    def test_a_simulated_one_can_stay_measuring_a_third_of_the_way(
+        self, monkeypatch, _bench_path
+    ):
+        """So the page that draws progress can be seen drawing it."""
+        from spark_pulse.tools import benchmarking
+
+        record = benchmarking.create_benchmark(
+            "dep-1", recipe_id="r", params={"simulate": "measuring"}
+        )
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        updated = benchmarking.get_benchmark(record["benchmark_id"])
+        assert updated["status"] == "running"
+        assert benchmark_figures.state_of(updated) == "measuring"
+        assert benchmark_figures.progress_of(updated) == {"done": 4, "total": 12}
+
     def test_a_chat_benchmark_completes_in_simulation_without_the_tool(
         self, monkeypatch, _bench_path
     ):

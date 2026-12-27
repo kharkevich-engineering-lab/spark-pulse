@@ -2683,8 +2683,10 @@ def _run_music(record: dict, params: dict) -> dict:
     }
 
 
-#: What an operator runs to get the tool, said everywhere it is missing.
-INSTALL_COMMAND = "pip install 'spark-pulse[benchmarking]'"
+#: What an operator runs to get the tool, said everywhere it is missing. It
+#: names the interpreter that is running the control plane: a bare ``pip`` is
+#: refused on DGX OS, and may belong to another Python than this one.
+INSTALL_COMMAND = f"{sys.executable} -m pip install 'spark-pulse[benchmarking]'"
 
 
 def tool_status() -> dict[str, Any]:
@@ -2720,8 +2722,7 @@ def _run_llama_benchy(record: dict, params: dict) -> dict:
         import llama_benchy  # noqa: F401,PLC0415
     except ImportError:
         raise RuntimeError(
-            "llama-benchy is not installed. Install it with: "
-            "pip install spark-pulse[benchmarking]"
+            f"llama-benchy is not installed. Install it with: {INSTALL_COMMAND}"
         ) from None
     from spark_pulse import tools  # noqa: PLC0415 — the switched package
 

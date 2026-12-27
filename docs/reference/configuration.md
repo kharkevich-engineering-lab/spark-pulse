@@ -34,7 +34,7 @@ In HA mode (PostgreSQL plus a cluster key) settings and secrets are shared state
 | Key | Default | What it does |
 |---|---|---|
 | `cluster_enabled` | `false` | Forces recipes marked `cluster_only` on the Recipes page. They are offered anyway once a second node is enrolled, so this is an override for a cluster still being built. |
-| `benchmarking_enabled` | `false` | Shows the Benchmarks tab of Runs, and the Benchmark action on a live run. |
+| `benchmarking_enabled` | `false` | Shows the Benchmarks page, and the Benchmark action on a live run. |
 
 ## Control plane
 
