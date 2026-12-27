@@ -33,3 +33,23 @@ def test_a_missing_llama_benchy_is_reported_with_the_install_command(monkeypatch
 def test_simulation_is_never_missing_it():
     mock = importlib.import_module("spark_pulse.mock.benchmarking")
     assert mock.tool_status()["available"] is True
+
+
+def test_an_install_made_by_uv_is_told_to_use_uv(monkeypatch, tmp_path):
+    real = importlib.import_module("spark_pulse.tools.benchmarking")
+    driver = {"found": None}
+    monkeypatch.setattr(real.importlib.util, "find_spec", lambda name: driver["found"])
+    # No receipt: an ordinary environment, which has pip.
+    assert real._install_command(str(tmp_path)).startswith(sys.executable)
+
+    (tmp_path / "uv-receipt.toml").write_text("[tool]\n")
+    assert (
+        real._install_command(str(tmp_path))
+        == "uv tool install 'spark-pulse[benchmarking]'"
+    )
+    # uv replaces the extras, so the driver an HA replica needs is kept.
+    driver["found"] = object()
+    assert (
+        real._install_command(str(tmp_path))
+        == "uv tool install 'spark-pulse[benchmarking,postgres]'"
+    )
