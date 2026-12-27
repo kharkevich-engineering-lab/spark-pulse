@@ -303,8 +303,11 @@ tr:last-child > * {
   color: var(--muted);
   text-decoration: none;
 }
-.foot a:hover {
+.foot a:hover,
+.foot a:focus-visible {
   color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 @media (prefers-reduced-motion: reduce) {
   html {
@@ -423,4 +426,18 @@ tr:last-child > * {
 
 p {
   text-wrap: pretty;
+}
+
+/* Wide enough: the install step on the left, the other two stacked beside it. */
+@media (min-width: 900px) {
+  .steps {
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    grid-template-rows: 1fr 1fr;
+  }
+  .steps li:first-child {
+    grid-row: 1 / span 2;
+  }
+  .steps .copyblock {
+    max-width: none;
+  }
 }

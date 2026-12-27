@@ -58,6 +58,7 @@ export function remarkMermaid() {
           border: "var(--sp-diagram-border)",
           font: "Inter",
           transparent: true,
+          padding: 16,
         });
       } catch (error) {
         throw new Error(`${file.path}: a mermaid diagram does not render: ${error.message}`);
@@ -65,13 +66,23 @@ export function remarkMermaid() {
       // The renderer asks Google Fonts for its font in a CSS @import. The site
       // loads nothing from outside: Inter is already self-hosted.
       svg = svg.replace(/@import url\([^)]*\);?/g, "");
+      // A diagram shrinks to its column while its text stays readable;
+      // below that it keeps that width and the box scrolls instead.
+      const width = Number(svg.match(/<svg[^>]*\swidth="([\d.]+)"/)?.[1]);
+      const sizes = [...svg.matchAll(/font-size="([\d.]+)"/g)].map((m) => Number(m[1]));
+      // Node labels stay at 11px or more, the smallest text (edge labels) at 10.
+      const scale = sizes.length ? Math.min(1, Math.max(11 / Math.max(...sizes), 10 / Math.min(...sizes))) : 1;
+      const style =
+        width > 0
+          ? `--w:${Math.round(width)}px;--minw:${Math.round(width * scale)}px`
+          : undefined;
       const fragment = fromHtml(svg, { fragment: true });
       parent.children[index] = {
         type: "paragraph",
         children: [],
         data: {
           hName: "div",
-          hProperties: { className: ["diagram"] },
+          hProperties: { className: ["diagram"], ...(style ? { style } : {}) },
           hChildren: fragment.children,
         },
       };

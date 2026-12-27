@@ -137,8 +137,25 @@ starlight-lang-select select {
 .diagram svg {
   display: block;
   margin-inline: auto;
-  max-width: none;
+  width: 100%;
+  max-width: var(--w, none);
+  min-width: var(--minw, 0);
   height: auto;
+}
+/* A diagram that still does not fit says so. */
+.diagram[data-scrolls] {
+  position: relative;
+  padding-bottom: 2rem;
+}
+.diagram[data-scrolls]::after {
+  content: "Scroll sideways to see all of it";
+  position: sticky;
+  inset-inline-start: 0;
+  display: block;
+  width: max-content;
+  margin-top: 0.75rem;
+  color: var(--muted);
+  font-size: 0.75rem;
 }
 .diagram svg text {
   font-family: var(--font-sans);

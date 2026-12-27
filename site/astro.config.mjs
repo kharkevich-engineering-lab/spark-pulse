@@ -49,6 +49,13 @@ export default defineConfig({
       customCss: ["./src/styles/starlight.css"],
       components: { Footer: "./src/components/Footer.astro" },
       head: [
+        {
+          // Marks a diagram wider than its box so it can say it scrolls and be
+          // reached with the keyboard.
+          tag: "script",
+          content:
+            'addEventListener("DOMContentLoaded",function(){var m=function(){document.querySelectorAll(".diagram").forEach(function(d){var s=d.scrollWidth>d.clientWidth+1;d.toggleAttribute("data-scrolls",s);if(s){d.tabIndex=0;d.setAttribute("role","region");d.setAttribute("aria-label","Diagram, scrolls sideways")}else{d.removeAttribute("tabindex");d.removeAttribute("role");d.removeAttribute("aria-label")}})};m();addEventListener("resize",m)})',
+        },
         { tag: "meta", attrs: { property: "og:image", content: `${SITE}${BASE === "/" ? "" : BASE}/og.png` } },
         { tag: "meta", attrs: { property: "og:image:width", content: "1200" } },
         { tag: "meta", attrs: { property: "og:image:height", content: "630" } },
