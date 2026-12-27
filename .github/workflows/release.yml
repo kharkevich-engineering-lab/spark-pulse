@@ -42,28 +42,28 @@ jobs:
       published: ${{ steps.next.outputs.new_release_published }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
       - name: Dry-run semantic-release
         id: next
-        uses: cycjimmy/semantic-release-action@v6
+        uses: cycjimmy/semantic-release-action@b12c8f6015dc215fe37bc154d4ad456dd3833c90 # v6
         with:
           dry_run: true
           # The same plugins as the real run below: .releaserc names them,
           # and semantic-release loads every plugin before it decides
-          # anything, dry run or not. A dry run runs no prepareCmd, so
-          # release.sh never executes here; @semantic-release/exec is only
-          # needed so the config resolves.
+          # anything, dry run or not. Versions are pinned: the release job
+          # holds the token that pushes the tag, so what it loads is chosen
+          # here, not by whatever is newest on the day.
+          semantic_version: 26.0.3
           extra_plugins: |
-            @semantic-release/commit-analyzer
-            @semantic-release/release-notes-generator
-            @semantic-release/exec
-            @semantic-release/github
+            @semantic-release/commit-analyzer@14.0.0
+            @semantic-release/release-notes-generator@15.0.1
+            @semantic-release/github@13.0.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -98,9 +98,9 @@ jobs:
       attestations: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Cache the agent build
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .agent-build-cache
           key: agent-release-${{ matrix.target }}-${{ hashFiles('agent/Cargo.lock') }}
@@ -136,7 +136,7 @@ jobs:
             x86_64-*) file "$binary" | grep -q "x86-64" ;;
           esac
       - name: Upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: agent-${{ matrix.target }}
           path: spark_pulse/agent/bin/spark-pulse-agent-${{ matrix.target }}
@@ -176,10 +176,11 @@ jobs:
             exit 1
           fi
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: 1.100.1
           targets: aarch64-apple-darwin
       - name: Install protoc
         run: brew install protobuf
@@ -235,7 +236,7 @@ jobs:
         with:
           subject-path: ${{ env.BINARY }}
       - name: Upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: agent-aarch64-apple-darwin
           path: ${{ env.BINARY }}
@@ -273,7 +274,7 @@ jobs:
       # One Apple did not accept is not shipped.
       - name: Upload the helper
         if: steps.mac-helper.outcome == 'success' && (env.HAS_SIGNING != 'true' || steps.mac-helper-notary.outcome == 'success')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: spark-pulse-helper-aarch64-apple-darwin
           path: |
@@ -306,10 +307,10 @@ jobs:
       attestations: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       # The helper's BPF object (#255): compiled here, embedded by build.rs.
       - name: Install Rust (pinned nightly, for the BPF programs only)
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: nightly-2026-12-07
           components: rust-src
@@ -335,11 +336,11 @@ jobs:
       # under the pinned stable toolchain (RUST_TOOLCHAIN, 1.100.1), never the
       # nightly above; the host default is pinned stable too.
       - name: Install Rust (the pinned stable the helper builds with)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.1
       - name: Cache the helper build
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .helper-build-cache
           key: helper-release-${{ matrix.target }}-${{ hashFiles('helper/Cargo.lock') }}
@@ -359,7 +360,7 @@ jobs:
         with:
           subject-path: spark_pulse/agent/bin/spark-pulse-helper-${{ matrix.target }}
       - name: Upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: spark-pulse-helper-${{ matrix.target }}
           path: |
@@ -367,25 +368,24 @@ jobs:
             spark_pulse/agent/bin/spark-pulse-helper-${{ matrix.target }}.version
           if-no-files-found: error
 
-  release:
-    name: Release
-    needs: [agent, agent-macos, helper]
+  # The wheel, built where nothing can publish: `contents: read`, no OIDC
+  # token, no environment. It receives the binaries the build jobs attested
+  # and hands the result to `release` as an artifact.
+  wheel:
+    name: Build the wheel
+    needs: [version, agent, agent-macos, helper]
     # `helper` may fail without stopping a release; the agents may not.
-    if: ${{ !cancelled() && needs.agent.result == 'success' && needs.agent-macos.result == 'success' }}
+    if: ${{ !cancelled() && needs.version.outputs.published == 'true' && needs.agent.result == 'success' && needs.agent-macos.result == 'success' }}
     runs-on: ubuntu-latest
-    environment:
-      name: PyPI
-      url: https://pypi.org/project/spark-pulse/
     permissions:
-      contents: write
-      id-token: write
+      contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 0
+          persist-credentials: false
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
       # Into the package tree, where `pyproject.toml`'s package-data picks them
@@ -393,13 +393,13 @@ jobs:
       # failure is otherwise silent until an operator installs the release and
       # the control plane will not boot.
       - name: Collect the agent binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: agent-*
           merge-multiple: true
           path: spark_pulse/agent/bin
       - name: Collect the helper binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: spark-pulse-helper-*
           merge-multiple: true
@@ -429,17 +429,62 @@ jobs:
           test -f spark_pulse/agent/bin/spark-pulse-agent-aarch64-unknown-linux-musl
           test -f spark_pulse/agent/bin/spark-pulse-agent-x86_64-unknown-linux-musl
           test -f spark_pulse/agent/bin/spark-pulse-agent-aarch64-apple-darwin
+      - name: Build the frontend and the wheel
+        run: bash scripts/release.sh "${{ needs.version.outputs.version }}"
+      - name: Upload the wheel
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: [version, wheel]
+    if: ${{ !cancelled() && needs.wheel.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: PyPI
+      url: https://pypi.org/project/spark-pulse/
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      # The wheel was built by the `wheel` job, which holds no publish or
+      # write rights. This job only tags and uploads it; semantic-release
+      # runs no build command (.releaserc.json).
+      - name: Collect the wheel
+        uses: actions/download-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist
+          path: dist
+      - name: Check the wheel is the version being released
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          ls dist
+          test -n "$VERSION"
+          ls dist/*-"$VERSION"-*.whl dist/*-"$VERSION".tar.gz
       - name: Run semantic-release
         id: release
-        uses: cycjimmy/semantic-release-action@v6
+        uses: cycjimmy/semantic-release-action@b12c8f6015dc215fe37bc154d4ad456dd3833c90 # v6
         with:
+          semantic_version: 26.0.3
           extra_plugins: |
-            @semantic-release/commit-analyzer
-            @semantic-release/release-notes-generator
-            @semantic-release/exec
-            @semantic-release/github
+            @semantic-release/commit-analyzer@14.0.0
+            @semantic-release/release-notes-generator@15.0.1
+            @semantic-release/github@13.0.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish to PyPI
         if: steps.release.outputs.new_release_published == 'true'
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
