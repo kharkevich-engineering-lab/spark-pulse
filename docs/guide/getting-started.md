@@ -13,7 +13,7 @@ By the end of this page a model is running and has answered you. Start with [sim
 | Linux PC or workstation with an NVIDIA GPU (`linux/amd64`) | vLLM, SGLang and llama.cpp (their `default` builds) |
 | Apple silicon Mac (`darwin/arm64`) | llama.cpp, MLX, and Apple's own model on macOS 27 |
 
-- **Python 3.10 or newer** on the machine that runs the control plane. `spark-pulse install` makes a systemd service, so it works on Linux only, and the control plane has been run only on Linux (a Spark or a PC). A Mac [joins as a node](joining.md) of that control plane and runs its engines directly, with no containers.
+- **Python 3.10 or newer** on the machine that runs the control plane. `spark-pulse install` makes a systemd service, so that machine is a Spark or a Linux PC. A Mac [joins as a node](joining.md) and runs its engines directly, with no containers.
 - **On Linux, Docker or Podman with the NVIDIA Container Toolkit**, usable by the user Spark Pulse runs as. (Podman 6.2.0 cannot start a GPU engine when rootless; 6.2.1 can.)
 - **Network access** the first time, for the engine index, the engine image and the model.
 
