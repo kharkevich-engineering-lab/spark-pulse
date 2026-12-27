@@ -1250,5 +1250,8 @@ describe("SSE streams", () => {
 
     emit(created[0], "gap", "{}");
     expect(seen).toEqual([["gap", {}]]);
+
+    emit(created[0], "gap", JSON.stringify({ reason: "repeated" }));
+    expect(seen[1]).toEqual(["gap", { reason: "repeated" }]);
   });
 });

@@ -253,7 +253,7 @@ export function connectLogStream(deploymentId: string, onMessage: (event: string
   es.addEventListener("status", (e: MessageEvent) => { const d = parse(e.data); if (d !== null) onMessage("status", d); });
   es.addEventListener("error", (e: MessageEvent) => { const d = parse(e.data); if (d !== null) onMessage("error", d); });
   // More was written between two polls than one read holds: lines are missing here.
-  es.addEventListener("gap", () => onMessage("gap", {}));
+  es.addEventListener("gap", (e: MessageEvent) => onMessage("gap", parse(e.data) ?? {}));
   // The server has said there will be nothing more. Closing here is not
   // tidiness: `EventSource` reconnects by itself whenever the connection ends,
   // and the reconnected stream replays the log from the top — which appended

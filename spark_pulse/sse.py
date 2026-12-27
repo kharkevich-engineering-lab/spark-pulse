@@ -36,20 +36,44 @@ def new_log_lines(previous: list[str], current: list[str]) -> tuple[list[str], b
     already sent. A count cannot say that once the window is full, because the
     number of lines in it stops changing.
 
-    Returns the new lines and whether there was no overlap at all: more lines
-    were written between two polls than the window holds (or the log was
-    cleared), so some were never seen and the caller says so.
+    Returns the new lines and, when they cannot be trusted, why:
+
+    * ``"missed"``: the read is a full window and shares nothing with the
+      last one, so more was written between two polls than a read holds and
+      some lines were never seen. A short read with nothing in common is a log
+      that started over (a restarted container, a cleared log): it is sent
+      whole, with no claim that anything was lost.
+    * ``"repeated"``: a full window that equals the last one, made of lines
+      that repeat with a period (a progress dot, a heartbeat). New lines of the
+      same text would slide in without changing the window at all, so "nothing
+      new" cannot be told from "as many new as the window holds". The docker
+      read carries no timestamps to settle it, so it is said, not guessed.
     """
     if not previous:
-        return current, False
+        return current, None
     for shift in range(len(previous)):
         size = len(previous) - shift
         if size > len(current):
             continue
         if previous[shift] == current[0] and previous[shift:] == current[:size]:
-            return current[size:], False
-    # Nothing in common. An empty read is a log that was cleared, not a gap.
-    return current, bool(current)
+            if (
+                shift == 0
+                and len(previous) >= LOG_WINDOW
+                and current == previous
+                and _repeats(previous)
+            ):
+                return [], "repeated"
+            return current[size:], None
+    # Nothing in common. An empty read is a log that was cleared.
+    if len(current) >= LOG_WINDOW:
+        return current, "missed"
+    return current, None
+
+
+def _repeats(lines: list[str]) -> bool:
+    """Whether the lines are their own shift: the same text recurring on a period."""
+    count = len(lines)
+    return any(lines[period:] == lines[: count - period] for period in range(1, count))
 
 
 async def metrics_generator() -> AsyncGenerator[str, None]:
@@ -97,6 +121,7 @@ async def _native_log_generator(deployment_id: str) -> AsyncGenerator[str, None]
     tail is a diff against what was already sent rather than a file offset.
     """
     previous: list[str] = []
+    window_repeats = False
     last_status: str | None = None
     while True:
         # Both calls below reach docker, and over SSH for a remote node.
@@ -105,10 +130,18 @@ async def _native_log_generator(deployment_id: str) -> AsyncGenerator[str, None]
         )
         lines = [line for line in text.splitlines() if line]
         fresh, gap = new_log_lines(previous, lines)
-        if gap:
-            # More was written between two polls than one read holds. Say so
-            # rather than let the lines either side read as consecutive.
-            yield "event: gap\ndata: {}\n\n"
+        if gap == "repeated":
+            # Say it once for as long as the window stays the same, not every
+            # two seconds.
+            if not window_repeats:
+                window_repeats = True
+                yield _frame({"reason": gap}, "gap")
+        else:
+            window_repeats = False
+            if gap:
+                # More was written between two polls than one read holds. Say
+                # so rather than let the lines either side read as consecutive.
+                yield _frame({"reason": gap}, "gap")
         for line in fresh:
             yield _frame({"text": line}, "log")
         if lines or not previous:

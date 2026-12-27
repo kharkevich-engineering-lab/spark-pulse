@@ -2048,6 +2048,11 @@
   },
   "streams": {
     "logGap": "Des lignes n'ont pas été lues : il en a été écrit plus qu'une lecture n'en contient.",
-    "readingsStale": "Les mesures en direct se sont arrêtées. Ce sont les dernières reçues."
+    "readingsStale": "Les mesures en direct se sont arrêtées. Ce sont les dernières reçues.",
+    "logRepeated": "Les dernières lignes se répètent : de nouvelles peuvent s'y cacher.",
+    "serverError": "Le flux a signalé : {message}",
+    "lost": "La connexion en direct a été perdue. Dernière mise à jour : {time}.",
+    "reconnecting": "Reconnexion au flux en direct.",
+    "refused": "Le serveur a refusé la connexion en direct."
   }
 }

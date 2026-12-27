@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchMemory } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import { usePageVisible } from "@/hooks/usePageVisible";
 import { useSSEConnection } from "@/hooks/useSSEConnection";
 import { SSEConnectionState } from "@/lib/operations";
 import type { MemoryResponse, NodeStats } from "@/lib/types";
@@ -22,6 +23,12 @@ export const STALE_AFTER_MS = 15000;
 /** `error` here is the server's own frame; `metrics` is the reading. */
 const STREAM_EVENTS = ["metrics", "error"] as const;
 
+export type StreamProblem =
+  | { code: "server"; message: string }
+  | { code: "refused" }
+  | { code: "lost"; at: string }
+  | { code: "reconnecting" };
+
 export interface UseNodeStatsResult {
   nodes: NodeStats[];
   loading: boolean;
@@ -29,9 +36,10 @@ export interface UseNodeStatsResult {
   error: string | null;
   /** The readings on screen are old: no frame for about 15 s. */
   stale: boolean;
-  /** Why the stream is not delivering (a refused connection, an error frame),
-   *  while the last readings stay on screen. */
-  streamError: string | null;
+  /** Why the stream is not delivering, while the last readings stay on
+   *  screen. A code the page words in the operator's language; only an error
+   *  frame carries the server's own text, as `message`. */
+  streamError: StreamProblem | null;
   /** Ask every node again, now — after a kill, say — rather than at the next frame. */
   refresh: () => void;
 }
@@ -41,6 +49,7 @@ export function useNodeStats(): UseNodeStatsResult {
   const [live, setLive] = useState<MemoryResponse | null>(null);
   const [stale, setStale] = useState(false);
   const [frameError, setFrameError] = useState<string | null>(null);
+  const visible = usePageVisible();
 
   /** Counts every reading that took over the screen and every refresh that
    *  started, so an answer that lost the race to a newer one is dropped. */
@@ -53,12 +62,15 @@ export function useNodeStats(): UseNodeStatsResult {
     if (staleTimer.current) clearTimeout(staleTimer.current);
     staleTimer.current = setTimeout(() => setStale(true), STALE_AFTER_MS);
   }, []);
+  // A hidden tab holds no stream, so silence there says nothing about the
+  // readings: the clock stops, and starts again when the tab is looked at
+  // (the stream reopens and reads again, so a reading is on its way).
   useEffect(() => {
-    fresh();
+    if (visible) fresh();
     return () => {
       if (staleTimer.current) clearTimeout(staleTimer.current);
     };
-  }, [fresh]);
+  }, [fresh, visible]);
 
   const onFrame = useCallback(
     (event: string, payload: unknown) => {
@@ -97,10 +109,13 @@ export function useNodeStats(): UseNodeStatsResult {
     onResume: read,
   });
 
-  const connectionError =
-    connection.state === SSEConnectionState.DISCONNECTED || connection.state === SSEConnectionState.RECONNECTING
-      ? (connection.error ?? null)
-      : null;
+  const connectionProblem = (): StreamProblem | null => {
+    if (connection.state === SSEConnectionState.RECONNECTING) return { code: "reconnecting" };
+    if (connection.state !== SSEConnectionState.DISCONNECTED) return null;
+    return connection.last_connected_at
+      ? { code: "lost", at: new Date(connection.last_connected_at).toLocaleTimeString() }
+      : { code: "refused" };
+  };
 
   const current = live ?? data;
   return {
@@ -108,7 +123,7 @@ export function useNodeStats(): UseNodeStatsResult {
     loading: loading && !current,
     error: current ? null : error,
     stale,
-    streamError: frameError ?? (stale ? connectionError : null),
+    streamError: frameError ? { code: "server", message: frameError } : stale ? connectionProblem() : null,
     refresh: read,
   };
 }

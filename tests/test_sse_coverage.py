@@ -665,9 +665,36 @@ class TestLogFollowsPastTheWindow:
         assert [p["text"] for e, p in frames if e == "log"] == ["a", "b", "c"]
 
     def test_overlap_is_found_by_content(self):
-        assert sse.new_log_lines(["a", "b", "c"], ["b", "c", "d"]) == (["d"], False)
-        assert sse.new_log_lines(["a", "b"], ["x", "y"]) == (["x", "y"], True)
-        assert sse.new_log_lines(["a"], []) == ([], False)
+        assert sse.new_log_lines(["a", "b", "c"], ["b", "c", "d"]) == (["d"], None)
+        assert sse.new_log_lines(["a"], []) == ([], None)
+
+    def test_a_short_read_with_nothing_in_common_is_a_restarted_log(self):
+        # No claim that lines were lost: the log started over, so all of it is new.
+        assert sse.new_log_lines(["a", "b"], ["x", "y"]) == (["x", "y"], None)
+
+    def test_a_full_read_with_nothing_in_common_is_a_miss(self):
+        full = [f"x{i}" for i in range(sse.LOG_WINDOW)]
+        assert sse.new_log_lines(["a", "b"], full) == (full, "missed")
+
+    def test_a_full_window_of_one_line_cannot_say_whether_anything_is_new(self):
+        same = ["tick"] * sse.LOG_WINDOW
+        assert sse.new_log_lines(same, list(same)) == ([], "repeated")
+        # A window that does not repeat is simply unchanged.
+        distinct = [f"l{i}" for i in range(sse.LOG_WINDOW)]
+        assert sse.new_log_lines(distinct, list(distinct)) == ([], None)
+
+    async def test_the_repeated_window_is_said_once_not_every_poll(
+        self, sleeps, dispatch
+    ):
+        same = "\n".join(["tick"] * sse.LOG_WINDOW)
+        dispatch["deployments"] = [{"id": "d1"}]
+        dispatch["logs"] = [same, same, same, same]
+        dispatch["records"] = [{"status": "running"}] * 3 + [{"status": "stopped"}]
+
+        frames = [parse(f) for f in await drain(sse.log_generator("d1"), limit=5000)]
+
+        gaps = [p for e, p in frames if e == "gap"]
+        assert gaps == [{"reason": "repeated"}]
 
 
 # ── Subscribers ──────────────────────────────────────────────────────────────

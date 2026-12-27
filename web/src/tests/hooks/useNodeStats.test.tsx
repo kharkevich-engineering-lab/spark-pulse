@@ -10,7 +10,7 @@ import type { MemoryResponse } from "@/lib/types";
 
 let push: (event: string, payload: unknown) => void = () => {};
 let resume: (() => void) | undefined;
-let connection: { state: string; reconnect_attempts: number; error?: string } = {
+let connection: { state: string; reconnect_attempts: number; error?: string; last_connected_at?: string } = {
   state: "connected",
   reconnect_attempts: 0,
 };
@@ -67,11 +67,58 @@ describe("useNodeStats", () => {
     await waitFor(() => expect(names(result.current)).toEqual(["mount"]));
 
     act(() => push("error", { message: "nvidia-smi failed" }));
-    expect(result.current.streamError).toBe("nvidia-smi failed");
+    expect(result.current.streamError).toEqual({ code: "server", message: "nvidia-smi failed" });
     expect(names(result.current)).toEqual(["mount"]);
 
     act(() => push("metrics", reading("ok")));
     expect(result.current.streamError).toBeNull();
+  });
+
+  it("gives a code, not English, for a stream that is down while the readings are stale", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(fetchMemory).mockResolvedValue(reading("mount"));
+      connection = { state: "disconnected", reconnect_attempts: 0, error: "Connection refused by the server." };
+      const { result, rerender } = renderHook(() => useNodeStats());
+      await act(async () => {});
+      act(() => void vi.advanceTimersByTime(16000));
+      expect(result.current.streamError).toEqual({ code: "refused" });
+
+      connection = { state: "disconnected", reconnect_attempts: 0, last_connected_at: "2026-01-01T10:00:00Z" };
+      rerender();
+      expect(result.current.streamError).toMatchObject({ code: "lost" });
+
+      connection = { state: "reconnecting", reconnect_attempts: 1, error: "Reconnecting... (1/5)" };
+      rerender();
+      expect(result.current.streamError).toEqual({ code: "reconnecting" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not call the readings stale while the tab is hidden, and starts the clock again when it is seen", async () => {
+    vi.useFakeTimers();
+    const state = vi.spyOn(document, "visibilityState", "get");
+    try {
+      vi.mocked(fetchMemory).mockResolvedValue(reading("mount"));
+      const { result } = renderHook(() => useNodeStats());
+      await act(async () => {});
+
+      state.mockReturnValue("hidden");
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+      act(() => void vi.advanceTimersByTime(60000));
+      expect(result.current.stale).toBe(false);
+
+      state.mockReturnValue("visible");
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+      act(() => void vi.advanceTimersByTime(14000));
+      expect(result.current.stale).toBe(false);
+      act(() => void vi.advanceTimersByTime(2000));
+      expect(result.current.stale).toBe(true);
+    } finally {
+      state.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("reads again when the stream comes back, and the answer wins over an older frame", async () => {

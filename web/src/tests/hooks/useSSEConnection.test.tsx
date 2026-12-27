@@ -585,6 +585,32 @@ describe("useSSEConnection, after a failure", () => {
     expect(opened.length).toBeLessThanOrEqual(2);
   });
 
+  it("is not held off by the browser's own errors while a retry is waiting", () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() =>
+      useSSEConnection("/sse/x", vi.fn(), { maxRetries: 2, retryDelayMs: 4000 }),
+    );
+    act(() => latest().open());
+    const first = latest();
+
+    // The browser keeps raising `error` every 3 s for attempts of its own.
+    // Each one used to push our 4 s retry back, so it never came.
+    act(() => first.drop());
+    for (let i = 0; i < 2; i++) {
+      act(() => void vi.advanceTimersByTime(3000));
+      act(() => first.drop());
+    }
+    expect(FakeEventSource.instances.length).toBeGreaterThan(1);
+
+    // And the budget runs out: a stream that keeps failing is said to be lost.
+    for (let i = 0; i < 6; i++) {
+      act(() => void vi.advanceTimersByTime(3000));
+      act(() => latest().drop());
+    }
+    expect(result.current.state).toBe(SSEConnectionState.DISCONNECTED);
+    expect(result.current.error).toContain("Connection lost");
+  });
+
   it("answers a resync marker with a re-read instead of delivering it", () => {
     const onResume = vi.fn();
     const onMessage = vi.fn();

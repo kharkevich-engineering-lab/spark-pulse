@@ -268,6 +268,8 @@ export default function RunDetailPage() {
    *  reopen the stream. */
   const gapNote = useRef("");
   gapNote.current = t("streams.logGap");
+  const repeatNote = useRef("");
+  repeatNote.current = t("streams.logRepeated");
   useEffect(() => {
     endedRef.current = null;
     setLogs([]);
@@ -285,8 +287,10 @@ export default function RunDetailPage() {
         first = false;
         setLogs((prev) => fresh ? [(data as { text: string }).text] : [...prev.slice(-(LOG_LINES - 1)), (data as { text: string }).text]);
       } else if (event === "gap") {
-        // Lines went by between two polls of the log; mark where.
-        setLogs((prev) => [...prev.slice(-(LOG_LINES - 1)), `… ${gapNote.current}`]);
+        // Lines went by between two polls of the log, or a window of one
+        // repeating line hides whether new ones arrived; mark where.
+        const note = (data as { reason?: string }).reason === "repeated" ? repeatNote.current : gapNote.current;
+        setLogs((prev) => [...prev.slice(-(LOG_LINES - 1)), `… ${note}`]);
       } else if (event === "status") {
         refetch();
         loadDetail(id);

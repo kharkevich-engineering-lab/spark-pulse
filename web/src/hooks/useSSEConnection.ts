@@ -150,7 +150,12 @@ export function useSSEConnection(
 
   const scheduleReconnect = useCallback(
     (attempt: number) => {
-      if (!isMountedRef.current) return;
+      // One pending retry at a time, and a pending one is left alone. The
+      // browser raises `error` again every few seconds for attempts of its
+      // own; re-arming the timer on each pushed the retry back every time, so
+      // the budget never ran out and the stream never said it was lost. Only
+      // `connect()` cancels the timer, because that is the retry itself.
+      if (!isMountedRef.current || reconnectTimerRef.current) return;
 
       const delay = Math.min(
         mergedOptions.retryDelayMs * Math.pow(2, attempt - 1),
@@ -163,10 +168,6 @@ export function useSSEConnection(
         error: `Reconnecting... (${attempt}/${mergedOptions.maxRetries})`,
       });
 
-      // One pending retry at a time. The browser raises `error` again for
-      // every attempt of its own, and each one started a timer of ours on top
-      // of the last, so a single drop opened several streams.
-      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = setTimeout(() => {
         reconnectTimerRef.current = null;
         retryCountRef.current = attempt;
