@@ -13,6 +13,9 @@ from spark_pulse.mock import models as mock_models
 @pytest.fixture
 def client(monkeypatch):
     """Serve the router from the mock model tools regardless of SIMULATION_MODE."""
+    from spark_pulse.mock import docker as mock_docker
+
+    mock_docker.reset_mock()  # a container left by another file is adopted as a run
     monkeypatch.setattr(tools, "models", mock_models)
     mock_models._deleted.clear()
     mock_models._jobs.clear()
@@ -242,7 +245,7 @@ class TestDistribution:
 class TestDelete:
     def test_delete(self, client):
         response = client.delete("/api/models/openai/gpt-oss-120b")
-        assert response.status_code == 200
+        assert response.status_code == 200, response.text
         assert response.json()["deleted"] == "openai/gpt-oss-120b"
         assert client.get("/api/models/openai/gpt-oss-120b").status_code == 404
 
@@ -256,6 +259,23 @@ class TestDelete:
         response = client.delete("/api/models/openai/gpt-oss-120b")
         assert response.status_code == 409
         assert "in use" in response.json()["detail"]
+
+    def test_delete_of_a_model_under_a_copy_conflicts(self, client):
+        from spark_pulse.tools import repo_locks
+
+        with repo_locks.repo_lock("openai/gpt-oss-120b"):
+            response = client.delete("/api/models/openai/gpt-oss-120b")
+        assert response.status_code == 409
+        assert "being copied" in response.json()["detail"]
+
+    def test_a_sync_of_a_model_under_a_copy_conflicts_not_bad_request(self, client):
+        from spark_pulse.tools import repo_locks
+
+        with repo_locks.repo_lock("openai/gpt-oss-120b"):
+            response = client.post(
+                "/api/models/openai/gpt-oss-120b/sync", json={"nodes": ["n1"]}
+            )
+        assert response.status_code == 409
 
 
 class TestSseRoute:

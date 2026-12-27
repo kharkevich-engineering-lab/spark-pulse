@@ -490,6 +490,26 @@ def _terminal(job_id: str) -> str:
     return status if status in ("completed", "failed", "cancelled") else ""
 
 
+def _arrived_unseen(
+    entry: dict[str, Any], jobs: list[str], states: dict[str, str], extras: list[str]
+) -> bool:
+    """Whether jobs this process has no record of fetched repositories that
+    now verify, so the entry can deploy instead of reporting a restart.
+
+    Only for jobs that fetch repositories on this machine (the recipe's
+    ``downloads``): what the model's copy on a node says is not asked here.
+    """
+    if not extras or any(states.get(j) in ("failed", "cancelled") for j in jobs):
+        return False
+    lost = [j for j in jobs if j not in states and _lost(j)]
+    if not lost:
+        return False
+    try:
+        return all(_present(r) for r in [entry["model"], *extras])
+    except Exception:  # noqa: BLE001 — a verdict that could not be had is "no"
+        return False
+
+
 def reconcile() -> int:
     """Settle every waiting record against what is on disk now.
 
@@ -534,6 +554,11 @@ def reconcile() -> int:
             # repository the model's presence below would be the wrong
             # question: the model can be here while that job still runs.
             if all(states.get(j) == "completed" for j in jobs):
+                _spawn_deploy(entry)
+                settled += 1
+            elif _arrived_unseen(entry, jobs, states, extras):
+                # A finished job that was cleared (Clear finished) before this
+                # looked: its repositories verify, so it did finish.
                 _spawn_deploy(entry)
                 settled += 1
             elif any(states.get(j) in ("failed", "cancelled") for j in jobs) or any(

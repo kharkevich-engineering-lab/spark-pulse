@@ -1199,8 +1199,13 @@ class TestTwoSyncsOfOneModel:
     def test_a_second_sync_is_refused_while_the_first_runs(self, hub):
         sample_entry(hub)
         with repo_locks.repo_lock(SAMPLE_MODEL):
-            with pytest.raises(ValueError, match="being copied or narrowed"):
+            with pytest.raises(repo_locks.RepoBusy, match="being copied or narrowed"):
                 models_tool.replicate_to_nodes(SAMPLE_MODEL, ["n1"])
+
+    def test_the_lock_is_the_same_whatever_the_case_of_the_name(self):
+        assert repo_locks.repo_lock("Acme/Plain-7B") is repo_locks.repo_lock(
+            " acme/plain-7b"
+        )
 
     def test_a_caller_that_holds_the_lock_is_not_refused_by_itself(self, hub):
         """The deploy's copy step holds the lock and says so."""

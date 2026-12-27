@@ -13,13 +13,18 @@ from spark_pulse.tools.docker import (
 class TestDockerModuleImport:
     """Test that docker module is properly accessible."""
 
-    def test_module_has_expected_functions(self):
-        """Test that the module exports expected functions."""
-        assert hasattr(docker, "run_container")
-        assert hasattr(docker, "stop_container")
-        assert hasattr(docker, "get_container_status")
-        assert hasattr(docker, "list_managed_containers")
-        assert hasattr(docker, "get_container_by_deployment")
+    def test_the_service_has_the_container_operations(self):
+        """The operations are the service's; the module has no wrappers that
+        would ask this machine's daemon without a node."""
+        for name in (
+            "run_container",
+            "stop_container",
+            "get_container_status",
+            "list_managed_containers",
+            "get_container_by_deployment",
+        ):
+            assert hasattr(DockerService, name)
+            assert not hasattr(docker, name)
 
     def test_is_simulation_returns_bool(self):
         """Test that is_simulation returns a boolean."""
@@ -47,7 +52,7 @@ class TestDockerServiceSimulation:
             mode="solo",
         )
 
-        result = docker.run_container(
+        result = docker._get_service().run_container(
             image="test-image:latest",
             name="test-deploy",
             env_vars={"VLLM_MODEL": "test"},
@@ -66,7 +71,7 @@ class TestDockerServiceSimulation:
             pytest.skip("Docker daemon not available")
 
         # Stop a non-existent container returns False
-        result = docker.stop_container("nonexistent-container")
+        result = docker._get_service().stop_container("nonexistent-container")
         assert result is False
 
     def test_list_managed_containers_simulation(self):
@@ -75,7 +80,7 @@ class TestDockerServiceSimulation:
             pytest.skip("Docker daemon not available")
 
         # In simulation, should return empty list initially
-        containers = docker.list_managed_containers()
+        containers = docker._get_service().list_managed_containers()
         assert isinstance(containers, list)
 
     def test_get_container_status_missing(self):
@@ -83,7 +88,7 @@ class TestDockerServiceSimulation:
         if not is_simulation():
             pytest.skip("Docker daemon not available")
 
-        status = docker.get_container_status("nonexistent")
+        status = docker._get_service().get_container_status("nonexistent")
         assert status["status"] == "missing"
         assert status["error"] is not None
 

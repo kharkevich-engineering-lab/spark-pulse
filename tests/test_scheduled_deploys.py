@@ -762,6 +762,37 @@ class TestReconcile:
 
         assert scheduled_deploys.get(entry["id"])["status"] == "waiting"
 
+    def test_a_download_that_finished_and_was_cleared_is_not_a_restart(self):
+        """Clear finished drops the job; what it fetched is on disk and
+        verifies, so the entry deploys instead of reporting a restart."""
+        present = tools.models.list_models()[0]["id"]
+        entry = scheduled_deploys.schedule(
+            model=present,
+            download_job_id="cleared",
+            extra_repos=[EXTRA],
+            request={"recipe_id": RECIPE, "name": "cleared", "model": present},
+        )
+        tools.models._record_downloaded(EXTRA, 1_000)
+
+        assert scheduled_deploys.reconcile() == 1
+
+        assert _settles(entry["id"]) == "done"
+
+    def test_a_cleared_download_whose_files_do_not_verify_is_reported(self):
+        present = tools.models.list_models()[0]["id"]
+        entry = scheduled_deploys.schedule(
+            model=present,
+            download_job_id="cleared",
+            extra_repos=[EXTRA],
+            request={"recipe_id": RECIPE, "model": present},
+        )
+        with patch.object(
+            tools.models, "verify_local", return_value={"state": "partial"}
+        ):
+            assert scheduled_deploys.reconcile() == 1
+
+        assert scheduled_deploys.get(entry["id"])["status"] == "failed"
+
     def test_a_model_that_cannot_be_verified_is_not_present(self):
         present = tools.models.list_models()[0]["id"]
         entry = scheduled_deploys.schedule(

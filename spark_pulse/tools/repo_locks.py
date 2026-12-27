@@ -17,16 +17,36 @@ import threading
 from contextlib import contextmanager
 from typing import Iterator
 
-__all__ = ["claim", "repo_lock", "exclusive_for_deletion"]
+__all__ = [
+    "RepoBusy",
+    "ModelInUse",
+    "claim",
+    "repo_lock",
+    "exclusive_for_deletion",
+]
+
+
+class RepoBusy(ValueError):
+    """Something else holds the repository: a conflict, to be retried later."""
+
+
+class ModelInUse(ValueError):
+    """A run reads the model, or whether one does could not be told."""
+
 
 _locks: dict[str, threading.Lock] = {}
 _guard = threading.Lock()
 
 
 def repo_lock(repo: str) -> threading.Lock:
-    """The lock of one repository, made on first use."""
+    """The lock of one repository, made on first use.
+
+    Keyed without regard to case: the hub names a repository one way and a
+    recipe may spell it another, and both must find the same lock.
+    """
+    key = str(repo).strip().casefold()
     with _guard:
-        return _locks.setdefault(repo, threading.Lock())
+        return _locks.setdefault(key, threading.Lock())
 
 
 @contextmanager
@@ -36,7 +56,7 @@ def claim(repo: str, what: str) -> Iterator[None]:
     for as long as a copy of 26 GB takes."""
     lock = repo_lock(repo)
     if not lock.acquire(blocking=False):
-        raise ValueError(
+        raise RepoBusy(
             f"{repo} is being copied or narrowed right now; {what} when that has "
             "finished"
         )
@@ -67,12 +87,12 @@ def exclusive_for_deletion(model_id: str) -> Iterator[None]:
         try:
             users = runs_reading(model_id)
         except Exception as exc:  # noqa: BLE001 — unreadable is not "unused"
-            raise ValueError(
+            raise ModelInUse(
                 f"Cannot tell whether a run uses {model_id}, so it was not "
                 f"deleted: {exc}"
             ) from exc
         if users:
-            raise ValueError(
+            raise ModelInUse(
                 f"Model {model_id} is in use by deployment(s): {', '.join(users)}"
             )
         yield
