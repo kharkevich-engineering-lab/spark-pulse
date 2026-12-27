@@ -22,7 +22,7 @@ import re
 import subprocess
 import sys
 
-AREAS = ("agent", "helper", "python", "ui", "e2e", "topology")
+AREAS = ("agent", "helper", "python", "ui", "e2e", "topology", "site")
 
 # A change here runs everything.
 EVERYTHING = (
@@ -56,8 +56,14 @@ RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # The SPA. Python tests parse its i18n files.
     (r"^web/src/i18n/", ("ui", "e2e", "python")),
     (r"^web/", ("ui", "e2e")),
-    # Docs are read by Python tests (links, the helper catalogue) and by nothing else.
-    (r"^docs/", ("python",)),
+    # Docs are read by Python tests (the helper catalogue) and built into the site.
+    (r"^docs/", ("python", "site")),
+    # The site reads docs/ in place, the schemas from the package and the
+    # app's own font; the site's own files build nothing else.
+    (r"^site/", ("site",)),
+    (r"^spark_pulse/schemas/", ("site",)),
+    (r"^web/public/assets/fonts/", ("site",)),
+    (r"^\.github/workflows/pages\.yml$", ("site",)),
     (r"^[^/]+\.md$", ("python",)),
     (r"^\.github/", ("python",)),
     (r"^(LICENSE|\.gitignore|\.gitattributes)$", ()),
