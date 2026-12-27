@@ -1147,6 +1147,8 @@ export interface DeployPlanRequest {
   extra_args?: string[];
   nodes?: string[];
   allow_missing_model?: boolean;
+  /** Start although the weights alone are more than a node has. */
+  skip_memory_fit?: boolean;
 }
 
 /** How the HF cache reaches a pod in the Kubernetes preview (#164). */
@@ -1693,6 +1695,9 @@ export interface JoinTokenRequest {
   sudoers: boolean;
   /** Add `--helper`: install the privileged helper (needs sudo on the node). */
   helper: boolean;
+  /** Start the agent at boot. The command carries `--boot` only to a Mac; a
+   *  Linux node ignores the choice, because lingering already starts it. */
+  boot: boolean;
 }
 
 /** A join token and the command that carries it. The token is in `command`

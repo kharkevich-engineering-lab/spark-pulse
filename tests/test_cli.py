@@ -1356,6 +1356,7 @@ class TestNodeJoinToken:
             "preapproved": False,
             "sudoers": True,
             "helper": False,
+            "boot": False,
         }
         assert payload["command"] in result.output
         assert "waits for you to admit" in result.output
