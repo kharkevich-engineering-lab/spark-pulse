@@ -1969,6 +1969,7 @@ def create_deployment(
     model: str | None = None,
     extra_args: list[str] | None = None,
     allow_missing_model: bool = False,
+    skip_memory_fit: bool = False,
     wait: bool = False,
 ) -> dict[str, Any]:
     """Plan and start in one call — the shape the deployments router wants.
@@ -2002,6 +2003,7 @@ def create_deployment(
         solo=not nodes,
         name=name,
         allow_missing_model=allow_missing_model,
+        skip_memory_fit=skip_memory_fit,
     )
     if plan_obj.mod_errors:
         # Nothing has been pulled or written: a create is refused, and a run

@@ -375,36 +375,75 @@ def _operator_sizing(
     return sized, fraction
 
 
-def memory_refusal(
+#: Flags that put part of a model somewhere other than the card: layers or
+#: experts kept in system memory. A run that asks for them is sized by the
+#: operator on purpose, so the card's memory alone never refuses it.
+_OFFLOAD_FLAGS = (
+    "-ngl",
+    "--n-gpu-layers",
+    "--gpu-layers",
+    "--n-cpu-moe",
+    "-ncmoe",
+    "--cpu-moe",
+    "-cmoe",
+    "--cpu-offload-gb",
+    "--cpu-offload",
+    "--offload",
+)
+
+
+def _offloads(recipe: dict[str, Any], extra_args: list[str] | None) -> bool:
+    tokens = [str(t) for t in extra_args or []]
+    try:
+        tokens += _args_tokens(recipe)
+    except Exception:  # noqa: BLE001 — a recipe that cannot be read offloads nothing
+        pass
+    return any(t.split("=", 1)[0] in _OFFLOAD_FLAGS for t in tokens)
+
+
+@dataclass(frozen=True)
+class MemoryCheck:
+    """What the nodes' memory says of a run: ``refuse`` stops it, ``warn`` does not."""
+
+    refuse: str = ""
+    warn: str = ""
+
+
+def memory_check(
     recipe: dict[str, Any],
     addresses: list[str],
     *,
+    spread: int = 1,
     model: str | None = None,
     params: dict[str, Any] | None = None,
     extra_args: list[str] | None = None,
     wait: float = PLAN_WAIT_SECONDS,
-) -> str:
-    """Why the recipe cannot fit the nodes a plan targets by memory, or ``""``.
+) -> MemoryCheck:
+    """Whether a run fits the nodes it will take, judged only as far as it is known.
 
-    The listing's own verdict (:func:`memory_fit`) over the nodes this run
-    targets: a cluster recipe is judged per node, a discrete card by its VRAM
-    and a Spark by its unified pool less the host reserve, as the listing
-    does. Only ``wont_run`` refuses; ``tight`` and an unknown (a node or a
-    model that could not be sized in ``wait`` seconds) never do. A caller who
-    set the context or the memory fraction is held to the weights and the
-    fraction they chose, not to the recipe's own figure.
+    ``spread`` is how many nodes the model is split over: the ranks of the run
+    (one GPU a node), not what the recipe asks of a cluster. A run is refused
+    only when the weights alone are more than a node has: the weights are
+    exact (the files the engine loads, from the hub's listing) or the recipe
+    states what a run takes. Weights plus the engine's overhead over what a
+    node has is a warning, because the overhead and the cache are estimates.
+    Nothing is refused for a figure that could not be had, for a run that
+    offloads to system memory, or for a context or fraction the caller chose
+    that the recipe's own figure was not made for. Discrete cards are judged by
+    their VRAM and a Spark by its unified pool less the host reserve, as the
+    listing does.
     """
     from spark_pulse import tools
 
-    needed = nodes_needed(recipe)
+    spread = max(1, spread)
     try:
-        targets = platforms_of(addresses, needed)
+        targets = platforms_of(addresses, spread)
         records = {n.id: n for n in tools.node_registry.admitted_nodes()}
     except Exception:  # noqa: BLE001 — a node that cannot be listed is unknown
-        return ""
+        return MemoryCheck()
     sized_by_operator, fraction = _operator_sizing(params, extra_args)
-    sized: list[FleetNode] = []
-    for node in targets:
+    known: list[tuple[int, str]] = []
+    for node in targets[:spread]:
         record = records.get(node.id)
         capacity = node_capacity(
             node.id,
@@ -414,13 +453,63 @@ def memory_refusal(
         )
         if capacity and fraction:
             capacity = int(capacity * fraction)
-        sized.append(FleetNode(node.id, node.name, node.platform, capacity))
+        if capacity:
+            known.append((capacity, node.name))
+    if not known or len(targets) < spread:
+        return MemoryCheck()
+    capacity, where_name = min(known)
     asked = {**recipe, "model": model} if model else recipe
-    need = recipe_need(asked, wait, estimate=sized_by_operator)
-    verdict = memory_fit(need, sized, needed)
-    if verdict is None or verdict.verdict != WONT_RUN:
-        return ""
-    return verdict.reason
+    weights, stated = recipe_sizes(asked, wait, estimate=sized_by_operator)
+    per_weights = math.ceil(weights / spread) if weights else None
+    where = f"{_gb(capacity)} on {where_name}"
+    span = " per node" if spread > 1 else ""
+    mac = any(n.platform.startswith("darwin/") for n in targets)
+    offload = _offloads(recipe, extra_args)
+
+    over = None  # what to say, and whether the weights alone are the reason
+    if per_weights is not None and per_weights > capacity:
+        over = (per_weights, True)
+    elif per_weights is None and stated and stated > capacity:
+        over = (stated, True)
+    elif per_weights is not None and per_weights + RUNTIME_OVERHEAD_BYTES > capacity:
+        over = (per_weights + RUNTIME_OVERHEAD_BYTES, False)
+    elif stated and stated > capacity:
+        over = (stated, False)
+    if over is None:
+        return MemoryCheck()
+    figure, firm = over
+    if mac and firm:
+        reason = f"too large for this Mac's GPU memory: needs ~{_gb(figure)}, {where}"
+    else:
+        reason = f"needs ~{_gb(figure)}{span}, {where}"
+    if firm and not offload:
+        return MemoryCheck(refuse=reason)
+    if firm:
+        return MemoryCheck(
+            warn=f"{reason}; it offloads part of the model to system memory, so it may still run"
+        )
+    return MemoryCheck(
+        warn=f"{reason} with the engine's overhead and cache (an estimate); it may still run"
+    )
+
+
+def recipe_sizes(
+    recipe: dict[str, Any], wait: float = 0.0, estimate: bool = False
+) -> tuple[int | None, int | None]:
+    """``(weights, stated)``: the bytes of weight files the engine loads (exact,
+    from the hub's listing) and what the recipe says a node loses to a run.
+    Either is None when not known; ``estimate`` ignores the stated figure."""
+    stated = None if estimate else _stated_need(recipe)
+    model = str(recipe.get("model") or "")
+    if not model:
+        return None, stated
+    patterns = _model_patterns(recipe)
+    loaded = (
+        _loaded_weights(model, patterns, wait)
+        if wait
+        else _loaded_weights(model, patterns)
+    )
+    return loaded, stated
 
 
 def platform_refusal(
@@ -594,9 +683,81 @@ def recipe_need(
     model = str(recipe.get("model") or "")
     if not model:
         return None
-    patterns = _model_patterns(recipe)
-    weights = _weights(model, patterns, wait) if wait else _weights(model, patterns)
+    weights, _ = recipe_sizes(recipe, wait, estimate=True)
     return weights + RUNTIME_OVERHEAD_BYTES if weights else None
+
+
+_SHARD = re.compile(r"^(?P<stem>.*?)(?:-\d+-of-\d+)?\.(?P<ext>safetensors|bin)$")
+_SPLIT_GGUF = re.compile(r"^(?P<stem>.*)-\d+-of-\d+\.gguf$")
+
+
+def select_weights(
+    files: list[tuple[str, int]], index: list[str] | None, patterns: list[str]
+) -> int | None:
+    """The bytes of the weight files an engine loads out of a repository's listing.
+
+    A repository often holds the same weights more than once (``original/``,
+    ``consolidated*``, a ``metal/`` copy, several quantisations), and summing
+    every match counted them twice. What is loaded is: for GGUF, the one file
+    the recipe names or its split set; otherwise the shards the repository's
+    own ``model.safetensors.index.json`` lists, else the root-level shards of
+    one family (``model`` first, else the largest). None when the listing does
+    not say which, which is unknown and never a refusal. Pure.
+    """
+    import fnmatch
+
+    sizes = {path: int(size or 0) for path, size in files}
+    matched = (
+        {p: z for p, z in sizes.items() if any(fnmatch.fnmatch(p, q) for q in patterns)}
+        if patterns
+        else sizes
+    )
+    ggufs = {p: z for p, z in matched.items() if p.endswith(".gguf")}
+    if ggufs:
+        if len(ggufs) == 1:
+            return next(iter(ggufs.values())) or None
+        stems = {m.group("stem") for p in ggufs if (m := _SPLIT_GGUF.match(p))}
+        if len(stems) == 1 and all(_SPLIT_GGUF.match(p) for p in ggufs):
+            return sum(ggufs.values()) or None
+        return None  # several packings and none named: which one is not known
+    if index:
+        listed = {p: sizes[p] for p in set(index) if p in sizes}
+        if len(listed) == len(set(index)):
+            return sum(listed.values()) or None
+    for ext in ("safetensors", "bin"):
+        families: dict[str, int] = {}
+        for path, size in matched.items():
+            if "/" in path:
+                continue
+            m = _SHARD.match(path)
+            if m and m.group("ext") == ext:
+                families[m.group("stem")] = families.get(m.group("stem"), 0) + size
+        if families:
+            family = "model" if "model" in families else max(families, key=families.get)
+            if len(families) > 1 and family != "model":
+                # Two unrelated sets and no ``model``: not the engine's to guess.
+                top = sorted(families.values(), reverse=True)
+                if top[0] == top[1]:
+                    return None
+            return families[family] or None
+    return None
+
+
+def _loaded_weights(repo: str, patterns: list[str], wait: float = 0.0) -> int | None:
+    """What a run loads of ``repo``, from the hub's listing; None until known."""
+
+    def gather() -> int | None:
+        from spark_pulse import tools
+
+        source = tools.models.get_source(None)
+        listing = tools.models.weight_listing(repo, source, None)
+        if not listing:
+            return None
+        files = [(f["path"], f["size"]) for f in listing.get("files", [])]
+        return select_weights(files, listing.get("index"), patterns)
+
+    key = ("loaded", repo, *patterns)
+    return _cached(key, gather, wait) if wait else _cached(key, gather)
 
 
 def _weights(repo: str, patterns: list[str], wait: float = 0.0) -> int | None:

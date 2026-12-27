@@ -482,6 +482,7 @@ def plan(
     name: str = "",
     deployment_id: str | None = None,
     allow_missing_model: bool = False,
+    skip_memory_fit: bool = False,
     services: Callable[[str], Any] | None = None,
 ) -> state.DeployPlan:
     """Resolve a deployment without starting anything.
@@ -511,6 +512,7 @@ def plan(
         name=name,
         deployment_id=deployment_id,
         allow_missing_model=allow_missing_model,
+        skip_memory_fit=skip_memory_fit,
     )
     return realise(intent, services=services)
 

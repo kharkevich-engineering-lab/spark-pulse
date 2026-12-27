@@ -835,6 +835,11 @@ TOOLS: list[Tool] = [
             "allow_missing_model": _b(
                 "Plan even when the model is not downloaded (default true)"
             ),
+            "skip_memory_fit": _b(
+                "Start even though the weights alone are more than a node has "
+                "(the refusal names the figures). Never needed for a run that "
+                "fits or that offloads to system memory"
+            ),
         },
         required=("recipe_id",),
         read_only=True,
@@ -868,6 +873,11 @@ TOOLS: list[Tool] = [
             **DEPLOY_PROPERTIES,
             "name": _s("Run name"),
             "allow_missing_model": _b("Check even when the model is not downloaded"),
+            "skip_memory_fit": _b(
+                "Start even though the weights alone are more than a node has "
+                "(the refusal names the figures). Never needed for a run that "
+                "fits or that offloads to system memory"
+            ),
         },
         required=("recipe_id",),
         read_only=True,
@@ -891,6 +901,11 @@ TOOLS: list[Tool] = [
                 "then fetches it itself)"
             ),
             "skip_preflight": _b("Skip the pre-flight gate"),
+            "skip_memory_fit": _b(
+                "Start even though the weights alone are more than a node has "
+                "(the refusal names the figures). Never needed for a run that "
+                "fits or that offloads to system memory"
+            ),
         },
         required=("recipe_id",),
         timeout=300,

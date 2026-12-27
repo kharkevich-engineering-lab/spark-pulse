@@ -1147,6 +1147,8 @@ export interface DeployPlanRequest {
   extra_args?: string[];
   nodes?: string[];
   allow_missing_model?: boolean;
+  /** Start although the weights alone are more than a node has. */
+  skip_memory_fit?: boolean;
 }
 
 /** How the HF cache reaches a pod in the Kubernetes preview (#164). */

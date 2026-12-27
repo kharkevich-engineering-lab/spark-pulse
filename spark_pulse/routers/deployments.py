@@ -42,6 +42,7 @@ def _preflight_gate(req: dict, params: dict[str, Any]) -> dict[str, Any] | None:
             extra_args=req.get("extra_args") or [],
             nodes=req.get("nodes") or None,
             allow_missing_model=bool(req.get("allow_missing_model", False)),
+            skip_memory_fit=bool(req.get("skip_memory_fit", False)),
         )
     except (NativeRuntimeError, ValueError):
         # The plan is bad; let the create raise the real error rather than a
@@ -75,6 +76,7 @@ class PlanRequest(BaseModel):
     extra_args: list[str] = Field(default_factory=list)
     nodes: list[str] = Field(default_factory=list)
     allow_missing_model: bool = True
+    skip_memory_fit: bool = False
 
 
 @router.get("")
@@ -99,6 +101,7 @@ def plan_deployment(req: PlanRequest):
             extra_args=req.extra_args,
             nodes=req.nodes or None,
             allow_missing_model=req.allow_missing_model,
+            skip_memory_fit=req.skip_memory_fit,
         )
     except NativeRuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -132,6 +135,7 @@ def plan_kubernetes(req: KubernetesPlanRequest):
                 nodes=req.nodes or None,
                 solo=not req.nodes,
                 allow_missing_model=req.allow_missing_model,
+                skip_memory_fit=req.skip_memory_fit,
                 hf_cache=req.hf_cache,
             )
             .to_dict()
@@ -172,6 +176,7 @@ def create_deployment(req: dict):
             model=req.get("model"),
             extra_args=req.get("extra_args") or [],
             allow_missing_model=bool(req.get("allow_missing_model", False)),
+            skip_memory_fit=bool(req.get("skip_memory_fit", False)),
         )
     except MissingModelError as exc:
         # Structured, because there is something to *do* about this one and
