@@ -197,6 +197,8 @@ export interface Deployment {
   /** What the launch noted and carried on past (a directory docker had to
    *  create as root, a file kept after start). Shown on the run's page. */
   warnings?: string[];
+  /** What the run is, as resolved when it was made; `intent_hash` is its hash. */
+  intent?: Record<string, unknown>;
   ready?: boolean;
   /** Monotonic attempt counter; carried in every container name and label. */
   generation?: number;
