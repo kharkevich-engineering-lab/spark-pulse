@@ -296,6 +296,10 @@ a report behind, viewable with `cd web; and npx playwright show-report`.
 
 ---
 
+## Which events start CI
+
+Pull-request workflows run on open, reopen and push. Editing a PR's title or body starts nothing (a skipped job would replace a failed result on the same commit), except the title check, which re-reads the title. A PR retargeted to another branch is not re-tested by itself: push a commit, or run the **Unit tests** workflow by hand (Actions, Run workflow, pick the branch). A new push cancels the run before it.
+
 ## Build & Release
 
 ### `./scripts/build-ui.sh`
