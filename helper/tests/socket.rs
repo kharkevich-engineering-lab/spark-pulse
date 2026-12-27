@@ -217,14 +217,15 @@ fn a_request_with_no_action_is_invalid_argument() {
 }
 
 #[test]
-fn unknown_fields_and_oneof_members_are_invalid_argument() {
+fn unknown_fields_and_oneof_members_are_unsupported_with_the_requests_id() {
     let s = start(Unit::Actions, me());
-    let valid = request(Action::Ping(Ping {})).encode_to_vec();
+    let valid = request(Action::Ping(Ping {}));
+    let id = valid.id;
 
     // An unknown top-level field (number 99, varint 1).
-    let mut unknown_field = valid.clone();
+    let mut unknown_field = valid.encode_to_vec();
     unknown_field.extend_from_slice(&[0x98, 0x06, 0x01]);
-    // An unknown oneof member: field 9 as an empty message.
+    // An unknown oneof member: field 9 as an empty message, under id 7.
     let unknown_member = vec![0x08, 0x07, 0x4a, 0x00];
     // An unknown field inside a known message (field 5, the knobs request).
     let nested = {
@@ -234,23 +235,20 @@ fn unknown_fields_and_oneof_members_are_invalid_argument() {
         }
         .encode_to_vec();
         inner.extend_from_slice(&[0x98, 0x06, 0x01]);
-        let mut outer = vec![0x2a, inner.len() as u8];
+        let mut outer = vec![0x08, 0x09, 0x2a, inner.len() as u8];
         outer.extend(inner);
         outer
     };
-    for body in [
-        unknown_field,
-        unknown_member,
-        nested,
-        vec![0xff, 0xff, 0xff],
-    ] {
+    // A newer caller's field is not a malformed request: the helper says it is
+    // too old (UNSUPPORTED) and names the request, so the caller can go
+    // another way instead of reading a final refusal.
+    for (body, want_id) in [(unknown_field, id), (unknown_member, 7), (nested, 9)] {
         let reply = call_raw(&s.socket, &body).unwrap().unwrap();
-        assert_eq!(
-            failure_kind(reply),
-            FailureKind::InvalidArgument,
-            "{body:?}"
-        );
+        assert_eq!(reply.id, want_id, "{body:?}");
+        assert_eq!(failure_kind(reply), FailureKind::Unsupported, "{body:?}");
     }
+    let reply = call_raw(&s.socket, &[0xff, 0xff, 0xff]).unwrap().unwrap();
+    assert_eq!(failure_kind(reply), FailureKind::InvalidArgument);
     assert_eq!(knob(&s, "drop_caches"), "");
     // The server is still up.
     assert!(call(&s.socket, &request(Action::Ping(Ping {})))
@@ -753,4 +751,55 @@ fn a_probe_that_does_not_apply_is_absent_from_hello_not_listed_as_a_fault() {
         panic!("{hello:?}")
     };
     assert!(h.unavailable.iter().any(|u| u.capability == "ebpf.oom"));
+}
+
+#[test]
+fn a_helper_that_is_restarting_takes_no_new_action_but_still_answers_reads() {
+    let gid = spark_pulse_helper::server::primary_gid(me()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let vm = tempfile::tempdir().unwrap();
+    for knob in ["drop_caches", "compact_memory"] {
+        std::fs::write(vm.path().join(knob), "").unwrap();
+    }
+    let env = Env {
+        vm_dir: vm.path().to_path_buf(),
+        ..Env::default()
+    };
+    let draining = env.draining.clone();
+    let server = Server::bind_with_group(Unit::Actions, dir.path(), me(), gid, env).unwrap();
+    let socket = server.socket_path().unwrap().to_path_buf();
+    std::thread::spawn(move || server.run());
+    let write = || {
+        call(
+            &socket,
+            &request(Action::WriteKernelKnobs(WriteKernelKnobs {
+                drop_caches: 3,
+                compact_memory: false,
+            })),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    assert!(matches!(write().outcome, Some(Outcome::Knobs(_))));
+    draining.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(failure_kind(write()), FailureKind::Refused);
+    // A Hello is not an action: the client's probe still gets its answer.
+    let hello = call(&socket, &request(Action::Hello(Hello {})))
+        .unwrap()
+        .unwrap();
+    assert!(matches!(hello.outcome, Some(Outcome::Hello(_))));
+}
+
+#[test]
+fn a_request_waits_for_its_own_actions_time_and_plumbing_for_the_longest() {
+    use spark_pulse_helper::client::{read_timeout, read_timeout_for};
+    let encode = |a| request(a).encode_to_vec();
+    let linger = read_timeout_for(&encode(Action::EnableLinger(Default::default())));
+    let kernel = read_timeout_for(&encode(Action::SetKernelCmdlineSnippet(Default::default())));
+    assert!(linger < kernel && kernel <= read_timeout());
+    assert_eq!(
+        read_timeout_for(&encode(Action::Hello(Hello {}))),
+        read_timeout()
+    );
+    assert_eq!(read_timeout_for(b"\xff\xff"), read_timeout());
 }
