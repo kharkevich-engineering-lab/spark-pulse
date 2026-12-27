@@ -1183,6 +1183,28 @@ def assert_auth_config_complete() -> None:
         )
 
 
+def bind_refusal(host: str | None, *, auth_enabled: bool, allow_insecure: str | None):
+    """Why the service would refuse to start on ``host``, or ``None``.
+
+    The one rule: a non-loopback bind with sign-in off is refused unless
+    ``SPARK_PULSE_ALLOW_INSECURE_BIND`` is truthy. It takes the facts as
+    arguments so the installer can ask it about the service as it *will* be
+    configured (its merged environment file and settings), not about the
+    installing shell.
+    """
+    if bind_is_loopback(host) or auth_enabled:
+        return None
+    if _is_truthy(allow_insecure):
+        return None
+    return (
+        f"Refusing to bind {host!r} with authentication disabled: the API "
+        "answers unauthenticated callers, so a non-loopback bind exposes every "
+        "mutating endpoint to the network. Bind 127.0.0.1 (the default), enable "
+        f"auth (auth_enabled / SPARK_PULSE_AUTH_ENABLED), or set {ALLOW_INSECURE_BIND_ENV}=1 "
+        "to accept the exposure explicitly."
+    )
+
+
 def assert_bind_is_safe(host: str | None = None) -> None:
     """Refuse a non-loopback bind while authentication is disabled.
 
@@ -1194,17 +1216,13 @@ def assert_bind_is_safe(host: str | None = None) -> None:
     """
     if host is None:
         host = os.environ.get(BIND_HOST_ENV, "127.0.0.1")
-    if bind_is_loopback(host) or config.auth_enabled:
-        return
-    if _is_truthy(os.environ.get(ALLOW_INSECURE_BIND_ENV)):
-        return
-    raise InsecureBindError(
-        f"Refusing to bind {host!r} with authentication disabled: the API "
-        "answers unauthenticated callers, so a non-loopback bind exposes every "
-        "mutating endpoint to the network. Bind 127.0.0.1 (the default), enable "
-        f"auth (auth_enabled / SPARK_PULSE_AUTH_ENABLED), or set {ALLOW_INSECURE_BIND_ENV}=1 "
-        "to accept the exposure explicitly."
+    message = bind_refusal(
+        host,
+        auth_enabled=config.auth_enabled,
+        allow_insecure=os.environ.get(ALLOW_INSECURE_BIND_ENV),
     )
+    if message:
+        raise InsecureBindError(message)
 
 
 def assert_ha_config() -> None:
