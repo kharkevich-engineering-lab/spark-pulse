@@ -21,6 +21,7 @@ router = APIRouter(prefix="/api/images", tags=["images"])
 
 @router.post("/pull")
 def start_pull(req: dict):
+    """Start pulling an image on the control node, or on the nodes named."""
     ref = str(req.get("ref") or "").strip()
     if not ref:
         raise HTTPException(status_code=400, detail="ref is required")
@@ -32,11 +33,13 @@ def start_pull(req: dict):
 
 @router.get("/pulls")
 def list_pulls():
+    """Every image pull job, running or finished."""
     return {"jobs": tools.images.list_pulls()}
 
 
 @router.get("/pulls/{job_id}")
 def get_pull(job_id: str):
+    """One image pull job."""
     job = tools.images.get_pull(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"No such pull job: {job_id}")
@@ -45,6 +48,7 @@ def get_pull(job_id: str):
 
 @router.post("/pulls/{job_id}/cancel")
 def cancel_pull(job_id: str):
+    """Cancel a running image pull."""
     job = tools.images.cancel_pull(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"No such pull job: {job_id}")
@@ -116,6 +120,7 @@ def registry_seed(req: dict):
 
 @router.post("/sync")
 def sync_image(req: dict):
+    """Copy an image to the nodes named."""
     _refuse_when_control_only()
     ref = str(req.get("ref") or "").strip()
     nodes = req.get("nodes")
@@ -142,6 +147,7 @@ def image_presence(
     nodes: str = Query("", description="Comma-separated node list"),
     ssh_user: str | None = Query(None),
 ):
+    """Whether each node holds an image, by reference."""
     node_list = [n.strip() for n in nodes.split(",") if n.strip()]
     return tools.images.presence(ref, node_list, ssh_user)
 
@@ -151,6 +157,7 @@ def image_presence(
 
 @router.get("")
 def list_images():
+    """The images held on the control node."""
     return {"images": tools.images.list_images()}
 
 

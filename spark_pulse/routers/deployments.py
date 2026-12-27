@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from spark_pulse import tools
 from spark_pulse.tools.native_runtime import MissingModelError, NativeRuntimeError
+from spark_pulse.tools.runtime_errors import MemoryFitError
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,7 @@ def _preflight_gate(req: dict, params: dict[str, Any]) -> dict[str, Any] | None:
             extra_args=req.get("extra_args") or [],
             nodes=req.get("nodes") or None,
             allow_missing_model=bool(req.get("allow_missing_model", False)),
+            skip_memory_fit=bool(req.get("skip_memory_fit", False)),
         )
     except (NativeRuntimeError, ValueError):
         # The plan is bad; let the create raise the real error rather than a
@@ -75,10 +77,12 @@ class PlanRequest(BaseModel):
     extra_args: list[str] = Field(default_factory=list)
     nodes: list[str] = Field(default_factory=list)
     allow_missing_model: bool = True
+    skip_memory_fit: bool = False
 
 
 @router.get("")
 def list_deployments():
+    """Every run, reconciled against what the nodes are running."""
     return tools.deploy_dispatch.list_deployments()
 
 
@@ -99,6 +103,7 @@ def plan_deployment(req: PlanRequest):
             extra_args=req.extra_args,
             nodes=req.nodes or None,
             allow_missing_model=req.allow_missing_model,
+            skip_memory_fit=req.skip_memory_fit,
         )
     except NativeRuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -132,6 +137,7 @@ def plan_kubernetes(req: KubernetesPlanRequest):
                 nodes=req.nodes or None,
                 solo=not req.nodes,
                 allow_missing_model=req.allow_missing_model,
+                skip_memory_fit=req.skip_memory_fit,
                 hf_cache=req.hf_cache,
             )
             .to_dict()
@@ -142,6 +148,7 @@ def plan_kubernetes(req: KubernetesPlanRequest):
 
 @router.post("")
 def create_deployment(req: dict):
+    """Start a run: pre-flight first, then the run is recorded and the nodes converge on it."""
     recipe_id = req.get("recipe_id", "")
     name = req.get("name", recipe_id)
 
@@ -172,6 +179,7 @@ def create_deployment(req: dict):
             model=req.get("model"),
             extra_args=req.get("extra_args") or [],
             allow_missing_model=bool(req.get("allow_missing_model", False)),
+            skip_memory_fit=bool(req.get("skip_memory_fit", False)),
         )
     except MissingModelError as exc:
         # Structured, because there is something to *do* about this one and
@@ -188,6 +196,13 @@ def create_deployment(req: dict):
                     "name": name,
                 },
             },
+        ) from exc
+    except MemoryFitError as exc:
+        # Structured for the same reason: the dialog offers "Deploy anyway"
+        # and shows the figures in its own words.
+        raise HTTPException(
+            status_code=400,
+            detail={"message": str(exc), "memory_fit": {"reason": exc.reason}},
         ) from exc
     except NativeRuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -276,6 +291,7 @@ def stop_or_delete_deployment(deployment_id: str, remove: bool = False):
 
 @router.get("/{deployment_id}")
 def get_deployment(deployment_id: str):
+    """One run, with its live phase."""
     dep = tools.deploy_dispatch.get_deployment(deployment_id)
     if dep is None:
         raise HTTPException(
@@ -286,6 +302,7 @@ def get_deployment(deployment_id: str):
 
 @router.get("/{deployment_id}/logs")
 def get_logs(deployment_id: str, lines: int = 200):
+    """The tail of a run's log, `lines` long."""
     logs = tools.deploy_dispatch.get_logs(deployment_id, lines)
     return {"logs": logs}
 

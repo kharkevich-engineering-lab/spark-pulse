@@ -16,7 +16,7 @@ import { FactView, rowMatches, useSettingsForm } from "./form";
 import { rowById } from "@/lib/settingsModel";
 
 /** Where the sign-in page of the documentation lives. */
-export const AUTH_DOCS_URL = "https://kharkevich-engineering-lab.github.io/spark-pulse/#/authentication";
+export const AUTH_DOCS_URL = "https://spark-pulse.kharkevich.com/docs/authentication/";
 
 export default function AccessSection() {
   const { t } = useI18n();

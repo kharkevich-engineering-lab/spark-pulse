@@ -169,3 +169,48 @@ test("renders the previewed run as Kubernetes manifests without applying them", 
   );
   expect(overflow, "the page body must not scroll horizontally").toBeLessThanOrEqual(1);
 });
+
+test("a memory refusal offers Deploy anyway, which re-sends the same deploy with skip_memory_fit", async ({
+  page,
+}) => {
+  // The refusal itself is the API's (covered by its own tests); this follows
+  // what a person sees and can do about it, at both sizes.
+  const bodies: Record<string, unknown>[] = [];
+  await page.route("**/api/deployments", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    bodies.push(body);
+    if (body.skip_memory_fit) {
+      return route.fulfill({ status: 200, json: { id: "sim-forced", status: "starting" } });
+    }
+    return route.fulfill({
+      status: 400,
+      json: {
+        detail: {
+          message: "will not fit here by memory: needs ~62 GB, 18 GB on spark-01. To start it anyway, set skip_memory_fit",
+          memory_fit: { reason: "needs ~62 GB, 18 GB on spark-01" },
+        },
+      },
+    });
+  });
+
+  await gotoPage(page, "/recipes");
+  await page.getByRole("button", { name: new RegExp(escapeRegExp(RECIPE_NAME)) }).first().click();
+  await expect(page.getByRole("heading", { name: RECIPE_NAME, exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Deploy", exact: true }).click();
+
+  const modal = page.getByTestId("memory-fit-modal");
+  await expect(modal).toContainText("needs ~62 GB, 18 GB on spark-01");
+  await expect(modal).toContainText("choose Deploy anyway");
+  await expect(modal).toContainText("may fail while loading");
+  await expect(modal).not.toContainText("skip_memory_fit");
+  const anyway = modal.getByRole("button", { name: "Deploy anyway" });
+  await expect(anyway).toBeInViewport();
+
+  await anyway.click();
+
+  await expect(modal).toBeHidden();
+  expect(bodies).toHaveLength(2);
+  expect(bodies[1]).toEqual({ ...bodies[0], skip_memory_fit: true });
+  await expectNoCrash(page);
+});

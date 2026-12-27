@@ -776,6 +776,59 @@ def estimate_size(
     return _plan_bytes(_plan_files(model, source, revision, allow_patterns))
 
 
+#: The index of a sharded model is a few hundred KB at most; a bigger answer is
+#: not one, and the read is bounded in time like the listing is.
+_INDEX_MAX_BYTES = 8 * 1024 * 1024
+_INDEX_TIMEOUT_SECONDS = 10.0
+
+
+def weight_listing(
+    model: str, source: dict[str, Any], revision: str | None = None
+) -> dict[str, Any] | None:
+    """A repository's files with their sizes, and the shards its own index names.
+
+    Names and sizes only: nothing of the weights is fetched. When the
+    repository carries ``model.safetensors.index.json`` that one small file is
+    read for the shard names it lists. ``None`` when the hub will not answer.
+    """
+    files = _plan_files(model, source, revision, None)
+    if not files:
+        return None
+    index: list[str] | None = None
+    entry = next(
+        (f for f in files if f["path"] == "model.safetensors.index.json"), None
+    )
+    if entry is not None and 0 < int(entry.get("size") or 0) <= _INDEX_MAX_BYTES:
+        try:
+            import json
+            import tempfile
+
+            from huggingface_hub import hf_hub_download
+
+            # Read into a directory of its own, removed afterwards: a planning
+            # question must leave nothing in the hub cache, where an entry for
+            # the repository would read as a model that is downloaded.
+            with tempfile.TemporaryDirectory(prefix="spark-pulse-index-") as scratch:
+                path = hf_hub_download(
+                    model,
+                    "model.safetensors.index.json",
+                    revision=revision,
+                    endpoint=source.get("endpoint") or None,
+                    token=_source_token(source) or None,
+                    cache_dir=scratch,
+                    etag_timeout=_INDEX_TIMEOUT_SECONDS,
+                )
+                with open(path, encoding="utf-8") as fh:
+                    weight_map = json.load(fh).get("weight_map") or {}
+            index = sorted({str(v) for v in weight_map.values()})
+        except Exception:  # noqa: BLE001 — without the index the root shards are read
+            index = None
+    return {
+        "files": [{"path": f["path"], "size": f["size"]} for f in files],
+        "index": index,
+    }
+
+
 def check_disk_space(estimated_bytes: int, target: Path | None = None) -> None:
     """Raise ValueError when free space is below the estimated download size."""
     if estimated_bytes <= 0:

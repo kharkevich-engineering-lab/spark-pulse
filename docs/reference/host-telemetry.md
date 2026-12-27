@@ -1,4 +1,7 @@
-# Host telemetry: NVML and eBPF
+---
+title: 'Host telemetry: NVML and eBPF'
+description: What a node reports about its GPU and kernel, where each reading comes from, and what happens when it cannot be read.
+---
 
 What a node reports about its GPU and its kernel beyond `/proc`, where each reading comes from, and what happens when it cannot be read. The readers are the helper's NVML sensor and its `serve` unit's eBPF probes ([the privileged helper](helper.md)). The agent asks them, and the control plane stores what they say.
 
@@ -19,9 +22,9 @@ Every measurement in the agent protocol is optional, and this rule holds at ever
 
 `spark-pulse-helper gpu-sensor` runs as the agent's own user and loads `libnvidia-ml.so.1` at run time. The agent asks it first on every stats poll and falls back to `nvidia-smi` on any failure (`helper/src/sensor.rs`, `agent/src/executor/gpu_sensor.rs`).
 
-### Support matrix, GB10
+### Support matrix
 
-Measured on both Sparks (driver 580.159.03 and 580.173.02, CUDA 13.0, compute capability 12.1). User and root gave the same answer for every call, so no call the sensor makes needs root. The [NVML support matrix](../research/nvml-support-matrix.md) has the raw record and the fixtures.
+Measured on both Sparks (GB10: driver 580.159.03 and 580.173.02, CUDA 13.0, compute capability 12.1) and on an RTX 4090 laptop (driver 620.70.06, compute capability 8.9), natively and under WSL2 (the Windows driver). On the GB10, user and root gave the same answer for every call, so no call the sensor makes needs root. The [NVML support matrix](../research/nvml-support-matrix.md) has the raw record and the fixtures. A discrete Blackwell card has not been measured, and neither has an RTX 3060.
 
 | Reading | GB10 | What the node page does |
 |---|---|---|
@@ -34,7 +37,7 @@ Measured on both Sparks (driver 580.159.03 and 580.173.02, CUDA 13.0, compute ca
 | Power limit, enforced limit | NotSupported | no row |
 | Fan speed | no fan | no row |
 | Performance state | ok (P0 under load, P8 idle) | shown |
-| Clocks-event (throttle) reasons | ok | a chip and a finding per fault, in plain words: held at the power limit, slowed down by heat, by the power brake or by the hardware; `idle` is not a fault |
+| Clocks-event (throttle) reasons | ok | a chip and a finding per fault: power cap, thermal, power brake, hardware slowdown; `idle` is not a fault |
 | ECC mode and counters | NotSupported | no row |
 | PCIe link | answers 1 / x1, which means nothing | shown only for a GPU whose memory NVML reports, so never on a GB10 |
 | Compute processes with `usedGpuMemory` per pid | ok | the per-process figure; agrees with `nvidia-smi --query-compute-apps` within 1 MiB |
@@ -60,6 +63,8 @@ Unknown is never 0. A percentage is absent for the first read, for a counter tha
 The node page's CPU tile shows the total and "busiest core N%"; the Temperature tile keeps the GPU figure and says "hottest sensor N C" beneath it. History keeps both CPU readings and the hottest sensor for the same hour as the GPU. A serving run's page says, in one sentence and as information, when the busiest core has been at 95% or more and the GPU under 50% for every reading of the last minute.
 
 A steady poll of every field costs 2 to 3 ms on a GB10, against 21 to 25 ms for one `nvidia-smi` fork.
+
+Under WSL2 the driver registers no event type, so the Events list says GPU errors are not being watched, and the process list is empty: per-process GPU memory is not available there.
 
 ### GPU events
 

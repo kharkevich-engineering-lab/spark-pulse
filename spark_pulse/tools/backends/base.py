@@ -40,6 +40,7 @@ class RunBackend(Protocol):
         nodes: list[str] | None = None,
         solo: bool = True,
         allow_missing_model: bool = True,
+        skip_memory_fit: bool = False,
     ) -> Any:
         """Resolve everything a start would, and start nothing.
 
@@ -87,6 +88,7 @@ class RunBackend(Protocol):
         model: str | None = None,
         extra_args: list[str] | None = None,
         allow_missing_model: bool = False,
+        skip_memory_fit: bool = False,
     ) -> dict[str, Any]:
         """Plan and launch a run; answer its record as first written."""
         ...

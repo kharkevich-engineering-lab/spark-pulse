@@ -1,6 +1,9 @@
-# Topologies
+---
+title: Topologies
+description: Choose between one machine, a control plane with agent-only nodes, and several control planes on PostgreSQL.
+---
 
-Three ways to run Spark Pulse. They share one agent protocol, so moving between them changes where the control plane runs and nothing about the nodes. For what is on the wire, see [How nodes and the control plane talk](../architecture/communication.md); for why it is built this way, [Control-plane topologies and HA](../architecture/control-plane-ha.md).
+There are three ways to run Spark Pulse. They share one agent protocol, so moving between them changes where the control plane runs and nothing about the nodes.
 
 ## A single box
 
@@ -20,7 +23,9 @@ flowchart LR
 spark-pulse install        # same as --role both
 ```
 
-Pick it for one Spark, or a pair where one of them can also host the control plane. Nothing else to set up. The control plane is down when this machine is; running engines are not.
+The web port listens on loopback until you say otherwise. To open the UI from another machine, see [Security](security.md#who-can-reach-it).
+
+Pick it for one machine, or a pair where one of them also hosts the control plane. Nothing else to set up. The control plane is down when this machine is; running engines are not.
 
 ## A control plane plus agent-only nodes
 
@@ -82,7 +87,7 @@ Pick it when the control plane being down for the length of a restart is not acc
 | Survives losing the database | no | no | no |
 | Extra to run | nothing | nothing | PostgreSQL, a load balancer, TLS |
 
-Start on a single box. Moving to agent-only nodes means joining them; moving to HA means a PostgreSQL database; `spark-pulse db copy` carries the database across, so the node ledger, the run history and the CA move with it and no node joins again (see [the runbook](ha-runbook.md#moving-from-a-single-control-plane)).
+Start on a single box. Moving to agent-only nodes means joining them; moving to HA means a PostgreSQL database; `spark-pulse db copy` carries the database across, so the node ledger, the run history and the CA move with it and no node joins again ([how](ha-runbook.md#moving-from-a-single-control-plane)).
 
 ## What fails
 
@@ -93,4 +98,6 @@ Start on a single box. Moving to agent-only nodes means joining them; moving to 
 | The database | Down. | Down. The leader stops acting within 10 s. Engines keep serving. |
 | The cluster key | Not applicable. | Replicas refuse to start. See [the runbook](ha-runbook.md#a-lost-cluster-key). |
 
-The database is the one single point of failure in HA. Run it with synchronous replication or as a managed HA service. The [full failure matrix](../architecture/control-plane-ha.md#failure-matrix) has the rest.
+The database is the one single point of failure in HA. Run it with synchronous replication or as a managed HA service.
+
+For the wire protocol see [How nodes and the control plane talk](../architecture/communication.md). The [full failure matrix](../architecture/control-plane-ha.md#failure-matrix) has the rest.

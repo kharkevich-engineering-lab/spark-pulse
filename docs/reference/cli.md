@@ -1,4 +1,9 @@
-# CLI
+---
+title: CLI
+description: Every spark-pulse command and option, and how to install and run the control plane and its agents from the command line.
+---
+
+The commands, with what they are for, come first. The generated [command reference](#command-reference) at the end lists every command and option the CLI has.
 
 ```bash
 spark-pulse --help
@@ -104,7 +109,7 @@ A stdio bridge to a control plane's `/mcp` endpoint. Each message is forwarded o
 spark-pulse recipes validate <path…> [--json]
 ```
 
-Validates recipe files against the schema — v1 or v2 — and reports what is wrong with each. Useful in CI for a repository of your own recipes.
+Validates recipe files against the schema, version 1 or 2, and reports what is wrong with each. [Recipe format](recipe-format.md) lists every field. Useful in CI for a repository of your own recipes.
 
 ```bash
 spark-pulse recipes list [--registry NAME] [--version TAG] [--json] [--dry-run]
@@ -144,7 +149,7 @@ spark-pulse-agent render sudoers <nmcli|memory|tuning> --user U
 
 `install` fetches the bundle from `--join`, holds it to `--bundle-sha256`, enrols over TLS after checking the CA against `--pin`, lays out the release, writes the user unit and the sudoers drop-ins (each checked with `visudo -cf`), installs the helper with `--helper`, and starts the unit. It runs as the agent's user, never as root; it asks for sudo only for the drop-ins and the helper. The token comes from `SPARK_PULSE_JOIN_TOKEN`, `--token-file` (0600) or `--token-stdin`; `--token` is refused because `ps` shows it. `--sudoers-only` writes the drop-ins and nothing else (the doctor's repair). `install-helper` re-runs itself under `sudo`. `uninstall` keeps the identity unless `--remove-identity`, so installing again rejoins as the same node. `render` prints what the installer would write, for the doctor to compare. `--dry-run` changes nothing, `--json` prints the report.
 
-Run without a subcommand, the binary is the agent itself (`--control`, `--dir`, `--rotate`, `--reset-epoch`, `--enroll-only`, `--check-identity`); its unit carries those flags.
+Run without a subcommand, the binary is the agent itself. Its flags are `--control`, `--enroll-target`, `--token-file`, `--trust-bundle`, `--pin`, `--dir`, `--name`, `--rotate`, `--reset-epoch`, `--enroll-only`, `--check-identity` and `--verbose`; its unit carries those it needs.
 
 ## Development scripts
 
@@ -163,3 +168,323 @@ Not part of the installed CLI, but in the repository:
 ./scripts/build-helper-ebpf.sh   # build the helper's BPF objects (pinned nightly, bpf-linker)
 ./scripts/test-helper-sandbox.sh # every helper action's dry run under its unit's systemd properties
 ```
+
+## Command reference
+
+Generated from the CLI itself by `scripts/generate-reference.py`; `spark-pulse COMMAND --help` prints the same.
+
+<!-- generated:cli-commands -->
+### `spark-pulse cluster adopt-ca`
+
+Import this machine's file CA into the shared database, once.
+
+```
+spark-pulse cluster adopt-ca [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--directory` | directory |  | The agent directory holding ca/ (default: the control plane's own). |
+
+### `spark-pulse cluster adopt-settings`
+
+Import settings.json and secrets.json into the shared database.
+
+```
+spark-pulse cluster adopt-settings [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--settings` | file |  | A replica's settings.json (default: this machine's). |
+| `--secrets` | file |  | A replica's secrets.json (default: this machine's). |
+| `--force` | flag |  | Replace the settings already in the database and merge these secrets over the sealed ones. Needs --settings and --secrets. |
+
+### `spark-pulse cluster key generate`
+
+Write a new 32-byte cluster key, readable by its owner only.
+
+```
+spark-pulse cluster key generate [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--file` | file |  | Where to write it (default: $SPARK_PULSE_CLUSTER_KEY_FILE, else ~/.config/spark-pulse/cluster.key). |
+| `--force` | flag |  | Overwrite an existing key. |
+
+### `spark-pulse cluster key rotate`
+
+Re-seal everything under a new cluster key; run on the leader's machine.
+
+```
+spark-pulse cluster key rotate [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--new` | file |  | The new key file. Created (0600) when it does not exist. |
+| `--offline` | flag |  | Rotate with every replica stopped (no leader to run on). |
+| `--accept-unreadable` | flag |  | Rotate even when some rows open under neither key (they stay as they are). |
+
+### `spark-pulse db copy`
+
+Copy every table of the current database into an empty one.
+
+```
+spark-pulse db copy [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--to` | text |  | The empty target database URL, e.g. postgresql+psycopg://user:pw@host/db. Or set SPARK_PULSE_COPY_TO, or pass - to read it from stdin: the password then stays off the command line. |
+
+### `spark-pulse install`
+
+Install this machine by role: control plane, agent only, or both.
+
+```
+spark-pulse install [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--host` | text | `127.0.0.1` | Systemd service bind address (default: loopback; non-loopback requires auth) |
+| `--port` | integer | `8100` | Systemd service bind port |
+| `--service-user` | text |  | System service Unix user (default: the invoking user) |
+| `--user` | flag |  | Install a user-scoped systemd service |
+| `--no-start` | flag |  | Install but don't start |
+| `--role` | `control` or `agent` or `both` |  | What this machine is: control (the control plane, no agent, no Docker needed), agent (only a node's agent, joined with a token) or both (the control plane and this machine's own agent; the default, and what a reinstall keeps) |
+| `--control-only` | flag |  | Same as --role control. It is persisted as control_plane.agent in the service user's settings.json, so a plain reinstall keeps it |
+| `--with-agent` | flag |  | Same as --role both: run an agent for this machine again |
+| `--database-url` | text |  | control: the shared database (SPARK_PULSE_DATABASE_URL) |
+| `--cluster-key-file` | file |  | control: the cluster key every replica shares (SPARK_PULSE_CLUSTER_KEY_FILE) |
+| `--advertise-url` | text |  | control: the https:// address replicas and agents reach this one at |
+| `--replica` | flag |  | control: one of several control planes on one database (needs the three options above) |
+| `--join` | text |  | agent: the control plane's web URL |
+| `--control` | text |  | agent: HOST:PORT the agent dials |
+| `--enroll-target` | text |  | agent: HOST:PORT of the enrolment listener |
+| `--pin` | text |  | agent: SPKI pin of the cluster CA |
+| `--bundle-sha256` | text |  | agent: TARGET=SHA256,... the bundles to trust |
+| `--token-file` | file |  | agent: read the join token from this 0600 file |
+| `--token-stdin` | flag |  | agent: ask for the join token (no echo) |
+| `--sudoers` | text |  | agent: sudoers drop-ins, e.g. nmcli,memory,tuning |
+| `--helper` | flag |  | agent: install the privileged helper too |
+| `--name` | text |  | agent: this node's name |
+
+### `spark-pulse install-helper`
+
+Install the privileged helper's root units on this machine.
+
+```
+spark-pulse install-helper [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--apply` | flag |  | Do it (under sudo) instead of saying what would change |
+| `--force` | flag |  | Install over an existing helper, even an older or newer one, with no signature check: the compromise-recovery path |
+| `--agent-user` | text |  | The account this machine's agent runs as (default: read from its service) |
+| `--binary` | file |  | A helper binary to install (default: the one this package ships) |
+| `--sudo-password-stdin` | flag |  | Read the sudo password from the first line of stdin, for a machine whose sudo asks for one and no terminal is attached |
+
+### `spark-pulse mcp`
+
+Serve MCP on stdio, bridged to a control plane's /mcp endpoint.
+
+```
+spark-pulse mcp [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--url` | text |  | The control plane, e.g. http://spark-01:8100 (default: this machine). |
+
+### `spark-pulse node join-token`
+
+Mint a join token and print the command to run on the new node.
+
+```
+spark-pulse node join-token [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--name` | text |  | A name for the node that will join. |
+| `--ttl` | integer | `900` | Seconds the token stays valid (60 to 3600). |
+| `--preapproved` | flag |  | Let the node in without waiting for you to admit it. |
+| `--sudoers`, `--no-sudoers` | flag | on | Install the doctor's sudoers drop-ins on the node (needs sudo there). |
+| `--helper` | flag |  | Also install the privileged helper on the node (needs sudo there). |
+| `--url` | text |  | The control plane, e.g. http://spark-01:8100 (default: this machine). |
+
+### `spark-pulse oci add-registry`
+
+Add a new OCI registry.
+
+```
+spark-pulse oci add-registry [OPTIONS] NAME URL
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `NAME` | argument, required |  |  |
+| `URL` | argument, required |  |  |
+| `--default` | flag |  | Set as default registry |
+
+### `spark-pulse oci list-registries`
+
+List configured OCI registries.
+
+```
+spark-pulse oci list-registries [OPTIONS]
+```
+
+### `spark-pulse oci remove-registry`
+
+Remove an OCI registry.
+
+```
+spark-pulse oci remove-registry [OPTIONS] NAME
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `NAME` | argument, required |  |  |
+
+### `spark-pulse recipes auto-update`
+
+Switch recipe auto-update on or off, or run it once.
+
+```
+spark-pulse recipes auto-update [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--enable` | flag |  | Turn auto-update on and save it |
+| `--disable` | flag |  | Turn auto-update off and save it |
+| `--dry-run` | flag |  | Report what would be updated and change nothing |
+
+### `spark-pulse recipes install`
+
+Install a recipe collection from an OCI registry.
+
+```
+spark-pulse recipes install [OPTIONS] NAME
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `NAME` | argument, required |  |  |
+| `--version` | text |  | Version tag (default: latest) |
+| `--registry` | text |  | Registry name |
+| `--dry-run` | flag |  | Show what would be installed |
+
+### `spark-pulse recipes list`
+
+List available recipe collections from OCI registries.
+
+```
+spark-pulse recipes list [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--registry` | text |  | Registry name to filter by |
+| `--version` | text |  | Version tag to filter by |
+| `--json` | flag |  | Output as JSON |
+| `--dry-run` | flag |  | Show command without executing |
+
+### `spark-pulse recipes update`
+
+Check for and apply updates to installed OCI recipe collections.
+
+```
+spark-pulse recipes update [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--collection` | text |  | Collection to update |
+| `--all` | flag |  | Update all collections |
+| `--registry` | text |  | Registry to check |
+| `--dry-run` | flag |  | Show available updates without applying |
+
+### `spark-pulse recipes validate`
+
+Validate recipe files against the published schema.
+
+```
+spark-pulse recipes validate [OPTIONS] TARGETS...
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `TARGETS` | argument, required |  |  |
+| `--json` | flag |  | Output results as JSON |
+
+### `spark-pulse start`
+
+Start the Spark Pulse web server.
+
+```
+spark-pulse start [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--host` | text | `127.0.0.1` | Bind address (default: loopback; a non-loopback bind requires auth) |
+| `--port` | integer | `8100` | Bind port |
+| `--workers` | integer | `1` | Number of workers |
+| `--env-file` | path |  | Environment file path |
+| `--control-only` | flag |  | Run without an agent for this machine (no GPU or Docker needed): same as SPARK_PULSE_CONTROL_AGENT=off |
+| `--dry-run` | flag |  | Show command without executing |
+
+### `spark-pulse start-service`
+
+Start the systemd service.
+
+```
+spark-pulse start-service [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--user` | flag |  | Start user-scoped systemd service |
+
+### `spark-pulse status`
+
+Check systemd service status.
+
+```
+spark-pulse status [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--user` | flag |  | Check user-scoped systemd service status |
+
+### `spark-pulse stop-service`
+
+Stop the systemd service.
+
+```
+spark-pulse stop-service [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--user` | flag |  | Stop user-scoped systemd service |
+
+### `spark-pulse uninstall`
+
+Remove the systemd service.
+
+```
+spark-pulse uninstall [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--user` | flag |  | Uninstall user-scoped systemd service |
+<!-- /generated:cli-commands -->

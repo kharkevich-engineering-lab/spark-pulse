@@ -61,7 +61,8 @@ CI is the full test run: locally, run the targeted tests and lint for what you t
 | `agent/` (Rust) | The node agent: executor ops, `CheckNode`, `Diagnose`, install, self-update |
 | `helper/` (Rust) | `spark-pulse-helper`: three root units (`serve`, `actions`, `caches`), the NVML `gpu-sensor`, eBPF probes, the trust chain |
 | `web/src/` | React SPA: `pages/`, `components/`, `ui/` (primitives), `hooks/`, `lib/`, `i18n/` |
-| `docs/` | Docsify site. Current docs under `guide/`, `architecture/`, `reference/`; `design/` holds design records |
+| `docs/` | The documentation, as Markdown: `guide/`, `architecture/`, `reference/`; `design/` and `research/` are repository files, not site pages |
+| `site/` | The landing page and the docs site (Astro + Starlight, its own `package.json`), reading `docs/` in place |
 
 ## Rules that tests enforce
 
@@ -83,7 +84,7 @@ When one of these tests fails, fix the change, not the test. A ratchet's allowli
 - **Coverage thresholds** (vitest: 96% lines, 94% statements, 92% functions, 86% branches, over every file under `src/`) are a ratchet. Never lower them.
 - **Type baseline** (`scripts/mypy-baseline.txt`, `python scripts/check-types.py`) only shrinks: a new finding fails, a fixed one must come out of the file (`--update`, which refuses additions). Findings depend on the libraries' types, so CI installs from `scripts/types-constraints.txt`.
 - **Python coverage floors** (`scripts/coverage-floors.json`, `python scripts/check-coverage.py` after a `--cov=spark_pulse` run) sit just under the measure, for the package and for the agent wire, model store and run lifecycle files. Raise them when the measure rises; never lower them.
-- **Docs links.** `scripts/check-docs-links.py` fails on a broken relative link or an orphan page.
+- **Docs links.** The site build fails on a relative link to a file that does not exist, and `npm run check` in `site/` fails on a broken link, anchor or image in the built output, on anything loaded from another origin, and on a published page missing from `site/sidebar.mjs`.
 
 ## Traps
 
@@ -118,5 +119,5 @@ Details for each item are in `docs/reference/internals.md`.
 - **UI controls.** One primary `Button` per page header. Row buttons are `size="sm"`. Filters use `Tabs variant="filter"` and section switches `Tabs variant="sections"`. A full-page load draws `ui/Skeleton`. Use the `ui/` primitive and don't hand-roll a control.
 - **PR titles** are conventional commits with a lowercase subject. The type must be exactly one of `feat`, `fix`, `docs`, `ci`, `chore`, `build`, `test` (a refactor is `chore:`). Fix a wrong title with `gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -f title=…`, because `gh pr edit` fails. Semantic-release derives the version, so never hand-edit it.
 - **CI** (`unit-tests.yml`) runs pytest, vitest, Playwright against a simulation backend, black/ruff, eslint and `tsc -b` as separate jobs. All must pass.
-- **Docs.** `docs/_sidebar.md` links are root-absolute (`/guide/tour.md`) and in-page links are relative. A change to the helper catalogue or to what the sensor reads updates `docs/reference/helper.md` / `host-telemetry.md`. A UI change updates its screenshots (`node web/scripts/capture-screenshots.mjs --base http://127.0.0.1:8123` against `./scripts/run-backend.sh --port 8123 --no-reload`). A change to how something works updates its section in `docs/reference/internals.md`.
+- **Docs.** Pages have `title` and `description` frontmatter and no `# H1`; links between pages are relative file links with the extension (`../reference/cli.md#install`) and the site turns them into URLs. A new page goes into `site/sidebar.mjs` (the one sidebar). Preview with `cd site && npm install && npm run dev`; `npm run build && npm run check && npm test` is what CI runs. The address comes from `site/site.config.mjs` (`SITE_URL`, `SITE_BASE`). A change to the helper catalogue or to what the sensor reads updates `docs/reference/helper.md` / `host-telemetry.md`. A UI change updates its screenshots (`node web/scripts/capture-screenshots.mjs --base http://127.0.0.1:8123` against `./scripts/run-backend.sh --port 8123 --no-reload`). A change to how something works updates its section in `docs/reference/internals.md`.
 - **No legacy shims.** When a subsystem is removed, delete its code. Data migrations (importing an old JSON file once, renaming installed recipes to slugs) are the only compatibility kept.

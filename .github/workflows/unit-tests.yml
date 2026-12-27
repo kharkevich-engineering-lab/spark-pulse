@@ -26,6 +26,7 @@ jobs:
       ui: ${{ steps.areas.outputs.ui }}
       e2e: ${{ steps.areas.outputs.e2e }}
       topology: ${{ steps.areas.outputs.topology }}
+      site: ${{ steps.areas.outputs.site }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -947,6 +948,53 @@ jobs:
         run: pytest --tb=short -v tests/integration/test_topology_agent.py tests/integration/test_topology.py
         timeout-minutes: 15
 
+  # The documentation site (site/, reading docs/ in place), built without
+  # publishing: pages.yml publishes from main. Built for the real address and
+  # again under a base path, because a link that is right at "/" can be wrong
+  # at "/spark-pulse".
+  site:
+    name: Build the docs site
+    needs: changes
+    if: needs.changes.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # Full history: "last updated" dates come from git.
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: site/package.json
+          cache: "npm"
+          cache-dependency-path: site/package-lock.json
+      - name: Install dependencies
+        working-directory: site
+        run: npm ci
+      - name: Build
+        working-directory: site
+        run: npm run build
+      - name: Check links, anchors, images and external requests
+        working-directory: site
+        run: npm run check
+      - name: Check the old #/ links
+        working-directory: site
+        run: npm test
+      - name: Build under a base path
+        working-directory: site
+        run: |
+          rm -rf dist node_modules/.astro
+          npm run build
+          npm run check
+          npm test
+        env:
+          SITE_URL: https://kharkevich-engineering-lab.github.io
+          SITE_BASE: /spark-pulse
+
   # The one check to require: it fails when any job failed or was cancelled,
   # and passes when jobs were skipped because the diff cannot affect them.
   ci-result:
@@ -968,6 +1016,7 @@ jobs:
       - helper-sandbox
       - helper-release-build
       - topology-integration
+      - site
       - pre-commit
     runs-on: ubuntu-latest
     timeout-minutes: 2
