@@ -43,7 +43,5 @@
   "ModelConfigSummary.num_key_value_heads: undeclared",
   "NodeStats.cpu_count: undeclared",
   "NodeStats.gpu_events: undeclared",
-  "NodeStats.load_average_1m: undeclared",
-  "RecipeSummary.command: undeclared",
-  "RecipeSummary.engine_specs: undeclared"
+  "NodeStats.load_average_1m: undeclared"
 ]
