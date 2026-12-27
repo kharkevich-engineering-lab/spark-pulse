@@ -181,6 +181,14 @@ CAPS = {
 #: A chat stream ends, with an error event, past this many bytes or seconds.
 MAX_STREAM_BYTES = 16 * 1024 * 1024
 
+#: The whole of a chat answer may take this long (8192 tokens at 5 a second is
+#: 27 minutes). A stalled engine is caught sooner by the per-read timeout
+#: (``TIMEOUTS["chat"]``), which is not this.
+CHAT_DEADLINE_SECONDS = 60 * 60.0
+
+#: The model check is short on the whole, so a check cannot run for an hour.
+CHECK_DEADLINE_SECONDS = 120.0
+
 
 def _client(timeout: float) -> httpx.AsyncClient:
     """An HTTP client that follows no redirect, and in simulation asks the
@@ -264,10 +272,17 @@ class Upstream:
     """An open streamed answer. Closing it closes the engine's connection, which
     is what makes the engine stop generating.
 
-    The stream is bounded: past ``MAX_STREAM_BYTES`` or ``TIMEOUTS["chat"]``
-    seconds in all it ends with an error event the page shows as such."""
+    The stream is bounded: past ``MAX_STREAM_BYTES`` or ``deadline`` seconds in
+    all (a stalled engine is caught by the per-read timeout) it ends with an error event the page shows as such.
+    """
 
-    def __init__(self, client: httpx.AsyncClient, response: httpx.Response) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        response: httpx.Response,
+        deadline: float = CHAT_DEADLINE_SECONDS,
+    ) -> None:
+        self._deadline = deadline
         self._client = client
         self._response = response
         self.closed = False
@@ -279,7 +294,7 @@ class Upstream:
             async for chunk in self._response.aiter_raw():
                 total += len(chunk)
                 if total > MAX_STREAM_BYTES or (
-                    time.monotonic() - started > TIMEOUTS["chat"]
+                    time.monotonic() - started > self._deadline
                 ):
                     yield _error_event("the answer was cut off: it ran past its limit")
                     return
@@ -303,7 +318,10 @@ class Upstream:
 
 
 def _error_event(message: str) -> bytes:
-    return b"data: " + json.dumps({"error": {"message": message}}).encode() + b"\n\n"
+    # Blank line first: a half-sent line before it must not swallow the event.
+    return (
+        b"\n\ndata: " + json.dumps({"error": {"message": message}}).encode() + b"\n\n"
+    )
 
 
 async def _send(
@@ -417,7 +435,7 @@ def chat_body(
     return body
 
 
-async def _open_chat(target: Target, body: dict) -> Upstream:
+async def _open_chat(target: Target, body: dict, deadline: float) -> Upstream:
     client, response = await _send(
         target,
         "POST",
@@ -432,21 +450,24 @@ async def _open_chat(target: Target, body: dict) -> Upstream:
         await response.aclose()
         await client.aclose()
         raise
-    return Upstream(client, response)
+    return Upstream(client, response, deadline)
 
 
-async def open_chat(target: Target, body: dict) -> Upstream:
+async def open_chat(
+    target: Target, body: dict, deadline: float | None = None
+) -> Upstream:
     """Start a chat answer; the stream goes to the caller as it arrives.
 
     An engine that answers 400 to the optional streaming fields is asked once
     more without them; what the second answer says is what is reported.
     """
+    deadline = CHAT_DEADLINE_SECONDS if deadline is None else deadline
     try:
-        return await _open_chat(target, body)
+        return await _open_chat(target, body, deadline)
     except PlaygroundError as exc:
         if exc.upstream == 400 and any(k in body for k in OPTIONAL_CHAT_FIELDS):
             plain = {k: v for k, v in body.items() if k not in OPTIONAL_CHAT_FIELDS}
-            return await _open_chat(target, plain)
+            return await _open_chat(target, plain, deadline)
         raise
 
 
@@ -975,7 +996,7 @@ async def _check_chat(target: Target) -> dict[str, Any]:
         thinking=False,
     )
     started = time.monotonic()
-    upstream = await open_chat(target, body)
+    upstream = await open_chat(target, body, CHECK_DEADLINE_SECONDS)
     reader = SseReader()
     chars, reasoned, first, tokens, finished = 0, False, None, None, False
 

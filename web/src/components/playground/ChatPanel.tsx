@@ -32,6 +32,7 @@ interface Message {
   figures?: AnswerFigures;
   stopped?: boolean;
   cutShort?: boolean;
+  thinkingWasOff?: boolean;
   error?: string;
 }
 
@@ -86,6 +87,7 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
     setBusy(true);
     const controller = begin();
     abort.current = controller;
+    const thinkingOff = thinking === "off";
     const started = performance.now();
     let first: number | null = null;
     let usage: ChatUsage | null = null;
@@ -120,6 +122,7 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
     patchLast((m) => ({
       ...m,
       stopped,
+      thinkingWasOff: thinkingOff,
       cutShort: !stopped && !m.error && !complete,
       figures: m.error ? undefined : answerFigures(started, first, performance.now(), usage),
     }));
@@ -187,6 +190,7 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
             {m.role === "assistant" ? <AnswerText text={m.text} /> : <p className="whitespace-pre-wrap break-words">{m.text}</p>}
             {m.error && <ErrorLine>{m.error}</ErrorLine>}
             {m.stopped && <p className="mt-1 text-[12.5px] text-muted">{t("playground.chat.stopped")}</p>}
+            {m.thinkingWasOff && m.thinking && <p className="mt-1 text-[12.5px] text-muted">{t("playground.chat.thinksAnyway")}</p>}
             {m.cutShort && <p className="mt-1 text-[12.5px] text-warn">{t("playground.chat.cutShort")}</p>}
             {m.figures && <Figures figures={m.figures} />}
           </li>

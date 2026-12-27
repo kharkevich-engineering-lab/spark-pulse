@@ -321,6 +321,23 @@ describe("leaving, and what the screen says", () => {
     expect(await screen.findByText("CUDA error")).toBeInTheDocument();
   });
 
+  it("says when a model thinks although Thinking is off, and only then", async () => {
+    vi.mocked(api.streamChat).mockImplementation(async (_i, _t, _s, onDelta) => {
+      onDelta({ thinking: "hmm" });
+      onDelta({ content: "ok" });
+      return { complete: true };
+    });
+    show([run()]);
+    const box = await screen.findByLabelText("Message");
+    await userEvent.type(box, "a{Enter}");
+    await screen.findByTestId("chat-figures");
+    expect(screen.queryByText("This model thinks even with Thinking off.")).toBeNull();
+    await userEvent.selectOptions(screen.getByLabelText("Thinking"), "off");
+    await userEvent.type(box, "b{Enter}");
+    expect(await screen.findByText("This model thinks even with Thinking off.")).toBeInTheDocument();
+    expect(screen.getAllByText("This model thinks even with Thinking off.")).toHaveLength(1);
+  });
+
   it("does not send twice on a double Enter, and says a picture that cannot be read", async () => {
     let release: (v: { complete: boolean }) => void = () => {};
     vi.mocked(api.streamChat).mockImplementation(() => new Promise((r) => (release = r)));

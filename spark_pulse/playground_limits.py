@@ -54,19 +54,31 @@ class PlaygroundLimits:
             if message["type"] == "http.request":
                 seen += len(message.get("body", b""))
                 if seen > limit:
-                    # Whatever the app makes of a body that stops here (FastAPI
-                    # answers 400 for a broken one), the answer is 413.
+                    # The app must see a failure, never a complete body: a
+                    # valid document followed by padding must not start work.
                     exceeded = True
-                    return {"type": "http.request", "body": b"", "more_body": False}
+                    return {"type": "http.disconnect"}
             return message
 
+        refused = False
+
         async def tracked(message: Message) -> None:
+            nonlocal refused
             if not exceeded:
                 await send(message)
-            elif message["type"] == "http.response.start":
+            elif message["type"] == "http.response.start" and not refused:
+                refused = True
                 await self._refuse(send, limit)
 
-        await self.app(scope, counted, tracked)
+        try:
+            await self.app(scope, counted, tracked)
+        except Exception:
+            # The app failed on the body it was refused (a disconnect); the
+            # answer is still 413.
+            if not exceeded:
+                raise
+            if not refused:
+                await self._refuse(send, limit)
 
     @staticmethod
     async def _refuse(send: Send, limit: int) -> None:

@@ -1079,3 +1079,44 @@ class TestOtherPictureFormats:
         webp = b"RIFF" + (len(lossless) + 4).to_bytes(4, "little") + b"WEBP" + lossless
         assert pg.image_facts(webp)["width"] == 100
         assert pg.image_facts(b"GIF89a" + b"\x00" * 40) is None
+
+
+class TestLastRound:
+    def test_a_long_chat_is_not_cut_at_ten_minutes_but_a_check_is_short(self):
+        assert pg.CHAT_DEADLINE_SECONDS == 3600 and pg.CHECK_DEADLINE_SECONDS <= 180
+        assert pg.TIMEOUTS["chat"] == 600  # the per-read timeout stays
+
+    def test_a_chat_past_its_deadline_ends_with_an_error_event(self, client, runs):
+        base = _with(runs)
+        with patch.object(pg, "CHAT_DEADLINE_SECONDS", 0.0):
+            with client.stream(
+                "POST",
+                f"{base}/chat",
+                json={"messages": [{"role": "user", "content": "x"}]},
+            ) as r:
+                text = "".join(r.iter_text())
+        assert "ran past its limit" in text
+
+    def test_a_stream_that_breaks_mid_line_still_shows_the_error(self):
+        event = pg._error_event("the engine's stream broke")
+        assert event.startswith(b"\n\n")
+        reader = pg.SseReader()
+        events = reader.feed(b'data: {"choices":[{"delta":{"con') + reader.feed(event)
+        assert [pg.event_error(e) for e in events] == ["the engine's stream broke"]
+
+    def test_padding_after_valid_json_never_starts_engine_work(self, client, runs):
+        base = _with(runs, "embedding")
+        calls: list[int] = []
+
+        def engine(request):
+            calls.append(1)
+            return httpx.Response(200, json={"data": []})
+
+        body = b'{"texts": ["a"]}' + b" " * 300_000
+        with _engine(engine):
+            r = client.post(
+                f"{base}/embeddings",
+                content=(body[i : i + 50_000] for i in range(0, len(body), 50_000)),
+                headers={"content-type": "application/json"},
+            )
+        assert r.status_code == 413 and calls == []

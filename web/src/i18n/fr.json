@@ -2457,7 +2457,7 @@
       "temperature": "Température",
       "modelDefault": "Défaut du modèle",
       "thinking": "Réflexion",
-      "thinkingHint": "Pour les modèles qui réfléchissent.",
+      "thinkingHint": "Certains modèles réfléchissent quand même.",
       "thinkingOff": "Désactivée",
       "conversation": "Conversation",
       "pictureSent": "Une image était jointe.",
@@ -2477,7 +2477,8 @@
       "took": "durée {value}",
       "options": "Options",
       "optionsChanged": "{count} modifiée(s)",
-      "cutShort": "Interrompue : le flux s'est arrêté avant la fin de la réponse."
+      "cutShort": "Interrompue : le flux s'est arrêté avant la fin de la réponse.",
+      "thinksAnyway": "Ce modèle réfléchit même avec la réflexion désactivée."
     },
     "embedding": {
       "first": "Texte",

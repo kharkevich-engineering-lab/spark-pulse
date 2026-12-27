@@ -2457,7 +2457,7 @@
       "temperature": "Temperature",
       "modelDefault": "Model default",
       "thinking": "Thinking",
-      "thinkingHint": "For models that think.",
+      "thinkingHint": "Some models think anyway.",
       "thinkingOff": "Off",
       "conversation": "Conversation",
       "pictureSent": "A picture was attached.",
@@ -2477,7 +2477,8 @@
       "took": "took {value}",
       "options": "Options",
       "optionsChanged": "{count} changed",
-      "cutShort": "Cut short: the stream ended before the model finished."
+      "cutShort": "Cut short: the stream ended before the model finished.",
+      "thinksAnyway": "This model thinks even with Thinking off."
     },
     "embedding": {
       "first": "Text",
