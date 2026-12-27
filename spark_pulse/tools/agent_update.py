@@ -30,6 +30,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
+from spark_pulse.agent.errors import STAGE_BEING_CHECKED, agent_too_old
 
 logger = logging.getLogger(__name__)
 
@@ -56,15 +57,9 @@ _stop = threading.Event()
 #: (`agent/src/executor/mod.rs`). An agent too old to know `install_bundle`
 #: sees the field as unknown and the oneof as empty, so this is exactly how a
 #: pre-self-update agent reports "I cannot be updated over my stream".
-_UNKNOWN_OP_MESSAGE = "command carries no op"
-
-
 def _is_unknown_op(exc: Any) -> bool:
     """Whether ``exc`` is the agent saying it did not recognise the operation."""
-    return (
-        getattr(exc, "error_type", "") == "ValueError"
-        and getattr(exc, "error_message", "") == _UNKNOWN_OP_MESSAGE
-    )
+    return agent_too_old(exc)
 
 
 def _rolled_back_for(node: Any) -> str:
@@ -824,7 +819,7 @@ def _update_helper(
             )
     if _staged_digest(node) != packaged:
         reason = _stage_reason(node)
-        if "being checked" in reason:
+        if STAGE_BEING_CHECKED in reason:
             return _pending(node, detail=reason)
         if node.is_control_plane:
             # Its agent runs from the package, so there is no bundle to push.
@@ -953,7 +948,7 @@ def _helper_pass(node: Any, retry_failed: bool = False) -> None:
         deadline = time.monotonic() + STAGE_CHECK_WAIT_SECONDS
         while (
             _staged_digest(node) != packaged
-            and "being checked" in _stage_reason(node)
+            and STAGE_BEING_CHECKED in _stage_reason(node)
             and time.monotonic() < deadline
         ):
             _pause()

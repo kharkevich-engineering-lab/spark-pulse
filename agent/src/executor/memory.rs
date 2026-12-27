@@ -100,11 +100,16 @@ fn privileged_write(value: &str, path: &str) -> Write {
     classify_failure(&String::from_utf8_lossy(&output.stderr))
 }
 
+/// What a write that the sudoers drop-in does not allow says. The control
+/// plane reads it to name the remedy (`compaction.py`): changing it changes
+/// that, and `the_words_the_control_plane_reads_are_pinned` says so.
+pub const SUDO_RULE_MISSING: &str = "sudo rule missing";
+
 fn describe(what: &str, outcome: &Write) -> Option<String> {
     match outcome {
         Write::Done => None,
         Write::NoSudoRule => Some(format!(
-            "{what}: sudo rule missing; reinstall the agent to add it"
+            "{what}: {SUDO_RULE_MISSING}; reinstall the agent to add it"
         )),
         Write::Failed(reason) => Some(format!("{what}: {reason}")),
     }
