@@ -218,7 +218,7 @@ export default function RunDetailPage() {
         .catch(() => {
           if (alive) setMetricsLoading(false);
         });
-    load();
+    void load();
     const timer = setInterval(load, METRICS_POLL_MS);
     return () => {
       alive = false;
@@ -311,7 +311,7 @@ export default function RunDetailPage() {
     try {
       await stopDeployment(target.id);
       // A removed record has no page to stay on.
-      if (kind === "remove") navigate("/jobs");
+      if (kind === "remove") void navigate("/jobs");
       else refetch();
     } catch (e) {
       setAlert({ title: t("common.error"), message: e instanceof Error ? e.message : t("runs.stopFailed") });
@@ -643,7 +643,7 @@ export default function RunDetailPage() {
           onClose={() => setBenchmarkOpen(false)}
           onStarted={() => {
             setBenchmarkOpen(false);
-            refetchBenchmarks();
+            void refetchBenchmarks();
           }}
         />
       )}

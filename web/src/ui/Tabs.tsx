@@ -59,6 +59,7 @@ export function Tabs({ tabs, value, onChange, label, className, variant = "filte
   };
 
   return (
+    // eslint-disable-next-line jsx-a11y/interactive-supports-focus -- focus is on the tabs inside (roving tabindex); arrow keys bubble up to this row
     <div
       ref={rowRef}
       role="tablist"

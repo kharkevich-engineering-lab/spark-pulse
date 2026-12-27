@@ -362,7 +362,7 @@ export default function ModelsTab({
           delete next[job.model];
           return next;
         });
-        refetch();
+        void refetch();
       }
       // Any terminal state settles the deploys queued behind this download —
       // into "deploying", or into a failure that has to be shown.
@@ -378,7 +378,7 @@ export default function ModelsTab({
     asked.current.clear();
     reloadJobs();
     reloadScheduled();
-    refetch();
+    void refetch();
   }, [reloadJobs, reloadScheduled, refetch]);
 
   const sseStatus = useSSEConnection("/sse/models", onEvent, { onResume });
@@ -483,7 +483,7 @@ export default function ModelsTab({
         delete next[id];
         return next;
       });
-      refetch();
+      void refetch();
     } catch (err) {
       setAlert({
         title: t("models.deleteFailed"),
@@ -818,6 +818,7 @@ export default function ModelsTab({
                 <Input
                   {...control}
                   mono
+                  // eslint-disable-next-line jsx-a11y/no-autofocus -- the field appears because the operator asked to fill it in, so focus follows
                   autoFocus
                   placeholder={t("models.modelIdPlaceholder")}
                   value={modelId}
@@ -883,7 +884,7 @@ export default function ModelsTab({
             const id = deleteTarget;
             setDeleteTarget(null);
             if (selected === id) setSelected(null);
-            doDelete(id, onNodes);
+            void doDelete(id, onNodes);
           }}
         />
       )}

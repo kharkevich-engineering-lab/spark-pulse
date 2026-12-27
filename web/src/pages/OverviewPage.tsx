@@ -296,7 +296,7 @@ export default function OverviewPage() {
   useEffect(() => {
     if (!recentIds) return;
     let cancelled = false;
-    Promise.all(
+    void Promise.all(
       recentIds.split(",").map((id) =>
         fetchDeploymentEvents(id, { limit: ACTIVITY_LIMIT }).then(
           (page) => page.events.map(eventFromFrame),

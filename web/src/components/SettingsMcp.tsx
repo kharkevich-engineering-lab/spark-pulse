@@ -114,7 +114,7 @@ function ConnectedClients() {
     setFailed(false);
     try {
       await revokeMcpGrant(grant.client_id, grant.subject);
-      refetch();
+      void refetch();
     } catch {
       setFailed(true);
     } finally {

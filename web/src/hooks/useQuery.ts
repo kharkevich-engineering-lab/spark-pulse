@@ -44,7 +44,7 @@ export function useQuery<T>(fetcher: (signal?: AbortSignal) => Promise<T>): UseQ
   }, [fetcher]);
 
   useEffect(() => {
-    refetch();
+    void refetch();
     // Abandon an in-flight request rather than let it land — and try to set
     // state — on a hook nothing is reading any more.
     return () => abortRef.current?.abort();

@@ -20,8 +20,6 @@ import type { AppConfig } from "@/lib/config";
 
 let config: AppConfig | null = null;
 
-vi.mock("@/lib/api", () => ({ initCsrfToken: vi.fn() }));
-
 vi.mock("@/lib/config", () => ({
   ConfigProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useConfig: () => ({ config, configLoaded: config !== null }),
@@ -85,38 +83,39 @@ describe("App routing", () => {
     };
   });
 
-  it.each(ROUTES)("renders %s inside the shell", (path, content) => {
+  it.each(ROUTES)("renders %s inside the shell", async (path, content) => {
     renderAt(path);
 
-    expect(screen.getByText(content)).toBeInTheDocument();
+    // Each page is a chunk of its own, so it arrives a tick after the route.
+    expect(await screen.findByText(content)).toBeInTheDocument();
     expect(screen.getByTestId("shell")).toBeInTheDocument();
   });
 
   /** `/mcp` was a page of its own; its content is a tab of Settings now. The
    *  route stays as a redirect, because it is in the docs, in the nav group
    *  that speaks for it, and in whatever an operator bookmarked. */
-  it("sends the old /mcp route to the Settings tab that replaced it", () => {
+  it("sends the old /mcp route to the Settings tab that replaced it", async () => {
     renderAt("/mcp");
 
-    expect(screen.getByText("settings page")).toBeInTheDocument();
+    expect(await screen.findByText("settings page")).toBeInTheDocument();
     expect(window.location.pathname).toBe("/settings");
     expect(window.location.hash).toBe("#mcp");
   });
 
   /** Collections were a page; they are where recipes come from, which is
    *  the Sources section of Recipes. */
-  it("sends the old /oci route to the sources of Recipes", () => {
+  it("sends the old /oci route to the sources of Recipes", async () => {
     renderAt("/oci");
 
-    expect(screen.getByText("recipes page")).toBeInTheDocument();
+    expect(await screen.findByText("recipes page")).toBeInTheDocument();
     expect(window.location.pathname).toBe("/recipes");
     expect(window.location.hash).toBe("#sources");
   });
 
-  it("renders the login page with no shell around it", () => {
+  it("renders the login page with no shell around it", async () => {
     renderAt("/login");
 
-    expect(screen.getByText("login page")).toBeInTheDocument();
+    expect(await screen.findByText("login page")).toBeInTheDocument();
     expect(screen.queryByTestId("shell")).toBeNull();
     expect(screen.queryByText("recipes page")).toBeNull();
   });
@@ -128,11 +127,11 @@ describe("App routing", () => {
     expect(screen.queryByText("runs page benchmarks")).toBeNull();
   });
 
-  it("routes to /benchmarking once the backend enables it", () => {
+  it("routes to /benchmarking once the backend enables it", async () => {
     config = { ...config!, benchmarking_enabled: true };
     renderAt("/benchmarking");
 
-    expect(screen.getByText("runs page benchmarks")).toBeInTheDocument();
+    expect(await screen.findByText("runs page benchmarks")).toBeInTheDocument();
   });
 
   /** Config arrives a tick after the first render. The gate stays shut while

@@ -23,7 +23,6 @@ import {
   type ReactNode,
 } from "react";
 import en from "@/i18n/en.json";
-import fr from "@/i18n/fr.json";
 
 /** The languages this build carries. */
 export const LANGUAGES = [
@@ -33,7 +32,22 @@ export const LANGUAGES = [
 
 export type Language = (typeof LANGUAGES)[number]["id"];
 
-const DICTIONARIES: Record<Language, unknown> = { en, fr };
+/** The dictionaries in memory. English is always one: it is the language a
+ *  component outside a provider speaks, and what the build starts from. Every
+ *  other language is a chunk of its own, fetched when somebody chooses it, so
+ *  a visitor reading English never downloads French. */
+const DICTIONARIES: Partial<Record<Language, unknown>> = { en };
+
+const LOADERS: Record<Exclude<Language, "en">, () => Promise<{ default: unknown }>> = {
+  fr: () => import("@/i18n/fr.json"),
+};
+
+/** Fetch a language's dictionary if it is not held yet. */
+export async function loadLanguage(language: Language): Promise<void> {
+  if (DICTIONARIES[language]) return;
+  if (language === "en") return;
+  DICTIONARIES[language] = (await LOADERS[language]()).default;
+}
 
 const STORAGE_KEY = "spark-pulse-lang";
 
@@ -134,18 +148,29 @@ export interface I18nValue {
  */
 export type Translator = Pick<I18nValue, "t" | "plural">;
 
-/** A `Translator` bound to one language, for callers outside React. */
-export function translatorFor(language: Language): Translator {
-  return {
-    t: (key, vars) => translate(language, key, vars),
-    plural: (key, count, vars) => translatePlural(language, key, count, vars),
-  };
-}
-
 const I18nContext = createContext<I18nValue | null>(null);
 
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [language, setLanguageState] = useState<Language>(detectLanguage);
+  // A stored language that is not English has to arrive before anything is
+  // drawn: a page rendered without it would show its keys.
+  const [ready, setReady] = useState(() => DICTIONARIES[language] !== undefined);
+  useEffect(() => {
+    if (ready) return;
+    let alive = true;
+    loadLanguage(language).then(
+      () => alive && setReady(true),
+      // Without its dictionary the choice cannot be honoured: English it is.
+      () => {
+        if (!alive) return;
+        setLanguageState("en");
+        setReady(true);
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [language, ready]);
 
   useEffect(() => {
     // The document says which language it is in — screen readers announce it,
@@ -154,12 +179,20 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   }, [language]);
 
   const setLanguage = useCallback((next: Language) => {
-    setLanguageState(next);
-    try {
-      localStorage.setItem(STORAGE_KEY, next);
-    } catch {
-      // Not worth reporting: the choice still applies to this session.
-    }
+    // The page stays as it is until the new dictionary is in, so choosing
+    // French never shows a frame of keys. A dictionary that cannot be fetched
+    // leaves the language unchanged.
+    loadLanguage(next).then(
+      () => {
+        setLanguageState(next);
+        try {
+          localStorage.setItem(STORAGE_KEY, next);
+        } catch {
+          // Not worth reporting: the choice still applies to this session.
+        }
+      },
+      () => {},
+    );
   }, []);
 
   const t = useCallback((key: string, vars?: Vars) => translate(language, key, vars), [language]);
@@ -173,7 +206,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     [language, setLanguage, t, plural],
   );
 
-  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+  return <I18nContext.Provider value={value}>{ready ? children : null}</I18nContext.Provider>;
 }
 
 /** The translator, the current language, and the way to change it. */

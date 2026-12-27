@@ -1,9 +1,9 @@
 /** The helper chip: a line per unit, an explained absence. */
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import HelperChip from "@/components/nodes/HelperChip";
-import { I18nProvider } from "@/lib/i18n";
+import { I18nProvider, loadLanguage } from "@/lib/i18n";
 import type { HelperUnit, HelperUnitState, NodeHelper } from "@/lib/types";
 
 const PEER = { id: "peer" };
@@ -35,6 +35,9 @@ function show(props: Partial<React.ComponentProps<typeof HelperChip>> & { helper
 }
 
 const line = (name: string) => screen.getByTestId(`helper-unit-${name}`);
+
+// French is fetched on demand.
+beforeAll(() => loadLanguage("fr"));
 
 afterEach(() => {
   localStorage.clear();

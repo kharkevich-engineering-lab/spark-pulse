@@ -110,7 +110,7 @@ describe("useQuery", () => {
     await waitFor(() => expect(result.current.data).toBe(1));
 
     await act(async () => {
-      result.current.refetch();
+      void result.current.refetch();
     });
 
     await waitFor(() => expect(result.current.data).toBe(2));
@@ -131,7 +131,7 @@ describe("useQuery", () => {
     await waitFor(() => expect(result.current.data).toEqual(["a"]));
 
     await act(async () => {
-      result.current.refetch();
+      void result.current.refetch();
     });
 
     expect(result.current.loading).toBe(false);
@@ -155,7 +155,7 @@ describe("useQuery", () => {
     const { result } = renderHook(() => useQuery(fetcher));
 
     await act(async () => {
-      result.current.refetch();
+      void result.current.refetch();
     });
     await waitFor(() => expect(result.current.data).toEqual(["fresh"]));
 
@@ -178,7 +178,7 @@ describe("useQuery", () => {
     const { result } = renderHook(() => useQuery(fetcher));
 
     await act(async () => {
-      result.current.refetch();
+      void result.current.refetch();
     });
     await waitFor(() => expect(result.current.data).toEqual(["fresh"]));
 
@@ -215,7 +215,7 @@ describe("useQuery", () => {
     await waitFor(() => expect(result.current.error).toBe("nope"));
 
     await act(async () => {
-      result.current.refetch();
+      void result.current.refetch();
     });
 
     await waitFor(() => expect(result.current.data).toBe("ok"));

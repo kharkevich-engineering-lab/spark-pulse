@@ -14,7 +14,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import RunsPage from "@/pages/RunsPage";
 import RunDetailPage from "@/pages/RunDetailPage";
 import { FUN_FACT_TOPICS, curlExample, curlKind, shellQuote } from "@/components/RunRow";
-import { translatorFor } from "@/lib/i18n";
+import { translatorFor } from "@/tests/translator";
 import type { BenchmarkResult, Deployment } from "@/lib/types";
 
 vi.mock("@/lib/api", () => ({

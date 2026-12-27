@@ -99,12 +99,6 @@ export function parseFraction(raw: string): number | undefined {
   return n > 0 && n <= 1 ? n : undefined;
 }
 
-/** The nodes in a plan's budget that somebody else is already on. Only those
- *  get a line: alone on a node, the engine's own startup check is the judge. */
-export function sharedNodes(plan: Pick<DeployPlan, "memory_budget">): MemoryBudget[] {
-  return (plan.memory_budget ?? []).filter((entry) => entry.holders.length > 0);
-}
-
 /** One node's budget in one line: who is there, and how much fits beside them. */
 export function describeBudget(entry: MemoryBudget, i18n: Translator): string {
   const runs = entry.holders
@@ -675,6 +669,7 @@ export default function DeployOptions({
     // Deliberately only `recipe.id` and the registry: `value` and `onChange`
     // are read fresh from the render that changed it, and re-running on every
     // value change would undo the operator's own edits on the next keystroke.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- seeded once per recipe and registry; value and onChange are read from the render that changed them
   }, [recipe.id, nodes, controlOnly]);
 
   /** What the form is currently asking for, whether or not the parent kept it. */

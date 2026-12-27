@@ -150,6 +150,7 @@ _RECIPES = [
 def _canned(recipe: dict[str, Any]) -> dict[str, Any]:
     """Shape a canned recipe like a parsed one."""
     out = {"id": recipe["name"], "is_customized": False, **recipe}
+    out.setdefault("mods", [])
     out.setdefault("recipe_version", "1")
     out.setdefault("engine", None)
     out.setdefault("engines", ["vllm"])
@@ -231,9 +232,9 @@ def get_recipe(recipe_id: str) -> dict[str, Any] | None:
         )
     if recipe is None:
         return None
-    recipe_sources.apply_customization(
-        recipe, custom_recipes.get_customization_for(recipe)
-    )
+    customization = custom_recipes.get_customization_for(recipe)
+    recipe_sources.apply_customization(recipe, customization)
+    recipe["is_customized"] = customization is not None
     return recipe
 
 

@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 import NodePressure, { mergeSignals, pressureSeries } from "@/components/nodes/NodePressure";
-import { translatorFor } from "@/lib/i18n";
+import { translatorFor } from "@/tests/translator";
 import type { NodeSignalSample, NodeSignalsWindow } from "@/lib/types";
 
 const T = translatorFor("en").t;

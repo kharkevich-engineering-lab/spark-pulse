@@ -14,7 +14,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import RecipesPage, { catalogueRows } from "@/pages/RecipesPage";
 import { actionOf, describeOutcome, libraryStateOf } from "@/components/library/recipeCollections";
-import { translatorFor } from "@/lib/i18n";
+import { translatorFor } from "@/tests/translator";
 import type {
   OciCollection,
   OciCollectionApplyResult,

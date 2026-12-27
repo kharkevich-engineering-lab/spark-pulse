@@ -249,14 +249,14 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
           ? current.map((j) => (j.id === job.id ? { ...j, ...job } : j))
           : [job, ...current],
       );
-      if (frame.type === "image.pull.completed" || frame.type === "image.deleted") refetch();
+      if (frame.type === "image.pull.completed" || frame.type === "image.deleted") void refetch();
     },
     [refetch],
   );
 
   const onResume = useCallback(() => {
     reloadJobs();
-    refetch();
+    void refetch();
   }, [reloadJobs, refetch]);
 
   const sseStatus = useSSEConnection("/sse/images", onEvent, { onResume });
@@ -434,7 +434,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
         });
       }
       forget(target);
-      refetch();
+      void refetch();
     } catch (err) {
       setAlert({
         title: t("engines.deleteFailed"),
@@ -732,7 +732,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              pull(ref);
+              void pull(ref);
             }}
             className="space-y-4"
           >
@@ -741,6 +741,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
                 <Input
                   {...control}
                   mono
+                  // eslint-disable-next-line jsx-a11y/no-autofocus -- the field appears because the operator asked to fill it in, so focus follows
                   autoFocus
                   placeholder={t("engines.refPlaceholder")}
                   value={ref}
@@ -775,7 +776,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
           onConfirm={(onNodes) => {
             const target = deleteTarget.image.ref;
             setDeleteTarget(null);
-            doDelete(target, onNodes);
+            void doDelete(target, onNodes);
           }}
         />
       )}
@@ -789,7 +790,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
           onConfirm={(onNodes) => {
             const target = syncTarget.image.ref;
             setSyncTarget(null);
-            doSync(target, onNodes);
+            void doSync(target, onNodes);
           }}
         />
       )}

@@ -101,7 +101,7 @@ export function NodeScopedDialog({
   }, [fetchPresence, nodes]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   /** The nodes that hold a copy, or `null` while nobody knows. */

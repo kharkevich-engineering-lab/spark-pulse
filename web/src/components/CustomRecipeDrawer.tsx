@@ -36,10 +36,17 @@ export default function CustomRecipeDrawer({
   useEffect(() => {
     onErrorRef.current = onError;
   }, [onError]);
+  // Read at the moment of failure, so a language change does not reload what
+  // is being edited.
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+  const recipeId = recipe?.id;
 
   // Load content when drawer opens or recipe changes.
   useEffect(() => {
-    if (!open || !recipe) {
+    if (!open || !recipeId) {
       setContent("");
       setLoadingContent(false);
       return;
@@ -49,16 +56,16 @@ export default function CustomRecipeDrawer({
     setLoadingContent(true);
     void (async () => {
       try {
-        const data = await getCustomRecipeContent(recipe.id);
+        const data = await getCustomRecipeContent(recipeId);
         if (!cancelled) setContent(data.content);
       } catch (e) {
-        if (!cancelled) onErrorRef.current(e instanceof Error ? e.message : t("customFiles.loadFailed"));
+        if (!cancelled) onErrorRef.current(e instanceof Error ? e.message : tRef.current("customFiles.loadFailed"));
       } finally {
         if (!cancelled) setLoadingContent(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [open, recipe?.id]);
+  }, [open, recipeId]);
 
   const handleSave = useCallback(async () => {
     if (!recipe || !content.trim()) return;
@@ -66,14 +73,14 @@ export default function CustomRecipeDrawer({
     try { await onSave(recipe.id, content); onClose(); }
     catch (e) { onError(e instanceof Error ? e.message : t("customFiles.saveFailed")); }
     finally { setSaving(false); }
-  }, [recipe, content, onSave, onClose, onError]);
+  }, [recipe, content, onSave, onClose, onError, t]);
 
   const handleDeleteConfirm = useCallback(async () => {
     if (!recipe) return;
     try { await onDelete(recipe.id); onClose(); }
     catch (e) { onError(e instanceof Error ? e.message : t("customFiles.deleteFailed")); }
     finally { setShowDelete(false); }
-  }, [recipe, onDelete, onClose, onError]);
+  }, [recipe, onDelete, onClose, onError, t]);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];

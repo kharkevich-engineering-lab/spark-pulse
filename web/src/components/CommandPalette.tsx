@@ -160,7 +160,7 @@ export default function CommandPalette() {
     inputRef.current?.focus();
     let cancelled = false;
     const settle = <T,>(p: Promise<T>, fallback: T) => p.catch(() => fallback);
-    Promise.all([
+    void Promise.all([
       settle(fetchRecipes(), [] as RecipeSummary[]),
       settle(fetchDeployments(), [] as Deployment[]),
       settle(fetchNodes(), [] as ClusterNode[]),
@@ -190,7 +190,7 @@ export default function CommandPalette() {
   const go = (item: PaletteItem | undefined) => {
     if (!item) return;
     setOpen(false);
-    navigate(item.href);
+    void navigate(item.href);
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -211,7 +211,9 @@ export default function CommandPalette() {
 
   let lastGroup = "";
   return (
+    // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- the backdrop and the dialog frame are not controls; Escape closes it from the keyboard
     <div className="fixed inset-0 z-[60] flex items-start justify-center bg-black/50 px-4 pt-[12vh]" onMouseDown={close}>
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the dialog's keys (arrows, Enter, Escape) are the palette's keyboard interface */}
       <div
         role="dialog"
         aria-modal="true"
@@ -248,6 +250,7 @@ export default function CommandPalette() {
                 {heading && (
                   <p className="px-4 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-muted">{heading}</p>
                 )}
+                {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events,jsx-a11y/interactive-supports-focus -- options are chosen with Enter on the combobox, which keeps focus; options are not focusable: the combobox input keeps focus and names the active one (aria-activedescendant) */}
                 <div
                   id={`${listId}-${i}`}
                   role="option"

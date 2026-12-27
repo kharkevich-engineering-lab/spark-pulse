@@ -7,12 +7,15 @@
  * stale is one language gaining a key the other never gets.
  */
 
-import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, vi, beforeAll, beforeEach, afterEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { I18nProvider, LANGUAGES, detectLanguage, translate, useI18n } from "@/lib/i18n";
+import { I18nProvider, LANGUAGES, detectLanguage, loadLanguage, translate, useI18n } from "@/lib/i18n";
 import en from "@/i18n/en.json";
 import fr from "@/i18n/fr.json";
+
+// French is a chunk of its own, loaded when somebody chooses it.
+beforeAll(() => loadLanguage("fr"));
 
 /** Every dotted key in a nested dictionary. */
 function keysOf(node: unknown, prefix = ""): string[] {

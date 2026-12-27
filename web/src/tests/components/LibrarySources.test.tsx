@@ -9,7 +9,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { translatorFor } from "@/lib/i18n";
+import { translatorFor } from "@/tests/translator";
 import EngineSources from "@/components/library/EngineSources";
 import ModelSources from "@/components/library/ModelSources";
 import { engineStanding } from "@/components/library/EnginesTab";

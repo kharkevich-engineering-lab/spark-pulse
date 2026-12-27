@@ -64,6 +64,7 @@ export default function GpuWiredLimit({
             min={0}
             // A limit set elsewhere need not be a round figure of GB.
             step="any"
+            // eslint-disable-next-line jsx-a11y/no-autofocus -- the field appears because the operator asked to fill it in, so focus follows
             autoFocus
             className="w-24"
             aria-label={t("nodeGpu.wiredLimitGb")}

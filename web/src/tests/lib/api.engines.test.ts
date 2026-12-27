@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { fetchEngines, fetchEngine, refreshEngines, renderLaunch } from "@/lib/api";
+import { fetchEngines, refreshEngines } from "@/lib/api";
 
 const ok = (body: unknown) =>
   Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) } as Response);
@@ -24,18 +24,6 @@ describe("engine api", () => {
     expect((init?.method ?? "GET").toUpperCase()).toBe("GET");
   });
 
-  it("fetchEngine defaults the variant", async () => {
-    fetchMock().mockReturnValue(ok({ engine: "vllm", variant: "default" }));
-    await fetchEngine("vllm");
-    expect(fetchMock().mock.calls[0][0]).toBe("/api/engines/vllm/default");
-  });
-
-  it("fetchEngine passes an explicit variant", async () => {
-    fetchMock().mockReturnValue(ok({ engine: "vllm", variant: "b12x" }));
-    await fetchEngine("vllm", "b12x");
-    expect(fetchMock().mock.calls[0][0]).toBe("/api/engines/vllm/b12x");
-  });
-
   it("refreshEngines POSTs /api/engines/refresh", async () => {
     fetchMock().mockReturnValue(ok({ refreshed: true, engines: 2, indexes: [] }));
     const result = await refreshEngines();
@@ -43,27 +31,6 @@ describe("engine api", () => {
     const [url, init] = fetchMock().mock.calls[0];
     expect(url).toBe("/api/engines/refresh");
     expect(init?.method).toBe("POST");
-  });
-
-  it("renderLaunch POSTs the request body", async () => {
-    fetchMock().mockReturnValue(ok({ engine: "vllm", ranks: [] }));
-    await renderLaunch({
-      recipe_id: "qwen3-8b",
-      engine: "sglang",
-      params: { port: 9000 },
-      extra_args: ["--trust"],
-      nodes: ["spark-a", "spark-b"],
-    });
-    const [url, init] = fetchMock().mock.calls[0];
-    expect(url).toBe("/api/engines/render");
-    expect(init?.method).toBe("POST");
-    expect(JSON.parse(init?.body as string)).toEqual({
-      recipe_id: "qwen3-8b",
-      engine: "sglang",
-      params: { port: 9000 },
-      extra_args: ["--trust"],
-      nodes: ["spark-a", "spark-b"],
-    });
   });
 
   it("throws on a non-ok response", async () => {
@@ -74,6 +41,6 @@ describe("engine api", () => {
         text: () => Promise.resolve("not found"),
       } as Response),
     );
-    await expect(fetchEngine("nope")).rejects.toThrow("API 404");
+    await expect(fetchEngines()).rejects.toThrow("API 404");
   });
 });

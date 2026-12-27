@@ -285,7 +285,7 @@ export default function SettingsPage() {
 
   const selectTab = (id: TabId) => {
     setFallbackTab(id);
-    navigate({ hash: id }, { replace: true });
+    void navigate({ hash: id }, { replace: true });
     try {
       localStorage.setItem(TAB_STORAGE_KEY, id);
     } catch {
@@ -385,7 +385,7 @@ export default function SettingsPage() {
       // feature switched on here stayed off elsewhere until a reload.
       if (settingsDirty) await reloadConfig();
       setSaved(true);
-      refetch();
+      void refetch();
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : t("settings.saveFailed"));
     } finally {
@@ -401,7 +401,7 @@ export default function SettingsPage() {
       await saveSecrets({ hf_token: hfToken });
       setHfToken("");
       setSavedToken(true);
-      refetchSecrets();
+      void refetchSecrets();
     } catch (e) {
       setTokenError(e instanceof Error ? e.message : t("settings.tokenSaveFailed"));
     } finally {
@@ -414,7 +414,7 @@ export default function SettingsPage() {
     try {
       await deleteSecret("hf_token");
       setHfToken("");
-      refetchSecrets();
+      void refetchSecrets();
     } catch (e) {
       setTokenError(e instanceof Error ? e.message : t("settings.tokenClearFailed"));
     }
@@ -449,7 +449,8 @@ export default function SettingsPage() {
 
       <div className="min-[900px]:grid min-[900px]:grid-cols-[180px_minmax(0,1100px)] min-[900px]:items-start min-[900px]:gap-6">
         {wide ? (
-          <nav
+          // eslint-disable-next-line jsx-a11y/interactive-supports-focus -- focus is on the tabs inside (roving tabindex); arrow keys bubble up to this list
+          <div
             role="tablist"
             aria-orientation="vertical"
             aria-label={t("settings.title")}
@@ -485,7 +486,7 @@ export default function SettingsPage() {
                 </button>
               );
             })}
-          </nav>
+          </div>
         ) : (
           <Tabs
             label={t("settings.title")}

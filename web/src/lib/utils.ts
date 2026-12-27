@@ -53,8 +53,3 @@ export function benchmarkKind(serves?: string | null): BenchmarkKind | null {
   if (servesChat(serves)) return "chat";
   return MEASURED.includes(serves as string) ? (serves as BenchmarkKind) : null;
 }
-
-export function timeAgo(dateStr: string): string {
-  const diff = Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000);
-  return formatDuration(diff) + " ago";
-}
