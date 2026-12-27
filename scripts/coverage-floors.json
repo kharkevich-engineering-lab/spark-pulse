@@ -1,0 +1,10 @@
+{
+  "total": 0,
+  "files": {
+    "spark_pulse/agent/operations.py": 0,
+    "spark_pulse/agent/codec.py": 0,
+    "spark_pulse/agent/local.py": 0,
+    "spark_pulse/tools/models.py": 0,
+    "spark_pulse/tools/backends/docker/lifecycle.py": 0
+  }
+}

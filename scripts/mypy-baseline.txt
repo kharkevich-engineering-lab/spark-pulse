@@ -1,0 +1,224 @@
+# mypy findings accepted today; scripts/check-types.py lets this only shrink.
+spark_pulse/agent/bootstrap.py: [assignment] Incompatible types in assignment (expression has type "None", variable has type "RunResult")
+spark_pulse/agent/bundle.py: [arg-type] Argument 1 to "helper_version_of" has incompatible type "Path | None"; expected "Path | str"
+spark_pulse/agent/bundle.py: [arg-type] Argument 2 to "_verify_helper_signature" has incompatible type "bytes | None"; expected "bytes"
+spark_pulse/agent/bundle.py: [var-annotated] Need type annotation for "found" (hint: "found: list[<type>] = ...")
+spark_pulse/agent/ca_store.py: [assignment] Incompatible types in assignment (expression has type "Callable[[IssuedCertificate, str], None]", variable has type "None")
+spark_pulse/agent/ca_store.py: [assignment] Incompatible types in assignment (expression has type "Callable[[IssuedCertificate, str], None]", variable has type "None")
+spark_pulse/agent/codec.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", variable has type "list[Any]")
+spark_pulse/agent/control_state.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/agent/doctor.py: [arg-type] Argument 2 to "open_node_session" has incompatible type "NodeAccess | None"; expected "NodeAccess"
+spark_pulse/agent/doctor.py: [assignment] Incompatible types in assignment (expression has type "str", variable has type "list[str]")
+spark_pulse/agent/doctor.py: [union-attr] Item "None" of "Finding | None" has no attribute "status"
+spark_pulse/agent/doctor.py: [union-attr] Item "None" of "Finding | None" has no attribute "tuning"
+spark_pulse/agent/doctor.py: [union-attr] Item "None" of "NodeAccess | None" has no attribute "username"
+spark_pulse/agent/doctor_checks/gpu.py: [assignment] Incompatible types in assignment (expression has type "float | None", variable has type "float")
+spark_pulse/agent/doctor_checks/gpu.py: [assignment] Incompatible types in assignment (expression has type "str", variable has type "int")
+spark_pulse/agent/doctor_checks/gpu.py: [attr-defined] "int" has no attribute "isdigit"
+spark_pulse/agent/enrollment.py: [assignment] Incompatible types in assignment (expression has type "_LedgerTokenRow", variable has type "_LedgerNodeRow")
+spark_pulse/agent/enrollment.py: [attr-defined] "_LedgerNodeRow" has no attribute "token_hash"
+spark_pulse/agent/helper_pb2.pyi: [misc] ClassVar can only be used for assignments in class body
+spark_pulse/agent/identity.py: [assignment] Incompatible types in assignment (expression has type "Random | Module", variable has type "Random | None")
+spark_pulse/agent/identity.py: [union-attr] Item "None" of "Random | None" has no attribute "uniform"
+spark_pulse/agent/join.py: [union-attr] Item "IPv4Address" of "IPv4Address | IPv6Address" has no attribute "ipv4_mapped"
+spark_pulse/agent/local.py: [union-attr] Item "None" of "AgentIdentity | None" has no attribute "node_id"
+spark_pulse/agent/local.py: [union-attr] Item "None" of "AgentIdentity | None" has no attribute "node_id"
+spark_pulse/agent/local.py: [union-attr] Item "None" of "LedgerEntry | None" has no attribute "denied_reason"
+spark_pulse/agent/operations.py: [arg-type] Argument "unit" to "InvokeHelper" has incompatible type "int"; expected "Unit | str | None"
+spark_pulse/agent/runtime.py: [arg-type] Argument 8 to "ControlPlaneServer" has incompatible type "**dict[str, int]"; expected "Callable[[], Sequence[str]] | None"
+spark_pulse/agent/runtime.py: [arg-type] Argument 8 to "ControlPlaneServer" has incompatible type "**dict[str, int]"; expected "EnrollmentLedger | None"
+spark_pulse/agent/servicer.py: [func-returns-value] "forget_registered" does not return a value (it only ever returns None)
+spark_pulse/agent/servicer.py: [func-returns-value] "unredeem_token" of "EnrollmentLedger" does not return a value (it only ever returns None)
+spark_pulse/agent/sync_service.py: [attr-defined] "Coroutine[Any, Any, Any]" has no attribute "__qualname__"
+spark_pulse/blobs.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/config_store.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/db.py: [attr-defined] "FromClause" has no attribute "create"
+spark_pulse/db_copy.py: [arg-type] Argument 1 to "delete" has incompatible type "FromClause"; expected "TableClause | Join | Alias | CTE | type[Any] | Inspectable[_HasClauseElement[Any]] | _HasClauseElement[Any]"
+spark_pulse/db_copy.py: [attr-defined] "SQLAlchemyError" has no attribute "orig"
+spark_pulse/engines/base.py: [arg-type] Argument 1 to "float" has incompatible type "Any | None"; expected "str | Buffer | SupportsFloat | SupportsIndex"
+spark_pulse/engines/solo.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "list[str]"; expected "str"
+spark_pulse/engines/solo.py: [assignment] Incompatible types in assignment (expression has type "str", variable has type "list[str] | None")
+spark_pulse/key_rotation.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/key_rotation.py: [attr-defined] Module has no attribute "oci_registry"
+spark_pulse/key_rotation.py: [index] Value of type "Row[Any] | None" is not indexable
+spark_pulse/key_rotation.py: [index] Value of type "Row[Any] | None" is not indexable
+spark_pulse/key_rotation.py: [index] Value of type "Row[Any] | None" is not indexable
+spark_pulse/key_rotation.py: [index] Value of type "Row[Any] | None" is not indexable
+spark_pulse/library_store.py: [arg-type] Argument 1 to "dict" has incompatible type "Sequence[Row[tuple[str, str]]]"; expected "Iterable[tuple[Never, Never]]"
+spark_pulse/library_store.py: [var-annotated] Need type annotation for "hashes" (hint: "hashes: dict[<type>, <type>] = ...")
+spark_pulse/mcp_auth.py: [type-var] Value of type variable "AnyStr" of "compare_digest" cannot be "str | Any | None"
+spark_pulse/mcp_confirm.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+spark_pulse/mcp_http.py: [arg-type] Argument "emit" to "run" has incompatible type "Callable[[dict[str, Any]], Awaitable[None]] | None"; expected "Callable[[dict[str, Any]], Awaitable[None]]"
+spark_pulse/mcp_http.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "str"
+spark_pulse/mcp_http.py: [return-value] Incompatible return value type (got "Any | dict[Any, Any] | None", expected "dict[Any, Any]")
+spark_pulse/mcp_http.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+spark_pulse/mcp_http.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+spark_pulse/mcp_http.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+spark_pulse/mcp_http.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+spark_pulse/mcp_http.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+spark_pulse/mcp_http.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+spark_pulse/mcp_server.py: [index] Value of type "Any | dict[Any, Any] | None" is not indexable
+spark_pulse/mcp_server.py: [misc] Cannot infer type of lambda
+spark_pulse/mcp_server.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+spark_pulse/mcp_server.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+spark_pulse/mcp_server.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+spark_pulse/mcp_server.py: [union-attr] Item "None" of "AsyncClient | None" has no attribute "stream"
+spark_pulse/mcp_tasks.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/mcp_tasks.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/mock/agent_node.py: [assignment] Incompatible types in assignment (expression has type "CommandResult | None", variable has type "CommandResult")
+spark_pulse/mock/agent_node.py: [union-attr] Item "None" of "Welcome | None" has no attribute "endpoints"
+spark_pulse/mock/benchmarking.py: [assignment] Incompatible types in assignment (expression has type "str", variable has type "dict[Any, Any] | None")
+spark_pulse/mock/benchmarking.py: [index] Invalid index type "dict[Any, Any] | None" for "dict[str, dict[Any, Any]]"; expected type "str"
+spark_pulse/mock/bootstrap_node.py: [arg-type] Argument 1 to "_stop_unit" has incompatible type "UnitState | None"; expected "UnitState"
+spark_pulse/mock/bootstrap_node.py: [attr-defined] "SimulatedNode" has no attribute "_last_agent_session"
+spark_pulse/mock/bootstrap_node.py: [attr-defined] "SimulatedNode" has no attribute "_last_agent_session"
+spark_pulse/mock/bootstrap_node.py: [attr-defined] "SimulatedNode" has no attribute "_last_agent_session"
+spark_pulse/mock/bootstrap_node.py: [attr-defined] "SimulatedNode" has no attribute "_last_agent_task"
+spark_pulse/mock/bootstrap_node.py: [attr-defined] "SimulatedNode" has no attribute "_last_agent_task"
+spark_pulse/mock/bootstrap_node.py: [attr-defined] "SimulatedNode" has no attribute "_last_agent_task"
+spark_pulse/mock/bootstrap_node.py: [attr-defined] "SimulatedNode" has no attribute "temp_counter"
+spark_pulse/mock/bootstrap_node.py: [attr-defined] "SimulatedNode" has no attribute "temp_counter"
+spark_pulse/mock/bootstrap_node.py: [union-attr] Item "None" of "IO[bytes] | None" has no attribute "read"
+spark_pulse/mock/bootstrap_node.py: [union-attr] Item "None" of "UnitState | None" has no attribute "active"
+spark_pulse/mock/bootstrap_node.py: [union-attr] Item "None" of "UnitState | None" has no attribute "active"
+spark_pulse/mock/bootstrap_node.py: [union-attr] Item "None" of "UnitState | None" has no attribute "active"
+spark_pulse/mock/bootstrap_node.py: [union-attr] Item "None" of "UnitState | None" has no attribute "enabled"
+spark_pulse/mock/helper_sim.py: [arg-type] Argument "kind" to "Failure" has incompatible type "int"; expected "FailureKind | str | None"
+spark_pulse/mock/helper_sim.py: [arg-type] Argument "unit" to "HelloReply" has incompatible type "int"; expected "Unit | str | None"
+spark_pulse/mock/models.py: [attr-defined] "NodeService" has no attribute "download_snapshot"
+spark_pulse/mock/node_checks.py: [arg-type] Argument 5 to "_f" has incompatible type "**dict[str, object]"; expected "str"
+spark_pulse/mock/node_checks.py: [arg-type] Argument 5 to "_f" has incompatible type "**dict[str, object]"; expected "str"
+spark_pulse/mock/node_checks.py: [arg-type] Argument 5 to "_f" has incompatible type "**dict[str, object]"; expected "str"
+spark_pulse/mock/node_checks.py: [arg-type] Argument 5 to "_f" has incompatible type "**dict[str, object]"; expected "str"
+spark_pulse/mock/node_checks.py: [operator] Unsupported operand types for // ("None" and "int")
+spark_pulse/mock/node_diagnosis.py: [union-attr] Item "None" of "Any | MacReadings | None" has no attribute "auto_login"
+spark_pulse/mock/node_diagnosis.py: [union-attr] Item "None" of "Any | MacReadings | None" has no attribute "available_percent"
+spark_pulse/mock/node_diagnosis.py: [union-attr] Item "None" of "Any | MacReadings | None" has no attribute "pressure_level"
+spark_pulse/mock/node_diagnosis.py: [union-attr] Item "None" of "Any | MacReadings | None" has no attribute "sleep_minutes"
+spark_pulse/mock/node_service.py: [assignment] Incompatible types in assignment (expression has type "Any | None", variable has type "MockDockerService")
+spark_pulse/mock/node_service.py: [return-value] Incompatible return value type (got "DockerService", expected "NodeService")
+spark_pulse/oauth.py: [arg-type] Argument "client_id" to "issue_tokens" has incompatible type "str | None"; expected "str"
+spark_pulse/oauth.py: [arg-type] Argument 3 to "run_in_threadpool" has incompatible type "str | None"; expected "str"
+spark_pulse/oauth.py: [assignment] Incompatible types in assignment (expression has type "SplitResult", variable has type "str")
+spark_pulse/oauth.py: [attr-defined] "str" has no attribute "hostname"
+spark_pulse/oauth.py: [attr-defined] "str" has no attribute "netloc"
+spark_pulse/oauth.py: [attr-defined] "str" has no attribute "scheme"
+spark_pulse/oauth_store.py: [arg-type] Argument "client_id" to "issue_tokens" has incompatible type "Collection[str]"; expected "str"
+spark_pulse/oauth_store.py: [arg-type] Argument "family" to "issue_tokens" has incompatible type "Collection[str]"; expected "str | None"
+spark_pulse/oauth_store.py: [arg-type] Argument "resource" to "issue_tokens" has incompatible type "Collection[str]"; expected "str"
+spark_pulse/oauth_store.py: [arg-type] Argument "scope" to "issue_tokens" has incompatible type "Collection[str]"; expected "str"
+spark_pulse/oauth_store.py: [arg-type] Argument "user" to "issue_tokens" has incompatible type "Collection[str]"; expected "dict[str, Any]"
+spark_pulse/oauth_store.py: [union-attr] Item "None" of "OAuthToken | None" has no attribute "client_id"
+spark_pulse/oauth_store.py: [union-attr] Item "None" of "OAuthToken | None" has no attribute "resource"
+spark_pulse/oauth_store.py: [union-attr] Item "None" of "OAuthToken | None" has no attribute "scope"
+spark_pulse/oauth_store.py: [union-attr] Item "None" of "OAuthToken | None" has no attribute "user"
+spark_pulse/routers/benchmarking.py: [assignment] Incompatible types in assignment (expression has type "str | None", variable has type "str")
+spark_pulse/service.py: [assignment] Incompatible types in assignment (expression has type "dict[str, str]", variable has type "str")
+spark_pulse/service.py: [index] Invalid index type "str" for "str"; expected type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]"
+spark_pulse/sessions.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/tools/__init__.py: [no-redef] Name "benchmarking" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "cache" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "deploy_dispatch" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "discovery" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "docker" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "engine_metrics" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "events" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "fabric_plan" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "image_size" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "images" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "launch_script" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "models" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "mods" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "native_runtime" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "node_facts" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "node_registry" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "node_service" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "parallelism" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "preflight" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "recipes" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "registry" already defined (by an import)
+spark_pulse/tools/__init__.py: [no-redef] Name "ssh" already defined (by an import)
+spark_pulse/tools/agent_update.py: [arg-type] Argument 1 to "service_for" has incompatible type "str"; expected "Node"
+spark_pulse/tools/agent_update.py: [assignment] Incompatible types in assignment (expression has type "Node", variable has type "str")
+spark_pulse/tools/backends/docker/narrowing.py: [arg-type] Argument 1 to "set" has incompatible type "list[str] | None"; expected "Iterable[str]"
+spark_pulse/tools/benchmarking.py: [arg-type] Argument 1 to "round" has incompatible type "float | None"; expected "_SupportsRound2[float]"
+spark_pulse/tools/benchmarking.py: [arg-type] Argument 1 to "sum" has incompatible type "list[Any | float | None]"; expected "Iterable[bool]"
+spark_pulse/tools/benchmarking.py: [assignment] Incompatible types in assignment (expression has type "_BenchmarkRow | None", variable has type "_BenchmarkRow")
+spark_pulse/tools/benchmarking.py: [assignment] Incompatible types in assignment (expression has type "str", variable has type "dict[Any, Any] | None")
+spark_pulse/tools/benchmarking.py: [index] Invalid index type "dict[Any, Any] | None" for "dict[str, dict[Any, Any]]"; expected type "str"
+spark_pulse/tools/benchmarking.py: [var-annotated] Need type annotation for "said"
+spark_pulse/tools/custom_files.py: [var-annotated] Need type annotation for "mods" (hint: "mods: list[<type>] = ...")
+spark_pulse/tools/custom_files.py: [var-annotated] Need type annotation for "recipes" (hint: "recipes: list[<type>] = ...")
+spark_pulse/tools/custom_recipes.py: [assignment] Incompatible types in assignment (expression has type "_CustomizationRow | None", variable has type "_CustomizationRow")
+spark_pulse/tools/custom_recipes.py: [return-value] Incompatible return value type (got "RLock", expected "AbstractContextManager[None, bool | None]")
+spark_pulse/tools/deployment_records.py: [assignment] Incompatible types in assignment (expression has type "DeploymentRow | None", variable has type "DeploymentRow")
+spark_pulse/tools/deployment_records.py: [return-value] Incompatible return value type (got "RLock", expected "AbstractContextManager[None, bool | None]")
+spark_pulse/tools/discovery.py: [attr-defined] "object" has no attribute "close"
+spark_pulse/tools/discovery.py: [attr-defined] "object" has no attribute "unregister_service"
+spark_pulse/tools/discovery.py: [var-annotated] Need type annotation for "current_net" (hint: "current_net: list[<type>] = ...")
+spark_pulse/tools/discovery.py: [var-annotated] Need type annotation for "current_ports" (hint: "current_ports: list[<type>] = ...")
+spark_pulse/tools/discovery.py: [var-annotated] Need type annotation for "interfaces" (hint: "interfaces: list[<type>] = ...")
+spark_pulse/tools/docker.py: [var-annotated] Need type annotation for "entrypoint"
+spark_pulse/tools/doctor_history.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/tools/doctor_history.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/tools/doctor_history.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/tools/download_target.py: [arg-type] Argument 3 to "getattr" has incompatible type "str"; expected "bool"
+spark_pulse/tools/download_target.py: [attr-defined] "NodeService" has no attribute "get_node_stats"
+spark_pulse/tools/event_log.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/tools/fabric_plan.py: [assignment] Incompatible types in assignment (expression has type "tuple[()]", variable has type "tuple[int, int]")
+spark_pulse/tools/images.py: [no-redef] Name "job" already defined on line 411
+spark_pulse/tools/intent.py: [union-attr] Item "None" of "NodeRecord | None" has no attribute "label"
+spark_pulse/tools/intent.py: [union-attr] Item "None" of "NodeRecord | None" has no attribute "label"
+spark_pulse/tools/intent.py: [var-annotated] Need type annotation for "lacking" (hint: "lacking: list[<type>] = ...")
+spark_pulse/tools/leadership.py: [arg-type] Argument 1 to "insert" has incompatible type "FromClause"; expected "TableClause | Join | Alias | CTE | type[Any] | Inspectable[_HasClauseElement[Any]] | _HasClauseElement[Any]"
+spark_pulse/tools/leadership.py: [arg-type] Argument 1 to "update" has incompatible type "FromClause"; expected "TableClause | Join | Alias | CTE | type[Any] | Inspectable[_HasClauseElement[Any]] | _HasClauseElement[Any]"
+spark_pulse/tools/leadership.py: [arg-type] Argument 1 to "update" has incompatible type "FromClause"; expected "TableClause | Join | Alias | CTE | type[Any] | Inspectable[_HasClauseElement[Any]] | _HasClauseElement[Any]"
+spark_pulse/tools/leadership.py: [arg-type] Argument 1 to "update" has incompatible type "FromClause"; expected "TableClause | Join | Alias | CTE | type[Any] | Inspectable[_HasClauseElement[Any]] | _HasClauseElement[Any]"
+spark_pulse/tools/leadership.py: [arg-type] Argument 1 to "update" has incompatible type "FromClause"; expected "TableClause | Join | Alias | CTE | type[Any] | Inspectable[_HasClauseElement[Any]] | _HasClauseElement[Any]"
+spark_pulse/tools/leadership.py: [arg-type] Argument 1 to "update" has incompatible type "FromClause"; expected "TableClause | Join | Alias | CTE | type[Any] | Inspectable[_HasClauseElement[Any]] | _HasClauseElement[Any]"
+spark_pulse/tools/leadership.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/tools/leadership.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/tools/leadership.py: [misc] "None" not callable
+spark_pulse/tools/models.py: [arg-type] Argument 1 to "_bytes_going" has incompatible type "dict[str, dict[str, Any]] | None"; expected "dict[str, dict[str, Any]]"
+spark_pulse/tools/models.py: [attr-defined] "NodeService" has no attribute "download_snapshot"
+spark_pulse/tools/node_events.py: [arg-type] Argument "key" to "min" has incompatible type overloaded function; expected "Callable[[tuple[str, str]], SupportsDunderLT[Any] | SupportsDunderGT[Any]]"
+spark_pulse/tools/node_events.py: [assignment] Incompatible types in assignment (expression has type "Sequence[NodeEventRow]", variable has type "list[NodeEventRow]")
+spark_pulse/tools/node_events.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/tools/node_facts.py: [arg-type] Argument 3 to "getattr" has incompatible type "str"; expected "bool"
+spark_pulse/tools/node_facts.py: [union-attr] Item "None" of "ControlPlaneRuntime | None" has no attribute "control_node_id"
+spark_pulse/tools/node_health.py: [misc] Cannot infer type of lambda
+spark_pulse/tools/node_service.py: [return-value] Incompatible return value type (got "DockerService", expected "NodeService")
+spark_pulse/tools/node_stats.py: [var-annotated] Need type annotation for "block"
+spark_pulse/tools/oci_registry.py: [var-annotated] Need type annotation for "existing" (hint: "existing: dict[<type>, <type>] = ...")
+spark_pulse/tools/placement.py: [arg-type] Argument 1 to "float" has incompatible type "Any | None"; expected "str | Buffer | SupportsFloat | SupportsIndex"
+spark_pulse/tools/placement.py: [assignment] Incompatible types in assignment (expression has type "int | None", variable has type "int")
+spark_pulse/tools/preflight.py: [arg-type] Argument 6 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "bool"
+spark_pulse/tools/preflight.py: [arg-type] Argument 6 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "int"
+spark_pulse/tools/preflight.py: [arg-type] Argument 6 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "str"
+spark_pulse/tools/preflight.py: [arg-type] Argument 6 to "_check" has incompatible type "**dict[str, float]"; expected "bool"
+spark_pulse/tools/preflight.py: [arg-type] Argument 6 to "_check" has incompatible type "**dict[str, float]"; expected "int"
+spark_pulse/tools/preflight.py: [arg-type] Argument 6 to "_check" has incompatible type "**dict[str, float]"; expected "str"
+spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "bool"
+spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "bool"
+spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "bool"
+spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "bool"
+spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "bool"
+spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "bool"
+spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "int"
+spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "int"
+spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "int"
+spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "int"
+spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "int"
+spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "int"
+spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, float]"; expected "bool"
+spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, float]"; expected "int"
+spark_pulse/tools/preflight.py: [assignment] Incompatible types in assignment (expression has type "Any | None", variable has type "int")
+spark_pulse/tools/preflight.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "int | None", "int | None", "int"
+spark_pulse/tools/preflight.py: [operator] Unsupported operand types for / ("None" and "int")
+spark_pulse/tools/recipe_fit.py: [arg-type] Argument 1 to "float" has incompatible type "Any | None"; expected "str | Buffer | SupportsFloat | SupportsIndex"
+spark_pulse/tools/recipe_schema.py: [assignment] Incompatible types in assignment (expression has type "str", variable has type "Literal['chat', 'embedding', 'image', 'video', 'speech', 'transcription', 'music', 'decision']")
+spark_pulse/tools/recipe_schema.py: [assignment] Incompatible types in assignment (expression has type "str", variable has type "Literal['chat']")
+spark_pulse/tools/scheduled_deploys.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/tools/scheduled_deploys.py: [attr-defined] "Result[Any]" has no attribute "rowcount"
+spark_pulse/tools/snapshot_ticket.py: [union-attr] Item "NodeService" of "Any | NodeService" has no attribute "serve_snapshot"
+spark_pulse/tools/snapshot_ticket.py: [union-attr] Item "NodeService" of "Any | NodeService" has no attribute "stop_serve"

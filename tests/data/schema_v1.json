@@ -1,0 +1,1758 @@
+{
+  "schema_version": 1,
+  "tables": {
+    "auth_pending": {
+      "columns": {
+        "expires_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "nonce": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=128)"
+        },
+        "return_to": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "state_hash": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=64)"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "expires_at"
+          ],
+          "name": "ix_auth_pending_expires_at",
+          "unique": false
+        }
+      ]
+    },
+    "benchmarks": {
+      "columns": {
+        "benchmark_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=128)"
+        },
+        "record": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON()"
+        }
+      },
+      "indexes": []
+    },
+    "blobs": {
+      "columns": {
+        "content": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "LargeBinary()"
+        },
+        "digest": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "mode": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Integer()"
+        },
+        "path": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=2048)"
+        },
+        "scope": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=255)"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "digest"
+          ],
+          "name": "ix_blobs_digest",
+          "unique": false
+        }
+      ]
+    },
+    "cluster_ca": {
+      "columns": {
+        "cert_pem": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "created_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "key_sealed": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "name": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=32)"
+        }
+      },
+      "indexes": []
+    },
+    "cluster_known_hosts": {
+      "columns": {
+        "algorithm": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=64)"
+        },
+        "entry": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "pattern": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=300)"
+        },
+        "updated_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        }
+      },
+      "indexes": []
+    },
+    "cluster_library_files": {
+      "columns": {
+        "content": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "LargeBinary()"
+        },
+        "kind": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=32)"
+        },
+        "path": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=400)"
+        },
+        "sha256": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "updated_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        }
+      },
+      "indexes": []
+    },
+    "cluster_secrets": {
+      "columns": {
+        "name": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=32)"
+        },
+        "sealed": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "updated_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "version": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Integer()"
+        }
+      },
+      "indexes": []
+    },
+    "cluster_settings": {
+      "columns": {
+        "body": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "name": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=32)"
+        },
+        "updated_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "version": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Integer()"
+        }
+      },
+      "indexes": []
+    },
+    "cluster_ssh_identity": {
+      "columns": {
+        "created_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "name": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=32)"
+        },
+        "private_sealed": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "public": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        }
+      },
+      "indexes": []
+    },
+    "container_runs": {
+      "columns": {
+        "container_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=12)"
+        },
+        "deployment_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=128)"
+        },
+        "recorded_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "deployment_id"
+          ],
+          "name": "ix_container_runs_deployment_id",
+          "unique": false
+        },
+        {
+          "columns": [
+            "recorded_at"
+          ],
+          "name": "ix_container_runs_recorded_at",
+          "unique": false
+        }
+      ]
+    },
+    "control_lease": {
+      "columns": {
+        "agent_port": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Integer()"
+        },
+        "expires_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "holder": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=255)"
+        },
+        "name": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=64)"
+        },
+        "term": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "BigInteger()"
+        },
+        "url": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=512)"
+        }
+      },
+      "indexes": []
+    },
+    "deployment_events": {
+      "columns": {
+        "event_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "event_type": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "message": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "node": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=255)"
+        },
+        "recorded_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "resource": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=128)"
+        },
+        "resource_type": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=32)"
+        },
+        "seq": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "Integer()"
+        },
+        "severity": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=16)"
+        },
+        "timestamp": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "event_id"
+          ],
+          "name": "ix_deployment_events_event_id",
+          "unique": true
+        },
+        {
+          "columns": [
+            "event_type"
+          ],
+          "name": "ix_deployment_events_event_type",
+          "unique": false
+        },
+        {
+          "columns": [
+            "recorded_at"
+          ],
+          "name": "ix_deployment_events_recorded_at",
+          "unique": false
+        },
+        {
+          "columns": [
+            "resource"
+          ],
+          "name": "ix_deployment_events_resource",
+          "unique": false
+        },
+        {
+          "columns": [
+            "resource",
+            "recorded_at"
+          ],
+          "name": "ix_deployment_events_resource_recorded",
+          "unique": false
+        }
+      ]
+    },
+    "deployments": {
+      "columns": {
+        "created_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=128)"
+        },
+        "record": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON()"
+        },
+        "runtime": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=32)"
+        },
+        "status": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=32)"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "runtime"
+          ],
+          "name": "ix_deployments_runtime",
+          "unique": false
+        },
+        {
+          "columns": [
+            "status"
+          ],
+          "name": "ix_deployments_status",
+          "unique": false
+        }
+      ]
+    },
+    "doctor_events": {
+      "columns": {
+        "action": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "applied": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": true,
+          "primary_key": false,
+          "type": "Boolean()"
+        },
+        "check": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=128)"
+        },
+        "detail": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "event_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "kind": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=16)"
+        },
+        "node_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=128)"
+        },
+        "principal": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=255)"
+        },
+        "recorded_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "report": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": true,
+          "primary_key": false,
+          "type": "JSON()"
+        },
+        "seq": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "Integer()"
+        },
+        "status_from": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=16)"
+        },
+        "status_to": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=16)"
+        },
+        "trigger": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=16)"
+        },
+        "ts": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "via": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=16)"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "event_id"
+          ],
+          "name": "ix_doctor_events_event_id",
+          "unique": true
+        },
+        {
+          "columns": [
+            "node_id"
+          ],
+          "name": "ix_doctor_events_node_id",
+          "unique": false
+        },
+        {
+          "columns": [
+            "node_id",
+            "recorded_at"
+          ],
+          "name": "ix_doctor_events_node_recorded",
+          "unique": false
+        },
+        {
+          "columns": [
+            "recorded_at"
+          ],
+          "name": "ix_doctor_events_recorded_at",
+          "unique": false
+        }
+      ]
+    },
+    "enrollment_nodes": {
+      "columns": {
+        "entry": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON()"
+        },
+        "node_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=128)"
+        },
+        "state": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=32)"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "state"
+          ],
+          "name": "ix_enrollment_nodes_state",
+          "unique": false
+        }
+      ]
+    },
+    "enrollment_tokens": {
+      "columns": {
+        "grant": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON()"
+        },
+        "token_hash": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=128)"
+        }
+      },
+      "indexes": []
+    },
+    "issued_certificates": {
+      "columns": {
+        "node_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=128)"
+        },
+        "not_after": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "sealed": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "serial": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=64)"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "node_id"
+          ],
+          "name": "ix_issued_certificates_node_id",
+          "unique": false
+        }
+      ]
+    },
+    "mcp_confirm_used": {
+      "columns": {
+        "digest": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=64)"
+        },
+        "expires_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "expires_at"
+          ],
+          "name": "ix_mcp_confirm_used_expires_at",
+          "unique": false
+        }
+      ]
+    },
+    "mcp_tasks": {
+      "columns": {
+        "created_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=40)"
+        },
+        "error": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": true,
+          "primary_key": false,
+          "type": "JSON()"
+        },
+        "finished": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": true,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "last_updated_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=40)"
+        },
+        "result": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": true,
+          "primary_key": false,
+          "type": "JSON()"
+        },
+        "status": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=16)"
+        },
+        "status_message": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "subject": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=512)"
+        },
+        "task_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=64)"
+        },
+        "term": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "BigInteger()"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "finished"
+          ],
+          "name": "ix_mcp_tasks_finished",
+          "unique": false
+        }
+      ]
+    },
+    "meta": {
+      "columns": {
+        "key": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=128)"
+        },
+        "value": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        }
+      },
+      "indexes": []
+    },
+    "node_event_cursors": {
+      "columns": {
+        "boot_epoch": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "BigInteger()"
+        },
+        "node_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=128)"
+        },
+        "seq": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "BigInteger()"
+        }
+      },
+      "indexes": []
+    },
+    "node_event_marks": {
+      "columns": {
+        "max_seq": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "BigInteger()"
+        },
+        "node_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=128)"
+        },
+        "origin": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=32)"
+        },
+        "origin_epoch": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "BigInteger()"
+        }
+      },
+      "indexes": []
+    },
+    "node_events": {
+      "columns": {
+        "boot_epoch": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "BigInteger()"
+        },
+        "cgroup_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "BigInteger()"
+        },
+        "comm": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "container_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=128)"
+        },
+        "detail": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "BigInteger()"
+        },
+        "kind": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "node_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=128)"
+        },
+        "origin": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=32)"
+        },
+        "origin_epoch": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": true,
+          "primary_key": false,
+          "type": "BigInteger()"
+        },
+        "origin_seq": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": true,
+          "primary_key": false,
+          "type": "BigInteger()"
+        },
+        "pid": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Integer()"
+        },
+        "recorded_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "run_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=128)"
+        },
+        "seq": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": true,
+          "primary_key": false,
+          "type": "BigInteger()"
+        },
+        "severity": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Integer()"
+        },
+        "source": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=32)"
+        },
+        "time_unix_ms": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "BigInteger()"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "kind"
+          ],
+          "name": "ix_node_events_kind",
+          "unique": false
+        },
+        {
+          "columns": [
+            "node_id",
+            "id"
+          ],
+          "name": "ix_node_events_node_id_id",
+          "unique": false
+        },
+        {
+          "columns": [
+            "recorded_at"
+          ],
+          "name": "ix_node_events_recorded_at",
+          "unique": false
+        }
+      ]
+    },
+    "node_health": {
+      "columns": {
+        "checked_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": true,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "findings": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON()"
+        },
+        "node_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=64)"
+        },
+        "readings": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON()"
+        },
+        "readings_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": true,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "stale": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Boolean()"
+        },
+        "stale_reason": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "updated_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        }
+      },
+      "indexes": []
+    },
+    "nodes": {
+      "columns": {
+        "address": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=255)"
+        },
+        "id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=128)"
+        },
+        "is_control_plane": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Boolean()"
+        },
+        "record": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON()"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "address"
+          ],
+          "name": "ix_nodes_address",
+          "unique": false
+        },
+        {
+          "columns": [
+            "is_control_plane"
+          ],
+          "name": "ix_nodes_is_control_plane",
+          "unique": false
+        }
+      ]
+    },
+    "oauth_clients": {
+      "columns": {
+        "client_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=512)"
+        },
+        "client_name": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "client_secret_hash": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "created_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "kind": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=16)"
+        },
+        "metadata": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON()"
+        },
+        "redirect_uris": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON()"
+        },
+        "token_endpoint_auth_method": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=32)"
+        }
+      },
+      "indexes": []
+    },
+    "oauth_codes": {
+      "columns": {
+        "client_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=512)"
+        },
+        "code_challenge": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=128)"
+        },
+        "code_hash": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=64)"
+        },
+        "expires_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "redirect_uri": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "resource": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "scope": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "user": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON()"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "expires_at"
+          ],
+          "name": "ix_oauth_codes_expires_at",
+          "unique": false
+        }
+      ]
+    },
+    "oauth_pending": {
+      "columns": {
+        "expires_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "key_hash": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=64)"
+        },
+        "payload": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON()"
+        },
+        "session_hash": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "expires_at"
+          ],
+          "name": "ix_oauth_pending_expires_at",
+          "unique": false
+        }
+      ]
+    },
+    "oauth_tokens": {
+      "columns": {
+        "client_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=512)"
+        },
+        "created_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "expires_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "family": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "kind": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=16)"
+        },
+        "resource": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "revoked": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Boolean()"
+        },
+        "scope": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "token_hash": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=64)"
+        },
+        "user": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON()"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "client_id"
+          ],
+          "name": "ix_oauth_tokens_client_id",
+          "unique": false
+        },
+        {
+          "columns": [
+            "expires_at"
+          ],
+          "name": "ix_oauth_tokens_expires_at",
+          "unique": false
+        },
+        {
+          "columns": [
+            "family"
+          ],
+          "name": "ix_oauth_tokens_family",
+          "unique": false
+        }
+      ]
+    },
+    "recipe_customizations": {
+      "columns": {
+        "overrides": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON()"
+        },
+        "recipe_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=255)"
+        }
+      },
+      "indexes": []
+    },
+    "run_footprints": {
+      "columns": {
+        "deployment_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "intent_hash": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=64)"
+        },
+        "node_gib": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "Integer()"
+        },
+        "peak_bytes": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "BigInteger()"
+        },
+        "samples": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Integer()"
+        },
+        "updated_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        }
+      },
+      "indexes": []
+    },
+    "scheduled_deploys": {
+      "columns": {
+        "created_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "deployment_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=128)"
+        },
+        "download_job_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "error": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=2048)"
+        },
+        "finished_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=64)"
+        },
+        "model": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=512)"
+        },
+        "name": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=255)"
+        },
+        "recipe_id": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=255)"
+        },
+        "request": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON()"
+        },
+        "status": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=32)"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "download_job_id"
+          ],
+          "name": "ix_scheduled_deploys_download_job_id",
+          "unique": false
+        },
+        {
+          "columns": [
+            "model"
+          ],
+          "name": "ix_scheduled_deploys_model",
+          "unique": false
+        },
+        {
+          "columns": [
+            "status"
+          ],
+          "name": "ix_scheduled_deploys_status",
+          "unique": false
+        }
+      ]
+    },
+    "sessions": {
+      "columns": {
+        "access_token": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "created_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "String(length=64)"
+        },
+        "expires_at": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Float()"
+        },
+        "refresh_token": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "Text()"
+        },
+        "token": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": true,
+          "type": "String(length=128)"
+        },
+        "user": {
+          "default": null,
+          "foreign_keys": [],
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON()"
+        }
+      },
+      "indexes": [
+        {
+          "columns": [
+            "expires_at"
+          ],
+          "name": "ix_sessions_expires_at",
+          "unique": false
+        }
+      ]
+    }
+  }
+}
