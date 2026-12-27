@@ -2685,7 +2685,7 @@ def _run_music(record: dict, params: dict) -> dict:
     }
 
 
-def install_command(prefix: str | None = None) -> str:
+def _install_command(prefix: str | None = None) -> str:
     """What an operator runs to get the tool, said everywhere it is missing.
 
     An install made by ``uv tool`` has no pip and is changed through uv, which
@@ -2701,7 +2701,7 @@ def install_command(prefix: str | None = None) -> str:
     return f"{sys.executable} -m pip install 'spark-pulse[benchmarking]'"
 
 
-INSTALL_COMMAND = install_command()
+INSTALL_COMMAND = _install_command()
 
 
 def tool_status() -> dict[str, Any]:

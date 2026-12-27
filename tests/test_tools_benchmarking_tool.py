@@ -40,16 +40,16 @@ def test_an_install_made_by_uv_is_told_to_use_uv(monkeypatch, tmp_path):
     driver = {"found": None}
     monkeypatch.setattr(real.importlib.util, "find_spec", lambda name: driver["found"])
     # No receipt: an ordinary environment, which has pip.
-    assert real.install_command(str(tmp_path)).startswith(sys.executable)
+    assert real._install_command(str(tmp_path)).startswith(sys.executable)
 
     (tmp_path / "uv-receipt.toml").write_text("[tool]\n")
     assert (
-        real.install_command(str(tmp_path))
+        real._install_command(str(tmp_path))
         == "uv tool install 'spark-pulse[benchmarking]'"
     )
     # uv replaces the extras, so the driver an HA replica needs is kept.
     driver["found"] = object()
     assert (
-        real.install_command(str(tmp_path))
+        real._install_command(str(tmp_path))
         == "uv tool install 'spark-pulse[benchmarking,postgres]'"
     )
