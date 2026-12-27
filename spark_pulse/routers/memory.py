@@ -59,7 +59,7 @@ def kill_gpu_process(
     one.
     """
     result = tools.node_stats.terminate(pid, node, force)
-    if not result.get("killed"):
+    if not result.get("killed") and not result.get("unread"):
         error = str(result.get("error") or "")
         if "no such process" in error.lower():
             raise HTTPException(status_code=404, detail=f"Process {pid} not found")

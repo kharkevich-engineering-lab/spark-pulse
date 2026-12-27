@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from spark_pulse.config import source_token_problem
 from spark_pulse.tools.hub_cache import (
     STATE_ABSENT as ABSENT,
 )
@@ -19,13 +20,6 @@ from spark_pulse.tools.hub_cache import (
 )
 from spark_pulse.tools.models import (  # noqa: F401 — shared constants/helpers
     DEFAULT_SOURCES,
-    DownloadInProgress,
-    ManifestError,
-    manifest_store,
-    store_marker_repo,
-    store_repo,
-    node_repo_dir,
-    gguf_quant,
     EVENT_CANCELLED,
     EVENT_COMPLETED,
     EVENT_DELETED,
@@ -37,24 +31,30 @@ from spark_pulse.tools.models import (  # noqa: F401 — shared constants/helper
     EVENT_REPLICATION_STARTED,
     EVENT_REPLICATION_VERIFIED,
     EVENT_STARTED,
+    NARROW_FAILED,
     NARROW_NARROWED,
     NARROW_SKIPPED,
     NARROW_UNCHANGED,
-    NARROW_FAILED,
     OFFLINE_ENV,
     TERMINAL_STATES,
     TOKEN_ENV_KEYS,
+    DownloadInProgress,
+    ManifestError,
     _notified,
     _notify_finished,
     _same_request,
     _same_target,
     add_finish_listener,
+    gguf_quant,
+    manifest_store,
+    node_repo_dir,
     publish_event,
     register_event_loop,
     remove_finish_listener,
     repo_dir_name,
+    store_marker_repo,
+    store_repo,
 )
-from spark_pulse.config import is_token_secret
 from spark_pulse.tools.models import (
     worker_env as _worker_env,
 )
@@ -334,11 +334,9 @@ def save_sources(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 str(raw.get("endpoint", "")).strip() or "https://huggingface.co"
             )
             secret = str(raw.get("token_secret", "") or "").strip()
-            if secret and not is_token_secret(secret):
-                raise ValueError(
-                    f"Source '{name}': token_secret must be hf_token or a stored "
-                    "secret whose name ends in 'token'"
-                )
+            problem = source_token_problem(secret, entry["endpoint"])
+            if problem:
+                raise ValueError(f"Source '{name}': {problem}")
             entry["token_secret"] = secret
         else:
             path = str(raw.get("path", "")).strip()

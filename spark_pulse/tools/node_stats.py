@@ -643,10 +643,15 @@ def terminate(
         return {
             "killed": False,
             "pid": pid,
+            "unread": True,
             "error": f"the node's GPU processes could not be read: {exc}"[:500],
         }
     if not any(p.pid == int(pid) for p in stats.processes):
-        return {"killed": False, "pid": pid, "error": "no such process on the GPU"}
+        return {
+            "killed": False,
+            "pid": pid,
+            "error": "no such process in the node's GPU list",
+        }
     owner = _owner_of(service, stats, pid)
     try:
         if owner is not None and owner.get("name"):
