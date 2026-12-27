@@ -398,7 +398,9 @@ def install(
     explicit = role is not None
     control_only = role == "control"
     scope = "user" if use_user else "system"
-    host, port, reinstall, kept_message = _resolve_bind(host, port, scope)
+    host, port, service_user, reinstall, kept_parts = _resolve_bind(
+        host, port, service_user, scope
+    )
     # A non-loopback bind with auth off will refuse to start at runtime. A
     # first install warns, so the operator learns it now rather than from a
     # service that flaps on start; a reinstall is refused below, once the
@@ -412,7 +414,6 @@ def install(
             "SPARK_PULSE_ALLOW_INSECURE_BIND=1 in its environment file.",
             err=True,
         )
-    service_user = service_user or default_service_user()
     try:
         previous = read_control_only(service_user)
     except ControlAgentError as exc:
@@ -446,17 +447,19 @@ def install(
         # nothing to claim.
         role_to_record = not explicit and ROLE_ENV not in env_extra
         env_extra[ROLE_ENV] = "control"
-    service_user_name = service_user
+    removed: list[str] = []
     if reinstall:
         # The service as it will be, not this shell: the merged environment file
         # and the service user's settings. A service the start-up check would
         # refuse is not installed over one that is serving.
         try:
-            merged = planned_env(scope, port, control_only, env_extra)
+            merged, removed = planned_env(
+                scope, port, control_only, env_extra, role_changed=explicit
+            )
         except EnvFileUnreadable as exc:
             click.echo(f"Error: {exc}", err=True)
             sys.exit(1)
-        refused = bind_problem(host, scope, service_user_name, merged)
+        refused, unchecked = bind_problem(host, scope, service_user, merged)
         if refused:
             click.echo(
                 f"Error: the service would not start on {host}:{port}: {refused}\n"
@@ -466,8 +469,8 @@ def install(
                 err=True,
             )
             sys.exit(1)
-    if kept_message:
-        click.echo(kept_message)
+        if unchecked:
+            click.echo(f"Warning: {unchecked}", err=True)
     if explicit:
         # Before anything starts: the unit reads this on its first boot, and a
         # setting that cannot be written must stop the install, not follow it.
@@ -485,15 +488,31 @@ def install(
                 start=not no_start,
                 scope=scope,
                 control_only=control_only,
+                **({"role_changed": True} if explicit else {}),
                 **({"env_extra": env_extra} if env_extra else {}),
             )
-        except Exception:
-            click.echo(
-                "Note: the install failed part-way; the unit and environment "
-                "files may already be written. Run 'spark-pulse install' again "
-                "or 'spark-pulse uninstall' to clean up.",
-                err=True,
-            )
+        except Exception as exc:
+            if getattr(exc, "files_unchanged", None) is True:
+                click.echo(
+                    "Note: the install failed before anything was replaced; the "
+                    "unit and environment files are as they were.",
+                    err=True,
+                )
+            elif getattr(exc, "files_unchanged", None) is False:
+                click.echo(
+                    "Note: the unit could not be replaced and the environment "
+                    "file could not be put back: it has been rewritten. Check "
+                    "it, then run 'spark-pulse install' again.",
+                    err=True,
+                )
+            else:
+                click.echo(
+                    "Note: the install failed part-way; the unit and environment "
+                    "files may already be written (a systemctl step may have "
+                    "failed). Run 'spark-pulse install' again or 'spark-pulse "
+                    "uninstall' to clean up.",
+                    err=True,
+                )
             if explicit and previous != control_only:
                 # Only the setting is put back as it was; the files are not.
                 try:
@@ -502,6 +521,13 @@ def install(
                     click.echo(f"Warning: {exc}", err=True)
             raise
         click.echo(f"Installed systemd service '{SERVICE_NAME}'.")
+        if kept_parts:
+            click.echo(f"Kept from the installed service: {', '.join(kept_parts)}.")
+        if removed:
+            click.echo(
+                "Removed from the environment file (the role changed): "
+                f"{', '.join(removed)}."
+            )
         if role_to_record:
             click.echo("Recorded the control role in the environment file.")
         for note in notes or ():
@@ -529,17 +555,18 @@ def install(
         sys.exit(1)
 
 
-def _resolve_bind(host, port, scope) -> tuple[str, int, bool, str]:
-    """``(host, port, reinstall, what was kept)`` for a (re)install.
+def _resolve_bind(host, port, user, scope) -> tuple[str, int, str, bool, list[str]]:
+    """``(host, port, user, reinstall, what was kept)`` for a (re)install.
 
-    ``--host`` and ``--port`` win when given. Otherwise a reinstall keeps what
-    the installed unit has, if it is a unit this installer wrote and can read
-    back. A unit it cannot read back, or one edited by hand, is named, nothing
-    is taken from it, and unless both flags are given the command stops with
-    nothing changed rather than move the service to a guessed address.
+    ``--host``, ``--port`` and ``--service-user`` win when given. Otherwise a
+    reinstall keeps what the installed unit has, if it is a unit some release
+    of this installer wrote and can read back. A unit it cannot read back is
+    named, nothing is taken from it, and unless both ``--host`` and ``--port``
+    are given the command stops with nothing changed rather than move the
+    service to a guessed address.
     """
     try:
-        bind, problem = installed_bind(scope)
+        unit, problem = installed_bind(scope)
         names = kept_env_names(scope)
     except EnvFileUnreadable as exc:
         click.echo(f"Error: {exc}", err=True)
@@ -556,20 +583,23 @@ def _resolve_bind(host, port, scope) -> tuple[str, int, bool, str]:
         click.echo(f"Note: {problem}; nothing is kept from it.", err=True)
     kept = []
     if host is None:
-        host = bind[0] if bind else "127.0.0.1"
-        if bind:
+        host = unit.host if unit else "127.0.0.1"
+        if unit:
             kept.append(f"host {host}")
     if port is None:
-        port = bind[1] if bind else config.webui_port
-        if bind:
+        port = unit.port if unit else config.webui_port
+        if unit:
             kept.append(f"port {port}")
+    if user is None:
+        user = (unit.user if unit and unit.user else None) or default_service_user()
+        if unit and unit.user:
+            kept.append(f"user {user}")
     if names:
         kept.append(
             f"{len(names)} other line{'s' if len(names) != 1 else ''} "
             f"({', '.join(names)})"
         )
-    message = f"Kept from the installed service: {', '.join(kept)}." if kept else ""
-    return host, port, bind is not None or bool(problem), message
+    return host, port, user, unit is not None or bool(problem), kept
 
 
 def _install_agent_role(

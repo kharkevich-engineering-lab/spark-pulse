@@ -114,7 +114,7 @@ def test_a_unit_edited_by_hand_stops_the_install_unless_both_flags_are_given(hom
     for flags in ([], ["--host", "127.0.0.1"], ["--port", "8100"]):
         result = _install(*flags)
         assert result.exit_code == 2, result.output
-        assert "edited by hand" in result.output
+        assert "never written" in result.output
         assert "both --host and --port" in result.output
         assert "hunter2" not in result.output
         assert (unit.read_bytes(), env.read_bytes()) == before
@@ -132,7 +132,7 @@ def test_a_unit_that_cannot_be_parsed_is_not_guessed_at(home):
     unit_dir.mkdir(parents=True)
     (unit_dir / service.SERVICE_NAME).write_text("not a unit at all\n")
     bind, problem = service.installed_bind("user")
-    assert bind is None and "edited by hand" in problem
+    assert bind is None and "never written" in problem
     (unit_dir / service.SERVICE_NAME).write_text(
         "[Unit]\nDescription=Spark Pulse Web UI\n"
     )
@@ -226,18 +226,22 @@ def test_system_scope_reads_the_system_unit_and_env(monkeypatch, tmp_path):
     monkeypatch.setattr(service, "_agent_privilege_notes", lambda *a: [])
     service.install_systemd(host="0.0.0.0", port=9001, user="svc", start=False)
     (tmp_path / "x.env").write_text("WEBUI_PORT=9001\nKEEP=1\n")
-    assert service.installed_bind("system") == (("0.0.0.0", 9001), None)
+    assert service.installed_bind("system") == (
+        service.InstalledUnit("0.0.0.0", 9001, "svc"),
+        None,
+    )
     assert service.kept_env_names("system") == ["KEEP"]
 
 
 def test_merge_env_updates_in_place_drops_repeats_and_removes_unset_keys():
-    text, kept = service.merge_env(
+    text, kept, removed = service.merge_env(
         "# c\nWEBUI_PORT=1\nX=1\nWEBUI_PORT=2\nSPARK_PULSE_ROLE=control\n",
         {"WEBUI_PORT": "WEBUI_PORT=8100\n", "SPARK_PULSE_ROLE": None},
     )
     assert text == "# c\nWEBUI_PORT=8100\nX=1\n"
     assert kept == ["X"]
-    text, _ = service.merge_env("X=1", {"WEBUI_PORT": "WEBUI_PORT=8100\n"})
+    assert removed == ["SPARK_PULSE_ROLE"]
+    text, _, _ = service.merge_env("X=1", {"WEBUI_PORT": "WEBUI_PORT=8100\n"})
     assert text == "X=1\nWEBUI_PORT=8100\n"
 
 
@@ -347,3 +351,279 @@ def test_only_a_missing_env_file_counts_as_empty(home):
         env.parent.mkdir(parents=True)
         env.write_bytes(b"\xff\xfe not utf-8")
         service.read_env_text("user")
+
+
+# ── Review round: roles, quoting, user, atomic writes, released units ───────
+
+
+def test_a_plain_reinstall_keeps_the_role_keys_whatever_the_role_line_says(home):
+    assert _install().exit_code == 0
+    env = _env_path(home)
+    env.write_text(
+        "SPARK_PULSE_ROLE=both\n"
+        "SPARK_PULSE_DATABASE_URL=postgresql://u:p@db/x\n"
+        "SPARK_PULSE_CLUSTER_KEY_FILE=/etc/k\n"
+        "SPARK_PULSE_ADVERTISE_URL=https://c.example\n"
+        "SPARK_PULSE_REPLICA=1\n"
+        "WEBUI_PORT=8100\n"
+    )
+    before = env.read_text()
+    assert _install().exit_code == 0
+    assert env.read_text() == before
+
+
+def test_an_explicit_role_change_removes_the_role_keys_and_names_them(home):
+    assert _install("--role", "control").exit_code == 0
+    env = _env_path(home)
+    env.write_text(
+        "SPARK_PULSE_ROLE=control\nSPARK_PULSE_DATABASE_URL=postgresql://u:p@db/x\n"
+        "KEEP=1\nWEBUI_PORT=8100\n"
+    )
+    result = _install("--role", "both")
+    assert result.exit_code == 0, result.output
+    assert "Removed from the environment file" in result.output
+    assert "SPARK_PULSE_DATABASE_URL" in result.output
+    assert "postgresql://" not in result.output
+    assert env.read_text() == "KEEP=1\nWEBUI_PORT=8100\n"
+
+
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        ("K='single'", "single"),
+        ('K="double"', "double"),
+        ("K=  spaced  ", "spaced"),
+        ("K='it is \"x\"'", 'it is "x"'),
+        ('K="a\\"b"', 'a"b'),
+    ],
+)
+def test_values_are_read_the_way_systemd_reads_them(line, expected):
+    assert service.env_values(line + "\n")["K"] == expected
+
+
+def test_comments_and_continued_lines_are_read_the_way_systemd_reads_them():
+    text = "# A=1\n; B=2\nC=one\\\ntwo\nD=3\n"
+    assert service.env_values(text) == {"C": "onetwo", "D": "3"}
+
+
+def test_a_continued_owned_line_is_replaced_whole_and_others_kept_whole():
+    text, kept, _ = service.merge_env(
+        "WEBUI_PORT=1\\\n2\nKEEP=a\\\nb\n", {"WEBUI_PORT": "WEBUI_PORT=8100\n"}
+    )
+    assert text == "WEBUI_PORT=8100\nKEEP=a\\\nb\n"
+    assert kept == ["KEEP"]
+
+
+def test_a_single_quoted_false_is_sign_in_off_and_the_reinstall_is_refused(home):
+    _old_release_install(home)
+    _env_path(home).write_text(_OLD_UNIT_ENV + "SPARK_PULSE_AUTH_ENABLED='false'\n")
+    assert _install().exit_code == 1
+
+
+def test_a_single_quoted_allow_line_is_accepted(home):
+    _old_release_install(home)
+    _env_path(home).write_text(_OLD_UNIT_ENV + "SPARK_PULSE_ALLOW_INSECURE_BIND='1'\n")
+    assert _install().exit_code == 0
+
+
+def test_kept_message_is_only_printed_after_success(home):
+    _old_release_install(home)
+    result = _install()
+    assert result.exit_code == 1
+    assert "Kept from the installed service" not in result.output
+
+
+def test_a_shared_database_makes_the_sign_in_check_a_warning_not_a_refusal(home):
+    _old_release_install(home)
+    _env_path(home).write_text(
+        _OLD_UNIT_ENV + "SPARK_PULSE_DATABASE_URL=postgresql://u:p@db/x\n"
+    )
+    result = _install()
+    assert result.exit_code == 0, result.output
+    assert "shared database" in result.output
+    assert "could not be checked" in result.output
+    assert "postgresql://" not in result.output
+
+
+def test_a_user_unit_without_user_line_falls_back_and_a_system_unit_keeps_its_user(
+    monkeypatch, tmp_path
+):
+    unit_dir = tmp_path / "units"
+    unit_dir.mkdir()
+    env = tmp_path / "x.env"
+    seen = []
+    monkeypatch.setattr(service, "_get_unit_dir", lambda scope="system": unit_dir)
+    monkeypatch.setattr(service, "_get_env_file", lambda scope="system": env)
+    monkeypatch.setattr(service, "_get_service_dir", lambda scope="system": tmp_path)
+    monkeypatch.setattr(service, "_get_package_dir", lambda: tmp_path)
+    monkeypatch.setattr(service, "_run_cmd", lambda *a, **k: SimpleNamespace(stdout=""))
+    monkeypatch.setattr(service, "_agent_privilege_notes", lambda *a: [])
+    monkeypatch.setattr(
+        service, "_settings_path", lambda user: seen.append(user) or tmp_path / "s"
+    )
+    monkeypatch.setattr(cli, "default_service_user", lambda: "root")
+    service.install_systemd(host="127.0.0.1", port=8100, user="svc", start=False)
+    result = CliRunner().invoke(main, ["install", "--no-start"])
+    assert result.exit_code == 0, result.output
+    assert "User=svc" in (unit_dir / service.SERVICE_NAME).read_text()
+    assert "user svc" in result.output
+    assert "svc" in seen  # the check read the service user's settings, not root's
+    result = CliRunner().invoke(
+        main, ["install", "--no-start", "--service-user", "bob"]
+    )
+    assert "User=bob" in (unit_dir / service.SERVICE_NAME).read_text()
+
+
+def test_the_default_service_user_under_sudo_is_the_invoking_user(monkeypatch):
+    monkeypatch.setenv("USER", "root")
+    monkeypatch.setenv("SUDO_USER", "alice")
+    assert service.default_service_user() == "alice"
+    monkeypatch.delenv("SUDO_USER")
+    assert service.default_service_user() == "root"
+
+
+def _paths(monkeypatch, tmp_path):
+    unit_dir = tmp_path / "units"
+    unit_dir.mkdir()
+    env = tmp_path / "x.env"
+    monkeypatch.setattr(service, "_get_unit_dir", lambda scope="system": unit_dir)
+    monkeypatch.setattr(service, "_get_env_file", lambda scope="system": env)
+    monkeypatch.setattr(service, "_get_service_dir", lambda scope="system": tmp_path)
+    monkeypatch.setattr(service, "_get_package_dir", lambda: tmp_path)
+    monkeypatch.setattr(service, "_run_cmd", lambda *a, **k: SimpleNamespace(stdout=""))
+    monkeypatch.setattr(service, "_agent_privilege_notes", lambda *a: [])
+    return unit_dir / service.SERVICE_NAME, env
+
+
+def test_a_unit_that_cannot_be_written_leaves_the_env_file_as_it_was(
+    monkeypatch, tmp_path
+):
+    unit, env = _paths(monkeypatch, tmp_path)
+    service.install_systemd(host="127.0.0.1", port=8100, user="svc", start=False)
+    env.write_text("WEBUI_PORT=8100\nPRECIOUS=1\n")
+    before = (unit.read_bytes(), env.read_bytes())
+    real = service.os.replace
+    calls = []
+
+    def second_fails(src, dst):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise OSError(28, "No space left on device")
+        return real(src, dst)
+
+    monkeypatch.setattr(service.os, "replace", second_fails)
+    with pytest.raises(OSError) as raised:
+        service.install_systemd(host="127.0.0.1", port=9000, user="svc", start=False)
+    assert raised.value.files_unchanged is True
+    assert (unit.read_bytes(), env.read_bytes()) == before
+    assert not [p for p in tmp_path.rglob(".*.*") if p.is_file()]  # no temp left
+
+
+def test_a_full_disk_while_staging_replaces_nothing(monkeypatch, tmp_path):
+    unit, env = _paths(monkeypatch, tmp_path)
+    service.install_systemd(host="127.0.0.1", port=8100, user="svc", start=False)
+    before = (unit.read_bytes(), env.read_bytes())
+    real = service._stage
+    staged = []
+
+    def unit_fails(path, *args, **kwargs):
+        staged.append(path)
+        if len(staged) == 2:
+            raise OSError(28, "No space left on device")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(service, "_stage", unit_fails)
+    with pytest.raises(OSError):
+        service.install_systemd(host="127.0.0.1", port=9000, user="svc", start=False)
+    assert (unit.read_bytes(), env.read_bytes()) == before
+
+
+def test_the_cli_says_what_is_true_when_nothing_was_replaced(home, monkeypatch):
+    assert _install().exit_code == 0
+    real = service.os.replace
+    calls = []
+
+    def second_fails(src, dst):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise OSError(30, "Read-only file system")
+        return real(src, dst)
+
+    monkeypatch.setattr(service.os, "replace", second_fails)
+    result = _install("--port", "9000")
+    assert result.exit_code == 1
+    assert "as they were" in result.output
+    assert "may already be written" not in result.output
+
+
+def test_a_0640_env_file_is_not_widened_and_keeps_its_owner(monkeypatch, tmp_path):
+    unit, env = _paths(monkeypatch, tmp_path)
+    env.write_text("WEBUI_PORT=8100\n")
+    env.chmod(0o640)
+    owner = (env.stat().st_uid, env.stat().st_gid)
+    service.install_systemd(host="127.0.0.1", port=8100, user="svc", start=False)
+    assert stat.S_IMODE(env.stat().st_mode) == 0o640
+    assert (env.stat().st_uid, env.stat().st_gid) == owner
+
+
+def test_a_database_url_narrows_a_world_readable_env_file(monkeypatch, tmp_path):
+    unit, env = _paths(monkeypatch, tmp_path)
+    env.write_text("WEBUI_PORT=8100\n")
+    env.chmod(0o644)
+    service.install_systemd(
+        user="svc",
+        start=False,
+        env_extra={"SPARK_PULSE_DATABASE_URL": "postgresql://u:p@db/x"},
+    )
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("index", range(len(service._RELEASED_UNITS)))
+def test_every_released_unit_reads_back(monkeypatch, tmp_path, index):
+    template = service._RELEASED_UNITS[index]
+    text = service.render_released_unit(template, host="0.0.0.0", port=9123)
+    unit_dir = tmp_path / "u"
+    unit_dir.mkdir()
+    (unit_dir / service.SERVICE_NAME).write_text(text)
+    monkeypatch.setattr(service, "_get_unit_dir", lambda scope="system": unit_dir)
+    unit, problem = service.installed_bind("system")
+    assert problem is None, problem
+    assert (unit.host, unit.port) == ("0.0.0.0", 9123)
+    assert (unit.user == "alice") == ("User=" in text)
+
+
+def test_the_released_units_include_the_ones_with_no_new_privileges_and_the_venv_exec():
+    texts = "\n".join(service._RELEASED_UNITS)
+    assert "NoNewPrivileges=true" in texts
+    assert "{venv_bin}/uvicorn" in texts
+
+
+@pytest.mark.parametrize("scope", ["system", "user"])
+@pytest.mark.parametrize("control_only", [False, True])
+def test_the_current_units_read_back(monkeypatch, tmp_path, scope, control_only):
+    text = service._render_service_content(
+        scope=scope,
+        user="alice",
+        work_dir=tmp_path,
+        env_file=tmp_path / "e",
+        host="0.0.0.0",
+        port=8100,
+        data_dir=tmp_path,
+        control_only=control_only,
+    )
+    unit_dir = tmp_path / "u"
+    unit_dir.mkdir()
+    (unit_dir / service.SERVICE_NAME).write_text(text)
+    monkeypatch.setattr(service, "_get_unit_dir", lambda scope="system": unit_dir)
+    unit, problem = service.installed_bind(scope)
+    assert problem is None and (unit.host, unit.port) == ("0.0.0.0", 8100)
+
+
+def test_an_unknown_line_stops_with_wording_that_does_not_claim_a_hand_edit(home):
+    assert _install("--host", "0.0.0.0").exit_code == 0
+    unit = home / ".config/systemd/user" / service.SERVICE_NAME
+    unit.write_text(unit.read_text() + "SomethingNew=1\n")
+    result = _install()
+    assert result.exit_code == 2
+    assert "never written" in result.output
+    assert "edited by hand" not in result.output
