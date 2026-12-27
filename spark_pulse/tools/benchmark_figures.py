@@ -332,7 +332,7 @@ def headline(results: dict | None, kind: str | None = None) -> dict[str, Any] | 
         if found is None:
             return None
         key = "single_user_tps" if found["users"] == 1 else "base_tps"
-        beside = ("first_token_seconds",)
+        beside: tuple[str, ...] = ("first_token_seconds",)
         condition: dict[str, Any] = {
             "users": found["users"],
             "context_tokens": found["context_tokens"],

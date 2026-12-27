@@ -884,7 +884,7 @@ NO_TOKEN_IDS_ENGINES = ("sglang",)
 PROGRESS_SECONDS = 2.0
 
 
-def _refuses_token_ids(engine: str) -> bool:
+def _refuses_token_ids(engine: str | None) -> bool:
     return any(str(engine or "").startswith(name) for name in NO_TOKEN_IDS_ENGINES)
 
 
