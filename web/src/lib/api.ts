@@ -69,7 +69,7 @@ export async function fetchRecipe(id: string): Promise<RecipeDetail> { return js
 // ── Deployments ─────────────────────────────────────────────────────────────
 
 export async function fetchDeployments(signal?: AbortSignal): Promise<Deployment[]> { return json<Deployment[]>("/deployments", { signal }); }
-export async function createDeployment(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; engine?: string; variant?: string; model?: string; extra_args?: string[]; allow_missing_model?: boolean; skip_preflight?: boolean }): Promise<Deployment> { return json<Deployment>("/deployments", { method: "POST", body: JSON.stringify(body) }); }
+export async function createDeployment(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; engine?: string; variant?: string; model?: string; extra_args?: string[]; allow_missing_model?: boolean; skip_preflight?: boolean; skip_memory_fit?: boolean }): Promise<Deployment> { return json<Deployment>("/deployments", { method: "POST", body: JSON.stringify(body) }); }
 /** Dry run: resolve engine, image, model and the rendered command without deploying. */
 export async function planDeployment(body: DeployPlanRequest): Promise<DeployPlan> { return json<DeployPlan>("/deployments/plan", { method: "POST", body: JSON.stringify(body) }); }
 /** The same run as Kubernetes manifests (#164): a dry run, nothing applied. */
@@ -95,7 +95,7 @@ export async function fetchScheduledDeploys(activeOnly = false): Promise<Schedul
 /** Start the model download and record this deployment to run when it lands.
  *  Takes the same body as `createDeployment` — the one that just came back
  *  with a missing model — so nothing has to be reassembled. */
-export async function scheduleDeploy(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; engine?: string; variant?: string; model?: string; extra_args?: string[] }): Promise<ScheduledDeploy> {
+export async function scheduleDeploy(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; engine?: string; variant?: string; model?: string; extra_args?: string[]; skip_memory_fit?: boolean }): Promise<ScheduledDeploy> {
   return json<ScheduledDeploy>("/scheduled-deploys", { method: "POST", body: JSON.stringify(body) });
 }
 /** Call it off. The download goes too unless `keepDownload` says otherwise. */

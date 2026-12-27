@@ -1035,3 +1035,75 @@ class TestTheRunItStarted:
         )
         listed = client.get("/api/scheduled-deploys?active_only=true").json()
         assert listed[0]["run"] is None
+
+
+class TestAMemoryRefusalIsSeenWhenTheScheduleIsMade:
+    """Not at fire time, after a download that may have taken an hour."""
+
+    @staticmethod
+    def _refuse(monkeypatch):
+        from spark_pulse.tools import recipe_fit
+
+        recipe_fit._cache.clear()
+        monkeypatch.setattr(recipe_fit, "node_capacity", lambda *a, **k: 17 * 2**30)
+        monkeypatch.setattr(recipe_fit, "_loaded_weights", lambda *a, **k: 58 * 2**30)
+        monkeypatch.setattr(recipe_fit, "_stated_need", lambda recipe: None)
+
+    def test_a_refusal_is_a_400_with_the_way_through_named(self, client, monkeypatch):
+        self._refuse(monkeypatch)
+        started: list = []
+        monkeypatch.setattr(
+            tools.models, "start_download", lambda model, **kw: started.append(model)
+        )
+
+        response = client.post(
+            "/api/scheduled-deploys", json={"recipe_id": RECIPE, "model": ABSENT}
+        )
+
+        assert response.status_code == 400
+        assert "by memory" in response.json()["detail"]
+        assert "skip_memory_fit" in response.json()["detail"]
+        assert started == []  # nothing was downloaded for a run that cannot start
+
+    def test_a_schedule_that_chose_to_go_past_it_carries_that_to_the_deploy(
+        self, client, monkeypatch
+    ):
+        self._refuse(monkeypatch)
+        monkeypatch.setattr(
+            tools.models,
+            "start_download",
+            lambda model, **kw: {"id": "j", "model": model},
+        )
+
+        response = client.post(
+            "/api/scheduled-deploys",
+            json={"recipe_id": RECIPE, "model": ABSENT, "skip_memory_fit": True},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["request"]["skip_memory_fit"] is True
+
+        asked: dict = {}
+        monkeypatch.setattr(
+            tools.deploy_dispatch,
+            "create_deployment",
+            lambda **kw: asked.update(kw) or {"id": "d-1"},
+        )
+        scheduled_deploys._deploy(response.json())
+        assert asked["skip_memory_fit"] is True
+
+    def test_a_schedule_that_did_not_choose_it_deploys_without_it(self, monkeypatch):
+        entry = {
+            "id": "x",
+            "request": {"recipe_id": RECIPE, "name": "n"},
+        }
+        asked: dict = {}
+        monkeypatch.setattr(scheduled_deploys, "_claim", lambda _id: True)
+        monkeypatch.setattr(scheduled_deploys, "_finish", lambda *a, **k: None)
+        monkeypatch.setattr(
+            tools.deploy_dispatch,
+            "create_deployment",
+            lambda **kw: asked.update(kw) or {"id": "d-1"},
+        )
+        scheduled_deploys._deploy(entry)
+        assert asked["skip_memory_fit"] is False

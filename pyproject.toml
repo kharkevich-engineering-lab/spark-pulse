@@ -109,7 +109,7 @@ name = "Alexander Kharkevich"
 email = "alex@kharkevich.org"
 
 [project.urls]
-Documentation = "https://kharkevich-engineering-lab.github.io/spark-pulse/"
+Documentation = "https://spark-pulse.kharkevich.com/"
 Source = "https://github.com/kharkevich-engineering-lab/spark-pulse"
 Issues = "https://github.com/kharkevich-engineering-lab/spark-pulse/issues"
 Changelog = "https://github.com/kharkevich-engineering-lab/spark-pulse/releases"

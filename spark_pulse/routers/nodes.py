@@ -464,7 +464,7 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
             detail=f"ttl_seconds must be {JOIN_TTL_MIN} to {JOIN_TTL_MAX}",
         )
     flags: dict[str, bool] = {}
-    for key in ("preapproved", "sudoers", "helper"):
+    for key in ("preapproved", "sudoers", "helper", "boot"):
         value = body.get(key, False)
         if not isinstance(value, bool):
             raise HTTPException(status_code=400, detail=f"{key} is true or false")
@@ -545,6 +545,7 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
             binaries=binaries,
             sudoers=flags["sudoers"],
             helper=flags["helper"],
+            boot=flags["boot"],
         )
     except Exception as exc:  # noqa: BLE001 - the token is useless without it
         server.revoke_token(secret)

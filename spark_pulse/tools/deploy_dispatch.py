@@ -80,6 +80,7 @@ def create_deployment(
     model: str | None = None,
     extra_args: list[str] | None = None,
     allow_missing_model: bool = False,
+    skip_memory_fit: bool = False,
 ) -> dict[str, Any]:
     """Start a deployment on the backend that owns the request.
 
@@ -97,6 +98,7 @@ def create_deployment(
         model=model,
         extra_args=extra_args,
         allow_missing_model=allow_missing_model,
+        skip_memory_fit=skip_memory_fit,
     )
     if isinstance(started, dict):
         started = {k: v for k, v in started.items() if k != "resume"}
@@ -112,6 +114,7 @@ def plan_deployment(
     extra_args: list[str] | None = None,
     nodes: list[str] | None = None,
     allow_missing_model: bool = True,
+    skip_memory_fit: bool = False,
 ) -> dict[str, Any]:
     """Dry run: resolve everything a create would, start nothing."""
     return (
@@ -126,6 +129,7 @@ def plan_deployment(
             nodes=nodes,
             solo=not nodes,
             allow_missing_model=allow_missing_model,
+            skip_memory_fit=skip_memory_fit,
         )
         .to_dict()
     )

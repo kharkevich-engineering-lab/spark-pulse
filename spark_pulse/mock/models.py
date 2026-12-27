@@ -431,6 +431,23 @@ def estimate_size(model, source, revision=None, allow_patterns=None) -> int:
     return int((4 if "gguf" in str(model).lower() else 12) * GB)
 
 
+def weight_listing(model, source, revision=None):
+    """One weight file of the size the simulation gives the model."""
+    return {
+        "files": [
+            {
+                "path": (
+                    "model-q4.gguf"
+                    if "gguf" in str(model).lower()
+                    else "model.safetensors"
+                ),
+                "size": estimate_size(model, source, revision),
+            }
+        ],
+        "index": None,
+    }
+
+
 def check_disk_space(estimated_bytes: int, target=None) -> None:
     if estimated_bytes > 10_000 * GB:
         raise ValueError(

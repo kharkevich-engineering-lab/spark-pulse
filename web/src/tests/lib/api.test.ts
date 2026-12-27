@@ -629,10 +629,10 @@ const CASES: Case[] = [
   },
   {
     name: "createJoinToken",
-    call: () => api.createJoinToken({ name: "spark-03", ttl_seconds: 900, preapproved: false, sudoers: true, helper: false }),
+    call: () => api.createJoinToken({ name: "spark-03", ttl_seconds: 900, preapproved: false, sudoers: true, helper: false, boot: false }),
     path: "/api/nodes/join-tokens",
     method: "POST",
-    body: { name: "spark-03", ttl_seconds: 900, preapproved: false, sudoers: true, helper: false },
+    body: { name: "spark-03", ttl_seconds: 900, preapproved: false, sudoers: true, helper: false, boot: false },
   },
   {
     name: "admitNode",

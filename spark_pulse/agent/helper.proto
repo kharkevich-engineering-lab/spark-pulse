@@ -146,6 +146,7 @@ message HelperReply {
   }
 }
 
+// Ask a unit who it is: its version, binary digest, protocol and what it offers here.
 message Hello {
   option (action) = {
     capability: "protocol.hello"
@@ -175,6 +176,7 @@ message Unavailable {
   string reason = 2;
 }
 
+// Check that a unit answers.
 message Ping {
   option (action) = {
     capability: "protocol.ping"

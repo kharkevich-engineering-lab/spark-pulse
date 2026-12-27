@@ -1,0 +1,230 @@
+---
+import { getImage } from "astro:assets";
+import CopyBlock from "../components/CopyBlock.astro";
+import Shot from "../components/Shot.astro";
+import { BASE_PREFIX, SITE, REPO_URL, REPO_BRANCH, PYPI_URL } from "../../site.config.mjs";
+import { getCollection } from "astro:content";
+import "../styles/landing.css";
+
+const base = `${BASE_PREFIX}/`;
+const docs = `${BASE_PREFIX}/docs`;
+const description =
+  "Run AI models on NVIDIA DGX Spark, NVIDIA GPU PCs and Apple silicon Macs, from your browser.";
+const canonical = `${SITE}${base}`;
+const ogImage = `${SITE}${BASE_PREFIX}/og.png`;
+
+// What the old-link script needs: the published pages, so a docsify link
+// (#/guide/tour) can be sent to its page.
+const pages = (await getCollection("docs")).map((entry) => entry.id.replace(/^docs\/?/, ""));
+const redirectData = { base: BASE_PREFIX, pages, repo: `${REPO_URL}/blob/${REPO_BRANCH}/docs/` };
+
+const shotAlt = "A running model in Spark Pulse, with its status, speed and recent events";
+
+const install = `curl -LsSf https://astral.sh/uv/install.sh | sh
+uv tool install spark-pulse
+spark-pulse install --user`;
+const simulate = "SIMULATION_MODE=1 uvx spark-pulse start";
+
+const things = [
+  ["Many kinds of models", "Chat, embeddings, images, video, speech and music, on vLLM, SGLang, llama.cpp, TensorRT-LLM and more."],
+  ["One machine or several", "Add machines from the browser and mix Sparks, PCs and Macs. A model too big for one Spark can run across two."],
+  ["Know that it works", "The Playground tests a running model, and Benchmarks shows how fast it is."],
+  ["Problems found and fixed", "Memory, power, temperature and errors for each machine, and a doctor that repairs what it can."],
+  ["Yours", "Models, prompts and answers stay on your machines. No account needed."],
+  ["Easy to automate", "A command line, a REST API and an MCP server for AI assistants."],
+];
+---
+
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Spark Pulse: run AI models on your own machines</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" href={`${BASE_PREFIX}/favicon.svg`} type="image/svg+xml" />
+    <meta name="theme-color" content="#06101d" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f4f7fb" media="(prefers-color-scheme: light)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Spark Pulse" />
+    <meta property="og:title" content="Spark Pulse" />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={ogImage} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content={ogImage} />
+    <script is:inline>
+      // The same choice Starlight keeps, so the landing page and the docs agree.
+      (function () {
+        var stored = localStorage.getItem("starlight-theme");
+        var theme =
+          stored === "light" || stored === "dark"
+            ? stored
+            : window.matchMedia("(prefers-color-scheme: light)").matches
+              ? "light"
+              : "dark";
+        document.documentElement.dataset.theme = theme;
+      })();
+    </script>
+    <script is:inline define:vars={{ redirectData }}>
+      // Links in the released app, on PyPI and in old posts look like
+      // /#/guide/tour or /#/reference/mcp?id=tools (the previous site kept the
+      // page in the fragment). Send each to its page.
+      (function () {
+        var hash = location.hash;
+        if (hash.indexOf("#/") !== 0) return;
+        var parts = hash.slice(2).split("?");
+        var path = decodeURIComponent(parts[0]).replace(/\.md$/, "").replace(/^\/+|\/+$/g, "");
+        var id = "";
+        (parts[1] || "").split("&").forEach(function (pair) {
+          var kv = pair.split("=");
+          if (kv[0] === "id") id = decodeURIComponent(kv[1] || "");
+        });
+        var anchor = id ? "#" + encodeURIComponent(id) : "";
+        if (path === "" || path.toLowerCase() === "readme") path = "";
+        var target;
+        if (path === "" || redirectData.pages.indexOf(path) !== -1) {
+          target = redirectData.base + "/docs/" + (path ? path + "/" : "") + anchor;
+        } else if (
+          /^(design|research)\//.test(path) ||
+          path === "reference/internals" ||
+          // pages that used to be a one-line pointer to design/
+          /^(native-runtime-plan|cluster-agent-plan|rank-state-transport|transport-reexamined|health-history|cluster-evidence)$/.test(path)
+        ) {
+          var file = /^(design|research|reference)\//.test(path) ? path : "design/" + path;
+          target = redirectData.repo + file + ".md";
+        } else {
+          target = redirectData.base + "/docs/";
+        }
+        location.replace(target);
+      })();
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="top">
+      <div class="wrap bar">
+        <a class="brand" href={base} aria-label="Spark Pulse, home">
+          <svg viewBox="0 0 512 512" width="24" height="24" fill="none" stroke="currentColor" stroke-width="40" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="48 320 112 320 176 64 240 448 304 224 336 320 400 320"></polyline><circle cx="432" cy="320" r="32"></circle></svg>
+          <span>Spark Pulse</span>
+        </a>
+        <nav aria-label="Main">
+          <a href={`${docs}/`}>Docs</a>
+          <a href={`${docs}/guide/getting-started/`}>Getting started</a>
+          <a href={REPO_URL}>GitHub</a>
+        </nav>
+        <button type="button" class="theme" id="theme-toggle" aria-label="Switch between light and dark theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"></path></svg>
+        </button>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero wrap">
+        <h1>Run AI models on your own machines</h1>
+        <p class="lede">
+          Pick a model and press Deploy. Spark Pulse checks that it fits, downloads what is missing, starts it and keeps an eye on it.
+        </p>
+        <p class="meta">For NVIDIA DGX Spark, PCs with an NVIDIA GPU, and Apple silicon Macs. Free and open source.</p>
+        <div class="actions">
+          <a class="button primary" href={`${docs}/guide/getting-started/`}>Get started</a>
+          <a class="button" href={REPO_URL}>View on GitHub</a>
+        </div>
+        <figure class="shot">
+          <Shot wide="jobs" narrow="mobile-runs" alt={shotAlt} />
+        </figure>
+      </section>
+
+      <section class="wrap section" aria-labelledby="how">
+        <h2 id="how">How it works</h2>
+        <ol class="steps">
+          <li>
+            <h3><span class="num" aria-hidden="true">1</span>Install it</h3>
+            <p>On a Spark or a Linux PC with an NVIDIA GPU.</p>
+            <CopyBlock label="Terminal" code={install} />
+            <p class="small">The first line installs uv; skip it if you have it, and open a new terminal after it.</p>
+          </li>
+          <li>
+            <h3><span class="num" aria-hidden="true">2</span>Deploy a model</h3>
+            <p>Choose a recipe. Memory, ports, the engine and the model are checked before anything starts, and you are told what is wrong.</p>
+          </li>
+          <li>
+            <h3><span class="num" aria-hidden="true">3</span>Use it</h3>
+            <p>Chat with it in the Playground, or give your apps its address: chat models answer the OpenAI API.</p>
+          </li>
+        </ol>
+      </section>
+
+      <section class="wrap section" aria-labelledby="does">
+        <h2 id="does">What you get</h2>
+        <ul class="cards">
+          {things.map(([title, text]) => (
+            <li>
+              <h3>{title}</h3>
+              <p>{text}</p>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section class="wrap section" aria-labelledby="where">
+        <h2 id="where">Where it runs</h2>
+        <div class="table-scroll" tabindex="0" role="region" aria-labelledby="where">
+          <table>
+            <thead>
+              <tr><th scope="col">Machine</th><th scope="col">Engines</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">NVIDIA DGX Spark and other GB10 machines</th><td>All of them, except the two for Macs</td></tr>
+              <tr><th scope="row">Linux PC or workstation (x86-64) with an NVIDIA GPU, Blackwell cards included</th><td>vLLM, SGLang, llama.cpp</td></tr>
+              <tr><th scope="row">Mac with Apple silicon, joined as a node</th><td>llama.cpp, MLX, and Apple's own model on macOS 27</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">
+          Linux machines run engines in containers (Docker or Podman with the NVIDIA Container Toolkit); a Mac runs them directly.
+          Tested on two DGX Sparks, an RTX 4090 laptop and one Mac mini. Not tested yet: a discrete Blackwell card, and several Macs together.
+        </p>
+      </section>
+
+      <section class="wrap section" aria-labelledby="try">
+        <h2 id="try">Try it without a GPU</h2>
+        <p class="note">Simulation runs the whole app with simulated machines. One command, nothing left installed. It needs uv; then open <code>http://localhost:8100</code>.</p>
+        <CopyBlock label="Terminal" code={simulate} />
+      </section>
+
+      <section class="wrap section maker" aria-labelledby="made">
+        <h2 id="made">Made by Kharkevich Engineering Lab</h2>
+        <p class="note">
+          Spark Pulse is built by <a href="https://kharkevich.com">Kharkevich Engineering Lab</a>, a Canadian team that builds private AI systems and infrastructure.
+        </p>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <div class="wrap">
+        <a href="https://kharkevich.com">&copy; Kharkevich Engineering Lab</a>
+        <ul>
+          <li><a href={`${docs}/`}>Docs</a></li>
+          <li><a href={REPO_URL}>GitHub</a></li>
+          <li><a href={PYPI_URL}>PyPI</a></li>
+          <li><a href={`${REPO_URL}/issues`}>Questions and bugs</a></li>
+          <li><a href={`${REPO_URL}/blob/${REPO_BRANCH}/LICENSE`}>MIT license</a></li>
+        </ul>
+        <p>Not affiliated with NVIDIA; NVIDIA and DGX are its trademarks.</p>
+      </div>
+    </footer>
+
+    <script is:inline>
+      document.getElementById("theme-toggle").addEventListener("click", function () {
+        var next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+        document.documentElement.dataset.theme = next;
+        try { localStorage.setItem("starlight-theme", next); } catch (e) {}
+      });
+    </script>
+  </body>
+</html>

@@ -1,36 +1,51 @@
-# The Playground
+---
+title: The Playground
+description: Try a running model from the app and check that it answers.
+---
 
-Try a running model from the app, and check that it works. It is off until you turn it on in **Settings → General** (`playground_enabled`, or `SPARK_PULSE_PLAYGROUND_ENABLED=true`); with it off the page, its API and the **Try it** buttons do not exist.
+The Playground sends a request to a run you pick and shows the answer. Use it to see that a new run works, to compare two models by eye, or to try an option before you put it in a recipe.
 
-Open **Playground** in the sidebar, or press **Try it** on a run. The picker lists runs that are ready (readiness was observed), each named by model, node and kind. With nothing running the page links to Recipes. Video and music runs are listed with a line saying they come later: they are long jobs.
+## Turn it off
 
-## Check this model
+The Playground is on by default. To turn it off, open **Settings**, then **General**, switch off **Playground page** and save. It applies at once, with no restart. With it off, the page, its API and the **Try it** buttons do not exist.
 
-One button, one small request for what the run serves, and a verdict in plain words:
+If the control plane is started with `SPARK_PULSE_PLAYGROUND_ENABLED=false` in its environment, that decides instead and the switch is locked.
 
-- **It works.** Where it only thought (no words inside the budget) or the answer was cut short, it says so; a speech model that only copies a voice is checked with the bundled sample, and says so.
-- **It answered, but it looks wrong**, with why: empty text, a vector of zeros or one that is not numbers, a picture that cannot be decoded, silent audio.
-- **It failed**, with the engine's own error.
+With sign-in off, anyone who can reach the control plane can use the Playground to talk to your runs.
 
-Time to first token, total time and tokens a second are shown where they exist, with what came back beside them ("768 numbers", "512×512 picture", "1.5 s of sound"). An error inside a stream is a failure with the engine's words. A figure that could not be measured is left out, never shown as 0. An MCP client has the same check as `check_model`.
+## Use it
 
-## What each kind offers
+Open **Playground** in the sidebar, or press **Try it** on a run. The picker lists runs that are ready, each named by model, node and kind. With none running, the page links to **Recipes**. Video and music runs are listed with a note that they come later, because they are long jobs.
+
+Then use the panel for the run's kind:
 
 | Kind | What you can do |
 |---|---|
-| Chat | Streamed answers, the model's thinking folded apart, Stop, Clear, a picture for models that read them, and an **Options** fold (closed, saying how many differ from the default) with the system prompt, max tokens, temperature and thinking. Answers keep their line breaks and fenced code is drawn in a block with **Copy**; a stream that ends without its finish marker is shown as cut short. Under each answer: first token, tokens a second, tokens in and out. Enter sends, Shift+Enter starts a new line. |
-| Embedding | One or two texts: dimensions, the first values, and how alike two texts are. |
+| Chat | Streamed answers with the model's thinking folded apart. **Stop**, **Clear**, and a picture for models that read them. **Options** holds the system prompt, max tokens, temperature and thinking, and says how many differ from the default. Code is drawn in a block with **Copy**. Under each answer: first token, tokens a second, and tokens in and out. Enter sends and Shift+Enter starts a new line. |
+| Embedding | One or two texts: the number of dimensions, the first values, and how alike two texts are. |
 | Decision | A situation and typed questions (choice, yes or no, score), answered as bars. |
-| Pictures | A prompt, size, steps and a seed (new each time unless you set one); the picture, with **Save**. |
-| Speech | A text and a voice from the engine's own list; a player, with **Save**. A model that only copies a voice asks for a recording and what it says, or the bundled sample. |
-| Transcription | A file, or the microphone where the browser allows it (only on https or localhost; on plain http the page says so); the text, with **Copy**. |
+| Pictures | A prompt, size, steps and a seed. The seed is new each time unless you set one. The picture has **Save**. |
+| Speech | A text and a voice from the engine's own list, with a player and **Save**. A model that only copies a voice asks for a recording and what it says, or uses the bundled sample. |
+| Transcription | A file, or the microphone. The microphone works on https or localhost only. The text has **Copy**. |
+
+## Check this model
+
+**Check this model** sends one small request for what the run serves and answers in plain words:
+
+- **It works.** It adds a note when the model only thought, when the answer was cut short, or when a voice-copying model used the bundled sample.
+- **It answered, but it looks wrong**, with why: empty text, a vector of zeros or one that is not numbers, a picture that cannot be decoded, silent audio.
+- **It failed**, with the engine's own error.
+
+First-token time, total time and tokens a second are shown where they exist, with what came back ("768 numbers", "512×512 picture", "1.5 s of sound"). A figure that could not be measured is left out, never shown as 0. An MCP client has the same check as `check_model`.
 
 ## What is kept
 
-Nothing. A conversation, a picture or a recording lives in the page and is gone when you leave it. The server does not store it, write it to the event log or to its logs, and the page sends nothing to analytics.
+Nothing. A conversation, a picture or a recording lives in the page and is gone when you leave it. The server does not store it or write it to the event log or its own logs.
 
-## How a request goes
+## Limits
 
-The browser names a run and never a host, a port or a path. The server resolves the run the way a benchmark does, checks it is ready and of the right kind, and sends to a path fixed in the code, with typed and bounded fields only. A chat stream passes through as it arrives, and when you press **Stop** or close the page the request to the engine is closed at once, so it stops generating. At most 8 playground requests run at once; the next one is told to wait (429).
-
-The server sends no key to the engine (the run's own key is redacted when stored, so it does not hold it); a run that asks for one answers 401 and the page says plainly that it needs an API key. What the engine answers is bounded while it is read (no compressed answers, a byte cap per kind, a size and time limit on a stream), a request is bounded before it is parsed (413 past its size; limits on messages, parts, text and pictures), and leaving the page, choosing another run or pressing Stop ends everything in flight, including the microphone.
+- The browser names a run, never an address. The server finds the run, checks that it is ready and of the right kind, and sends to a fixed path.
+- Pressing **Stop**, choosing another run or leaving the page ends the request to the engine at once.
+- At most 8 Playground requests run at the same time. The next one is told to wait.
+- The server sends no API key to the engine. A run that needs one answers 401, and the page says it needs an API key.
+- Requests and answers are size-limited. A request that is too large is refused.

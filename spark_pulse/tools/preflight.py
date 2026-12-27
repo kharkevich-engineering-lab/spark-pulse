@@ -2928,6 +2928,7 @@ def run(
     extra_args: list[str] | None = None,
     nodes: list[str] | None = None,
     allow_missing_model: bool = True,
+    skip_memory_fit: bool = False,
     plan: dict[str, Any] | None = None,
     targets: list[NodeTarget] | None = None,
     checker_factory: Callable[..., node_checks.Checker] | None = None,
@@ -2968,6 +2969,7 @@ def run(
             extra_args=extra_args or [],
             nodes=nodes or None,
             allow_missing_model=allow_missing_model,
+            skip_memory_fit=skip_memory_fit,
         )
 
     node_targets = targets if targets is not None else targets_for(plan)
