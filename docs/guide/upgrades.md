@@ -20,11 +20,15 @@ Add `--user` to both service commands for a user unit. `spark-pulse install` aga
 
 ### Moving a pip install to uv
 
-Install with `uv tool install spark-pulse` (with the extras you use), then run `spark-pulse install [--user]` again. That rewrites the unit so it starts the uv-managed interpreter. Settings and data stay: they live in `~/.config/spark-pulse/`. The install rewrites the environment file and the unit from its own options, so pass again what you had set:
+Install with `uv tool install spark-pulse` (name the extras you use), then run `spark-pulse install` again, with `--user` if that is how you installed it. That points the service at the new install. Settings and data stay in `~/.config/spark-pulse/`.
 
-- `--host` and `--port`: both go back to `127.0.0.1` and `8100` if you leave them out.
-- The role and the HA options: a reinstall without `--role` keeps the role, `SPARK_PULSE_DATABASE_URL`, `SPARK_PULSE_CLUSTER_KEY_FILE`, `SPARK_PULSE_ADVERTISE_URL` and `SPARK_PULSE_REPLICA`.
-- Any other line you added to the environment file, such as `SPARK_PULSE_ALLOW_INSECURE_BIND=1` or `SPARK_PULSE_ALLOWED_HOSTS`, is dropped. Add it again, then restart.
+It keeps the service's host, port and role, and every line you added to its environment file, and prints what it kept, by name. Pass `--host` or `--port` to change them.
+
+It stops, and changes nothing, when:
+
+- **The service would not start.** An address other than loopback needs sign-in, or `SPARK_PULSE_ALLOW_INSECURE_BIND=1` in the environment file: `/etc/spark-pulse.env`, or `~/.config/spark-pulse/spark-pulse.env` with `--user`. Do one of the two and run it again.
+- **The unit was edited by hand**, or cannot be read. Pass both `--host` and `--port`.
+- **The environment file cannot be read.** Fix its permissions first.
 
 ## Agents
 
