@@ -627,3 +627,122 @@ def test_an_unknown_line_stops_with_wording_that_does_not_claim_a_hand_edit(home
     assert result.exit_code == 2
     assert "never written" in result.output
     assert "edited by hand" not in result.output
+
+
+# ── Last round: same role is not a role change; symlinks; no stray temp ─────
+
+_ROLE_KEYS = (
+    "SPARK_PULSE_DATABASE_URL=postgresql://u:p@db/x\n"
+    "SPARK_PULSE_CLUSTER_KEY_FILE=/etc/k\n"
+    "SPARK_PULSE_ADVERTISE_URL=https://c.example\n"
+)
+
+
+def test_installing_the_same_control_role_again_removes_nothing(home):
+    args = [
+        "--role",
+        "control",
+        "--database-url",
+        "postgresql://u:p@db/x",
+        "--cluster-key-file",
+        "/etc/k",
+        "--advertise-url",
+        "https://c.example",
+    ]
+    assert _install(*args).exit_code == 0
+    env = _env_path(home)
+    before = env.read_text()
+    result = _install("--role", "control")
+    assert result.exit_code == 0, result.output
+    assert env.read_text() == before
+    assert "Removed from the environment file" not in result.output
+    assert not (env.parent / (env.name + ".bak")).exists()
+
+
+def test_installing_the_same_both_role_again_removes_nothing(home):
+    assert _install().exit_code == 0
+    env = _env_path(home)
+    env.write_text("WEBUI_PORT=8100\n" + _ROLE_KEYS)  # no ROLE line: both
+    before = env.read_text()
+    result = _install("--role", "both")
+    assert result.exit_code == 0, result.output
+    assert env.read_text() == before
+    assert "Removed from the environment file" not in result.output
+
+
+def test_an_agent_reinstall_never_touches_the_control_planes_env_file(
+    home, monkeypatch
+):
+    assert _install().exit_code == 0
+    env = _env_path(home)
+    env.write_text("WEBUI_PORT=8100\n" + _ROLE_KEYS)
+    before = env.read_text()
+    called = []
+    monkeypatch.setattr(cli, "_install_agent_role", lambda **kw: called.append(kw))
+    result = CliRunner().invoke(main, ["install", "--role", "agent"])
+    assert result.exit_code == 0, result.output
+    assert called and env.read_text() == before
+
+
+def test_a_real_role_change_keeps_the_old_file_as_bak_with_its_mode(home):
+    assert _install("--role", "control").exit_code == 0
+    env = _env_path(home)
+    env.write_text(
+        "SPARK_PULSE_ROLE=control\n" + _ROLE_KEYS + "KEEP=1\nWEBUI_PORT=8100\n"
+    )
+    env.chmod(0o640)
+    old = env.read_bytes()
+    result = _install("--role", "both")
+    assert result.exit_code == 0, result.output
+    bak = env.parent / (env.name + ".bak")
+    assert bak.read_bytes() == old
+    assert stat.S_IMODE(bak.stat().st_mode) == 0o640
+    assert (bak.stat().st_uid, bak.stat().st_gid) == (
+        env.stat().st_uid,
+        env.stat().st_gid,
+    )
+    assert str(bak) in result.output
+    assert "SPARK_PULSE_DATABASE_URL" in result.output
+    assert "postgresql://" not in result.output
+    assert "SPARK_PULSE_DATABASE_URL" not in env.read_text()
+
+
+def test_a_symlinked_env_file_and_unit_stay_links_and_their_targets_are_updated(home):
+    assert _install().exit_code == 0
+    unit = home / ".config/systemd/user" / service.SERVICE_NAME
+    env = _env_path(home)
+    store = home / "store"
+    store.mkdir()
+    real_env, real_unit = store / "real.env", store / "real.service"
+    env.replace(real_env)
+    unit.replace(real_unit)
+    env.symlink_to(real_env)
+    unit.symlink_to(real_unit)
+    result = _install("--port", "9100")
+    assert result.exit_code == 0, result.output
+    assert env.is_symlink() and unit.is_symlink()
+    assert "WEBUI_PORT=9100" in real_env.read_text()
+    assert "--port 9100" in real_unit.read_text()
+    assert not [p for p in home.rglob(".*.*") if p.is_file() and p.suffix == ".tmp"]
+
+
+def test_no_temp_file_is_left_when_the_unit_replace_and_the_restore_both_fail(
+    monkeypatch, tmp_path
+):
+    unit, env = _paths(monkeypatch, tmp_path)
+    service.install_systemd(host="127.0.0.1", port=8100, user="svc", start=False)
+    real = service.os.replace
+    calls = []
+
+    def fail_after_first(src, dst):
+        calls.append(dst)
+        if len(calls) >= 2:
+            raise OSError(5, "I/O error")
+        return real(src, dst)
+
+    monkeypatch.setattr(service.os, "replace", fail_after_first)
+    with pytest.raises(OSError) as raised:
+        service.install_systemd(host="127.0.0.1", port=9000, user="svc", start=False)
+    assert raised.value.files_unchanged is False
+    left = [p.name for p in tmp_path.rglob(".*") if p.is_file()]
+    assert left == []

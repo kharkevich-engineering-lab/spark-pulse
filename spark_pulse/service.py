@@ -459,6 +459,18 @@ def _stage(
     return Path(tmp)
 
 
+def _real(path: Path) -> Path:
+    """``path`` with symlinks resolved: a link is replaced through, never by a
+    regular file."""
+    return Path(os.path.realpath(path))
+
+
+def env_backup_path(scope: ServiceScope) -> Path:
+    """Where the previous env file is kept when a role change removes keys."""
+    target = _real(_get_env_file(scope))
+    return target.with_name(target.name + ".bak")
+
+
 def _owner_of(path: Path) -> tuple[int, int] | None:
     try:
         info = path.stat()
@@ -470,6 +482,7 @@ def _owner_of(path: Path) -> tuple[int, int] | None:
 def _write_env_file(path: Path, content: str, *, private: bool, system: bool) -> None:
     """Replace one env file atomically, with its owner kept and its mode never
     looser than it was (see :func:`_env_mode`)."""
+    path = _real(path)
     try:
         old_mode: int | None = stat.S_IMODE(path.stat().st_mode)
     except OSError:
@@ -991,6 +1004,7 @@ def _restore_env(path: Path, old: str, old_mode: int | None, cause: BaseExceptio
     Sets ``cause.files_unchanged`` false when even that failed, so the message
     says the env file was left changed.
     """
+    back: Path | None = None
     try:
         if old_mode is None:
             path.unlink(missing_ok=True)
@@ -998,6 +1012,8 @@ def _restore_env(path: Path, old: str, old_mode: int | None, cause: BaseExceptio
             back = _stage(path, old, old_mode, _owner_of(path))
             os.replace(back, path)
     except BaseException:  # noqa: BLE001
+        if back is not None:
+            back.unlink(missing_ok=True)
         cause.files_unchanged = False  # type: ignore[attr-defined]
 
 
@@ -1052,9 +1068,10 @@ def install_systemd(
     # into the env file: the installer's own keys are set in place and every
     # other line stays as the operator left it.
     old_env, old_mode = read_env_text(scope)
-    env_content, _kept, _removed = merge_env(
+    env_content, _kept, removed = merge_env(
         old_env, _env_updates(port, control_only, env_extra, role_changed)
     )
+    env_target = _real(env_file)
     service_content = _render_service_content(
         scope=scope,
         user=user,
@@ -1065,7 +1082,7 @@ def install_systemd(
         data_dir=data_dir,
         control_only=control_only,
     )
-    service_file = unit_dir / SERVICE_NAME
+    service_file = _real(unit_dir / SERVICE_NAME)
     env_mode = _env_mode(
         old_mode,
         # A database URL can carry a password; a kept line may be a secret.
@@ -1079,17 +1096,24 @@ def install_systemd(
     unit_mode = 0o644 if old_unit_mode is None else old_unit_mode & 0o644
     staged: list[Path] = []
     try:
-        env_tmp = _stage(env_file, env_content, env_mode, _owner_of(env_file))
+        if removed and old_mode is not None:
+            # Keys are about to go: the file as it was stays beside it, with its
+            # mode and owner, since it may hold the only copy of a secret.
+            bak = env_target.with_name(env_target.name + ".bak")
+            bak_tmp = _stage(bak, old_env, old_mode, _owner_of(env_target))
+            staged.append(bak_tmp)
+            os.replace(bak_tmp, bak)
+        env_tmp = _stage(env_target, env_content, env_mode, _owner_of(env_target))
         staged.append(env_tmp)
         unit_tmp = _stage(
             service_file, service_content, unit_mode, _owner_of(service_file)
         )
         staged.append(unit_tmp)
-        os.replace(env_tmp, env_file)
+        os.replace(env_tmp, env_target)
         try:
             os.replace(unit_tmp, service_file)
         except BaseException as exc:
-            _restore_env(env_file, old_env, old_mode, exc)
+            _restore_env(env_target, old_env, old_mode, exc)
             raise
     except BaseException as exc:
         for leftover in staged:

@@ -12,6 +12,7 @@ from spark_pulse.service import (
     SERVICE_NAME,
     install_systemd,
     installed_bind,
+    env_backup_path,
     EnvFileUnreadable,
     bind_problem,
     planned_env,
@@ -448,13 +449,17 @@ def install(
         role_to_record = not explicit and ROLE_ENV not in env_extra
         env_extra[ROLE_ENV] = "control"
     removed: list[str] = []
+    # The role changes only when it is named and is not the installed one (no
+    # role line is the default, both). Naming the same role again keeps every key.
+    installed_role = read_env_values(scope).get(ROLE_ENV, "both")
+    role_changed = explicit and role != installed_role
     if reinstall:
         # The service as it will be, not this shell: the merged environment file
         # and the service user's settings. A service the start-up check would
         # refuse is not installed over one that is serving.
         try:
             merged, removed = planned_env(
-                scope, port, control_only, env_extra, role_changed=explicit
+                scope, port, control_only, env_extra, role_changed=role_changed
             )
         except EnvFileUnreadable as exc:
             click.echo(f"Error: {exc}", err=True)
@@ -488,7 +493,7 @@ def install(
                 start=not no_start,
                 scope=scope,
                 control_only=control_only,
-                **({"role_changed": True} if explicit else {}),
+                **({"role_changed": True} if role_changed else {}),
                 **({"env_extra": env_extra} if env_extra else {}),
             )
         except Exception as exc:
@@ -526,7 +531,8 @@ def install(
         if removed:
             click.echo(
                 "Removed from the environment file (the role changed): "
-                f"{', '.join(removed)}."
+                f"{', '.join(removed)}. The previous file is kept as "
+                f"{env_backup_path(scope)}."
             )
         if role_to_record:
             click.echo("Recorded the control role in the environment file.")
