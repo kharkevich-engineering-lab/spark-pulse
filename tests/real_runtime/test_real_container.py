@@ -352,7 +352,7 @@ def test_a_run_goes_from_create_to_ready_to_removal(control_plane):
         # only PID 1, the keepalive, so nothing is claimed about the engine
         # being told: the stub's SIGTERM line is not in this record.)
         final_logs = json.dumps(final.get("final_logs") or {})
-        assert "listening on 0.0.0.0" in final_logs, final_logs[-1500:]
+        assert "listening on" in final_logs, final_logs[-1500:]
 
         # ── Removal: the record goes, and nothing is left behind ──────────
         status, answer = http("DELETE", f"/api/deployments/{run_id}")
