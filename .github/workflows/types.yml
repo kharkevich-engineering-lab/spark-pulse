@@ -9,6 +9,10 @@ on:
       - "scripts/types-constraints.txt"
       - "pyproject.toml"
       - ".github/workflows/types.yml"
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 jobs:
