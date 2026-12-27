@@ -113,6 +113,50 @@ def test_a_liveness_pass_records_that_it_looked(monkeypatch):
     assert rc.liveness_checked_at("d1")
 
 
+def test_what_a_resumed_wait_reads_back_is_not_part_of_the_api(monkeypatch):
+    _record()
+    tools.deployment_records.update(
+        "d1", resume={"artifact": None, "keep_after_start": [], "ready_timeout": 9}
+    )
+    # Importing the real module rebinds the package attribute: put it back.
+    monkeypatch.setattr(tools, "deploy_dispatch", tools.deploy_dispatch)
+    real = importlib.import_module("spark_pulse.tools.deploy_dispatch")
+    served = real._with_serves(tools.deployment_records.get("d1"))
+    assert "resume" not in served
+    assert tools.deployment_records.get("d1")["resume"]
+
+
+def test_a_status_read_that_confirms_something_is_given_longer():
+    from spark_pulse.tools import node_service
+
+    assert node_service.status_timeout() == node_service.STATUS_PROBE_TIMEOUT
+    with node_service.confirming_reads():
+        assert node_service.status_timeout() == node_service.CONFIRM_PROBE_TIMEOUT
+    assert node_service.status_timeout() == node_service.STATUS_PROBE_TIMEOUT
+    assert node_service.CONFIRM_PROBE_TIMEOUT > node_service.LIST_PROBE_TIMEOUT
+
+
+def test_the_reads_that_decide_a_container_is_gone_are_the_patient_ones():
+    from spark_pulse.tools import node_service
+
+    lifecycle = importlib.import_module("spark_pulse.tools.backends.docker.lifecycle")
+    seen: list[float] = []
+
+    class _Node:
+        def get_container_status(self, _name):
+            seen.append(node_service.status_timeout())
+            return {"status": "missing", "running": False}
+
+    entry = {"node": "n", "container_name": "c", "rank": 0}
+    assert lifecycle._rank_confirmed_gone(lambda _n: _Node(), entry)
+    assert lifecycle._confirm_gone(_Node(), "c", timeout=0.1, interval=0.01)
+    assert seen and set(seen) == {node_service.CONFIRM_PROBE_TIMEOUT}
+
+    seen.clear()
+    _Node().get_container_status("c")
+    assert seen == [node_service.STATUS_PROBE_TIMEOUT]
+
+
 def test_a_pass_that_prunes_while_late_workers_insert_does_not_raise(monkeypatch):
     """The worker of an earlier pass records its look after the pass moved on."""
     import threading

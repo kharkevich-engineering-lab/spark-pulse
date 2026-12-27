@@ -46,6 +46,7 @@ from spark_pulse.config import config
 from spark_pulse.tools.node_service import (
     LIST_PROBE_TIMEOUT,
     STATUS_PROBE_TIMEOUT,
+    status_timeout,
 )
 from spark_pulse.tools.docker import (
     PULL_PROGRESS_INTERVAL,
@@ -281,9 +282,10 @@ class AgentNodeService:
 
     def get_container_status(self, name: str) -> dict[str, Any]:
         """Return ``{status, running, id, state, error}`` for a container."""
-        return self._run(
-            self.ops.get_container_status(name), timeout=STATUS_PROBE_TIMEOUT
-        )
+        # Longer inside `confirming_reads`: the read that decides a container
+        # is gone must not time out on a node that is merely slow.
+        bound = status_timeout()
+        return self._run(self.ops.get_container_status(name, bound), timeout=bound)
 
     def exec_in_container(
         self,

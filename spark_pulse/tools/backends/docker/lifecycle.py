@@ -872,7 +872,9 @@ def _confirm_gone(
     interval = state.CONFIRM_GONE_INTERVAL if interval is None else interval
     deadline = time.monotonic() + timeout
     while True:
-        if _is_confirmed_gone(docker.get_container_status(name)):
+        with tools.node_service.confirming_reads():
+            seen = docker.get_container_status(name)
+        if _is_confirmed_gone(seen):
             return True
         if time.monotonic() >= deadline:
             return False
@@ -1059,14 +1061,25 @@ def _fail_entries(
     )
 
 
+def _confirming_status(docker: Any, name: str) -> dict[str, Any]:
+    """A container's status, read to *decide* something (gone, or not).
+
+    The answer is acted on, so a node that is slow to give it is given longer
+    than a display read is (``node_service.CONFIRM_PROBE_TIMEOUT``).
+    """
+    with tools.node_service.confirming_reads():
+        return docker.get_container_status(name)
+
+
 def _rank_confirmed_gone(services: Callable[[str], Any], entry: dict[str, Any]) -> bool:
     """Whether the node said this rank's container does not exist.
 
     A node that cannot be asked has not said so: the rank is not gone.
     """
     try:
-        status = services(str(entry.get("node") or "")).get_container_status(
-            str(entry.get("container_name") or "")
+        status = _confirming_status(
+            services(str(entry.get("node") or "")),
+            str(entry.get("container_name") or ""),
         )
     except NotLeader:
         raise
@@ -2077,17 +2090,26 @@ def create_deployment(
     handover = WatchHandover()
     try:
         record = start(plan_obj, services=services, wait=False, handover=handover)
-        if record.get("status") == "error":
-            return record
-
-        threading.Thread(
-            target=lambda: _watch(handover),
-            name=f"native-ready-{plan_obj.deployment_id}",
-            daemon=True,
-        ).start()
-    except BaseException:
+        if not run_state.is_finished(record):
+            # The claim is taken out of the handover here, before the thread
+            # exists, so the release below can never let go of a claim the
+            # thread is about to use.
+            claim, handover.claim = handover.claim, None
+            try:
+                threading.Thread(
+                    target=_watch_ready,
+                    args=(services, plan_obj),
+                    kwargs={"claim": claim},
+                    name=f"native-ready-{plan_obj.deployment_id}",
+                    daemon=True,
+                ).start()
+            except BaseException:
+                _release_watch_claim(claim)
+                raise
+    finally:
+        # A claim the watcher took is gone from the handover by now; one that
+        # was not (a run that ended, a thread that would not start) is let go.
         handover.release()
-        raise
     return record
 
 
@@ -2588,13 +2610,17 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
         # A run that launched and whose watcher went with the process or the
         # lease that started it. Judged on the records as they are now.
         try:
-            resume_watchers(
-                [
-                    r
-                    for r in tools.deployment_records.load() or []
-                    if r.get("runtime") == state.RUNTIME_NAME
-                ]
-            )
+            # The records read at the top say whether any run is a candidate;
+            # only then are they read again, as they are now. A list poll with
+            # nothing launched and unwatched costs no read.
+            if any(_resumable(r) for r in native):
+                resume_watchers(
+                    [
+                        r
+                        for r in tools.deployment_records.load() or []
+                        if r.get("runtime") == state.RUNTIME_NAME
+                    ]
+                )
         except Exception as exc:  # pragma: no cover - best effort
             logger.debug("could not resume readiness waits: %s", exc)
 
@@ -2625,8 +2651,9 @@ def _settle_abandoned(
             if not str(entry.get("container_name") or ""):
                 continue
             try:
-                seen = services(str(entry.get("node") or "")).get_container_status(
-                    str(entry.get("container_name"))
+                seen = _confirming_status(
+                    services(str(entry.get("node") or "")),
+                    str(entry.get("container_name")),
                 )
             except NotLeader:
                 raise
@@ -2749,13 +2776,13 @@ def sweep_orphans(
             name = str(orphan.get("container_name") or "")
             try:
                 service = services(str(orphan.get("node") or ""))
-                status = service.get_container_status(name)
+                status = _confirming_status(service, name)
                 gone = _is_confirmed_gone(status)
                 if not gone and status.get("status") != "unknown":
                     # The node answered and the container is still there:
                     # retry the removal rather than wait for someone else.
                     service.stop_container(name, timeout=state.RANK_STOP_SECONDS)
-                    gone = _is_confirmed_gone(service.get_container_status(name))
+                    gone = _is_confirmed_gone(_confirming_status(service, name))
             except Exception as exc:
                 logger.debug("orphan %s still unverifiable: %s", name, exc)
                 gone = False

@@ -77,3 +77,24 @@ def test_the_sync_bridge_waits_no_longer_than_the_probe_timeout(monkeypatch):
     service.list_images()
     service.image_exists("x")
     assert seen == [STATUS_PROBE_TIMEOUT] + [LIST_PROBE_TIMEOUT] * 4
+
+
+def test_the_sync_bridge_gives_a_confirming_read_the_longer_bound(monkeypatch):
+    from spark_pulse.tools.node_service import CONFIRM_PROBE_TIMEOUT, confirming_reads
+
+    service = AgentNodeService(MagicMock(), "n1", MagicMock())
+    seen: list[float | None] = []
+
+    def _run(coro, *, timeout=None):
+        coro.close()
+        seen.append(timeout)
+        return {}
+
+    monkeypatch.setattr(service, "_run", _run)
+    ops = MagicMock()
+    monkeypatch.setattr(service, "ops", ops)
+    with confirming_reads():
+        service.get_container_status("x")
+
+    assert seen == [CONFIRM_PROBE_TIMEOUT]
+    assert ops.get_container_status.call_args.args == ("x", CONFIRM_PROBE_TIMEOUT)

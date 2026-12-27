@@ -6344,6 +6344,34 @@ class TestTheLauncherKeepsItsOwnWait:
             )
         assert len(narrowed) == 1
 
+    def test_a_direct_start_that_ended_spawns_no_watcher_and_keeps_no_claim(
+        self, native, docker
+    ):
+        spawned: list[str] = []
+
+        def _start(plan, *, handover=None, **_kw):
+            handover.claim = docker_lifecycle._claim_watch(plan.deployment_id)
+            return {"status": "stopped"}
+
+        with (
+            patch.object(docker_lifecycle, "start", _start),
+            patch.object(docker_lifecycle.images, "_image_missing", return_value=False),
+            patch.object(
+                docker_lifecycle, "_watch_ready", lambda *a, **k: spawned.append("w")
+            ),
+        ):
+            docker_lifecycle.create_deployment("qwen3-8b")
+        assert spawned == []
+        assert not docker_lifecycle._watching
+
+    def test_a_list_with_nothing_to_resume_reads_the_records_once(self, native, docker):
+        calls: list[int] = []
+        with patch.object(
+            docker_lifecycle, "resume_watchers", lambda *a, **k: calls.append(1)
+        ):
+            native.list_deployments()
+        assert calls == []
+
     def test_a_start_nobody_will_wait_on_leaves_no_claim(self, native, docker):
         plan = native.plan("qwen3-8b")
         native.start(plan, docker=docker, wait=False)

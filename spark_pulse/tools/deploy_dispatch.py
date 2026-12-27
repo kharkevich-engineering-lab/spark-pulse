@@ -31,6 +31,9 @@ def _with_serves(record: dict[str, Any]) -> dict[str, Any]:
     back: the row stays what was stored.
     """
     filled = dict(record)
+    # What a resumed wait reads back (the artifact, the narrowing patterns, the
+    # run's own timeout) is the backend's, not part of what a run says of itself.
+    filled.pop("resume", None)
     if not filled.get("serves"):
         filled["serves"] = tools.recipe_schema.serves_of(record)
     if not filled.get("backend"):
@@ -84,7 +87,7 @@ def create_deployment(
     merged in: the native path needs to tell an explicit setting apart from a
     default when it decides what to refuse and how to explain it.
     """
-    return tools.backends.backend_for(params).start(
+    started = tools.backends.backend_for(params).start(
         recipe_id,
         name,
         params,
@@ -95,6 +98,9 @@ def create_deployment(
         extra_args=extra_args,
         allow_missing_model=allow_missing_model,
     )
+    if isinstance(started, dict):
+        started = {k: v for k, v in started.items() if k != "resume"}
+    return started
 
 
 def plan_deployment(

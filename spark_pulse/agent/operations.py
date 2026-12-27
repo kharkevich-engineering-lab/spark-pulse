@@ -177,12 +177,14 @@ class NodeOperations:
         command = self.hub.new_command(stop_container=message)
         return (await self._call(command, "boolean")).value
 
-    async def get_container_status(self, name: str) -> dict[str, Any]:
+    async def get_container_status(
+        self, name: str, timeout: float = STATUS_PROBE_TIMEOUT
+    ) -> dict[str, Any]:
         command = self.hub.new_command(
             get_container_status=pb.GetContainerStatus(name=name)
         )
         return codec.decode_container_status(
-            await self._call(command, "status", timeout=STATUS_PROBE_TIMEOUT)
+            await self._call(command, "status", timeout=timeout)
         )
 
     async def exec_in_container(
