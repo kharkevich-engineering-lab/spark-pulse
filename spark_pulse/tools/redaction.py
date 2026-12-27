@@ -63,7 +63,14 @@ def redact_script(script: str) -> str:
 
 def redact_flags(text: str) -> str:
     """``text`` with the value of every credential-named flag replaced."""
-    return _FLAG_RE.sub(lambda m: f"{m.group('flag')}{m.group('sep')}{REDACTED}", text)
+
+    def _one(m: re.Match) -> str:
+        # ``--api-key-file /x`` names where a secret is, not the secret.
+        if m.group("flag").lower().endswith(("-file", "-path", "-dir")):
+            return m.group(0)
+        return f"{m.group('flag')}{m.group('sep')}{REDACTED}"
+
+    return _FLAG_RE.sub(_one, text)
 
 
 def _redact_rank(rank: dict[str, Any]) -> dict[str, Any]:

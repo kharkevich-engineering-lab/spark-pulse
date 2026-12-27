@@ -391,3 +391,4 @@ def test_credential_flags_and_key_names_are_redacted():
     out = redaction.redact_script(script)
     assert "sk-1" not in out and "abc" not in out
     assert "--kv-cache-dtype fp8" in out and "--port 1" in out
+    assert "--api-key-file /x" in redaction.redact_script("serve --api-key-file /x")
