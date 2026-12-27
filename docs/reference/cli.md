@@ -249,8 +249,8 @@ spark-pulse install [OPTIONS]
 
 | Option | Type | Default | What it does |
 |---|---|---|---|
-| `--host` | text | `127.0.0.1` | Systemd service bind address (default: loopback; non-loopback requires auth) |
-| `--port` | integer | `8100` | Systemd service bind port |
+| `--host` | text |  | Systemd service bind address (default: what the installed service has, else loopback; non-loopback requires auth) |
+| `--port` | integer |  | Systemd service bind port (default: what the installed service has, else 8100) |
 | `--service-user` | text |  | System service Unix user (default: the invoking user) |
 | `--user` | flag |  | Install a user-scoped systemd service |
 | `--no-start` | flag |  | Install but don't start |

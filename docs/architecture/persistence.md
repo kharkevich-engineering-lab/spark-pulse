@@ -1,8 +1,11 @@
-# State and persistence
+---
+title: State and persistence
+description: What the control plane stores and where, how the schema is versioned and migrated, and what is deliberately not kept.
+---
 
 ## One database
 
-Structured state lives in a single SQLAlchemy-backed database: deployments and their event history, nodes, the enrolment ledger, benchmark results, recipe customizations, scheduled deploys, run footprints, node events, the health sweep and the doctor's history, browser sessions, OAuth grants and the pending OIDC and OAuth states, MCP tasks, and in HA the leader lease and the shared settings, secrets, CA and library (see [HA](control-plane-ha.md#shared-state-settings-secrets-the-ssh-identity-and-mcp-confirmations)).
+Structured state lives in a single SQLAlchemy-backed database: deployments and their event history, nodes, the enrolment ledger, benchmark results, recipe customizations, scheduled deploys, run footprints, node events, the health sweep and the doctor's history, browser sessions, OAuth grants and the pending OIDC and OAuth states, MCP tasks, and in HA the leader lease and the shared settings, secrets, CA and library (see [HA](control-plane-ha.md#shared-state)).
 
 SQLite in WAL mode by default — `~/.config/spark-pulse/spark-pulse.db`, mode `0600` because it holds OIDC tokens. SQLAlchemy is there so the scale case is a URL rather than a rewrite:
 
@@ -10,9 +13,7 @@ SQLite in WAL mode by default — `~/.config/spark-pulse/spark-pulse.db`, mode `
 database_url: postgresql+psycopg://spark@db.internal/spark_pulse
 ```
 
-```bash
-pip install spark-pulse[postgres]
-```
+Install the driver with the `postgres` extra: `uv tool install 'spark-pulse[postgres]'`.
 
 Every table is compiled for the PostgreSQL dialect in the test suite, so a SQLite-only column type fails in CI rather than in front of an operator. `spark-pulse db copy --to <url>` copies every table into an empty database, which is how a single control plane moves to PostgreSQL keeping its nodes enrolled.
 
@@ -30,11 +31,9 @@ A permanent refusal is cached for the URL and logged once. `db.schema_status()` 
 
 In HA only the lease holder migrates: a replica on newer code than the database creates missing tables (the lease lives in one) and leaves the steps to whoever leads, which calls `db.migrate()` on taking the lease. A replica older than the database says so once and keeps waiting, polling the schema version, rather than starting (`app._acquire_before_runtime`); it never exits on its own.
 
-## Migrating from the JSON files
+## Importing the JSON files
 
-Earlier builds kept deployments, nodes and benchmarks in JSON files. Each store imports its old file **once**, on first read, recorded in a `meta` table — not inferred from an empty table, because deleting the last row would re-import and resurrect what an operator had removed. The JSON files are left where they are.
-
-This is the one compatibility path kept deliberately: it is somebody's data, not somebody's code.
+Runs, nodes and benchmarks used to be JSON files. Each store imports its old file **once**, on first read, and records that in the `meta` table. An empty table does not trigger it, because deleting the last row would otherwise resurrect what an operator removed. The files are left where they are.
 
 ## What is a file on purpose
 
@@ -53,7 +52,7 @@ A record is a SQLAlchemy row with `id`, `status` and `runtime` promoted to colum
 
 Records are written **per row**, never as "the set is now this": a whole-set save read before a concurrent create would delete the deployment somebody made in between.
 
-Every write is checked against the run state machine (`run_state.check_transition`): under the test suite an illegal transition raises and nothing is written; on a running control plane it is logged as an error and written. In HA each write also checks the lease row for this holder and term in the same transaction, so a deposed leader cannot commit one.
+Every write is checked against the run state machine ([Reconciliation](reconciliation.md#one-phase-decided-on-the-server)). In HA each write also checks the lease row for this holder and term in the same transaction, so a deposed leader cannot commit one.
 
 Finished records are purged by `job_retention_days`, and the purge writes back only the rows it decided about, for the same reason.
 
@@ -62,7 +61,3 @@ Finished records are purged by `job_retention_days`, and the purge writes back o
 The engine-metrics window — one hour of five-second readings per deployment — and the host-pressure window per node are in memory only and lost on restart. Retention is Prometheus's job; the windows exist so you can see the last hour without deploying one, and pretending they survive a restart would be worse than saying they do not.
 
 What is kept is bounded on write: a run's events and a node's events at most 1000 rows each and nothing older than 30 days.
-
-## Tests
-
-Every test gets its own database through an autouse fixture, which also points every JSON migration source at a temporary directory — without that, a test run would import the developer's real deployments.
