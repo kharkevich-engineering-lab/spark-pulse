@@ -1,0 +1,18 @@
+# `cargo deny` for the two node-side crates, which are not in one workspace:
+#
+#   cargo deny --manifest-path agent/Cargo.toml  check advisories
+#   cargo deny --manifest-path helper/Cargo.toml check advisories
+#
+# CI runs both (the `rust-advisories` job). Only advisories are checked here:
+# the crates' licences and duplicates are not what this gate is for.
+#
+# An entry in `ignore` needs the advisory id and a written reason, and is
+# removed when the dependency moves. There are none today.
+
+[advisories]
+version = 2
+# A yanked release is one its author asked people to stop using.
+yanked = "deny"
+# Unmaintained crates in the dependency tree are findings too, not noise.
+unmaintained = "all"
+ignore = []
