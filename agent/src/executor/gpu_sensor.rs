@@ -60,6 +60,31 @@ pub fn sibling_candidates(exe: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// How long a start that finds its binary "text file busy" is retried: a file
+/// that was just written (an update unpacking the helper) can still be open for
+/// writing in a process that forked at that moment, which `exec` refuses until
+/// that descriptor closes, a few milliseconds later. It is a start that needs
+/// another moment, not a sensor that is down.
+/// How often a read waiting on the sensor checks that it is still alive.
+const EXIT_POLL: Duration = Duration::from_millis(100);
+const BUSY_RETRIES: u32 = 40;
+const BUSY_WAIT: Duration = Duration::from_millis(25);
+
+fn spawn_retrying_busy(
+    mut spawn: impl FnMut() -> std::io::Result<Child>,
+) -> std::io::Result<Child> {
+    let mut tries = 0;
+    loop {
+        match spawn() {
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && tries < BUSY_RETRIES => {
+                tries += 1;
+                std::thread::sleep(BUSY_WAIT);
+            }
+            other => return other,
+        }
+    }
+}
+
 struct Running {
     child: Child,
     stdin: ChildStdin,
@@ -162,13 +187,15 @@ impl Sensor {
     }
 
     fn spawn(&self, binary: &Path) -> Result<Running, String> {
-        let mut child = Command::new(binary)
-            .args(&self.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("the sensor could not be started ({e})"))?;
+        let mut child = spawn_retrying_busy(|| {
+            Command::new(binary)
+                .args(&self.args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+        })
+        .map_err(|e| format!("the sensor could not be started ({e})"))?;
         let stdin = child.stdin.take().ok_or("the sensor has no stdin")?;
         let mut stdout = child.stdout.take().ok_or("the sensor has no stdout")?;
         let (tx, frames) = mpsc::channel();
@@ -302,29 +329,45 @@ impl Sensor {
             }
             *remembered = None;
         }
-        if state.running.is_none() {
-            while state
-                .starts
-                .front()
-                .is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60))
-            {
-                state.starts.pop_front();
+        // A child kept from an earlier read may have exited since (it ended on
+        // its own between two reads). Writing to it fails, or its pipe reads end
+        // of file with no reply: nothing was asked of it that it could have
+        // answered, so the read is made again once on a fresh child (within the
+        // start cap) instead of being lost. A child started for this very read
+        // that exits is a crash, and is not retried.
+        let mut kept = state.running.is_some();
+        let asked = loop {
+            if state.running.is_none() {
+                while state
+                    .starts
+                    .front()
+                    .is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60))
+                {
+                    state.starts.pop_front();
+                }
+                if state.starts.len() >= MAX_STARTS_PER_MINUTE {
+                    return Err(Fault::new(format!(
+                        "the GPU sensor stopped {MAX_STARTS_PER_MINUTE} times in a minute; \
+                         not restarting it yet"
+                    )));
+                }
+                state.starts.push_back(now);
+                state.running = Some(self.spawn(binary).map_err(Fault::new)?);
             }
-            if state.starts.len() >= MAX_STARTS_PER_MINUTE {
-                return Err(Fault::new(format!(
-                    "the GPU sensor stopped {MAX_STARTS_PER_MINUTE} times in a minute; \
-                     not restarting it yet"
-                )));
+            let asked = self.ask(state.running.as_mut().expect("started above"), &request);
+            if kept && matches!(asked, Err(Answer::Gone(_))) {
+                if let Some(running) = state.running.take() {
+                    running.kill();
+                }
+                kept = false;
+                continue;
             }
-            state.starts.push_back(now);
-            state.running = Some(self.spawn(binary).map_err(Fault::new)?);
-        }
-        let outcome = self
-            .ask(state.running.as_mut().expect("started above"), &request)
-            .and_then(accept);
+            break asked;
+        };
+        let outcome = asked.and_then(accept);
         match &outcome {
             Ok(_) => {}
-            Err(Answer::Broken(fault)) => {
+            Err(Answer::Broken(fault) | Answer::Gone(fault)) => {
                 if let Some(running) = state.running.take() {
                     running.kill();
                 }
@@ -343,8 +386,41 @@ impl Sensor {
             }
         }
         outcome.map_err(|a| match a {
-            Answer::Broken(f) | Answer::Failed(f) => f,
+            Answer::Broken(f) | Answer::Gone(f) | Answer::Failed(f) => f,
         })
+    }
+
+    /// The next frame from the child, or why none came. Waits up to `silence`,
+    /// but looks at the child every [`EXIT_POLL`]: one that has exited with
+    /// nothing to say is `Disconnected` at once. Its pipe is not trusted to say
+    /// so, because another process forked at the wrong moment can hold a copy
+    /// of the write end open (on macOS a pipe is made close-on-exec in a second
+    /// step), and the read would then wait out the whole silence bound on a
+    /// child that is already gone, and be remembered as a hang.
+    fn await_frame(
+        running: &mut Running,
+        silence: Duration,
+    ) -> Result<std::io::Result<Option<Vec<u8>>>, RecvTimeoutError> {
+        let deadline = Instant::now() + silence;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match running.frames.recv_timeout(left.min(EXIT_POLL)) {
+                Err(RecvTimeoutError::Timeout) => {
+                    if matches!(running.child.try_wait(), Ok(Some(_))) {
+                        // A last look: the reply may have been in flight when
+                        // the child ended.
+                        return match running.frames.recv_timeout(EXIT_POLL) {
+                            Err(RecvTimeoutError::Timeout) => Err(RecvTimeoutError::Disconnected),
+                            other => other,
+                        };
+                    }
+                    if left <= EXIT_POLL {
+                        return Err(RecvTimeoutError::Timeout);
+                    }
+                }
+                other => return other,
+            }
+        }
     }
 
     fn ask(
@@ -353,10 +429,11 @@ impl Sensor {
         request: &SensorRequest,
     ) -> Result<sensor_reply::Outcome, Answer> {
         let broken = |reason: String| Answer::Broken(Fault::new(reason));
+        let gone = |reason: String| Answer::Gone(Fault::new(reason));
         write_frame(&mut running.stdin, &request.encode_to_vec())
-            .map_err(|e| broken(format!("the GPU sensor is not taking requests ({e})")))?;
+            .map_err(|e| gone(format!("the GPU sensor is not taking requests ({e})")))?;
         let _ = running.stdin.flush();
-        match running.frames.recv_timeout(self.silence) {
+        match Self::await_frame(running, self.silence) {
             Ok(Ok(Some(body))) => match SensorReply::decode(body.as_slice()) {
                 Ok(SensorReply {
                     outcome: Some(sensor_reply::Outcome::Failure(f)),
@@ -369,7 +446,7 @@ impl Sensor {
                     "the GPU sensor sent an undecodable reply ({e})"
                 ))),
             },
-            Ok(Ok(None)) => Err(broken("the GPU sensor exited".to_string())),
+            Ok(Ok(None)) => Err(gone("the GPU sensor exited".to_string())),
             Ok(Err(e)) => Err(broken(format!(
                 "the GPU sensor's reply was unreadable ({e})"
             ))),
@@ -380,7 +457,7 @@ impl Sensor {
                 ),
                 hung: true,
             })),
-            Err(RecvTimeoutError::Disconnected) => Err(broken("the GPU sensor exited".to_string())),
+            Err(RecvTimeoutError::Disconnected) => Err(gone("the GPU sensor exited".to_string())),
         }
     }
 }
@@ -404,6 +481,9 @@ pub enum EventsFault {
 /// What one request came to: the child is unusable (`Broken`) or answered that
 /// it could not read (`Failed`), which leaves it running.
 enum Answer {
+    /// The child is gone: it exited, or its pipe is closed. Retried once when
+    /// it was a child kept from an earlier read.
+    Gone(Fault),
     Broken(Fault),
     Failed(Fault),
 }
@@ -529,11 +609,50 @@ mod tests {
             ),
         );
         let sensor = Sensor::with(Some(once), vec![], Duration::from_secs(5));
-        assert!(sensor.sample().is_ok());
-        // The child has exited: this read finds the pipe closed ...
-        assert!(sensor.sample().is_err());
-        // ... and the next one is served by a fresh child.
-        assert!(sensor.sample().is_ok());
+        let first = sensor.sample();
+        assert!(first.is_ok(), "the first read: {first:?}");
+        // The child has exited between the reads. Its pipe is found closed and
+        // the read is made again on a fresh child, so no reading is lost ...
+        let second = sensor.sample();
+        assert!(
+            second.is_ok(),
+            "the read after the child exited: {second:?}"
+        );
+        // ... and the same again for the one after.
+        let third = sensor.sample();
+        assert!(third.is_ok(), "the third read: {third:?}");
+    }
+
+    #[test]
+    fn a_start_that_finds_the_binary_busy_for_a_moment_is_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = dir.path().join("reply.bin");
+        std::fs::write(&bytes, reply_bytes()).unwrap();
+        let path = dir.path().join("busy");
+        // Open for writing, as a file is while another process that forked at
+        // that moment still holds the descriptor: `exec` answers ETXTBSY.
+        std::fs::write(&path, format!("#!/bin/sh\ncat {}\n", bytes.display())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let holder = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(holder);
+        });
+        let sensor = Sensor::with(Some(path), vec![], Duration::from_secs(5));
+        let read = sensor.sample();
+        release.join().unwrap();
+        assert!(read.is_ok(), "{read:?}");
+    }
+
+    #[test]
+    fn a_sensor_that_exits_at_every_start_is_not_retried_inside_one_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let crash = script(dir.path(), "crash", "exit 3");
+        let sensor = Sensor::with(Some(crash), vec![], Duration::from_secs(2));
+        // One start per read: a child started for the read that exits is a
+        // crash, so only a kept child is retried and the cap still counts.
+        let _ = sensor.sample();
+        assert_eq!(sensor.state.lock().unwrap().starts.len(), 1);
     }
 
     #[test]
