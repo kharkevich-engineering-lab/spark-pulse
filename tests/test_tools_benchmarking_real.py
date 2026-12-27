@@ -29,6 +29,7 @@ from filelock import FileLock
 from sqlalchemy import event
 
 import spark_pulse.tools as tools_pkg
+from spark_pulse.tools import benchmark_figures
 
 # ── Import the real module without disturbing the simulation-mode binding ────
 
@@ -68,6 +69,26 @@ LAST_WEEK = _iso(7)
 EXPIRED = _iso(120)  # outside the 90-day retention window
 
 
+def _chat(speed: float = 40.0, **extra) -> dict:
+    """Stored chat results: the per-test table, which is all that is stored."""
+    return {
+        "tests": [
+            {
+                "concurrency": 1,
+                "context_size": 0,
+                "prompt_size": 512,
+                "response_size": 128,
+                "prefill_phase": False,
+                "pp_tps": speed * 20,
+                "tg_tps": speed,
+                "peak_tps": speed * 1.1,
+                "ttft_ms": 400.0,
+            }
+        ],
+        **extra,
+    }
+
+
 def _record(bid: str, **overrides) -> dict:
     """A complete benchmark record, shaped exactly like create_benchmark's."""
     rec = {
@@ -80,7 +101,7 @@ def _record(bid: str, **overrides) -> dict:
         "started_at": YESTERDAY,
         "completed_at": NOW,
         "params": {},
-        "results": {"throughput": 40.0, "latency_ms": 12.0},
+        "results": _chat(),
     }
     rec.update(overrides)
     return rec
@@ -368,6 +389,208 @@ class TestCreateBenchmark:
 # ── execute_benchmark ────────────────────────────────────────────────────────
 
 
+def _failed_report() -> dict:
+    """What llama-benchy writes, and exits 0 with, when every request failed."""
+    report = _benchy_report()
+    for entry in report["benchmarks"]:
+        for key in (
+            "pp_throughput",
+            "tg_throughput",
+            "peak_throughput",
+            "ttfr",
+            "e2e_ttft",
+        ):
+            entry[key] = None
+    return report
+
+
+class TestSglangAndEmptyResults:
+    """llama-benchy 0.4.0 sends return_token_ids with every streamed request and
+    SGLang answers 400, which the tool reports on stdout and still exits 0."""
+
+    def _run(self, monkeypatch, engine):
+        monkeypatch.setattr(
+            tools_pkg.deploy_dispatch,
+            "get_deployment",
+            lambda _id: {
+                "id": "dep-1",
+                "port": 8000,
+                "engine": engine,
+                "node_count": 2,
+            },
+        )
+
+    def test_sglang_is_told_not_to_send_token_ids_as_a_json_false(
+        self, store, benchy_run, monkeypatch
+    ):
+        fake = benchy_run()
+        self._run(monkeypatch, "sglang")
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        (cmd,) = fake.calls
+        # Lower case: the tool parses the value as JSON, and `False` would reach
+        # the engine as the string "False".
+        assert _argv_value(cmd, "--extra-body") == "return_token_ids=false"
+
+    def test_the_variant_engines_of_sglang_get_it_too(self):
+        cmd = benchmarking._benchy_command(
+            "http://x/v1", "/o", {}, engine="sglang-clef"
+        )
+
+        assert "return_token_ids=false" in cmd
+
+    @pytest.mark.parametrize("engine", ["vllm", "llama-cpp", ""])
+    def test_other_engines_keep_the_token_ids_the_tool_asks_for(self, engine):
+        cmd = benchmarking._benchy_command("http://x/v1", "/o", {}, engine=engine)
+
+        assert "--extra-body" not in cmd
+
+    def test_the_tool_is_asked_to_report_progress(self):
+        cmd = benchmarking._benchy_command(
+            "http://x/v1", "/o", {}, progress_path="/tmp/p.jsonl"
+        )
+
+        assert _argv_value(cmd, "--emit-progress") == "/tmp/p.jsonl"
+        assert "--emit-progress" not in benchmarking._benchy_command("u", "/o", {})
+
+    def test_every_request_failed_is_an_error_with_the_engines_reason(
+        self, store, benchy_run, monkeypatch
+    ):
+        benchy_run(
+            report=_failed_report(),
+            stdout="Warming up...\nHTTP 400: return_token_ids is not allowed\nDone\n",
+        )
+        self._run(monkeypatch, "vllm")
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        stored = _on_disk(store)[0]
+        assert stored["status"] == "error"
+        assert "nothing was measured" in stored["results"]["error"]
+        assert "HTTP 400: return_token_ids is not allowed" in stored["results"]["error"]
+
+    def test_with_no_reason_printed_it_still_says_nothing_was_measured(
+        self, store, benchy_run
+    ):
+        benchy_run(report=_failed_report())
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        error = _on_disk(store)[0]["results"]["error"]
+        assert error.endswith("no request returned a reading")
+
+    def test_the_reason_is_read_off_the_progress_events_first(self):
+        events = [
+            {"type": "request_end", "error": ""},
+            {"type": "request_end", "error": "HTTP 400: bad field"},
+        ]
+
+        assert (
+            benchmarking._failure_reason("HTTP 500: other", events)
+            == "HTTP 400: bad field"
+        )
+        assert benchmarking._failure_reason(
+            "noise\nWarmup failed: HTTP 400: x", []
+        ) == ("Warmup failed: HTTP 400: x")
+
+    def test_how_tokens_were_counted_is_kept_from_the_warning_the_tool_printed(
+        self, store, benchy_run
+    ):
+        benchy_run(
+            stdout="  No complete token_ids in response, using stream usage token count\n"
+        )
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        assert _on_disk(store)[0]["results"]["token_counting"] == "usage"
+        assert benchmarking._token_counting("") == "token_ids"
+        assert benchmarking._token_counting("assuming 1 token per chunk") == "chunks"
+        assert benchmarking._token_counting("using local tokenization") == "tokenizer"
+
+    def test_the_result_says_what_the_run_was(self, store, benchy_run, monkeypatch):
+        benchy_run()
+        self._run(monkeypatch, "vllm")
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        results = _on_disk(store)[0]["results"]
+        assert (results["engine"], results["node_count"]) == ("vllm", 2)
+
+
+class TestProgress:
+    def test_the_requests_a_run_sends_are_its_total(self):
+        assert (
+            benchmarking._planned_requests({}) == 1 * 2 * 1 * 5 * 3
+        )  # 2 pp, users 1+4
+        params = {
+            "pp": [512],
+            "tg": [64, 128],
+            "depth": [0, 4096],
+            "concurrency": [1, 2],
+            "runs": 2,
+        }
+        assert benchmarking._planned_requests(params) == 2 * 1 * 2 * 3 * 2
+
+    def test_events_are_read_and_a_half_written_line_is_skipped(self, tmp_path):
+        path = tmp_path / "p.jsonl"
+        path.write_text(
+            '{"type":"request_end"}\n{"type":"requ\n[1]\n{"type":"header"}\n'
+        )
+
+        assert [e["type"] for e in benchmarking._progress_events(str(path))] == [
+            "request_end",
+            "header",
+        ]
+        assert benchmarking._progress_events(str(tmp_path / "missing")) == []
+
+    def test_a_running_record_says_how_far_it_is_and_a_finished_one_is_left_alone(
+        self, store
+    ):
+        record = benchmarking.create_benchmark("dep-1")
+        benchmarking._set_progress(record["benchmark_id"], 4, 30)
+
+        assert benchmarking.get_benchmark(record["benchmark_id"])["progress"] == {
+            "done": 4,
+            "total": 30,
+        }
+        with benchmarking._transaction():
+            done = benchmarking._get_row(record["benchmark_id"])
+            done["status"] = "completed"
+            benchmarking._upsert_row(done)
+            benchmarking._cache_put(done)
+        benchmarking._set_progress(record["benchmark_id"], 30, 30)
+        assert (
+            benchmarking.get_benchmark(record["benchmark_id"])["progress"]["done"] == 4
+        )
+
+    def test_the_watcher_counts_the_requests_the_tool_has_ended(
+        self, store, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(benchmarking, "PROGRESS_SECONDS", 0.01)
+        record = benchmarking.create_benchmark("dep-1")
+        path = tmp_path / "p.jsonl"
+        path.write_text(
+            '{"type":"request_end"}\n{"type":"request_end"}\n{"type":"tokens"}\n'
+        )
+
+        with benchmarking._ProgressWatcher(record["benchmark_id"], str(path), 12):
+            for _ in range(200):
+                if benchmarking.get_benchmark(record["benchmark_id"]).get("progress"):
+                    break
+                threading.Event().wait(0.01)
+
+        assert benchmarking.get_benchmark(record["benchmark_id"])["progress"] == {
+            "done": 2,
+            "total": 12,
+        }
+
+
 class TestExecuteBenchmark:
     def test_runs_llama_benchy_with_the_recorded_params_and_stores_results(
         self, store, benchy_run
@@ -404,15 +627,13 @@ class TestExecuteBenchmark:
         assert stored["status"] == "completed"
         assert stored["completed_at"] is not None
         results = stored["results"]
-        # The fields the page and compare read, flattened from the report.
+        # What is stored is the per-test table, flattened from the report; the
+        # headline is read off it, never stored as an average.
         assert results["tool"] == "llama-benchy"
         assert results["tool_version"] == "0.4.0"
-        assert results["throughput"] == 63.56
-        assert results["prefill_speed"] == 1293.59
-        assert results["peak_throughput"] == 68.91
-        assert results["ttft_ms"] == 400.57
-        assert results["latency_ms"] == 2.58
-        assert results["decode_latency_ms"] == round(1000 / 63.56, 2)
+        for averaged in ("throughput", "prefill_speed", "ttft_ms", "latency_ms"):
+            assert averaged not in results
+        assert results["token_counting"] == "token_ids"
         assert results["tests"][0]["tg_tps"] == 63.56
         assert results["tests"][0]["prompt_size"] == 512
         # The report is kept, minus the per-run time series.
@@ -552,10 +773,11 @@ class TestExecuteBenchmark:
         benchmarking.execute_benchmark(record["benchmark_id"])
 
         results = _on_disk(store)[0]["results"]
-        # The prefill phase is listed but does not drag the headline numbers.
+        # The prefill phase is listed but the headline is read from the others.
         assert len(results["tests"]) == 2 and results["tests"][0]["prefill_phase"]
-        assert results["throughput"] == 63.56
-        assert results["prefill_speed"] == 1293.59
+        head = benchmark_figures.headline(results)
+        assert head["value"] == 63.56
+        assert head["condition"] == {"users": 1, "context_tokens": 512}
 
     def test_records_an_error_when_llama_benchy_is_not_installed(
         self, store, monkeypatch
@@ -796,119 +1018,94 @@ class TestLatestLookups:
         assert latest["r1"]["benchmark_id"] == "r1-new"
         assert latest["r2"]["benchmark_id"] == "r2-only"
 
+    def test_a_benchmark_that_measured_nothing_is_never_the_latest(self, store):
+        empty = {"tests": [{"concurrency": 1, "tg_tps": None, "ttft_ms": None}]}
+        _seed(
+            store,
+            [
+                _record("measured", recipe_id="r1", started_at=LAST_WEEK),
+                _record("nothing", recipe_id="r1", started_at=NOW, results=empty),
+                _record("only-nothing", recipe_id="r2", results=empty),
+            ],
+        )
+
+        assert benchmarking.get_recipe_latest("r1")["benchmark_id"] == "measured"
+        assert benchmarking.get_recipe_latest("r2") is None
+        assert set(benchmarking.get_latest_by_recipe()) == {"r1"}
+
 
 # ── compare_runs ─────────────────────────────────────────────────────────────
 
 
 class TestCompareRuns:
-    def test_compares_shared_numeric_metrics_pairwise(self, store):
+    def test_sets_the_figures_side_by_side_against_the_base(self, store):
         _seed(
             store,
             [
-                _record(
-                    "a",
-                    recipe_name="A",
-                    results={"throughput": 40.0, "latency_ms": 10.0},
-                ),
-                _record(
-                    "b",
-                    recipe_name="B",
-                    results={"throughput": 50.0, "latency_ms": 8.0},
-                ),
+                _record("a", recipe_name="A", results=_chat(40.0)),
+                _record("b", recipe_name="B", results=_chat(50.0)),
             ],
         )
 
         result = benchmarking.compare_runs(["a", "b"])
 
         assert result["run_ids"] == ["a", "b"]
-        assert set(result["runs"]) == {"a", "b"}
-        throughput = result["comparison"]["throughput"]
-        assert throughput["values"]["a"] == {
-            "value": 40.0,
-            "recipe_name": "A",
-            "started_at": YESTERDAY,
-        }
-        # a is 20% slower than b: (40 - 50) / 50 * 100
-        assert throughput["differences"]["a_vs_b"] == {"difference_pct": -20.0}
-        assert result["comparison"]["latency_ms"]["differences"]["a_vs_b"] == {
-            "difference_pct": 25.0
-        }
-
-    def test_rounds_percentages_to_two_decimals(self, store):
-        _seed(
-            store,
-            [
-                _record("a", results={"throughput": 100.0}),
-                _record("b", results={"throughput": 33.0}),
-            ],
-        )
-
-        diff = benchmarking.compare_runs(["a", "b"])["comparison"]["throughput"]
-        assert diff["differences"]["a_vs_b"]["difference_pct"] == 203.03
-
-    def test_skips_the_error_key_and_non_numeric_metrics(self, store):
-        _seed(
-            store,
-            [
-                _record(
-                    "a", results={"throughput": 40.0, "error": "x", "engine": "vllm"}
-                ),
-                _record(
-                    "b", results={"throughput": 50.0, "error": "y", "engine": "sglang"}
-                ),
-            ],
-        )
-
-        comparison = benchmarking.compare_runs(["a", "b"])["comparison"]
-
-        assert "error" not in comparison
-        assert "engine" not in comparison
-        assert set(comparison) == {"throughput"}
-
-    def test_drops_metrics_present_in_only_one_run(self, store):
-        _seed(
-            store,
-            [
-                _record("a", results={"throughput": 40.0, "prefill_speed": 300.0}),
-                _record("b", results={"throughput": 50.0}),
-            ],
-        )
-
-        assert set(benchmarking.compare_runs(["a", "b"])["comparison"]) == {
-            "throughput"
+        assert result["base"] == "a"
+        assert result["kind"] == "chat"
+        assert {r["view"]["state"] for r in result["runs"].values()} == {"measured"}
+        (speed,) = [
+            f
+            for g in result["groups"]
+            for f in g["figures"]
+            if f["key"] == "single_user_tps"
+        ]
+        assert speed["values"]["a"] == {"value": 40.0, "percent": None, "verdict": None}
+        # b is 25% more tokens a second than the base: more is better.
+        assert speed["values"]["b"] == {
+            "value": 50.0,
+            "percent": 25.0,
+            "verdict": "better",
         }
 
-    def test_guards_against_division_by_zero(self, store):
+    def test_another_base_turns_the_same_figures_round(self, store):
         _seed(
             store,
             [
-                _record("a", results={"throughput": 40.0}),
-                _record("b", results={"throughput": 0}),
+                _record("a", results=_chat(40.0)),
+                _record("b", results=_chat(50.0)),
             ],
         )
 
-        throughput = benchmarking.compare_runs(["a", "b"])["comparison"]["throughput"]
+        result = benchmarking.compare_runs(["a", "b"], base_id="b")
 
-        assert throughput["differences"] == {}
-        assert set(throughput["values"]) == {"a", "b"}
+        assert result["base"] == "b"
+        speed = next(
+            f
+            for g in result["groups"]
+            for f in g["figures"]
+            if f["key"] == "single_user_tps"
+        )
+        assert speed["values"]["a"]["percent"] == -20.0
+        assert speed["values"]["a"]["verdict"] == "worse"
 
-    def test_compares_three_runs_pairwise(self, store):
+    def test_runs_that_measured_nothing_are_refused_in_words(self, store):
+        empty = {"tests": [{"concurrency": 1, "tg_tps": None}]}
+        _seed(store, [_record("a"), _record("b", results=empty)])
+
+        with pytest.raises(ValueError, match="b measured nothing"):
+            benchmarking.compare_runs(["a", "b"])
+
+    def test_runs_of_different_kinds_are_refused(self, store):
         _seed(
             store,
             [
-                _record("a", results={"throughput": 100.0}),
-                _record("b", results={"throughput": 50.0}),
-                _record("c", results={"throughput": 200.0}),
+                _record("a"),
+                _record("b", results={"kind": "image", "seconds_per_item": 2.0}),
             ],
         )
 
-        differences = benchmarking.compare_runs(["a", "b", "c"])["comparison"][
-            "throughput"
-        ]["differences"]
-
-        assert set(differences) == {"a_vs_b", "a_vs_c", "b_vs_c"}
-        assert differences["a_vs_b"]["difference_pct"] == 100.0
-        assert differences["a_vs_c"]["difference_pct"] == -50.0
+        with pytest.raises(ValueError, match="different kinds"):
+            benchmarking.compare_runs(["a", "b"])
 
     def test_returns_none_for_missing_or_resultless_or_too_few_runs(self, store):
         _seed(
@@ -923,79 +1120,6 @@ class TestCompareRuns:
         assert benchmarking.compare_runs(["a", "pending"]) is None
         assert benchmarking.compare_runs(["a"]) is None
         assert benchmarking.compare_runs(["a", "a"]) is None
-
-
-# ── get_baseline_comparison ──────────────────────────────────────────────────
-
-
-class TestBaselineComparison:
-    def test_computes_the_percentage_change_against_the_baseline(self, store):
-        _seed(
-            store,
-            [
-                _record("base", results={"throughput": 40.0, "latency_ms": 10.0}),
-                _record(
-                    "run",
-                    baseline_id="base",
-                    results={"throughput": 50.0, "latency_ms": 12.5},
-                ),
-            ],
-        )
-
-        comparison = benchmarking.get_baseline_comparison("run")
-
-        assert comparison["throughput"] == {
-            "current": 50.0,
-            "baseline": 40.0,
-            "difference_pct": 25.0,
-        }
-        assert comparison["latency_ms"]["difference_pct"] == 25.0
-
-    def test_skips_error_non_numeric_one_sided_and_zero_baseline_metrics(self, store):
-        _seed(
-            store,
-            [
-                _record(
-                    "base",
-                    results={
-                        "throughput": 40.0,
-                        "gpu_utilization": 0,
-                        "error": "e",
-                        "engine": "vllm",
-                        "only_baseline": 1.0,
-                    },
-                ),
-                _record(
-                    "run",
-                    baseline_id="base",
-                    results={
-                        "throughput": 50.0,
-                        "gpu_utilization": 90,
-                        "error": "e",
-                        "engine": "sglang",
-                        "only_current": 2.0,
-                    },
-                ),
-            ],
-        )
-
-        assert set(benchmarking.get_baseline_comparison("run")) == {"throughput"}
-
-    def test_returns_none_without_a_usable_baseline(self, store):
-        _seed(
-            store,
-            [
-                _record("no-baseline"),
-                _record("dangling", baseline_id="gone"),
-                _record("empty-base", baseline_id="pending"),
-                _record("pending", status="running", results=None),
-            ],
-        )
-
-        assert benchmarking.get_baseline_comparison("no-baseline") is None
-        assert benchmarking.get_baseline_comparison("dangling") is None
-        assert benchmarking.get_baseline_comparison("empty-base") is None
-        assert benchmarking.get_baseline_comparison("missing-id") is None
 
 
 # ── persistence primitives ───────────────────────────────────────────────────

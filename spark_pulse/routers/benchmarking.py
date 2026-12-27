@@ -5,6 +5,7 @@ from pydantic import BaseModel, field_validator
 
 from spark_pulse import tools
 from spark_pulse.config import config
+from spark_pulse.tools import benchmark_figures
 
 router = APIRouter(prefix="/api/benchmarks", tags=["benchmarking"])
 
@@ -61,44 +62,76 @@ class RunBenchmarkRequest(BaseModel):
 
 class CompareRunsRequest(BaseModel):
     run_ids: list[str]
+    #: The benchmark every other is set against; the first when left out.
+    base_id: str | None = None
+
+
+def _viewed(records: list[dict]) -> list[dict]:
+    """``records`` with their ``view``, read against the whole history.
+
+    A benchmark's change is against the previous one of its recipe, engine,
+    node count and settings, which may not be among the ones asked for.
+    """
+    shown = {
+        r["benchmark_id"]: r
+        for r in benchmark_figures.present(tools.benchmarking.list_benchmarks())
+    }
+    return [
+        shown.get(r["benchmark_id"]) or benchmark_figures.present([r])[0]
+        for r in records
+    ]
 
 
 @router.get("")
 def list_benchmarks():
-    """Return all benchmarks sorted by date descending."""
-    return tools.benchmarking.list_benchmarks()
+    """Return all benchmarks sorted by date descending, each with its ``view``.
+
+    The view is what a reader needs and the server decides: the kind, whether it
+    is measuring, failed, measured nothing or measured, the headline figure
+    and the figures with the direction of each (higher or lower is better), the
+    progress of a running one, and the change against the previous benchmark
+    of the same recipe, engine, node count and settings.
+    """
+    return benchmark_figures.present(tools.benchmarking.list_benchmarks())
 
 
 @router.get("/latest-by-recipe")
 def get_latest_by_recipe():
-    """Return the latest completed benchmark for each recipe."""
-    return tools.benchmarking.get_latest_by_recipe()
+    """Return the latest benchmark that measured something, for each recipe."""
+    latest = tools.benchmarking.get_latest_by_recipe()
+    shown = {r["benchmark_id"]: r for r in _viewed(list(latest.values()))}
+    return {key: shown[b["benchmark_id"]] for key, b in latest.items()}
 
 
 # `/latest` first: both take a recipe id as a path, since a recipe id has a
 # slash in it (`bundled/qwen3.8-27b`), and the catch-all would swallow it.
 @router.get("/recipe/{recipe_id:path}/latest")
 def get_recipe_latest(recipe_id: str):
-    """Return the latest completed benchmark for a recipe."""
+    """Return the latest benchmark of a recipe that measured something."""
     result = tools.benchmarking.get_recipe_latest(recipe_id)
     if result is None:
         raise HTTPException(status_code=404, detail="No benchmark data for this recipe")
-    return result
+    return _viewed([result])[0]
 
 
 @router.get("/recipe/{recipe_id:path}")
 def get_recipe_benchmarks(recipe_id: str):
     """Return all benchmarks for a specific recipe."""
-    return tools.benchmarking.get_benchmarks_for_recipe(recipe_id)
+    return _viewed(tools.benchmarking.get_benchmarks_for_recipe(recipe_id))
 
 
 @router.get("/{benchmark_id}")
 def get_benchmark(benchmark_id: str):
-    """Return a single benchmark by ID."""
+    """Return a single benchmark by ID, with the view a detail page reads.
+
+    On top of the list's view: the settings it asked for, the two chat curves
+    (speed against users, first-token time against prompt length) and the
+    test table.
+    """
     result = tools.benchmarking.get_benchmark(benchmark_id)
     if result is None:
         raise HTTPException(status_code=404, detail="Benchmark not found")
-    return result
+    return benchmark_figures.detail(result, tools.benchmarking.list_benchmarks())
 
 
 @router.delete("/{benchmark_id}")
@@ -134,8 +167,12 @@ def delete_benchmark(benchmark_id: str) -> dict:
 def compare_runs(req: CompareRunsRequest):
     """Compare multiple benchmark runs against each other.
 
-    409 when the runs measured different kinds (chat, pictures, clips,
-    embeddings): each kind has its own figures and they are not comparable.
+    Only the figures at least two of them have are listed, grouped, with each
+    run's change from the base (``base_id``, else the first) and a verdict by
+    the figure's direction. ``settings_diff`` names what they asked for
+    differently. 409 when the runs measured different kinds (chat, pictures,
+    clips, embeddings), where each has its own figures, and when one of them
+    measured nothing.
     """
     if len(req.run_ids) < 2:
         raise HTTPException(
@@ -143,7 +180,7 @@ def compare_runs(req: CompareRunsRequest):
             detail="At least 2 benchmark IDs required for comparison",
         )
     try:
-        result = tools.benchmarking.compare_runs(req.run_ids)
+        result = tools.benchmarking.compare_runs(req.run_ids, req.base_id)
     except ValueError as exc:
         # Runs of different kinds: seconds for a picture are not set beside
         # tokens a second, and the reason says which kinds were asked for.
@@ -196,13 +233,19 @@ def run_benchmark(req: RunBenchmarkRequest, background_tasks: BackgroundTasks):
                 status_code=503,
                 detail=f"{tool['reason']}. Install it: {tool['install']}",
             )
+    # A caller that leaves the recipe out (MCP, the CLI) still gets a benchmark
+    # that can be told from others and compared with its own: the run knows.
+    recipe_id, recipe_name = req.recipe_id, req.recipe_name
+    if deployment is not None:
+        recipe_id = recipe_id or str(deployment.get("recipe_id") or "")
+        recipe_name = recipe_name or str(deployment.get("name") or "")
     try:
         record = tools.benchmarking.create_benchmark(
             deployment_id=req.deployment_id,
             baseline_id=req.baseline_id,
             params=req.params,
-            recipe_id=req.recipe_id,
-            recipe_name=req.recipe_name,
+            recipe_id=recipe_id,
+            recipe_name=recipe_name,
         )
     except tools.benchmarking.BenchmarkBusy as exc:
         # Two benchmarks on one run would each measure the other.

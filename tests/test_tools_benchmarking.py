@@ -20,6 +20,8 @@ from unittest import mock
 
 import pytest
 
+from spark_pulse.tools import benchmark_figures
+
 # ── Relative timestamps ──────────────────────────────────────────────────────
 #
 # The retention window is 90 days, so fixture timestamps must be relative to
@@ -36,6 +38,25 @@ _DAY2 = _ago(2)
 _DAY3 = _ago(1)  # newest
 _DAY3_LATER = _ago(1 - 1 / 24)  # an hour after _DAY3
 _LONG_AGO = _ago(400)  # well outside the retention window
+
+
+def _chat(speed: float) -> dict:
+    """Stored chat results: the per-test table, from which every figure is read."""
+    return {
+        "tests": [
+            {
+                "concurrency": 1,
+                "context_size": 0,
+                "prompt_size": 512,
+                "response_size": 128,
+                "prefill_phase": False,
+                "pp_tps": speed * 20,
+                "tg_tps": speed,
+                "peak_tps": speed,
+                "ttft_ms": 400.0,
+            }
+        ]
+    }
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
@@ -63,12 +84,7 @@ def _bench_path(monkeypatch, tmp_path):
 def mock_llama_benchy(monkeypatch):
     """Inject a mock llama_benchy into sys.modules."""
     mock_llama_benchy = mock.MagicMock()
-    mock_llama_benchy.run = mock.MagicMock(
-        return_value={
-            "throughput": 42.0,
-            "latency_ms": 10.0,
-        }
-    )
+    mock_llama_benchy.run = mock.MagicMock(return_value={})
     monkeypatch.setitem(sys.modules, "llama_benchy", mock_llama_benchy)
     return mock_llama_benchy
 
@@ -153,7 +169,12 @@ class TestExecuteBenchmark:
         assert updated is not None
         assert updated["status"] == "completed"
         assert updated["completed_at"] is not None
-        assert updated["results"] == {"throughput": 42.0, "latency_ms": 10.0}
+        results = updated["results"]
+        # The real summary of a simulated llama-benchy report: the table, from
+        # which the headline is read; no average is stored.
+        assert results["kind"] == "chat" and results["tests"]
+        assert "throughput" not in results
+        assert benchmark_figures.usable(updated)
 
     @pytest.mark.parametrize("kind", ["image", "video"])
     def test_a_picture_or_clip_run_gets_seconds_in_the_real_shape(
@@ -282,24 +303,37 @@ class TestExecuteBenchmark:
             data = json.loads(path.read_text())
             assert len(data) == 0
 
-    def test_execute_records_error_when_llama_benchy_fails(
+    def test_a_simulated_failure_ends_as_an_error_with_the_engines_reason(
         self, monkeypatch, _bench_path
     ):
-        """execute_benchmark sets status='error' when llama_benchy raises."""
-        mock_llama_benchy = mock.MagicMock()
-        mock_llama_benchy.run = mock.MagicMock(
-            side_effect=RuntimeError("connection refused")
-        )
-        monkeypatch.setitem(sys.modules, "llama_benchy", mock_llama_benchy)
-
+        """What a run whose engine refuses every request leaves: an error that
+        says what the engine said, not a completed benchmark of nulls."""
         from spark_pulse.tools import benchmarking
 
-        record = benchmarking.create_benchmark("dep-1", params={"model": "m"})
+        record = benchmarking.create_benchmark(
+            "dep-1", params={"model": "m", "simulate": "failed"}
+        )
         benchmarking.execute_benchmark(record["benchmark_id"])
 
         updated = benchmarking.get_benchmark(record["benchmark_id"])
         assert updated["status"] == "error"
-        assert "connection refused" in updated["results"]["error"]
+        assert "HTTP 400" in updated["results"]["error"]
+        assert benchmark_figures.state_of(updated) == "failed"
+
+    def test_a_simulated_empty_one_is_measured_nothing_not_a_result(
+        self, monkeypatch, _bench_path
+    ):
+        from spark_pulse.tools import benchmarking
+
+        record = benchmarking.create_benchmark(
+            "dep-1", recipe_id="r", params={"simulate": "empty"}
+        )
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        updated = benchmarking.get_benchmark(record["benchmark_id"])
+        assert updated["status"] == "completed"
+        assert benchmark_figures.state_of(updated) == "nothing"
+        assert benchmarking.get_latest_by_recipe() == {}
 
     def test_a_chat_benchmark_completes_in_simulation_without_the_tool(
         self, monkeypatch, _bench_path
@@ -320,8 +354,8 @@ class TestExecuteBenchmark:
         updated = benchmarking.get_benchmark(record["benchmark_id"])
         assert updated["status"] == "completed", updated["results"]
         results = updated["results"]
-        assert results["kind"] == "chat" and results["throughput"] > 0
-        assert {"latency_ms", "decode_latency_ms", "prefill_speed"} <= set(results)
+        assert results["kind"] == "chat"
+        assert benchmark_figures.headline(results)["value"] > 0
         assert "bundled/qwen3" in benchmarking.get_latest_by_recipe()
 
 
@@ -437,21 +471,21 @@ class TestGetLatestByRecipe:
                         "recipe_id": "r1",
                         "status": "completed",
                         "started_at": _DAY1,
-                        "results": {"throughput": 40},
+                        "results": _chat(40.0),
                     },
                     {
                         "benchmark_id": "b2",
                         "recipe_id": "r1",
                         "status": "completed",
                         "started_at": _DAY3,
-                        "results": {"throughput": 45},
+                        "results": _chat(45.0),
                     },
                     {
                         "benchmark_id": "b3",
                         "recipe_id": "r2",
                         "status": "completed",
                         "started_at": _DAY2,
-                        "results": {"throughput": 30},
+                        "results": _chat(30.0),
                     },
                     # No results — should be skipped
                     {
@@ -539,14 +573,16 @@ class TestCompareRuns:
                     {
                         "benchmark_id": "b1",
                         "recipe_name": "m1",
+                        "status": "completed",
                         "started_at": _DAY3,
-                        "results": {"throughput": 40.0, "latency_ms": 10.0},
+                        "results": _chat(40.0),
                     },
                     {
                         "benchmark_id": "b2",
                         "recipe_name": "m2",
+                        "status": "completed",
                         "started_at": _DAY3_LATER,
-                        "results": {"throughput": 50.0, "latency_ms": 8.0},
+                        "results": _chat(50.0),
                     },
                 ]
             )
@@ -557,15 +593,18 @@ class TestCompareRuns:
         result = benchmarking.compare_runs(["b1", "b2"])
         assert result is not None
         assert set(result["run_ids"]) == {"b1", "b2"}
-        assert "throughput" in result["comparison"]
-        assert "latency_ms" in result["comparison"]
-
-        # Check throughput difference
-        tp = result["comparison"]["throughput"]
-        assert tp["values"]["b1"]["value"] == 40.0
-        assert tp["values"]["b2"]["value"] == 50.0
-        # b1_vs_b2 = (40 - 50) / 50 * 100 = -20.0
-        assert tp["differences"]["b1_vs_b2"]["difference_pct"] == -20.0
+        assert result["base"] == "b1"
+        speed = next(
+            f
+            for g in result["groups"]
+            for f in g["figures"]
+            if f["key"] == "single_user_tps"
+        )
+        assert speed["values"]["b1"]["value"] == 40.0
+        assert speed["values"]["b2"]["value"] == 50.0
+        # b2 against the base b1: 25% more, and more tokens a second is better.
+        assert speed["values"]["b2"]["percent"] == 25.0
+        assert speed["values"]["b2"]["verdict"] == "better"
 
     def test_compare_missing_run_id(self, monkeypatch, _bench_path):
         """compare_runs returns None when any run_id is not found."""
@@ -635,87 +674,6 @@ class TestCompareRuns:
 
 
 # ── get_baseline_comparison ──────────────────────────────────────────────────
-
-
-class TestGetBaselineComparison:
-    """Test the get_baseline_comparison function."""
-
-    def test_baseline_comparison_returns_differences(self, monkeypatch, _bench_path):
-        """get_baseline_comparison computes diffs between a benchmark and its baseline."""
-        bench_file = _bench_path / "benchmarks.json"
-        bench_file.write_text(
-            json.dumps(
-                [
-                    {
-                        "benchmark_id": "baseline",
-                        "recipe_name": "m1",
-                        "started_at": _DAY3,
-                        "results": {"throughput": 40.0},
-                    },
-                    {
-                        "benchmark_id": "current",
-                        "baseline_id": "baseline",
-                        "recipe_name": "m2",
-                        "started_at": _DAY3_LATER,
-                        "results": {"throughput": 50.0},
-                    },
-                ]
-            )
-        )
-
-        from spark_pulse.tools import benchmarking
-
-        result = benchmarking.get_baseline_comparison("current")
-        assert result is not None
-        assert result["throughput"]["current"] == 50.0
-        assert result["throughput"]["baseline"] == 40.0
-        # (50 - 40) / 40 * 100 = 25.0
-        assert result["throughput"]["difference_pct"] == 25.0
-
-    def test_baseline_comparison_no_baseline_id(self, monkeypatch, _bench_path):
-        """get_baseline_comparison returns None when benchmark has no baseline_id."""
-        bench_file = _bench_path / "benchmarks.json"
-        bench_file.write_text(
-            json.dumps(
-                [
-                    {
-                        "benchmark_id": "b1",
-                        "baseline_id": None,
-                        "recipe_name": "m1",
-                        "started_at": _DAY3,
-                        "results": {"throughput": 40.0},
-                    },
-                ]
-            )
-        )
-
-        from spark_pulse.tools import benchmarking
-
-        assert benchmarking.get_baseline_comparison("b1") is None
-
-    def test_baseline_comparison_missing_baseline(self, monkeypatch, _bench_path):
-        """get_baseline_comparison returns None when baseline benchmark not found."""
-        bench_file = _bench_path / "benchmarks.json"
-        bench_file.write_text(
-            json.dumps(
-                [
-                    {
-                        "benchmark_id": "b1",
-                        "baseline_id": "nonexistent",
-                        "recipe_name": "m1",
-                        "started_at": _DAY3,
-                        "results": {"throughput": 40.0},
-                    },
-                ]
-            )
-        )
-
-        from spark_pulse.tools import benchmarking
-
-        assert benchmarking.get_baseline_comparison("b1") is None
-
-
-# ── delete_benchmark ─────────────────────────────────────────────────────────
 
 
 class TestDeleteBenchmark:
