@@ -245,7 +245,9 @@ def test_a_listed_gguf_is_sized_by_the_file_it_loads(monkeypatch, tmp_path):
     recipe_fit._cache.clear()
     asked: list = []
     monkeypatch.setattr(
-        recipe_fit, "_weights", lambda repo, patterns: asked.append(patterns) or 1
+        recipe_fit,
+        "_loaded_weights",
+        lambda repo, patterns: asked.append(patterns) or 1,
     )
     path = tmp_path / "x.yaml"
     path.write_text(
@@ -278,6 +280,11 @@ class TestARecipeThatSaysWhatItTakes:
             tools.models,
             "estimate_size",
             lambda model, *_a, **_k: asked.append(model) or 0,
+        )
+        monkeypatch.setattr(
+            tools.models,
+            "weight_listing",
+            lambda model, *_a, **_k: asked.append(model) or None,
         )
         return asked
 

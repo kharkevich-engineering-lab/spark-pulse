@@ -338,6 +338,7 @@ def _deploy(entry: dict[str, Any]) -> None:
             model=request.get("model"),
             extra_args=request.get("extra_args") or [],
             allow_missing_model=False,
+            skip_memory_fit=bool(request.get("skip_memory_fit", False)),
         )
     except Exception as exc:  # noqa: BLE001 — any failure belongs on the record
         logger.warning("scheduled deploy %s failed: %s", entry["id"], exc)

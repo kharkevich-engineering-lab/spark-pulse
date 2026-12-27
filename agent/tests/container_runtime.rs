@@ -6,7 +6,7 @@
 //! said, tested here against the shapes the real ones produce.
 
 use spark_pulse_agent::facts::{
-    cdi_devices, cdi_devices_from_json, cdi_devices_from_yaml, podman_rootless,
+    cdi_devices, cdi_devices_from_json, cdi_devices_from_yaml, nofile_hard, podman_rootless,
     rootless_from_security_options, rootless_owner, runtime_from_components,
 };
 
@@ -158,4 +158,25 @@ fn the_owner_is_read_through_a_symlink() {
     assert_eq!(podman_rootless(&socket), ours);
     assert_eq!(podman_rootless(&link), ours);
     assert!(!podman_rootless(&dir.path().join("absent.sock")));
+}
+
+/// The hard limit a rootless runtime cannot go past is the agent's own, so the
+/// fact says what the process has (#544). Lowering a hard limit needs no
+/// privilege and this test binary is its own process, so the reading is
+/// checked against a limit it set.
+#[test]
+fn the_hard_limit_on_open_files_is_the_one_the_process_has() {
+    let mut now = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut now) }, 0);
+    let lowered = std::cmp::min(now.rlim_max, 4096);
+    let set = libc::rlimit {
+        rlim_cur: lowered,
+        rlim_max: lowered,
+    };
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &set) }, 0);
+    let expected: u64 = lowered;
+    assert_eq!(nofile_hard(), Some(expected));
 }

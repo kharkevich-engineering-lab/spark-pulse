@@ -47,7 +47,11 @@ from spark_pulse.tools.redaction import (
     is_secret_env_legacy,
     redact_flag_args,
 )
-from spark_pulse.tools.runtime_errors import MissingModelError, NativeRuntimeError
+from spark_pulse.tools.runtime_errors import (
+    MemoryFitError,
+    MissingModelError,
+    NativeRuntimeError,
+)
 
 #: Recipe keys that are computed against this control plane when a recipe is
 #: listed — which engines are enabled, which support it — rather than written
@@ -244,6 +248,7 @@ def resolve_intent(
     name: str = "",
     deployment_id: str | None = None,
     allow_missing_model: bool = False,
+    skip_memory_fit: bool = False,
 ) -> RunIntent:
     """Resolve what a run is, refusing what no backend could run.
 
@@ -311,6 +316,24 @@ def resolve_intent(
         )
         if refusal:
             raise NativeRuntimeError(f"recipe '{recipe_id}' cannot run here: {refusal}")
+
+    # The recipe's own fit verdict, held to the nodes this run spreads its model
+    # over: the plan, the pre-flight and the deploy say the same, with the
+    # numbers, before anything is pulled. Only weights that alone exceed a node
+    # refuse; an estimate (overhead, cache) or a figure that could not be had
+    # is a warning or nothing. ``skip_memory_fit`` starts the run regardless.
+    memory = recipe_fit.memory_check(
+        recipe,
+        node_list,
+        spread=topology.size,
+        model=model,
+        params=params,
+        extra_args=extra_args,
+    )
+    if memory.refuse and not skip_memory_fit:
+        raise MemoryFitError(recipe_id, memory.refuse)
+    if memory.refuse or memory.warn:
+        warnings.append(f"memory: {memory.refuse or memory.warn}")
 
     # Checked after the image is resolved, because a legacy container tag can
     # map to an older image than the engine's default variant would use — and
