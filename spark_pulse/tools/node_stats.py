@@ -635,7 +635,24 @@ def terminate(
     except Exception as exc:  # noqa: BLE001 — a node with no agent
         return {"killed": False, "pid": pid, "error": str(exc)[:500]}
 
-    owner = _owner_of(service, pid)
+    # Only a process the node lists on its GPU: the caller's number alone could
+    # name anything the operator runs there.
+    try:
+        stats = service.get_node_stats()
+    except Exception as exc:  # noqa: BLE001 — not known to be on the GPU
+        return {
+            "killed": False,
+            "pid": pid,
+            "unread": True,
+            "error": f"the node's GPU processes could not be read: {exc}"[:500],
+        }
+    if not any(p.pid == int(pid) for p in stats.processes):
+        return {
+            "killed": False,
+            "pid": pid,
+            "error": "no such process in the node's GPU list",
+        }
+    owner = _owner_of(service, stats, pid)
     try:
         if owner is not None and owner.get("name"):
             stopped = bool(service.stop_container(owner["name"]))
@@ -657,13 +674,8 @@ def terminate(
     }
 
 
-def _owner_of(service: Any, pid: int) -> dict[str, str] | None:
+def _owner_of(service: Any, stats: Any, pid: int) -> dict[str, str] | None:
     """The managed container holding ``pid`` on this node, if any."""
-    try:
-        stats = service.get_node_stats()
-    except Exception as exc:  # noqa: BLE001 — then signal it directly
-        logger.debug("could not read stats before terminating %s: %s", pid, exc)
-        return None
     container = next(
         (p.container_id for p in stats.processes if p.pid == int(pid)),
         "",

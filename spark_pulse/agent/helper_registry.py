@@ -55,6 +55,8 @@ class ActionDecl:
     write_paths: tuple[str, ...]
     disruptive: bool
     platform: str = LINUX
+    #: Seconds the helper lets the action run; 0 for plumbing.
+    timeout_seconds: int = 0
 
     def hosted_by(self, unit: str) -> bool:
         return self.unit in (unit, ANY)
@@ -85,9 +87,15 @@ def actions() -> list[ActionDecl]:
                 write_paths=tuple(spec.write_paths),
                 disruptive=spec.disruptive,
                 platform=platform_names[spec.platform].name,
+                timeout_seconds=spec.timeout_seconds,
             )
         )
     return declarations
+
+
+def longest_timeout() -> int:
+    """The longest any action may run, in seconds: what a caller waits for."""
+    return max(a.timeout_seconds for a in actions())
 
 
 def hosted_by(unit: str, platform: str = LINUX) -> list[ActionDecl]:

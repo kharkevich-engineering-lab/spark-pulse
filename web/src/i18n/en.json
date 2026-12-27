@@ -540,7 +540,7 @@
     "forget": "Forget this node",
     "forgetTitle": "Forget node",
     "forgetConfirm": "Forget",
-    "forgetBody": "Forget \"{name}\"? This drops what we know about the node. It does not touch the node itself — uninstalling an agent and wiping a node's identity are separate actions.",
+    "forgetBody": "Forget \"{name}\"? This drops what we know about the node and ends its identity: its certificate no longer opens a session or renews, and it must join again to return. The agent on the node is not uninstalled.",
     "controlPlane": "Control plane",
     "none": "No nodes registered yet.",
     "addNote": "Adding registers the node. Installing the agent on it is the next step, and it starts as soon as this is added.",

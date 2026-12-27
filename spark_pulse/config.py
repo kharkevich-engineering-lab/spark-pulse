@@ -6,10 +6,12 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -41,6 +43,46 @@ SWEEP_INTERVAL_MAX = 86_400
 _ENV_MAP: dict[str, str] = {
     "webui_port": "WEBUI_PORT",
 }
+
+
+#: What a model source may name as its token: ``hf_token``, or a stored secret
+#: named as a token. The value goes to an endpoint the same request chose, so it
+#: is never any other stored secret.
+_TOKEN_SECRET = re.compile(r"[A-Za-z0-9_-]{0,64}token")
+
+
+def _https_host(url: str) -> str:
+    """The host of an ``https`` URL on its default port, or ``""``."""
+    try:
+        parts = urlsplit(url)
+        if parts.scheme == "https" and parts.port in (None, 443):
+            return (parts.hostname or "").lower()
+    except ValueError:
+        pass
+    return ""
+
+
+def source_token_problem(secret: str, endpoint: str) -> str:
+    """Why a model source may not send the secret ``secret`` to ``endpoint``, or
+    ``""``. The Hugging Face token goes to the Hub, and to the endpoint the
+    operator set in ``HF_ENDPOINT``; a mirror takes a token of its own."""
+    if not secret:
+        return ""
+    if _TOKEN_SECRET.fullmatch(secret) is None:
+        return (
+            "token_secret must be hf_token or a stored secret whose name ends "
+            "in 'token'"
+        )
+    if secret != "hf_token" or not endpoint:
+        return ""
+    operator = os.environ.get("HF_ENDPOINT", "").rstrip("/")
+    if endpoint.rstrip("/") == operator or _https_host(endpoint) == "huggingface.co":
+        return ""
+    return (
+        "hf_token is only sent to https://huggingface.co or the HF_ENDPOINT this "
+        "server was started with; store a token for this endpoint under another "
+        "name ending in 'token'"
+    )
 
 
 def _load_secrets() -> dict:
@@ -679,6 +721,11 @@ class _Config:
         return os.environ.get(env_name, "") or str(
             config_store.store().load_secrets().get(key, "")
         )
+
+    def stored_secret(self, key: str) -> str:
+        """A secret from the store alone, for a key a caller chose: the
+        environment holds credentials that are nobody's to name."""
+        return str(config_store.store().load_secrets().get(key, "") or "")
 
     def hf_token_masked(self) -> str:
         """Return a masked representation safe to send to the UI."""

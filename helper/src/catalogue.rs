@@ -31,6 +31,9 @@ pub struct Spec {
     pub disruptive: bool,
     /// The `Platform` enum number.
     pub platform: i32,
+    /// The declared timeout, 0 for what the protocol answers itself. Held to
+    /// each action's `TIMEOUT` by a test.
+    pub timeout_seconds: u32,
 }
 
 include!(concat!(env!("OUT_DIR"), "/registry_gen.rs"));
@@ -151,6 +154,14 @@ pub struct Env {
     /// Set by an action that wants this process replaced once it has replied
     /// and nothing else is running (see `server::exit_when_idle`).
     pub restart: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Actions running in this process, the caller's own included. Shared by
+    /// every request (the server hands each action a clone of the `Env`), so a
+    /// restart can wait for the others to end instead of cutting them off.
+    pub in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Set once this process is on its way out (a restart is scheduled): no new
+    /// action is admitted, so the wait for those in flight ends. Shared like
+    /// `in_flight`, and never reset.
+    pub draining: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for Env {
@@ -181,6 +192,8 @@ impl Default for Env {
             restart_when_idle: false,
             cancelled: Default::default(),
             restart: Default::default(),
+            in_flight: Default::default(),
+            draining: Default::default(),
         }
     }
 }
@@ -1007,7 +1020,7 @@ impl Action for UpdateHelper {
         let done = crate::update::apply(&env.update)?;
         let restarting = env.update.restart && (done.changed || done.restart_needed);
         if restarting {
-            crate::update::schedule_restart();
+            crate::update::schedule_restart(env.in_flight.clone(), env.draining.clone());
         }
         Ok(proto::HelperUpdated {
             version: done.version,
@@ -1533,6 +1546,27 @@ esac"#,
                 "{} unregistered",
                 spec.name
             );
+        }
+    }
+
+    #[test]
+    fn each_actions_timeout_is_the_one_the_proto_declares() {
+        // The control plane derives its wait for a relayed request from the
+        // declared timeouts, so the two cannot be allowed to drift.
+        for registered in registry() {
+            let spec = spec_named(registered.name).unwrap();
+            assert_eq!(
+                registered.timeout,
+                Duration::from_secs(u64::from(spec.timeout_seconds)),
+                "{} declares {}s in helper.proto",
+                registered.name,
+                spec.timeout_seconds
+            );
+        }
+        for spec in SPECS {
+            if plumbing_status(spec.name).is_some() {
+                assert_eq!(spec.timeout_seconds, 0, "{} is plumbing", spec.name);
+            }
         }
     }
 

@@ -540,7 +540,7 @@
     "forget": "Oublier ce nœud",
     "forgetTitle": "Oublier le nœud",
     "forgetConfirm": "Oublier",
-    "forgetBody": "Oublier « {name} » ? Cela abandonne ce que nous savons du nœud. Cela ne touche pas le nœud lui-même — désinstaller un agent et effacer l'identité d'un nœud sont deux actions distinctes.",
+    "forgetBody": "Oublier « {name} » ? Cela abandonne ce que nous savons du nœud et met fin à son identité : son certificat n'ouvre plus de session et ne se renouvelle plus, il doit rejoindre à nouveau pour revenir. L'agent du nœud n'est pas désinstallé.",
     "controlPlane": "Plan de contrôle",
     "none": "Aucun nœud enregistré pour l'instant.",
     "addNote": "L'ajout enregistre le nœud. Y installer l'agent est l'étape suivante, et elle démarre dès que celui-ci est ajouté.",

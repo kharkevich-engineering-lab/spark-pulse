@@ -29,6 +29,7 @@ import io
 import logging
 import os
 import tarfile
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
@@ -87,6 +88,15 @@ NODE_OPERATIONS: tuple[str, ...] = (
 )
 
 
+#: What an agent lists in ``NodeFacts.capabilities`` when it honours
+#: ``CompactMemory.skip_compaction``.
+CAP_COMPACT_MEMORY_SKIP = "compact_memory_skip"
+
+#: How long a call that needs to know what the agent lists waits for the facts
+#: of an agent that has only just connected.
+FACTS_WAIT_SECONDS = 3.0
+
+
 class NodeOperations:
     """Container operations on exactly one node, over its agent."""
 
@@ -97,6 +107,26 @@ class NodeOperations:
 
     def __repr__(self) -> str:  # pragma: no cover — diagnostics only
         return f"<NodeOperations {self.node_id}>"
+
+    async def _lists(self, capability: str) -> bool | None:
+        """Whether this node's connected agent says it has ``capability``;
+        ``None`` while it has not said anything yet.
+
+        A freshly connected agent has sent no facts, and no facts is not "an
+        agent that lists nothing": it is waited for briefly, and when it is still
+        not here the answer is unknown, never "update the agent". A node with no
+        connection is not judged here: the call itself says so."""
+        deadline = time.monotonic() + FACTS_WAIT_SECONDS
+        while True:
+            connection = self.hub.get(self.node_id)
+            if connection is None:
+                return True
+            facts = connection.facts
+            if getattr(connection, "facts_received", True):
+                return capability in list(getattr(facts, "capabilities", None) or [])
+            if time.monotonic() >= deadline:
+                return None
+            await asyncio.sleep(0.1)
 
     # ── The one place a result is unwrapped ──────────────────────────────
 
@@ -744,7 +774,27 @@ class NodeOperations:
         after, and says in ``detail`` why a write did not happen (a missing
         sudo rule included). It does not raise for a refusal: a caller that
         only wants memory in better shape must not have its deploy depend on it.
+
+        ``compact=False`` is a field an older agent does not know: it would read
+        the request as "drop and compact", the one thing a caller asking for it
+        is avoiding (a co-tenant run is using the node). An agent that does not
+        list :data:`CAP_COMPACT_MEMORY_SKIP` is not sent it; the answer says so.
         """
+        if not compact:
+            lists = await self._lists(CAP_COMPACT_MEMORY_SKIP)
+            if lists is None:
+                return pb.MemoryCompaction(
+                    via="none",
+                    detail="this node's agent has not reported what it can do "
+                    "yet, so the request to drop caches without compacting was "
+                    "not sent; try again",
+                )
+            if not lists:
+                return pb.MemoryCompaction(
+                    via="none",
+                    detail="this node's agent is older than the request to drop "
+                    "caches without compacting; update the agent",
+                )
         command = self.hub.new_command(
             compact_memory=pb.CompactMemory(
                 drop_caches=bool(drop_caches), skip_compaction=not compact
