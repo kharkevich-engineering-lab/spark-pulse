@@ -56,9 +56,9 @@ class FakeService:
         self.restarting = restarting
         self.raises = raises
 
-    def install_bundle(self, tarball, dir_name, version):
+    def install_bundle(self, tarball, dir_name, version, **extra):
         self.sink.append(
-            {"dir_name": dir_name, "version": version, "size": len(tarball)}
+            {"dir_name": dir_name, "version": version, "size": len(tarball), **extra}
         )
         if self.raises:
             raise self.raises
@@ -105,7 +105,14 @@ class TestUpdateRoute:
         body = r.json()
         assert body["updated"] is True and body["restarting"] is True
         assert body["version"] == "9.9.9"
-        assert sink == [{"dir_name": "9.9.9-deadbeef", "version": "9.9.9", "size": 6}]
+        assert sink == [
+            {
+                "dir_name": "9.9.9-deadbeef",
+                "version": "9.9.9",
+                "size": 6,
+                "retry_failed": True,
+            }
+        ]
 
     async def test_a_refusing_agent_is_reported_not_raised(
         self, client, running, monkeypatch
@@ -144,6 +151,67 @@ class TestUpdateRoute:
         assert body["updated"] is False
         assert body.get("needs_reinstall") is not True
         assert "disk full" in body["detail"]
+
+
+class TestRolledBack:
+    """A release the node's agent rolled back from is not pushed every sweep."""
+
+    def connect(self, running, monkeypatch, *, failed="shipped", shipped="shipped"):
+        from spark_pulse.agent import bundle
+
+        monkeypatch.setattr(bundle, "packaged_digests", lambda: {"t": shipped})
+        running.hub.attach(
+            AgentConnection(
+                PEER_ID,
+                facts=pb.NodeFacts(
+                    binary_sha256="older",
+                    rolled_back_sha256=failed,
+                    rolled_back_version="9.9.9-deadbeef",
+                ),
+            )
+        )
+
+    async def test_a_peer_that_rolled_back_from_the_shipped_build_is_not_stale(
+        self, running, monkeypatch
+    ):
+        self.connect(running, monkeypatch)
+        au = real_agent_update()
+        assert au.stale_peers() == []
+        reason = au.rolled_back_reason(running.hub.get(PEER_ID).facts)
+        assert reason.startswith("needs a look: agent 9.9.9-deadbeef was rolled back")
+
+    async def test_a_different_build_is_tried_again(self, running, monkeypatch):
+        self.connect(running, monkeypatch, shipped="a-newer-build")
+        au = real_agent_update()
+        assert [n.id for n in au.stale_peers()] == [PEER_ID]
+
+    async def test_the_sweep_does_not_send_the_bytes_and_an_explicit_update_does(
+        self, running, monkeypatch
+    ):
+        sink = patch(monkeypatch)
+        self.connect(running, monkeypatch)
+        au = real_agent_update()
+        node = next(n for n in mock_registry.admitted_nodes() if n.id == PEER_ID)
+        report = au.update_node(node)
+        assert report["rolled_back"] is True and not report["updated"]
+        assert "needs a look" in report["detail"] and sink == []
+        report = au.update_node(node, retry_failed=True)
+        assert report["updated"] and sink[0]["retry_failed"] is True
+
+    async def test_an_agent_that_refuses_the_build_is_reported_as_needing_a_look(
+        self, running, monkeypatch
+    ):
+        from spark_pulse.agent.errors import NodeOperationError
+
+        patch(
+            monkeypatch,
+            raises=NodeOperationError(PEER_ID, "UpdateRolledBack", "did not come up"),
+        )
+        au = real_agent_update()
+        node = next(n for n in mock_registry.admitted_nodes() if n.id == PEER_ID)
+        report = au.update_node(node, retry_failed=True)
+        assert report["rolled_back"] is True and not report["updated"]
+        assert report["detail"].startswith("needs a look")
 
 
 class TestStalePeers:
@@ -332,7 +400,7 @@ class TestHelperUpdate:
 
         monkeypatch.setattr(tools.helper, "invoke", invoke)
 
-        def update_node(node):
+        def update_node(node, retry_failed=False):
             calls["pushed"].append(node.id)
             if state["restage"] and state["connection"] is not None:
                 state["connection"].facts.helper_staged_sha256 = self.PACKAGED
@@ -502,7 +570,9 @@ class TestHelperUpdate:
         self.attach(running, state, helper_staged_sha256=self.PACKAGED)
         passes = []
         monkeypatch.setattr(au, "_helper_pass", lambda node: passes.append(node.id))
-        monkeypatch.setattr(au, "update_node", lambda node: {"updated": True})
+        monkeypatch.setattr(
+            au, "update_node", lambda node, retry_failed=False: {"updated": True}
+        )
         body = (await client.post(f"/api/nodes/{PEER_ID}/update")).json()
         assert body["helper_update"] == "pending"
         for _ in range(100):
@@ -579,7 +649,9 @@ class TestHelperUpdate:
         au, calls, state = helper
         patch(monkeypatch)
         self.attach(running, state, helper_staged_sha256=self.PACKAGED)
-        monkeypatch.setattr(au, "update_node", lambda node: {"updated": False})
+        monkeypatch.setattr(
+            au, "update_node", lambda node, retry_failed=False: {"updated": False}
+        )
         body = (await client.post(f"/api/nodes/{PEER_ID}/update")).json()
         assert calls == {"invoked": [], "pushed": []}
         # No heartbeat reading of the units yet: nothing recorded either.

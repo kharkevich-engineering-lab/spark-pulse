@@ -263,7 +263,16 @@ async fn bounded_runtime(
                 "the container daemon accepted a connection and did not answer; \
                  keeping the last known runtime"
             );
-            kept.unwrap_or_default()
+            let reason = format!(
+                "the container daemon accepted a connection and did not answer within {}s",
+                limit.as_secs()
+            );
+            // The last answer, said to be old; or nothing, said to be unknown
+            // (an empty runtime with this reason is not "none installed").
+            facts::ContainerRuntime {
+                unknown: reason,
+                ..kept.unwrap_or_default()
+            }
         }
     }
 }
@@ -655,6 +664,7 @@ impl Executor {
                     name: "podman".to_string(),
                     version,
                     rootless: facts::podman_rootless(socket),
+                    unknown: String::new(),
                 };
             }
         }
@@ -689,6 +699,7 @@ impl Executor {
             name: facts::runtime_from_components(true, &names).to_string(),
             version: version.version.unwrap_or_default(),
             rootless,
+            unknown: String::new(),
         }
     }
 
@@ -1368,6 +1379,7 @@ mod tests {
             name: "docker".into(),
             version: "27.0".into(),
             rootless: false,
+            unknown: String::new(),
         }
     }
 
@@ -1381,15 +1393,21 @@ mod tests {
         let started = std::time::Instant::now();
         let wedged = bounded_runtime(&last, limit, std::future::pending()).await;
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
-        assert_eq!(wedged, docker_runtime(), "the last answer is kept");
+        assert_eq!(wedged.name, "docker", "the last answer is kept");
+        assert!(
+            wedged.unknown.contains("did not answer"),
+            "and said to be old"
+        );
+        assert!(first.unknown.is_empty());
         // A daemon that answers "nothing here" is reported, not papered over.
         let stopped =
             bounded_runtime(&last, limit, async { facts::ContainerRuntime::default() }).await;
-        assert!(stopped.name.is_empty());
+        assert!(stopped.name.is_empty() && stopped.unknown.is_empty());
         // Never answered at all: unknown, not invented.
         let fresh = std::sync::Mutex::new(None);
         let none = bounded_runtime(&fresh, limit, std::future::pending()).await;
-        assert!(none.name.is_empty());
+        // Empty, and said to be unknown: not the same as "none installed".
+        assert!(none.name.is_empty() && !none.unknown.is_empty());
     }
 
     #[test]

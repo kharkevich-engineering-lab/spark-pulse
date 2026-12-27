@@ -522,10 +522,12 @@ class TestAgentCurrency:
             "version": "1.2.3",
             "current": True,
             "control_plane_version": agent["control_plane_version"],
+            "rolled_back": "",
             "runtime": {
                 "name": "",
                 "version": "",
                 "rootless": False,
+                "unknown": "",
                 "cdi_devices": [],
             },
         }
@@ -617,6 +619,7 @@ class TestContainerRuntime:
             "name": "podman",
             "version": "4.9.3",
             "rootless": True,
+            "unknown": "",
             "cdi_devices": ["nvidia.com/gpu=0", "nvidia.com/gpu=all"],
         }
 
@@ -1542,3 +1545,27 @@ async def test_a_reinstall_waits_for_the_helpers_own_update(
     finally:
         release()
     assert (await client.post(url, json=body)).json()["status"] == "installed"
+
+
+class TestRuntimeUnknown:
+    async def test_a_runtime_that_could_not_be_read_says_why_and_is_not_none(
+        self, client, running
+    ):
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent.hub import AgentConnection
+
+        _enrol(running, PEER_ID)
+        running.hub.attach(
+            AgentConnection(
+                PEER_ID,
+                facts=pb.NodeFacts(
+                    container_runtime_unknown="the container daemon accepted a "
+                    "connection and did not answer within 3s"
+                ),
+            )
+        )
+        agent = {n["id"]: n for n in (await client.get("/api/nodes")).json()}[PEER_ID][
+            "agent"
+        ]
+        assert agent["runtime"]["name"] == ""
+        assert "did not answer" in agent["runtime"]["unknown"]

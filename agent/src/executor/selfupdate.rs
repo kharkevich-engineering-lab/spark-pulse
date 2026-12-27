@@ -75,13 +75,19 @@ fn install_root() -> Result<PathBuf, OpError> {
     Ok(root)
 }
 
-/// Atomically make `<root>/current` name `dir`, and flush the link.
+/// Atomically make `<root>/current` name `dir`, and flush the link. Once the
+/// rename is done `current` has moved, so a directory that then will not flush
+/// is a warning, not a failure to switch: reporting it as one would leave the
+/// caller believing the old version is still the one.
 fn repoint_current(root: &Path, dir: &str) -> std::io::Result<()> {
     let link_tmp = root.join(".current.new");
     let _ = std::fs::remove_file(&link_tmp);
     std::os::unix::fs::symlink(dir, &link_tmp)?;
     std::fs::rename(&link_tmp, root.join(CURRENT))?;
-    sync_path(root)
+    if let Err(error) = sync_path(root) {
+        tracing::warn!(%error, "`current` was repointed, and the directory could not be flushed");
+    }
+    Ok(())
 }
 
 fn sync_path(path: &Path) -> std::io::Result<()> {
@@ -109,9 +115,79 @@ const PENDING: &str = ".update-pending";
 
 /// How many starts an unconfirmed version gets. The unit restarts a crashing
 /// agent every few seconds, so a version that cannot run reaches the limit in
-/// under a minute; one that runs and only cannot reach the control plane does
-/// not restart at all and is never counted.
+/// under a minute. A start is counted when it begins and given back when it
+/// gets as far as a failed dial (the control plane is unreachable, which says
+/// nothing of this version) or ends on a clean stop, so reboots and restarts
+/// while the control plane is down never roll a healthy version back; what
+/// stays counted is a start that died before dialling, or after a dial that
+/// succeeded and before the first `Welcome`.
 pub const MAX_UNCONFIRMED_STARTS: u32 = 3;
+
+/// Where the build this agent rolled back from is recorded, beside `current`.
+const FAILED: &str = ".update-failed";
+
+/// A build that did not come up: its directory name and the digest of its
+/// binary (what the control plane compares).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub version: String,
+    pub sha256: String,
+}
+
+fn record_failed(root: &Path, failed: &Failed) {
+    use std::io::Write;
+    let text = format!("version={}\nsha256={}\n", failed.version, failed.sha256);
+    let tmp = root.join(".update-failed.new");
+    let written = std::fs::File::create(&tmp)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())
+                .and_then(|()| file.sync_all())
+        })
+        .and_then(|()| std::fs::rename(&tmp, root.join(FAILED)));
+    if let Err(error) = written {
+        tracing::warn!(%error, "could not record the build that was rolled back");
+    }
+}
+
+fn read_failed(root: &Path) -> Option<Failed> {
+    let text = std::fs::read_to_string(root.join(FAILED)).ok()?;
+    let field = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key).and_then(|v| v.strip_prefix('=')))
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    Some(Failed {
+        version: field("version")?,
+        sha256: field("sha256")?,
+    })
+}
+
+/// The build this agent rolled back from, for its facts.
+pub fn rolled_back() -> Option<Failed> {
+    let (root, _) = running_version()?;
+    read_failed(&root)
+}
+
+/// The words of the refusal, and the `CommandFailure.type` that carries them.
+/// The control plane reads the type (`UpdateRolledBack`).
+pub const ROLLED_BACK: &str = "UpdateRolledBack";
+
+/// Refuse a build this agent already rolled back from, unless asked to try it
+/// again. Pure: the marker, the digest of what was unpacked, the request's flag.
+fn refuse_failed(failed: Option<&Failed>, digest: &str, retry: bool) -> Result<(), OpError> {
+    match failed {
+        Some(f) if f.sha256 == digest && !retry => Err(OpError::new(
+            ROLLED_BACK,
+            format!(
+                "this build ({}) did not come up cleanly on this node and was rolled back; \
+                 it is not installed again unless asked to (an explicit update)",
+                f.version
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
 
 /// The update that has not been confirmed: what was installed, what it
 /// replaced, and how many times the new one has started.
@@ -146,6 +222,29 @@ impl Pending {
             previous,
             starts: field("starts")?.parse().ok()?,
         })
+    }
+}
+
+/// The record for an install of `new` over `previous`. A reinstall under the
+/// version's own name has nothing to return to: a record left by an earlier
+/// install of that name is dropped (its count belongs to bytes that are gone),
+/// or, when that version is still on trial, started again with its own
+/// `previous`.
+fn begin_trial(root: &Path, new: &str, previous: Option<&str>) -> std::io::Result<()> {
+    match previous.filter(|p| *p != new) {
+        Some(previous) => record_pending(root, new, previous),
+        None => match read_pending(root) {
+            Some(held) if held.new == new => write_pending(root, &Pending { starts: 0, ..held }),
+            Some(_) => remove_pending(root),
+            None => Ok(()),
+        },
+    }
+}
+
+fn remove_pending(root: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(root.join(PENDING)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -243,12 +342,46 @@ fn rollback_in(root: &Path, running: &str) -> bool {
             false
         }
         Verdict::Count(pending) => {
-            if let Err(error) = write_pending(root, &pending) {
-                tracing::warn!(%error, "could not count this start of an unconfirmed update");
+            match write_pending(root, &pending) {
+                Ok(()) => COUNTED.store(true, std::sync::atomic::Ordering::SeqCst),
+                Err(error) => {
+                    tracing::warn!(%error, "could not count this start of an unconfirmed update");
+                }
             }
             false
         }
         Verdict::RollBack(pending) => rollback(root, &pending),
+    }
+}
+
+/// Whether this process added one to the update's count at its start.
+static COUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Give back this process's start: it failed to dial, or it is stopping
+/// cleanly. A no-op when this start was not counted (a confirmed version, or
+/// one that is not on trial). Once per process.
+pub fn forgive_start() {
+    if !COUNTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    if let Some((root, running)) = running_version() {
+        forgive_in(&root, &running);
+    }
+}
+
+fn forgive_in(root: &Path, running: &str) {
+    let Some(pending) = read_pending(root) else {
+        return;
+    };
+    if pending.new != running || pending.starts == 0 {
+        return;
+    }
+    let lighter = Pending {
+        starts: pending.starts - 1,
+        ..pending
+    };
+    if let Err(error) = write_pending(root, &lighter) {
+        tracing::warn!(%error, "could not give back a start of an unconfirmed update");
     }
 }
 
@@ -262,6 +395,17 @@ fn rollback(root: &Path, pending: &Pending) -> bool {
         );
         let _ = std::fs::remove_file(root.join(PENDING));
         return false;
+    }
+    // What failed is remembered by the binary's digest, so the same build is
+    // not installed again by the next sweep; written before `current` moves.
+    if let Ok(sha256) = digest_of(&root.join(&pending.new).join("bin/spark-pulse-agent")) {
+        record_failed(
+            root,
+            &Failed {
+                version: pending.new.clone(),
+                sha256,
+            },
+        );
     }
     match repoint_current(root, &pending.previous) {
         Ok(()) => {
@@ -351,6 +495,20 @@ pub fn install(request: &InstallBundle) -> Result<BundleInstalled, OpError> {
     let _ = std::fs::remove_file(&staged);
     extracted?;
 
+    // A build this agent already rolled back from is not installed again
+    // unless the operator asks: the next sweep would otherwise push it, and
+    // restart onto it, for ever.
+    if let Ok(digest) = digest_of(&target.join("bin/spark-pulse-agent")) {
+        if let Err(refusal) =
+            refuse_failed(read_failed(&root).as_ref(), &digest, request.retry_failed)
+        {
+            if current_target(&root).as_deref() != Some(request.dir_name.as_str()) {
+                let _ = std::fs::remove_dir_all(&target);
+            }
+            return Err(refusal);
+        }
+    }
+
     // The new binary must actually run before we point `current` at it: a
     // bundle for the wrong architecture would otherwise brick the node on the
     // next restart, with no agent left to fix it.
@@ -417,10 +575,8 @@ pub fn install(request: &InstallBundle) -> Result<BundleInstalled, OpError> {
     // The new version is on trial until it has been welcomed: written before
     // the switch, so a version that never gets as far as saying so is found
     // out by its own next start and returned to `previous`.
-    if let Some(previous) = previous.as_deref().filter(|p| *p != request.dir_name) {
-        if let Err(error) = record_pending(&root, &request.dir_name, previous) {
-            tracing::warn!(%error, "could not record the update as unconfirmed; it has no rollback");
-        }
+    if let Err(error) = begin_trial(&root, &request.dir_name, previous.as_deref()) {
+        tracing::warn!(%error, "could not record the update as unconfirmed; it has no rollback");
     }
 
     // Repoint `current` atomically: write a new symlink to a temp name and
@@ -1022,6 +1178,79 @@ mod tests {
     }
 
     #[test]
+    fn starts_that_reached_a_failed_dial_or_a_clean_stop_are_given_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install_layout(root);
+        // Five restarts with the control plane down: each counts at its start
+        // and is given back when its dial fails. Never rolled back.
+        for _ in 0..5 {
+            assert!(!rollback_in(root, "1.4.0"));
+            forgive_in(root, "1.4.0");
+        }
+        assert_eq!(read_pending(root).unwrap().starts, 0);
+        assert_eq!(current_target(root).as_deref(), Some("1.4.0"));
+        // Starts that never got as far as a dial stay counted, and roll back.
+        for _ in 0..MAX_UNCONFIRMED_STARTS {
+            assert!(!rollback_in(root, "1.4.0"));
+        }
+        assert!(rollback_in(root, "1.4.0"));
+        // A version that is not on trial gives nothing back.
+        forgive_in(root, "1.3.0");
+    }
+
+    #[test]
+    fn a_rolled_back_build_is_remembered_by_its_digest_and_refused_unless_asked_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install_layout(root);
+        for _ in 0..=MAX_UNCONFIRMED_STARTS {
+            rollback_in(root, "1.4.0");
+        }
+        let failed = read_failed(root).expect("the rollback records what failed");
+        assert_eq!(failed.version, "1.4.0");
+        assert_eq!(
+            failed.sha256,
+            digest_of(&root.join("1.4.0/bin/spark-pulse-agent")).unwrap()
+        );
+        let refusal = refuse_failed(Some(&failed), &failed.sha256, false).unwrap_err();
+        assert_eq!(refusal.kind, ROLLED_BACK);
+        assert!(refusal.message.contains("1.4.0"), "{}", refusal.message);
+        // An operator's explicit update, or a different build, is tried.
+        assert!(refuse_failed(Some(&failed), &failed.sha256, true).is_ok());
+        assert!(refuse_failed(Some(&failed), "another-digest", false).is_ok());
+        assert!(refuse_failed(None, &failed.sha256, false).is_ok());
+    }
+
+    #[test]
+    fn a_reinstall_under_the_same_name_does_not_inherit_a_stale_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install_layout(root);
+        write_pending(root, &on_trial(2)).unwrap();
+        // The version on trial, installed again: its trial starts over.
+        begin_trial(root, "1.4.0", Some("1.4.0")).unwrap();
+        assert_eq!(read_pending(root).unwrap().starts, 0);
+        assert_eq!(read_pending(root).unwrap().previous, "1.3.0");
+        // Another name over a record for a different version: the record goes.
+        begin_trial(root, "1.5.0", Some("1.5.0")).unwrap();
+        assert!(read_pending(root).is_none());
+        // A real update records a new trial.
+        begin_trial(root, "1.5.0", Some("1.4.0")).unwrap();
+        assert_eq!(read_pending(root).unwrap().new, "1.5.0");
+    }
+
+    #[test]
+    fn a_directory_that_will_not_flush_after_the_rename_is_not_a_failed_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install_layout(root);
+        // The switch itself succeeds; the flush is only warned about.
+        repoint_current(root, "1.3.0").unwrap();
+        assert_eq!(current_target(root).as_deref(), Some("1.3.0"));
+    }
+
+    #[test]
     fn a_confirmed_version_is_never_rolled_back() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -1088,6 +1317,7 @@ mod tests {
             tarball: b"x".to_vec(),
             dir_name: dir.to_string(),
             version: "1.0.0".to_string(),
+            retry_failed: false,
         }
     }
 

@@ -444,6 +444,12 @@ impl Agent {
             .keep_alive_while_idle(true)
             .connect()
             .await
+            .inspect_err(|_| {
+                // The dial itself failed: the control plane (or the route to
+                // it) is the problem, not this version. A start that got this
+                // far does not count against an update on trial.
+                crate::executor::selfupdate::forgive_start();
+            })
             .with_context(|| format!("dialling {target}"))
     }
 

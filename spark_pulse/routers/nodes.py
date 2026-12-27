@@ -307,7 +307,12 @@ def _agent_currency(connection: Any | None) -> dict[str, Any]:
     from spark_pulse.version import __version__
 
     if connection is None:
-        return {"version": "", "current": None, "control_plane_version": __version__}
+        return {
+            "version": "",
+            "current": None,
+            "control_plane_version": __version__,
+            "rolled_back": "",
+        }
     version = str(connection.agent_version or connection.facts.agent_version or "")
     digest = str(getattr(connection.facts, "binary_sha256", "") or "")
     if digest:
@@ -319,6 +324,8 @@ def _agent_currency(connection: Any | None) -> dict[str, Any]:
         "version": version,
         "current": current,
         "control_plane_version": __version__,
+        # Why the release is not pushed (`needs a look: ...`), empty when it is.
+        "rolled_back": tools.agent_update.rolled_back_reason(connection.facts),
     }
 
 
@@ -327,7 +334,8 @@ def _container_runtime(connection: Any | None) -> dict[str, Any] | None:
 
     ``None`` without a connection to ask. ``name`` is empty when the agent
     is too old to say, or when no daemon answered it — unknown, which is not
-    the same as Docker.
+    the same as Docker. ``unknown`` is the agent's reason when the daemon took
+    the connection and did not answer in time.
     """
     if connection is None:
         return None
@@ -336,6 +344,9 @@ def _container_runtime(connection: Any | None) -> dict[str, Any] | None:
         "name": str(getattr(facts, "container_runtime", "") or ""),
         "version": str(getattr(facts, "runtime_version", "") or ""),
         "rootless": bool(getattr(facts, "rootless", False)),
+        # Why the runtime could not be read just now; with an empty ``name`` it
+        # is unknown, which is not "no container runtime".
+        "unknown": str(getattr(facts, "container_runtime_unknown", "") or ""),
         "cdi_devices": list(getattr(facts, "cdi_devices", ()) or ()),
     }
 
@@ -1218,7 +1229,7 @@ async def update_node_agent(node_id: str):
         raise HTTPException(
             status_code=503, detail="the agent transport is not running"
         )
-    report = await asyncio.to_thread(tools.agent_update.update_node, node)
+    report = await asyncio.to_thread(tools.agent_update.update_node, node, True)
     # The helper rides the same bundle: say where it stands, now.
     report["helper_update"] = await asyncio.to_thread(
         tools.agent_update.helper_after_update, node, report

@@ -1217,14 +1217,16 @@ class BuddyInfo(_message.Message):
     def __init__(self, page_size_bytes: _Optional[int] = ..., free_blocks: _Optional[_Iterable[int]] = ...) -> None: ...
 
 class InstallBundle(_message.Message):
-    __slots__ = ("tarball", "dir_name", "version")
+    __slots__ = ("tarball", "dir_name", "version", "retry_failed")
     TARBALL_FIELD_NUMBER: _ClassVar[int]
     DIR_NAME_FIELD_NUMBER: _ClassVar[int]
     VERSION_FIELD_NUMBER: _ClassVar[int]
+    RETRY_FAILED_FIELD_NUMBER: _ClassVar[int]
     tarball: bytes
     dir_name: str
     version: str
-    def __init__(self, tarball: _Optional[bytes] = ..., dir_name: _Optional[str] = ..., version: _Optional[str] = ...) -> None: ...
+    retry_failed: bool
+    def __init__(self, tarball: _Optional[bytes] = ..., dir_name: _Optional[str] = ..., version: _Optional[str] = ..., retry_failed: _Optional[bool] = ...) -> None: ...
 
 class BundleInstalled(_message.Message):
     __slots__ = ("version", "path", "restarting")
@@ -1589,7 +1591,7 @@ class SnapshotRemoval(_message.Message):
     def __init__(self, removed: _Optional[bool] = ..., freed_bytes: _Optional[int] = ..., paths: _Optional[_Iterable[str]] = ..., left_behind: _Optional[str] = ...) -> None: ...
 
 class NodeFacts(_message.Message):
-    __slots__ = ("hostname", "boot_id", "machine_id", "os_release", "kernel", "agent_version", "docker_version", "cpu_count", "memory_bytes", "gpu_count", "interfaces", "infiniband_interfaces", "hardware_fingerprint", "roce_links", "binary_sha256", "stable_fingerprint", "container_runtime", "runtime_version", "rootless", "cdi_devices", "platform", "fingerprint_version", "fingerprint_v2", "outbound", "helper_staged_sha256", "helper_staged_runs", "helper_units", "helper_stage_reason", "helper_stage_signed", "capabilities", "home", "gpu_kind", "gpu_model", "gpu_cores")
+    __slots__ = ("hostname", "boot_id", "machine_id", "os_release", "kernel", "agent_version", "docker_version", "cpu_count", "memory_bytes", "gpu_count", "interfaces", "infiniband_interfaces", "hardware_fingerprint", "roce_links", "binary_sha256", "stable_fingerprint", "container_runtime", "runtime_version", "rootless", "cdi_devices", "platform", "fingerprint_version", "fingerprint_v2", "outbound", "helper_staged_sha256", "helper_staged_runs", "helper_units", "helper_stage_reason", "helper_stage_signed", "capabilities", "home", "gpu_kind", "gpu_model", "gpu_cores", "container_runtime_unknown", "rolled_back_sha256", "rolled_back_version")
     HOSTNAME_FIELD_NUMBER: _ClassVar[int]
     BOOT_ID_FIELD_NUMBER: _ClassVar[int]
     MACHINE_ID_FIELD_NUMBER: _ClassVar[int]
@@ -1624,6 +1626,9 @@ class NodeFacts(_message.Message):
     GPU_KIND_FIELD_NUMBER: _ClassVar[int]
     GPU_MODEL_FIELD_NUMBER: _ClassVar[int]
     GPU_CORES_FIELD_NUMBER: _ClassVar[int]
+    CONTAINER_RUNTIME_UNKNOWN_FIELD_NUMBER: _ClassVar[int]
+    ROLLED_BACK_SHA256_FIELD_NUMBER: _ClassVar[int]
+    ROLLED_BACK_VERSION_FIELD_NUMBER: _ClassVar[int]
     hostname: str
     boot_id: str
     machine_id: str
@@ -1658,7 +1663,10 @@ class NodeFacts(_message.Message):
     gpu_kind: str
     gpu_model: str
     gpu_cores: int
-    def __init__(self, hostname: _Optional[str] = ..., boot_id: _Optional[str] = ..., machine_id: _Optional[str] = ..., os_release: _Optional[str] = ..., kernel: _Optional[str] = ..., agent_version: _Optional[str] = ..., docker_version: _Optional[str] = ..., cpu_count: _Optional[int] = ..., memory_bytes: _Optional[int] = ..., gpu_count: _Optional[int] = ..., interfaces: _Optional[_Iterable[_Union[NetworkInterface, _Mapping]]] = ..., infiniband_interfaces: _Optional[_Iterable[str]] = ..., hardware_fingerprint: _Optional[str] = ..., roce_links: _Optional[_Iterable[_Union[RoceLink, _Mapping]]] = ..., binary_sha256: _Optional[str] = ..., stable_fingerprint: _Optional[str] = ..., container_runtime: _Optional[str] = ..., runtime_version: _Optional[str] = ..., rootless: _Optional[bool] = ..., cdi_devices: _Optional[_Iterable[str]] = ..., platform: _Optional[str] = ..., fingerprint_version: _Optional[int] = ..., fingerprint_v2: _Optional[str] = ..., outbound: _Optional[_Union[OutboundReach, _Mapping]] = ..., helper_staged_sha256: _Optional[str] = ..., helper_staged_runs: _Optional[bool] = ..., helper_units: _Optional[_Iterable[_Union[UnitStatus, _Mapping]]] = ..., helper_stage_reason: _Optional[str] = ..., helper_stage_signed: _Optional[bool] = ..., capabilities: _Optional[_Iterable[str]] = ..., home: _Optional[str] = ..., gpu_kind: _Optional[str] = ..., gpu_model: _Optional[str] = ..., gpu_cores: _Optional[int] = ...) -> None: ...
+    container_runtime_unknown: str
+    rolled_back_sha256: str
+    rolled_back_version: str
+    def __init__(self, hostname: _Optional[str] = ..., boot_id: _Optional[str] = ..., machine_id: _Optional[str] = ..., os_release: _Optional[str] = ..., kernel: _Optional[str] = ..., agent_version: _Optional[str] = ..., docker_version: _Optional[str] = ..., cpu_count: _Optional[int] = ..., memory_bytes: _Optional[int] = ..., gpu_count: _Optional[int] = ..., interfaces: _Optional[_Iterable[_Union[NetworkInterface, _Mapping]]] = ..., infiniband_interfaces: _Optional[_Iterable[str]] = ..., hardware_fingerprint: _Optional[str] = ..., roce_links: _Optional[_Iterable[_Union[RoceLink, _Mapping]]] = ..., binary_sha256: _Optional[str] = ..., stable_fingerprint: _Optional[str] = ..., container_runtime: _Optional[str] = ..., runtime_version: _Optional[str] = ..., rootless: _Optional[bool] = ..., cdi_devices: _Optional[_Iterable[str]] = ..., platform: _Optional[str] = ..., fingerprint_version: _Optional[int] = ..., fingerprint_v2: _Optional[str] = ..., outbound: _Optional[_Union[OutboundReach, _Mapping]] = ..., helper_staged_sha256: _Optional[str] = ..., helper_staged_runs: _Optional[bool] = ..., helper_units: _Optional[_Iterable[_Union[UnitStatus, _Mapping]]] = ..., helper_stage_reason: _Optional[str] = ..., helper_stage_signed: _Optional[bool] = ..., capabilities: _Optional[_Iterable[str]] = ..., home: _Optional[str] = ..., gpu_kind: _Optional[str] = ..., gpu_model: _Optional[str] = ..., gpu_cores: _Optional[int] = ..., container_runtime_unknown: _Optional[str] = ..., rolled_back_sha256: _Optional[str] = ..., rolled_back_version: _Optional[str] = ...) -> None: ...
 
 class InvokeHelper(_message.Message):
     __slots__ = ("unit", "request")

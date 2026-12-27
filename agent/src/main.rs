@@ -487,6 +487,8 @@ async fn run(args: Args) -> Result<()> {
     });
 
     agent.run_forever(rx).await;
+    // Told to stop, and stopped cleanly: not a start that failed.
+    spark_pulse_agent::executor::selfupdate::forgive_start();
     Ok(())
 }
 

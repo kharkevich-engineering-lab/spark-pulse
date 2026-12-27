@@ -51,6 +51,9 @@ pub struct Output {
     pub status: Option<ExitStatus>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+    /// More than [`MAX_CAPTURE`] came out of one pipe: `stdout` or `stderr`
+    /// holds the tail.
+    pub truncated: bool,
 }
 
 impl Output {
@@ -97,25 +100,26 @@ pub fn run(mut command: Command, timeout: Duration) -> io::Result<Output> {
 
     let status = wait_bounded(child, pid, timeout);
 
-    // The group is dead (either it exited or we KILLed it), so the write ends
-    // are closed and the readers finish at once. When they do not, a survivor
-    // outside the group holds the pipe: it is signalled once more and, if that
-    // changes nothing, the output read so far is returned and the reader left
-    // behind. The wait never depends on the child.
+    // The leader is reaped, so its id may already be anyone's: nothing is
+    // signalled from here on. A child that exited by itself and left a
+    // background process holding a pipe is not ours to kill; when it timed out
+    // the group was killed before the leader was reaped. Either way the readers
+    // get a grace to reach EOF and, if they do not, the output read so far is
+    // returned and the reader abandoned. The wait never depends on the child.
     let deadline = Instant::now() + DRAIN_GRACE;
-    let drained = out_drain.finished(deadline) & err_drain.finished(deadline);
-    if !drained {
-        kill_group(pid, libc::SIGKILL);
-        let again = Instant::now() + DRAIN_GRACE;
-        out_drain.finished(again);
-        err_drain.finished(again);
-    }
+    out_drain.finished(deadline);
+    err_drain.finished(deadline);
     Ok(Output {
         status,
+        truncated: out_drain.truncated() || err_drain.truncated(),
         stdout: out_drain.take(),
         stderr: err_drain.take(),
     })
 }
+
+/// The most one pipe's output that is kept: the tail, which is where a command
+/// says what went wrong. A chatty command cannot grow the agent without bound.
+pub const MAX_CAPTURE: usize = 4 * 1024 * 1024;
 
 /// How long the readers get to reach EOF once the child is gone.
 const DRAIN_GRACE: Duration = Duration::from_secs(1);
@@ -127,6 +131,7 @@ const REAP_GRACE: Duration = Duration::from_secs(2);
 /// One pipe being read on its own thread.
 struct Drain {
     buffer: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
     done: std::sync::mpsc::Receiver<()>,
     finished: std::cell::Cell<bool>,
 }
@@ -135,6 +140,8 @@ fn drain<R: Read + Send + 'static>(mut pipe: R) -> Drain {
     let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let (tx, done) = std::sync::mpsc::channel();
     let sink = buffer.clone();
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cut = dropped.clone();
     thread::spawn(move || {
         let mut chunk = [0u8; 8192];
         loop {
@@ -143,6 +150,11 @@ fn drain<R: Read + Send + 'static>(mut pipe: R) -> Drain {
                 Ok(n) => {
                     if let Ok(mut held) = sink.lock() {
                         held.extend_from_slice(&chunk[..n]);
+                        if held.len() > MAX_CAPTURE {
+                            let excess = held.len() - MAX_CAPTURE;
+                            held.drain(..excess);
+                            cut.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
                     }
                 }
             }
@@ -151,6 +163,7 @@ fn drain<R: Read + Send + 'static>(mut pipe: R) -> Drain {
     });
     Drain {
         buffer,
+        dropped,
         done,
         finished: std::cell::Cell::new(false),
     }
@@ -170,6 +183,10 @@ impl Drain {
         );
         self.finished.set(done);
         done
+    }
+
+    fn truncated(&self) -> bool {
+        self.dropped.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn take(&self) -> Vec<u8> {
@@ -198,16 +215,18 @@ fn wait_bounded(
     // KILL — having had to signal it *is* the timeout; only finishing on its
     // own before we signalled counts as a real exit.
     kill_group(pid, libc::SIGTERM);
-    let leader_exited = poll_for(&mut child, KILL_GRACE);
+    // Waited for without reaping (`WNOWAIT`): a leader that is reaped before
+    // the group is killed leaves its id free to be reused, and `kill(-id)`
+    // would then address someone else's group.
+    wait_exited_unreaped(pid, KILL_GRACE);
     // SIGKILL the whole group unconditionally — even when the leader exited on
     // our TERM. A same-group child that outlived it (a double-fork, or one that
     // re-traps TERM) still holds the write end of the output pipes, so the
-    // drain threads' `read_to_end` would never see EOF and their `join()` would
-    // block forever, pinning this worker — the exact hang this helper exists to
-    // prevent. SIGKILL cannot be caught, so it ends any survivor for certain
-    // and closes the pipes.
+    // readers would never see EOF. SIGKILL cannot be caught, so it ends any
+    // survivor for certain and closes the pipes. The leader is still unreaped
+    // here (a zombie keeps its group id), so the signal cannot go astray.
     kill_group(pid, libc::SIGKILL);
-    if leader_exited.is_none() && poll_for(&mut child, REAP_GRACE).is_none() {
+    if poll_for(&mut child, REAP_GRACE).is_none() {
         // Still not gone after SIGKILL: it is in uninterruptible sleep (a
         // wedged driver). It is this function's only waiter, so a detached
         // thread reaps it whenever the kernel lets it go, and the caller is
@@ -221,6 +240,35 @@ fn wait_bounded(
         });
     }
     None
+}
+
+/// Wait up to `dur` for the child to have exited, **without** reaping it.
+fn wait_exited_unreaped(pid: libc::pid_t, dur: Duration) -> bool {
+    let deadline = Instant::now() + dur;
+    loop {
+        // Safety: `waitid` fills a zeroed `siginfo_t` we own; with `WNOWAIT`
+        // the child stays a zombie, so its pid is not released.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if rc == -1 {
+            return false;
+        }
+        // With WNOHANG a child that has not changed state leaves si_pid at 0.
+        if unsafe { info.si_pid() } != 0 {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
 }
 
 /// Poll `try_wait` until the child exits or `dur` elapses.
@@ -333,7 +381,7 @@ mod tests {
     fn a_background_child_that_holds_the_pipe_after_a_clean_exit_does_not_hold_the_caller() {
         // The command exits at once and says its piece; a `sleep` it left
         // behind keeps the pipe open for 20 s. The caller used to wait for
-        // that EOF; now the group is killed after a grace and it returns.
+        // that EOF; now the reader is abandoned after a grace and it returns (the process is left alone).
         let started = Instant::now();
         let out = run(sh("echo said; sleep 20 &"), Duration::from_secs(10)).unwrap();
         assert!(!out.timed_out());
@@ -364,6 +412,35 @@ mod tests {
             started.elapsed()
         );
         assert!(String::from_utf8_lossy(&out.stdout).contains("said"));
+    }
+
+    #[test]
+    fn a_clean_exit_does_not_kill_what_it_left_behind() {
+        // Nothing is signalled after the leader is reaped: a background child
+        // of a command that exited by itself keeps running (its pipe is
+        // abandoned, not its process killed).
+        let marker = std::env::temp_dir().join(format!("sp-bounded-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let script = format!("(sleep 2; touch {}) & echo said", marker.display());
+        let out = run(sh(&script), Duration::from_secs(10)).unwrap();
+        assert!(!out.timed_out());
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(marker.exists(), "the background child was killed");
+        let _ = std::fs::remove_file(&marker);
+    }
+
+    #[test]
+    fn what_a_chatty_command_prints_is_capped_and_the_tail_kept() {
+        let out = run(
+            sh("i=0; while [ $i -lt 700 ]; do head -c 10000 /dev/zero | tr '\\0' a; i=$((i+1)); done; echo END"),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert!(out.truncated);
+        assert!(out.stdout.len() <= MAX_CAPTURE);
+        assert!(String::from_utf8_lossy(&out.stdout)
+            .trim_end()
+            .ends_with("END"));
     }
 
     #[test]
