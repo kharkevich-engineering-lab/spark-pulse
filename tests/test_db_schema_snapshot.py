@@ -29,10 +29,40 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from sqlalchemy import CheckConstraint, ForeignKeyConstraint, PrimaryKeyConstraint
+from sqlalchemy.dialects import sqlite
 
 from spark_pulse import db
 
 DATA = Path(__file__).parent / "data"
+
+
+def _type_of(column) -> str:
+    """The column's type as SQL, not as SQLAlchemy spells its Python class.
+
+    Compiled for SQLite so it does not move with a SQLAlchemy release that
+    renames a type's repr; ``test_every_table_emits_postgresql_ddl`` is what
+    holds the same schema to PostgreSQL.
+    """
+    return str(column.type.compile(dialect=sqlite.dialect()))
+
+
+def _constraints_of(table) -> list[dict]:
+    found = []
+    for constraint in table.constraints:
+        if isinstance(constraint, PrimaryKeyConstraint):
+            continue
+        entry: dict = {"kind": type(constraint).__name__}
+        if isinstance(constraint, ForeignKeyConstraint):
+            entry["columns"] = [c.name for c in constraint.columns]
+            entry["refers"] = sorted(e.target_fullname for e in constraint.elements)
+            entry["ondelete"] = constraint.ondelete
+        elif isinstance(constraint, CheckConstraint):
+            entry["sql"] = str(constraint.sqltext)
+        else:
+            entry["columns"] = [c.name for c in constraint.columns]
+        found.append(entry)
+    return sorted(found, key=lambda e: json.dumps(e, sort_keys=True))
 
 
 def describe_schema() -> dict:
@@ -42,7 +72,7 @@ def describe_schema() -> dict:
         tables[name] = {
             "columns": {
                 column.name: {
-                    "type": repr(column.type),
+                    "type": _type_of(column),
                     "nullable": bool(column.nullable),
                     "primary_key": bool(column.primary_key),
                     "default": (
@@ -51,12 +81,10 @@ def describe_schema() -> dict:
                         else str(getattr(column.server_default.arg, "text", ""))
                         or repr(column.server_default.arg)
                     ),
-                    "foreign_keys": sorted(
-                        str(fk.target_fullname) for fk in column.foreign_keys
-                    ),
                 }
                 for column in table.columns
             },
+            "constraints": _constraints_of(table),
             "indexes": sorted(
                 [
                     {
@@ -108,7 +136,20 @@ def test_every_version_up_to_the_current_has_a_snapshot():
         assert (DATA / f"schema_v{version}.json").is_file(), version
 
 
-def test_a_version_one_database_file_opens_and_is_brought_current(tmp_path):
+@pytest.fixture
+def engine_restored():
+    """The test points the engine at its own SQLite file; put it back after."""
+    previous = db.database_url()
+    yield
+    db.dispose()
+    db.configure(previous)
+
+
+def test_a_version_one_database_file_opens_and_is_brought_current(
+    tmp_path, engine_restored
+):
+    # A SQLite file by construction (the dump is SQLite's); the PostgreSQL job
+    # runs this too and must neither skip it nor leave its engine on the file.
     path = tmp_path / "v1.db"
     connection = sqlite3.connect(path)
     connection.executescript((DATA / "db_v1.sql").read_text())

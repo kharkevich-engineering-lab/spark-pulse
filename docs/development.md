@@ -370,3 +370,10 @@ Environment variables > ~/.config/spark-pulse/settings.json > config.yaml
 | `simulation_mode` | bool | *(env only)* | Set `SIMULATION_MODE=1` to mock tools |
 
 The full list is [Configuration](reference/configuration.md).
+
+## Type and coverage gates
+
+Two gates only move one way.
+
+- **Types.** `python scripts/check-types.py` runs mypy and compares its findings with `scripts/mypy-baseline.txt` (no line numbers, so an edit above a finding does not move it). A new finding fails; so does a fixed one still listed. `--update` rewrites the baseline and refuses to add a line unless `--allow-new` is given. mypy's output depends on the types of the libraries it reads, so install them the way CI does: `pip install -c scripts/types-constraints.txt -e . mypy types-PyYAML types-requests`, and regenerate the constraints and the baseline together.
+- **Coverage.** `pytest --cov=spark_pulse --cov-report=` then `python scripts/check-coverage.py` holds the package and a few files to the floors in `scripts/coverage-floors.json`. `--print` shows the measure without judging it.

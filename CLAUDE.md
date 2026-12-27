@@ -81,6 +81,8 @@ When one of these tests fails, fix the change, not the test. A ratchet's allowli
 - **Helper actions are declared once**, in `helper.proto` options. To add one: the message with its option, an `impl Action`, a line in `registry!` (`helper/src/catalogue.rs`), a `validate` test, a handler in `mock/helper_sim.py`, regenerated stubs, and the row in `docs/reference/helper.md`.
 - **UI copy.** No English literals in `.tsx` under `pages/`, `components/`, `ui/` (`tests/lib/copy.test.ts`). Every `t()` key exists in `en.json` and `fr.json`, with no unused keys (`tests/lib/i18nKeys.test.ts`). A French value identical to the English one must be listed as deliberate. A missing key renders the key itself, never English.
 - **Coverage thresholds** (vitest: 96% lines, 94% statements, 92% functions, 86% branches, over every file under `src/`) are a ratchet. Never lower them.
+- **Type baseline** (`scripts/mypy-baseline.txt`, `python scripts/check-types.py`) only shrinks: a new finding fails, a fixed one must come out of the file (`--update`, which refuses additions). Findings depend on the libraries' types, so CI installs from `scripts/types-constraints.txt`.
+- **Python coverage floors** (`scripts/coverage-floors.json`, `python scripts/check-coverage.py` after a `--cov=spark_pulse` run) sit just under the measure, for the package and for the agent wire, model store and run lifecycle files. Raise them when the measure rises; never lower them.
 - **Docs links.** `scripts/check-docs-links.py` fails on a broken relative link or an orphan page.
 
 ## Traps

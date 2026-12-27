@@ -24,6 +24,11 @@ FLOORS = ROOT / "scripts" / "coverage-floors.json"
 
 
 def measured() -> dict[str, float]:
+    if not (ROOT / ".coverage").exists() and not list(ROOT.glob(".coverage.*")):
+        raise SystemExit(
+            "no .coverage data in the repository root: run the tests with "
+            "--cov=spark_pulse first (pytest --cov=spark_pulse --cov-report=)"
+        )
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "coverage.json"
         run = subprocess.run(

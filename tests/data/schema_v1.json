@@ -5,33 +5,30 @@
       "columns": {
         "expires_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "nonce": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "return_to": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "state_hash": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [
@@ -46,59 +43,54 @@
       "columns": {
         "benchmark_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "record": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "blobs": {
       "columns": {
         "content": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "LargeBinary()"
+          "type": "BLOB"
         },
         "digest": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "mode": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Integer()"
+          "type": "INTEGER"
         },
         "path": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=2048)"
+          "type": "VARCHAR(2048)"
         },
         "scope": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=255)"
+          "type": "VARCHAR(255)"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [
@@ -113,231 +105,210 @@
       "columns": {
         "cert_pem": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "created_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "key_sealed": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "name": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=32)"
+          "type": "VARCHAR(32)"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "cluster_known_hosts": {
       "columns": {
         "algorithm": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "entry": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "pattern": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=300)"
+          "type": "VARCHAR(300)"
         },
         "updated_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "cluster_library_files": {
       "columns": {
         "content": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "LargeBinary()"
+          "type": "BLOB"
         },
         "kind": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=32)"
+          "type": "VARCHAR(32)"
         },
         "path": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=400)"
+          "type": "VARCHAR(400)"
         },
         "sha256": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "updated_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "cluster_secrets": {
       "columns": {
         "name": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=32)"
+          "type": "VARCHAR(32)"
         },
         "sealed": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "updated_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "version": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Integer()"
+          "type": "INTEGER"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "cluster_settings": {
       "columns": {
         "body": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "name": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=32)"
+          "type": "VARCHAR(32)"
         },
         "updated_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "version": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Integer()"
+          "type": "INTEGER"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "cluster_ssh_identity": {
       "columns": {
         "created_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "name": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=32)"
+          "type": "VARCHAR(32)"
         },
         "private_sealed": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "public": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "container_runs": {
       "columns": {
         "container_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=12)"
+          "type": "VARCHAR(12)"
         },
         "deployment_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "recorded_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [
@@ -359,122 +330,108 @@
       "columns": {
         "agent_port": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Integer()"
+          "type": "INTEGER"
         },
         "expires_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "holder": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=255)"
+          "type": "VARCHAR(255)"
         },
         "name": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "term": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "BigInteger()"
+          "type": "BIGINT"
         },
         "url": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=512)"
+          "type": "VARCHAR(512)"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "deployment_events": {
       "columns": {
         "event_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "event_type": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "message": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "node": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=255)"
+          "type": "VARCHAR(255)"
         },
         "recorded_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "resource": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "resource_type": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=32)"
+          "type": "VARCHAR(32)"
         },
         "seq": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "Integer()"
+          "type": "INTEGER"
         },
         "severity": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=16)"
+          "type": "VARCHAR(16)"
         },
         "timestamp": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [
@@ -518,40 +475,36 @@
       "columns": {
         "created_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "record": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         },
         "runtime": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=32)"
+          "type": "VARCHAR(32)"
         },
         "status": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=32)"
+          "type": "VARCHAR(32)"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [
@@ -573,117 +526,102 @@
       "columns": {
         "action": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "applied": {
           "default": null,
-          "foreign_keys": [],
           "nullable": true,
           "primary_key": false,
-          "type": "Boolean()"
+          "type": "BOOLEAN"
         },
         "check": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "detail": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "event_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "kind": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=16)"
+          "type": "VARCHAR(16)"
         },
         "node_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "principal": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=255)"
+          "type": "VARCHAR(255)"
         },
         "recorded_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "report": {
           "default": null,
-          "foreign_keys": [],
           "nullable": true,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         },
         "seq": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "Integer()"
+          "type": "INTEGER"
         },
         "status_from": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=16)"
+          "type": "VARCHAR(16)"
         },
         "status_to": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=16)"
+          "type": "VARCHAR(16)"
         },
         "trigger": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=16)"
+          "type": "VARCHAR(16)"
         },
         "ts": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "via": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=16)"
+          "type": "VARCHAR(16)"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [
@@ -720,26 +658,24 @@
       "columns": {
         "entry": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         },
         "node_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "state": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=32)"
+          "type": "VARCHAR(32)"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [
@@ -754,52 +690,48 @@
       "columns": {
         "grant": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         },
         "token_hash": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "issued_certificates": {
       "columns": {
         "node_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "not_after": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "sealed": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "serial": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [
@@ -814,19 +746,18 @@
       "columns": {
         "digest": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "expires_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [
@@ -841,75 +772,66 @@
       "columns": {
         "created_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=40)"
+          "type": "VARCHAR(40)"
         },
         "error": {
           "default": null,
-          "foreign_keys": [],
           "nullable": true,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         },
         "finished": {
           "default": null,
-          "foreign_keys": [],
           "nullable": true,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "last_updated_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=40)"
+          "type": "VARCHAR(40)"
         },
         "result": {
           "default": null,
-          "foreign_keys": [],
           "nullable": true,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         },
         "status": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=16)"
+          "type": "VARCHAR(16)"
         },
         "status_message": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "subject": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=512)"
+          "type": "VARCHAR(512)"
         },
         "task_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "term": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "BigInteger()"
+          "type": "BIGINT"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [
@@ -924,209 +846,196 @@
       "columns": {
         "key": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "value": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "node_event_cursors": {
       "columns": {
         "boot_epoch": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "BigInteger()"
+          "type": "BIGINT"
         },
         "node_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "seq": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "BigInteger()"
+          "type": "BIGINT"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "node_event_marks": {
       "columns": {
         "max_seq": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "BigInteger()"
+          "type": "BIGINT"
         },
         "node_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "origin": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=32)"
+          "type": "VARCHAR(32)"
         },
         "origin_epoch": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "BigInteger()"
+          "type": "BIGINT"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "node_events": {
       "columns": {
         "boot_epoch": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "BigInteger()"
+          "type": "BIGINT"
         },
         "cgroup_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "BigInteger()"
+          "type": "BIGINT"
         },
         "comm": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "container_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "detail": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "BigInteger()"
+          "type": "INTEGER"
         },
         "kind": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "node_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "origin": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=32)"
+          "type": "VARCHAR(32)"
         },
         "origin_epoch": {
           "default": null,
-          "foreign_keys": [],
           "nullable": true,
           "primary_key": false,
-          "type": "BigInteger()"
+          "type": "BIGINT"
         },
         "origin_seq": {
           "default": null,
-          "foreign_keys": [],
           "nullable": true,
           "primary_key": false,
-          "type": "BigInteger()"
+          "type": "BIGINT"
         },
         "pid": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Integer()"
+          "type": "INTEGER"
         },
         "recorded_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "run_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "seq": {
           "default": null,
-          "foreign_keys": [],
           "nullable": true,
           "primary_key": false,
-          "type": "BigInteger()"
+          "type": "BIGINT"
         },
         "severity": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Integer()"
+          "type": "INTEGER"
         },
         "source": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=32)"
+          "type": "VARCHAR(32)"
         },
         "time_unix_ms": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "BigInteger()"
+          "type": "BIGINT"
         }
       },
+      "constraints": [
+        {
+          "columns": [
+            "node_id",
+            "origin",
+            "origin_epoch",
+            "origin_seq"
+          ],
+          "kind": "UniqueConstraint"
+        }
+      ],
       "indexes": [
         {
           "columns": [
@@ -1156,94 +1065,84 @@
       "columns": {
         "checked_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": true,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "findings": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         },
         "node_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "readings": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         },
         "readings_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": true,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "stale": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Boolean()"
+          "type": "BOOLEAN"
         },
         "stale_reason": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "updated_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "nodes": {
       "columns": {
         "address": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=255)"
+          "type": "VARCHAR(255)"
         },
         "id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "is_control_plane": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Boolean()"
+          "type": "BOOLEAN"
         },
         "record": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [
@@ -1265,122 +1164,108 @@
       "columns": {
         "client_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=512)"
+          "type": "VARCHAR(512)"
         },
         "client_name": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "client_secret_hash": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "created_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "kind": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=16)"
+          "type": "VARCHAR(16)"
         },
         "metadata": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         },
         "redirect_uris": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         },
         "token_endpoint_auth_method": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=32)"
+          "type": "VARCHAR(32)"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "oauth_codes": {
       "columns": {
         "client_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=512)"
+          "type": "VARCHAR(512)"
         },
         "code_challenge": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "code_hash": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "expires_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "redirect_uri": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "resource": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "scope": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "user": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [
@@ -1395,33 +1280,30 @@
       "columns": {
         "expires_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "key_hash": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "payload": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         },
         "session_hash": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [
@@ -1436,75 +1318,66 @@
       "columns": {
         "client_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=512)"
+          "type": "VARCHAR(512)"
         },
         "created_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "expires_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "family": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "kind": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=16)"
+          "type": "VARCHAR(16)"
         },
         "resource": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "revoked": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Boolean()"
+          "type": "BOOLEAN"
         },
         "scope": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "token_hash": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "user": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [
@@ -1533,148 +1406,132 @@
       "columns": {
         "overrides": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         },
         "recipe_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=255)"
+          "type": "VARCHAR(255)"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "run_footprints": {
       "columns": {
         "deployment_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "intent_hash": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "node_gib": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "Integer()"
+          "type": "INTEGER"
         },
         "peak_bytes": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "BigInteger()"
+          "type": "BIGINT"
         },
         "samples": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Integer()"
+          "type": "INTEGER"
         },
         "updated_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         }
       },
+      "constraints": [],
       "indexes": []
     },
     "scheduled_deploys": {
       "columns": {
         "created_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "deployment_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "download_job_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "error": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=2048)"
+          "type": "VARCHAR(2048)"
         },
         "finished_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "model": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=512)"
+          "type": "VARCHAR(512)"
         },
         "name": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=255)"
+          "type": "VARCHAR(255)"
         },
         "recipe_id": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=255)"
+          "type": "VARCHAR(255)"
         },
         "request": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         },
         "status": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=32)"
+          "type": "VARCHAR(32)"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [
@@ -1703,47 +1560,42 @@
       "columns": {
         "access_token": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "created_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "String(length=64)"
+          "type": "VARCHAR(64)"
         },
         "expires_at": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Float()"
+          "type": "FLOAT"
         },
         "refresh_token": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "Text()"
+          "type": "TEXT"
         },
         "token": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": true,
-          "type": "String(length=128)"
+          "type": "VARCHAR(128)"
         },
         "user": {
           "default": null,
-          "foreign_keys": [],
           "nullable": false,
           "primary_key": false,
-          "type": "JSON()"
+          "type": "JSON"
         }
       },
+      "constraints": [],
       "indexes": [
         {
           "columns": [

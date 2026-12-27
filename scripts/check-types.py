@@ -12,7 +12,12 @@ not move it, and compares the multiset with ``scripts/mypy-baseline.txt``:
   line out and the allowance cannot be spent again on something new.
 
 ``--update`` rewrites the baseline from the current findings. Use it to record a
-*fix*; if it would add a line, fix the finding instead.
+*fix*; it refuses to add a line unless ``--allow-new`` is also given.
+
+Findings depend on the dependencies' own types (SQLAlchemy's above all), so CI
+and a regeneration install them from ``scripts/types-constraints.txt``:
+
+    pip install -c scripts/types-constraints.txt -e . mypy types-PyYAML types-requests
 """
 
 from __future__ import annotations
@@ -57,6 +62,10 @@ def current() -> collections.Counter[str]:
         match = FINDING.match(line)
         if match:
             found[f"{match['path']}: [{match['code'] or '-'}] {match['msg']}"] += 1
+        elif " error: " in line or line.startswith("error:"):
+            # A finding this pattern cannot read would be invisible to the
+            # ratchet, which is the one way it could quietly stop counting.
+            raise SystemExit(f"unreadable mypy error line: {line!r}")
     return found
 
 
@@ -74,6 +83,13 @@ def main() -> int:
     found = current()
     base = recorded()
     if "--update" in sys.argv:
+        added = found - base
+        if added and "--allow-new" not in sys.argv:
+            print("refusing to record findings the baseline does not have:", file=sys.stderr)
+            for line in sorted(added):
+                print(f"  {line}", file=sys.stderr)
+            print("fix them; --allow-new records them anyway (say why in the PR)", file=sys.stderr)
+            return 1
         lines = sorted(found.elements())
         BASELINE.write_text(
             "# mypy findings accepted today; scripts/check-types.py lets this only shrink.\n"

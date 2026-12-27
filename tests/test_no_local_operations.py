@@ -250,19 +250,64 @@ def _dotted(node: ast.AST) -> str:
 
 
 def _calls_by_function(tree: ast.AST) -> list[tuple[str, ast.Call]]:
-    """Every call with the qualified name of the function that contains it."""
-    found: list[tuple[str, ast.Call]] = []
+    """Every call with the qualified name of the function that contains it.
 
-    def visit(node: ast.AST, scope: list[str]) -> None:
+    A decorator, a default value and an annotation run in the *enclosing*
+    scope, so they are charged to it. A function defined inside another is
+    charged to its outermost function: the parent's excuse covers it (a
+    closure cannot be excused apart from the code that makes and runs it).
+    """
+    found: list[tuple[str, ast.Call]] = []
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+    def visit(node: ast.AST, scope: list[str], inside_function: bool) -> None:
         for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                visit(child, [*scope, child.name])
+            if isinstance(child, functions + (ast.ClassDef,)):
+                outer = ".".join(scope) or "<module>"
+                # Evaluated where the def statement sits.
+                header = list(child.decorator_list)
+                if isinstance(child, ast.ClassDef):
+                    header += list(child.bases) + list(child.keywords)
+                else:
+                    header += [d for d in child.args.defaults if d is not None]
+                    header += [d for d in child.args.kw_defaults if d is not None]
+                    header += [
+                        a.annotation
+                        for a in child.args.posonlyargs
+                        + child.args.args
+                        + child.args.kwonlyargs
+                        if a.annotation is not None
+                    ]
+                    if child.returns is not None:
+                        header.append(child.returns)
+                for part in header:
+                    for sub in ast.walk(part):
+                        if isinstance(sub, ast.Call):
+                            found.append((outer, sub))
+                inner = (
+                    scope
+                    if inside_function and not isinstance(child, ast.ClassDef)
+                    else [*scope, child.name]
+                )
+                for statement in child.body:
+                    if isinstance(statement, ast.Call):
+                        found.append((".".join(inner) or "<module>", statement))
+                    visit_one(
+                        statement,
+                        inner,
+                        inside_function or isinstance(child, functions),
+                    )
                 continue
             if isinstance(child, ast.Call):
                 found.append((".".join(scope) or "<module>", child))
-            visit(child, scope)
+            visit(child, scope, inside_function)
 
-    visit(tree, [])
+    def visit_one(node: ast.AST, scope: list[str], inside_function: bool) -> None:
+        # A statement of a body: handle it as a child of a synthetic parent.
+        holder = ast.Module(body=[node], type_ignores=[])
+        visit(holder, scope, inside_function)
+
+    visit(tree, [], False)
     return found
 
 
@@ -617,3 +662,23 @@ def test_the_model_file_is_resolved_by_asking_the_node_that_will_load_it():
         "_resolve_model_file reads this machine's filesystem "
         f"({', '.join(walks)}). On a two-node deploy that is the wrong disk."
     )
+
+
+def test_calls_are_charged_to_the_scope_that_runs_them():
+    tree = ast.parse(
+        "@deco(x())\n"
+        "def outer(a=default()):\n"
+        "    def inner(b=in_default()):\n"
+        "        body()\n"
+        "    return inner\n"
+    )
+    charged = {
+        (scope, ast.unparse(call.func)) for scope, call in _calls_by_function(tree)
+    }
+    assert charged == {
+        ("<module>", "deco"),
+        ("<module>", "x"),
+        ("<module>", "default"),
+        ("outer", "in_default"),
+        ("outer", "body"),
+    }
