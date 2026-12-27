@@ -12,6 +12,10 @@ on:
       - "agent/**"
       - "tests/test_previous_release_agent.py"
       - ".github/workflows/upgrade.yml"
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 jobs:
