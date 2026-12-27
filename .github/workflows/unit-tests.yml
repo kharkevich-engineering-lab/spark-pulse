@@ -11,8 +11,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Which areas the diff touches (scripts/ci-changes.py). It fails open: any
+  # doubt, a PR into main, a manual run or a change to this file runs it all.
+  changes:
+    name: Work out what changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      agent: ${{ steps.areas.outputs.agent }}
+      helper: ${{ steps.areas.outputs.helper }}
+      python: ${{ steps.areas.outputs.python }}
+      ui: ${{ steps.areas.outputs.ui }}
+      e2e: ${{ steps.areas.outputs.e2e }}
+      topology: ${{ steps.areas.outputs.topology }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - id: areas
+        run: python3 scripts/ci-changes.py areas
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+
   python-unit-tests:
     name: Run Python unit tests
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -92,6 +121,8 @@ jobs:
   # was found out.
   python-unit-tests-postgres:
     name: Run Python unit tests against PostgreSQL
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -190,6 +221,8 @@ jobs:
 
   ui-unit-tests:
     name: Run UI unit tests
+    needs: changes
+    if: needs.changes.outputs.ui == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -230,6 +263,8 @@ jobs:
   # nothing exercised them.
   e2e-tests:
     name: Run E2E tests (${{ matrix.backend }})
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -405,6 +440,8 @@ jobs:
           cat /tmp/backend-spark-with-helper.log /tmp/backend-spark-without-helper.log /tmp/backend-spark.log 2>/dev/null || true
   rust-agent:
     name: Run node agent tests
+    needs: changes
+    if: needs.changes.outputs.agent == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -443,6 +480,8 @@ jobs:
 
   agent-release-build:
     name: Build the node agent for a node (${{ matrix.target }})
+    needs: changes
+    if: needs.changes.outputs.agent == 'true'
     # A runner matching each target, so every build is *native*: the same
     # compile takes 26 minutes under emulation on a mismatched runner, which
     # is too long to sit in front of every merge. This is the only place the
@@ -498,6 +537,8 @@ jobs:
   # The agent on a Mac (#516): built, signed ad hoc and tested where it runs.
   rust-agent-macos:
     name: Build and test the node agent on macOS
+    needs: changes
+    if: needs.changes.outputs.agent == 'true'
     runs-on: macos-15
     permissions:
       contents: read
@@ -540,6 +581,8 @@ jobs:
   # same for every architecture) and handed to the jobs that build the helper.
   helper-ebpf:
     name: Build the helper's BPF object
+    needs: changes
+    if: needs.changes.outputs.helper == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -583,7 +626,8 @@ jobs:
   # need the object, not this test.
   helper-ebpf-attach:
     name: Attach the helper's BPF object
-    needs: helper-ebpf
+    needs: [changes, helper-ebpf]
+    if: needs.changes.outputs.helper == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -611,8 +655,9 @@ jobs:
 
   rust-helper:
     name: Run node helper tests
+    needs: [changes, helper-ebpf]
+    if: needs.changes.outputs.helper == 'true'
     runs-on: ubuntu-latest
-    needs: helper-ebpf
     permissions:
       contents: read
     steps:
@@ -652,6 +697,8 @@ jobs:
 
   helper-sandbox:
     name: Run the helper's actions under their units' sandbox
+    needs: changes
+    if: needs.changes.outputs.helper == 'true'
     # A runner VM, not a container: systemd-run needs systemd as PID 1.
     runs-on: ubuntu-latest
     permissions:
@@ -676,7 +723,8 @@ jobs:
 
   helper-release-build:
     name: Build the node helper (${{ matrix.target }})
-    needs: helper-ebpf
+    needs: [changes, helper-ebpf]
+    if: needs.changes.outputs.helper == 'true'
     # Native per architecture, like the agent's job: the build, `--version`
     # and the glibc 2.35 floor / NEEDED check all run here on every change,
     # so a break surfaces before a release rather than at one.
@@ -776,6 +824,8 @@ jobs:
   # lease and a single-use code through PgBouncer in transaction mode.
   topology-integration:
     name: Run topology scenarios (real agent, PostgreSQL, PgBouncer)
+    needs: changes
+    if: needs.changes.outputs.topology == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -837,3 +887,36 @@ jobs:
       - name: Run the topology scenarios
         run: pytest --tb=short -v tests/integration/test_topology_agent.py tests/integration/test_topology.py
         timeout-minutes: 15
+
+  # The one check to require: it fails when any job failed or was cancelled,
+  # and passes when jobs were skipped because the diff cannot affect them.
+  ci-result:
+    name: CI result
+    if: always()
+    needs:
+      - changes
+      - python-unit-tests
+      - python-unit-tests-postgres
+      - ui-unit-tests
+      - e2e-tests
+      - rust-agent
+      - agent-release-build
+      - rust-agent-macos
+      - helper-ebpf
+      - helper-ebpf-attach
+      - rust-helper
+      - helper-sandbox
+      - helper-release-build
+      - topology-integration
+      - pre-commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: scripts/ci-changes.py
+      - run: python3 scripts/ci-changes.py result
+        env:
+          NEEDS: ${{ toJSON(needs) }}
