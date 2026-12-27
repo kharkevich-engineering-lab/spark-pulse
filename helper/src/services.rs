@@ -10,7 +10,7 @@
 
 use crate::catalogue::{agent_of, Action, Env};
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure, FailureKind};
-use crate::tunings::run_captured;
+use crate::tunings::{run_bounded_do, run_captured};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -277,20 +277,16 @@ impl Watch {
             // another time than before. The same state at the same time is the
             // unit as it was before the job ran.
             "active" if self.left || since != from_since => Some(Ok(())),
-            // Failed: not the failure from before the restart, which is only
-            // told apart by the unit having left it and come back.
-            "failed" if from != "failed" || self.left && self.came_back_to_failed() => {
+            // Failed: only once the unit has been seen to move (a state other
+            // than the one the poll began in) or to have a new activity time.
+            // The same `failed` at the same time may be the failure from
+            // before the queued job ran, and an unknown pre-read gives no
+            // better baseline than the first read.
+            "failed" if self.left || since != from_since => {
                 Some(Err(format!("{DOCKER_UNIT} failed to start")))
             }
             _ => None,
         }
-    }
-
-    /// Whether `failed` now is a new failure: a different state was seen since
-    /// the one the poll began in (`left` is set by any such state, and `failed`
-    /// arriving after it is the unit failing again).
-    fn came_back_to_failed(&self) -> bool {
-        self.left
     }
 }
 
@@ -299,7 +295,12 @@ impl Watch {
 /// wait ends.
 pub(crate) fn restart_docker(env: &Env) -> Result<(), String> {
     let mut watch = Watch::new(unit_activity(env, DOCKER_UNIT).ok());
-    systemctl(env, &["restart", "--no-block", DOCKER_UNIT])?;
+    run_bounded_do(
+        &env.systemctl,
+        &["restart", "--no-block", DOCKER_UNIT],
+        SYSTEMCTL_LIMIT,
+    )
+    .map_err(|e| format!("systemctl restart --no-block {DOCKER_UNIT}: {e}"))?;
     let started = std::time::Instant::now();
     let wait = crate::budget::clamp(DOCKER_UP_WAIT);
     loop {

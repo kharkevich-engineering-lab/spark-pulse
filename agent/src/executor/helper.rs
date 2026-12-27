@@ -311,6 +311,19 @@ pub fn status(paths: &Paths) -> HelperStatus {
     }
 }
 
+/// A `Hello`, asked again once if the unit hangs up on it: a unit at its
+/// connection limit closes a connection just as one that refuses this user
+/// does, and only a second refusal in a row is read as one.
+fn probe_hello(socket: &Path) -> Relay {
+    match relay(socket, &hello_bytes(), HELLO_TIMEOUT) {
+        Relay::Closed => {
+            std::thread::sleep(Duration::from_millis(200));
+            relay(socket, &hello_bytes(), HELLO_TIMEOUT)
+        }
+        other => other,
+    }
+}
+
 /// Whether this request may change the node: anything but the protocol's own
 /// reads. One that does not decode is treated as if it does.
 fn changes_something(request: &[u8]) -> bool {
@@ -362,7 +375,7 @@ pub fn invoke(paths: &Paths, req: &InvokeHelper) -> Result<HelperAnswer, OpError
     // after is at stake. A hang-up *after* the request was written is the same
     // for a crashed unit and for a connection cap, and is unknown.
     match if changes_something(&req.request) {
-        relay(socket, &hello_bytes(), HELLO_TIMEOUT)
+        probe_hello(socket)
     } else {
         Relay::Reply(Vec::new())
     } {
@@ -370,7 +383,9 @@ pub fn invoke(paths: &Paths, req: &InvokeHelper) -> Result<HelperAnswer, OpError
         Relay::Closed => {
             return Err(OpError::new(
                 UNAVAILABLE,
-                "REFUSED: the helper closed the connection without a reply: this agent's user is not the one it serves",
+                "REFUSED: the helper closed the connection on a Hello, twice, without a reply: \
+                 it serves another user than this agent's, or it is at its connection limit; \
+                 nothing was sent",
             ))
         }
         Relay::Read(e) if e.kind() == ErrorKind::InvalidData => {
@@ -550,6 +565,8 @@ mod tests {
         Silence,
         /// Answer the first connection with this frame, close every later one.
         CloseAfterHello(Vec<u8>),
+        /// Close the first connection, answer every later one with this frame.
+        CloseFirst(Vec<u8>),
         /// Send a length prefix over the limit.
         Oversize,
     }
@@ -573,6 +590,11 @@ mod tests {
                         let _ = stream.write_all(reply);
                     }
                     Behaviour::CloseAfterHello(_) => {}
+                    Behaviour::CloseFirst(reply) if seen > 1 => {
+                        let _ = stream.write_all(&(reply.len() as u32).to_be_bytes());
+                        let _ = stream.write_all(reply);
+                    }
+                    Behaviour::CloseFirst(_) => {}
                     Behaviour::Reply(reply) => {
                         let _ = stream.write_all(&(reply.len() as u32).to_be_bytes());
                         let _ = stream.write_all(reply);
@@ -754,7 +776,28 @@ mod tests {
         assert_eq!(error.kind, UNAVAILABLE);
         assert!(error.message.starts_with("REFUSED: "), "{}", error.message);
         // The request itself was never sent: only the Hello arrived.
-        assert_eq!(f.requests.lock().unwrap().len(), before + 1);
+        // Asked twice, then told apart from a unit that is merely busy.
+        assert_eq!(f.requests.lock().unwrap().len(), before + 2);
+        assert!(
+            error.message.contains("connection limit"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_hang_up_at_the_connection_limit_is_not_read_as_a_wrong_user() {
+        let f = fixture();
+        // The first connection is closed (a unit at its cap), the second is
+        // answered: the Hello is retried once, and the request goes through.
+        let pong = hp::HelperReply {
+            id: 3,
+            outcome: Some(hp::helper_reply::Outcome::Pong(hp::Pong {})),
+        }
+        .encode_to_vec();
+        f.listen(hp::Unit::Actions, Behaviour::CloseFirst(pong.clone()));
+        let answer = invoke(&f.paths, &invoke_of(hp::Unit::Actions, action_bytes())).unwrap();
+        assert_eq!(answer.reply, pong);
     }
 
     #[test]

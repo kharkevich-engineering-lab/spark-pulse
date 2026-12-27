@@ -6,7 +6,7 @@
 use crate::catalogue::{Action, Env};
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure, FailureKind};
 use crate::services::failed;
-use crate::tunings::run_bounded;
+use crate::tunings::{run_bounded, run_bounded_do};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -80,7 +80,7 @@ fn check_limit(limit_mb: u32, memory_mb: u64) -> Result<(), String> {
 
 fn write_limit(env: &Env, limit_mb: u32) -> Result<(), String> {
     let setting = format!("{WIRED_LIMIT}={limit_mb}");
-    run_bounded(&env.mac.sysctl, &[&setting], STEP).map(|_| ())
+    run_bounded_do(&env.mac.sysctl, &[&setting], STEP)
 }
 
 fn record_limit(env: &Env, limit_mb: u32) -> std::io::Result<()> {
@@ -192,7 +192,7 @@ impl Action for PurgeCaches {
     }
 
     fn run(_req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
-        run_bounded(&env.mac.purge, &[], PURGE).map_err(failed)?;
+        run_bounded_do(&env.mac.purge, &[], PURGE).map_err(failed)?;
         Ok(proto::CachesPurged {})
     }
 
@@ -257,7 +257,7 @@ impl Action for SetServingPower {
     fn run(_req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
         let previous = read_sleep(env).map_err(failed)?;
         // Only ever 0: any other number puts an idle Mac to sleep at once.
-        run_bounded(&env.mac.pmset, &["-c", "sleep", "0"], STEP).map_err(failed)?;
+        run_bounded_do(&env.mac.pmset, &["-c", "sleep", "0"], STEP).map_err(failed)?;
         Ok(proto::ServingPowerSet {
             sleep_minutes: read_sleep(env).map_err(failed)?,
             previous_sleep_minutes: previous,

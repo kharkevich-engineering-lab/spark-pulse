@@ -913,7 +913,10 @@ pub fn schedule_restart(
     in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     draining: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
-    draining.store(true, std::sync::atomic::Ordering::SeqCst);
+    crate::server::begin_drain(
+        &draining,
+        crate::server::idle_cap() + crate::server::DRAIN_SLACK,
+    );
     crate::vital(move || {
         std::thread::sleep(Duration::from_millis(1000));
         // The update's own action still holds a slot until its thread ends.

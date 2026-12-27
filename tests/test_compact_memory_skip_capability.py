@@ -46,3 +46,11 @@ async def test_compacting_needs_no_capability():
     hub = Hub([])
     await NodeOperations(hub, "n1").compact_memory(True, compact=True)
     assert hub.sent
+
+
+async def test_facts_that_arrived_empty_are_an_agent_that_lists_nothing():
+    # Received, and listing no capabilities: an older agent, not an unknown one.
+    hub = Hub([])
+    hub._connection = SimpleNamespace(facts=pb.NodeFacts(), facts_received=True)
+    result = await NodeOperations(hub, "n1").compact_memory(True, compact=False)
+    assert hub.sent == [] and "update the agent" in result.detail

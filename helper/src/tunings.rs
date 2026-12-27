@@ -153,7 +153,9 @@ impl Captured {
 }
 
 /// [`run_bounded`] with the named variables and nothing else in the
-/// environment (a script that finds its own tools through `PATH`).
+/// environment (a script that finds its own tools through `PATH`). Its output
+/// is returned, so it is read as a whole or not at all: output cut short is an
+/// error. A command whose output is not read uses [`run_bounded_do_env`].
 pub(crate) fn run_bounded_env(
     program: &Path,
     args: &[&str],
@@ -167,6 +169,38 @@ pub(crate) fn run_bounded_env(
     } else {
         Err(format!("{label} failed: {}", out.stderr_note()))
     }
+}
+
+/// [`run_bounded_env`] for a command whose output nobody reads (a `restart`, a
+/// `set-ntp`): its success is its exit status, so a descendant that kept the
+/// pipe open past the grace does not turn a success into an error. The cut-short
+/// output is noted on stderr, where the journal has it.
+pub(crate) fn run_bounded_do_env(
+    program: &Path,
+    args: &[&str],
+    limit: Duration,
+    vars: &[(&str, &str)],
+) -> Result<(), String> {
+    let out = run_captured(program, args, limit, vars)?;
+    let label = format!("{} {}", program.display(), args.join(" "));
+    if !out.success {
+        return Err(format!(
+            "{label} failed ({}): {}",
+            out.ended,
+            out.stderr_note()
+        ));
+    }
+    if out.truncated {
+        eprintln!(
+            "spark-pulse-helper: {label}: its output was cut short (a child kept the pipe open)"
+        );
+    }
+    Ok(())
+}
+
+/// [`run_bounded_do_env`] with an empty environment.
+pub(crate) fn run_bounded_do(program: &Path, args: &[&str], limit: Duration) -> Result<(), String> {
+    run_bounded_do_env(program, args, limit, &[])
 }
 
 /// Run a child to the end or to `limit` (cut to the action's remaining time):
@@ -295,13 +329,13 @@ fn run_step(
     match *program {
         "/usr/bin/systemctl" => {
             need_systemctl(env)?;
-            run_bounded(&env.systemctl, args, remaining(deadline)?)?;
+            run_bounded_do(&env.systemctl, args, remaining(deadline)?)?;
         }
         "/usr/sbin/sysctl" => {
             if !env.sysctl.exists() {
                 return Err(format!("{NO_SYSCTL}{}", env.sysctl.display()));
             }
-            run_bounded(&env.sysctl, args, remaining(deadline)?)?;
+            run_bounded_do(&env.sysctl, args, remaining(deadline)?)?;
         }
         "/usr/bin/tee" => {
             let [target] = args else {
@@ -672,7 +706,7 @@ impl Action for SetTimeSync {
         let deadline = std::time::Instant::now() + budget(2);
         let step = format!("timedatectl set-ntp {word}");
         let first = remaining(deadline).map_err(failed)?.min(STEP_TIMEOUT);
-        run_bounded(&env.timedatectl, &["set-ntp", word], first)
+        run_bounded_do(&env.timedatectl, &["set-ntp", word], first)
             .map_err(|why| failed(format!("{step}: {why}")))?;
         let partial =
             |why: String| failed(format!("partial: reading NTP back: {why}; ran: [{step}]"));
@@ -1024,6 +1058,13 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("cut short"), "{error}");
+        // A command whose output nobody reads keeps its success.
+        assert!(run_bounded_do(
+            Path::new("/bin/sh"),
+            &["-c", "sleep 5 & echo hi"],
+            Duration::from_secs(5)
+        )
+        .is_ok());
     }
 
     #[test]

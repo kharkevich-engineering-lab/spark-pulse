@@ -122,7 +122,7 @@ class NodeOperations:
             if connection is None:
                 return True
             facts = connection.facts
-            if not hasattr(facts, "ByteSize") or facts.ByteSize():
+            if getattr(connection, "facts_received", True):
                 return capability in list(getattr(facts, "capabilities", None) or [])
             if time.monotonic() >= deadline:
                 return None

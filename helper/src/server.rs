@@ -235,11 +235,34 @@ pub fn reply_failure(id: u64, kind: FailureKind, detail: impl Into<String>) -> H
 /// timeout, so a stuck one cannot keep a stale process forever) rather than
 /// cutting them off.
 fn exit_when_idle(actions: Arc<AtomicUsize>, draining: Arc<std::sync::atomic::AtomicBool>) {
-    draining.store(true, Ordering::SeqCst);
+    begin_drain(&draining, idle_cap() + DRAIN_SLACK);
     crate::vital(move || {
         std::thread::sleep(Duration::from_millis(500));
         wait_idle(&actions, 0, idle_cap());
         std::process::exit(0);
+    });
+}
+
+/// What a drain is given beyond the wait for the actions in flight to end its
+/// own restart in.
+pub(crate) const DRAIN_SLACK: Duration = Duration::from_secs(60);
+
+/// Stop admitting new actions, for at most `limit`. Both ways out of a restart
+/// end the process (a clean exit after the wait, an abort on a panic), so the
+/// flag normally dies with it; the limit is for the one that does not, a restart
+/// that was abandoned and left alive: the helper then takes actions again
+/// instead of refusing everything for good.
+pub(crate) fn begin_drain(draining: &Arc<std::sync::atomic::AtomicBool>, limit: Duration) {
+    draining.store(true, Ordering::SeqCst);
+    let flag = draining.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(limit);
+        if flag.swap(false, Ordering::SeqCst) {
+            eprintln!(
+                "spark-pulse-helper: the restart did not happen within {}s; taking actions again",
+                limit.as_secs()
+            );
+        }
     });
 }
 
@@ -776,4 +799,21 @@ fn write_frame(stream: &mut UnixStream, reply: &HelperReply) -> std::io::Result<
     stream.write_all(&(body.len() as u32).to_be_bytes())?;
     stream.write_all(&body)?;
     stream.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drain_that_is_never_followed_by_a_restart_ends_by_itself() {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        begin_drain(&flag, Duration::from_millis(150));
+        assert!(flag.load(Ordering::SeqCst), "draining from the start");
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(
+            !flag.load(Ordering::SeqCst),
+            "the helper takes actions again"
+        );
+    }
 }
