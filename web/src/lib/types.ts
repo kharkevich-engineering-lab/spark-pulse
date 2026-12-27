@@ -158,6 +158,8 @@ export interface Deployment {
   started_at: string | null;
   /** When readiness was observed: `running` means this is set. */
   ready_at?: string | null;
+  /** When the liveness loop last looked at this run; null when it has not yet. */
+  liveness_checked_at?: string | null;
   stopped_at: string | null;
   error_message: string | null;
   launch_command?: string;
@@ -772,17 +774,101 @@ export interface EnvironmentReport {
   image_registry?: { available?: boolean; reason?: string; host?: string; host_default?: string; host_warning?: string; mode?: string; address?: string; port?: number; upstream?: string };
 }
 
+/** Whether a figure is better higher or lower, as the server declares it. */
+export type FigureDirection = "higher" | "lower" | "neutral";
+
+/** One measured figure: its unit, and which way is better. Declared on the
+ *  server (`benchmark_figures.METRICS`) and used as sent. */
+export interface BenchmarkFigure {
+  key: string;
+  value: number;
+  unit: string;
+  direction: FigureDirection;
+  group: "speed" | "wait" | "quality" | "node";
+  /** For the best total speed: how many users it came at. */
+  users?: number;
+}
+
+export interface BenchmarkHeadline extends BenchmarkFigure {
+  /** The figures that go beside it in a sentence. */
+  beside: BenchmarkFigure[];
+  /** What it was read at: `users`, `context_tokens`, a picture's `size`. */
+  condition: Record<string, unknown>;
+}
+
+/** How a benchmark's headline moved from the previous one of the same setup. */
+export interface BenchmarkChange {
+  previous_id: string;
+  previous_at: string;
+  key: string;
+  group: string;
+  percent: number;
+  verdict: "better" | "worse" | "same" | "neutral";
+}
+
+export interface BenchmarkTestRow {
+  users: number;
+  context_tokens: number;
+  reply_tokens: number | null;
+  prefill_tps: number | null;
+  total_tps: number | null;
+  peak_tps: number | null;
+  first_token_seconds: number | null;
+}
+
+/** What the server decides about a benchmark, so every reader says the same. */
+export interface BenchmarkView {
+  kind: string;
+  /** Measuring; failed (with `reason`); measured nothing; or measured. */
+  state: "measuring" | "failed" | "nothing" | "measured";
+  engine: string | null;
+  nodes: number | null;
+  model: string | null;
+  headline: BenchmarkHeadline | null;
+  figures: BenchmarkFigure[];
+  change: BenchmarkChange | null;
+  reason: string | null;
+  progress: { done: number; total: number } | null;
+  /** Only on one benchmark read alone. */
+  settings?: Record<string, unknown>;
+  series?: {
+    by_users?: { users: number; total_tps: number; per_user_tps: number }[];
+    by_context?: { context_tokens: number; first_token_seconds: number }[];
+  };
+  tests?: BenchmarkTestRow[];
+}
+
 export interface BenchmarkResult {
   benchmark_id: string;
   deployment_id: string;
   recipe_id: string;
   recipe_name: string;
-  baseline_id: string | null;
   status: "running" | "completed" | "error";
   started_at: string;
   completed_at: string | null;
   params: Record<string, unknown>;
   results: Record<string, unknown> | null;
+  view: BenchmarkView;
+}
+
+/** The figures of benchmarks of one kind, side by side against a base. */
+export interface BenchmarkComparison {
+  kind: string;
+  base: string;
+  run_ids: string[];
+  runs: Record<string, BenchmarkResult>;
+  groups: {
+    group: BenchmarkFigure["group"];
+    figures: {
+      key: string;
+      unit: string;
+      direction: FigureDirection;
+      group: string;
+      values: Record<string, { value: number | null; percent: number | null; verdict: BenchmarkChange["verdict"] | null }>;
+    }[];
+  }[];
+  /** What the runs asked for differently, the engine and node count included. */
+  settings_diff: { key: string; values: Record<string, unknown> }[];
 }
 
 // ── OCI Registry Types ───────────────────────────────────────────────────────

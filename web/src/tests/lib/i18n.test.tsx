@@ -62,13 +62,20 @@ describe("the dictionaries", () => {
     // The Library's two sections and a held item's state: Catalogue, Sources
     // and Local are the same words in French.
     // "Questions / min" is written the same in French.
-    "benchmarking.colQuestionsPerMinute",
     // A recipe's kind: "Transcription" is the same word in French.
     "serves.transcription",
     "benchmarking.kind.transcription",
     "benchmarking.transcriptions",
     "benchmarking.phrases",
     "benchmarking.api",
+    // The page title, its count, "Back" and the sound-on-a-unit labels are the same words in French.
+    "benchmarking.title",
+    "benchmarking.count",
+    "benchmarking.back",
+    "benchmarking.chartContextUnit",
+    "benchmarking.setting.api",
+    "benchmarking.setting.response_format",
+    "benchmarking.setting.instrumental",
     "library.catalogue",
     "library.sources",
     "library.state.local",

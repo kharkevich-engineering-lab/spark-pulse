@@ -109,7 +109,7 @@ Applying a mod is not an endpoint: a recipe names its mods and they are copied i
 
 ## Benchmarks
 
-`GET/POST /api/benchmarks`, `GET/DELETE /api/benchmarks/{id}`, `GET /api/benchmarks/latest-by-recipe`, `GET /api/benchmarks/recipe/{recipe_id}` (and `/latest`), `POST /api/benchmarks/compare`. A chat run is driven by llama-benchy; other kinds are timed over their own API. A start answers `409` with benchmarking off, or for a kind with no driver.
+`GET/POST /api/benchmarks`, `GET/DELETE /api/benchmarks/{id}`, `GET /api/benchmarks/latest-by-recipe`, `GET /api/benchmarks/recipe/{recipe_id}` (and `/latest`), `POST /api/benchmarks/compare`. Every read carries a `view` the server derived from the record: its kind, state (`measuring`, `failed`, `nothing`, `measured`), headline at a stated condition, figures with their unit and which way is better, and the change against the previous benchmark of the same setup; `GET /api/benchmarks/{id}` adds the settings, the series for charts and every test. `POST /api/benchmarks/compare` takes `run_ids` and an optional `base_id` and answers figures grouped, with the percent and a better/worse/same/neutral verdict for each, and what the settings differed in; `409` for different kinds or one that measured nothing. A chat run is driven by llama-benchy; other kinds are timed over their own API. A start answers `409` with benchmarking off, or for a kind with no driver.
 
 ## Settings, config and health
 

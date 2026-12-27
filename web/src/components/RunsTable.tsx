@@ -14,7 +14,7 @@ import { IconButton, StatusBadge, Th, isSettling, useSort } from "@/ui";
 import { isLiveRun } from "@/hooks/useDeployments";
 import { Square, Trash2, X } from "lucide-react";
 import ServesChip from "./ServesChip";
-import { mediaFigure, metric, placement, secondsBetween } from "./RunRow";
+import { benchmarkReading, placement, secondsBetween } from "./RunRow";
 import type { BenchmarkResult, Deployment } from "@/lib/types";
 import type { PullProgress } from "@/lib/operations";
 
@@ -47,10 +47,7 @@ export function teardownIcon(run: Deployment) {
 
 export function throughputOf(benchmark: BenchmarkResult | undefined, t: T): string {
   if (benchmark?.status === "running") return t("runs.benchmarkMeasuring");
-  const media = mediaFigure(benchmark, t);
-  if (media) return media;
-  const value = metric(benchmark, "throughput");
-  return value != null ? `${value.toFixed(1)} tok/s` : "—";
+  return benchmarkReading(benchmark) ?? "—";
 }
 
 /** Where a run's own page is. */

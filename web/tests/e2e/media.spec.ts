@@ -3,7 +3,7 @@
  * Every other spec deploys a chat model, so none of what a recipe's `serves`
  * changes was looked at in a browser: the deploy form that hides the
  * language-model knobs, the benchmark launcher that asks for a picture's size
- * rather than a prompt length, and a Summary with a table for each kind. The
+ * rather than a prompt length, and a Benchmarks list that says each kind in its own words. The
  * simulation serves all four — `vllm-omni` claims image and video, `vllm`
  * claims embedding — but ships no recipe for them, so the suite writes its
  * own through the custom-recipe API and removes them again.
@@ -116,17 +116,14 @@ async function measure(
   return record.results;
 }
 
-/** One summary row, whichever shape the width draws: a table row at 900px
- *  and over, a card under it. */
-function summaryRow(page: Page, key: string): Locator {
-  return page.locator(
-    `[data-testid="summary-row-${key}"]:visible, [data-testid="summary-card-${key}"]:visible`,
-  );
+/** The list row of a recipe's benchmark, optionally the one on a given engine. */
+function benchmarkRow(page: Page, name: string, engine?: string): Locator {
+  const rows = page.getByTestId(/^benchmark-(?!list)/).filter({ hasText: name });
+  return (engine ? rows.filter({ hasText: engine }) : rows).first();
 }
 
-async function openSummary(page: Page): Promise<void> {
+async function openList(page: Page): Promise<void> {
   await gotoPage(page, "/benchmarking");
-  await page.getByRole("tab", { name: /^Summary/ }).click();
 }
 
 test.describe.configure({ mode: "serial" });
@@ -276,7 +273,7 @@ test("benchmarks a picture run from the run, asking for what a picture has", asy
   measured.push(...benchmarks.map((b) => b.benchmark_id));
   await page.reload();
   const detail = page.getByTestId(`run-detail-${id}`);
-  await expect(detail.getByText(/^\d+\.\d s \/ picture$/)).toBeVisible();
+  await expect(detail).toContainText(/Last benchmark\s*\d+(\.\d+)? s/);
   await expect(detail.getByText(/tok\/s/)).toHaveCount(0);
   await expectNoCrash(page);
 });
@@ -336,7 +333,7 @@ test("asks a clip run for its length and an embedding run for its batches", asyn
   await expectNoCrash(page);
 });
 
-test("gives each kind its own summary table, and a recipe a row per engine", async ({
+test("says each kind's result in its own words, and a recipe a row per engine", async ({
   page,
   request,
 }) => {
@@ -352,6 +349,8 @@ test("gives each kind its own summary table, and a recipe a row per engine", asy
   await purgeRuns(request);
   expect(onVllm.engine).toBe("vllm");
   expect(onSglang.engine).toBe("sglang");
+  expect(clip.settings).toEqual({ seconds: 3 });
+  expect(embedding.dimensions).toBeGreaterThan(0);
 
   // The newest result of a recipe keeps the recipe's id as its key; another
   // engine's newest is keyed by recipe and engine.
@@ -362,68 +361,34 @@ test("gives each kind its own summary table, and a recipe a row per engine", asy
   expect(latest[CHAT.id].results.engine).toBe("sglang");
   expect(latest[`${CHAT.id}@vllm`].results.engine).toBe("vllm");
 
-  await openSummary(page);
-  const desktop = await page.getByTestId("summary-table").isVisible();
+  await openList(page);
 
-  // One table per kind, each with the columns of that kind and no other's.
-  if (desktop) {
-    const headers = (kind: string) =>
-      page.getByTestId(`summary-${kind}`).getByRole("columnheader").allInnerTexts();
-    const upper = (labels: string[]) => labels.map((l) => l.toUpperCase());
-    const host = ["PEAK NODE MEMORY", "PEAK GPU MEMORY", "GPU BUSY", "GPU POWER"];
-    expect(upper(await headers("chat"))).toEqual(
-      expect.arrayContaining(["THROUGHPUT", "PRE-FILL SPEED", "GPU ENERGY / RUN", ...host]),
-    );
-    expect(upper(await headers("image"))).toEqual(
-      expect.arrayContaining(["PER PICTURE", "SIZE", "STEPS", "MEGAPIXELS / S", "PER STEP", ...host]),
-    );
-    expect(upper(await headers("video"))).toEqual(
-      expect.arrayContaining(["PER CLIP", "CLIP LENGTH", "SIZE", "FRAMES / S", ...host]),
-    );
-    expect(upper(await headers("embedding"))).toEqual(
-      expect.arrayContaining(["TEXTS / S", "TOKENS / S", "VECTOR SIZE", "GPU ENERGY / REQUEST", ...host]),
-    );
-    expect(upper(await headers("image"))).not.toContain("THROUGHPUT");
-    expect(upper(await headers("chat"))).not.toContain("PER PICTURE");
-  } else {
-    // Under 900px a row is a card that names each of its own figures.
-    await expect(summaryRow(page, EMBEDDING.id)).toContainText("Vector size");
-    await expect(summaryRow(page, EMBEDDING.id)).toContainText("Peak GPU memory");
-    await expect(summaryRow(page, PICTURE.id)).toContainText("Megapixels / s");
-    await expect(summaryRow(page, PICTURE.id)).not.toContainText("Throughput");
-  }
-
-  // A picture: what was asked for, and the speeds that follow from it.
-  const picture = summaryRow(page, PICTURE.id);
-  await expect(picture).toContainText(PICTURE.name);
+  // A picture: what one costs, with the size it was asked for. A clip, a
+  // text and a chat answer are each said in their own unit, never in tokens.
+  const picture = benchmarkRow(page, PICTURE.name);
+  await expect(picture).toContainText(/\d+(\.\d+)? s a picture/);
   await expect(picture).toContainText("1024x1024");
-  await expect(picture).toContainText(/\d\.\d s/);
+  await expect(picture).not.toContainText("tok/s");
+  await expect(benchmarkRow(page, CLIP.name)).toContainText(/\d+(\.\d+)? s a clip/);
+  await expect(benchmarkRow(page, EMBEDDING.name)).toContainText(/\d+(\.\d+)? texts a second/);
 
-  // A clip asked for in seconds names no frame size: the row shows the size
-  // and the frames the clip itself came back with, and no step count.
-  const clipRow = summaryRow(page, CLIP.id);
-  expect(clip.settings).toEqual({ seconds: 3 });
-  await expect(clipRow).toContainText(String(clip.clip_size));
-  await expect(clipRow).toContainText(`${clip.clip_frames} f`);
-  await expect(clipRow).toContainText("—");
+  // The chat recipe ran on two engines: two rows, each naming its engine and
+  // saying the speed for one user.
+  const sglang = benchmarkRow(page, CHAT.name, "sglang");
+  const vllm = benchmarkRow(page, CHAT.name, "vllm");
+  await expect(sglang).toContainText(/tok\/s for one user/);
+  await expect(vllm).toContainText(/tok\/s for one user/);
+  // A recipe with one engine is not told apart by it.
+  await expect(picture).not.toContainText("sglang");
 
-  // An embedding: texts a second and the width of the vector.
-  const embeddingRow = summaryRow(page, EMBEDDING.id);
-  await expect(embeddingRow).toContainText(String(embedding.dimensions));
-
-  // The chat recipe ran on two engines: two rows, each named by its engine.
-  const newest = summaryRow(page, CHAT.id);
-  const other = summaryRow(page, `${CHAT.id}@vllm`);
-  await expect(newest).toContainText(CHAT.name);
-  await expect(newest).toContainText("sglang");
-  await expect(other).toContainText(CHAT.name);
-  await expect(other).toContainText("vllm");
-  // A recipe with one row is not labelled with its engine.
-  await expect(picture).not.toContainText("vllm-omni");
+  // The kinds are filters now that there is more than one.
+  await page.getByRole("tab", { name: /^Pictures/ }).click();
+  await expect(benchmarkRow(page, PICTURE.name)).toBeVisible();
+  await expect(page.getByTestId(/^benchmark-(?!list)/).filter({ hasText: CHAT.name })).toHaveCount(0);
   await expectNoCrash(page);
 });
 
-test("benchmarks speech and transcription, each in its own table", async ({ page, request }) => {
+test("benchmarks speech and transcription, each in its own words", async ({ page, request }) => {
   const config = await readConfig(request);
   test.skip(!config.benchmarking_enabled, "benchmarking is off on this backend");
   test.setTimeout(120_000);
@@ -455,28 +420,13 @@ test("benchmarks speech and transcription, each in its own table", async ({ page
   expect((heard.settings as { language: string }).language).toBe("ru");
   await purgeRuns(request);
 
-  await openSummary(page);
-  const speechRow = summaryRow(page, SPEECH.id);
-  await expect(speechRow).toContainText(SPEECH.name);
-  await expect(speechRow).toContainText(/\d+ ms/);
-  const heardRow = summaryRow(page, TRANSCRIPTION.id);
-  await expect(heardRow).toContainText(TRANSCRIPTION.name);
-  await expect(heardRow).toContainText(/\d+\.\d%/);
-  if (await page.getByTestId("summary-table").isVisible()) {
-    const headers = (kind: string) =>
-      page.getByTestId(`summary-${kind}`).getByRole("columnheader").allInnerTexts();
-    const upper = (labels: string[]) => labels.map((l) => l.toUpperCase());
-    expect(upper(await headers("speech"))).toEqual(
-      expect.arrayContaining(["WORK PER AUDIO SECOND", "FIRST SOUND", "PEAK NODE MEMORY"]),
-    );
-    expect(upper(await headers("transcription"))).toEqual(
-      expect.arrayContaining(["WORK PER AUDIO SECOND", "WORD ERROR RATE", "API"]),
-    );
-  }
+  await openList(page);
+  await expect(benchmarkRow(page, SPEECH.name)).toContainText(/first sound in \d+(\.\d+)? s/);
+  await expect(benchmarkRow(page, TRANSCRIPTION.name)).toContainText(/\d+(\.\d+)?% of words wrong/);
   await expectNoCrash(page);
 });
 
-test("benchmarks music on either engine into one table, a row each", async ({ page, request }) => {
+test("benchmarks music on either engine, a row each", async ({ page, request }) => {
   const config = await readConfig(request);
   test.skip(!config.benchmarking_enabled, "benchmarking is off on this backend");
   test.setTimeout(120_000);
@@ -496,14 +446,13 @@ test("benchmarks music on either engine into one table, a row each", async ({ pa
   expect(onOmni.engine).toBe("vllm-omni");
   expect(onAce.audio_seconds).toBe(20);
 
-  await openSummary(page);
-  await expect(summaryRow(page, MUSIC.id)).toContainText("vllm-omni");
-  await expect(summaryRow(page, `${MUSIC.id}@ace-step`)).toContainText("ace-step");
-  await expect(summaryRow(page, `${MUSIC.id}@ace-step`)).toContainText("20.0 s");
+  await openList(page);
+  await expect(benchmarkRow(page, MUSIC.name, "vllm-omni")).toBeVisible();
+  await expect(benchmarkRow(page, MUSIC.name, "ace-step")).toBeVisible();
   await expectNoCrash(page);
 });
 
-test("benchmarks a decision run into a table of accuracy and calibration", async ({ page, request }) => {
+test("benchmarks a decision run into the share of questions it got right", async ({ page, request }) => {
   const config = await readConfig(request);
   test.skip(!config.benchmarking_enabled, "benchmarking is off on this backend");
   test.setTimeout(120_000);
@@ -525,17 +474,8 @@ test("benchmarks a decision run into a table of accuracy and calibration", async
   expect(results.api).toBe("systemone");
   expect(results.questions_scored).toBeGreaterThan(0);
 
-  await openSummary(page);
-  const decided = summaryRow(page, DECISION.id);
-  await expect(decided).toContainText("89.2%");
-  await expect(decided).toContainText("0.146 → 0.142");
-  // The narrow screen draws rows as cards, with no column headers.
-  if (await page.getByTestId("summary-table").isVisible()) {
-    const heads = await page.getByTestId("summary-decision").getByRole("columnheader").allInnerTexts();
-    expect(heads.map((h) => h.toUpperCase())).toEqual(
-      expect.arrayContaining(["ACCURACY", "ECE (RAW → FITTED)", "BATCH, P50", "GPU ENERGY / QUESTION"]),
-    );
-  }
+  await openList(page);
+  await expect(benchmarkRow(page, DECISION.name)).toContainText("89.2% of questions right");
   await expectNoCrash(page);
 });
 
@@ -559,12 +499,19 @@ test("refuses to compare a picture's seconds with an embedding's texts", async (
   expect(refused.status()).toBe(409);
   expect(((await refused.json()) as { detail: string }).detail).toContain("different kinds");
 
-  await gotoPage(page, "/benchmarking");
-  await expect(page.getByRole("tab", { name: /^History/ })).toBeVisible();
-  await page.getByRole("checkbox", { name: PICTURE.name }).first().check();
-  await page.getByRole("checkbox", { name: EMBEDDING.name }).first().check();
-  await page.getByRole("button", { name: "Compare selected" }).click();
-  await expect(page.getByText(/measured different kinds of work/)).toBeVisible();
-  await expect(page.getByTestId("comparison")).toHaveCount(0);
+  // Ticked on the list, they are refused in words before the page is opened.
+  await openList(page);
+  await benchmarkRow(page, PICTURE.name).getByRole("checkbox").check();
+  await benchmarkRow(page, EMBEDDING.name).getByRole("checkbox").check();
+  await expect(page.getByTestId("compare-bar")).toContainText("different kinds of work");
+  await expect(page.getByRole("button", { name: /^Compare \d/ })).toHaveCount(0);
+
+  // And a link to that comparison says the same, rather than a code.
+  await gotoPage(
+    page,
+    `/benchmarking/compare?ids=${[await ofRecipe(PICTURE), await ofRecipe(EMBEDDING)].join(",")}`,
+  );
+  await expect(page.getByText(/different kinds of work/)).toBeVisible();
+  await expect(page.getByTestId("compare-table")).toHaveCount(0);
   await expectNoCrash(page);
 });
