@@ -2,9 +2,17 @@
 
 ## What you need
 
-- A DGX Spark (or any Linux box with Docker and an NVIDIA runtime) for the real thing.
+- A machine to run models on:
+
+  | Machine | Engines published for it |
+  |---|---|
+  | DGX Spark and other GB10 machines (`linux/arm64`) | every engine in the index but the two for Macs |
+  | Linux PC or workstation with an NVIDIA GPU, Blackwell cards included (`linux/amd64`) | vLLM, SGLang, llama.cpp (their `default` builds) |
+  | Apple silicon Mac (`darwin/arm64`), [joined as a node](joining.md) | llama.cpp, MLX, and Apple's own model on macOS 27 |
+
+  A recipe written for a Spark's 128 GB of shared memory may not fit a card with less of its own.
 - Python 3.10 or newer. The dev scripts default to 3.14.
-- Docker, reachable by the user Spark Pulse runs as.
+- On Linux: Docker or Podman with the NVIDIA Container Toolkit, reachable by the user Spark Pulse runs as (not Podman 6.2.0, which cannot start a GPU engine when rootless; 6.2.1 can). A Mac needs neither.
 
 For trying it out, none of that: simulation mode runs the whole app against a simulated Spark with no Docker and no GPU.
 
