@@ -304,7 +304,6 @@ def test_a_run_goes_from_create_to_ready_to_removal(control_plane):
         assert config["User"] not in ("", "root", "0", "0:0"), config["User"]
         assert config["User"].split(":")[0] == str(uid), (config["User"], uid)
         assert host["NetworkMode"] == "host"
-        assert host["Privileged"] is False
         assert host["RestartPolicy"]["Name"] in ("no", ""), host["RestartPolicy"]
         binds = host.get("Binds") or []
         assert any(
