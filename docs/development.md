@@ -306,6 +306,19 @@ Pull-request workflows run on open, reopen and push. Editing a PR's title or bod
 
 It fails open. A path the script does not know, an empty diff, a git error, a change to `unit-tests.yml` or the script, a manual run and every PR into `main` run every job, so the release PR is always fully tested. `pre-commit` always runs. The `CI result` job runs last, always, and fails if any job failed or was cancelled (or `changes` itself failed); a job skipped on purpose passes. Require that one check, not the individual jobs.
 
+## What CI checks beyond the unit tests
+
+Four jobs run what the simulation cannot, each in its own workflow so it can be read and rerun alone.
+
+| Workflow | What it proves | Run it yourself |
+| --- | --- | --- |
+| `real-runtime.yml` | A run goes from create to ready to removal on the real control plane, the real agent and Docker, with a CPU stub engine built in the job (`tests/real_runtime/`). The agent asks for a GPU on every container, so the job puts a no-op NVIDIA hook on Docker's path. | Needs Docker and `cd agent && cargo build --release`; then `SPARK_PULSE_REAL_RUNTIME=1 pytest tests/real_runtime` after building `tests/real_runtime/stub_engine` as `spark-pulse-ci/stub-engine:ci`. |
+| `wheel.yml` | The wheel built as `scripts/release.sh` builds it installs in a clean virtualenv, boots in simulation, and starts on data the previous release left (`scripts/check-wheel.py`, `scripts/check-upgrade.py`). | `python scripts/check-wheel.py dist/*.whl`; add `--require-agents` for a release. |
+| `upgrade.yml` | The previous release's agent enrols against this control plane, an operation it lacks reads as an outdated agent, and it updates over the stream (`tests/test_previous_release_agent.py`). | Set `SPARK_PULSE_PREVIOUS_AGENT` to that release's x86_64 musl agent. |
+| `compat.yml` | Python 3.10, the real rsync, ssh, skopeo and `sudo -n -l`, and the real llama-benchy against a stub server. | `pytest tests/test_external_tools.py tests/test_benchmarking_real_tool.py`. |
+
+The type baseline and the coverage floors are described under "Type and coverage gates" below. A changed column needs a migration: `tests/test_db_schema_snapshot.py` fails until `db.MIGRATIONS`, `db.SCHEMA_VERSION` and `tests/data/schema_v<N>.json` agree.
+
 ## Build & Release
 
 ### `./scripts/build-ui.sh`
