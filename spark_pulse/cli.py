@@ -82,7 +82,7 @@ def main():
 )
 @click.option("--dry-run", is_flag=True, help="Show command without executing")
 def start(host, port, workers, env_file, control_only, dry_run):
-    """Start the Spark Manager web server."""
+    """Start the Spark Pulse web server."""
     if env_file:
         load_env(env_file)
 

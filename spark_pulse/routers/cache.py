@@ -17,11 +17,13 @@ router = APIRouter(prefix="/api/cache", tags=["cache"])
 
 @router.get("")
 def list_cache():
+    """The engine caches on every node, with their sizes."""
     return tools.cache.get_cache_status()
 
 
 @router.post("/clean")
 def clean_cache(req: dict):
+    """Empty one named cache on one node."""
     node = str(req.get("node") or "").strip()
     name = str(req.get("name") or "").strip()
     if not node:
@@ -33,6 +35,7 @@ def clean_cache(req: dict):
 
 @router.post("/clean-all")
 def clean_all(req: dict):
+    """Empty every engine cache on one node."""
     node = str(req.get("node") or "").strip()
     if not node:
         raise HTTPException(status_code=400, detail="No node specified")
