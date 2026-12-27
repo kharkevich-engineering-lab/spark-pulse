@@ -456,11 +456,75 @@ pub enum State {
     Unsupported(String),
 }
 
+/// What the guard's thread hands to the writer's: plain values, so handing
+/// one over allocates nothing.
+#[derive(Debug, Clone, Copy)]
+enum Msg {
+    Sample(Sample),
+    /// A verdict, with the wall clock (ms) it was reached at.
+    Verdict(Verdict, i64),
+}
+
+/// How many messages the hand-over holds. At 5 samples a second this is
+/// minutes of a writer that is stuck on a disk.
+const HANDOVER_CAPACITY: usize = 2048;
+/// Verdicts are rare and must not be crowded out by samples: their own ring.
+const VERDICT_CAPACITY: usize = 64;
+
+/// The only thing between the guard's thread and anything that can wait for
+/// the disk. Both rings are allocated once; handing over takes a lock for the
+/// length of a copy, and when a ring is full the oldest message goes (a gap in
+/// the record) rather than the guard waiting.
+struct Handover {
+    samples: Mutex<VecDeque<Msg>>,
+    verdicts: Mutex<VecDeque<Msg>>,
+}
+
+impl Handover {
+    fn new() -> Self {
+        Self {
+            samples: Mutex::new(VecDeque::with_capacity(HANDOVER_CAPACITY)),
+            verdicts: Mutex::new(VecDeque::with_capacity(VERDICT_CAPACITY)),
+        }
+    }
+
+    fn push(ring: &Mutex<VecDeque<Msg>>, capacity: usize, msg: Msg) {
+        let mut ring = ring.lock().unwrap_or_else(|e| e.into_inner());
+        if ring.len() >= capacity {
+            ring.pop_front();
+        }
+        ring.push_back(msg);
+    }
+
+    fn sample(&self, sample: Sample) {
+        Self::push(&self.samples, HANDOVER_CAPACITY, Msg::Sample(sample));
+    }
+
+    fn verdict(&self, verdict: Verdict, wall_ms: i64) {
+        Self::push(
+            &self.verdicts,
+            VERDICT_CAPACITY,
+            Msg::Verdict(verdict, wall_ms),
+        );
+    }
+
+    fn drain(&self) -> (Vec<Msg>, Vec<Msg>) {
+        let take = |ring: &Mutex<VecDeque<Msg>>| {
+            ring.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .drain(..)
+                .collect::<Vec<_>>()
+        };
+        (take(&self.samples), take(&self.verdicts))
+    }
+}
+
 struct Shared {
     mode: AtomicU8,
     locked: AtomicBool,
     state: Mutex<State>,
     outbox: Mutex<Vec<hp::HostEvent>>,
+    handover: Handover,
     dir: PathBuf,
 }
 
@@ -495,9 +559,16 @@ impl Guard {
             locked: AtomicBool::new(false),
             state: Mutex::new(State::Starting),
             outbox: Mutex::new(Vec::new()),
+            handover: Handover::new(),
             dir,
         });
         let theirs = Arc::clone(&shared);
+        let writer = Arc::clone(&shared);
+        // Everything that can wait for a disk or the process table is here,
+        // never on the guard's thread.
+        let _ = std::thread::Builder::new()
+            .name("memory-guard-writer".into())
+            .spawn(move || write_loop(writer));
         let spawned = std::thread::Builder::new()
             .name("memory-guard".into())
             .spawn(move || run(theirs, scope));
@@ -572,7 +643,6 @@ fn run(shared: Arc<Shared>, scope: Scope) {
             return;
         }
     };
-    let mut recorder = Recorder::new(shared.dir.join("records"));
     shared.locked.store(reader.lock(), Ordering::Relaxed);
     let mut detector = Detector::default();
     let started = Instant::now();
@@ -600,7 +670,7 @@ fn run(shared: Arc<Shared>, scope: Scope) {
         } else {
             SLOW_TICK
         };
-        recorder.push(sample);
+        shared.handover.sample(sample);
         match detector.feed(sample) {
             Verdict::Quiet => {
                 let state = if detector.is_warning() {
@@ -612,28 +682,56 @@ fn run(shared: Arc<Shared>, scope: Scope) {
             }
             Verdict::Warn(r) => {
                 set_state(&shared, State::Warning);
-                recorder.warned(t_ms);
-                let event = warn_event(&r);
-                shared
-                    .outbox
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(event);
+                shared.handover.verdict(Verdict::Warn(r), now_ms());
             }
             Verdict::Clear(r) => {
                 set_state(&shared, State::Watching);
-                shared
-                    .outbox
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(clear_event(&r));
+                shared.handover.verdict(Verdict::Clear(r), now_ms());
             }
         }
-        if let Some(name) = recorder.due(t_ms, (now_ms() / 1000) as u64) {
+    }
+}
+
+/// The writer: keeps the record, builds the events, writes the files. It may
+/// wait on a disk; nothing waits for it.
+fn write_loop(shared: Arc<Shared>) {
+    let mut recorder = Recorder::new(shared.dir.join("records"));
+    let mut latest = 0u64;
+    loop {
+        std::thread::sleep(WRITER_TICK);
+        let (samples, verdicts) = shared.handover.drain();
+        let mut events = Vec::new();
+        for msg in samples {
+            if let Msg::Sample(s) = msg {
+                latest = latest.max(s.t_ms);
+                recorder.push(s);
+            }
+        }
+        for msg in verdicts {
+            match msg {
+                Msg::Verdict(Verdict::Warn(r), wall) => {
+                    recorder.warned(latest);
+                    events.push(warn_event(&r, wall));
+                }
+                Msg::Verdict(Verdict::Clear(r), wall) => events.push(clear_event(&r, wall)),
+                _ => {}
+            }
+        }
+        if !events.is_empty() {
+            shared
+                .outbox
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(events);
+        }
+        if let Some(name) = recorder.due(latest, (now_ms() / 1000) as u64) {
             tracing::info!(record = %name, "the memory guard wrote the series around a warning");
         }
     }
 }
+
+/// How often the writer looks at what the guard handed over.
+const WRITER_TICK: Duration = Duration::from_millis(250);
 
 // ---- events -----------------------------------------------------------------
 
@@ -667,9 +765,9 @@ pub fn top_process(proc_root: &Path) -> Option<(u32, String, u64)> {
     Some((pid, comm, pages * 4096))
 }
 
-fn base_event(kind: &str, severity: u32, r: &Reading) -> hp::HostEvent {
+fn base_event(kind: &str, severity: u32, r: &Reading, wall_ms: i64) -> hp::HostEvent {
     let mut event = hp::HostEvent {
-        time_unix_ms: now_ms(),
+        time_unix_ms: wall_ms,
         source: SOURCE.into(),
         kind: kind.into(),
         severity,
@@ -686,8 +784,8 @@ fn base_event(kind: &str, severity: u32, r: &Reading) -> hp::HostEvent {
     event
 }
 
-fn warn_event(r: &Reading) -> hp::HostEvent {
-    let mut event = base_event(KIND_WARN, 2, r);
+fn warn_event(r: &Reading, wall_ms: i64) -> hp::HostEvent {
+    let mut event = base_event(KIND_WARN, 2, r, wall_ms);
     event
         .detail
         .insert("low_for_s".into(), (r.low_for_ms / 1000).to_string());
@@ -699,8 +797,8 @@ fn warn_event(r: &Reading) -> hp::HostEvent {
     event
 }
 
-fn clear_event(r: &Reading) -> hp::HostEvent {
-    base_event(KIND_CLEAR, 0, r)
+fn clear_event(r: &Reading, wall_ms: i64) -> hp::HostEvent {
+    base_event(KIND_CLEAR, 0, r, wall_ms)
 }
 
 /// The guard's events as a host-event source.
@@ -999,6 +1097,58 @@ mod tests {
             .path()
             .join(format!("warn-{}.csv", 1_000 + RECORDS_KEPT as u64 + 3))
             .exists());
+    }
+
+    #[test]
+    fn the_guard_hands_over_without_waiting_and_drops_the_oldest_when_full() {
+        let h = Handover::new();
+        for t in 0..(HANDOVER_CAPACITY as u64 + 10) {
+            h.sample(s(t, 5.0, 0.0, 0));
+        }
+        let (samples, verdicts) = h.drain();
+        assert_eq!(samples.len(), HANDOVER_CAPACITY);
+        assert!(verdicts.is_empty());
+        let Msg::Sample(first) = samples[0] else {
+            panic!("a sample")
+        };
+        assert_eq!(first.t_ms, 10_000);
+        // A verdict has a ring of its own: samples never crowd it out.
+        for t in 0..5000u64 {
+            h.sample(s(t, 5.0, 0.0, 0));
+        }
+        h.verdict(Verdict::Quiet, 1);
+        assert_eq!(h.drain().1.len(), 1);
+    }
+
+    #[test]
+    fn a_warn_reaches_the_outbox_and_the_record_from_the_writer_not_the_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = Arc::new(Shared {
+            mode: AtomicU8::new(Mode::Warn as u8),
+            locked: AtomicBool::new(false),
+            state: Mutex::new(State::Watching),
+            outbox: Mutex::new(Vec::new()),
+            handover: Handover::new(),
+            dir: dir.path().to_path_buf(),
+        });
+        let mut d = Detector::default();
+        for t in 0..40 {
+            let sample = s(t, 1.0, 30.0, 0);
+            shared.handover.sample(sample);
+            if let Verdict::Warn(r) = d.feed(sample) {
+                shared.handover.verdict(Verdict::Warn(r), 1_700_000_000_000);
+            }
+        }
+        let writer = Arc::clone(&shared);
+        std::thread::spawn(move || write_loop(writer));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shared.outbox.lock().unwrap().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let events = shared.outbox.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, KIND_WARN);
+        assert_eq!(events[0].time_unix_ms, 1_700_000_000_000);
     }
 
     #[test]

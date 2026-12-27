@@ -91,7 +91,7 @@ The control plane differences the counters every ten seconds into Gbit/s, timed 
 
 ## The memory guard
 
-A std thread of the agent (`executor/guard.rs`), not a task: the runtime's workers may be the ones that are stuck. It keeps `/proc/meminfo`, `/proc/pressure/memory` and `/proc/vmstat` open and reads them with `pread` into buffers allocated once, so a tick allocates nothing. It samples every second, and five times a second while `MemAvailable` is under 8 GiB. Only its own buffers are `mlock`ed (never the whole process); `locked` in the answer says whether that worked.
+A std thread of the agent (`executor/guard.rs`), not a task: the runtime's workers may be the ones that are stuck. It keeps `/proc/meminfo`, `/proc/pressure/memory` and `/proc/vmstat` open and reads them with `pread` into buffers allocated once, so a tick allocates nothing. It samples every second, and five times a second while `MemAvailable` is under 8 GiB. It never waits for a disk: what it reads goes through a preallocated hand-over (a full one drops its oldest sample, never blocks) to a writer thread that keeps the record, builds the events and writes the files. Only its own buffers are `mlock`ed (never the whole process); `locked` in the answer says whether that worked.
 
 | | |
 |---|---|
