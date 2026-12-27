@@ -312,6 +312,22 @@ def resolve_intent(
         if refusal:
             raise NativeRuntimeError(f"recipe '{recipe_id}' cannot run here: {refusal}")
 
+    # The recipe's own fit verdict, held to the nodes this run targets: the
+    # listing says "won't run" by memory, and the plan, the pre-flight and the
+    # deploy say the same, with the numbers, before anything is pulled. A figure
+    # that could not be had is unknown and never refuses.
+    memory = recipe_fit.memory_refusal(
+        recipe,
+        node_list,
+        model=model,
+        params=params,
+        extra_args=extra_args,
+    )
+    if memory:
+        raise NativeRuntimeError(
+            f"recipe '{recipe_id}' will not fit here by memory: {memory}"
+        )
+
     # Checked after the image is resolved, because a legacy container tag can
     # map to an older image than the engine's default variant would use — and
     # the capabilities travel with the image, so the size claim does too.

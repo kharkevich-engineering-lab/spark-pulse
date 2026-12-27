@@ -703,6 +703,8 @@
       "sudoersHint": "Installe les règles sudo du doctor, comme l'intégration par SSH.",
       "helper": "Installer l'assistant",
       "helperHint": "Ajoute l'assistant privilégié. Demande sudo sur le nœud.",
+      "boot": "Démarrer au boot (Mac uniquement)",
+      "bootHint": "Un Mac démarre l'agent sans session ouverte. Demande sudo ; tout autre nœud l'ignore.",
       "preapproved": "Admettre à l'arrivée",
       "preapprovedNeedsAuth": "Demande la connexion. Sans elle, un nœud attend l'approbation.",
       "preapprovedHint": "Saute l'approbation. À réserver à un nœud sur lequel vous allez la lancer.",

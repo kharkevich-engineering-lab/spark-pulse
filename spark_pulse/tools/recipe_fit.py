@@ -329,6 +329,100 @@ def platforms_of(addresses: list[str], needed: int = 1) -> list[FleetNode]:
     return [n for n in nodes if n.id in ids]
 
 
+#: How long a plan waits for a node's memory or a model's size before it calls
+#: the figure unknown. A listing never waits; a plan that may refuse a run does.
+PLAN_WAIT_SECONDS = 8.0
+
+#: What an operator sets to size a run themselves: the recipe's own figure was
+#: for its own context and fraction, so it is not held against theirs.
+_SIZING_PARAMS = ("gpu_memory_utilization", "gpu_mem_util", "max_model_len")
+_FRACTION_FLAGS = ("--gpu-memory-utilization", "--mem-fraction-static")
+_SIZING_FLAGS = (
+    *_FRACTION_FLAGS,
+    "--max-model-len",
+    "--context-length",
+    "--ctx-size",
+    "-c",
+)
+
+
+def _operator_sizing(
+    params: dict[str, Any] | None, extra_args: list[str] | None
+) -> tuple[bool, float | None]:
+    """Whether the caller sized the run, and the memory fraction they chose."""
+    params = params or {}
+    tokens = [str(t) for t in extra_args or []]
+    sized = any(params.get(k) not in (None, "") for k in _SIZING_PARAMS) or any(
+        t.split("=", 1)[0] in _SIZING_FLAGS for t in tokens
+    )
+    raw = next(
+        (
+            params.get(k)
+            for k in ("gpu_memory_utilization", "gpu_mem_util")
+            if params.get(k)
+        ),
+        None,
+    )
+    if raw is None:
+        found = _flag_values(tokens, _FRACTION_FLAGS)
+        raw = found[0] if found else None
+    try:
+        fraction = float(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        fraction = None
+    if fraction is not None and not 0 < fraction <= 1:
+        fraction = None
+    return sized, fraction
+
+
+def memory_refusal(
+    recipe: dict[str, Any],
+    addresses: list[str],
+    *,
+    model: str | None = None,
+    params: dict[str, Any] | None = None,
+    extra_args: list[str] | None = None,
+    wait: float = PLAN_WAIT_SECONDS,
+) -> str:
+    """Why the recipe cannot fit the nodes a plan targets by memory, or ``""``.
+
+    The listing's own verdict (:func:`memory_fit`) over the nodes this run
+    targets: a cluster recipe is judged per node, a discrete card by its VRAM
+    and a Spark by its unified pool less the host reserve, as the listing
+    does. Only ``wont_run`` refuses; ``tight`` and an unknown (a node or a
+    model that could not be sized in ``wait`` seconds) never do. A caller who
+    set the context or the memory fraction is held to the weights and the
+    fraction they chose, not to the recipe's own figure.
+    """
+    from spark_pulse import tools
+
+    needed = nodes_needed(recipe)
+    try:
+        targets = platforms_of(addresses, needed)
+        records = {n.id: n for n in tools.node_registry.admitted_nodes()}
+    except Exception:  # noqa: BLE001 — a node that cannot be listed is unknown
+        return ""
+    sized_by_operator, fraction = _operator_sizing(params, extra_args)
+    sized: list[FleetNode] = []
+    for node in targets:
+        record = records.get(node.id)
+        capacity = node_capacity(
+            node.id,
+            record.address if record is not None else "",
+            record.is_control_plane if record is not None else node.id == "control",
+            wait,
+        )
+        if capacity and fraction:
+            capacity = int(capacity * fraction)
+        sized.append(FleetNode(node.id, node.name, node.platform, capacity))
+    asked = {**recipe, "model": model} if model else recipe
+    need = recipe_need(asked, wait, estimate=sized_by_operator)
+    verdict = memory_fit(need, sized, needed)
+    if verdict is None or verdict.verdict != WONT_RUN:
+        return ""
+    return verdict.reason
+
+
 def platform_refusal(
     engine: str, variant: str, arch: Iterable[str], targets: list[FleetNode]
 ) -> str:
@@ -390,36 +484,62 @@ _pending: set[tuple[str, ...]] = set()
 _cache_lock = threading.Lock()
 
 
-def _cached(key: tuple[str, ...], gather: Callable[[], int | None]) -> int | None:
+def _cached(
+    key: tuple[str, ...], gather: Callable[[], int | None], wait: float = 0.0
+) -> int | None:
     """The cached figure for ``key``, refreshed in the background when stale.
 
     A listing must not wait on a node or the hub: the first one reads
     nothing (and the verdict stays what the platforms made it), the next
-    reads what the background gathered.
+    reads what the background gathered. A caller that acts on the answer (a
+    plan that may refuse a run) passes ``wait``: seconds to wait for the
+    gather when nothing is known yet, after which the figure is still unknown.
     """
     now = time.monotonic()
+    started: threading.Thread | None = None
     with _cache_lock:
         hit = _cache.get(key)
         fresh = hit is not None and now - hit[0] < CACHE_SECONDS
-        if fresh or key in _pending:
+        if fresh:
             return hit[1] if hit else None
-        _pending.add(key)
+        gathering = key in _pending
+        if not gathering:
+            _pending.add(key)
 
-    def work() -> None:
-        try:
-            value = gather()
-        except Exception as exc:  # noqa: BLE001 — unknown, never an error
-            logger.debug("could not gather %s: %s", key, exc)
-            value = None
+    if not gathering:
+
+        def work() -> None:
+            try:
+                value = gather()
+            except Exception as exc:  # noqa: BLE001 — unknown, never an error
+                logger.debug("could not gather %s: %s", key, exc)
+                value = None
+            with _cache_lock:
+                _cache[key] = (time.monotonic(), value)
+                _pending.discard(key)
+
+        started = threading.Thread(
+            target=work, name=f"recipe-fit-{key[0]}", daemon=True
+        )
+        started.start()
+    if wait and hit is None:
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            with _cache_lock:
+                if key not in _pending:
+                    break
+            if started is not None:
+                started.join(0.05)
+            else:
+                time.sleep(0.05)
         with _cache_lock:
-            _cache[key] = (time.monotonic(), value)
-            _pending.discard(key)
-
-    threading.Thread(target=work, name=f"recipe-fit-{key[0]}", daemon=True).start()
+            hit = _cache.get(key)
     return hit[1] if hit else None
 
 
-def node_capacity(node_id: str, address: str, is_control: bool) -> int | None:
+def node_capacity(
+    node_id: str, address: str, is_control: bool, wait: float = 0.0
+) -> int | None:
     """What a run can have of this node's memory, from its own stats (#171)."""
     from spark_pulse import tools
 
@@ -438,7 +558,8 @@ def node_capacity(node_id: str, address: str, is_control: bool) -> int | None:
 
         return max(0, memory.total_bytes - OS_RESERVE_BYTES)
 
-    return _cached(("node", node_id), gather)
+    key = ("node", node_id)
+    return _cached(key, gather, wait) if wait else _cached(key, gather)
 
 
 #: Weight files, in the order a repository is read for them: one format is
@@ -446,7 +567,9 @@ def node_capacity(node_id: str, address: str, is_control: bool) -> int | None:
 _WEIGHT_PATTERNS = (["*.safetensors"], ["*.bin"], ["*.gguf"])
 
 
-def recipe_need(recipe: dict[str, Any]) -> int | None:
+def recipe_need(
+    recipe: dict[str, Any], wait: float = 0.0, estimate: bool = False
+) -> int | None:
     """The recipe's weights plus the engine's overhead; None until known.
 
     A GGUF recipe counts only the file its ``--hf-file`` names (the engine's
@@ -463,7 +586,7 @@ def recipe_need(recipe: dict[str, Any]) -> int | None:
     the sum of its weight files said "won't run" of models that were
     running. Without the figure the estimate stands, as it did.
     """
-    stated = _stated_need(recipe)
+    stated = None if estimate else _stated_need(recipe)
     if stated:
         # A node's worth, as the plan's budget reads it; `memory_fit` splits a
         # total over the nodes a cluster recipe spans.
@@ -471,11 +594,12 @@ def recipe_need(recipe: dict[str, Any]) -> int | None:
     model = str(recipe.get("model") or "")
     if not model:
         return None
-    weights = _weights(model, _model_patterns(recipe))
+    patterns = _model_patterns(recipe)
+    weights = _weights(model, patterns, wait) if wait else _weights(model, patterns)
     return weights + RUNTIME_OVERHEAD_BYTES if weights else None
 
 
-def _weights(repo: str, patterns: list[str]) -> int | None:
+def _weights(repo: str, patterns: list[str], wait: float = 0.0) -> int | None:
     """The bytes of a repository's weight files the hub lists; None until known.
 
     ``patterns`` narrows the repository to the files a run takes (an engine's
@@ -494,7 +618,8 @@ def _weights(repo: str, patterns: list[str]) -> int | None:
                 return int(size)
         return None
 
-    return _cached(("weights", repo, *patterns), gather)
+    key = ("weights", repo, *patterns)
+    return _cached(key, gather, wait) if wait else _cached(key, gather)
 
 
 # ── Disk size: what a run downloads ─────────────────────────────────────────

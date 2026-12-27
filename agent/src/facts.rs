@@ -1228,6 +1228,7 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
             .unwrap_or_default(),
         rolled_back_version: rolled.map(|f| f.version).unwrap_or_default(),
         cdi_devices: cdi_devices(),
+        nofile_hard: nofile_hard(),
         platform: platform(),
         home: crate::executor::cache::home_dir()
             .map(|home| home.to_string_lossy().to_string())
@@ -1242,6 +1243,20 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
         // Set by the executor, which owns the cached helper status (#249).
         helper_units: Vec::new(),
     }
+}
+
+/// The agent's own hard limit on open files, `None` when it is unlimited or
+/// cannot be read. What a rootless runtime can give a container at most.
+pub fn nofile_hard() -> Option<u64> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes only into the struct passed to it.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return None;
+    }
+    (limit.rlim_max != libc::RLIM_INFINITY).then_some(limit.rlim_max as u64)
 }
 
 /// How many NVIDIA GPUs the driver reports.

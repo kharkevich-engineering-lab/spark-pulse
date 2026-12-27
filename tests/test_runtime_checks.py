@@ -240,6 +240,30 @@ def _podman_fields(**over):
     return {**fields, **over}
 
 
+def test_rootless_podman_6_2_0_is_broken_for_a_gpu_engine_and_says_to_upgrade():
+    host = simulated.host_for(profiles.WORKSTATION)
+    host.podman_version = "6.2.0"
+    daemon = by_check(diagnose(host, "desk"))["podman-daemon"]
+    assert daemon.status == "broken"
+    assert "6.2.1 or later" in daemon.remedy
+    assert "cannot start" in daemon.detail
+
+    report = run(
+        probes={
+            CONTROL.id: Probe(CONTROL.address, **_podman_fields(podman_version="6.2.0"))
+        }
+    )
+    assert check_of(report, preflight.CHECK_DOCKER)["status"] == STATUS_FAIL
+    assert report["verdict"] == "blocked"
+
+
+@pytest.mark.parametrize(
+    "version,rootless", [("6.2.1", True), ("6.1.9", True), ("6.2.0", False)]
+)
+def test_only_rootless_6_2_0_is_named(version, rootless):
+    assert not runtime_report.podman_cannot_start_gpu(version, rootless)
+
+
 def test_the_hubs_wait_covers_the_agents_worst_case_and_the_budgets_have_not_drifted():
     from pathlib import Path
     import re

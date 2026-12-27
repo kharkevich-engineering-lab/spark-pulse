@@ -1693,6 +1693,9 @@ export interface JoinTokenRequest {
   sudoers: boolean;
   /** Add `--helper`: install the privileged helper (needs sudo on the node). */
   helper: boolean;
+  /** Start the agent at boot. The command carries `--boot` only to a Mac; a
+   *  Linux node ignores the choice, because lingering already starts it. */
+  boot: boolean;
 }
 
 /** A join token and the command that carries it. The token is in `command`

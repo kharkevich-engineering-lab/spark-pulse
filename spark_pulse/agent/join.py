@@ -387,6 +387,7 @@ def join_command(
     binaries: dict[str, str],
     sudoers: bool = False,
     helper: bool = False,
+    boot: bool = False,
 ) -> str:
     """The one line an operator pastes on the new node.
 
@@ -399,6 +400,11 @@ def join_command(
     beside the command) at the prompt, with no echo. The binary and the bundle it
     then fetches are pinned by hashes written into the command itself, so nothing
     the node downloads over plain HTTP is trusted by anything else.
+
+    ``boot`` asks a Mac to start the agent at boot, with nobody logged in. The
+    agent refuses the flag on Linux, so the command carries it only where the
+    shell says it is on a Mac (``uname -s``), the same question that picks the
+    binary.
     """
     base = web_url.rstrip("/")
     parsed = urlsplit(base)
@@ -421,6 +427,11 @@ def join_command(
     parts = [
         pick,
         _WORKDIR,
+        *(
+            ['if [ "$(uname -s)" = Darwin ]; then F=--boot; else F=; fi']
+            if boot
+            else []
+        ),
         f'curl -fsSL --retry 5 --retry-delay 2 "{base}/agent/bin?platform=$T"'
         " -o spark-pulse-agent",
         # An older macOS has no ``sha256sum``; every macOS has ``shasum``.
@@ -436,6 +447,7 @@ def join_command(
             + (f" --bundle-sha256 {shlex.quote(hashes)}" if hashes else "")
             + (" --sudoers nmcli,memory,tuning" if sudoers else "")
             + (" --helper" if helper else "")
+            + (" $F" if boot else "")
             + " --token-stdin"
         ),
     ]

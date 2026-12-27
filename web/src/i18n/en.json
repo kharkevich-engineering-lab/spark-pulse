@@ -703,6 +703,8 @@
       "sudoersHint": "Installs the sudo rules the doctor needs, as onboarding over SSH does.",
       "helper": "Install the helper",
       "helperHint": "Adds the privileged helper. Asks for sudo on the node.",
+      "boot": "Start at boot (Mac only)",
+      "bootHint": "A Mac starts the agent with nobody logged in. Asks for sudo there; any other node ignores it.",
       "preapproved": "Admit on arrival",
       "preapprovedNeedsAuth": "Needs sign-in. With it off, a node waits for approval.",
       "preapprovedHint": "Skips approval. Use it only for a node you are about to run this on.",
