@@ -677,7 +677,7 @@ class TestBenchmarkingOff:
             resp = app_client.post("/api/benchmarks", json={"deployment_id": "dep-1"})
 
         assert resp.status_code == 409
-        assert "Settings → Features" in resp.json()["detail"]
+        assert "Settings → General" in resp.json()["detail"]
         create.assert_not_called()
 
 

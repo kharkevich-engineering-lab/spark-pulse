@@ -255,7 +255,13 @@ TOOLS: list[Tool] = [
         "Change settings",
         "Change editable settings. `changes` is a partial settings object with "
         'the keys get_settings reports as editable, e.g. {"benchmarking_enabled": '
-        'true} or {"memory": {"compact_before_launch": true}}. Anything '
+        'true} or {"memory": {"compact_before_launch": true}}. A nested block '
+        "(docker, memory, mod, doctor, models, image_registry) is merged onto "
+        "what is stored: only the keys you give are written, the rest stay. "
+        "Lists are replaced whole and null is a value (no limit), never a "
+        "removal. To go back to the default, name the keys in `unset`, e.g. "
+        '{"unset": ["docker.memory_limit_gb"]}: the stored key is removed and '
+        "the packaged default (or the engine's own) applies again. Anything "
         "outside the allowlist is refused",
         "PUT",
         "/settings",

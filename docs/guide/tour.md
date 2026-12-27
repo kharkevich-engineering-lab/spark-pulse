@@ -6,7 +6,7 @@ Every screenshot here comes out of simulation mode, captured by `web/scripts/cap
 
 A sidebar on the left, in three sections: **Operate** (Overview, Runs, Benchmarks when `benchmarking_enabled` is on, Nodes), **Library** (Recipes, Models, Engines, Mods) and **System** (Settings). An entry is marked for every route it covers, so `/monitoring` marks Nodes. From 900px to 1199px the sidebar is a 64px rail of icons, each keeping its name as a tooltip. Who is signed in, and the way out, sit at its foot when auth is on.
 
-The page header is the top bar: the title, a short description, the search box and the page's own actions. The search box is the command palette (⌘K on a Mac, Ctrl K elsewhere): it deploys a recipe, finds a run, a node or a model, and jumps to a page. Theme and language are in Settings → Preferences.
+The page header is the top bar: the title, a short description, the search box and the page's own actions. The search box is the command palette (⌘K on a Mac, Ctrl K elsewhere): it deploys a recipe, finds a run, a node or a model, and jumps to a page. Theme and language are in Settings → General.
 
 Under 900px the sidebar folds into a menu button. The menu opens beneath the bar, closes on Escape or on a choice, and the page header stays in the page.
 

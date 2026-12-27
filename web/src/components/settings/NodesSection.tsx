@@ -58,7 +58,7 @@ function RegistryHostRow() {
           value={host}
           onChange={(e) => set(["image_registry", "host"], e.target.value)}
         >
-          <option value="">{t("settings.registryHostDefault", { host: report?.host_default ?? "control" })}</option>
+          <option value="">{report?.host_default === "off" ? t("settings.registryHostDefaultOff") : t("settings.registryHostDefault")}</option>
           <option value="control">{t("settings.registryHostControl")}</option>
           <option value="off">{t("settings.registryHostOff")}</option>
           {peers.map((n) => (

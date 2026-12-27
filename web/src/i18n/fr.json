@@ -875,7 +875,8 @@
     "heading": "Paramètres",
     "discard": "Annuler les modifications",
     "more": "En savoir plus",
-    "registryHostDefault": "Par défaut ({host})",
+    "registryHostDefault": "Ce plan de contrôle (par défaut)",
+    "registryHostDefaultOff": "Désactivé, télécharger depuis l'amont (par défaut)",
     "registryHostControl": "Ce plan de contrôle",
     "registryHostOff": "Désactivé, tirer depuis la source",
     "registryHostUnknown": "{id} (nœud non enregistré)",
@@ -2201,7 +2202,7 @@
       },
       "compact": {
         "name": "Compacter la mémoire avant un démarrage",
-        "help": "Vide les caches et compacte la mémoire de chaque nœud inactif d'abord. Demande la règle sudoers de l'agent."
+        "help": "Vide les caches et compacte la mémoire de chaque nœud inactif d'abord. Le helper s'en charge quand il est installé sur le nœud ; sinon il faut la règle sudo de l'agent."
       },
       "mod_policy": {
         "name": "Mods qui téléchargent depuis le réseau",
@@ -2237,7 +2238,7 @@
       },
       "pull_stall": {
         "name": "Délai de blocage d'un téléchargement d'image",
-        "help": "Un téléchargement sans progrès pendant ce temps est abandonné. Mesuré depuis le dernier octet, pas depuis le début."
+        "help": "Un téléchargement sans progrès pendant ce temps est abandonné. Mesuré depuis le dernier octet, pas depuis le début. 0 le désactive."
       },
       "lazy_nccl": {
         "name": "Communicateurs NCCL paresseux",
@@ -2297,7 +2298,7 @@
       },
       "control_agent": {
         "name": "Agent de contrôle",
-        "help": "auto lance un agent pour cette machine ; off est un déploiement de contrôle seul, sans nœud propre."
+        "help": "Si cette machine est un nœud à part entière."
       },
       "environment": {
         "name": "Fixé par l'environnement",
@@ -2369,6 +2370,8 @@
     },
     "refused": "Non enregistré : un réglage a été refusé.",
     "leaveTitle": "Quitter sans enregistrer ?",
+    "controlAgentAuto": "Cette machine fait aussi tourner des modèles.",
+    "controlAgentOff": "Contrôle seul : aucun modèle ne tourne sur cette machine.",
     "leaveBody": {
       "one": "{count} modification de cette page n'est pas enregistrée et sera perdue.",
       "other": "{count} modifications de cette page ne sont pas enregistrées et seront perdues."

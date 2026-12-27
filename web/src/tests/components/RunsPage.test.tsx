@@ -281,7 +281,7 @@ describe("RunsPage tabs", () => {
     expect(notice).toHaveTextContent("Benchmarking is off");
     expect(within(notice).getByRole("link", { name: "Turn it on in Settings → General" })).toHaveAttribute(
       "href",
-      "/settings#features",
+      "/settings#general",
     );
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByRole("button", { name: /Start|Run/ })).toBeDisabled();

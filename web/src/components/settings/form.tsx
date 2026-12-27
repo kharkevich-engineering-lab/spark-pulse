@@ -44,7 +44,7 @@ export interface SettingsFormValue {
   epoch: number;
   /** The Hugging Face token as typed and not yet saved. It lives here, not in
    *  its row, so it survives a trip to another section. */
-  token: { value: string; set: (next: string) => void };
+  token: { value: string; set: (next: string) => void; savedCount: number };
 }
 
 export const SettingsFormContext = createContext<SettingsFormValue | null>(null);

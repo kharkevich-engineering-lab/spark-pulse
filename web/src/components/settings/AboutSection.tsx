@@ -41,7 +41,7 @@ export default function AboutSection() {
       )}
       {ids.includes("control_agent") && env.control_agent && (
         <FactView id="control_agent" decides="control_agent">
-          <Code>{env.control_agent}</Code>
+          <span>{env.control_agent === "off" ? t("settingsForm.controlAgentOff") : t("settingsForm.controlAgentAuto")}</span>
         </FactView>
       )}
       {ids.includes("environment") && (

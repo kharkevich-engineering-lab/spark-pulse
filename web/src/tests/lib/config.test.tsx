@@ -24,7 +24,6 @@ const SERVED = {
   mcp_enabled: false,
   benchmarking_enabled: true,
   simulation_mode: false,
-  runtime: "native",
 };
 
 const fetchMock = () => globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
@@ -72,7 +71,6 @@ describe("loadConfig", () => {
 
     const config = await loadConfig();
     expect(config.auth_enabled).toBe(false);
-    expect(config.runtime).toBe("native");
   });
 
   it("falls back to defaults when the request never completes", async () => {
@@ -96,7 +94,6 @@ describe("getConfig", () => {
   // rather than a null they would each have to guard.
   it("answers with defaults before anything has been loaded", async () => {
     const { getConfig } = await freshConfig();
-    expect(getConfig().runtime).toBe("native");
     expect(getConfig().benchmarking_enabled).toBe(false);
   });
 
@@ -131,7 +128,7 @@ describe("ConfigProvider", () => {
     return (
       <div>
         <span data-testid="loaded">{String(configLoaded)}</span>
-        <span data-testid="runtime">{config ? config.runtime : "—"}</span>
+        <span data-testid="auth">{config ? String(config.auth_enabled) : "—"}</span>
       </div>
     );
   }
@@ -148,7 +145,7 @@ describe("ConfigProvider", () => {
 
     expect(screen.getByTestId("loaded")).toHaveTextContent("false");
     await waitFor(() => expect(screen.getByTestId("loaded")).toHaveTextContent("true"));
-    expect(screen.getByTestId("runtime")).toHaveTextContent("native");
+    expect(screen.getByTestId("auth")).toHaveTextContent("true");
   });
 
   // Nothing renders config-dependent UI until `configLoaded` is true, so a
@@ -190,7 +187,7 @@ describe("ConfigProvider", () => {
   it("gives a consumer outside the provider a null config rather than throwing", async () => {
     const { useConfig } = await freshConfig();
     render(<Probe useConfig={useConfig} />);
-    expect(screen.getByTestId("runtime")).toHaveTextContent("—");
+    expect(screen.getByTestId("auth")).toHaveTextContent("—");
     expect(screen.getByTestId("loaded")).toHaveTextContent("false");
   });
 });

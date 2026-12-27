@@ -643,7 +643,7 @@ export interface RecipeFormRef {
 }
 
 /** The editable part of the settings, which is also the shape of their defaults. */
-export type SettingsDefaults = Partial<Omit<Settings, "env_managed" | "env_fixed" | "defaults" | "environment" | "cluster" | "runtime">>;
+export type SettingsDefaults = Partial<Omit<Settings, "env_managed" | "env_fixed" | "defaults" | "environment" | "cluster">>;
 
 export interface Settings {
   default_port_range_start: number;
@@ -652,7 +652,6 @@ export interface Settings {
   agent_auto_update?: boolean;
   job_retention_days: number;
   benchmarking_enabled: boolean;
-  runtime?: string;
   deploy_ready_timeout_seconds?: number;
   default_engine?: string;
   engine_indexes?: string[];
@@ -767,7 +766,6 @@ export interface EnvironmentReport {
   mcp_path: string;
   /** `auto` runs an agent for this machine; `off` is a control-only deployment. */
   control_agent?: "auto" | "off";
-  thread_pool_size: number;
   /** The installed version of the control plane. */
   version?: string;
   /** The settings file, with the home directory shortened to `~`. */

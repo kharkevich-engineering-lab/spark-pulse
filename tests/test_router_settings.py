@@ -53,7 +53,6 @@ class TestGetSettings:
             "webui_port",
             "agent_auto_update",
             "job_retention_days",
-            "runtime",
             "deploy_ready_timeout_seconds",
             "benchmarking_enabled",
             "default_engine",
@@ -442,28 +441,6 @@ class TestTheNodeCleanUps:
         assert config.memory_node_tuning == []
 
 
-class TestTheRuntimeReport:
-    """``runtime`` is reported, because an operator asks how a run is launched.
-
-    It is not a field. There is one deploy path, so a value written into
-    settings.json would select nothing — and the form sends the whole body
-    back, so the endpoint has to accept the key it just reported and drop it.
-    """
-
-    def test_it_is_reported(self, client):
-        assert client.get("/api/settings").json()["runtime"] == "native"
-
-    def test_sending_it_back_writes_nothing(self, client, private_config_files):
-        body = client.get("/api/settings").json()
-        body["runtime"] = "nonsense"
-
-        assert client.put("/api/settings", json=body).status_code == 200
-
-        written = json.loads(private_config_files["settings"].read_text())
-        assert "runtime" not in written
-        assert config.runtime == "native"
-
-
 class TestTheEnvironmentReport:
     """Configuration the operator must see and the browser must not change."""
 
@@ -472,7 +449,7 @@ class TestTheEnvironmentReport:
 
         assert environment["auth_enabled"] == config.auth_enabled
         assert environment["cors_allowed_origins"] == config.cors_allowed_origins
-        assert environment["thread_pool_size"] == config.thread_pool_size
+        assert "thread_pool_size" not in environment
 
     def test_sending_it_back_writes_nothing(self, client, private_config_files):
         body = client.get("/api/settings").json()
@@ -511,14 +488,31 @@ class TestTheEnvironmentReport:
         assert "hunter2" not in reported
         assert "db/pulse" in reported
 
-    def test_a_url_with_no_password_is_left_alone(self, client, monkeypatch):
+    def test_the_user_and_a_password_in_the_query_are_not_shown_either(
+        self, client, monkeypatch
+    ):
         monkeypatch.setenv(
-            "SPARK_PULSE_DATABASE_URL", "sqlite:////var/lib/spark-pulse/db.sqlite"
+            "SPARK_PULSE_DATABASE_URL",
+            "postgresql+psycopg://pulse:hunter2@db.example:5433/pulse"
+            "?password=hunter3&sslmode=require",
         )
 
         reported = client.get("/api/settings").json()["environment"]["database_url"]
 
-        assert reported == "sqlite:////var/lib/spark-pulse/db.sqlite"
+        assert reported == "postgresql+psycopg://db.example:5433/pulse"
+
+    def test_a_file_database_shows_its_path_with_home_as_a_tilde(
+        self, client, monkeypatch
+    ):
+        from pathlib import Path
+
+        path = f"{Path.home()}/.local/share/spark-pulse/db.sqlite"
+        monkeypatch.setenv("SPARK_PULSE_DATABASE_URL", f"sqlite:///{path}")
+
+        reported = client.get("/api/settings").json()["environment"]["database_url"]
+
+        assert reported == "sqlite:///~/.local/share/spark-pulse/db.sqlite"
+        assert str(Path.home()) not in reported
 
     def test_the_environment_wins_over_settings_json(self, client, monkeypatch):
         """The bug the e2e backend check caught.
@@ -824,3 +818,126 @@ class TestDefaults:
         )
         assert response.status_code == 200
         assert client.get("/api/settings").json()["job_retention_days"] == 7
+
+
+class TestNestedBlocksMergeOntoWhatIsStored:
+    """A nested block is written leaf by leaf; ``unset`` removes a stored key."""
+
+    def _stored(self, files):
+        return json.loads(files["settings"].read_text())
+
+    def _seed(self, files, data):
+        files["settings"].write_text(json.dumps(data))
+        config._load()
+
+    def test_saving_one_docker_row_keeps_keys_the_page_does_not_know(
+        self, client, private_config_files
+    ):
+        self._seed(
+            private_config_files,
+            {
+                "docker": {
+                    "cap_add": ["SYS_NICE"],
+                    "devices": ["/dev/infiniband"],
+                    "ulimits": {"memlock": -1},
+                    "ipc_host": True,
+                    "network_host": True,
+                }
+            },
+        )
+
+        assert (
+            client.put(
+                "/api/settings", json={"docker": {"pids_limit": 2048}}
+            ).status_code
+            == 200
+        )
+
+        assert self._stored(private_config_files)["docker"] == {
+            "cap_add": ["SYS_NICE"],
+            "devices": ["/dev/infiniband"],
+            "ulimits": {"memlock": -1},
+            "ipc_host": True,
+            "network_host": True,
+            "pids_limit": 2048,
+        }
+        assert config.docker_pids_limit == 2048
+
+    def test_saving_the_memory_limit_writes_no_other_key(
+        self, client, private_config_files
+    ):
+        client.put("/api/settings", json={"docker": {"memory_limit_gb": 96}})
+
+        assert self._stored(private_config_files) == {"docker": {"memory_limit_gb": 96}}
+
+    def test_null_is_a_value_not_a_removal(self, client, private_config_files):
+        client.put("/api/settings", json={"docker": {"memory_limit_gb": 96}})
+        client.put("/api/settings", json={"docker": {"memory_limit_gb": None}})
+
+        assert self._stored(private_config_files) == {
+            "docker": {"memory_limit_gb": None}
+        }
+
+    def test_unset_removes_the_stored_key_and_the_default_applies_again(
+        self, client, private_config_files
+    ):
+        self._seed(
+            private_config_files,
+            {"docker": {"memory_limit_gb": 96, "cap_add": ["SYS_NICE"]}},
+        )
+        assert config.docker_memory_limit_gb == 96
+
+        body = client.put(
+            "/api/settings", json={"unset": ["docker.memory_limit_gb"]}
+        ).json()
+
+        assert self._stored(private_config_files) == {
+            "docker": {"cap_add": ["SYS_NICE"]}
+        }
+        assert body["docker"]["memory_limit_gb"] == 110
+        assert config.docker_memory_limit_gb == 110
+
+    def test_unsetting_the_last_key_drops_the_block(self, client, private_config_files):
+        client.put("/api/settings", json={"memory": {"check_before_launch": False}})
+        client.put("/api/settings", json={"unset": ["memory.check_before_launch"]})
+
+        assert self._stored(private_config_files) == {}
+        assert config.memory_check_before_launch is True
+
+    def test_a_block_and_its_unset_in_one_save(self, client, private_config_files):
+        client.put("/api/settings", json={"docker": {"pids_limit": 1}})
+        client.put(
+            "/api/settings",
+            json={"docker": {"shm_size_gb": 8}, "unset": ["docker.pids_limit"]},
+        )
+
+        assert self._stored(private_config_files) == {"docker": {"shm_size_gb": 8}}
+
+    def test_unset_refuses_what_is_not_editable(self, client):
+        for bad in (["auth_enabled"], ["docker.nope"], ["nope.key"], "docker.x"):
+            assert (
+                client.put("/api/settings", json={"unset": bad}).status_code == 400
+            ), bad
+
+    def test_the_registry_host_is_merged_and_cleared(
+        self, client, private_config_files
+    ):
+        self._seed(private_config_files, {"image_registry": {"mode": "proxy"}})
+
+        client.put("/api/settings", json={"image_registry": {"host": "control"}})
+        assert self._stored(private_config_files)["image_registry"] == {
+            "mode": "proxy",
+            "host": "control",
+        }
+
+        client.put("/api/settings", json={"image_registry": {"host": ""}})
+        assert self._stored(private_config_files)["image_registry"] == {"mode": "proxy"}
+
+    def test_an_unstored_pull_stall_of_zero_is_accepted(
+        self, client, private_config_files
+    ):
+        body = client.put(
+            "/api/settings", json={"docker_pull_stall_timeout_seconds": 0}
+        ).json()
+
+        assert body["docker_pull_stall_timeout_seconds"] == 0

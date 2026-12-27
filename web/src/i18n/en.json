@@ -875,7 +875,8 @@
     "heading": "Settings",
     "discard": "Discard",
     "more": "More about this",
-    "registryHostDefault": "Default ({host})",
+    "registryHostDefault": "This control plane (default)",
+    "registryHostDefaultOff": "Off, pull from upstream (default)",
     "registryHostControl": "This control plane",
     "registryHostOff": "Off, pull from upstream",
     "registryHostUnknown": "{id} (not a registered node)",
@@ -2201,7 +2202,7 @@
       },
       "compact": {
         "name": "Compact memory before a start",
-        "help": "Drops caches and compacts memory on each idle node first. Needs the agent's sudoers rule."
+        "help": "Drops caches and compacts memory on each idle node first. The helper does it when it is installed on the node; otherwise it needs the agent's sudo rule."
       },
       "mod_policy": {
         "name": "Mods that fetch from the network",
@@ -2237,7 +2238,7 @@
       },
       "pull_stall": {
         "name": "Image pull stall timeout",
-        "help": "A pull that makes no progress for this long is abandoned. Measured from the last byte, not from the start."
+        "help": "A pull that makes no progress for this long is abandoned. Measured from the last byte, not from the start. 0 turns it off."
       },
       "lazy_nccl": {
         "name": "Lazy NCCL communicators",
@@ -2297,7 +2298,7 @@
       },
       "control_agent": {
         "name": "Control agent",
-        "help": "auto runs an agent for this machine; off is a control-only deployment with no node of its own."
+        "help": "Whether this machine is a node of its own."
       },
       "environment": {
         "name": "Fixed by the environment",
@@ -2369,6 +2370,8 @@
     },
     "refused": "Not saved: a setting was refused.",
     "leaveTitle": "Leave without saving?",
+    "controlAgentAuto": "This machine also runs models.",
+    "controlAgentOff": "Control only: no models run on this machine.",
     "leaveBody": {
       "one": "{count} change on this page is not saved and will be lost.",
       "other": "{count} changes on this page are not saved and will be lost."

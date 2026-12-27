@@ -22,10 +22,6 @@ _CONFIG_PATH = Path(__file__).resolve().parent / "config.yaml"
 _SECRETS_PATH = Path.home() / ".config" / "spark-pulse" / "secrets.json"
 _SETTINGS_PATH = Path.home() / ".config" / "spark-pulse" / "settings.json"
 
-#: The one deployment runtime. Kept as a named constant because deployment
-#: records carry the string, and because a second runtime would be added here.
-RUNTIME_NATIVE = "native"
-
 #: ``memory.stall_event_ms`` (#256): the default and the range the settings
 #: page and the validation share.
 STALL_EVENT_MS_DEFAULT = 500
@@ -173,6 +169,9 @@ def parse_control_agent(raw: Any) -> str:
     )
 
 
+NESTED_BLOCKS = ("docker", "memory", "mod", "doctor", "models", "image_registry")
+
+
 class HaConfigError(ValueError):
     """The configuration cannot run as one of several control planes (#284)."""
 
@@ -260,6 +259,10 @@ class _Config:
         else:
             data = {}
 
+        packaged_blocks = {
+            b: dict(data[b]) for b in NESTED_BLOCKS if isinstance(data.get(b), dict)
+        }
+
         # 2. User overrides (persistent across deploys): the files, or the
         # shared database row in HA mode. Built locally, swapped in below.
         version: object = self._stored_version
@@ -288,6 +291,12 @@ class _Config:
                     return
         finally:
             self._loading = False
+
+        # A stored block is written leaf by leaf, so what it does not name is
+        # still the packaged value, never absent.
+        for name, base in packaged_blocks.items():
+            if isinstance(data.get(name), dict) and data[name] is not base:
+                data[name] = {**base, **data[name]}
 
         # 3. Env var overrides (highest priority — mark as externally managed)
         env_managed: set[str] = set()
@@ -489,19 +498,6 @@ class _Config:
         return int(self._data.get("job_retention_days", 7))
 
     @property
-    def runtime(self) -> str:
-        """Deployment runtime. ``native`` is the only one there is.
-
-        A constant, not a setting: there is one way to run a deployment, so
-        nothing an operator could put in settings.json or the environment
-        would select anything else. Reported by ``/api/config`` and
-        ``/api/settings`` so an operator can see what runs; never read to
-        decide a path. Deployment *records* still carry their own ``runtime``
-        field, which is data about how a run was made, not a choice.
-        """
-        return RUNTIME_NATIVE
-
-    @property
     def deploy_ready_timeout_seconds(self) -> int:
         return int(self._data.get("deploy_ready_timeout_seconds", 900))
 
@@ -701,13 +697,44 @@ class _Config:
         return True
 
     def update(self, **kwargs):
+        """Replace whole top-level settings. ``None`` is skipped."""
+        self.apply(kwargs)
+
+    def apply(
+        self,
+        changes: dict | None = None,
+        blocks: dict[str, dict] | None = None,
+        unset: list[str] | None = None,
+    ) -> None:
+        """Write settings, nested blocks leaf by leaf, in one locked write.
+
+        ``changes`` replaces whole top-level settings (``None`` skipped, as
+        ``update`` always did). ``blocks`` maps a nested block (``docker``, ...)
+        to the leaves to write: the stored block is read inside the write and
+        only those keys are set on it, so two savers never lose each other's
+        keys and keys the form does not know (``devices``, ``cap_add``) stay.
+        ``unset`` lists ``"block.key"`` paths to remove from the stored block,
+        so the packaged default applies again; a ``None`` leaf stays a value
+        (no limit), it never means "remove". Env-managed top-level fields are
+        skipped.
+        """
         changes = {
             k: v
-            for k, v in kwargs.items()
+            for k, v in (changes or {}).items()
             # None values are skipped; env vars take priority and are not
             # overwritten.
             if v is not None and k not in self._env_managed
         }
+        blocks = {
+            b: dict(v)
+            for b, v in (blocks or {}).items()
+            if b not in self._env_managed and v
+        }
+        removals: list[tuple[str, str]] = []
+        for path in unset or []:
+            block, _, key = path.partition(".")
+            if key and block not in self._env_managed:
+                removals.append((block, key))
         applied = dict(changes)
         store = config_store.store()
         if _is_db_store(store):
@@ -715,9 +742,35 @@ class _Config:
             local = {k: changes.pop(k) for k in config_store.LOCAL_KEYS if k in changes}
             if local:
                 config_store.FILES.modify_settings(lambda user: user.update(local))
+
+        def write(user: dict) -> None:
+            user.update(changes)
+            for block, leaves in blocks.items():
+                stored = user.get(block)
+                user[block] = {**(stored if isinstance(stored, dict) else {}), **leaves}
+            for block, key in removals:
+                stored = user.get(block)
+                if isinstance(stored, dict):
+                    stored.pop(key, None)
+                    if not stored:
+                        user.pop(block)
+
         # In HA mode the store seals every secret-bearing setting itself.
-        store.modify_settings(lambda user: user.update(changes))
-        self._raw.update(applied)
+        store.modify_settings(write)
+        with self._lock:
+            self._raw.update(applied)
+            packaged = _Config.packaged()._raw
+            for block, leaves in blocks.items():
+                now = self._raw.get(block)
+                self._raw[block] = {**(now if isinstance(now, dict) else {}), **leaves}
+            for block, key in removals:
+                now = self._raw.get(block)
+                if isinstance(now, dict):
+                    base = packaged.get(block)
+                    if isinstance(base, dict) and key in base:
+                        now[key] = base[key]
+                    else:
+                        now.pop(key, None)
 
     # ── Secrets ──────────────────────────────────────────────────────────────
 

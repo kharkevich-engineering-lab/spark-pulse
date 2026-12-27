@@ -639,7 +639,7 @@ class TestTransport:
     def test_a_browser_navigating_here_gets_the_app(
         self, client, monkeypatch, tmp_path
     ):
-        """`/mcp` was a page once; the SPA redirects it to Settings → MCP.
+        """`/mcp` was a page once; the SPA redirects it to Settings → Access.
 
         The UI is stood up here: it is build output the Python job never
         builds."""

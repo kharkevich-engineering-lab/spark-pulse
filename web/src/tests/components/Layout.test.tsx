@@ -38,7 +38,6 @@ function withAuth(overrides: Partial<AppConfig> = {}): AppConfig {
     mcp_enabled: true,
     benchmarking_enabled: false,
     simulation_mode: true,
-    runtime: "native",
     ...overrides,
   };
 }

@@ -130,7 +130,7 @@ export const ROWS: readonly RowDef[] = [
   { id: "pids", section: "runs", advanced: true, kind: "number", paths: [at("docker", "pids_limit")], unit: "count", min: 64, max: 4194304, step: 64, applies: "nextRun", keywords: "container processes threads" },
   { id: "nofile", section: "runs", advanced: true, kind: "number", paths: [at("docker", "nofile_limit")], unit: "count", min: 1024, max: 16777216, step: 1024, applies: "nextRun", keywords: "container file descriptors" },
   { id: "cache_dirs", section: "runs", advanced: true, kind: "lines", paths: [at("docker", "cache_dirs")], applies: "nextRun", keywords: "container kernels vllm flashinfer triton" },
-  { id: "pull_stall", section: "runs", advanced: true, kind: "number", paths: [at("docker_pull_stall_timeout_seconds")], unit: "seconds", duration: true, min: 30, max: 3600, applies: "nextPull", keywords: "image pull" },
+  { id: "pull_stall", section: "runs", advanced: true, kind: "number", paths: [at("docker_pull_stall_timeout_seconds")], unit: "seconds", duration: true, min: 30, max: 3600, allowZero: true, applies: "nextPull", keywords: "image pull" },
   { id: "lazy_nccl", section: "runs", advanced: true, kind: "toggle", paths: [at("memory", "lazy_nccl_communicators")], fallback: false, applies: "nextRun", keywords: "experimental" },
 
   // ── Nodes ──────────────────────────────────────────────────────────────
@@ -256,6 +256,80 @@ export function changeCount(form: Form, base: Form | null): number {
     }
   }
   return n;
+}
+
+// ── Leaves: what a save sends ──────────────────────────────────────────────
+
+/** Every path some row edits, once. These are the leaves the page can change;
+ *  anything else in the settings (a docker `devices` list, say) is never sent. */
+const LEAF_PATHS: readonly (readonly string[])[] = (() => {
+  const seen = new Set<string>();
+  const out: (readonly string[])[] = [];
+  for (const row of ROWS)
+    for (const path of row.paths) {
+      const key = dotted(path);
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(path);
+      }
+    }
+  return out;
+})();
+
+/** The leaves whose value differs between two forms, as dotted paths. */
+export function changedLeaves(form: Form, base: Form | null): string[] {
+  if (!base) return [];
+  return LEAF_PATHS.filter((p) => !sameValue(getAt(form, p), getAt(base, p))).map(dotted);
+}
+
+/** The server's settings with the leaves this form changed (against `base`)
+ *  laid over them: what a refetch does to a form with edits in it. */
+export function rebased(latest: Form, form: Form, base: Form): Form {
+  let next: Form = { ...latest };
+  for (const path of LEAF_PATHS) {
+    const value = getAt(form, path);
+    if (!sameValue(value, getAt(base, path)) && value !== undefined) next = setAt(next, path, value);
+  }
+  return next;
+}
+
+/** Leaves changed on both sides to different values: the only real clash. A
+ *  leaf the server changed and this form did not is not one, nor is one both
+ *  sides moved to the same value. */
+export function clashingLeaves(latest: Form, form: Form, base: Form): string[] {
+  return LEAF_PATHS.filter((p) => {
+    const mine = getAt(form, p);
+    return (
+      !sameValue(mine, getAt(base, p)) && !sameValue(getAt(latest, p), getAt(base, p)) && !sameValue(getAt(latest, p), mine)
+    );
+  }).map(dotted);
+}
+
+/** The body of a save: only the leaves that changed. A nested leaf goes in its
+ *  block, where the server merges it onto what is stored. One that is back at
+ *  the packaged default is not written down but listed in `unset`, so the
+ *  default (or an engine's own profile) applies again instead of being pinned.
+ *  `null` stays a value (no limit). */
+export function saveBody(form: Form, base: Form | null, defaults: Settings["defaults"] | undefined): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  const unset: string[] = [];
+  for (const path of LEAF_PATHS) {
+    const value = getAt(form, path);
+    if (!base || sameValue(value, getAt(base, path)) || value === undefined) continue;
+    if (path.length === 1) {
+      body[path[0]] = value;
+      continue;
+    }
+    const want = defaultAt(defaults, path);
+    if (want !== undefined && sameValue(value ?? null, want ?? null)) {
+      unset.push(dotted(path));
+      continue;
+    }
+    const [block, ...rest] = path;
+    body[block] = setAt((body[block] as Form | undefined) ?? {}, rest, value);
+  }
+  if (unset.length > 0) body.unset = unset;
+  return body;
 }
 
 // ── A refused field ─────────────────────────────────────────────────────────

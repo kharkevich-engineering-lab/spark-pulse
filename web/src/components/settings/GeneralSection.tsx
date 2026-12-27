@@ -7,7 +7,7 @@
  * form does not touch it.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Eye, EyeOff, KeyRound, Moon, Sun, Trash2 } from "lucide-react";
 import { deleteSecret, fetchSecrets, saveSecrets } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
@@ -85,6 +85,13 @@ function HfTokenRow() {
   const { t } = useI18n();
   const { data: secrets, refetch } = useQuery(fetchSecrets);
   const { token: typed } = useSettingsForm();
+  // The bar's Save can save the token too: the row then reads the new state.
+  const seenSaves = useRef(typed.savedCount);
+  useEffect(() => {
+    if (typed.savedCount === seenSaves.current) return;
+    seenSaves.current = typed.savedCount;
+    void refetch();
+  }, [typed.savedCount, refetch]);
   const token = typed.value;
   const setToken = typed.set;
   const [show, setShow] = useState(false);

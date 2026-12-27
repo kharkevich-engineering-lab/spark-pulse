@@ -8,13 +8,12 @@ is where ``auth_enabled`` and ``oidc_client_secret`` are read from. Without the 
 turns authentication off, which would make this endpoint the way past every
 other check in the system.
 
-**Reported but not editable** — the ``environment`` and ``cluster`` blocks, and
-``runtime``. An operator has to be able to *see* how the process is configured
+**Reported but not editable** — the ``environment`` and ``cluster`` blocks. An operator has to be able to *see* how the process is configured
 to make sense of anything else: which database it is on, whether authentication
-is active, which origins may call it, whether this control plane has a second
-node to deploy across, and how a run is launched. Showing that is not the same
-as letting the browser change it, and the ones that would be dangerous — or, in
-``runtime``'s case, meaningless — to change are exactly the ones worth showing.
+is active, which origins may call it and whether this control plane has a second
+node to deploy across. Showing that is not the same as letting the browser
+change it, and the ones that would be dangerous to change are exactly the ones
+worth showing.
 
 **Secret** — never reported at all, only replaced. ``hf_token`` comes back
 masked; the raw value leaves this process only in a deployment's environment.
@@ -46,12 +45,12 @@ _ALLOWED_SECRET_KEYS = {"hf_token"}
 
 #: The settings this endpoint may change.
 #:
-#: ``env_managed``, ``environment``, ``cluster`` and ``runtime`` are absent on
-#: purpose: the first is a report of which fields the environment owns, the
-#: second a report of how the process is configured, the third a report of what
-#: the registry actually holds, and the fourth a constant — there is one
-#: deployment runtime, so a value written here would select nothing. All four
-#: are reported and none of them is a field.
+#: ``env_managed``, ``environment`` and ``cluster`` are absent on purpose: they
+#: are reports (which fields the environment owns, how the process is
+#: configured, what the registry actually holds), none of them a field.
+#:
+#: A nested block (``docker`` ...) is merged onto the stored block and
+#: ``unset`` removes stored keys: see ``Config.apply``.
 _ALLOWED_SETTING_KEYS = frozenset(
     {
         "default_port_range_start",
@@ -169,26 +168,35 @@ _ALLOWED_MEMORY_KEYS = frozenset(
 
 
 def _redacted(url: str) -> str:
-    """A database URL with any password removed.
+    """A database URL as it is shown: where it points, never who it signs in as.
 
-    ``postgresql+psycopg://user:secret@host/db`` is configuration an operator
-    needs to see and a credential they must not be shown by a page anyone
-    looking over their shoulder can read. The host and database are the part
-    that answers "which database am I on".
+    ``postgresql+psycopg://user:secret@host/db?password=x`` is configuration an
+    operator needs to see and a credential a page anyone can look over must not
+    show. The user, the password and the query (where a driver takes a
+    ``password=``) are dropped, leaving the scheme, host, port and database; a
+    file database is its path with the home directory as ``~``, like the
+    configuration file's.
     """
     if not url:
         return ""
     try:
         parts = urlsplit(url)
+        port = parts.port
     except ValueError:  # pragma: no cover - defensive
         return "(unparseable)"
-    if not parts.password:
-        return url
+    if parts.scheme.startswith("sqlite") and not parts.netloc:
+        # `sqlite:////abs/path` parses to `//abs/path`; `sqlite:///rel` to `/rel`.
+        path = parts.path[1:] if parts.path.startswith("//") else parts.path
+        home = str(Path.home())
+        if path.startswith(home + "/"):
+            return f"{parts.scheme}:///~{path[len(home):]}"
+        return url.split("?", 1)[0]
     host = parts.hostname or ""
-    if parts.port:
-        host = f"{host}:{parts.port}"
-    netloc = f"{parts.username}:***@{host}" if parts.username else host
-    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    if ":" in host:
+        host = f"[{host}]"
+    if port:
+        host = f"{host}:{port}"
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))
 
 
 def _docker_block(src: Any = config) -> dict:
@@ -244,7 +252,6 @@ def _environment_block() -> dict:
         "env_overrides": config.env_managed,
         "mcp_enabled": config.mcp_enabled,
         "mcp_path": config.mcp_path,
-        "thread_pool_size": config.thread_pool_size,
         "version": get_version(),
         "settings_path": str(_SETTINGS_PATH).replace(str(Path.home()), "~", 1),
         # What this process's environment decides, whatever the page can edit:
@@ -461,7 +468,6 @@ def _settings_response() -> dict:
     defaults = _defaults()
     return {
         **editable,
-        "runtime": config.runtime,
         # What is stored, not what resolves: an empty host is "the default for
         # this install", and saving another setting must not pin it.
         "image_registry": {"host": str(config.image_registry.get("host") or "")},
@@ -503,9 +509,8 @@ def update_settings(req: dict):
         "defaults",
         "environment",
         "cluster",
-        "runtime",
     }
-    unknown = sorted(set(req) - _ALLOWED_SETTING_KEYS - reported_only)
+    unknown = sorted(set(req) - _ALLOWED_SETTING_KEYS - reported_only - {"unset"})
     if unknown:
         raise HTTPException(
             status_code=400,
@@ -513,8 +518,11 @@ def update_settings(req: dict):
         )
 
     incoming = {
-        k: v for k, v in req.items() if v is not None and k not in reported_only
+        k: v
+        for k, v in req.items()
+        if v is not None and k not in reported_only and k != "unset"
     }
+    unset = _checked_unset(req.get("unset"))
 
     if "engine_indexes" in incoming and config.engine_indexes_env_managed:
         # The environment decides, so nothing is written either way. The form
@@ -645,20 +653,21 @@ def update_settings(req: dict):
         block = _checked_block(
             "image_registry", incoming["image_registry"], _ALLOWED_IMAGE_REGISTRY_KEYS
         )
-        # The block is replaced whole by `config.update`, so what is not
-        # editable here is carried over from what is stored.
-        merged = dict(config.image_registry)
         if "host" in block:
             host = _checked_registry_host(block["host"])
             if host:
-                merged["host"] = host
+                block = {"host": host}
             else:
-                merged.pop("host", None)
-        incoming["image_registry"] = merged
+                block = {}
+                unset.append("image_registry.host")
+        incoming["image_registry"] = block
 
     host_before = tools.registry.resolve_host() if "image_registry" in incoming else ""
     before = tools.outbound.current_probe()
-    config.update(**incoming)
+    # Nested blocks are written leaf by leaf onto what is stored; only
+    # whole top-level settings (and lists) are replaced.
+    blocks = {b: incoming.pop(b) for b in _NESTED if b in incoming}
+    config.apply(incoming, blocks, unset)
     if host_before and tools.registry.resolve_host() != host_before:
         # The registry moves in the background: stopping one and starting
         # another pulls an image and can take a while, and the PUT is a form save.
@@ -675,6 +684,39 @@ def update_settings(req: dict):
     if any(k.startswith(("engine", "default_engine")) for k in req):
         reset_registry()
     return _settings_response()
+
+
+_NESTED = {
+    "docker": _ALLOWED_DOCKER_KEYS,
+    "mod": _ALLOWED_MOD_KEYS,
+    "models": _ALLOWED_MODELS_KEYS,
+    "memory": _ALLOWED_MEMORY_KEYS,
+    "doctor": _ALLOWED_DOCTOR_KEYS,
+    "image_registry": _ALLOWED_IMAGE_REGISTRY_KEYS,
+}
+
+
+def _checked_unset(value: Any) -> list[str]:
+    """``unset``: ``"block.key"`` paths whose stored value is removed.
+
+    A removed key is not written as anything: the packaged default (or, for a
+    docker limit, the engine's own profile) applies again. ``null`` cannot say
+    this because it already is a value for some keys (no limit).
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise HTTPException(
+            status_code=400, detail="unset must be a list of 'block.key' paths"
+        )
+    for path in value:
+        block, _, key = path.partition(".")
+        if key not in _NESTED.get(block, ()):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot unset '{path}': not an editable nested setting",
+            )
+    return list(dict.fromkeys(value))
 
 
 def _as_refs(value: Any) -> list[str]:

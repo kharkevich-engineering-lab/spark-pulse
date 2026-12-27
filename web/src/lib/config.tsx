@@ -15,8 +15,6 @@ export interface AppConfig {
   simulation_mode: boolean;
   /** `off` when this control plane runs no agent of its own (control-only). */
   control_agent?: "auto" | "off";
-  /** The deployment runtime. "native" — containers we drive ourselves — is the only one. */
-  runtime: string;
   /** False when the control plane started without its agent transport; `error` says why. */
   agent_layer?: { available: boolean; error: string | null };
 }
@@ -26,7 +24,6 @@ const DEFAULT_CONFIG: AppConfig = {
   mcp_enabled: true,
   benchmarking_enabled: false,
   simulation_mode: true,
-  runtime: "native",
 };
 
 let cachedConfig: AppConfig | null = null;

@@ -15,7 +15,13 @@ import userEvent from "@testing-library/user-event";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { I18nProvider, LOADERS } from "@/lib/i18n";
 import SettingsPage from "@/pages/SettingsPage";
+import { useConfig } from "@/lib/config";
 import type { ModelSource, Settings } from "@/lib/types";
+
+vi.mock("@/lib/config", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/config")>();
+  return { ...actual, useConfig: vi.fn(actual.useConfig) };
+});
 
 vi.mock("@/lib/api", () => ({
   fetchSettings: vi.fn(),
@@ -97,7 +103,6 @@ const SETTINGS: Settings = {
   agent_auto_update: true,
   job_retention_days: 7,
   benchmarking_enabled: false,
-  runtime: "native",
   deploy_ready_timeout_seconds: 900,
   docker_pull_stall_timeout_seconds: 600,
   default_engine: "vllm",
@@ -128,7 +133,7 @@ const SETTINGS: Settings = {
   env_managed: [],
   env_fixed: {},
   environment: {
-    database_url: "postgresql+psycopg://pulse:***@db.internal/spark_pulse",
+    database_url: "postgresql+psycopg://db.internal/spark_pulse",
     database_backend: "postgresql+psycopg",
     external_url: "https://pulse.acme.test",
     cors_allowed_origins: ["http://localhost:8100"],
@@ -137,7 +142,6 @@ const SETTINGS: Settings = {
     mcp_enabled: true,
     mcp_path: "/mcp",
     control_agent: "off",
-    thread_pool_size: 40,
     version: "2.99.0",
     settings_path: "~/.config/spark-pulse/settings.json",
     environment_decides: {},
@@ -195,10 +199,12 @@ async function openAdvanced(section = /^Runs/) {
 
 function seedApi() {
   vi.clearAllMocks();
+  vi.mocked(useConfig).mockReset();
   localStorage.clear();
   vi.mocked(fetchSettings).mockResolvedValue(SETTINGS);
   vi.mocked(fetchNodes).mockResolvedValue([]);
   vi.mocked(fetchSecrets).mockResolvedValue({ hf_token: "" });
+  vi.mocked(saveSecrets).mockResolvedValue({ hf_token: "" });
   vi.mocked(updateSettings).mockResolvedValue(SETTINGS);
   vi.mocked(fetchModelSources).mockResolvedValue(SOURCES);
   vi.mocked(saveModelSources).mockResolvedValue(SOURCES);
@@ -485,7 +491,7 @@ describe("SettingsPage Runs", () => {
 
     await waitFor(() =>
       expect(updateSettings).toHaveBeenCalledWith({
-        memory: expect.objectContaining({ launch_wait_seconds: 120, compact_before_launch: true, check_before_launch: true }),
+        memory: { launch_wait_seconds: 120, compact_before_launch: true },
       }),
     );
   });
@@ -668,7 +674,7 @@ describe("SettingsPage Nodes", () => {
     const select = await screen.findByLabelText("Image registry");
 
     expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual([
-      "Default (control)",
+      "This control plane (default)",
       "This control plane",
       "Off, pull from upstream",
       "spark-02",
@@ -729,9 +735,8 @@ describe("SettingsPage Nodes", () => {
 
     await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
     const memory = (vi.mocked(updateSettings).mock.calls[0][0] as { memory: Record<string, unknown> }).memory;
+    expect(Object.keys(memory)).toEqual(["node_tuning"]);
     expect((memory.node_tuning as string[]).length).toBe(9);
-    expect(memory.lazy_nccl_communicators).toBe(false);
-    expect(memory.compact_before_launch).toBe(false);
   });
 
   it("turns every clean-up off again", async () => {
@@ -1043,9 +1048,9 @@ describe("SettingsPage About", () => {
     renderPage("/settings#about");
 
     expect(await screen.findByText("2.99.0")).toBeInTheDocument();
-    expect(screen.getByText("postgresql+psycopg://pulse:***@db.internal/spark_pulse")).toBeInTheDocument();
+    expect(screen.getByText("postgresql+psycopg://db.internal/spark_pulse")).toBeInTheDocument();
     expect(screen.getByText("~/.config/spark-pulse/settings.json")).toBeInTheDocument();
-    expect(screen.getByText("off")).toBeInTheDocument();
+    expect(screen.getByText("Control only: no models run on this machine.")).toBeInTheDocument();
     expect(screen.getByText("8100")).toBeInTheDocument();
   });
 
@@ -1308,7 +1313,7 @@ describe("SettingsPage saving", () => {
     expect(screen.queryByRole("button", { name: /save settings/i })).toBeNull();
   });
 
-  it("keeps a typed token through a clash and never sends the masked value", async () => {
+  it("saves a typed token with the bar, through a clash, and never sends the masked value", async () => {
     const user = userEvent.setup();
     vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, hf_token: "••••••••old1" } as never);
     renderPage("/settings#general");
@@ -1319,15 +1324,15 @@ describe("SettingsPage saving", () => {
     fireEvent.change(await screen.findByLabelText("Port range start"), { target: { value: "9500" } });
     await user.click(saveButton());
     await screen.findByText(/Changed elsewhere since this page loaded: default_port_range_start/);
+    // The typed token went to its own endpoint with the first save.
+    expect(saveSecrets).toHaveBeenCalledWith({ hf_token: "hf_typed" });
     await user.click(saveButton());
 
     await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
     const sent = vi.mocked(updateSettings).mock.calls[0][0] as Record<string, unknown>;
     expect(sent).toEqual({ default_port_range_start: 9500 });
     expect(JSON.stringify(sent)).not.toContain("••");
-    await openSection("General");
-    expect(await screen.findByDisplayValue("hf_typed")).toBeInTheDocument();
-    expect(saveSecrets).not.toHaveBeenCalled();
+    expect(saveSecrets).toHaveBeenCalledTimes(1);
   });
 
   it("says why a save was refused instead of claiming it worked", async () => {
@@ -1495,5 +1500,161 @@ describe("SettingsPage loading", () => {
 
     expect(await screen.findByText("API 500: settings.json is corrupt")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
+  });
+});
+
+describe("SettingsPage what a save sends", () => {
+  beforeEach(seedApi);
+
+  const sentOf = () => vi.mocked(updateSettings).mock.calls[0][0] as Record<string, unknown>;
+
+  it("sends only the changed leaf of a nested block, never the rest of it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchSettings).mockResolvedValue({
+      ...SETTINGS,
+      docker: { ...SETTINGS.docker!, cap_add: ["SYS_NICE"], devices: ["/dev/infiniband"] },
+    } as never);
+    renderPage("/settings#runs");
+    await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
+
+    fireEvent.change(await screen.findByLabelText("Shared memory"), { target: { value: "32" } });
+    await user.click(saveButton());
+
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
+    expect(sentOf()).toEqual({ docker: { shm_size_gb: 32 } });
+  });
+
+  it("asks for a key to be removed, not written down, when a row goes back to its default", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, docker: { ...SETTINGS.docker!, memory_limit_gb: 96 } });
+    renderPage("/settings#runs");
+    await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
+
+    await user.click(await screen.findByRole("button", { name: /Reset Memory limit/i }));
+    await user.click(saveButton());
+
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
+    expect(sentOf()).toEqual({ unset: ["docker.memory_limit_gb"] });
+  });
+
+  it("keeps null as a value: an emptied limit is written as no limit", async () => {
+    const user = userEvent.setup();
+    renderPage("/settings#runs");
+    await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
+
+    fireEvent.change(await screen.findByLabelText("Memory limit"), { target: { value: "" } });
+    await user.click(saveButton());
+
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
+    expect(sentOf()).toEqual({ docker: { memory_limit_gb: null } });
+  });
+
+  it("accepts 0 for the image pull stall: it turns the timeout off", async () => {
+    const user = userEvent.setup();
+    renderPage("/settings#runs");
+    await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
+
+    const field = await screen.findByLabelText("Image pull stall timeout");
+    fireEvent.change(field, { target: { value: "0" } });
+    fireEvent.blur(field);
+    await user.click(saveButton());
+
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
+    expect(sentOf()).toEqual({ docker_pull_stall_timeout_seconds: 0 });
+  });
+
+  it("is not a clash when someone else changed another leaf of the same block", async () => {
+    const user = userEvent.setup();
+    renderPage("/settings#runs");
+    await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
+    fireEvent.change(await screen.findByLabelText("Shared memory"), { target: { value: "32" } });
+    // Meanwhile the server's pids limit moved: same block, a different leaf.
+    vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, docker: { ...SETTINGS.docker!, pids_limit: 8192 } });
+
+    await user.click(saveButton());
+
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
+    expect(sentOf()).toEqual({ docker: { shm_size_gb: 32 } });
+    expect(screen.queryByText(/Changed elsewhere/)).toBeNull();
+  });
+
+  it("is a clash only when both sides moved the same leaf, and the operator's edit stays over the server's", async () => {
+    const user = userEvent.setup();
+    renderPage("/settings#runs");
+    await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
+    fireEvent.change(await screen.findByLabelText("Shared memory"), { target: { value: "32" } });
+    vi.mocked(fetchSettings).mockResolvedValue({
+      ...SETTINGS,
+      job_retention_days: 30,
+      docker: { ...SETTINGS.docker!, shm_size_gb: 48 },
+    });
+
+    await user.click(saveButton());
+
+    expect(await screen.findByText(/Changed elsewhere since this page loaded: docker\.shm_size_gb/)).toBeInTheDocument();
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Shared memory")).toHaveValue(32);
+  });
+
+  it("does not report a failed read-back as a failed save", async () => {
+    const user = userEvent.setup();
+    vi.mocked(useConfig).mockReturnValue({
+      config: null,
+      configLoaded: true,
+      reload: vi.fn().mockRejectedValue(new Error("config is down")),
+    } as never);
+    renderPage("/settings#runs");
+    fireEvent.change(await screen.findByLabelText("Keep finished runs"), { target: { value: "30" } });
+
+    await user.click(saveButton());
+
+    expect(await screen.findByText(/Saved to/)).toBeInTheDocument();
+    expect(screen.queryByText("config is down")).toBeNull();
+  });
+
+  it("keeps what is typed while the read-back after a save is in flight", async () => {
+    const user = userEvent.setup();
+    renderPage("/settings#runs");
+    fireEvent.change(await screen.findByLabelText("Keep finished runs"), { target: { value: "30" } });
+    let release: (v: Settings) => void = () => undefined;
+    // The save lands; the read-back that follows is held.
+    vi.mocked(fetchSettings).mockResolvedValueOnce(SETTINGS);
+    vi.mocked(fetchSettings).mockImplementationOnce(() => new Promise<Settings>((resolve) => (release = resolve)));
+
+    await user.click(saveButton());
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText("Keep finished runs"), { target: { value: "45" } });
+    release({ ...SETTINGS, job_retention_days: 30 });
+
+    await waitFor(() => expect(screen.getByLabelText("Keep finished runs")).toHaveValue(45));
+    expect(screen.getByTestId("settings-save-bar")).toBeInTheDocument();
+  });
+
+  it("counts a typed token as unsaved: the bar is up and leaving asks", async () => {
+    const user = userEvent.setup();
+    renderPage("/settings#general");
+
+    await user.type(await screen.findByPlaceholderText(/hf_|replace/i), "hf_typed");
+
+    expect(screen.getByTestId("settings-save-bar")).toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: "Elsewhere" }));
+    expect(await screen.findByText("Leave without saving?")).toBeInTheDocument();
+  });
+
+  it("saves a typed token from the bar, and Discard clears it", async () => {
+    const user = userEvent.setup();
+    renderPage("/settings#general");
+    const field = await screen.findByPlaceholderText(/hf_|replace/i);
+
+    await user.type(field, "hf_typed");
+    await user.click(screen.getByRole("button", { name: /discard/i }));
+    expect(screen.getByPlaceholderText(/hf_|replace/i)).toHaveValue("");
+    noSaveBar();
+
+    await user.type(screen.getByPlaceholderText(/hf_|replace/i), "hf_again");
+    await user.click(saveButton());
+
+    await waitFor(() => expect(saveSecrets).toHaveBeenCalledWith({ hf_token: "hf_again" }));
+    expect(updateSettings).not.toHaveBeenCalled();
   });
 });

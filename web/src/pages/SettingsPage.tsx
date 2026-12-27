@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { Check, Undo2 } from "lucide-react";
-import { fetchNodes, fetchSettings, updateSettings } from "@/lib/api";
+import { fetchNodes, fetchSettings, saveSecrets, updateSettings } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useLeaveGuard } from "@/hooks/useLeaveGuard";
 import { useI18n } from "@/lib/i18n";
@@ -10,10 +10,13 @@ import {
   ROWS,
   SECTIONS,
   changeCount,
+  changedLeaves,
+  clashingLeaves,
   isSectionId,
   resetRow,
+  rebased,
   rowRefused,
-  sameValue,
+  saveBody,
   setAt,
   type RowDef,
   type SectionId,
@@ -87,6 +90,7 @@ export default function SettingsPage() {
   const [search, setSearch] = useState("");
   const [epoch, setEpoch] = useState(0);
   const [hfToken, setHfToken] = useState("");
+  const [tokenSaves, setTokenSaves] = useState(0);
   const query = search.trim();
 
   const hash = location.hash.replace(/^#/, "");
@@ -111,11 +115,14 @@ export default function SettingsPage() {
 
   // Seeded while rendering, not in an effect: an effect runs after the fields
   // are on screen, so an edit made in that gap was overwritten by the seed.
+  // A later fetch (the one after a save) does not overwrite what was typed
+  // since: the server's values come in, and this form's own changes stay on top.
   const [seeded, setSeeded] = useState<typeof settings>(null);
   if (settings && settings !== seeded) {
     setSeeded(settings);
-    setForm({ ...settings });
-    setBase({ ...settings });
+    const fresh = settings as unknown as Record<string, unknown>;
+    setForm(base ? rebased(fresh, form, base) : { ...fresh });
+    setBase({ ...fresh });
   }
 
   useEffect(() => {
@@ -124,9 +131,12 @@ export default function SettingsPage() {
     return () => clearTimeout(timer);
   }, [saved]);
 
-  const changedKeys = base ? Object.keys(form).filter((k) => !sameValue(form[k], base[k])) : [];
-  const dirty = changedKeys.length > 0;
-  const unsaved = changeCount(form, base);
+  const tokenTyped = hfToken.trim() !== "";
+  const leavesChanged = changedLeaves(form, base);
+  // A token that is typed and not saved is an unsaved change like any other:
+  // the bar is up for it, the count includes it and leaving asks first.
+  const dirty = leavesChanged.length > 0 || tokenTyped;
+  const unsaved = changeCount(form, base) + (tokenTyped ? 1 : 0);
   const guard = useLeaveGuard(dirty);
 
   const set = (path: readonly string[], value: unknown) => {
@@ -149,6 +159,7 @@ export default function SettingsPage() {
     // The base, not the last fetch: after a clash the base is what the server
     // holds now, and the fetch is older than it.
     if (base) setForm({ ...base });
+    setHfToken("");
     setEpoch((n) => n + 1);
     setSaveError(null);
     setErrors({});
@@ -161,35 +172,41 @@ export default function SettingsPage() {
     setSaveError(null);
     setErrors({});
     try {
-      // Only what was changed here is sent: the whole form wrote back every
-      // other key as this page last saw it, undoing a change made from the CLI,
-      // MCP or another tab. A key changed here that someone else also changed
-      // is not written over unseen.
-      const latest = (await fetchSettings()) as unknown as Record<string, unknown>;
-      const clash = changedKeys.filter((k) => !sameValue(latest[k], base[k]) && !sameValue(latest[k], form[k]));
-      if (clash.length > 0) {
-        // What the operator did not touch follows the server, in the form as
-        // well as in the base; what they did touch stays theirs, now measured
-        // against the server.
-        const touched = new Set(changedKeys);
-        setForm((prev) => ({
-          ...latest,
-          ...Object.fromEntries(Object.keys(prev).filter((k) => touched.has(k)).map((k) => [k, prev[k]])),
-        }));
-        setBase({ ...latest });
-        setEpoch((n) => n + 1);
-        setSaveError(t("settingsConflict.changedElsewhere", { keys: clash.join(", ") }));
-        return;
+      if (tokenTyped) {
+        // The secret goes to its own endpoint, before the settings: a refusal
+        // of one does not lose the other.
+        await saveSecrets({ hf_token: hfToken.trim() });
+        setHfToken("");
+        setTokenSaves((n) => n + 1);
       }
-      const partial = Object.fromEntries(changedKeys.map((k) => [k, form[k]]));
-      await updateSettings(partial as Parameters<typeof updateSettings>[0]);
+      if (leavesChanged.length > 0) {
+        // Only the leaves changed here are sent, and the server merges them
+        // onto what it stores: the whole form wrote back every other value as
+        // this page last saw it, undoing a change from the CLI, MCP or another
+        // tab. A leaf changed here to a value other than what someone else
+        // changed it to is not written over unseen.
+        const latest = (await fetchSettings()) as unknown as Record<string, unknown>;
+        const clash = clashingLeaves(latest, form, base);
+        if (clash.length > 0) {
+          // Everything else follows the server; what the operator touched stays
+          // theirs, measured against the server now.
+          setForm(rebased(latest, form, base));
+          setBase({ ...latest });
+          setEpoch((n) => n + 1);
+          setSaveError(t("settingsConflict.changedElsewhere", { keys: clash.join(", ") }));
+          return;
+        }
+        await updateSettings(saveBody(form, base, settings?.defaults) as Parameters<typeof updateSettings>[0]);
+        // What was just written is what the server holds: nothing is unsaved.
+        setBase({ ...form });
+      }
+      setSaved(true);
+      // From here the save has happened. Reading it back is a separate matter:
+      // a failed read must not be reported as a failed save.
+      void refetch();
       // Every page reads the app config from one cache; without this a feature
       // switched on here stayed off elsewhere until a reload.
-      await reloadConfig();
-      // What was just written is what the server holds: nothing is unsaved.
-      setBase({ ...form });
-      setSaved(true);
-      void refetch();
+      await reloadConfig().catch(() => undefined);
     } catch (e) {
       const message = e instanceof Error ? e.message : t("settings.saveFailed");
       const refused = rowRefused(message);
@@ -234,7 +251,7 @@ export default function SettingsPage() {
   const shown: readonly SectionId[] = query ? matching : [section];
 
   return (
-    <SettingsFormContext.Provider value={{ form, settings, nodes, set, reset, errors, query, epoch, token: { value: hfToken, set: setHfToken } }}>
+    <SettingsFormContext.Provider value={{ form, settings, nodes, set, reset, errors, query, epoch, token: { value: hfToken, set: setHfToken, savedCount: tokenSaves } }}>
       <div>
         <PageHeader eyebrow={t("nav.settings")} title={t("settings.heading")} />
 

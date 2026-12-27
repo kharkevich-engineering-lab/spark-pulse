@@ -28,7 +28,6 @@ def get_config(request: Request):
         "agent_layer": {"available": agent_error is None, "error": agent_error},
         "auth_enabled": config.auth_enabled,
         "mcp_enabled": config.mcp_enabled,
-        "runtime": config.runtime,
         "benchmarking_enabled": config.benchmarking_enabled,
         # Whether the benchmark tool is installed, and the command when it is
         # not: the launcher says "install this" at the click.
