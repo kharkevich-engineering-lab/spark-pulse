@@ -435,6 +435,28 @@ class TestHelperUpdate:
         au.sweep_once()
         assert au.helper_state_now(control) == "current"
 
+    async def test_a_control_node_that_never_had_a_helper_reports_nothing(
+        self, running, helper
+    ):
+        from spark_pulse.agent import helper_pb2
+
+        au, calls, state = helper
+        state["signed"] = False
+        control = next(n for n in mock_registry.list_nodes() if n.is_control_plane)
+        units = [
+            pb.UnitStatus(
+                unit=helper_pb2.Unit.Value(name), state=pb.UnitStatus.State.ABSENT
+            )
+            for name in UNITS
+        ]
+        running.hub.attach(
+            AgentConnection(control.id, facts=pb.NodeFacts(helper_units=units))
+        )
+        au.sweep_once()
+        assert calls == {"invoked": [], "pushed": []}
+        assert au.helper_state_now(control) is None
+        assert au.helper_update_state(control.id) is None
+
     async def test_a_stage_being_checked_is_pending_not_failed(self, running, helper):
         au, calls, state = helper
         self.attach(

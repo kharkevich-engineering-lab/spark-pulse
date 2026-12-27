@@ -329,6 +329,20 @@ def _heartbeat_mode(node: Any) -> str:
     return ""
 
 
+def _control_without_helper(node: Any) -> bool:
+    """Whether ``node`` is a control node whose last heartbeat says no helper was
+    ever installed: a choice, not a failure, so it has no update state (#619)."""
+    from spark_pulse.agent import agent_pb2 as pb
+
+    if not node.is_control_plane:
+        return False
+    facts = _facts(node)
+    return any(
+        _unit_name(unit) == "ACTIONS" and unit.state == pb.UnitStatus.State.ABSENT
+        for unit in (list(getattr(facts, "helper_units", []) or []) if facts else [])
+    )
+
+
 def _update_mode(node: Any) -> tuple[str, str]:
     """``(mode, error)``: the ``update_mode`` ``node``'s actions unit reports
     (``signed``, ``unsigned``, ``unavailable``), from its last heartbeat and,
@@ -502,6 +516,8 @@ def _helper_state_now(node: Any) -> str | None:
     since settled is never shown. Only the reason a helper is ``unavailable``
     for comes from the last look; a node with no heartbeat reading keeps what
     was recorded."""
+    if _control_without_helper(node):
+        return None
     recorded = _helper_state.get(node.id)
     plan = _packaged_helper(node)
     facts = _facts(node)
@@ -691,6 +707,10 @@ def _update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
     from spark_pulse.agent import helper_pb2
     from spark_pulse.agent.errors import NodeUnreachable
 
+    if _control_without_helper(node):
+        with _lock:
+            _helper_state.pop(node.id, None)
+        return {"node_id": node.id, "state": "not applicable", "pushed": False}
     plan = _packaged_helper(node)
     if isinstance(plan, str):
         return _helper_unavailable(node, plan)
