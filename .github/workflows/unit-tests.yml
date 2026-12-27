@@ -447,6 +447,18 @@ jobs:
           cat /tmp/backend.log
           cat /tmp/backend-control-only.log 2>/dev/null || true
           cat /tmp/backend-spark-with-helper.log /tmp/backend-spark-without-helper.log /tmp/backend-spark.log 2>/dev/null || true
+      # A flake passes the job, so this runs on success too: the traces
+      # Playwright keeps on a first retry are the only record of why it flaked.
+      - name: Upload the Playwright report and traces
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-${{ matrix.backend }}
+          path: |
+            web/playwright-report
+            web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
   rust-agent:
     name: Run node agent tests
     needs: changes

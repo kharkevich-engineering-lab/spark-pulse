@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 
 /** End-to-end suite, run against a SIMULATION_MODE=1 backend.
@@ -21,7 +22,27 @@ export default defineConfig({
   // makes a local run mean what a CI run means. It costs nothing: the whole
   // suite takes about the same wall-clock time either way.
   workers: 1,
-  reporter: process.env.CI ? "html" : "list",
+  // Resolved against the working directory the job runs in (web/): Playwright
+  // otherwise resolves both against this file's directory, tests/e2e, and the
+  // artifact upload in CI looks in web/ and finds nothing.
+  outputDir: resolve(
+    process.cwd(),
+    process.env.PW_OUTPUT_DIR || "test-results",
+  ),
+  reporter: process.env.CI
+    ? [
+        [
+          "html",
+          {
+            outputFolder: resolve(
+              process.cwd(),
+              process.env.PW_REPORT_DIR || "playwright-report",
+            ),
+            open: "never",
+          },
+        ],
+      ]
+    : "list",
   timeout: 45_000,
   expect: { timeout: 10_000 },
   use: {
