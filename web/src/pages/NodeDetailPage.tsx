@@ -164,6 +164,7 @@ export default function NodeDetailPage() {
   const usage = useUsageHistory(3600, id);
   const { deployments, nodeHealth } = useDeployments();
   const [findings, setFindings] = useState<NodeFinding[]>([]);
+  const [findingsError, setFindingsError] = useState<string | null>(null);
   // One connection: the deployments hook already holds the stream the sweep's
   // frames arrive on.
   const { health, loading: healthLoading, refetch: refetchHealth } = useSharedNodeHealth(id, nodeHealth);
@@ -256,8 +257,12 @@ export default function NodeDetailPage() {
 
   const loadDiagnostics = useCallback(() => {
     fetchNodeDiagnostics()
-      .then((result) => setFindings(result.findings))
-      .catch(() => setFindings([]));
+      .then((result) => {
+        setFindings(result.findings);
+        setFindingsError(null);
+      })
+      // The last findings stay: a failed read is not "nothing found".
+      .catch((e) => setFindingsError(e instanceof Error ? e.message : String(e)));
   }, []);
   useEffect(loadDiagnostics, [loadDiagnostics]);
 
@@ -331,7 +336,11 @@ export default function NodeDetailPage() {
           ))}
         </div>
       ) : (
-        !sweepSpeaks(health) && <p className="text-[12.5px] text-muted">{t("nodesPage.noFindings")}</p>
+        !sweepSpeaks(health) &&
+        !findingsError && <p className="text-[12.5px] text-muted">{t("nodesPage.noFindings")}</p>
+      )}
+      {findingsError && (
+        <ErrorLine>{t("readErrors.failed", { what: t("readErrors.findings"), error: findingsError })}</ErrorLine>
       )}
     </Section>
   );

@@ -1386,8 +1386,12 @@ describe("DeployOptions when the form's own lookups fail", () => {
     await user.click(screen.getByRole("button", { name: /deploy options/i }));
 
     await waitFor(() => expect(screen.getByLabelText("Model override")).toBeInTheDocument());
-    // No registry means no topology to choose, which is what solo already is.
+    // No registry means no topology to choose, but it is said, not drawn as
+    // a cluster of one: the lookups that failed are named with the reason.
     expect(screen.queryByTestId("deploy-nodes")).not.toBeInTheDocument();
+    expect(screen.getByTestId("deploy-read-error-nodes")).toHaveTextContent("Could not read the nodes: no registry");
+    expect(screen.getByTestId("deploy-read-error-engines")).toHaveTextContent("engines are down");
+    expect(screen.getByTestId("deploy-read-error-models")).toHaveTextContent("no catalogue");
 
     await user.click(screen.getByRole("button", { name: /preview/i }));
     await waitFor(() => expect(screen.getByTestId("deploy-plan")).toBeInTheDocument());
@@ -1396,12 +1400,50 @@ describe("DeployOptions when the form's own lookups fail", () => {
   /** Unticking the last peer has to clear `nodes` entirely, not leave `[]`
    *  or a one-element list behind: a solo deploy is the one that sends no
    *  nodes at all, and anything else is planned as a cluster of one. */
+  it("holds the deploy while no node can be read, and lets go once they load", async () => {
+    vi.mocked(fetchEngines).mockResolvedValue({ engines: [] } as never);
+    vi.mocked(fetchModels).mockResolvedValue([] as never);
+    vi.mocked(fetchNodes).mockRejectedValueOnce(new Error("no registry")).mockResolvedValue([CONTROL_NODE, PEER_NODE]);
+    const held = vi.fn();
+
+    const { rerender } = render(
+      <DeployOptions recipe={V1_RECIPE} value={{}} onChange={vi.fn()} onNodesUnreadable={held} />,
+    );
+    await waitFor(() => expect(held).toHaveBeenLastCalledWith(true));
+
+    // Opening the options reads the registry again.
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(held).toHaveBeenLastCalledWith(false));
+    expect(screen.queryByTestId("deploy-read-error-nodes")).toBeNull();
+    rerender(<DeployOptions recipe={V1_RECIPE} value={{}} onChange={vi.fn()} onNodesUnreadable={held} />);
+  });
+
+  it("keeps the nodes it already had when a later read fails", async () => {
+    vi.mocked(fetchEngines).mockResolvedValue({ engines: [] } as never);
+    vi.mocked(fetchModels).mockResolvedValue([] as never);
+    vi.mocked(fetchNodes).mockResolvedValueOnce([CONTROL_NODE, PEER_NODE]).mockRejectedValue(new Error("blip"));
+    const held = vi.fn();
+
+    render(<DeployOptions recipe={V1_RECIPE} value={{}} onChange={vi.fn()} onNodesUnreadable={held} />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    // Close and reopen: the second read fails and the list stays.
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    expect(await screen.findByTestId("deploy-read-error-nodes")).toHaveTextContent("blip");
+    expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument();
+    expect(held).not.toHaveBeenCalledWith(true);
+  });
+
   it("keeps the engine picker's one always-valid option when engines cannot be read", async () => {
     vi.mocked(fetchEngines).mockRejectedValue(new Error("engines are down"));
     render(<EngineSelect recipe={V1_RECIPE} value={undefined} onChange={vi.fn()} />);
     await waitFor(() => expect(fetchEngines).toHaveBeenCalled());
     expect(screen.getByLabelText("Engine")).toHaveValue("");
     expect(screen.getByRole("option", { name: "Recipe default" })).toBeInTheDocument();
+    expect(await screen.findByText("Could not read the engines: engines are down")).toBeInTheDocument();
   });
 
   it("returns to a solo deployment when the last peer is unticked", async () => {

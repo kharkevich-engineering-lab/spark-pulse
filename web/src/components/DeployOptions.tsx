@@ -449,13 +449,19 @@ export function EngineSelect({
 }) {
   const i18n = useI18n();
   const [engines, setEngines] = useState<EngineSummary[]>([]);
+  const [readError, setReadError] = useState<string | null>(null);
   useEffect(() => {
     fetchEngines()
-      .then((r) => setEngines(r.engines))
-      .catch(() => setEngines([]));
+      .then((r) => {
+        setEngines(r.engines);
+        setReadError(null);
+      })
+      // The list already read stays: a failed read is not "no engines".
+      .catch((e) => setReadError(e instanceof Error ? e.message : String(e)));
   }, []);
   const available = useMemo(() => eligibleEngines(engines, recipe, i18n), [engines, recipe, i18n]);
   return (
+    <>
     <Select
       aria-label={i18n.t("deployOptions.engine")}
       data-testid="deploy-engine"
@@ -476,6 +482,8 @@ export function EngineSelect({
         </option>
       ))}
     </Select>
+    {readError && <ErrorLine>{i18n.t("readErrors.failed", { what: i18n.t("readErrors.engines"), error: readError })}</ErrorLine>}
+    </>
   );
 }
 
@@ -483,16 +491,26 @@ export default function DeployOptions({
   recipe,
   value,
   onChange,
+  onNodesUnreadable,
 }: {
   recipe: RecipeDetail;
   value: DeployOptionsValue;
   onChange: (next: DeployOptionsValue) => void;
+  /** Said whenever the nodes cannot be read and none are known: the form then
+   *  has no nodes to pick, which is not the same as a cluster of one, so the
+   *  caller holds the deploy. */
+  onNodesUnreadable?: (unreadable: boolean) => void;
 }) {
   const i18n = useI18n();
   const { t, plural } = i18n;
   const [engines, setEngines] = useState<EngineSummary[]>([]);
   const [models, setModels] = useState<string[]>([]);
   const [allNodes, setNodes] = useState<ClusterNode[]>([]);
+  /** What could not be read, by list, each with the reason. A list read before
+   *  stays on screen; only the failure is added. */
+  const [readErrors, setReadErrors] = useState<{ engines?: string; models?: string; nodes?: string }>({});
+  const noteRead = (what: "engines" | "models" | "nodes", error: unknown) =>
+    setReadErrors((prev) => ({ ...prev, [what]: error === null ? undefined : error instanceof Error ? error.message : String(error) }));
   const [extraArgsText, setExtraArgsText] = useState("");
   // Free text rather than the number itself: a controlled number input snaps
   // an emptied field back to a digit, so clearing it to retype "2" would give
@@ -533,20 +551,36 @@ export default function DeployOptions({
 
   useEffect(() => {
     fetchEngines()
-      .then((r) => setEngines(r.engines))
-      .catch(() => setEngines([]));
+      .then((r) => {
+        setEngines(r.engines);
+        noteRead("engines", null);
+      })
+      .catch((e) => noteRead("engines", e));
     fetchModels()
-      .then((m) => setModels(m.map((entry) => entry.id)))
-      .catch(() => setModels([]));
+      .then((m) => {
+        setModels(m.map((entry) => entry.id));
+        noteRead("models", null);
+      })
+      .catch((e) => noteRead("models", e));
   }, []);
 
   // The registry is read again each time the options open: a node switched
   // off meanwhile must stop being offered.
   useEffect(() => {
     fetchNodes()
-      .then(setNodes)
-      .catch(() => setNodes([]));
+      .then((list) => {
+        setNodes(list);
+        noteRead("nodes", null);
+      })
+      .catch((e) => noteRead("nodes", e));
   }, [open]);
+  // With no node list at all there is nothing to pick from, which the form
+  // would otherwise draw as a cluster of one.
+  const nodesUnreadable = readErrors.nodes !== undefined && allNodes.length === 0;
+  useEffect(() => {
+    onNodesUnreadable?.(nodesUnreadable);
+    return () => onNodesUnreadable?.(false);
+  }, [nodesUnreadable]);
 
   // Control-only is what the configuration says, not what the node list lacks:
   // a list with no control row is also a registry that has not caught up. Read
@@ -808,6 +842,14 @@ export default function DeployOptions({
         <ChevronDown size={16} className={`transition-transform ${open ? "rotate-180" : ""}`} />
         {t("deployOptions.heading")}
       </button>
+      {(["engines", "models", "nodes"] as const).map((what) =>
+        readErrors[what] ? (
+          <ErrorLine key={what} data-testid={`deploy-read-error-${what}`}>
+            {t("readErrors.failed", { what: t(`readErrors.${what}`), error: readErrors[what] })}
+            {what === "nodes" && nodesUnreadable ? ` ${t("readErrors.nodesHeld")}` : ""}
+          </ErrorLine>
+        ) : null,
+      )}
 
       {open && (
         <div className="mt-4 space-y-5 p-4 rounded-sm bg-bg border border-line">

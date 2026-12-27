@@ -377,6 +377,13 @@ describe("NodeRegistry", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("unreadable state file");
   });
 
+  it("says when the findings could not be read, instead of showing none", async () => {
+    vi.mocked(fetchNodeDiagnostics).mockRejectedValue(new Error("diagnostics down"));
+    render(<NodeRegistry />);
+    await screen.findByRole("row", { name: /spark-02/ });
+    expect(await screen.findByText("Could not read the node findings: diagnostics down")).toBeInTheDocument();
+  });
+
   /** A forget that failed silently is the worst outcome: the row disappears
    *  from nothing, the operator believes the node is gone, and the next
    *  deploy still tries to reach it. The row has to stay and say why. */

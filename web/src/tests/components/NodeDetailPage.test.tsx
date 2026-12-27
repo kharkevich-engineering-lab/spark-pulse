@@ -349,12 +349,13 @@ describe("NodeDetailPage", () => {
     await waitFor(() => expect(fetchNodeDoctor).toHaveBeenCalledTimes(2));
   });
 
-  it("says why when the fabric could not be read, and keeps the page when diagnostics fail", async () => {
+  it("says why when the fabric could not be read, and does not call unread findings 'none'", async () => {
     vi.mocked(fetchFabric).mockRejectedValue(new Error("fabric gone"));
     vi.mocked(fetchNodeDiagnostics).mockRejectedValue(new Error("no"));
     renderAt("/cluster/peer");
     expect(await screen.findByText("fabric gone")).toBeInTheDocument();
-    expect(screen.getByText("No findings.")).toBeInTheDocument();
+    expect(await screen.findByText("Could not read the node findings: no")).toBeInTheDocument();
+    expect(screen.queryByText("No findings.")).toBeNull();
   });
 
   it("shows the memory, the GPU, the disks and what could not be read on one page", async () => {

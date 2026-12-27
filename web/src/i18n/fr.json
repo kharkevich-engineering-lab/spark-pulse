@@ -2045,5 +2045,29 @@
   "nodeEventSources": {
     "notWatching": "Les erreurs GPU ne sont pas surveillées sur ce nœud.",
     "unknown": "On ne sait pas encore si les erreurs GPU sont surveillées."
+  },
+  "settingsConflict": {
+    "changedElsewhere": "Modifié ailleurs depuis le chargement de cette page : {keys}. Rien n'a été enregistré ; vérifiez les valeurs et enregistrez à nouveau."
+  },
+  "readErrors": {
+    "failed": "Impossible de lire {what} : {error}",
+    "engines": "les moteurs",
+    "models": "les modèles",
+    "nodes": "les nœuds",
+    "registry": "la liste des nœuds",
+    "findings": "les constats des nœuds",
+    "events": "les événements du run",
+    "metrics": "les métriques du moteur",
+    "helper": "l'état du helper",
+    "versions": "les versions de la collection",
+    "downloads": "les téléchargements",
+    "scheduled": "les déploiements en attente",
+    "pulls": "les téléchargements d'images",
+    "nodesHeld": "Le déploiement est suspendu tant qu'ils ne sont pas chargés."
+  },
+  "helperUpdate": {
+    "pending": "Une mise à jour du helper est en attente.",
+    "pendingUnits": "Une mise à jour du helper est en attente pour : {units}.",
+    "unavailable": "Les mises à jour du helper sont désactivées ici : {reason}"
   }
 }

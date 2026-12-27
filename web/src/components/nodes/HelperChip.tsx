@@ -44,7 +44,7 @@ const LOSES: Record<HelperUnit["unit"], string> = {
 };
 
 export interface HelperChipProps {
-  node: Pick<ClusterNode, "id" | "platform">;
+  node: Pick<ClusterNode, "id" | "platform" | "helper_update" | "helper_units_behind">;
   /** `null` while the read is in flight. */
   helper: NodeHelper | null;
   error?: string | null;
@@ -77,6 +77,18 @@ export default function HelperChip({ node, helper, error }: HelperChipProps) {
         </div>
       ))}
       {helper.reason && <p className="text-muted">{helper.reason}</p>}
+      {node.helper_update === "pending" && (
+        <p className="text-warn" data-testid={`helper-update-${node.id}`}>
+          {node.helper_units_behind?.length
+            ? t("helperUpdate.pendingUnits", { units: node.helper_units_behind.join(", ") })
+            : t("helperUpdate.pending")}
+        </p>
+      )}
+      {node.helper_update?.startsWith("unavailable") && (
+        <p className="text-muted" data-testid={`helper-update-${node.id}`}>
+          {t("helperUpdate.unavailable", { reason: node.helper_update.replace(/^unavailable:?\s*/, "") || "—" })}
+        </p>
+      )}
     </div>
   );
 }

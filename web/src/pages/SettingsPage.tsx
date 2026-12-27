@@ -254,6 +254,11 @@ function clampSweepSeconds(n: number): number {
   return n <= 0 ? 0 : Math.min(86400, Math.max(60, n));
 }
 
+/** Whether two settings hold the same value, nested blocks included. */
+function sameValue(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 export default function SettingsPage() {
   const { t } = useI18n();
   const location = useLocation();
@@ -347,11 +352,11 @@ export default function SettingsPage() {
   const [savedToken, setSavedToken] = useState(false);
   const [tokenError, setTokenError] = useState<string | null>(null);
 
-  const settingsDirty =
-    settings != null &&
-    Object.keys(form).some(
-      (k) => JSON.stringify(form[k]) !== JSON.stringify((settings as unknown as Record<string, unknown>)[k]),
-    );
+  // What the form was seeded from. A save compares against this, not against
+  // whatever the server holds by then, so only what this page changed is sent.
+  const [base, setBase] = useState<Record<string, unknown> | null>(null);
+  const changedKeys = base ? Object.keys(form).filter((k) => !sameValue(form[k], base[k])) : [];
+  const settingsDirty = changedKeys.length > 0;
   const isDirty = settingsDirty;
 
   // Seeded while rendering, not in an effect: an effect runs after the
@@ -361,6 +366,7 @@ export default function SettingsPage() {
   if (settings && settings !== seededSettings) {
     setSeededSettings(settings);
     setForm({ ...settings });
+    setBase({ ...settings });
   }
 
   // Cancelled when the page is left, so nothing is set on a page that is gone.
@@ -380,7 +386,21 @@ export default function SettingsPage() {
     setSaved(false);
     setSaveError(null);
     try {
-      if (settingsDirty) await updateSettings(form as Parameters<typeof updateSettings>[0]);
+      if (settingsDirty && base) {
+        // Only what was changed here is sent: the whole form wrote back every
+        // other key as this page last saw it, undoing a change made from the
+        // CLI, MCP or another tab. A key changed here that someone else also
+        // changed is not written over unseen.
+        const latest = (await fetchSettings()) as unknown as Record<string, unknown>;
+        const clash = changedKeys.filter((k) => !sameValue(latest[k], base[k]) && !sameValue(latest[k], form[k]));
+        if (clash.length > 0) {
+          setBase({ ...latest });
+          setSaveError(t("settingsConflict.changedElsewhere", { keys: clash.join(", ") }));
+          return;
+        }
+        const partial = Object.fromEntries(changedKeys.map((k) => [k, form[k]]));
+        await updateSettings(partial as Parameters<typeof updateSettings>[0]);
+      }
       // Every page reads the app config from one cache; without this a
       // feature switched on here stayed off elsewhere until a reload.
       if (settingsDirty) await reloadConfig();

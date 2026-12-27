@@ -278,6 +278,37 @@ describe("SettingsPage deployment tab", () => {
   /** Two fields on this tab reached no launch: `default_container` named a v1
    *  image that engines replaced, and `default_gpu_mem_util` was superseded by
    *  the recipe's own value. Neither had a reader in the backend. */
+  it("sends only the keys this page changed, so a change made elsewhere is not undone", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByLabelText("Port range start");
+
+    // Someone else changed the retention while this page was open.
+    vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, job_retention_days: 99 });
+    fireEvent.change(screen.getByLabelText("Port range start"), { target: { value: "9500" } });
+    await user.click(saveButton());
+
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(updateSettings).mock.calls[0][0]).toEqual({ default_port_range_start: 9500 });
+  });
+
+  it("does not write over a key somebody else changed, and says which", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByLabelText("Port range start");
+
+    vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, default_port_range_start: 9300 });
+    fireEvent.change(screen.getByLabelText("Port range start"), { target: { value: "9500" } });
+    await user.click(saveButton());
+
+    expect(await screen.findByText(/Changed elsewhere since this page loaded: default_port_range_start/)).toBeInTheDocument();
+    expect(updateSettings).not.toHaveBeenCalled();
+    // The edit is still there, and saving again is the deliberate overwrite.
+    expect(screen.getByLabelText("Port range start")).toHaveValue(9500);
+    await user.click(saveButton());
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ default_port_range_start: 9500 }));
+  });
+
   it("no longer offers the v1 container name or a global VRAM share", async () => {
     renderPage();
     await screen.findByLabelText("Port range start");

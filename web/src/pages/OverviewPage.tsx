@@ -258,9 +258,10 @@ export default function OverviewPage() {
   const { deployments, loading: runsLoading, error: runsError, events: liveEvents } = useDeployments();
   const { nodes: stats, loading: statsLoading, error: statsError } = useNodeStats();
   const usage = useUsageHistory(CARD_WINDOW);
-  const { data: registry } = useQuery<ClusterNode[]>(fetchNodes);
-  const { data: diagnostics } = useQuery(fetchNodeDiagnostics);
+  const { data: registry, error: registryError } = useQuery<ClusterNode[]>(fetchNodes);
+  const { data: diagnostics, error: diagnosticsError } = useQuery(fetchNodeDiagnostics);
   const [stored, setStored] = useState<DeploymentEvent[]>([]);
+  const [storedError, setStoredError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -296,15 +297,21 @@ export default function OverviewPage() {
   useEffect(() => {
     if (!recentIds) return;
     let cancelled = false;
+    let failure: string | null = null;
     Promise.all(
       recentIds.split(",").map((id) =>
         fetchDeploymentEvents(id, { limit: ACTIVITY_LIMIT }).then(
           (page) => page.events.map(eventFromFrame),
-          () => [] as DeploymentEvent[],
+          (e: unknown) => {
+            failure = e instanceof Error ? e.message : String(e);
+            return [] as DeploymentEvent[];
+          },
         ),
       ),
     ).then((lists) => {
-      if (!cancelled) setStored(mergeEvents(...lists));
+      if (cancelled) return;
+      setStored(mergeEvents(...lists));
+      setStoredError(failure);
     });
     return () => {
       cancelled = true;
@@ -336,6 +343,12 @@ export default function OverviewPage() {
       />
 
       <FleetFindings findings={diagnostics?.findings ?? []} />
+      {diagnosticsError && (
+        <ErrorLine>{t("readErrors.failed", { what: t("readErrors.findings"), error: diagnosticsError })}</ErrorLine>
+      )}
+      {registryError && (
+        <ErrorLine>{t("readErrors.failed", { what: t("readErrors.registry"), error: registryError })}</ErrorLine>
+      )}
 
       {statsLoading ? (
         <div className="flex justify-center py-10">
@@ -394,6 +407,9 @@ export default function OverviewPage() {
         )}
         </div>
         <Panel title={t("overview.activity")}>
+          {storedError && (
+            <ErrorLine className="p-3">{t("readErrors.failed", { what: t("readErrors.events"), error: storedError })}</ErrorLine>
+          )}
           <Activity events={activity} names={names} t={t} />
         </Panel>
       </div>

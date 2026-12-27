@@ -695,6 +695,16 @@ describe("RunDetailPage events", () => {
     expect(within(first).getByText("2 events")).toBeInTheDocument();
   });
 
+  it("shows what the launch noted, so a warning stored with the run is not lost", async () => {
+    vi.mocked(fetchDeployments).mockResolvedValue([
+      deployment({ id: "w1", name: "warned job", warnings: ["could not create /data/hf on node-b; docker will create it as root"] }),
+    ]);
+    show();
+    await expand("warned job");
+
+    expect(await screen.findByTestId("run-warnings")).toHaveTextContent("could not create /data/hf on node-b");
+  });
+
   it("keeps the live frames when the history cannot be read", async () => {
     vi.mocked(fetchDeploymentEvents).mockRejectedValue(new Error("nope"));
 
@@ -999,13 +1009,14 @@ describe("RunDetailPage engine metrics", () => {
     expect(screen.queryByText("Queue depth")).toBeNull();
   });
 
-  it("stops saying it is reading when the read fails, and invents nothing", async () => {
+  it("stops saying it is reading when the read fails, says why, and does not call it 'no metrics yet'", async () => {
     vi.mocked(fetchEngineMetrics).mockRejectedValue(new Error("network"));
     show();
 
     await expand("metrics job");
 
-    expect(await screen.findByText("No engine metrics yet.")).toBeInTheDocument();
+    expect(await screen.findByText("Could not read the engine's metrics: network")).toBeInTheDocument();
+    expect(screen.queryByText("No engine metrics yet.")).toBeNull();
     expect(screen.queryByText("Queue depth")).toBeNull();
   });
 

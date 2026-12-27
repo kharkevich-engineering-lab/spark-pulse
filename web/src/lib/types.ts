@@ -192,6 +192,9 @@ export interface Deployment {
   container_name?: string;
   node_count?: number;
   mods?: string[];
+  /** What the launch noted and carried on past (a directory docker had to
+   *  create as root, a file kept after start). Shown on the run's page. */
+  warnings?: string[];
   ready?: boolean;
   /** Monotonic attempt counter; carried in every container name and label. */
   generation?: number;

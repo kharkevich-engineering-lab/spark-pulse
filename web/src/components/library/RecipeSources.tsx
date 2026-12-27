@@ -78,6 +78,8 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
   const { data: auto, loading: autoLoading, refetch: refetchAuto } = useQuery(fetchOciAutoUpdateSettings);
 
   const [versions, setVersions] = useState<Record<string, string[]>>({});
+  /** Why a registry's versions could not be read; its row keeps what it had. */
+  const [versionErrors, setVersionErrors] = useState<Record<string, string>>({});
   const [alert, setAlert] = useState<{ title: string; message: string } | null>(null);
   const [editing, setEditing] = useState<OciRegistry | null>(null);
   const [removeTarget, setRemoveTarget] = useState<OciRegistry | null>(null);
@@ -91,8 +93,12 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
   useEffect(() => {
     registries?.forEach((reg) => {
       fetchOciRegistryVersions(reg.name)
-        .then((r) => setVersions((prev) => ({ ...prev, [reg.name]: r.versions })))
-        .catch(() => setVersions((prev) => ({ ...prev, [reg.name]: [] })));
+        .then((r) => {
+          setVersions((prev) => ({ ...prev, [reg.name]: r.versions }));
+          setVersionErrors(({ [reg.name]: _gone, ...rest }) => rest);
+        })
+        // The versions already read stay: a failed read is not "no versions".
+        .catch((e) => setVersionErrors((prev) => ({ ...prev, [reg.name]: e instanceof Error ? e.message : String(e) })));
     });
   }, [registries]);
 
@@ -270,6 +276,11 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
                           </span>
                         )}
                       </div>
+                      {versionErrors[reg.name] && (
+                        <ErrorLine>
+                          {t("readErrors.failed", { what: t("readErrors.versions"), error: versionErrors[reg.name] })}
+                        </ErrorLine>
+                      )}
                       {/* The default registry is named by its own URL; print it once. */}
                       {reg.url !== reg.name && (
                         <p className="truncate font-mono text-[12px] text-muted" title={reg.url}>

@@ -6,7 +6,7 @@ import HelperChip from "@/components/nodes/HelperChip";
 import { I18nProvider } from "@/lib/i18n";
 import type { HelperUnit, HelperUnitState, NodeHelper } from "@/lib/types";
 
-const PEER = { id: "peer" };
+const PEER: React.ComponentProps<typeof HelperChip>["node"] = { id: "peer" };
 
 function unit(name: HelperUnit["unit"], state: HelperUnitState, over: Partial<HelperUnit> = {}): HelperUnit {
   return {
@@ -38,6 +38,21 @@ const line = (name: string) => screen.getByTestId(`helper-unit-${name}`);
 
 afterEach(() => {
   localStorage.clear();
+});
+
+describe("HelperChip, updates", () => {
+  it("says an update is waiting and for which units", () => {
+    show({ helper: helper("RUNNING", "RUNNING"), node: { ...PEER, helper_update: "pending", helper_units_behind: ["serve", "actions"] } });
+    expect(screen.getByTestId("helper-update-peer")).toHaveTextContent("A helper update is waiting for: serve, actions.");
+  });
+
+  it("says why updates are not available, and nothing when the helper is current", () => {
+    const { unmount } = show({ helper: helper("RUNNING", "RUNNING"), node: { ...PEER, helper_update: "unavailable: no key" } });
+    expect(screen.getByTestId("helper-update-peer")).toHaveTextContent("Helper updates are off here: no key");
+    unmount();
+    show({ helper: helper("RUNNING", "RUNNING"), node: { ...PEER, helper_update: "current" } });
+    expect(screen.queryByTestId("helper-update-peer")).toBeNull();
+  });
 });
 
 describe("HelperChip", () => {

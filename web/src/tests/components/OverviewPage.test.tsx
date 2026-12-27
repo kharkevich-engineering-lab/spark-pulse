@@ -216,6 +216,16 @@ describe("OverviewPage", () => {
     expect(await screen.findByText("stats unavailable")).toBeInTheDocument();
   });
 
+  it("says when the registry, the findings or the stored activity could not be read, instead of showing none", async () => {
+    vi.mocked(fetchNodes).mockRejectedValue(new Error("registry down"));
+    vi.mocked(fetchNodeDiagnostics).mockRejectedValue(new Error("diagnostics down"));
+    vi.mocked(fetchDeploymentEvents).mockRejectedValue(new Error("events down"));
+    show();
+    expect(await screen.findByText("Could not read the node list: registry down")).toBeInTheDocument();
+    expect(await screen.findByText("Could not read the node findings: diagnostics down")).toBeInTheDocument();
+    expect(await screen.findByText("Could not read the run's events: events down")).toBeInTheDocument();
+  });
+
   it("shows no uptime for a run that is not yet serving", async () => {
     vi.mocked(fetchDeployments).mockResolvedValue([
       run({ status: "pulling", phase: "pulling", port: null, started_at: null }),
