@@ -62,6 +62,7 @@ def test_the_product_argv_runs_llama_benchy_and_its_report_is_read(tmp_path):
         )
     finally:
         server.shutdown()
+        server.server_close()
 
     assert done.returncode == 0, f"{done.stdout[-1500:]}\n{done.stderr[-1500:]}"
     summary = _summarize_benchy(json.loads(out.read_text()))

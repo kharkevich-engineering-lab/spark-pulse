@@ -84,7 +84,7 @@ def test_the_rsync_argv_copy_dir_builds_is_one_rsync_accepts(tmp_path, monkeypat
     assert not link.is_symlink(), "the link outside the tree is sent as its target"
 
 
-def test_the_ssh_and_scp_options_are_ones_the_installed_ssh_parses(tmp_path):
+def test_the_ssh_options_are_ones_the_installed_ssh_parses():
     ssh = _need("ssh")
     from spark_pulse.tools.ssh import OpenSSHClient
 
@@ -135,7 +135,8 @@ async def test_the_sudo_probe_reads_what_a_real_sudo_prints():
     # working sudo, and the detail is not empty.
     assert not result.requiretty
     assert result.detail
-    if os.environ.get("CI"):
+    if os.environ.get("SPARK_PULSE_REQUIRE_TOOLS"):
+        # The runner user is `(ALL) NOPASSWD: ALL`; elsewhere sudo may differ.
         assert result.permitted and result.passwordless_all, result
 
 
