@@ -6205,9 +6205,9 @@ class TestARunWhoseWatcherDied:
         plan = native.plan("qwen3-8b")
         record = native.start(plan, docker=docker, wait=False)
         assert record["status"] == "starting" and record["started_at"]
-        # The launcher's own watcher is what holds the claim; this is the run
-        # whose watcher died with its process.
-        docker_lifecycle._release_watch(plan.deployment_id)
+        # Nobody was given the claim, so none is left: this is the run whose
+        # watcher died with its process.
+        assert plan.deployment_id not in docker_lifecycle._watching
         return plan
 
     def test_recovery_resumes_the_wait_and_the_run_becomes_ready(self, native, docker):
@@ -6291,8 +6291,9 @@ class TestTheLauncherKeepsItsOwnWait:
 
     def test_a_run_is_claimed_before_it_looks_abandoned(self, native, docker):
         plan = native.plan("qwen3-8b")
-        record = native.start(plan, docker=docker, wait=False)
-        assert record["started_at"]
+        handover = docker_lifecycle.WatchHandover()
+        record = native.start(plan, docker=docker, wait=False, handover=handover)
+        assert record["started_at"] and handover.claim is not None
 
         # The UI polls the list right after the POST: the record is launched
         # and its own watcher has not started yet.
@@ -6305,7 +6306,9 @@ class TestTheLauncherKeepsItsOwnWait:
 
         # The watcher then takes over the claim it was handed, and ends it.
         with patch.object(docker_lifecycle, "probe_ready", return_value=True):
-            docker_lifecycle._watch_ready(lambda _n: docker, plan, 5, handed_over=True)
+            docker_lifecycle._watch_ready(
+                lambda _n: docker, plan, 5, claim=handover.claim
+            )
         assert plan.deployment_id not in docker_lifecycle._watching
         assert native.get_deployment(plan.deployment_id)["status"] == "running"
 
@@ -6319,7 +6322,8 @@ class TestTheLauncherKeepsItsOwnWait:
     ):
         plan = native.plan("qwen3-8b")
         plan.keep_after_start = ["*.json"]
-        native.start(plan, docker=docker, wait=False)
+        handover = docker_lifecycle.WatchHandover()
+        native.start(plan, docker=docker, wait=False, handover=handover)
         narrowed: list[object] = []
         with (
             patch.object(docker_lifecycle, "probe_ready", return_value=True),
@@ -6335,8 +6339,67 @@ class TestTheLauncherKeepsItsOwnWait:
                 )
                 == 0
             )
-            docker_lifecycle._watch_ready(lambda _n: docker, plan, 5, handed_over=True)
+            docker_lifecycle._watch_ready(
+                lambda _n: docker, plan, 5, claim=handover.claim
+            )
         assert len(narrowed) == 1
+
+    def test_a_start_nobody_will_wait_on_leaves_no_claim(self, native, docker):
+        plan = native.plan("qwen3-8b")
+        native.start(plan, docker=docker, wait=False)
+        assert plan.deployment_id not in docker_lifecycle._watching
+
+    def test_a_claim_that_is_not_handed_on_is_released(self):
+        handover = docker_lifecycle.WatchHandover()
+        handover.claim = docker_lifecycle._claim_watch("run-x")
+        assert "run-x" in docker_lifecycle._watching
+
+        handover.release()
+        handover.release()
+
+        assert "run-x" not in docker_lifecycle._watching
+
+    def test_a_stopped_pulling_run_does_not_keep_the_claim(self, native, docker):
+        """The background start returns early when the run was stopped, and
+        the claim `start` made must not outlive it."""
+        made: list[str] = []
+
+        def _start(plan, *, handover=None, **_kw):
+            handover.claim = docker_lifecycle._claim_watch(plan.deployment_id)
+            made.append(plan.deployment_id)
+            return {"status": "stopped"}
+
+        with (
+            patch.object(docker_lifecycle, "start", _start),
+            patch.object(docker_lifecycle.images, "_image_missing", return_value=True),
+        ):
+            record = docker_lifecycle.create_deployment("qwen3-8b")
+            deadline = time.monotonic() + 5
+            while not made and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert made == [record["id"]]
+            assert self._until_gone(record["id"])
+
+    @staticmethod
+    def _until_gone(dep_id: str) -> bool:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if dep_id not in docker_lifecycle._watching:
+                return True
+            time.sleep(0.02)
+        return False
+
+    def test_a_caller_without_the_claim_cannot_take_it_over(self, native, docker):
+        plan = native.plan("qwen3-8b")
+        mine = docker_lifecycle._claim_watch(plan.deployment_id)
+        try:
+            with docker_lifecycle._watching_run(plan.deployment_id, object()) as owner:
+                assert owner is False
+            # The one who holds it still does, and ends it when it is done.
+            assert docker_lifecycle._watching[plan.deployment_id] is mine
+        finally:
+            docker_lifecycle._release_watch(plan.deployment_id, mine)
+        assert plan.deployment_id not in docker_lifecycle._watching
 
 
 class TestAResumedWaitKnowsWhatItWasStartedWith:
@@ -6346,7 +6409,6 @@ class TestAResumedWaitKnowsWhatItWasStartedWith:
         plan = native.plan("qwen3-8b")
         plan.keep_after_start = ["*.json"]
         native.start(plan, docker=docker, wait=False)
-        docker_lifecycle._release_watch(plan.deployment_id)
         record = tools.deployment_records.get(plan.deployment_id)
         return plan, record
 
@@ -6396,6 +6458,7 @@ class TestAResumedWaitKnowsWhatItWasStartedWith:
         plan, record = self._record(native, docker)
         record.pop("resume", None)
         resumed, _entries = docker_lifecycle._resumed_plan(record)
+        assert resumed.artifact is None and resumed.artifact_unknown
         with patch.object(docker_lifecycle, "probe_ready", return_value=False):
             with pytest.raises(docker_lifecycle.NativeRuntimeError) as err:
                 docker_lifecycle._wait_ready(self._created, resumed, 0.2, 0.05)
@@ -6431,7 +6494,7 @@ class TestAResumedWaitKnowsWhatItWasStartedWith:
         tools.deployment_records.update(plan.deployment_id, started_at=old)
         given: list[float] = []
 
-        def _watch(_services, _plan, timeout=None, entries=None, handed_over=False):
+        def _watch(_services, _plan, timeout=None, entries=None, claim=None):
             given.append(timeout)
 
         with patch.object(docker_lifecycle, "_watch_ready", _watch):

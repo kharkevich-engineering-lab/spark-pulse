@@ -802,7 +802,10 @@ def _wait_ready(
                 logger.debug("could not check rank %s: %s", rank_plan.rank, exc)
                 continue
             reported = status.get("status")
-            if reported == "unknown" or (reported == "created" and plan_obj.artifact):
+            if reported == "unknown" or (
+                reported == "created"
+                and (plan_obj.artifact or getattr(plan_obj, "artifact_unknown", False))
+            ):
                 # The node did not say, or launchd answered before the engine
                 # runs. Neither is an exit; the deadline decides. A container
                 # was started before this, so one still "created" has failed.
@@ -1304,6 +1307,7 @@ def start(
     initial_status: str = "starting",
     services: Callable[[str], Any] | None = None,
     copies: list[replication.Copy] | None = None,
+    handover: "WatchHandover | None" = None,
 ) -> dict[str, Any]:
     """Run the plan, one rank at a time: workers first, rank zero last.
 
@@ -1576,11 +1580,16 @@ def start(
                 {"command": plan_obj.launch_command},
             )
         except BaseException:
-            if claimed:
-                _release_watch(dep_id)
+            _release_watch(dep_id, claimed)
             raise
 
         if not wait:
+            # The claim goes to whoever the caller says will wait; a caller
+            # that says nobody will has nothing to hold it for.
+            if handover is not None:
+                handover.claim = claimed
+            else:
+                _release_watch(dep_id, claimed)
             # Still "starting". The script has been exec'd and nothing has
             # answered yet, and writing "running" here is what made the list
             # say running while the detail said starting — over a container
@@ -1593,7 +1602,7 @@ def start(
     # stop that settled the record while we waited keeps its verdict, because a
     # readiness result reported after a deliberate stop reads as a crash.
     try:
-        with _watching_run(dep_id, handed_over=claimed):
+        with _watching_run(dep_id, claimed):
             _wait_ready(services, plan_obj, timeout)
     except NativeRuntimeError as exc:
         with _lifecycle_lock(dep_id):
@@ -1628,43 +1637,76 @@ def start(
 #: record cannot say who: this is how a recovery pass tells a run its own
 #: process is already watching from one whose watcher died with the process (or
 #: with the lease) that started it.
-_watching: set[str] = set()
+_watching: dict[str, object] = {}
 _watching_lock = threading.Lock()
 
 
-def _claim_watch(deployment_id: str) -> bool:
-    """Take the wait on a run; ``False`` when somebody already has it."""
+@dataclass
+class WatchHandover:
+    """Where :func:`start` leaves the claim it made, for the caller to use.
+
+    The claim is a token that only its owner can hand on or release, so a
+    caller that was given none (a start that was cancelled before it launched)
+    cannot take over, or release, the claim of somebody else.
+    """
+
+    claim: object | None = None
+
+    def release(self) -> None:
+        """Give up a claim that was not passed on. Safe to call again."""
+        claim, self.claim = self.claim, None
+        _release_watch_claim(claim)
+
+
+def _claim_watch(deployment_id: str) -> object | None:
+    """Take the wait on a run: a token for it, or ``None`` when it is taken."""
     with _watching_lock:
         if deployment_id in _watching:
-            return False
-        _watching.add(deployment_id)
-        return True
+            return None
+        token = object()
+        _watching[deployment_id] = token
+        return token
 
 
-def _release_watch(deployment_id: str) -> None:
+def _release_watch(deployment_id: str, token: object | None) -> None:
+    """Release the claim ``token`` stands for; any other claim is left alone."""
+    if token is None:
+        return
     with _watching_lock:
-        _watching.discard(deployment_id)
+        if _watching.get(deployment_id) is token:
+            del _watching[deployment_id]
+
+
+def _release_watch_claim(token: object | None) -> None:
+    if token is None:
+        return
+    with _watching_lock:
+        for key, held in list(_watching.items()):
+            if held is token:
+                del _watching[key]
 
 
 @contextmanager
-def _watching_run(deployment_id: str, handed_over: bool = False) -> Iterator[bool]:
-    """Claim the wait on a run for this thread; ``False`` when it is claimed.
+def _watching_run(deployment_id: str, claim: object | None = None) -> Iterator[bool]:
+    """Wait on a run as its owner; ``False`` when somebody else is waiting.
 
-    ``handed_over`` says the caller was given a claim already made for it (by
-    :func:`start`, or :func:`resume_watchers`): the claim is taken over when it
-    is there, and made as usual when it is not (a start that was cancelled
-    before it launched made none).
+    ``claim`` is the token :func:`start` or :func:`resume_watchers` made for
+    this caller. It is used only if it is still the one held for the run;
+    without one, or with a stale one, the claim is made as usual and refused
+    when the run is claimed.
     """
     with _watching_lock:
-        held = deployment_id in _watching
-        mine = handed_over or not held
-        if mine:
-            _watching.add(deployment_id)
+        if claim is not None and _watching.get(deployment_id) is claim:
+            token: object | None = claim
+        elif deployment_id not in _watching:
+            token = object()
+            _watching[deployment_id] = token
+        else:
+            token = None
     try:
-        yield mine
+        yield token is not None
     finally:
-        if mine:
-            _release_watch(deployment_id)
+        _release_watch(deployment_id, token)
 
 
 def _resume_data(plan_obj: Any, timeout: Any) -> dict[str, Any]:
@@ -1686,7 +1728,7 @@ def _watch_ready(
     plan_obj: Any,
     timeout: float | None = None,
     entries: list[dict[str, Any]] | None = None,
-    handed_over: bool = False,
+    claim: object | None = None,
 ) -> None:
     """Wait for a launched run's engine and write what was observed.
 
@@ -1696,7 +1738,7 @@ def _watch_ready(
     when the plan that launched them is gone.
     """
     dep_id = plan_obj.deployment_id
-    with _watching_run(dep_id, handed_over=handed_over) as mine:
+    with _watching_run(dep_id, claim) as mine:
         if not mine:
             return
         try:
@@ -1767,10 +1809,12 @@ class _ResumedPlan:
     served_model: str
     rank_plans: list[_ResumedRank]
     artifact: dict[str, Any] | None = None
+    #: The record predates ``resume``: whether a rank is a Mac's job is not
+    #: known, and its ``created`` is then never read as an exit.
+    artifact_unknown: bool = False
     model: str = ""
     keep_after_start: list[str] = field(default_factory=list)
     rpc_port: Any = None
-    downloads: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def head(self) -> _ResumedRank:
@@ -1793,13 +1837,15 @@ def _resumed_plan(record: dict[str, Any]) -> tuple[_ResumedPlan, list[dict[str, 
     resume = record.get("resume")
     if isinstance(resume, dict):
         artifact = resume.get("artifact") or None
+        unknown = False
         keep = [str(p) for p in resume.get("keep_after_start") or []]
     else:
         # A record written before this was kept. Whether its ranks are jobs on
         # a Mac is not known, and "created" is an exit only on a rank that is
         # not one: the marker makes the wait read it as "not yet" and leaves
         # the deadline to decide, which is the safe answer for either.
-        artifact = {"unknown": True}
+        artifact = None
+        unknown = True
         keep = []
     plan = _ResumedPlan(
         deployment_id=str(record.get("id") or ""),
@@ -1811,10 +1857,10 @@ def _resumed_plan(record: dict[str, Any]) -> tuple[_ResumedPlan, list[dict[str, 
         served_model=str(record.get("served_model") or ""),
         rank_plans=ranks,
         artifact=artifact,
+        artifact_unknown=unknown,
         model=str(record.get("model") or ""),
         keep_after_start=keep,
         rpc_port=record.get("rpc_port"),
-        downloads=[d for d in record.get("downloads") or [] if isinstance(d, dict)],
     )
     return plan, entries
 
@@ -1854,7 +1900,8 @@ def resume_watchers(
         if not _resumable(record):
             continue
         dep_id = str(record.get("id") or "")
-        if not _claim_watch(dep_id):
+        claim = _claim_watch(dep_id)
+        if claim is None:
             continue  # somebody is waiting on it: its launcher or an earlier pass
         resume = record.get("resume")
         # A full wait, counted from now. The time the control plane was down
@@ -1870,12 +1917,12 @@ def resume_watchers(
             threading.Thread(
                 target=_watch_ready,
                 args=(services or state.rank_services(), plan, remaining, entries),
-                kwargs={"handed_over": True},
+                kwargs={"claim": claim},
                 name=f"native-ready-{dep_id}",
                 daemon=True,
             ).start()
         except BaseException:
-            _release_watch(dep_id)
+            _release_watch(dep_id, claim)
             raise
         started += 1
         logger.info("resumed the readiness wait of %s", dep_id)
@@ -1965,9 +2012,11 @@ def create_deployment(
 
     services = state.rank_services()
 
-    def _watch() -> None:
-        # `start` claimed the wait before it wrote `started_at`; this takes it.
-        _watch_ready(services, plan_obj, handed_over=True)
+    def _watch(handover: WatchHandover) -> None:
+        # `start` claimed the wait before it wrote `started_at`; this takes the
+        # claim it left, and `_watch_ready` ends it.
+        claim, handover.claim = handover.claim, None
+        _watch_ready(services, plan_obj, claim=claim)
 
     if (
         copies is None
@@ -1979,6 +2028,7 @@ def create_deployment(
 
         def _pull_then_start() -> None:
             dep_id = plan_obj.deployment_id
+            handover = WatchHandover()
             try:
                 lacking = copies if copies is not None else asked.result()
                 if _teardown_requested(dep_id):
@@ -1991,11 +2041,14 @@ def create_deployment(
                     wait=False,
                     initial_status="pulling",
                     copies=lacking,
+                    handover=handover,
                 )
             except NotLeader as exc:
+                handover.release()
                 logger.warning("the background start of %s stops: %s", dep_id, exc)
                 return
             except BaseException as exc:  # noqa: BLE001 — the record outlives us
+                handover.release()
                 # This thread is the only thing that will ever move this record
                 # out of "pulling". If it dies here the record stays there with
                 # no pull behind it and nothing to notice, which is how a
@@ -2007,8 +2060,12 @@ def create_deployment(
                     )
                 return
             if run_state.is_finished(started):
+                handover.release()
                 return
-            _watch()
+            try:
+                _watch(handover)
+            finally:
+                handover.release()
 
         threading.Thread(
             target=_pull_then_start,
@@ -2017,13 +2074,20 @@ def create_deployment(
         ).start()
         return record
 
-    record = start(plan_obj, services=services, wait=False)
-    if record.get("status") == "error":
-        return record
+    handover = WatchHandover()
+    try:
+        record = start(plan_obj, services=services, wait=False, handover=handover)
+        if record.get("status") == "error":
+            return record
 
-    threading.Thread(
-        target=_watch, name=f"native-ready-{plan_obj.deployment_id}", daemon=True
-    ).start()
+        threading.Thread(
+            target=lambda: _watch(handover),
+            name=f"native-ready-{plan_obj.deployment_id}",
+            daemon=True,
+        ).start()
+    except BaseException:
+        handover.release()
+        raise
     return record
 
 
