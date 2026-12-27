@@ -1,4 +1,7 @@
-# Backups and restore
+---
+title: Backups and restore
+description: Back up the control plane's state and restore it, with nodes that stay enrolled.
+---
 
 Back up the control plane's state. The models, the engine caches and the containers on the nodes are not part of it: models download again, and a node's identity is the node's own.
 

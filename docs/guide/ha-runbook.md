@@ -1,4 +1,7 @@
-# HA runbook
+---
+title: HA runbook
+description: Set up, run and repair several control planes on one PostgreSQL database.
+---
 
 Several control planes on one PostgreSQL database, one of them leading. [Topologies](topologies.md) says when to choose it; [How nodes and the control plane talk](../architecture/communication.md#high-availability) says how the lease, the standby proxy and the agent redial work. This page is what you do.
 
@@ -74,13 +77,15 @@ A single control plane moves to HA with its history. Nothing about the nodes cha
 
 The SQLite file stays where it was. Keep it until the HA cluster has run for a while: it is the way back.
 
-It imports the file CA, the SSH bootstrap key and the known hosts, once. The CA and the cluster id stay the same, so every node's certificate stays valid. Then install the replica as above; it imports the settings on its first start. To take another machine's files instead, or to replace what is in the database:
+`cluster adopt-ca` imports the file CA, the SSH bootstrap key and the known hosts, once. To take another machine's settings files instead, or to replace what is in the database:
 
 ```bash
 spark-pulse cluster adopt-settings [--settings FILE --secrets FILE [--force]]
 ```
 
-Both refuse unless the database is PostgreSQL and the key opens. The fresh database has no ledger rows, so each node is refused as `not enrolled` until it enrols again: mint a token (`spark-pulse node join-token`) and re-run the join command on it. An admit does not apply, because there is no row to admit. The installer sees the unknown identity, sets it aside and enrols anew; the old machine's own agent joins like any other.
+Both refuse unless the database is PostgreSQL and the cluster key opens.
+
+Starting from an empty database instead has no ledger rows, so each node is refused as `not enrolled` until it enrols again: mint a token (`spark-pulse node join-token`) and run the join command on it. An admit does not apply, because there is no row to admit. The installer sees the unknown identity, sets it aside and enrols anew.
 
 ## Adding a replica
 
@@ -153,4 +158,4 @@ Keep the old key until every replica is on the new one, then retire it; the new 
 
 `spark-pulse cluster key generate --force` is not a rotation: it replaces the file and makes every sealed row unreadable, which is the lost-key case above.
 
-See [Backups and restore](backups.md) and [Upgrades](upgrades.md).
+See also [Backups and restore](backups.md) and [Upgrades](upgrades.md).

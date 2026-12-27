@@ -1,4 +1,7 @@
-# Upgrades
+---
+title: Upgrades
+description: Upgrade the control plane, then its agents and helpers, with a rolling upgrade for several replicas.
+---
 
 The order is the control plane, then the agents, then each node's helper. Agents and the helper follow the control plane on their own.
 
@@ -20,6 +23,10 @@ Add `--user` to both service commands for a user unit. `spark-pulse install` aga
 Peers update themselves. With `agent_auto_update` on (the default; Settings → Nodes, or `SPARK_PULSE_AGENT_AUTO_UPDATE`) the control plane pushes the bundle it ships to every connected peer whose binary differs, over the agent's own stream. **Update** on a node (its tooltip reads *Update agent*), or `POST /api/nodes/{id}/update`, does it by hand (and runs the helper's update after it); turn the setting off to pin versions. A node is judged by its binary's SHA-256, not its version string, and the node list says **update available** until it matches. SSH is not involved. See [the agent's version](nodes.md#the-agents-version).
 
 A node that is down when you upgrade updates when it reconnects.
+
+**A bad build comes back out.** After an update the new agent is on trial. If it cannot start and connect, the unit's own restarts count its starts, and after three the agent returns to the version it replaced and exits so the unit starts that one. A start that fails only because the control plane is unreachable is not counted. The node's `rolled_back` field in `GET /api/nodes` then reads `needs a look: agent <version> was rolled back on this node`, and the control plane does not push that build again until a different one ships. **Update** pressed by hand tries it again.
+
+An agent too old to update itself over the stream answers that it predates the operation. Reinstall it once from the browser ([Joining a node](joining.md#from-the-browser)) and it follows from then on.
 
 ## The helper
 
