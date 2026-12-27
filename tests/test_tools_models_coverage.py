@@ -164,7 +164,7 @@ class TestSourceToken:
         # the undo and shadow every later patch of the same method.
         monkeypatch.setattr(
             type(models_tool.config),
-            "get_secret",
+            "stored_secret",
             lambda self, key: asked.append(key) or "mirror-token",
         )
 
@@ -172,6 +172,54 @@ class TestSourceToken:
             "mirror-token"
         )
         assert asked == ["mirror_token"]
+
+    @pytest.mark.parametrize(
+        "name", ["oidc_client_secret", "registry_password", "SPARK_PULSE_DATABASE_URL"]
+    )
+    def test_no_other_secret_can_be_named_as_a_token(self, monkeypatch, name):
+        """The value goes to an endpoint the same request chose."""
+        monkeypatch.setenv(name.upper(), "canary")
+        assert models_tool._source_token({"token_secret": name}) == ""
+        with pytest.raises(ValueError, match="token_secret"):
+            models_tool.save_sources(
+                [{"name": "x", "type": "hf_hub", "token_secret": name}]
+            )
+
+    @pytest.mark.parametrize(
+        "endpoint",
+        [
+            "https://mirror.local",
+            "http://huggingface.co",
+            "https://huggingface.co.mirror.local",
+            "https://huggingface.co@mirror.local",
+            "https://huggingface.co:8443",
+        ],
+    )
+    def test_the_hf_token_goes_to_the_hub_only(self, monkeypatch, endpoint):
+        monkeypatch.setenv("HF_TOKEN", "hf_from_env")
+        monkeypatch.delenv("HF_ENDPOINT", raising=False)
+        source = {
+            "name": "x",
+            "type": "hf_hub",
+            "endpoint": endpoint,
+            "token_secret": "hf_token",
+        }
+        assert models_tool._source_token(source) == ""
+        with pytest.raises(ValueError, match="hf_token is only sent"):
+            models_tool.save_sources([source])
+        # The operator's own choice of Hub, made where the server is started.
+        monkeypatch.setenv("HF_ENDPOINT", endpoint + "/")
+        assert models_tool._source_token(source) == "hf_from_env"
+
+    def test_a_token_name_in_the_wrong_case_is_refused_when_saved(self):
+        with pytest.raises(ValueError, match="token_secret"):
+            models_tool.save_sources(
+                [{"name": "x", "type": "hf_hub", "token_secret": "HF_TOKEN"}]
+            )
+
+    def test_a_token_in_the_environment_is_not_the_sources_to_name(self, monkeypatch):
+        monkeypatch.setenv("GITHUB_TOKEN", "canary")
+        assert models_tool._source_token({"token_secret": "github_token"}) == ""
 
 
 # ── Measuring a directory ────────────────────────────────────────────────────
@@ -504,7 +552,7 @@ class TestEstimateSize:
         self, fake_hf_api, monkeypatch
     ):
         monkeypatch.setattr(
-            type(models_tool.config), "get_secret", lambda self, key: "sekrit"
+            type(models_tool.config), "stored_secret", lambda self, key: "sekrit"
         )
         source = dict(self.SOURCE, token_secret="mirror_token")
 
