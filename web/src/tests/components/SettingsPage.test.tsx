@@ -16,6 +16,7 @@ import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom
 import { I18nProvider, LOADERS } from "@/lib/i18n";
 import SettingsPage from "@/pages/SettingsPage";
 import { useConfig } from "@/lib/config";
+import { ROWS } from "@/lib/settingsModel";
 import type { ModelSource, Settings } from "@/lib/types";
 
 vi.mock("@/lib/config", async (importOriginal) => {
@@ -824,6 +825,34 @@ describe("SettingsPage General", () => {
     await user.click(saveButton());
 
     await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ benchmarking_enabled: true }));
+  });
+
+  it("turns the Playground on", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("switch", { name: "Playground page" }));
+    await user.click(saveButton());
+
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ playground_enabled: true }));
+  });
+
+  // A row in the table that no section draws is a setting nobody can reach,
+  // and nothing else notices: the search even counts it.
+  it.each(["general", "runs", "nodes"] as const)("draws every editable row of %s", async (section) => {
+    renderPage(`/settings#${section}`);
+    const user = userEvent.setup();
+    await waitFor(() => expect(document.querySelector("[data-row]")).not.toBeNull());
+    const advanced = screen.queryByRole("button", { name: /^Advanced/ });
+    if (advanced) await user.click(advanced);
+
+    const editable = ROWS.filter((r) => r.section === section && r.kind !== "custom" && r.kind !== "fact").map((r) => r.id);
+    expect(editable.length).toBeGreaterThan(0);
+    expect(editable.filter((id) => !rowOf(id))).toEqual([]);
+  });
+
+  it("has editable rows in no other section", () => {
+    const sections = new Set(ROWS.filter((r) => r.kind !== "custom" && r.kind !== "fact").map((r) => r.section));
+    expect([...sections].sort()).toEqual(["general", "nodes", "runs"]);
   });
 });
 
