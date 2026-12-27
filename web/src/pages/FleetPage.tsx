@@ -15,6 +15,7 @@ import { useI18n } from "@/lib/i18n";
 import { fetchNodes } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useNodeStats } from "@/hooks/useNodeStats";
+import StatsStreamNote from "@/components/StatsStreamNote";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors, type MemoryLayout } from "@/lib/memoryLayout";
 import type { ClusterNode } from "@/lib/types";
@@ -70,6 +71,7 @@ export default function FleetPage() {
       />
 
       <ErrorLine>{stats.error}</ErrorLine>
+      <StatsStreamNote stats={stats} />
 
       <NodeRegistry
         addOpen={addOpen}

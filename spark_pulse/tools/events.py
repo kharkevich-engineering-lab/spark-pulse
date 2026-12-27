@@ -231,35 +231,71 @@ class DeploymentEvent:
         )
 
 
+#: How many events one subscriber may have waiting. A browser that has stopped
+#: reading (a laptop asleep behind a half-open socket) would otherwise grow its
+#: queue for as long as the control plane runs.
+SUBSCRIBER_QUEUE_SIZE = 256
+
+#: What a subscriber that fell behind is told instead of the events it lost.
+#: Its stream forwards it to the browser, which reads again what the stream
+#: would have kept current.
+RESYNC_TYPE = "stream.resync"
+
+
 class EventBroadcaster:
-    """Broadcasts deployment events to SSE clients."""
+    """Broadcasts deployment events to SSE clients.
+
+    Each subscriber has a bounded queue. When one is full, its backlog is
+    dropped and replaced by one ``RESYNC_TYPE`` event: a slow client loses the
+    events, and knows it did, rather than holding them in memory or missing
+    them silently.
+    """
 
     def __init__(self):
         self._subscribers: list[asyncio.Queue] = []
-        self._lock = asyncio.Lock()
 
     async def subscribe(self) -> asyncio.Queue:
         """Subscribe to events. Returns a queue to read from."""
-        queue: asyncio.Queue = asyncio.Queue()
-        async with self._lock:
-            self._subscribers.append(queue)
+        queue: asyncio.Queue = asyncio.Queue(maxsize=SUBSCRIBER_QUEUE_SIZE)
+        self._subscribers.append(queue)
         return queue
 
     async def unsubscribe(self, queue: asyncio.Queue) -> None:
-        """Unsubscribe from events."""
-        async with self._lock:
-            if queue in self._subscribers:
-                self._subscribers.remove(queue)
+        """Unsubscribe from events.
+
+        Takes no lock and awaits nothing: it runs from a ``finally`` while a
+        stream is being closed or cancelled, where a wait could be cut short
+        and leave the queue registered for good.
+        """
+        if queue in self._subscribers:
+            self._subscribers.remove(queue)
 
     async def emit(self, event: DeploymentEvent) -> None:
         """Broadcast event to all subscribers."""
         data = event.to_dict()
-        async with self._lock:
-            for queue in self._subscribers:
-                try:
-                    queue.put_nowait(data)
-                except asyncio.QueueFull:
-                    logger.warning("Event queue full, dropping event")
+        for queue in list(self._subscribers):
+            try:
+                queue.put_nowait(data)
+            except asyncio.QueueFull:
+                dropped = queue.qsize()
+                while not queue.empty():
+                    queue.get_nowait()
+                queue.put_nowait(
+                    {
+                        "event_id": uuid.uuid4().hex,
+                        "type": RESYNC_TYPE,
+                        "timestamp": data["timestamp"],
+                        "resource": "",
+                        "resource_type": "",
+                        "message": "",
+                        "node": "",
+                        "severity": "warning",
+                        "metadata": {"dropped": dropped + 1},
+                    }
+                )
+                logger.warning(
+                    "Event subscriber fell behind; dropped %d events", dropped + 1
+                )
 
     async def emit_cluster_event(
         self,
