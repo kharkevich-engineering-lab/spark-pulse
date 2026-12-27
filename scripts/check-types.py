@@ -85,10 +85,16 @@ def main() -> int:
     if "--update" in sys.argv:
         added = found - base
         if added and "--allow-new" not in sys.argv:
-            print("refusing to record findings the baseline does not have:", file=sys.stderr)
+            print(
+                "refusing to record findings the baseline does not have:",
+                file=sys.stderr,
+            )
             for line in sorted(added):
                 print(f"  {line}", file=sys.stderr)
-            print("fix them; --allow-new records them anyway (say why in the PR)", file=sys.stderr)
+            print(
+                "fix them; --allow-new records them anyway (say why in the PR)",
+                file=sys.stderr,
+            )
             return 1
         lines = sorted(found.elements())
         BASELINE.write_text(
