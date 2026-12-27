@@ -168,15 +168,21 @@ async def test_an_operation_the_previous_agent_lacks_is_classed_as_outdated(
             "probe_outbound": lambda: ops.probe_outbound([]),
         }
         answered, outdated, other = [], [], {}
+        # Reasons an op may fail for other than being unknown to the agent,
+        # by op. Empty: each op above is asked something it can answer.
+        permitted: dict[str, tuple[str, ...]] = {}
         for name, attempt in attempts.items():
             try:
                 await attempt()
                 answered.append(name)
             except NodeOperationError as exc:
                 reason, is_outdated = words_of(exc)
-                (outdated if is_outdated else other.setdefault(name, [])).append(
-                    name if is_outdated else reason
-                )
+                if is_outdated:
+                    outdated.append(name)
+                elif any(word in reason for word in permitted.get(name, ())):
+                    answered.append(name)
+                else:
+                    other.setdefault(name, []).append(reason)
             except TypeError as exc:  # a signature of ours moved: fix the test
                 pytest.fail(f"{name}: {exc}")
         print(f"answered: {answered}; outdated: {outdated}")
@@ -184,8 +190,10 @@ async def test_an_operation_the_previous_agent_lacks_is_classed_as_outdated(
         # is a definite answer too; what must never happen is a lost node.
         assert agent_server.hub.is_connected(node_id)
         assert answered or outdated
-        unclassified = {k: v for k, v in other.items() if not v}
-        assert not unclassified
+        assert not other, (
+            "an old agent failed an op for a reason that is not 'update the "
+            f"agent': {other}"
+        )
     finally:
         await _stop(process)
 
@@ -222,9 +230,7 @@ async def test_the_previous_agent_updates_itself_over_the_stream_and_reconnects(
         await _wait_connected(agent_server, node_id, process)
 
         facts = await NodeOperations(agent_server.hub, node_id, timeout=30).get_facts()
-        assert facts.agent_version == (await _version_of(rust_agent)).split()[-1] or (
-            facts.agent_version
-        )
+        assert facts.agent_version == (await _version_of(rust_agent)).split()[-1]
         assert await _version_of(_agent_in(old_agent_install)) == await _version_of(
             rust_agent
         )

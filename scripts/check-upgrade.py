@@ -21,6 +21,7 @@ printed on failure.
 from __future__ import annotations
 
 import argparse
+import ast
 import importlib.util
 import json
 import os
@@ -72,11 +73,22 @@ def make_venv(root: Path, name: str, spec: str) -> Path:
     return python
 
 
-def start(python: Path, env: dict, work: Path, log: Path, port: int) -> subprocess.Popen:
+def start(
+    python: Path, env: dict, work: Path, log: Path, port: int
+) -> subprocess.Popen:
     sink = log.open("wb")
     server = subprocess.Popen(
-        [str(python), "-I", "-m", "uvicorn", "spark_pulse.app:app",
-         "--host", "127.0.0.1", "--port", str(port)],
+        [
+            str(python),
+            "-I",
+            "-m",
+            "uvicorn",
+            "spark_pulse.app:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+        ],
         cwd=work,
         env=env,
         stdout=sink,
@@ -89,9 +101,12 @@ def start(python: Path, env: dict, work: Path, log: Path, port: int) -> subproce
             if request("GET", f"{base}/health")[0] == 200:
                 return server
         except OSError:
-            time.sleep(1)
+            pass
+        time.sleep(1)
     server.kill()
-    raise SystemExit(f"{python} never answered /health:\n{log.read_text(errors='replace')[-3000:]}")
+    raise SystemExit(
+        f"{python} never answered /health:\n{log.read_text(errors='replace')[-3000:]}"
+    )
 
 
 def stop(server: subprocess.Popen) -> int:
@@ -118,7 +133,12 @@ def main() -> int:
         old_python = make_venv(root, "old", args.previous)
         new_python = make_venv(root, "new", str(args.wheel.resolve()))
         old_version = tools.run(
-            [str(old_python), "-I", "-c", "import importlib.metadata as m;print(m.version('spark-pulse'))"]
+            [
+                str(old_python),
+                "-I",
+                "-c",
+                "import importlib.metadata as m;print(m.version('spark-pulse'))",
+            ]
         ).stdout.strip()
         print(f"previous release: {old_version}")
 
@@ -142,9 +162,13 @@ def main() -> int:
         base = f"http://127.0.0.1:{port}"
         server = start(old_python, env, work, old_log, port)
         try:
-            status, body = request("PUT", f"{base}/api/settings", {"models": {"replicate_via": "rsync"}})
+            status, body = request(
+                "PUT", f"{base}/api/settings", {"models": {"replicate_via": "rsync"}}
+            )
             if status != 200:
-                problems.append(f"the previous release refused a settings save: {status} {body[:200]}")
+                problems.append(
+                    f"the previous release refused a settings save: {status} {body[:200]}"
+                )
             _, health = request("GET", f"{base}/health")
         finally:
             code = stop(server)
@@ -157,41 +181,68 @@ def main() -> int:
         server = start(new_python, env, work, new_log, port)
         try:
             status, body = request("GET", f"{base}/api/settings")
-            replicate = (json.loads(body).get("models") or {}).get("replicate_via") if status == 200 else None
+            replicate = (
+                (json.loads(body).get("models") or {}).get("replicate_via")
+                if status == 200
+                else None
+            )
             if replicate != "rsync":
-                problems.append(f"the saved setting did not survive the upgrade (models.replicate_via={replicate!r})")
+                problems.append(
+                    f"the saved setting did not survive the upgrade (models.replicate_via={replicate!r})"
+                )
             status, body = request("GET", f"{base}/version")
             print(f"this build: {body.strip()}")
             for path in ("/api/nodes", "/api/recipes", "/api/deployments"):
                 status, _ = request("GET", f"{base}{path}")
                 if status != 200:
-                    problems.append(f"GET {path} answered {status} on the upgraded data")
+                    problems.append(
+                        f"GET {path} answered {status} on the upgraded data"
+                    )
         finally:
             stop(server)
 
         schema = tools.run(
-            [str(new_python), "-I", "-c",
-             "from spark_pulse import db; print(db.schema_status())"],
-            env=env, cwd=work,
+            [
+                str(new_python),
+                "-I",
+                "-c",
+                "from spark_pulse import db; print(db.schema_status())",
+            ],
+            env=env,
+            cwd=work,
         )
         print("schema (stored, wanted):", schema.stdout.strip() or schema.stderr[-300:])
         if schema.returncode == 0:
-            stored, wanted = eval(schema.stdout.strip(), {"__builtins__": {}})  # noqa: S307 - our own output
-            if stored != wanted:
-                problems.append(f"the schema is at {stored} after the upgrade, wanted {wanted}")
+            try:
+                stored, wanted = ast.literal_eval(schema.stdout.strip())
+            except (ValueError, SyntaxError):
+                problems.append(f"unreadable schema status: {schema.stdout.strip()!r}")
+            else:
+                if stored != wanted:
+                    problems.append(
+                        f"the schema is at {stored} after the upgrade, wanted {wanted}"
+                    )
         else:
-            problems.append(f"could not read the schema version: {schema.stderr[-300:]}")
+            problems.append(
+                f"could not read the schema version: {schema.stderr[-300:]}"
+            )
 
         log_text = new_log.read_text(errors="replace")
         for marker in ("Traceback", "SchemaTooNew", "MigrationsInvalid"):
             if marker in log_text:
-                problems.append(f"this build's log on the upgraded data contains {marker}")
+                problems.append(
+                    f"this build's log on the upgraded data contains {marker}"
+                )
 
         if problems:
             print("\nThe upgrade is not clean:", file=sys.stderr)
             for problem in problems:
                 print(f"  - {problem}", file=sys.stderr)
-            print("\n--- previous release log ---\n" + old_log.read_text(errors="replace")[-2500:], file=sys.stderr)
+            print(
+                "\n--- previous release log ---\n"
+                + old_log.read_text(errors="replace")[-2500:],
+                file=sys.stderr,
+            )
             print("\n--- this build's log ---\n" + log_text[-4000:], file=sys.stderr)
             return 1
     print("This build starts on the previous release's data and keeps it.")

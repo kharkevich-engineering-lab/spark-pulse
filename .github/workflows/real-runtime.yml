@@ -4,12 +4,15 @@ name: Real runtime
 # stub built here. See tests/real_runtime/test_real_container.py.
 on:
   pull_request:
-    types: [opened, edited, reopened, synchronize]
+    types: [opened, reopened, synchronize]
     paths:
       - "agent/**"
       - "spark_pulse/tools/backends/**"
       - "spark_pulse/tools/native_runtime.py"
       - "spark_pulse/tools/reconciler.py"
+      - "spark_pulse/tools/deploy_dispatch.py"
+      - "spark_pulse/tools/run_state.py"
+      - "spark_pulse/routers/deployments.py"
       - "spark_pulse/tools/readiness.py"
       - "spark_pulse/engines/**"
       - "spark_pulse/agent/**"

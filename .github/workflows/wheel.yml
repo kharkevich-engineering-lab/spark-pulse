@@ -5,13 +5,14 @@ name: Wheel
 # Nothing else installs what would be published before it is published.
 on:
   pull_request:
-    types: [opened, edited, reopened, synchronize]
+    types: [opened, reopened, synchronize]
     paths:
       - "spark_pulse/**"
       - "web/**"
       - "pyproject.toml"
       - "scripts/release.sh"
       - "scripts/check-wheel.py"
+      - "scripts/check-upgrade.py"
       - ".github/workflows/wheel.yml"
 permissions:
   contents: read

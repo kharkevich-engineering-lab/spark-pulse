@@ -4,7 +4,7 @@ name: Upgrade
 # every real cluster for a while after each release and nowhere in the tests.
 on:
   pull_request:
-    types: [opened, edited, reopened, synchronize]
+    types: [opened, reopened, synchronize]
     paths:
       - "spark_pulse/agent/**"
       - "spark_pulse/tools/agent_update.py"

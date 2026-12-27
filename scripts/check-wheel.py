@@ -36,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import venv
 import zipfile
@@ -105,8 +106,12 @@ def free_port() -> int:
 
 
 def get(url: str, timeout: float = 5.0) -> tuple[int, str]:
-    with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310
-        return response.status, response.read().decode("utf-8", "replace")
+    """``(status, body)``; an HTTP error is an answer, not an exception."""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310
+            return response.status, response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace")
 
 
 def run(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -154,16 +159,24 @@ def check_install_and_boot(wheel: Path, version: str) -> list[str]:
             env=env,
         )
         if probe.returncode != 0:
-            problems.append(f"importing the installed package failed:\n{probe.stderr[-2000:]}")
+            problems.append(
+                f"importing the installed package failed:\n{probe.stderr[-2000:]}"
+            )
         else:
             facts = json.loads(probe.stdout.strip().splitlines()[-1])
             if "site-packages" not in facts["file"]:
-                problems.append(f"spark_pulse was imported from {facts['file']}, not site-packages")
+                problems.append(
+                    f"spark_pulse was imported from {facts['file']}, not site-packages"
+                )
             for key in ("config", "registries", "ui"):
                 if not facts[key]:
-                    problems.append(f"the installed package cannot find its bundled {key}")
+                    problems.append(
+                        f"the installed package cannot find its bundled {key}"
+                    )
 
-        helped = run([str(env_dir / "bin" / "spark-pulse"), "--help"], cwd=work, env=env)
+        helped = run(
+            [str(env_dir / "bin" / "spark-pulse"), "--help"], cwd=work, env=env
+        )
         if helped.returncode != 0:
             problems.append(f"spark-pulse --help failed:\n{helped.stderr[-1000:]}")
 
@@ -205,15 +218,26 @@ def check_install_and_boot(wheel: Path, version: str) -> list[str]:
                 )
             else:
                 status, body = get(f"{base}/version")
-                reported = json.loads(body).get("version")
-                if version and reported != version:
-                    problems.append(f"/version says {reported!r}, the wheel is {version!r}")
+                try:
+                    reported = json.loads(body).get("version")
+                except ValueError:
+                    reported = None
+                if status != 200:
+                    problems.append(f"/version answered {status}")
+                elif version and reported != version:
+                    problems.append(
+                        f"/version says {reported!r}, the wheel is {version!r}"
+                    )
                 status, body = get(f"{base}/")
-                if status != 200 or "<div id=\"root\"" not in body:
+                if status != 200 or '<div id="root"' not in body:
                     problems.append("/ did not serve the built SPA")
                 status, body = get(f"{base}/api/recipes")
-                if status != 200 or not json.loads(body):
-                    problems.append("/api/recipes listed no recipes")
+                try:
+                    listed = json.loads(body) if status == 200 else None
+                except ValueError:
+                    listed = None
+                if not listed:
+                    problems.append(f"/api/recipes listed no recipes (status {status})")
         finally:
             server.terminate()
             try:
