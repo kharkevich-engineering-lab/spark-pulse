@@ -11,6 +11,8 @@ import click
 from spark_pulse.service import (
     SERVICE_NAME,
     install_systemd,
+    installed_bind,
+    kept_env_names,
     uninstall_systemd,
     start_server,
     stop_server,
@@ -151,15 +153,18 @@ def start(host, port, workers, env_file, control_only, dry_run):
 @click.option(
     "--host",
     "host",
-    default="127.0.0.1",
-    help="Systemd service bind address (default: loopback; non-loopback requires auth)",
+    default=None,
+    help=(
+        "Systemd service bind address (default: what the installed service has, "
+        "else loopback; non-loopback requires auth)"
+    ),
 )
 @click.option(
     "--port",
     "port",
-    default=config.webui_port,
+    default=None,
     type=int,
-    help="Systemd service bind port",
+    help="Systemd service bind port (default: what the installed service has, else 8100)",
 )
 @click.option(
     "--service-user",
@@ -388,6 +393,8 @@ def install(
             env_extra["SPARK_PULSE_REPLICA"] = "1"
     explicit = role is not None
     control_only = role == "control"
+    scope = "user" if use_user else "system"
+    host, port = _resolve_bind(host, port, scope)
     # A non-loopback bind with auth off will refuse to start at runtime; warn
     # at install time so the operator learns it now rather than from a service
     # that flaps on start.
@@ -400,7 +407,6 @@ def install(
             "SPARK_PULSE_ALLOW_INSECURE_BIND=1 in its environment file.",
             err=True,
         )
-    scope = "user" if use_user else "system"
     service_user = service_user or default_service_user()
     try:
         previous = read_control_only(service_user)
@@ -494,6 +500,42 @@ def install(
                 "Error: systemd installation requires root/sudo privileges.", err=True
             )
         sys.exit(1)
+
+
+def _resolve_bind(host, port, scope) -> tuple[str, int]:
+    """The bind address for a (re)install, and a line saying what was kept.
+
+    ``--host`` and ``--port`` win when given. Otherwise a reinstall keeps what
+    the installed unit has, if it is a unit this installer wrote and can read
+    back; a unit edited by hand is named and nothing is taken from it. With no
+    unit, the first-install defaults.
+    """
+    bind, problem = installed_bind(scope)
+    if problem:
+        click.echo(
+            f"Warning: {problem}. Nothing is kept from it: the service will bind "
+            "what --host and --port say, else 127.0.0.1 and the default port. "
+            "Pass --host and --port to choose.",
+            err=True,
+        )
+    kept = []
+    if host is None:
+        host = bind[0] if bind else "127.0.0.1"
+        if bind:
+            kept.append(f"host {host}")
+    if port is None:
+        port = bind[1] if bind else config.webui_port
+        if bind:
+            kept.append(f"port {port}")
+    names = kept_env_names(scope)
+    if names:
+        kept.append(
+            f"{len(names)} other line{'s' if len(names) != 1 else ''} "
+            f"({', '.join(names)})"
+        )
+    if kept:
+        click.echo(f"Kept from the installed service: {', '.join(kept)}.")
+    return host, port
 
 
 def _install_agent_role(

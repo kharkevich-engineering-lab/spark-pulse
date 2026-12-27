@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -403,6 +405,151 @@ def _write_env_file(path: Path, content: str, *, private: bool, system: bool) ->
         handle.write(content)
 
 
+# ── What a reinstall keeps ────────────────────────────────────────────────────
+
+#: The env-file keys the installer writes itself. Every other line of the file
+#: is the operator's and is carried over untouched.
+OWNED_ENV_KEYS = frozenset({"WEBUI_PORT", "SPARK_PULSE_CONTROL_AGENT", *ROLE_ENV_KEYS})
+
+
+def _env_key(line: str) -> str | None:
+    """The key a line sets, or ``None`` for a blank line, a comment or text
+    without ``=``."""
+    text = line.strip()
+    if not text or text[0] in "#;" or "=" not in text:
+        return None
+    return text.partition("=")[0].strip()
+
+
+def merge_env(old: str, updates: dict[str, str | None]) -> tuple[str, list[str]]:
+    """``old`` with the installer's keys set from ``updates``, nothing else touched.
+
+    ``updates`` maps an owned key to its rendered line (``KEY=value\n``), or to
+    ``None`` when the install no longer sets it. A key already in the file is
+    replaced where it stands (a repeat of it is dropped); one that is not is
+    appended in ``updates`` order. Comments, blank lines, order and every other
+    line stay exactly as they were. Returns the new text and the names of the
+    operator's own keys it carried over.
+    """
+    out: list[str] = []
+    written: set[str] = set()
+    kept: list[str] = []
+    for line in old.splitlines(keepends=True):
+        key = _env_key(line)
+        if key in OWNED_ENV_KEYS:
+            rendered = updates.get(key)
+            if rendered is not None and key not in written:
+                out.append(rendered)
+                written.add(key)
+            continue
+        if key is not None and key not in kept:
+            kept.append(key)
+        out.append(line if line.endswith("\n") else line + "\n")
+    for key, rendered in updates.items():
+        if rendered is not None and key not in written:
+            out.append(rendered)
+    return "".join(out), kept
+
+
+def _env_updates(
+    port: int, control_only: bool, env_extra: dict[str, str] | None
+) -> dict[str, str | None]:
+    updates: dict[str, str | None] = {key: None for key in OWNED_ENV_KEYS}
+    updates["WEBUI_PORT"] = ENV_TEMPLATE.format(port=port)
+    if control_only:
+        # The EnvironmentFile is read after Environment=, so it is the file that
+        # has to say it for a hand-edited unit or a later reinstall to agree.
+        updates["SPARK_PULSE_CONTROL_AGENT"] = "SPARK_PULSE_CONTROL_AGENT=off\n"
+    for key, value in (env_extra or {}).items():
+        updates[key] = render_env_line(key, value)
+    # Written in the order a first install always used: port, then the rest.
+    order = ["WEBUI_PORT", "SPARK_PULSE_CONTROL_AGENT", *(env_extra or {})]
+    return {k: updates[k] for k in dict.fromkeys([*order, *updates])}
+
+
+def kept_env_names(scope: ServiceScope = "system") -> list[str]:
+    """The operator's own keys in the installed env file (names, never values)."""
+    try:
+        text = _get_env_file(scope).read_text()
+    except OSError:
+        return []
+    return merge_env(text, {})[1]
+
+
+def _template_line_patterns() -> list[re.Pattern[str]]:
+    """One pattern per line the installer's templates can produce, both scopes,
+    with and without ``control_only``."""
+    names = ("user", "work_dir", "env_file", "host", "port", "data_dir", "python_exe")
+    shape = {"host": r"\S+", "port": r"\d+"}
+    patterns: list[re.Pattern[str]] = []
+    for scope in ("system", "user"):
+        for control_only in (False, True):
+            template = (
+                _USER_SERVICE_TEMPLATE if scope == "user" else _SYSTEM_SERVICE_TEMPLATE
+            )
+            text = template.format(
+                **{name: f"@@{name}@@" for name in names},
+                docker_after="" if control_only else " docker.service",
+                docker_requires="" if control_only else "Requires=docker.service\n",
+                control_env=(
+                    "Environment=SPARK_PULSE_CONTROL_AGENT=off\n"
+                    if control_only
+                    else ""
+                ),
+            )
+            for line in text.splitlines():
+                if not line.strip():
+                    continue
+                pattern = re.escape(line)
+                for name in names:
+                    pattern = pattern.replace(f"@@{name}@@", shape.get(name, ".+"))
+                patterns.append(re.compile(f"^{pattern}$"))
+    return patterns
+
+
+_EXEC_RE = re.compile(r"^ExecStart=.*\s--host\s+(\S+)\s+--port\s+(\d+)(?:\s|$)")
+_BIND_ENV_RE = re.compile(r"^Environment=SPARK_PULSE_BIND_HOST=(\S+)$")
+
+
+def installed_bind(
+    scope: ServiceScope = "system",
+) -> tuple[tuple[str, int] | None, str | None]:
+    """``((host, port), None)`` read from the installed unit, ``(None, None)``
+    when there is no unit, or ``(None, reason)`` when there is one that this
+    installer cannot read back with certainty.
+
+    "With certainty" means every line of the unit is one the installer's
+    templates produce and the two places that name the host agree. A unit
+    edited by hand is reported and nothing is taken from it: guessing which of
+    its lines mattered is how a bind address changes without anyone saying so.
+    """
+    path = _get_unit_dir(scope) / SERVICE_NAME
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, f"{path} cannot be read ({exc.strerror or exc})"
+    patterns = _template_line_patterns()
+    host = port = bind_env = None
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if not any(p.match(line) for p in patterns):
+            return None, f"{path} was edited by hand (line: {line.strip()[:60]!r})"
+        match = _EXEC_RE.match(line)
+        if match:
+            host, port = match.group(1), int(match.group(2))
+        env = _BIND_ENV_RE.match(line)
+        if env:
+            bind_env = env.group(1)
+    if host is None or port is None:
+        return None, f"{path} has no ExecStart with --host and --port"
+    if bind_env is not None and bind_env != host:
+        return None, f"{path} names two different bind hosts ({bind_env}, {host})"
+    return (host, port), None
+
+
 def read_role(scope: ServiceScope = "system") -> str:
     """The role this machine was installed as, read from the env file.
 
@@ -466,18 +613,21 @@ def install_systemd(
 
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    # Create env file
-    env_content = ENV_TEMPLATE.format(port=port)
-    if control_only:
-        # The EnvironmentFile is read after Environment=, so it is the file that
-        # has to say it for a hand-edited unit or a later reinstall to agree.
-        env_content += "SPARK_PULSE_CONTROL_AGENT=off\n"
-    for key, value in (env_extra or {}).items():
-        env_content += render_env_line(key, value)
+    # Create env file. A reinstall merges into the one there: the installer's
+    # own keys are set in place and every other line stays as the operator
+    # left it.
+    try:
+        old_env = env_file.read_text()
+        old_mode = stat.S_IMODE(env_file.stat().st_mode)
+    except OSError:
+        old_env, old_mode = "", None
+    env_content, _kept = merge_env(old_env, _env_updates(port, control_only, env_extra))
     _write_env_file(
         env_file,
         env_content,
-        private="SPARK_PULSE_DATABASE_URL" in (env_extra or {}),
+        # Never looser than it was: a kept line may be a secret.
+        private="SPARK_PULSE_DATABASE_URL" in (env_extra or {})
+        or (old_mode is not None and not old_mode & 0o077),
         system=scope == "system",
     )
 
