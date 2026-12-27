@@ -167,7 +167,7 @@ else
   env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME \
     -u HF_HOME -u HF_HUB_CACHE -u HUGGINGFACE_HUB_CACHE -u HF_TOKEN \
     HOME=$e2e_home SIMULATION_MODE=1 SPARK_PULSE_AUTH_ENABLED=false \
-    SPARK_PULSE_BENCHMARKING_ENABLED=true \
+    SPARK_PULSE_BENCHMARKING_ENABLED=true SPARK_PULSE_PLAYGROUND_ENABLED=true \
     SPARK_PULSE_CONTROL_AGENT=$control_agent \
     SPARK_PULSE_SIM_PROFILE=$sim_profile SPARK_PULSE_SIM_FLEET=$sim_fleet \
     $python -m uvicorn spark_pulse.app:app --host 127.0.0.1 --port $port --workers 1 \

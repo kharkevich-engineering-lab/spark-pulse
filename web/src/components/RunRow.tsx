@@ -19,16 +19,18 @@
  * ranks and the events are.
  */
 
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useT, type Translator } from "@/lib/i18n";
 import { StatusBadge, Button, isSettling } from "@/ui";
 import { formatFigure } from "@/lib/benchmarks";
+import { useConfig } from "@/lib/config";
+import { playable } from "@/lib/playground";
 import { benchmarkKind, formatDuration, formatSize, servesChat } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 import ServesChip from "./ServesChip";
 import { useCopy } from "@/hooks/useCopy";
 import { isLiveRun } from "@/hooks/useDeployments";
-import { Check, Flame, Square, Terminal, Trash2, X } from "lucide-react";
+import { Check, Flame, FlaskConical, Square, Terminal, Trash2, X } from "lucide-react";
 import type { BenchmarkResult, Deployment } from "@/lib/types";
 import type { PullProgress } from "@/lib/operations";
 
@@ -375,6 +377,7 @@ export interface RunRowProps {
 const ACTION_COLUMNS: Record<number, string> = {
   1: "grid-cols-1",
   2: "grid-cols-2",
+  3: "grid-cols-3",
 };
 
 export function Chip({ children, title }: { children: React.ReactNode; title?: string }) {
@@ -444,7 +447,11 @@ export default function RunRow({
   // Shown whether or not the feature is on: off, the launcher says so and
   // where to turn it on, rather than the button vanishing without a word.
   const benchmarkable = live && benchmarkKind(run.serves) !== null;
-  const actionCount = benchmarkable ? 2 : 1;
+  const { config } = useConfig();
+  const navigate = useNavigate();
+  // Try it is offered only while the feature is on, and only for a kind it has a panel for.
+  const tryable = live && Boolean(config?.playground_enabled) && playable(run.serves);
+  const actionCount = 1 + (benchmarkable ? 1 : 0) + (tryable ? 1 : 0);
 
   return (
     <div
@@ -536,6 +543,11 @@ export default function RunRow({
             {benchmarkable && (
               <Button size="sm" icon={Flame} onClick={onBenchmark} disabled={run.status !== "running" || measuring} loading={measuring}>
                 {t("runs.benchmark")}
+              </Button>
+            )}
+            {tryable && (
+              <Button size="sm" icon={FlaskConical} onClick={() => navigate(`/playground?run=${encodeURIComponent(run.id)}`)} disabled={run.status !== "running"}>
+                {t("runs.tryIt")}
               </Button>
             )}
             <Button

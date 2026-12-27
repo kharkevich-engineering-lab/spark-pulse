@@ -1,0 +1,66 @@
+import { useState } from "react";
+import { useI18n } from "@/lib/i18n";
+import { Button, ErrorLine, Field, Textarea } from "@/ui";
+import { formatNumber } from "@/lib/benchmarks";
+import { embedTexts, type EmbeddingAnswer, type PlaygroundRun, duration } from "@/lib/playground";
+
+export default function EmbeddingPanel({ run }: { run: PlaygroundRun }) {
+  const { t } = useI18n();
+  const [first, setFirst] = useState("");
+  const [second, setSecond] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [answer, setAnswer] = useState<EmbeddingAnswer | null>(null);
+
+  const go = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setAnswer(await embedTexts(run.id, [first.trim(), ...(second.trim() ? [second.trim()] : [])]));
+    } catch (e) {
+      setAnswer(null);
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4" data-testid="embedding-panel">
+      <div className="grid gap-3 min-[900px]:grid-cols-2">
+        <Field label={t("playground.embedding.first")}>
+          {(p) => <Textarea {...p} rows={3} value={first} onChange={(e) => setFirst(e.target.value)} />}
+        </Field>
+        <Field label={t("playground.embedding.second")} hint={t("playground.embedding.secondHint")}>
+          {(p) => <Textarea {...p} rows={3} value={second} onChange={(e) => setSecond(e.target.value)} />}
+        </Field>
+      </div>
+      <Button variant="primary" loading={busy} disabled={!first.trim()} onClick={() => void go()}>
+        {t("playground.embedding.embed")}
+      </Button>
+      {error && <ErrorLine>{error}</ErrorLine>}
+      {answer && (
+        <dl className="grid gap-x-6 gap-y-1 text-[14px] min-[600px]:grid-cols-[auto_1fr]" data-testid="embedding-answer">
+          <dt className="text-muted">{t("playground.embedding.dimensions")}</dt>
+          <dd>{answer.dimensions}</dd>
+          {answer.similarity !== null && (
+            <>
+              <dt className="text-muted">{t("playground.embedding.similarity")}</dt>
+              <dd data-testid="embedding-similarity">{formatNumber(answer.similarity)}</dd>
+            </>
+          )}
+          {answer.tokens !== null && (
+            <>
+              <dt className="text-muted">{t("playground.embedding.tokens")}</dt>
+              <dd>{answer.tokens}</dd>
+            </>
+          )}
+          <dt className="text-muted">{t("playground.embedding.preview")}</dt>
+          <dd className="break-all font-mono text-[12.5px]">{answer.preview[0]?.join(", ")} …</dd>
+          <dt className="text-muted">{t("playground.embedding.took")}</dt>
+          <dd>{duration(answer.seconds)}</dd>
+        </dl>
+      )}
+    </div>
+  );
+}

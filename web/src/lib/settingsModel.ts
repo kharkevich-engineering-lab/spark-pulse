@@ -105,6 +105,7 @@ export const ROWS: readonly RowDef[] = [
   { id: "language", section: "general", kind: "custom", paths: [], keywords: "french english français" },
   { id: "hf_token", section: "general", kind: "custom", paths: [], keywords: "huggingface hugging face secret gated download" },
   { id: "benchmarking", section: "general", kind: "toggle", paths: [at("benchmarking_enabled")], fallback: false, applies: "now", keywords: "benchmark" },
+  { id: "playground", section: "general", kind: "toggle", paths: [at("playground_enabled")], fallback: false, applies: "now", keywords: "playground try chat test model" },
 
   // ── Runs ───────────────────────────────────────────────────────────────
   { id: "port_range", section: "runs", kind: "custom", paths: [at("default_port_range_start"), at("default_port_range_end")], applies: "nextRun" },

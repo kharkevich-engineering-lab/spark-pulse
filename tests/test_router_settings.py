@@ -55,6 +55,7 @@ class TestGetSettings:
             "job_retention_days",
             "deploy_ready_timeout_seconds",
             "benchmarking_enabled",
+            "playground_enabled",
             "default_engine",
             "engine_indexes",
             "engine_index_cache_ttl_seconds",

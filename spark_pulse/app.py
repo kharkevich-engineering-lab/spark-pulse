@@ -31,6 +31,7 @@ from spark_pulse.routers import (
     settings,
     mods,
     benchmarking,
+    playground,
     config as config_router,
     custom_recipes as custom_recipes_router,
     custom_files as custom_files_router,
@@ -803,6 +804,7 @@ def create_app() -> FastAPI:
     app.include_router(mods.router)
     app.include_router(config_router.router)
     app.include_router(benchmarking.router)
+    app.include_router(playground.router)
     app.include_router(oci_router.router)
     app.include_router(discovery_router.router)
     app.include_router(nodes_router.router)

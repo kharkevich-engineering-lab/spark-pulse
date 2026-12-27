@@ -181,6 +181,15 @@ describe("the dictionaries", () => {
     "nodeGpu.clockOf",
     "nodeGpu.kwh",
     "nodeGpu.driverCuda",
+    // Words French writes the same: a conversation, a message, dimensions,
+    // a type, a question, options.
+    "playground.runLabelNoNode",
+    "playground.chat.conversation",
+    "playground.chat.message",
+    "playground.embedding.dimensions",
+    "playground.decision.type",
+    "playground.decision.question",
+    "playground.decision.options",
   ]);
 
   /** A French dictionary that is a copy of the English one is not a

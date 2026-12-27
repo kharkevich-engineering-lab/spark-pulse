@@ -79,7 +79,8 @@
     "sectionOperate": "Operate",
     "sectionLibrary": "Library",
     "sectionSystem": "System",
-    "mods": "Mods"
+    "mods": "Mods",
+    "playground": "Playground"
   },
   "brand": {
     "product": "Spark Pulse",
@@ -1584,7 +1585,8 @@
     "copyCurlDecision": "Copy a curl that asks this run two questions about a message",
     "copyCurlDecisionTitle": "Copy a ready-to-run curl: a choice and a yes/no question about one support message, answered with probabilities",
     "copyCurlSongJobTitle": "Copy a ready-to-run snippet: a 30 s song job released, polled until it is done and saved as song.wav (needs jq; the first song loads the models and takes longer)",
-    "details": "Details"
+    "details": "Details",
+    "tryIt": "Try it"
   },
   "library": {
     "cacheUnreachable": "Could not ask",
@@ -2182,6 +2184,10 @@
         "name": "Benchmarks page",
         "help": "Turns the Benchmarks page and its API on or off."
       },
+      "playground": {
+        "name": "Playground page",
+        "help": "Turns the Playground page and its API on or off. It lets you try a run from the app."
+      },
       "port_range": {
         "name": "Port range",
         "help": "A run that does not name a port gets a free one from this range."
@@ -2395,5 +2401,135 @@
       "nodes": "Upkeep",
       "about": "This installation"
     }
+  },
+  "playground": {
+    "title": "Playground",
+    "description": "Try a running model, and check that it works.",
+    "run": "Run",
+    "runLabel": "{model} on {node} ({kind})",
+    "later": "comes in a later release",
+    "laterNote": "Video and music runs are long jobs. The Playground does not talk to them yet.",
+    "kept": "Nothing here is stored: a conversation stays in this page and is gone when you leave it.",
+    "failed": "Could not read the runs: {error}",
+    "save": "Save",
+    "copy": "Copy",
+    "copied": "Copied",
+    "empty": {
+      "title": "No run is ready to try.",
+      "action": "Open Recipes"
+    },
+    "check": {
+      "button": "Check this model",
+      "works": "It works.",
+      "looksWrong": "It answered, but it looks wrong: {reason}.",
+      "failed": "It failed.",
+      "firstToken": "first token {value}",
+      "total": "total {value}",
+      "rate": "{value} tokens a second",
+      "tokens": "{value} tokens",
+      "reason": {
+        "empty_text": "the text is empty",
+        "zero_vector": "the vector is all zeros",
+        "bad_vector": "the vector is not made of numbers",
+        "no_answers": "no probabilities came back",
+        "bad_picture": "the picture cannot be decoded",
+        "silent_audio": "the audio is silent",
+        "bad_audio": "the audio cannot be decoded",
+        "unknown": "the answer is not usable"
+      }
+    },
+    "chat": {
+      "system": "System prompt",
+      "maxTokens": "Max tokens",
+      "temperature": "Temperature",
+      "modelDefault": "Model default",
+      "thinking": "Thinking",
+      "thinkingHint": "For models that think.",
+      "thinkingOff": "Off",
+      "conversation": "Conversation",
+      "pictureSent": "A picture was attached.",
+      "thought": "Thinking",
+      "stopped": "Stopped.",
+      "message": "Message",
+      "placeholder": "Write a message",
+      "send": "Send",
+      "stop": "Stop",
+      "clear": "Clear",
+      "attach": "Attach a picture",
+      "keys": "Enter sends. Shift+Enter starts a new line.",
+      "firstToken": "first token {value}",
+      "rate": "{value} tokens a second",
+      "tokensIn": "{value} tokens in",
+      "tokensOut": "{value} tokens out",
+      "took": "took {value}"
+    },
+    "embedding": {
+      "first": "Text",
+      "second": "Second text",
+      "secondHint": "Optional. With two texts you get how alike they are.",
+      "embed": "Embed",
+      "dimensions": "Dimensions",
+      "similarity": "Similarity",
+      "tokens": "Tokens",
+      "preview": "First values",
+      "took": "Took"
+    },
+    "decision": {
+      "state": "State",
+      "type": "Type",
+      "choice": "Choice",
+      "yesNo": "Yes or no",
+      "score": "Score",
+      "question": "Question",
+      "options": "Options",
+      "optionsHint": "Separated by commas",
+      "remove": "Remove question",
+      "add": "Add a question",
+      "ask": "Ask",
+      "unknown": "unknown",
+      "took": "took {value}",
+      "example": {
+        "state": "Order 4417 arrived broken. I was charged twice. Please send my money back today.",
+        "team": "Which team should take this ticket?",
+        "teams": "billing, technical support, delivery",
+        "refund": "The customer asks for a refund.",
+        "urgent": "How urgent is it?",
+        "levels": "low, normal, high, critical"
+      }
+    },
+    "image": {
+      "prompt": "Prompt",
+      "size": "Size",
+      "sizeHint": "Width x height, such as 512x512.",
+      "steps": "Steps",
+      "seed": "Seed",
+      "engineDefault": "Engine default",
+      "newEachTime": "New each time",
+      "make": "Make a picture",
+      "undecodable": "The engine answered, but the picture cannot be read.",
+      "took": "took {value}, seed {seed}"
+    },
+    "speech": {
+      "text": "Text to speak",
+      "voice": "Voice",
+      "engineDefault": "Engine default",
+      "speak": "Speak",
+      "undecodable": "The engine answered, but the audio cannot be read.",
+      "silent": "The audio is silent.",
+      "took": "took {value}, {length} of sound"
+    },
+    "transcription": {
+      "file": "Recording",
+      "language": "Language",
+      "languageHint": "Optional, such as en.",
+      "transcribe": "Transcribe",
+      "record": "Record",
+      "stopRecording": "Stop recording",
+      "micInsecure": "The microphone works only on a secure page (https, or localhost). This page is on plain http, so choose a file instead.",
+      "micUnsupported": "This browser cannot record. Choose a file instead.",
+      "nothingHeard": "Nothing was heard.",
+      "took": "took {value}"
+    },
+    "runLabelNoNode": "{model} ({kind})"
   }
 }

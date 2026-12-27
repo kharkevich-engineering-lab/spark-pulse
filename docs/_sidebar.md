@@ -5,6 +5,7 @@
 
 - **Using it**
   - [Deploying a model](/guide/deploying.md)
+  - [The Playground](/guide/playground.md)
   - [Models and replication](/guide/models.md)
   - [Engines and images](/guide/engines.md)
   - [Monitoring](/guide/monitoring.md)
