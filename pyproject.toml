@@ -7,11 +7,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "spark-pulse"
 version = "1.2.3"
-description = "Run AI models on NVIDIA DGX Spark, on one machine or a cluster, from your browser"
+description = "Run AI models on NVIDIA DGX Spark, NVIDIA GPU PCs and Apple silicon Macs, from your browser"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
-keywords = ["dgx-spark", "nvidia", "llm", "inference", "vllm", "sglang", "llama.cpp", "mcp", "self-hosted"]
+keywords = ["dgx-spark", "nvidia", "llm", "inference", "vllm", "sglang", "llama.cpp", "mlx", "apple-silicon", "mcp", "self-hosted"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Web Environment",

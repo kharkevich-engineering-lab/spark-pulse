@@ -1,0 +1,74 @@
+name: Upgrade
+# The previous release's node agent, against this branch's control plane:
+# control planes are upgraded before their agents, so this pairing exists on
+# every real cluster for a while after each release and nowhere in the tests.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+    paths:
+      - "spark_pulse/agent/**"
+      - "spark_pulse/tools/agent_update.py"
+      - "spark_pulse/tools/preflight.py"
+      - "agent/**"
+      - "tests/test_previous_release_agent.py"
+      - ".github/workflows/upgrade.yml"
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+jobs:
+  previous-agent:
+    name: Previous release's agent against this control plane
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Cache cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            agent/target
+          key: upgrade-agent-${{ runner.os }}-${{ hashFiles('agent/Cargo.lock') }}
+          restore-keys: upgrade-agent-${{ runner.os }}-
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      # PyPI's latest is the previous release: this branch has not been
+      # released. Its x86_64 musl agent runs on the runner as it is.
+      - name: Take the previous release's agent
+        run: |
+          mkdir -p "$RUNNER_TEMP/previous"
+          pip download spark-pulse --no-deps -d "$RUNNER_TEMP/previous"
+          python - <<'PY'
+          import os, zipfile
+          from pathlib import Path
+          wheel = next(Path(os.environ["RUNNER_TEMP"], "previous").glob("*.whl"))
+          name = "spark_pulse/agent/bin/spark-pulse-agent-x86_64-unknown-linux-musl"
+          with zipfile.ZipFile(wheel) as z:
+              target = wheel.parent / "spark-pulse-agent-previous"
+              target.write_bytes(z.read(name))
+              target.chmod(0o755)
+          print(wheel.name, "->", target)
+          PY
+          "$RUNNER_TEMP/previous/spark-pulse-agent-previous" --version
+          echo "SPARK_PULSE_PREVIOUS_AGENT=$RUNNER_TEMP/previous/spark-pulse-agent-previous" >> "$GITHUB_ENV"
+      - name: Run the previous agent against this control plane
+        env:
+          SPARK_PULSE_REQUIRE_PREVIOUS_AGENT: "1"
+          SPARK_PULSE_REQUIRE_RUST: "1"
+        run: pytest --tb=short -v -s tests/test_previous_release_agent.py
