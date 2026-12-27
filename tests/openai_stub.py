@@ -2,18 +2,24 @@
 
 ``/v1/models``, and ``/v1/chat/completions`` and ``/v1/completions`` both
 streaming (server-sent events, one token a chunk, a final ``usage`` chunk) and
-not. It answers instantly with a fixed word, which is what a load generator
-needs in order to finish: it is measuring the client, not a model.
+not. It answers with a fixed word after a short, fixed delay, so a load generator
+has durations to measure and finishes: it is measuring the client, not a model.
 """
 
 from __future__ import annotations
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL = "stub-model"
 WORD = " word"
+#: Latency of a model that takes time to answer: a first token after 30 ms and
+#: one every 5 ms. A stub that answers in microseconds gives the load generator
+#: durations it cannot divide by and rates it reports as absent.
+FIRST_TOKEN_SECONDS = 0.03
+TOKEN_SECONDS = 0.005
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -112,8 +118,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
             self.wfile.flush()
 
+        time.sleep(FIRST_TOKEN_SECONDS)
         for _ in range(count):
             emit(json.dumps(chunk(WORD)))
+            time.sleep(TOKEN_SECONDS)
         emit(json.dumps(chunk("", "length")))
         final = chunk("")
         final["choices"] = []

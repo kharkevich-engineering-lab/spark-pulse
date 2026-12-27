@@ -68,7 +68,10 @@ def test_the_product_argv_runs_llama_benchy_and_its_report_is_read(tmp_path):
 
     assert summary["tool"] == "llama-benchy"
     assert summary["model"] == openai_stub.MODEL
-    assert summary["throughput"] and summary["throughput"] > 0
+    assert summary["throughput"] and summary["throughput"] > 0, (
+        summary["tests"],
+        done.stdout[-1500:],
+    )
     # Not asserted: against a stub that answers instantly, llama-benchy has no
     # time to divide a prefill rate by and may report none, or a huge one.
     assert summary["ttft_ms"] is not None
