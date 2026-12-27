@@ -114,7 +114,7 @@ class TestTheSetting:
 
     def test_the_flag_is_the_same_as_off(self, monkeypatch):
         monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "auto")
-        monkeypatch.setattr(cli.os, "execvp", lambda *a: None)
+        monkeypatch.setattr(cli.os, "execv", lambda *a: None)
         result = CliRunner().invoke(cli.main, ["start", "--control-only"])
         assert result.exit_code == 0
         assert os.environ["SPARK_PULSE_CONTROL_AGENT"] == "off"

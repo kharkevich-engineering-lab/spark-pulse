@@ -11,10 +11,12 @@ For trying it out, none of that: simulation mode runs the whole app against a si
 ## Install
 
 ```bash
-python3 -m pip install spark-pulse
+python3 -m venv ~/spark-pulse
+source ~/spark-pulse/bin/activate
+pip install spark-pulse
 ```
 
-That installs the `spark-pulse` command.
+That installs the `spark-pulse` command. It lives in a virtual environment because DGX OS refuses a plain `pip install` into the system's Python. A new terminal needs the `activate` line again; the service below does not.
 
 ## Run it
 
