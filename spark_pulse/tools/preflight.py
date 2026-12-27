@@ -61,6 +61,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from spark_pulse.agent.errors import agent_too_old
 from spark_pulse import tools
 from spark_pulse.agent import checks as node_checks
 from spark_pulse.tools import backends, discovery
@@ -270,7 +271,7 @@ class AgentNodeChecker:
         except NodeOperationError as exc:
             reason = exc.error_message or str(exc) or type(exc).__name__
             raise node_checks.NodeChecksUnavailable(
-                reason, outdated="carries no op" in reason
+                reason, outdated=agent_too_old(exc)
             ) from exc
         except Exception as exc:  # noqa: BLE001 — every transport failure alike
             raise node_checks.NodeChecksUnavailable(

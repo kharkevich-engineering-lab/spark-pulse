@@ -39,6 +39,7 @@ from spark_pulse.agent.leadership import NotLeader
 from spark_pulse.tools.backends.docker import state
 from spark_pulse.tools.events import EventType
 from spark_pulse.tools.runtime_errors import NativeRuntimeError
+from spark_pulse.tools import run_state
 
 logger = logging.getLogger(__name__)
 
@@ -258,7 +259,7 @@ def describe(copies: list[Copy]) -> list[dict[str, Any]]:
 
 
 def _in_flight(record: dict[str, Any]) -> bool:
-    return str(record.get("status")) in ("pulling", "starting")
+    return run_state.is_in_flight(record)
 
 
 def _heartbeat(

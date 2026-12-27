@@ -119,9 +119,9 @@ pub fn cluster_id_of(bundle_pem: &[u8]) -> Result<String> {
 
 /// Every certificate in a PEM bundle, as DER, in file order.
 fn certificates_in(bundle_pem: &[u8]) -> Result<Vec<Vec<u8>>> {
-    let mut reader = std::io::BufReader::new(bundle_pem);
+    use rustls::pki_types::{pem::PemObject, CertificateDer};
     let mut out = Vec::new();
-    for item in rustls_pemfile::certs(&mut reader) {
+    for item in CertificateDer::pem_slice_iter(bundle_pem) {
         out.push(item.context("reading the trust bundle")?.to_vec());
     }
     Ok(out)

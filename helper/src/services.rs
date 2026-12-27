@@ -20,6 +20,14 @@ pub(crate) fn failed(detail: impl Into<String>) -> Failure {
     Failure::new(FailureKind::Failed, detail)
 }
 
+/// The action changed something and then failed: the target is half-done, so
+/// the caller must not run the same repair again another way. Typed (`PARTIAL`)
+/// so nothing reads the detail's first words to know; the detail still opens
+/// with `partial: ` for a control plane that predates the kind.
+pub(crate) fn partial(detail: impl std::fmt::Display) -> Failure {
+    Failure::new(FailureKind::Partial, format!("partial: {detail}"))
+}
+
 /// A refusal that sending the same request again with `force` would change:
 /// the only kind a caller may offer that for.
 pub(crate) fn needs_decision(detail: impl Into<String>) -> Failure {

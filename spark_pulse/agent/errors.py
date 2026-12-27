@@ -27,6 +27,11 @@ from enum import Enum
 
 __all__ = [
     "AgentError",
+    "UNKNOWN_OP",
+    "NO_OP_TEXT",
+    "STAGE_BEING_CHECKED",
+    "SUDO_RULE_MISSING",
+    "agent_too_old",
     "NodeUnreachable",
     "NodeOperationError",
     "EnrollmentRejected",
@@ -91,6 +96,37 @@ class NodeOperationError(AgentError):
         self.error_type = error_type
         self.error_message = message
         super().__init__(f"{node_id}: {error_type}: {message}")
+
+
+#: The ``CommandFailure.type`` an agent answers a command whose operation it
+#: does not know (``UnknownOp`` in ``agent/src/executor/mod.rs``).
+UNKNOWN_OP = "UnknownOp"
+
+#: What an agent from before that code answers: the same words under
+#: ``ValueError``. Pinned to the Rust text by ``tests/test_agent_text_contract.py``.
+NO_OP_TEXT = "command carries no op"
+
+
+#: The words of an agent's ``helper_stage_reason`` while it is still looking at
+#: the staged helper (``STAGE_BEING_CHECKED`` in ``agent/src/facts.rs``).
+STAGE_BEING_CHECKED = "being checked"
+
+#: What a memory write says when the sudoers drop-in does not allow it
+#: (``SUDO_RULE_MISSING`` in ``agent/src/executor/memory.rs``).
+SUDO_RULE_MISSING = "sudo rule missing"
+
+
+def agent_too_old(error: BaseException | str) -> bool:
+    """Whether the node's agent said it does not know the operation just sent.
+
+    The one place this is decided: a typed ``UnknownOp`` first, and the older
+    agents' text as the fallback. A string is what a caller kept of the error
+    (``str(exc)`` carries the type as well as the message).
+    """
+    if isinstance(error, NodeOperationError):
+        return error.error_type == UNKNOWN_OP or NO_OP_TEXT in error.error_message
+    text = str(error)
+    return NO_OP_TEXT in text or f": {UNKNOWN_OP}:" in text
 
 
 class EnrollmentRejected(AgentError):

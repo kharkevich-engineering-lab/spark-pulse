@@ -38,6 +38,7 @@ from spark_pulse.tools.atomic_json import (
     StateFileError as StateFileError,
     read_state_file,
 )
+from spark_pulse.tools import run_state
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +124,6 @@ STRICT_TRANSITIONS_ENV = "SPARK_PULSE_STRICT_TRANSITIONS"
 
 def _guard_transition(before: dict[str, Any] | None, after: dict[str, Any]) -> None:
     """Hold every write to the run state machine (#205)."""
-    from spark_pulse.tools import run_state
 
     refusal = run_state.check_transition(before, after)
     if refusal is None:
@@ -476,7 +476,7 @@ def purge_expired(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     kept: list[dict[str, Any]] = []
     expired: list[str] = []
     for record in records:
-        if record.get("status") in ("stopped", "error"):
+        if run_state.is_finished(record):
             stopped_at = record.get("stopped_at")
             if stopped_at:
                 try:

@@ -20,7 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 
 use super::serve::{node_of_certificate, Identity};
 use super::OpError;
@@ -53,7 +54,7 @@ impl PeerVerifier {
         expected: &str,
         provider: Arc<rustls::crypto::CryptoProvider>,
     ) -> Result<Self, OpError> {
-        let roots: Vec<Vec<u8>> = rustls_pemfile::certs(&mut &trust_bundle_pem[..])
+        let roots: Vec<Vec<u8>> = CertificateDer::pem_slice_iter(trust_bundle_pem)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| OpError::new("RuntimeError", format!("the trust bundle: {e}")))?
             .into_iter()
@@ -269,12 +270,10 @@ pub fn client_config(
         Arc::clone(&provider),
     )?;
     let chain: Vec<CertificateDer<'static>> =
-        rustls_pemfile::certs(&mut &identity.certificate_pem[..])
+        CertificateDer::pem_slice_iter(&identity.certificate_pem[..])
             .collect::<Result<_, _>>()
             .map_err(|e| OpError::new("RuntimeError", format!("reading the certificate: {e}")))?;
-    let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut &identity.key_pem[..])
-        .map_err(|e| OpError::new("RuntimeError", format!("reading the node key: {e}")))?
-        .ok_or_else(|| OpError::new("RuntimeError", "the node key file holds no key"))?;
+    let key = super::serve::node_key(&identity.key_pem)?;
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| OpError::new("RuntimeError", format!("TLS versions: {e}")))?
@@ -431,7 +430,7 @@ mod tests {
     }
 
     fn trusted_der(ca: &(CertificateParams, KeyPair, String)) -> Vec<u8> {
-        rustls_pemfile::certs(&mut ca.2.as_bytes())
+        CertificateDer::pem_slice_iter(ca.2.as_bytes())
             .next()
             .unwrap()
             .unwrap()

@@ -5,6 +5,7 @@ Moved out of ``tools/native_runtime.py`` (#163).
 
 from __future__ import annotations
 
+import collections
 import logging
 import threading
 import time
@@ -41,6 +42,54 @@ logger = logging.getLogger(__name__)
 # existed, and the record only settled when the download finally finished.
 _active_pulls: dict[str, bool] = {}
 _pull_lock = threading.Lock()
+
+
+class _ProgressWriter:
+    """Runs a pull's progress writes on a thread of their own, in order.
+
+    The caller is the transport's event loop, which must not wait on a
+    database. A frame is a snapshot of how far along the pull is, so when the
+    writes fall behind the oldest are dropped rather than the loop blocked.
+    """
+
+    MAX_PENDING = 64
+
+    def __init__(self, write: Callable[[dict[str, Any]], None], name: str):
+        self._write = write
+        self._pending: collections.deque[dict[str, Any]] = collections.deque(
+            maxlen=self.MAX_PENDING
+        )
+        self._cond = threading.Condition()
+        self._closed = False
+        self._thread = threading.Thread(target=self._run, name=name, daemon=True)
+        self._thread.start()
+
+    def put(self, snapshot: dict[str, Any]) -> None:
+        with self._cond:
+            self._pending.append(snapshot)
+            self._cond.notify()
+
+    def close(self) -> None:
+        """Write what is queued, then stop. Waits for the thread."""
+        with self._cond:
+            self._closed = True
+            self._cond.notify()
+        self._thread.join(timeout=30)
+
+    def _run(self) -> None:
+        while True:
+            with self._cond:
+                while not self._pending and not self._closed:
+                    self._cond.wait()
+                if not self._pending:
+                    return
+                snapshot = self._pending.popleft()
+            try:
+                self._write(snapshot)
+            except NotLeader:
+                return  # a deposed leader's progress is nobody's to write
+            except Exception as exc:  # noqa: BLE001 — progress is never the outcome
+                logger.debug("could not record pull progress: %s", exc)
 
 
 def _register_pull(deployment_id: str) -> None:
@@ -423,15 +472,23 @@ def _pull_image_if_missing(
 
     last: dict[str, Any] = {}
 
-    def _progress(snapshot: dict[str, Any]) -> None:
+    def _write(snapshot: dict[str, Any]) -> None:
         state.touch_progress(dep_id)
-        last.update(snapshot)
         state.publish_event(
             EventType.IMAGE_PULL_PROGRESS,
             dep_id,
             pull_progress_message(ref, snapshot),
             {"image_ref": ref, "node": where, **snapshot},
         )
+
+    # Progress arrives on the transport's event loop, and what it does with it
+    # is two database writes: they happen on this writer's own thread, in the
+    # order the frames came, and the loop only hands the frame over.
+    writer = _ProgressWriter(_write, name=f"pull-progress-{dep_id}")
+
+    def _progress(snapshot: dict[str, Any]) -> None:
+        last.update(snapshot)
+        writer.put(dict(snapshot))
 
     _register_pull(dep_id)
     try:
@@ -443,6 +500,8 @@ def _pull_image_if_missing(
             pulled = ref
     finally:
         _unregister_pull(dep_id)
+        # Everything the pull said is written before what follows it is.
+        writer.close()
     _run_from(plan_obj, node, pulled)
 
     state.publish_event(

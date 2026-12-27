@@ -42,6 +42,7 @@ from sqlalchemy import BigInteger, Float, Integer, String, select
 from sqlalchemy.orm import Mapped, mapped_column
 
 from spark_pulse.db import Base, session_scope
+from spark_pulse.tools import run_state
 
 logger = logging.getLogger(__name__)
 
@@ -150,9 +151,7 @@ def _running_records() -> list[dict[str, Any]]:
     return [
         r
         for r in load_records()
-        if r.get("ready_at")
-        and r.get("intent_hash")
-        and r.get("status") not in ("stopped", "error")
+        if r.get("ready_at") and r.get("intent_hash") and not run_state.is_finished(r)
     ]
 
 
