@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import EngineMetricsPanel, { engineSeries, reportsRequests, wasBusy } from "@/components/EngineMetrics";
-import { translatorFor } from "@/lib/i18n";
+import { translatorFor } from "@/tests/translator";
 
 /** The series name themselves through the dictionary, so the helper takes a
  *  translator; these assertions quote the English one. */

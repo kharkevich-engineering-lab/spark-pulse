@@ -9,7 +9,7 @@ import PreflightPanel, {
   memoryLine,
 } from "@/components/PreflightPanel";
 import type { PreflightCheck, PreflightReport } from "@/lib/types";
-import { translatorFor } from "@/lib/i18n";
+import { translatorFor } from "@/tests/translator";
 
 /** `describeCost` returns a sentence, so it is handed a translator; the
  *  dictionary these assertions quote is the English one. */

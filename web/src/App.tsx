@@ -1,25 +1,26 @@
+import { Suspense } from "react";
 import { BrowserRouter, Routes, Route, useLocation, Navigate, matchPath } from "react-router-dom";
 import Layout from "@/components/Layout";
 import { AuthProvider } from "@/lib/auth";
 import { ConfigProvider, useConfig } from "@/lib/config";
-import { I18nProvider } from "@/lib/i18n";
-import RecipesPage from "@/pages/RecipesPage";
-import ModsPage from "@/pages/ModsPage";
-import OverviewPage from "@/pages/OverviewPage";
-import RunsPage from "@/pages/RunsPage";
-import EnginesPage from "@/pages/EnginesPage";
-import ModelsPage from "@/pages/ModelsPage";
-import SettingsPage from "@/pages/SettingsPage";
-import LoginPage from "@/pages/LoginPage";
-import NotFoundPage from "@/pages/NotFoundPage";
-import FleetPage from "@/pages/FleetPage";
-import RunDetailPage from "@/pages/RunDetailPage";
-import NodeDetailPage from "@/pages/NodeDetailPage";
+import { I18nProvider, useI18n } from "@/lib/i18n";
 import { ErrorBoundary, DefaultErrorFallback } from "@/components/ErrorBoundary";
-import { initCsrfToken } from "@/lib/api";
+import { lazyPage } from "@/lib/lazyPage";
+import { Skeleton } from "@/ui";
 
-// Initialize CSRF token from meta tag (no-op if meta tag is absent)
-initCsrfToken();
+// One chunk per page: the first screen loads its own code, not every page's.
+const RecipesPage = lazyPage(() => import("@/pages/RecipesPage"));
+const ModsPage = lazyPage(() => import("@/pages/ModsPage"));
+const OverviewPage = lazyPage(() => import("@/pages/OverviewPage"));
+const RunsPage = lazyPage(() => import("@/pages/RunsPage"));
+const EnginesPage = lazyPage(() => import("@/pages/EnginesPage"));
+const ModelsPage = lazyPage(() => import("@/pages/ModelsPage"));
+const SettingsPage = lazyPage(() => import("@/pages/SettingsPage"));
+const LoginPage = lazyPage(() => import("@/pages/LoginPage"));
+const NotFoundPage = lazyPage(() => import("@/pages/NotFoundPage"));
+const FleetPage = lazyPage(() => import("@/pages/FleetPage"));
+const RunDetailPage = lazyPage(() => import("@/pages/RunDetailPage"));
+const NodeDetailPage = lazyPage(() => import("@/pages/NodeDetailPage"));
 
 /** `/benchmarking` is Runs, opened on its Benchmarks tab.
  *
@@ -85,26 +86,38 @@ const PAGES: { path: string; element: React.ReactNode }[] = [
 export const KNOWN_PATHS = ["/login", ...PAGES.map((p) => p.path)];
 
 function AppRoutes() {
+  const { t } = useI18n();
   const location = useLocation();
   const isLoginPage = location.pathname === "/login";
   // Rendered outside Layout: a not-found page framed by the application's own
   // navigation invites the reader to believe the page half loaded.
-  if (!KNOWN_PATHS.some((path) => matchPath(path, location.pathname))) return <NotFoundPage />;
+  if (!KNOWN_PATHS.some((path) => matchPath(path, location.pathname))) {
+    return (
+      <Suspense fallback={null}>
+        <NotFoundPage />
+      </Suspense>
+    );
+  }
 
   return (
     <>
       {/* Login page renders outside Layout — no sidebar */}
-      <Routes>
-        <Route path="/login" element={<LoginPage />} />
-      </Routes>
+      <Suspense fallback={null}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+        </Routes>
+      </Suspense>
       {/* All other pages render inside Layout with sidebar */}
       {!isLoginPage && (
         <Layout>
-          <Routes>
-            {PAGES.map(({ path, element }) => (
-              <Route key={path} path={path} element={element} />
-            ))}
-          </Routes>
+          {/* The sidebar stays; only the page waits for its chunk. */}
+          <Suspense fallback={<Skeleton variant="detail" label={t("common.loading")} />}>
+            <Routes>
+              {PAGES.map(({ path, element }) => (
+                <Route key={path} path={path} element={element} />
+              ))}
+            </Routes>
+          </Suspense>
         </Layout>
       )}
     </>

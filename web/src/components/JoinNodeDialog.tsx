@@ -103,6 +103,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
           <p className="text-[14px] text-muted">{t("nodes.join.once")}</p>
           <pre
             aria-label={t("nodes.join.command")}
+            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrollable region must be focusable for a keyboard user to scroll it
             tabIndex={0}
             data-testid="join-command"
             className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border border-line bg-bg p-3 font-mono text-[12.5px]"
@@ -114,6 +115,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
             <div className="flex items-center gap-2">
               <pre
                 aria-label={t("nodes.join.token")}
+                // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrollable region must be focusable for a keyboard user to scroll it
                 tabIndex={0}
                 data-testid="join-token"
                 className="min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-all rounded-md border border-line bg-bg p-3 font-mono text-[12.5px]"
@@ -141,6 +143,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
               <Input
                 {...control}
                 type="text"
+                // eslint-disable-next-line jsx-a11y/no-autofocus -- the field appears because the operator asked to fill it in, so focus follows
                 autoFocus
                 value={name}
                 onChange={(e) => setName(e.target.value)}

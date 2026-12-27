@@ -16,9 +16,10 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { I18nProvider, LOADERS } from "@/lib/i18n";
 import SettingsPage from "@/pages/SettingsPage";
 import type { ModelSource, Settings } from "@/lib/types";
 
@@ -959,6 +960,13 @@ describe("SettingsPage saving", () => {
     expect(await screen.findByRole("heading", { name: "Container limits" })).toBeInTheDocument();
   });
 
+  it("keeps the tab list inside a navigation landmark on a wide screen", async () => {
+    renderPage();
+    await screen.findByRole("heading", { name: "Run defaults" });
+    const nav = screen.getByRole("navigation", { name: "Settings" });
+    expect(within(nav).getByRole("tablist")).toBeInTheDocument();
+  });
+
   it("moves between tabs with the arrow keys", async () => {
     renderPage();
     await screen.findByRole("heading", { name: "Run defaults" });
@@ -1226,6 +1234,27 @@ describe("SettingsPage preferences tab", () => {
       "aria-pressed",
       "false",
     );
+  });
+
+  it("says so when the language chosen cannot be loaded", async () => {
+    const original = LOADERS.fr;
+    LOADERS.fr = () => Promise.reject(new Error("404"));
+    try {
+      const user = userEvent.setup();
+      render(
+        <I18nProvider>
+          <MemoryRouter initialEntries={["/settings"]}>
+            <SettingsPage />
+          </MemoryRouter>
+        </I18nProvider>,
+      );
+      await openTab(/preferences/i);
+      await user.click(await screen.findByRole("button", { name: "Français" }));
+      expect(await screen.findByText("The language could not be loaded, so nothing changed.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "English" })).toHaveAttribute("aria-pressed", "true");
+    } finally {
+      LOADERS.fr = original;
+    }
   });
 });
 

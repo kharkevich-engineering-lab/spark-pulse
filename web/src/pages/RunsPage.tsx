@@ -277,7 +277,7 @@ export default function RunsPage({ initialTab }: RunsPageProps = {}) {
           <ConfirmModal
             open
             onClose={() => setTeardownTarget(null)}
-            onConfirm={() => { doTeardown(teardownTarget.id); setTeardownTarget(null); }}
+            onConfirm={() => { void doTeardown(teardownTarget.id); setTeardownTarget(null); }}
             title={t(`runs.${kind}Title`)}
             message={t(`runs.${kind}Body`, { name: teardownTarget.name })}
             confirmLabel={t(`runs.${kind}`)}
@@ -303,7 +303,7 @@ export default function RunsPage({ initialTab }: RunsPageProps = {}) {
           onClose={() => setBenchmarkTarget(null)}
           onStarted={() => {
             setBenchmarkTarget(null);
-            refetchBenchmarks();
+            void refetchBenchmarks();
           }}
         />
       )}

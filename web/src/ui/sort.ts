@@ -60,6 +60,7 @@ export function useSort<T>(rows: readonly T[], columns: Record<string, (row: T) 
   const sorted = useMemo(
     () => (sort && value ? sortRows(rows, value, sort.dir) : (rows as T[])),
     // `columns` is rebuilt each render; the key and direction are what change the order.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `columns` is rebuilt each render; the key and direction are what change the order
     [rows, sort?.key, sort?.dir],
   );
   const sortable = (key: string): SortProps => ({

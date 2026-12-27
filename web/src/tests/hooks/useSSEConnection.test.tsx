@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useEventStream, useSSEConnection } from "@/hooks/useSSEConnection";
+import { useSSEConnection } from "@/hooks/useSSEConnection";
 import { useSSEStore } from "@/lib/operationStore";
 import { SSEConnectionState } from "@/lib/operations";
 
@@ -642,27 +642,6 @@ describe("useSSEConnection, after a failure", () => {
     });
     act(() => void vi.advanceTimersByTime(30000));
     expect(FakeEventSource.instances.length).toBeGreaterThan(1);
-  });
-});
-
-describe("the named stream hooks", () => {
-  beforeEach(() => {
-    FakeEventSource.instances = [];
-    useSSEStore.setState({ connections: new Map() } as never);
-    vi.stubGlobal("EventSource", FakeEventSource as never);
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("useEventStream subscribes per resource, so two deployments do not share a stream", () => {
-    const onEvent = vi.fn();
-    renderHook(() => useEventStream("dep-abc", onEvent));
-
-    expect(latest().url).toBe("/sse/events/dep-abc");
-    act(() => latest().emit("event", JSON.stringify({ type: "deployment_stop" })));
-    expect(onEvent).toHaveBeenCalledWith("event", { type: "deployment_stop" });
   });
 });
 

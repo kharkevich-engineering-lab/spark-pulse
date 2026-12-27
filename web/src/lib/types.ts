@@ -12,6 +12,7 @@ export interface RecipeSummary {
   description: string;
   solo_only: boolean;
   cluster_only: boolean;
+  min_nodes?: number | null;
   mods: string[];
   defaults: Record<string, unknown>;
   is_customized: boolean;
@@ -87,7 +88,6 @@ export interface RecipeDetail extends RecipeSummary {
   command: string;
   env: Record<string, string>;
   build_args: string[];
-  min_nodes: number | null;
   engine_specs: Record<string, RecipeEngineSpec>;
 }
 
@@ -156,6 +156,8 @@ export interface Deployment {
   port: number | null;
   created_at: string;
   started_at: string | null;
+  /** When readiness was observed: `running` means this is set. */
+  ready_at?: string | null;
   stopped_at: string | null;
   error_message: string | null;
   launch_command?: string;
@@ -195,6 +197,8 @@ export interface Deployment {
   /** What the launch noted and carried on past (a directory docker had to
    *  create as root, a file kept after start). Shown on the run's page. */
   warnings?: string[];
+  /** What the run is, as resolved when it was made; `intent_hash` is its hash. */
+  intent?: Record<string, unknown>;
   ready?: boolean;
   /** Monotonic attempt counter; carried in every container name and label. */
   generation?: number;
@@ -909,18 +913,6 @@ export interface OciAutoUpdateSettings {
 
 // ── Cluster Orchestration Types ──────────────────────────────────────────────
 
-// ── Deployment Summary (Phase 4) ─────────────────────────────────────────────
-
-export interface DeploymentSummary {
-  launch_script: string | null;
-  parallelism: { tp: number; pp: number; dp: number };
-  total_nodes: number;
-  total_gpus: number;
-  applied_mods: string[];
-  ray_enabled: boolean;
-  ray_ready: boolean;
-}
-
 // ── Engines ─────────────────────────────────────────────────────────────────
 
 export interface EngineCapabilities {
@@ -939,7 +931,7 @@ export interface EngineVerification {
   model: string;
   date: string;
   tp?: number;
-  pp?: number;
+  pp?: number | null;
   notes?: string;
 }
 
@@ -1116,6 +1108,21 @@ export interface DeployContainerSpec {
   entrypoint_clear: boolean;
 }
 
+export interface DeployRankPlan {
+  rank: number;
+  /** The address the rank runs on; empty for this machine. */
+  node: string;
+  host: string;
+  container: DeployContainerSpec;
+  command: string;
+  script: string;
+  is_head: boolean;
+  /** For an RPC head: one entry per worker. Empty everywhere else. */
+  rpc_endpoints: Record<string, unknown>[];
+  model_source: string;
+  model_path: string;
+}
+
 export interface DeployPlan {
   deployment_id: string;
   recipe_id: string;
@@ -1138,6 +1145,10 @@ export interface DeployPlan {
   extra_args: string[];
   launch_command: string;
   ranks: LaunchScript[];
+  /** One entry per rank, with the container each gets and the model file it loads. */
+  rank_plans: DeployRankPlan[];
+  /** The repositories the recipe names beside the model. */
+  downloads: Record<string, unknown>[];
   container: DeployContainerSpec;
   cache_mounts: string[];
   /** Whether the image is already on this host, from the plan's own check. */
@@ -1715,7 +1726,8 @@ export interface DoctorRepairPlan {
   /** An SSH step that needs the operator's sudo password. */
   needs_password: boolean;
   disruptive: boolean;
-  reversible: boolean;
+  /** The line that undoes the repair, or empty when nothing does. */
+  reversible: string;
   needs_reboot: boolean;
   /** The line to run on the node, when the transport is `human`. */
   line: string;

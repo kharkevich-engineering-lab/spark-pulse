@@ -116,7 +116,8 @@
     "themeDarkHint": "Toujours sombre",
     "language": "Langue",
     "languageLabel": "Langue de l'interface",
-    "languageNote": "Également mémorisée dans ce navigateur. Les recettes, les journaux et tout ce que rapportent les moteurs restent dans la langue où ils ont été écrits."
+    "languageNote": "Également mémorisée dans ce navigateur. Les recettes, les journaux et tout ce que rapportent les moteurs restent dans la langue où ils ont été écrits.",
+    "languageFailed": "La langue n'a pas pu être chargée : rien n'a changé."
   },
   "cache": {
     "clean": "Vider",
@@ -519,7 +520,6 @@
     "warnings": "Avertissements",
     "info": "Info",
     "allNodes": "Tous les nœuds",
-    "timeline": "Chronologie de l'exécution",
     "noEvents": "Aucun événement à afficher",
     "retention": "Les événements de plus de 30 jours sont supprimés. Au plus 1000 événements par exécution."
   },

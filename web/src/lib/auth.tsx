@@ -61,7 +61,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setState({ token: "disabled", user: null, loading: false, error: null });
     } else {
       // Auth enabled — check if user has a valid session
-      fetchUser();
+      void fetchUser();
     }
   }, [config, configLoaded]);
 
@@ -93,7 +93,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Ignore logout errors
     }
     setState({ token: null, user: null, loading: false, error: null });
-    navigate("/login", { replace: true });
+    void navigate("/login", { replace: true });
   }, [navigate]);
 
   return (

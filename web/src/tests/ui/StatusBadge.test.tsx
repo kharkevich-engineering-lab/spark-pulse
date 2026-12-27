@@ -11,13 +11,16 @@
  * real situation: a badge that collapsed the two into one word would say
  * "stopped" about a container still holding 90 GB of VRAM. */
 
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
-import { I18nProvider } from "@/lib/i18n";
+import { I18nProvider, loadLanguage } from "@/lib/i18n";
 import StatusBadge, { isSettling, statusTone } from "@/ui/StatusBadge";
 
 /** The dot is the first child of the pill, and it is `aria-hidden`. */
 const dots = (container: HTMLElement) => container.querySelectorAll("span[aria-hidden]");
+
+// French is fetched on demand.
+beforeAll(() => loadLanguage("fr"));
 
 describe("StatusBadge", () => {
   it.each([

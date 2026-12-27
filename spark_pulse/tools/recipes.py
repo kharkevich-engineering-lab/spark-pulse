@@ -31,9 +31,10 @@ def get_recipe(recipe_id: str) -> dict[str, Any] | None:
     recipe = recipe_sources.resolve_recipe(recipe_id)
     if recipe is None:
         return None
-    recipe_sources.apply_customization(
-        recipe, custom_recipes.get_customization_for(recipe)
-    )
+    customization = custom_recipes.get_customization_for(recipe)
+    recipe_sources.apply_customization(recipe, customization)
+    # The listing says it; the detail the page edits from says it too.
+    recipe["is_customized"] = customization is not None
     return recipe
 
 

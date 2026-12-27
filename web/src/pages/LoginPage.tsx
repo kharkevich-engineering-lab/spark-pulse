@@ -16,7 +16,7 @@ export default function LoginPage() {
   useEffect(() => {
     // If already authenticated, redirect to home
     if (isAuthenticated) {
-      navigate("/", { replace: true });
+      void navigate("/", { replace: true });
     }
   }, [isAuthenticated, navigate]);
 

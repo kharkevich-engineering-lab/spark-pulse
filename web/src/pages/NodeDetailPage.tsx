@@ -223,7 +223,7 @@ export default function NodeDetailPage() {
           setSignalsError(e instanceof Error ? e.message : String(e));
         });
     };
-    load();
+    void load();
     // A hidden tab asks for nothing; it catches up when it is shown again.
     const tick = () => {
       if (!document.hidden) void load();
@@ -269,9 +269,9 @@ export default function NodeDetailPage() {
 
   // A repair can install the helper, so it is read again with the node.
   const reload = useCallback(() => {
-    refetch();
+    void refetch();
     loadDiagnostics();
-    refetchHelper();
+    void refetchHelper();
     refetchHealth();
   }, [refetch, loadDiagnostics, refetchHelper, refetchHealth]);
 

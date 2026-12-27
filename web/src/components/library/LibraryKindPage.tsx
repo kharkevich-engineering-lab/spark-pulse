@@ -60,7 +60,7 @@ export default function LibraryKindPage({
   const primary = section === "sources" ? sourcesAction : action;
 
   const select = (id: string) => {
-    navigate({ pathname: location.pathname, hash: id === "sources" ? "sources" : "" }, { replace: true });
+    void navigate({ pathname: location.pathname, hash: id === "sources" ? "sources" : "" }, { replace: true });
   };
 
   return (

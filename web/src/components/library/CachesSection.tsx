@@ -76,7 +76,7 @@ export default function CachesSection({ cache, scrollTo }: CachesSectionProps) {
         const refused = result.results.find((one) => one.error);
         if (refused) setAlert({ title: t("cache.failed"), message: refused.error! });
       }
-      refetch();
+      void refetch();
     } catch (e) {
       setAlert({
         title: t("common.error"),
@@ -138,7 +138,7 @@ export default function CachesSection({ cache, scrollTo }: CachesSectionProps) {
           onConfirm={() => {
             const pending = target;
             setTarget(null);
-            doClean(pending);
+            void doClean(pending);
           }}
           title={target.entry ? t("cache.confirmOneTitle") : t("library.cleanNodeTitle")}
           message={

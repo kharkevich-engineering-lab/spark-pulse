@@ -154,7 +154,7 @@ export default function NewRecipeModal({
     } catch {
       onError(t("customFiles.readFailed"));
     }
-  }, [onError]);
+  }, [onError, t]);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -171,15 +171,15 @@ export default function NewRecipeModal({
     setDragOver(false);
     const file = e.dataTransfer.files[0];
     if (file && (file.name.endsWith(".yaml") || file.name.endsWith(".yml"))) {
-      processFile(file);
+      void processFile(file);
     } else {
       setValidationErrors([{ field: "file", message: t("newRecipe.yamlOnly") }]);
     }
-  }, [processFile]);
+  }, [processFile, t]);
 
   const handleFileSelect = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) processFile(file);
+    if (file) void processFile(file);
     e.target.value = "";
   }, [processFile]);
 
@@ -348,7 +348,8 @@ export default function NewRecipeModal({
                     <Upload size={32} className="mx-auto text-text-muted mb-4" />
                     <p className="text-sm font-medium text-text mb-1">
                       {t("newRecipe.dropYaml")}{" "}
-                      <span
+                      <button
+                        type="button"
                         className="text-blue2 underline cursor-pointer"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -356,7 +357,7 @@ export default function NewRecipeModal({
                         }}
                       >
                         {t("newRecipe.browse")}
-                      </span>
+                      </button>
                     </p>
                     <p className="text-[13px] text-muted mt-1">{t("newRecipe.yamlSuffixes")}</p>
                   </div>
