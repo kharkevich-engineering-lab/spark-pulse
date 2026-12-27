@@ -1,6 +1,6 @@
 # Spark Pulse
 
-A control plane for running inference engines on NVIDIA DGX Spark: vLLM, SGLang, llama.cpp, TensorRT-LLM and the rest of the engine index, on one machine or across several, from a browser, the CLI, the HTTP API or MCP.
+A control plane for running inference engines on your own machines: NVIDIA DGX Spark first, x86-64 Linux PCs with an NVIDIA GPU, and Apple silicon Macs. It runs vLLM, SGLang, llama.cpp, TensorRT-LLM and the rest of the engine index, on one machine or across several, from a browser, the CLI, the HTTP API or MCP. [Which engine runs where](guide/getting-started.md#what-you-need).
 
 It reads the formats of [spark-vllm-docker](https://github.com/eugr/spark-vllm-docker): its recipes, mods, engine images and fabric addressing work here unchanged. How the cluster is run is its own ([what is shared and what is not](upstream-cluster-parity.md)).
 
