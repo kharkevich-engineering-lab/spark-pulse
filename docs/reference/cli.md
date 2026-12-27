@@ -249,8 +249,8 @@ spark-pulse install [OPTIONS]
 
 | Option | Type | Default | What it does |
 |---|---|---|---|
-| `--host` | text | `127.0.0.1` | Systemd service bind address (default: loopback; non-loopback requires auth) |
-| `--port` | integer | `8100` | Systemd service bind port |
+| `--host` | text |  | Systemd service bind address (default: what the installed service has, else loopback; non-loopback requires auth) |
+| `--port` | integer |  | Systemd service bind port (default: what the installed service has, else 8100) |
 | `--service-user` | text |  | System service Unix user (default: the invoking user) |
 | `--user` | flag |  | Install a user-scoped systemd service |
 | `--no-start` | flag |  | Install but don't start |
@@ -315,6 +315,7 @@ spark-pulse node join-token [OPTIONS]
 | `--preapproved` | flag |  | Let the node in without waiting for you to admit it. |
 | `--sudoers`, `--no-sudoers` | flag | on | Install the doctor's sudoers drop-ins on the node (needs sudo there). |
 | `--helper` | flag |  | Also install the privileged helper on the node (needs sudo there). |
+| `--boot` | flag |  | A Mac starts the agent at boot, with nobody logged in (needs sudo there). The command carries it only to a Mac. |
 | `--url` | text |  | The control plane, e.g. http://spark-01:8100 (default: this machine). |
 
 ### `spark-pulse oci add-registry`
