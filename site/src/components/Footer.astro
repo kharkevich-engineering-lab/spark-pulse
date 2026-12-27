@@ -4,7 +4,7 @@ import Default from "@astrojs/starlight/components/Footer.astro";
 
 <Default {...Astro.props}><slot /></Default>
 <p class="legal">
-  Not affiliated with NVIDIA. NVIDIA and DGX are trademarks of NVIDIA Corporation.
+  <a href="https://kharkevich.com">&copy; Kharkevich Engineering Lab</a>. Not affiliated with NVIDIA; NVIDIA and DGX are its trademarks.
 </p>
 
 <style>
@@ -12,5 +12,8 @@ import Default from "@astrojs/starlight/components/Footer.astro";
     margin-top: 1.5rem;
     color: var(--sl-color-gray-3);
     font-size: var(--sl-text-xs);
+  }
+  .legal a {
+    color: inherit;
   }
 </style>

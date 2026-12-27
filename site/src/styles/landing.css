@@ -133,6 +133,11 @@ nav a:hover {
   padding-top: 64px;
   padding-bottom: 24px;
 }
+.meta {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
 .eyebrow {
   margin: 0 0 12px;
   color: var(--muted);
@@ -140,7 +145,8 @@ nav a:hover {
   font-weight: 500;
 }
 h1 {
-  max-width: 30ch;
+  max-width: 18ch;
+  text-wrap: balance;
   margin: 0;
   font-size: clamp(1.9rem, 5.2vw, 3.1rem);
   font-weight: 700;
@@ -203,6 +209,7 @@ h1 {
   padding-top: 56px;
 }
 h2 {
+  text-wrap: balance;
   margin: 0 0 20px;
   font-size: 1.5rem;
   font-weight: 650;
@@ -347,4 +354,63 @@ tr:last-child > * {
     max-width: 420px;
     margin-inline: auto;
   }
+}
+
+.steps {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.steps li {
+  padding: 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+.steps h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 6px;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.steps p {
+  margin: 0;
+  max-width: 70ch;
+  color: var(--muted);
+}
+.steps .copyblock {
+  margin-top: 14px;
+  max-width: 720px;
+  background: var(--bg);
+}
+.num {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  color: #fff;
+  background: var(--blue-cta);
+  border-radius: 50%;
+  font-size: 13px;
+  font-weight: 700;
+}
+.maker .note {
+  margin-top: 0;
+}
+.foot ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.foot p {
+  flex-basis: 100%;
+  margin: 0;
 }
