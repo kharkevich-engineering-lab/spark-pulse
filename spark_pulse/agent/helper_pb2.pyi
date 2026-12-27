@@ -55,20 +55,22 @@ ACTION_FIELD_NUMBER: _ClassVar[int]
 action: _descriptor.FieldDescriptor
 
 class ActionSpec(_message.Message):
-    __slots__ = ("capability", "unit", "capabilities", "write_paths", "disruptive", "platform")
+    __slots__ = ("capability", "unit", "capabilities", "write_paths", "disruptive", "platform", "timeout_seconds")
     CAPABILITY_FIELD_NUMBER: _ClassVar[int]
     UNIT_FIELD_NUMBER: _ClassVar[int]
     CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
     WRITE_PATHS_FIELD_NUMBER: _ClassVar[int]
     DISRUPTIVE_FIELD_NUMBER: _ClassVar[int]
     PLATFORM_FIELD_NUMBER: _ClassVar[int]
+    TIMEOUT_SECONDS_FIELD_NUMBER: _ClassVar[int]
     capability: str
     unit: Unit
     capabilities: _containers.RepeatedScalarFieldContainer[str]
     write_paths: _containers.RepeatedScalarFieldContainer[str]
     disruptive: bool
     platform: Platform
-    def __init__(self, capability: _Optional[str] = ..., unit: _Optional[_Union[Unit, str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., write_paths: _Optional[_Iterable[str]] = ..., disruptive: _Optional[bool] = ..., platform: _Optional[_Union[Platform, str]] = ...) -> None: ...
+    timeout_seconds: int
+    def __init__(self, capability: _Optional[str] = ..., unit: _Optional[_Union[Unit, str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., write_paths: _Optional[_Iterable[str]] = ..., disruptive: _Optional[bool] = ..., platform: _Optional[_Union[Platform, str]] = ..., timeout_seconds: _Optional[int] = ...) -> None: ...
 
 class HelperRequest(_message.Message):
     __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs", "update_helper", "chown_engine_caches", "enable_linger", "add_agent_user_to_group", "restart_docker", "restart_user_manager", "move_aside_buildkit_db", "set_tuning", "set_consequential_tuning", "set_gpu_persistence", "set_time_sync", "set_kernel_cmdline_snippet", "set_gpu_wired_limit", "purge_caches", "set_serving_power", "sample_powermetrics", "configure_fabric_port", "read_stall_summaries")
