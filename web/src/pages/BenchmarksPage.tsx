@@ -87,7 +87,7 @@ function Row({
       </label>
       <Link
         to={`/benchmarking/${encodeURIComponent(bench.benchmark_id)}`}
-        className="grid min-w-0 flex-1 gap-x-4 gap-y-1 py-3 pr-4 no-underline hover:no-underline min-[900px]:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto]"
+        className="grid min-w-0 flex-1 gap-x-4 gap-y-1 py-3 pr-4 no-underline hover:no-underline min-[900px]:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_8.5rem]"
       >
         <span className="min-w-0">
           <span className="block truncate text-[14px] font-semibold text-text">{name}</span>

@@ -125,16 +125,6 @@ class TestCreateBenchmark:
         assert data[0]["deployment_id"] == "dep-1"
         assert data[0]["recipe_id"] == "r1"
 
-    def test_create_with_baseline(self, monkeypatch, _bench_path):
-        """create_benchmark stores baseline_id when provided."""
-        from spark_pulse.tools import benchmarking
-
-        result = benchmarking.create_benchmark(
-            "dep-1",
-            baseline_id="baseline-abc",
-        )
-        assert result["baseline_id"] == "baseline-abc"
-
     def test_create_default_params_empty(self, monkeypatch, _bench_path):
         """create_benchmark defaults params to empty dict when not provided."""
         from spark_pulse.tools import benchmarking
@@ -379,6 +369,34 @@ class TestExecuteBenchmark:
         assert updated["status"] == "running"
         assert benchmark_figures.state_of(updated) == "measuring"
         assert benchmark_figures.progress_of(updated) == {"done": 4, "total": 12}
+
+    def test_a_simulated_measuring_one_ends_once_stale_and_frees_its_run(
+        self, monkeypatch, _bench_path
+    ):
+        """It must not hold a simulated run for good: it ends as interrupted,
+        can be deleted, and the run can be benchmarked again."""
+        from spark_pulse.tools import benchmarking
+
+        record = benchmarking.create_benchmark(
+            "dep-1", recipe_id="r", params={"simulate": "measuring"}
+        )
+        benchmarking.execute_benchmark(record["benchmark_id"])
+        with pytest.raises(benchmarking.BenchmarkBusy):
+            benchmarking.create_benchmark("dep-1", recipe_id="r")
+
+        bench_file = _bench_path / "benchmarks.json"
+        stored = json.loads(bench_file.read_text())
+        for b in stored:
+            b["started_at"] = _ago(1 / 24)
+            b.pop("heartbeat_at", None)
+        bench_file.write_text(json.dumps(stored))
+
+        ended = benchmarking.get_benchmark(record["benchmark_id"])
+        assert ended["status"] == "error"
+        assert "progress" not in ended
+        assert benchmark_figures.state_of(ended) == "failed"
+        again = benchmarking.create_benchmark("dep-1", recipe_id="r")
+        assert again["benchmark_id"] != record["benchmark_id"]
 
     def test_a_chat_benchmark_completes_in_simulation_without_the_tool(
         self, monkeypatch, _bench_path
@@ -672,7 +690,7 @@ class TestCompareRuns:
         assert benchmarking.compare_runs(["b1", "missing"]) is None
 
     def test_compare_run_without_results(self, monkeypatch, _bench_path):
-        """compare_runs returns None when a run has no results."""
+        """compare_runs refuses, in words, a run with no results to set beside."""
         bench_file = _bench_path / "benchmarks.json"
         bench_file.write_text(
             json.dumps(
@@ -695,7 +713,8 @@ class TestCompareRuns:
 
         from spark_pulse.tools import benchmarking
 
-        assert benchmarking.compare_runs(["b1", "b2"]) is None
+        with pytest.raises(ValueError, match="nothing to compare"):
+            benchmarking.compare_runs(["b1", "b2"])
 
     def test_compare_single_run(self, monkeypatch, _bench_path):
         """compare_runs returns None for a single run."""

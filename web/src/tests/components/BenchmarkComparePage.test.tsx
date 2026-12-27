@@ -192,6 +192,18 @@ describe("BenchmarkComparePage", () => {
     expect(await screen.findByText(/measured nothing, so there is nothing to compare/)).toBeInTheDocument();
   });
 
+  it("says one still measuring and one that failed in their own words", async () => {
+    vi.mocked(compareRuns).mockRejectedValue(new ApiError(409, "benchmark b is still measuring, so there is nothing to compare yet", null));
+    const first = show();
+
+    expect(await screen.findByText(/still measuring\. Compare them once/)).toBeInTheDocument();
+    first.unmount();
+
+    vi.mocked(compareRuns).mockRejectedValue(new ApiError(409, "benchmark b failed, so there is nothing to compare", null));
+    show();
+    expect(await screen.findByText(/One of these failed/)).toBeInTheDocument();
+  });
+
   it("says a failed read as a failed read", async () => {
     vi.mocked(compareRuns).mockRejectedValue(new Error("offline"));
     show();

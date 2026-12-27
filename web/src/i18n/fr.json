@@ -1285,6 +1285,8 @@
       "failed": "Comparaison impossible : {error}",
       "kinds": "Ces benchmarks ont mesuré des travaux de types différents. Leurs chiffres ne se comparent pas ; choisissez des benchmarks du même type.",
       "empty": "L'un d'eux n'a rien mesuré : il n'y a rien à comparer.",
+      "running": "L'un d'eux est encore en cours de mesure. Comparez-les une fois terminé.",
+      "failedRun": "L'un d'eux a échoué : il n'y a rien à comparer.",
       "and": "{first} et {second}"
     },
     "preset": {

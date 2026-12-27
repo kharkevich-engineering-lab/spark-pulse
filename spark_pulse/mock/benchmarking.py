@@ -21,6 +21,7 @@ from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not 
     DECISION_DEFAULTS,
     EMBEDDING_DEFAULTS,
     ENERGY_ITEM,
+    INTERRUPTED_REASON,
     MEDIA_DEFAULTS,
     MEDIA_KINDS,
     MIN_HOST_SAMPLES,
@@ -114,9 +115,25 @@ def _load() -> list[dict]:
         return []
     try:
         with open(_BENCHMARKS_PATH) as f:
-            return json.load(f)
+            data = json.load(f)
     except (json.JSONDecodeError, OSError):
         return []
+    return [_expired(record) for record in data]
+
+
+def _expired(record: dict) -> dict:
+    """A benchmark left measuring (``simulate: measuring``) past the stale limit ends.
+
+    As the real sweeper ends one nothing is running any more: an error that says
+    so, which can be deleted and no longer holds its run.
+    """
+    if not is_stale(record):
+        return record
+    done = {k: v for k, v in record.items() if k != "progress"}
+    done["status"] = "error"
+    done["completed_at"] = datetime.now(timezone.utc).isoformat()
+    done["results"] = {"error": INTERRUPTED_REASON}
+    return done
 
 
 def _save(data: list[dict]) -> None:
@@ -246,7 +263,6 @@ def _empty_results(kind: str) -> dict:
 
 def create_benchmark(
     deployment_id: str,
-    baseline_id: str | None = None,
     params: dict | None = None,
     recipe_id: str = "",
     recipe_name: str = "",
@@ -260,7 +276,6 @@ def create_benchmark(
         "deployment_id": deployment_id,
         "recipe_id": recipe_id,
         "recipe_name": recipe_name,
-        "baseline_id": baseline_id,
         "status": "running",
         "started_at": now,
         "completed_at": None,
@@ -729,7 +744,7 @@ def compare_runs(ids: list[str], base_id: str | None = None) -> dict | None:
     runs: dict[str, dict] = {}
     for bid in ids:
         b = get_benchmark(bid)
-        if b is None or not b.get("results"):
+        if b is None:
             return None
         runs[bid] = b
     if len(runs) < 2:

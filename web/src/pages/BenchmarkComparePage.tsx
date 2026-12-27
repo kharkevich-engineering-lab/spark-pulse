@@ -22,6 +22,14 @@ import { benchmarkName, directionText, figureLabel, formatDay, formatFigure, for
 import { Scale } from "lucide-react";
 import type { BenchmarkComparison } from "@/lib/types";
 
+/** The server's reason for a 409, as the line that says it. */
+function refusedKey(reason: string): string {
+  if (reason.includes("different kinds")) return "benchmarking.compare.kinds";
+  if (reason.includes("still measuring")) return "benchmarking.compare.running";
+  if (reason.includes("failed")) return "benchmarking.compare.failedRun";
+  return "benchmarking.compare.empty";
+}
+
 type Answer = BenchmarkComparison | { refused: string };
 
 /** What a setting differing between benchmarks is called, and how it reads. */
@@ -82,7 +90,7 @@ export default function BenchmarkComparePage() {
     return (
       <div>
         {header}
-        <ErrorLine>{t(data.refused.includes("different kinds") ? "benchmarking.compare.kinds" : "benchmarking.compare.empty")}</ErrorLine>
+        <ErrorLine>{t(refusedKey(data.refused))}</ErrorLine>
       </div>
     );
   }

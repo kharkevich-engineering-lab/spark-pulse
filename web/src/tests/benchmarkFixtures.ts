@@ -37,7 +37,6 @@ export function benchmark(over: Partial<Omit<BenchmarkResult, "view">> & { view?
     deployment_id: "solo",
     recipe_id: "qwen3-8b",
     recipe_name: "Qwen3 8B",
-    baseline_id: null,
     status: "completed",
     started_at: "2026-01-02T00:00:00+00:00",
     completed_at: "2026-01-02T00:01:00+00:00",

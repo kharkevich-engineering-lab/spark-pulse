@@ -1285,6 +1285,8 @@
       "failed": "Could not compare these benchmarks: {error}",
       "kinds": "These benchmarks measured different kinds of work. Their figures do not compare; pick benchmarks of one kind.",
       "empty": "One of these measured nothing, so there is nothing to compare.",
+      "running": "One of these is still measuring. Compare them once it has finished.",
+      "failedRun": "One of these failed, so there is nothing to compare.",
       "and": "{first} and {second}"
     },
     "preset": {

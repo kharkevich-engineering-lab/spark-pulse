@@ -839,7 +839,6 @@ export interface BenchmarkResult {
   deployment_id: string;
   recipe_id: string;
   recipe_name: string;
-  baseline_id: string | null;
   status: "running" | "completed" | "error";
   started_at: string;
   completed_at: string | null;

@@ -376,7 +376,6 @@ def _purge_expired(data: list[dict]) -> list[dict]:
 
 def create_benchmark(
     deployment_id: str,
-    baseline_id: str | None = None,
     params: dict | None = None,
     recipe_id: str = "",
     recipe_name: str = "",
@@ -390,7 +389,6 @@ def create_benchmark(
         "deployment_id": deployment_id,
         "recipe_id": recipe_id,
         "recipe_name": recipe_name,
-        "baseline_id": baseline_id,
         "status": "running",
         "started_at": now,
         "completed_at": None,
@@ -527,6 +525,8 @@ def execute_benchmark(benchmark_id: str) -> None:
         current.update(outcome)
         current["completed_at"] = datetime.now(timezone.utc).isoformat()
         current.pop("heartbeat_at", None)
+        # How far it was is of a running benchmark only.
+        current.pop("progress", None)
         _upsert_row(current)
         _cache_put(current)
 
@@ -551,6 +551,7 @@ def sweep_interrupted() -> int:
             current["completed_at"] = datetime.now(timezone.utc).isoformat()
             current["results"] = {"error": INTERRUPTED_REASON}
             current.pop("heartbeat_at", None)
+            current.pop("progress", None)
             _upsert_row(current)
             _cache_put(current)
             marked += 1
@@ -2988,16 +2989,17 @@ def compare_runs(ids: list[str], base_id: str | None = None) -> dict | None:
     """Compare benchmarks of one kind, figure by figure, against a base.
 
     Returns the runs (each with its view) and the comparison of
-    `benchmark_figures.compare`. Returns None if any run is not found or has no
-    results. Raises ``ValueError`` when the runs measured different kinds, or
-    when one of them measured nothing (it has no figures to set beside).
+    `benchmark_figures.compare`. Returns None if any run is not found. Raises
+    ``ValueError`` when the runs measured different kinds, when one of them is
+    still measuring, failed or measured nothing (it has no figures to set
+    beside), or when ``base_id`` is not one of them.
     """
     with _bench_cache_lock:
         _ensure_cache_loaded()
         runs: dict[str, dict] = {}
         for bid in ids:
             b = _bench_cache.get(bid)
-            if b is None or not b.get("results"):
+            if b is None:
                 return None
             runs[bid] = b
         everything = list(_bench_cache.values())
@@ -3014,11 +3016,21 @@ def build_comparison(
     reason = mixed_kinds_reason(runs.values())
     if reason:
         raise ValueError(reason)
-    empty = [rid for rid, b in runs.items() if not benchmark_figures.usable(b)]
-    if empty:
-        raise ValueError(
-            f"benchmark {empty[0]} measured nothing, so there is nothing to compare"
-        )
+    if base_id is not None and base_id not in runs:
+        raise ValueError(f"base_id {base_id} is not one of the benchmarks compared")
+    for rid, b in runs.items():
+        state = benchmark_figures.state_of(b)
+        if state == "measuring":
+            raise ValueError(
+                f"benchmark {rid} is still measuring, so there is nothing to "
+                "compare yet"
+            )
+        if state == "failed":
+            raise ValueError(f"benchmark {rid} failed, so there is nothing to compare")
+        if state == "nothing":
+            raise ValueError(
+                f"benchmark {rid} measured nothing, so there is nothing to compare"
+            )
     viewed = {r["benchmark_id"]: r for r in benchmark_figures.present(everything)}
     return {
         "runs": {rid: viewed[rid] for rid in runs},

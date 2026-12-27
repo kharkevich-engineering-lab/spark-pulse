@@ -277,6 +277,47 @@ class TestChange:
 
         assert all(shown[i]["change"] is None for i in ("e", "n", "g"))
 
+    def test_two_old_records_of_different_models_are_not_each_others_previous(self):
+        """No recipe id is not one shared setup: the model tells them apart."""
+
+        def old(bid, model, tps, day):
+            return _record(
+                bid,
+                {"tests": [_test(tps=tps)], "model": model, "engine": "vllm"},
+                started=f"2026-01-0{day}T00:00:00",
+                recipe_id="",
+            )
+
+        shown = {
+            r["benchmark_id"]: r["view"]
+            for r in figures.present(
+                [
+                    old("a", "org/Big-27B", 30.0, 1),
+                    old("b", "org/Small-4B", 90.0, 2),
+                    old("c", "org/Big-27B", 33.0, 3),
+                ]
+            )
+        }
+
+        assert shown["b"]["change"] is None
+        assert shown["c"]["change"]["previous_id"] == "a"
+
+    def test_a_record_with_no_recipe_and_no_model_has_nothing_to_be_compared_by(self):
+        nameless = [
+            _record(
+                bid,
+                {"tests": [_test(tps=tps)], "engine": "vllm"},
+                started=f"2026-01-0{day}T00:00:00",
+                recipe_id="",
+            )
+            for bid, tps, day in (("a", 30.0, 1), ("b", 60.0, 2))
+        ]
+
+        shown = {r["benchmark_id"]: r["view"] for r in figures.present(nameless)}
+
+        assert shown["a"]["state"] == shown["b"]["state"] == "measured"
+        assert shown["b"]["change"] is None
+
     def test_one_that_measured_nothing_is_never_the_previous(self):
         first, last = self._chain(50.0, 60.0)
         nothing = _record(
@@ -417,8 +458,10 @@ class TestCompare:
         assert power["values"]["b"]["verdict"] == "neutral"
         assert power["values"]["b"]["percent"] == 33.3
 
-    def test_an_unknown_base_falls_back_to_the_first(self):
-        assert figures.compare(self._runs(), base_id="nope")["base"] == "a"
+    def test_an_unknown_base_is_refused_not_replaced(self):
+        with pytest.raises(ValueError, match="nope"):
+            figures.compare(self._runs(), base_id="nope")
+        assert figures.compare(self._runs())["base"] == "a"
         assert figures.compare(self._runs(), base_id="b")["base"] == "b"
 
 
