@@ -36,7 +36,7 @@ Base URL: `http://<host>:8100`.
 | `POST /api/nodes/{id}/update` | Update the agent over its own stream. Never the control node. |
 | `POST /api/nodes/{id}/outbound-probe` | Check now whether the node reaches the Hub and the image registries. |
 | `GET /api/nodes/{id}/signals?window=&since=` | Memory pressure: PSI and the reclaim counters, up to an hour, in memory only. |
-| `GET /api/nodes/{id}/events?limit=&before_id=&kind=` | What the node's host reported, newest first: Xid, OOM kills, stalls. Kept, at most 1000 per node and 30 days. `sources` says which watchers are running. |
+| `GET /api/nodes/{id}/events?limit=&before_id=&kind=&q=` | What the node's host reported, newest first: Xid, OOM kills, stalls. `q` keeps the events holding every one of its words; `total` and `offset` count what is kept. Kept, at most 1000 per node and 30 days. `sources` says which watchers are running. |
 | `GET /api/nodes/{id}/helper` | The privileged helper, one reading per unit (`serve`, `actions`): state, version, currency and update mode. |
 | `GET /api/nodes/{id}/health` | What the health sweep last found: the doctor's light checks, nothing repaired. `stale` when the node could not be asked. |
 | `GET /api/nodes/{id}/doctor` | Diagnose, read-only. |

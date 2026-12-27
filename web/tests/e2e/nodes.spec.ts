@@ -442,3 +442,37 @@ test("a node's page lists what its host reported, and says so when it reported n
   await expect(detail.getByText("No events reported.")).toBeVisible();
   await expectNoCrash(page);
 });
+
+test("a node's events are paged and searched", async ({ page, request }) => {
+  const [node] = (await (await request.get("/api/nodes")).json()) as { id: string }[];
+  // The default node reports nothing, so its stored events are given here.
+  const all = Array.from({ length: 60 }, (_, i) => ({
+    id: 60 - i, node_id: node.id, boot_epoch: 1, seq: 60 - i, kind: "gpu.throttle", source: "sensor", severity: 1,
+    pid: 0, comm: "", container_id: "", run_id: "", detail: { reasons: i === 40 ? "sw_thermal_slowdown" : "sw_power_cap" },
+    time_unix_ms: 1_798_000_000_000 - i * 60_000, timestamp: "", gap: false,
+  }));
+  await page.route("**/api/nodes/*/events?*", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const found = all.filter((e) => e.detail.reasons.includes(params.get("q") ?? ""));
+    const older = found.filter((e) => e.id < Number(params.get("before_id") ?? Infinity));
+    const events = older.slice(0, Number(params.get("limit")));
+    return route.fulfill({
+      json: {
+        node_id: node.id, events, total: found.length, offset: found.length - older.length, limit: 25, oldest_id: 1,
+        next_before_id: older.length > events.length ? events[events.length - 1].id : null,
+        reachable: true, reason: null, detail: null,
+      },
+    });
+  });
+  await gotoPage(page, `/cluster/${node.id}`);
+  const list = page.getByTestId("node-events");
+  await expect(list.getByText("1–25 of 60")).toBeVisible();
+  await list.getByRole("button", { name: "Older" }).click();
+  await expect(list.getByText("26–50 of 60")).toBeVisible();
+  await list.getByRole("searchbox", { name: "Search events" }).fill("thermal");
+  await expect(list.getByTestId("node-event")).toHaveCount(1);
+  await list.getByRole("button", { name: "Clear" }).click();
+  await expect(list.getByText("1–25 of 60")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await expectNoCrash(page);
+});

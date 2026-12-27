@@ -749,11 +749,19 @@ def get_node_events(
     kind: str | None = Query(
         None, description="Only this kind, e.g. gpu.xid or mem.oom_kill"
     ),
+    q: str | None = Query(
+        None,
+        max_length=200,
+        description="Only events holding every one of these words: in the kind, "
+        "process, pid, container, run, detail or UTC time",
+    ),
 ) -> dict[str, Any]:
     """What the node's host reported, newest first: Xid, OOM kills, stalls.
 
-    ``{node_id, events, total, limit, next_before_id, reachable, reason,
-    detail}``; send ``next_before_id`` back as ``before_id`` for the next page. Each event
+    ``{node_id, events, total, offset, limit, next_before_id, reachable,
+    reason, detail}``; send ``next_before_id`` back as ``before_id`` for the
+    next page. ``total`` counts what ``kind`` and ``q`` keep, and ``offset``
+    how many of those are newer than this page. Each event
     is ``{id, seq, boot_epoch, kind, source, severity, pid, comm,
     container_id, run_id, detail, time_unix_ms, timestamp, gap}``; a ``gap`` row
     says events were missed there. Stored durably (at most 1000 per node, 30
@@ -766,7 +774,7 @@ def get_node_events(
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
-    return tools.node_events.snapshot(node_id, limit, before_id, kind, node=node)
+    return tools.node_events.snapshot(node_id, limit, before_id, kind, node=node, q=q)
 
 
 @router.get("/{node_id}/health")

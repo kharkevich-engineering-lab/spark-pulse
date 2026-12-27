@@ -151,12 +151,13 @@ export async function fetchNodeHelper(id: string): Promise<NodeHelper> {
  *  `before_id` is the previous page's `next_before_id`: only older rows come back. */
 export async function fetchNodeEvents(
   id: string,
-  opts: { limit?: number; before_id?: number; kind?: string } = {},
+  opts: { limit?: number; before_id?: number; kind?: string; q?: string } = {},
 ): Promise<NodeEventsWindow> {
   const params = new URLSearchParams();
   if (opts.limit !== undefined) params.set("limit", String(opts.limit));
   if (opts.before_id !== undefined) params.set("before_id", String(opts.before_id));
   if (opts.kind) params.set("kind", opts.kind);
+  if (opts.q) params.set("q", opts.q);
   const query = params.toString();
   return json<NodeEventsWindow>(`/nodes/${encodeURIComponent(id)}/events${query ? `?${query}` : ""}`);
 }

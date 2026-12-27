@@ -1619,9 +1619,15 @@ TOOLS: list[Tool] = [
                 "type": "string",
                 "description": "Only this kind, e.g. gpu.xid or mem.oom_kill",
             },
+            "q": {
+                "type": "string",
+                "maxLength": 200,
+                "description": "Only events holding every one of these words: in "
+                "the kind, process, pid, container, run, detail or UTC time",
+            },
         },
         required=("node_id",),
-        query=("limit", "before_id", "kind"),
+        query=("limit", "before_id", "kind", "q"),
         read_only=True,
     ),
     Tool(
