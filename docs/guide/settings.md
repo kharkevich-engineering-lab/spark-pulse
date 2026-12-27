@@ -1,0 +1,82 @@
+---
+title: Settings
+description: What the five sections of the Settings page are for, and when a change takes effect.
+---
+
+**Settings** holds what an operator changes on a running control plane, in five sections: **General**, **Runs**, **Nodes**, **Access** and **About**. The section is in the address, so `/settings#access` opens Access. The full list of keys, their types and their environment variables is in [Configuration](../reference/configuration.md).
+
+## How the page works
+
+- **One form.** Change rows in any section. A save bar appears with the count of unsaved changes, and **Save** writes only the rows you changed. Leaving the page with unsaved changes asks first.
+- **Search.** The box above the sections filters settings across all five, and inside **Advanced** too.
+- **Each row** has a name, one line on what it changes and its unit beside the input. When the value is not the default, the row shows the default and a reset for that row. A duration that is whole minutes is shown in minutes.
+- **When it applies.** A row says it: from the next run, the next image pull, the next health check, the next clean-up of old runs, or as soon as it is saved.
+- **Fixed by the environment.** A row whose value an environment variable decides names the variable and cannot be edited. **About** lists those variables.
+- **Advanced** folds away the rows most installs never touch.
+
+Settings are kept in `~/.config/spark-pulse/settings.json`, and secrets in `secrets.json` beside it, readable by you only. Both are the control plane's own files. With several control planes on one database, they live in the database instead ([HA](ha-runbook.md)).
+
+## General
+
+Theme and language are kept in this browser and are never sent to the server. A French interface leaves recipes, logs and what engines report in their own language.
+
+The rest are for the control plane:
+
+| Row | What it does |
+|---|---|
+| **Hugging Face token** | Lets runs download gated or private models. It is written to a file only you can read, and only its last four characters are ever shown. |
+| **Benchmarks page** | Turns the [Benchmarks](benchmarks.md) page and its API on or off. |
+
+The Playground has no switch on this page yet. See [The Playground](playground.md#turn-it-on).
+
+## Runs
+
+How a run starts. Changes apply from the next run unless the row says otherwise.
+
+| Row | What it does |
+|---|---|
+| **Port range** | A run that names no port gets a free one from here. 9000 to 9100 by default. |
+| **Time to become ready** | How long a run may take to answer its readiness check before it is called failed. 15 minutes by default. Raise it for a large model on a cold disk. |
+| **Keep finished runs** | Stopped and failed runs older than this are removed. 7 days by default. 0 keeps them forever. |
+| **Check memory before a start** | Waits for free memory, dropping caches if needed, before a run starts. On by default. |
+| **Longest wait for memory** | How long that wait lasts before the run fails. 90 seconds by default. 0 checks once. |
+| **Compact memory before a start** | Drops caches and compacts memory on each idle node first. Off by default. The helper does it where installed, otherwise the agent needs its sudo rule. |
+| **Mods that fetch from the network** | Allow, warn and still run, or refuse a mod whose `run.sh` calls `curl`, `wget` or `pip`. It does not stop a mod that reaches out another way. |
+
+**Advanced** holds the container profile every engine is started with: privileged mode, a memory limit, a memory and swap limit, shared memory (`/dev/shm`), the process limit and the open-file limit, the cache directories mounted into each container, the image pull stall timeout and lazy NCCL communicators. Leave them unless an engine's documentation says otherwise. A shared memory that is too small shows up as a hang, not an error.
+
+## Nodes
+
+How the machines are kept.
+
+| Row | What it does |
+|---|---|
+| **Update agents automatically** | Keeps each node's agent on the version this control plane ships, over its own connection. On by default. |
+| **Health check interval** | How often each node's light checks are read. 10 minutes by default. 0 turns it off, otherwise between a minute and a day. It repairs nothing. |
+| **Image registry** | Where engine images are kept so nodes do not each pull from the internet. The control plane by default, a named node, or off. |
+| **Node clean-up** | Which background services each node's [doctor](doctor.md) checks and can free. |
+
+**Node clean-up** lists nine items: the desktop session, Bluetooth, printing, the snap daemon, the DGX dashboard, the firmware refresh timer, the memory watermark boost, swappiness and the boot splash. On unified memory, every megabyte a service holds is one the model cannot have. Switching an item on means *check this*. It adds a finding to each node's doctor. Nothing is applied from Settings. You apply an item on one node's doctor, and each item has a **Restore**. **Enable all** turns on these items and nothing else. The default is none.
+
+**Advanced** has the stall event threshold: a single memory reclaim or compaction stall at least that long (500 ms by default) is recorded as a node event.
+
+## Access
+
+Who can reach this control plane, and how a client drives it.
+
+- **Sign-in.** Whether the interface and the API ask who you are. With it off, anyone who can reach the address can use it. A browser on another site is still refused. It is fixed by the environment. See [Authentication](../authentication.md).
+- **External address.** Pins the sign-in redirect. Empty means it is worked out from the request.
+- **Allowed origins.** The browser origins that may call the API. Never a wildcard.
+- **MCP.** The endpoint with a copy button, the command that points Claude Code at it, snippets for other clients, the connected clients while sign-in is on, and the tools in a searchable list. `/mcp` redirects here. [MCP](../reference/mcp.md) is the reference.
+
+## About
+
+Read-only: the version, the database, the configuration file, the web UI port, whether this machine also runs models (the control agent), and which values the environment fixes. A browser that could change these would be the way around every other check. A password in a database URL is not shown.
+
+## Settings that live elsewhere
+
+The sources for each library kind are on their own pages, beside what they fill, and save on their own:
+
+- **Recipes → Sources**: OCI registries and auto-update. [Recipes](recipes.md#install-from-a-collection)
+- **Models → Sources**: where a model is downloaded from, where downloads run, how models move between nodes, and whether a recipe may delete files. [Models](models.md#sources)
+- **Engines → Sources**: the engine indexes and the default engine. [Engines](engines.md#where-images-come-from)
