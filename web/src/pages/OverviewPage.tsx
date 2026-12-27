@@ -11,7 +11,7 @@
  * only action of its own is Deploy, which is the command palette's.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AlertTriangle, Rocket, Terminal } from "lucide-react";
 import { useI18n, useT } from "@/lib/i18n";
@@ -294,17 +294,28 @@ export default function OverviewPage() {
         .join(","),
     [runs],
   );
+  /** What each run's last successful read gave. A read that fails keeps this
+   *  run's earlier events instead of dropping them from the list. */
+  const storedByRun = useRef(new Map<string, DeploymentEvent[]>());
   useEffect(() => {
     if (!recentIds) return;
     let cancelled = false;
     let failure: string | null = null;
+    const ids = recentIds.split(",");
+    for (const known of [...storedByRun.current.keys()]) {
+      if (!ids.includes(known)) storedByRun.current.delete(known);
+    }
     Promise.all(
-      recentIds.split(",").map((id) =>
+      ids.map((id) =>
         fetchDeploymentEvents(id, { limit: ACTIVITY_LIMIT }).then(
-          (page) => page.events.map(eventFromFrame),
+          (page) => {
+            const events = page.events.map(eventFromFrame);
+            storedByRun.current.set(id, events);
+            return events;
+          },
           (e: unknown) => {
             failure = e instanceof Error ? e.message : String(e);
-            return [] as DeploymentEvent[];
+            return storedByRun.current.get(id) ?? ([] as DeploymentEvent[]);
           },
         ),
       ),

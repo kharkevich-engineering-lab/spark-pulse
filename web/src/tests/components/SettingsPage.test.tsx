@@ -309,6 +309,51 @@ describe("SettingsPage deployment tab", () => {
     await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ default_port_range_start: 9500 }));
   });
 
+  it("after a clash, what was not touched follows the server: a second save and Discard do not revert it", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByLabelText("Port range start");
+
+    // Somebody else changed two keys: one this page is editing, one it is not.
+    vi.mocked(fetchSettings).mockResolvedValue({
+      ...SETTINGS,
+      default_port_range_start: 9300,
+      job_retention_days: 99,
+    });
+    fireEvent.change(screen.getByLabelText("Port range start"), { target: { value: "9500" } });
+    await user.click(saveButton());
+    await screen.findByText(/Changed elsewhere since this page loaded: default_port_range_start/);
+
+    // The key that was not touched now shows what the server holds.
+    expect(screen.getByDisplayValue("99")).toBeInTheDocument();
+
+    // Saving again sends only the edit; the retention is not written back.
+    await user.click(saveButton());
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(updateSettings).mock.calls[0][0]).toEqual({ default_port_range_start: 9500 });
+  });
+
+  it("after a clash, Discard puts back what the server holds now, not the page's first reading", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByLabelText("Port range start");
+
+    vi.mocked(fetchSettings).mockResolvedValue({
+      ...SETTINGS,
+      default_port_range_start: 9300,
+      job_retention_days: 99,
+    });
+    fireEvent.change(screen.getByLabelText("Port range start"), { target: { value: "9500" } });
+    await user.click(saveButton());
+    await screen.findByText(/Changed elsewhere/);
+
+    await user.click(screen.getByRole("button", { name: /discard/i }));
+    expect(screen.getByLabelText("Port range start")).toHaveValue(9300);
+    expect(screen.getByDisplayValue("99")).toBeInTheDocument();
+    // Nothing is left to save: the form is the server's, so the bar is gone.
+    expect(screen.queryByRole("button", { name: /save settings/i })).toBeNull();
+  });
+
   it("no longer offers the v1 container name or a global VRAM share", async () => {
     renderPage();
     await screen.findByLabelText("Port range start");

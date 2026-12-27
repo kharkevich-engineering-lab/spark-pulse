@@ -394,6 +394,15 @@ export default function SettingsPage() {
         const latest = (await fetchSettings()) as unknown as Record<string, unknown>;
         const clash = changedKeys.filter((k) => !sameValue(latest[k], base[k]) && !sameValue(latest[k], form[k]));
         if (clash.length > 0) {
+          // What the operator did not touch follows the server, in the form as
+          // well as in the base: leaving the form on the old values would make
+          // the next save, or Discard, write them back over the other change.
+          // What they did touch stays theirs, now measured against the server.
+          const touched = new Set(changedKeys);
+          setForm((prev) => ({
+            ...latest,
+            ...Object.fromEntries(Object.keys(prev).filter((k) => touched.has(k)).map((k) => [k, prev[k]])),
+          }));
           setBase({ ...latest });
           setSaveError(t("settingsConflict.changedElsewhere", { keys: clash.join(", ") }));
           return;
@@ -442,9 +451,11 @@ export default function SettingsPage() {
 
   const wide = useMediaQuery("(min-width: 900px)");
 
-  /** Put every field back to what the server holds. */
+  /** Put every field back to what the server held when it was last read. */
   const discard = () => {
-    if (settings) setForm({ ...settings });
+    // The base, not the last fetch: after a clash the base is what the server
+    // holds now, and the fetch is older than it.
+    if (base) setForm({ ...base });
     setSaveError(null);
   };
 

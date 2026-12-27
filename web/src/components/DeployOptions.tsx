@@ -487,6 +487,9 @@ export function EngineSelect({
   );
 }
 
+/** How often the node list is read again while it cannot be read. */
+const NODES_RETRY_MS = 5000;
+
 export default function DeployOptions({
   recipe,
   value,
@@ -549,34 +552,52 @@ export default function DeployOptions({
     setPlanning(false);
   }, [optionsKey]);
 
-  useEffect(() => {
+  const loadEngines = () =>
     fetchEngines()
       .then((r) => {
         setEngines(r.engines);
         noteRead("engines", null);
       })
       .catch((e) => noteRead("engines", e));
+  const loadModels = () =>
     fetchModels()
       .then((m) => {
         setModels(m.map((entry) => entry.id));
         noteRead("models", null);
       })
       .catch((e) => noteRead("models", e));
-  }, []);
-
-  // The registry is read again each time the options open: a node switched
-  // off meanwhile must stop being offered.
-  useEffect(() => {
+  const loadNodes = () =>
     fetchNodes()
       .then((list) => {
         setNodes(list);
         noteRead("nodes", null);
       })
       .catch((e) => noteRead("nodes", e));
+  const retryRead = { engines: loadEngines, models: loadModels, nodes: loadNodes };
+
+  useEffect(() => {
+    void loadEngines();
+    void loadModels();
+    // read once when the options mount
+  }, []);
+
+  // The registry is read again each time the options open: a node switched
+  // off meanwhile must stop being offered.
+  useEffect(() => {
+    void loadNodes();
+    // read again when the options open
   }, [open]);
   // With no node list at all there is nothing to pick from, which the form
   // would otherwise draw as a cluster of one.
   const nodesUnreadable = readErrors.nodes !== undefined && allNodes.length === 0;
+  // Deploy is off while there is no node list, so the read tries again on its
+  // own rather than wait for somebody to find the button.
+  useEffect(() => {
+    if (!nodesUnreadable) return;
+    const timer = setInterval(() => void loadNodes(), NODES_RETRY_MS);
+    return () => clearInterval(timer);
+    // loadNodes only sets state
+  }, [nodesUnreadable]);
   useEffect(() => {
     onNodesUnreadable?.(nodesUnreadable);
     return () => onNodesUnreadable?.(false);
@@ -846,7 +867,10 @@ export default function DeployOptions({
         readErrors[what] ? (
           <ErrorLine key={what} data-testid={`deploy-read-error-${what}`}>
             {t("readErrors.failed", { what: t(`readErrors.${what}`), error: readErrors[what] })}
-            {what === "nodes" && nodesUnreadable ? ` ${t("readErrors.nodesHeld")}` : ""}
+            {what === "nodes" && nodesUnreadable ? ` ${t("readErrors.nodesHeld")}` : ""}{" "}
+            <Button size="sm" variant="ghost" onClick={() => void retryRead[what]()} data-testid={`deploy-read-retry-${what}`}>
+              {t("readErrors.retry")}
+            </Button>
           </ErrorLine>
         ) : null,
       )}

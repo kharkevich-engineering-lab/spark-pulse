@@ -2063,7 +2063,8 @@
     "downloads": "the downloads",
     "scheduled": "the waiting deploys",
     "pulls": "the image pulls",
-    "nodesHeld": "Deploy is off until they load."
+    "nodesHeld": "Deploy is off until they load.",
+    "retry": "Retry"
   },
   "helperUpdate": {
     "pending": "A helper update is waiting.",

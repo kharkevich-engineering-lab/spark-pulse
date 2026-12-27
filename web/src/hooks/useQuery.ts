@@ -26,12 +26,21 @@ interface Shared {
 }
 const inflight = new Map<unknown, Shared>();
 
+/** An answer several components hold is one object. Sorting or pushing onto it
+ *  in place would reorder it under all of them, so outside production it is
+ *  frozen and the one that does it throws where the mistake is made. */
+function freezeShared<T>(value: T): T {
+  if (import.meta.env.PROD || value === null || typeof value !== "object" || Object.isFrozen(value)) return value;
+  for (const inner of Object.values(value as object)) freezeShared(inner);
+  return Object.freeze(value);
+}
+
 function join<T>(fetcher: (signal?: AbortSignal) => Promise<T>, signal: AbortSignal): Promise<T> {
   let entry = inflight.get(fetcher);
   if (!entry) {
     const controller = new AbortController();
     const created: Shared = { promise: Promise.resolve(), controller, subscribers: 0 };
-    created.promise = fetcher(controller.signal).finally(() => {
+    created.promise = fetcher(controller.signal).then(freezeShared).finally(() => {
       if (inflight.get(fetcher) === created) inflight.delete(fetcher);
     });
     inflight.set(fetcher, created);

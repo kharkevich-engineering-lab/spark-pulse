@@ -53,6 +53,16 @@ describe("HelperChip, updates", () => {
     show({ helper: helper("RUNNING", "RUNNING"), node: { ...PEER, helper_update: "current" } });
     expect(screen.queryByTestId("helper-update-peer")).toBeNull();
   });
+
+  it("says it while the unit read is loading and after it failed", () => {
+    const node = { ...PEER, helper_update: "pending", helper_units_behind: ["serve"] };
+    const { unmount } = show({ helper: null, node });
+    expect(screen.getByTestId("helper-update-peer")).toHaveTextContent("A helper update is waiting for: serve.");
+    unmount();
+    show({ helper: null, node, error: "agent unreachable" });
+    expect(screen.getByText(/agent unreachable/)).toBeInTheDocument();
+    expect(screen.getByTestId("helper-update-peer")).toBeInTheDocument();
+  });
 });
 
 describe("HelperChip", () => {

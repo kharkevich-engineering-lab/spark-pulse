@@ -236,6 +236,19 @@ describe("useQuery, one request in flight per fetcher", () => {
     expect(b.result.current.data).toBe("nodes");
   });
 
+  it("hands readers an answer that cannot be sorted in place under the others", async () => {
+    const fetcher = vi.fn<() => Promise<{ id: string }[]>>().mockResolvedValue([{ id: "b" }, { id: "a" }]);
+    const first = renderHook(() => useQuery(fetcher));
+    const second = renderHook(() => useQuery(fetcher));
+    await waitFor(() => expect(first.result.current.data).not.toBeNull());
+    await waitFor(() => expect(second.result.current.data).not.toBeNull());
+
+    expect(() => first.result.current.data!.sort((x, y) => x.id.localeCompare(y.id))).toThrow();
+    // A copy is the way to order it.
+    expect([...first.result.current.data!].sort((x, y) => x.id.localeCompare(y.id))[0].id).toBe("a");
+    expect(second.result.current.data![0].id).toBe("b");
+  });
+
   it("keeps nothing once the request has settled: the next reader asks again", async () => {
     const fetcher = vi.fn().mockResolvedValueOnce("one").mockResolvedValueOnce("two");
     const a = renderHook(() => useQuery(fetcher));

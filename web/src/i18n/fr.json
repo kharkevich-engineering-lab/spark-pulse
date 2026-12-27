@@ -2063,7 +2063,8 @@
     "downloads": "les téléchargements",
     "scheduled": "les déploiements en attente",
     "pulls": "les téléchargements d'images",
-    "nodesHeld": "Le déploiement est suspendu tant qu'ils ne sont pas chargés."
+    "nodesHeld": "Le déploiement est suspendu tant qu'ils ne sont pas chargés.",
+    "retry": "Réessayer"
   },
   "helperUpdate": {
     "pending": "Une mise à jour du helper est en attente.",

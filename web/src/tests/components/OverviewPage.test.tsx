@@ -226,6 +226,29 @@ describe("OverviewPage", () => {
     expect(await screen.findByText("Could not read the run's events: events down")).toBeInTheDocument();
   });
 
+  it("keeps a run's earlier events when a later read of them fails", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(fetchDeployments).mockResolvedValueOnce([run()]);
+      show();
+      const activity = await screen.findByTestId("overview-activity");
+      expect(await within(activity).findByText("ready in 94s")).toBeInTheDocument();
+
+      // The runs are read again on a timer; a second run appears, and the read
+      // of the first run's events fails this time.
+      vi.mocked(fetchDeployments).mockResolvedValue([run(), run({ id: "r2", name: "second", created_at: "2026-11-22T11:00:00Z" })]);
+      vi.mocked(fetchDeploymentEvents).mockImplementation((id) =>
+        id === "r1" ? Promise.reject(new Error("events down")) : Promise.resolve({ resource: id, total: 0, limit: 8, events: [] }),
+      );
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10500)));
+
+      expect(await screen.findByText("Could not read the run's events: events down")).toBeInTheDocument();
+      expect(within(screen.getByTestId("overview-activity")).getByText("ready in 94s")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows no uptime for a run that is not yet serving", async () => {
     vi.mocked(fetchDeployments).mockResolvedValue([
       run({ status: "pulling", phase: "pulling", port: null, started_at: null }),

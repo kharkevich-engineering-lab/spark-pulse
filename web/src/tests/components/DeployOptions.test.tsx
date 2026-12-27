@@ -1419,6 +1419,42 @@ describe("DeployOptions when the form's own lookups fail", () => {
     rerender(<DeployOptions recipe={V1_RECIPE} value={{}} onChange={vi.fn()} onNodesUnreadable={held} />);
   });
 
+  it("offers a Retry beside the failed node read, outside the options, and Deploy is let go when it works", async () => {
+    vi.mocked(fetchEngines).mockResolvedValue({ engines: [] } as never);
+    vi.mocked(fetchModels).mockResolvedValue([] as never);
+    vi.mocked(fetchNodes).mockRejectedValueOnce(new Error("no registry")).mockResolvedValue([CONTROL_NODE, PEER_NODE]);
+    const held = vi.fn();
+
+    render(<DeployOptions recipe={V1_RECIPE} value={{}} onChange={vi.fn()} onNodesUnreadable={held} />);
+    // The options are still closed: the message and its button are not inside them.
+    await waitFor(() => expect(held).toHaveBeenLastCalledWith(true));
+    const retry = screen.getByTestId("deploy-read-retry-nodes");
+
+    await userEvent.setup().click(retry);
+    await waitFor(() => expect(held).toHaveBeenLastCalledWith(false));
+    expect(screen.queryByTestId("deploy-read-error-nodes")).toBeNull();
+  });
+
+  it("tries the node read again by itself while there are no nodes", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(fetchEngines).mockResolvedValue({ engines: [] } as never);
+      vi.mocked(fetchModels).mockResolvedValue([] as never);
+      vi.mocked(fetchNodes).mockRejectedValueOnce(new Error("no registry")).mockResolvedValue([CONTROL_NODE, PEER_NODE]);
+      const held = vi.fn();
+
+      render(<DeployOptions recipe={V1_RECIPE} value={{}} onChange={vi.fn()} onNodesUnreadable={held} />);
+      await act(async () => {});
+      expect(held).toHaveBeenLastCalledWith(true);
+
+      await act(async () => void vi.advanceTimersByTime(5100));
+      expect(held).toHaveBeenLastCalledWith(false);
+      expect(vi.mocked(fetchNodes)).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the nodes it already had when a later read fails", async () => {
     vi.mocked(fetchEngines).mockResolvedValue({ engines: [] } as never);
     vi.mocked(fetchModels).mockResolvedValue([] as never);
