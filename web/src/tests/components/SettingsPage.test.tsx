@@ -1376,7 +1376,13 @@ describe("SettingsPage saving", () => {
     await openSection("General");
     await user.click(saveButton());
 
-    expect(await within(await waitFor(() => rowOf("pids"))).findByText("docker.pids_limit must be at least 64")).toBeInTheDocument();
+    expect(await within(
+        await waitFor(() => {
+          const row = rowOf("pids");
+          if (!row) throw new Error("the row is not drawn yet");
+          return row;
+        }),
+      ).findByText("docker.pids_limit must be at least 64")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /^Runs/ })).toHaveAttribute("aria-selected", "true");
   });
 

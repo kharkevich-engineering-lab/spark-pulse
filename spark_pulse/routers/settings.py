@@ -22,7 +22,7 @@ masked; the raw value leaves this process only in a deployment's environment.
 import threading
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException
 
@@ -167,6 +167,9 @@ _ALLOWED_MEMORY_KEYS = frozenset(
 )
 
 
+UNPARSEABLE = "(unparseable)"
+
+
 def _redacted(url: str) -> str:
     """A database URL as it is shown: where it points, never who it signs in as.
 
@@ -182,21 +185,27 @@ def _redacted(url: str) -> str:
     try:
         parts = urlsplit(url)
         port = parts.port
-    except ValueError:  # pragma: no cover - defensive
-        return "(unparseable)"
-    if parts.scheme.startswith("sqlite") and not parts.netloc:
+    except ValueError:
+        return UNPARSEABLE
+    backend = parts.scheme.split("+", 1)[0].lower()
+    if backend == "sqlite" and not parts.netloc:
         # `sqlite:////abs/path` parses to `//abs/path`; `sqlite:///rel` to `/rel`.
         path = parts.path[1:] if parts.path.startswith("//") else parts.path
         home = str(Path.home())
         if path.startswith(home + "/"):
             return f"{parts.scheme}:///~{path[len(home):]}"
         return url.split("?", 1)[0]
+    # Anything else is shown only when it parses into a known scheme with a
+    # host part: `postgresql:user:pw@host/db` (no `//`) leaves the credentials
+    # in the path, where nothing can tell them from a database name.
+    if backend not in ("postgresql", "postgres") or not parts.netloc:
+        return UNPARSEABLE
     host = parts.hostname or ""
     if ":" in host:
         host = f"[{host}]"
     if port:
         host = f"{host}:{port}"
-    return urlunsplit((parts.scheme, host, parts.path, "", ""))
+    return f"{parts.scheme}://{host}{parts.path}"
 
 
 def _docker_block(src: Any = config) -> dict:
@@ -662,6 +671,8 @@ def update_settings(req: dict):
                 unset.append("image_registry.host")
         incoming["image_registry"] = block
 
+    _check_merged(incoming, {b: incoming[b] for b in _NESTED if b in incoming}, unset)
+
     host_before = tools.registry.resolve_host() if "image_registry" in incoming else ""
     before = tools.outbound.current_probe()
     # Nested blocks are written leaf by leaf onto what is stored; only
@@ -694,6 +705,77 @@ _NESTED = {
     "doctor": _ALLOWED_DOCTOR_KEYS,
     "image_registry": _ALLOWED_IMAGE_REGISTRY_KEYS,
 }
+
+
+def _number(value: Any) -> float | None:
+    return (
+        float(value)
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+        else None
+    )
+
+
+def _check_merged(top: dict, blocks: dict[str, dict], unset: list[str]) -> None:
+    """Refuse a request whose result would contradict itself.
+
+    The page sends single leaves, so a pair that must agree (the end of a port
+    range after its start, a swap limit that includes the memory limit) is
+    judged on the merged values: what the request gives, else what is stored
+    (the packaged default for a key it unsets). Only a pair the request touches
+    is judged, so an install already holding an odd value can still save
+    something else.
+    """
+    both = sorted(
+        path
+        for path in set(unset)
+        if path.partition(".")[2] in blocks.get(path.partition(".")[0], {})
+    )
+    if both:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{', '.join(both)} is both set and unset in one request",
+        )
+    packaged = type(config).packaged()
+
+    def merged(block: str, key: str, attr: str) -> Any:
+        if f"{block}.{key}" in unset:
+            return getattr(packaged, attr)
+        if key in blocks.get(block, {}):
+            return blocks[block][key]
+        return getattr(config, attr)
+
+    if "default_port_range_start" in top or "default_port_range_end" in top:
+        start = _number(
+            top.get("default_port_range_start", config.default_port_range_start)
+        )
+        end = _number(top.get("default_port_range_end", config.default_port_range_end))
+        if start is not None and end is not None and start >= end:
+            field = (
+                "default_port_range_end"
+                if "default_port_range_end" in top
+                else "default_port_range_start"
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=f"{field}: the port range must start below where it ends "
+                f"({int(start)} to {int(end)})",
+            )
+    touched = {"docker.memory_limit_gb", "docker.memory_swap_limit_gb"}
+    if touched & set(unset) or any(
+        k in blocks.get("docker", {})
+        for k in ("memory_limit_gb", "memory_swap_limit_gb")
+    ):
+        limit = _number(merged("docker", "memory_limit_gb", "docker_memory_limit_gb"))
+        swap = _number(
+            merged("docker", "memory_swap_limit_gb", "docker_memory_swap_limit_gb")
+        )
+        if limit is not None and swap is not None and swap < limit:
+            raise HTTPException(
+                status_code=400,
+                detail="docker.memory_swap_limit_gb: the memory and swap limit "
+                f"includes the memory limit, so it cannot be under it "
+                f"({swap:g} against {limit:g})",
+            )
 
 
 def _checked_unset(value: Any) -> list[str]:

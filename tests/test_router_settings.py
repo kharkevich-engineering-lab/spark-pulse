@@ -775,11 +775,11 @@ class TestDefaults:
         assert defaults["image_registry"] == {"host": ""}
 
     def test_a_changed_setting_does_not_change_its_default(self, client):
-        client.put("/api/settings", json={"default_port_range_start": 9500})
+        client.put("/api/settings", json={"default_port_range_start": 9050})
 
         body = client.get("/api/settings").json()
 
-        assert body["default_port_range_start"] == 9500
+        assert body["default_port_range_start"] == 9050
         assert body["defaults"]["default_port_range_start"] == 9000
 
     def test_the_environment_variable_that_fixes_a_field_is_named(
@@ -941,3 +941,178 @@ class TestNestedBlocksMergeOntoWhatIsStored:
         ).json()
 
         assert body["docker_pull_stall_timeout_seconds"] == 0
+
+
+@pytest.mark.parametrize(
+    "url, shown",
+    [
+        ("", ""),
+        ("postgresql://pulse:hunter2@db/pulse", "postgresql://db/pulse"),
+        ("postgres://pulse@db:5432/pulse", "postgres://db:5432/pulse"),
+        (
+            "postgresql+psycopg://pulse:p%40ss@[2001:db8::1]:5433/pulse?sslmode=x",
+            "postgresql+psycopg://[2001:db8::1]:5433/pulse",
+        ),
+        ("postgresql://pulse:hunter2@/pulse?host=/run/pg", "postgresql:///pulse"),
+        (
+            "sqlite:////var/lib/spark-pulse/db.sqlite",
+            "sqlite:////var/lib/spark-pulse/db.sqlite",
+        ),
+        ("sqlite://", "sqlite://"),
+        # Credentials the parser cannot tell from a path are never shown.
+        ("postgresql:pulse:hunter2@db/pulse", "(unparseable)"),
+        ("postgresql:///pulse:hunter2@db", "(unparseable)"),
+        ("postgresql+psycopg:pulse:hunter2@db/pulse", "(unparseable)"),
+        ("mysql://pulse:hunter2@db/pulse", "(unparseable)"),
+        ("pulse:hunter2@db/pulse", "(unparseable)"),
+        ("hunter2", "(unparseable)"),
+        ("postgresql://pulse:hunter2@db:notaport/pulse", "(unparseable)"),
+        ("sqlite://pulse:hunter2@db/x", "(unparseable)"),
+    ],
+)
+def test_a_database_url_is_shown_without_its_credentials(url, shown):
+    from spark_pulse.routers.settings import _redacted
+
+    assert _redacted(url) == shown
+    assert "hunter2" not in _redacted(url)
+
+
+class TestTheMergedResultIsChecked:
+    """The page sends single leaves, so a pair that must agree is judged merged."""
+
+    def _put(self, client, body):
+        return client.put("/api/settings", json=body)
+
+    def test_a_range_that_ends_before_it_starts_is_refused_naming_the_field(
+        self, client, private_config_files
+    ):
+        response = self._put(client, {"default_port_range_start": 9500})
+
+        assert response.status_code == 400
+        assert "default_port_range_start" in response.json()["detail"]
+        assert not private_config_files["settings"].exists()
+
+    def test_one_end_is_judged_against_the_stored_other(self, client):
+        client.put("/api/settings", json={"default_port_range_end": 9800})
+        assert self._put(client, {"default_port_range_start": 9700}).status_code == 200
+        response = self._put(client, {"default_port_range_end": 9700})
+        assert response.status_code == 400
+        assert "default_port_range_end" in response.json()["detail"]
+
+    def test_a_swap_limit_under_the_memory_limit_is_refused(self, client):
+        response = self._put(
+            client, {"docker": {"memory_limit_gb": 100, "memory_swap_limit_gb": 50}}
+        )
+        assert response.status_code == 400
+        assert "docker.memory_swap_limit_gb" in response.json()["detail"]
+
+        assert (
+            self._put(
+                client,
+                {"docker": {"memory_limit_gb": 100, "memory_swap_limit_gb": 100}},
+            ).status_code
+            == 200
+        )
+
+    def test_a_swap_limit_is_judged_against_the_stored_memory_limit(self, client):
+        client.put("/api/settings", json={"docker": {"memory_limit_gb": 100}})
+
+        assert (
+            self._put(client, {"docker": {"memory_swap_limit_gb": 60}}).status_code
+            == 400
+        )
+        # No limit is not a number to be under.
+        assert (
+            self._put(client, {"docker": {"memory_limit_gb": None}}).status_code == 200
+        )
+        assert (
+            self._put(client, {"docker": {"memory_swap_limit_gb": 60}}).status_code
+            == 200
+        )
+
+    def test_unsetting_the_limit_is_judged_at_its_default(self, client):
+        client.put(
+            "/api/settings",
+            json={"docker": {"memory_limit_gb": 40, "memory_swap_limit_gb": 60}},
+        )
+
+        # The packaged limit (110) would put the stored swap limit under it.
+        response = self._put(client, {"unset": ["docker.memory_limit_gb"]})
+
+        assert response.status_code == 400
+        assert "docker.memory_swap_limit_gb" in response.json()["detail"]
+
+    def test_a_key_both_set_and_unset_is_refused(self, client):
+        response = self._put(
+            client,
+            {"docker": {"pids_limit": 1024}, "unset": ["docker.pids_limit"]},
+        )
+
+        assert response.status_code == 400
+        assert "docker.pids_limit" in response.json()["detail"]
+
+    def test_an_odd_value_already_stored_does_not_block_saving_something_else(
+        self, client, private_config_files
+    ):
+        private_config_files["settings"].write_text(
+            json.dumps(
+                {
+                    "default_port_range_start": 9500,
+                    "default_port_range_end": 9100,
+                    "docker": {"memory_limit_gb": 100, "memory_swap_limit_gb": 50},
+                }
+            )
+        )
+        config._load()
+
+        assert self._put(client, {"job_retention_days": 3}).status_code == 200
+        assert self._put(client, {"docker": {"pids_limit": 2048}}).status_code == 200
+
+
+class TestAnExplicitNullIsNoLimit:
+    """A hand-written partial docker block now reads over the packaged one.
+
+    A block with no ``memory_limit_gb`` used to mean no limit and now means the
+    packaged 110; ``null`` is the way to say no limit, and it must survive the
+    load and reach the container's plan.
+    """
+
+    def test_a_block_without_the_key_reads_the_packaged_limit(
+        self, private_config_files
+    ):
+        private_config_files["settings"].write_text(
+            json.dumps({"docker": {"pids_limit": 2048}})
+        )
+        config._load()
+
+        assert config.docker_memory_limit_gb == 110
+        assert config.docker_pids_limit == 2048
+
+    def test_null_survives_the_load(self, private_config_files):
+        private_config_files["settings"].write_text(
+            json.dumps({"docker": {"memory_limit_gb": None}})
+        )
+        config._load()
+
+        assert config.docker_memory_limit_gb is None
+        assert config.docker_shm_size_gb == 64
+
+    def test_null_reaches_the_plan_as_no_limit(self, client, private_config_files):
+        private_config_files["settings"].write_text(
+            json.dumps({"docker": {"memory_limit_gb": None}})
+        )
+        config._load()
+        recipe = client.get("/api/recipes").json()[0]["id"]
+
+        plan = client.post(
+            "/api/deployments/plan", json={"recipe_id": recipe, "params": {}}
+        ).json()
+
+        assert plan["container"]["memory_limit_gb"] is None
+
+        private_config_files["settings"].write_text(json.dumps({"docker": {}}))
+        config._load()
+        plan = client.post(
+            "/api/deployments/plan", json={"recipe_id": recipe, "params": {}}
+        ).json()
+        assert plan["container"]["memory_limit_gb"] == 110
