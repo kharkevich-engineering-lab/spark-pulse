@@ -139,7 +139,7 @@ A source's `token_secret` is `hf_token`, or the name of a key in `secrets.json` 
 
 `replicate_via` says how a model reaches a node from another. `auto` (the default) pulls through the two agents when both can, and falls back to rsync over SSH, saying so. `rsync` is always SSH. `pull` is always the agents and reports its failure. A value that is none of them reads as `auto`. See [Models and replication](../guide/models.md) and [Model transfer](../architecture/model-transfer.md).
 
-`narrow_after_start` says whether a recipe's `keep_after_start` may delete files. Off (the default), nothing is deleted on any machine whatever a recipe says, and no run is warned about it. On, a recipe that lists the files of its model a run still reads has the rest deleted from the run's nodes and the control node once a run of it is ready. Only `true` reads as on. See [Deploying](../guide/deploying.md#files-a-run-stops-reading-after-its-first-start).
+`narrow_after_start` says whether a recipe's `keep_after_start` may delete files. Off (the default), nothing is deleted on any machine whatever a recipe says, and no run is warned about it. On, a recipe that lists the files of its model a run still reads has the rest deleted from the run's nodes and the control node once a run of it is ready. Only `true` reads as on. See [Deploying](../guide/models.md#models-a-recipe-cuts-down).
 
 `model_sources` is edited on the Models page's Sources section, not through `PUT /api/settings`. Every distinct `hf_hub` endpoint is one the agents check when a setting reads reachability.
 
@@ -270,95 +270,16 @@ Read only by the Kubernetes backend, which renders manifests and runs nothing (`
 
 ## What the API will and will not change
 
-`PUT /api/settings` writes into `settings.json`, and that file is where `auth_enabled` and `oidc_client_secret` are read from — so the editable set is an **allowlist**, not a filter. Without one, `{"auth_enabled": false}` would be the way past every other check.
+`PUT /api/settings` (and MCP's `update_settings`) writes only the settings listed under [Settings can change](#settings-can-change). Any other key is refused with a 400. Sign-in and other secrets are changed in the files or the environment, not through the API.
 
-A nested block (`docker`, `memory`, `mod`, `doctor`, `models`, `image_registry`) is **merged onto the stored block**: only the keys in the request are written, inside one locked write, so keys the page does not know (`devices`, `cap_add`, `ulimits`) and keys another saver wrote stay. A list is replaced whole, and `null` is a value (`memory_limit_gb: null` is "no limit"), never a removal. To go back to the default, name the key in `unset`, a list of `block.key` paths (`{"unset": ["docker.memory_limit_gb"]}`): the stored key is removed, so the packaged default, or the engine's own profile for a docker limit, applies again. Every write of `settings.json` and `secrets.json` is one read-modify-write under a process lock and an `flock` on a sibling `.lock` file, so two requests, or the CLI beside the page, never lose each other's keys. The page sends only the rows that changed, and a reset is an `unset`; MCP's `update_settings` takes the same body.
+- **A block is merged.** Send only the keys you want to change inside `docker`, `memory`, `mod`, `doctor`, `models` or `image_registry`; the others stay. A list is replaced whole.
+- **`null` is a value.** `{"docker": {"memory_limit_gb": null}}` means no limit.
+- **`unset` returns to the default.** Name the keys: `{"unset": ["docker.memory_limit_gb"]}`.
+- **Contradictions are refused.** A port range that ends before it starts, a swap limit under the memory limit, or a key both set and unset is a 400 that names the field.
+- **A variable wins.** A setting fixed by an environment variable cannot be changed here. `env_fixed` in `GET /api/settings` lists those, with the variable.
 
-**A block you wrote by hand now reads over the packaged one.** The packaged block sits under the stored one, key by key, which is what makes a reset work (removing a key brings the packaged value back). It also changes an install whose `settings.json` holds a partial `docker:` block: a block without `memory_limit_gb` used to mean no limit and now means the packaged 110, and `privileged` and `shm_size_gb` now apply even where an engine's own profile would have decided. To go back to no limit, write `"memory_limit_gb": null`; an explicit `null` is kept through the load and reaches the container's plan as no limit. A request is also refused (400, naming the field) when its merged result contradicts itself: a port range that ends before it starts, or a swap limit under the memory limit it includes, or a key both set and unset. Only a pair the request touches is judged, so an install already holding an odd value can still save something else.
+`GET /api/settings` also reports what cannot be edited, such as the database (without its password), sign-in, allowed origins and the image registry's state, and the packaged `defaults`. `hf_token` is only ever shown masked.
 
-Three kinds, kept apart:
-
-- **Editable** — the allowlist: `webui_port`, the port range, `agent_auto_update`, `job_retention_days`, `deploy_ready_timeout_seconds`, `docker_pull_stall_timeout_seconds`, `benchmarking_enabled`, `playground_enabled`, the engine keys and `engines`, plus the nested `docker:`, `mod:`, `models:`, `memory:`, `doctor:` and `image_registry:` blocks, each with its own key allowlist (`image_registry` takes `host` only). An unknown key is a 400, not ignored.
-- **Reported, not editable** — the `cluster` block (`available`, `node_count`), `defaults` (every editable setting as the install ships it, which is what a row's reset returns to), `env_fixed` (each editable field this process's environment is deciding, and the variable), and the `environment` block: database (its `database_url` with any password stripped), `external_url`, CORS origins, auth, `control_agent`, `advertise_url`, the leader lease, where settings are stored (`config_store`: `files` or `database`), which fields this process's environment pins (`env_overrides`), MCP and the image registry. So you can see how the process is configured without a browser being able to change it.
-- **Secret** — `hf_token`, only ever masked.
-
-<!-- generated:config-settings -->
-| Key | Default | Environment | What it does |
-|---|---|---|---|
-| `agent_auto_update` | `true` | `SPARK_PULSE_AGENT_AUTO_UPDATE` | Keeps every connected node's agent on the shipped binary. |
-| `benchmarking_enabled` | `false` | `SPARK_PULSE_BENCHMARKING_ENABLED` | Shows the Benchmarks page and the Benchmark action on a live run. |
-| `default_engine` | `vllm` | `SPARK_PULSE_DEFAULT_ENGINE` | The engine a recipe that names none runs on. |
-| `default_port_range_end` | `9100` |  | Last port of that range. |
-| `default_port_range_start` | `9000` |  | First port a run takes when its recipe names none, or the node holds the one it names. |
-| `deploy_ready_timeout_seconds` | `900` |  | How long a run waits for its engine to report ready. |
-| `docker_pull_stall_timeout_seconds` | `600` |  | Seconds of silence from an image pull, no bytes at all, before it is failed. A pull is retried up to three times. 0 turns the check off. |
-| `engine_index_cache_ttl_seconds` | `3600` | `SPARK_PULSE_ENGINE_INDEX_CACHE_TTL_SECONDS` | How long a fetched engine index is cached. |
-| `engine_indexes` | `["ghcr.io/kharkevich-engineering-lab/spark-pulse-engine/index:latest"]` | `SPARK_PULSE_ENGINE_INDEXES` | OCI artifacts that list the published engine images. Set in the environment, the list is read-only in the UI. |
-| `job_retention_days` | `7` |  | How long finished run records are kept. |
-| `playground_enabled` | `false` | `SPARK_PULSE_PLAYGROUND_ENABLED` | Shows the Playground page and the Try it action on a live run. |
-| `webui_port` | `8100` | `WEBUI_PORT` | Port the UI and API listen on. |
-| `docker.cache_dirs` | `["~/.cache/vllm", "~/.cache/flashinfer", "~/.triton"]` |  | Directories under the operator's home that the engine caches live in, bound into every container. |
-| `docker.cap_add` | the engine's own profile |  | Linux capabilities added to the container, in place of the engine's own profile. |
-| `docker.devices` | the engine's own profile |  | Devices passed into the container, in place of the engine's own profile. |
-| `docker.ipc_host` | the engine's own profile |  | Share the host's IPC namespace, in place of the engine's own profile. |
-| `docker.keep_entrypoint` | `false` |  | Keep the image's own entrypoint instead of running the launch script as PID 1. Off, the engine's output is in the run log; on, it is not. Not offered on the Settings page. |
-| `docker.memory_limit_gb` | `110.0` |  | Memory limit of an engine container in GB. `null` is no limit. |
-| `docker.memory_swap_limit_gb` | `null` |  | Memory plus swap limit in GB. `null` is no limit. |
-| `docker.network_host` | the engine's own profile |  | Use the host's network, in place of the engine's own profile. |
-| `docker.nofile_limit` | `1048576` |  | Open file limit of an engine container. |
-| `docker.pids_limit` | `4096` |  | Process limit of an engine container. |
-| `docker.privileged` | `true` |  | Run engine containers privileged. |
-| `docker.shm_size_gb` | `64` |  | Shared memory size in GB. |
-| `docker.ulimits` | the engine's own profile |  | Ulimits of the container, in place of the engine's own profile. |
-| `doctor.sweep_interval_seconds` | `600` |  | How often the health sweep reads every node's light checks. 0 is off, otherwise 60 to 86400. |
-| `engines.<name>.enabled` | `true` |  | Whether an engine is offered. Whether its image exists is a separate check. |
-| `image_registry.host` | empty, which is `control` |  | Where the registry runs: `control`, `off`, or a node id. `off` keeps none and every node pulls from upstream. |
-| `memory.check_before_launch` | `true` |  | After the pull, ask each node again whether the memory the run claims is free; if not, drop the page cache and wait before failing with the numbers and the holders. |
-| `memory.compact_before_launch` | `false` |  | Drop the page cache and compact memory on each node of a run just before its first rank starts. Skips a node another run is on. Never fails the run. |
-| `memory.launch_wait_seconds` | `90` |  | How long that check waits, 0 to 3600. |
-| `memory.lazy_nccl_communicators` | `false` |  | Experimental. Ranks of a multi-node run get `TORCH_DIST_USE_NCCL2=0`, so NCCL communicators are made lazily. |
-| `memory.node_tuning` | empty |  | Which node clean-ups the doctor checks. Checking changes nothing; a node changes only when an operator applies one. |
-| `memory.stall_event_ms` | `500` |  | A reclaim or compaction stall at least this long, 100 to 60000 ms, is a node event of its own. Needs the helper's eBPF probe. |
-| `mod.network_policy` | `warn` |  | What a mod that reaches the network meets when a run resolves it: `allow`, `warn` or `deny`. |
-| `models.download_on` | `control` |  | Where a download runs: `control`, `auto`, or `node:<id>`. |
-| `models.narrow_after_start` | `false` |  | Lets a recipe's `keep_after_start` delete the files a run no longer reads once it is ready. |
-| `models.replicate_via` | `auto` |  | How a model reaches a node from another: `auto`, `rsync` or `pull`. |
-<!-- /generated:config-settings -->
-
-<!-- generated:config-other -->
-| Key | Default | Environment | What it does |
-|---|---|---|---|
-| `allowed_hosts` | empty |  | Extra `Host` names accepted while sign-in is off. Also read from `SPARK_PULSE_ALLOWED_HOSTS`, comma separated. |
-| `auth_allow` | unset |  | Who may sign in: `subjects`, `emails`, `groups`. Unset admits anyone the provider authenticates. |
-| `auth_enabled` | `false` | `SPARK_PULSE_AUTH_ENABLED` | Turns on sign-in with OpenID Connect. Read from the settings file and the environment only, never from the API. |
-| `auth_group_claim` | `groups` |  | The claim of the identity token that carries group names. |
-| `cors_allowed_origins` | empty |  | Browser origins allowed to call the API. Empty means this port on localhost. Never `*`. |
-| `database_url` | empty | `SPARK_PULSE_DATABASE_URL` | A SQLAlchemy URL. Empty means SQLite under `~/.config/spark-pulse`. |
-| `external_url` | empty |  | The address browsers reach this control plane at; set it behind a proxy so the sign-in redirect does not come from the `Host` header. |
-| `mcp_enabled` | `true` | `SPARK_PULSE_MCP_ENABLED` | Mounts the MCP endpoint. |
-| `mcp_path` | `/mcp` |  | Where the MCP endpoint is mounted. |
-| `model_sources` | the Hugging Face Hub |  | Where models come from: a list of `{name, type, endpoint, token_secret}`. Edited on the Models page. |
-| `oci_auto_update_enabled` | `false` | `OCI_AUTO_UPDATE_ENABLED` | Installs the collection updates the background check finds. Off, it only logs them. |
-| `oci_auto_update_overwrite_local` | `false` | `OCI_AUTO_UPDATE_OVERWRITE_LOCAL` | Lets an update replace an installed recipe you changed locally. Off, it skips that recipe. |
-| `oci_background_check_interval_seconds` | `900` | `OCI_BACKGROUND_CHECK_INTERVAL_SECONDS` | How often the leader checks for collection updates. |
-| `oci_cache_ttl_seconds` | `300` | `OCI_CACHE_TTL_SECONDS` | How long a registry listing is cached. |
-| `oidc_client_id` | empty |  | The client id registered with it. |
-| `oidc_client_secret` | empty |  | The client secret. Kept in `secrets.json`, never returned by the API. |
-| `oidc_provider_url` | empty |  | Your OpenID Connect provider. |
-| `thread_pool_size` | `40` |  | Worker threads for synchronous request handlers. |
-| `control_plane.advertise_url` | empty | `SPARK_PULSE_ADVERTISE_URL` | The `https://` address other replicas and agents reach this process at. Required in HA. |
-| `control_plane.agent` | `auto` | `SPARK_PULSE_CONTROL_AGENT` | `auto` runs an agent for this machine and registers it as the control node; `off` is control-only. A spelling that is neither stops startup. Must be `off` on every replica in HA. |
-| `image_registry.address` | empty |  | Address nodes reach it at. Empty detects it; it is never bound to every interface. |
-| `image_registry.container_name` | `spark-pulse-registry` |  | Name of the registry container. |
-| `image_registry.data_dir` | empty |  | Where the registry keeps its data. Empty means `~/.local/share/spark-pulse/registry`. |
-| `image_registry.image` | `registry:3` |  | Image the registry runs. |
-| `image_registry.mode` | `local` |  | `local` is a registry seeded on purpose; `proxy` is a pull-through cache. |
-| `image_registry.port` | `5000` |  | Port of the registry. |
-| `image_registry.ttl` | `0` |  | How long a blob lives in `proxy` mode. `0` never expires. |
-| `image_registry.upstream` | `https://ghcr.io` |  | The registry a proxy caches, and where a node pulls from when the registry is off. |
-| `kubernetes.hf_cache` | `pvc` |  | How the rendered run mounts the model cache: `pvc` or `hostPath`. |
-| `kubernetes.hf_cache_claim` | `spark-pulse-hf-cache` |  | Name of the PersistentVolumeClaim, with `pvc`. |
-| `kubernetes.hf_cache_path` | `/var/lib/spark-pulse/huggingface` |  | Path on the node, with `hostPath`. |
-| `kubernetes.hf_token_secret` | `spark-pulse-hf-token` |  | Name of the Secret that holds the Hugging Face token. |
-| `kubernetes.namespace` | `spark-pulse` |  | Namespace the rendered manifests name. |
-<!-- /generated:config-other -->
+:::note
+A `docker:` block you write by hand in `settings.json` sits on top of the packaged one. A key you leave out takes the packaged value, for example a memory limit of 110 GB. Write `"memory_limit_gb": null` for no limit.
+:::
