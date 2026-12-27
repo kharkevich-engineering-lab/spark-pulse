@@ -19,7 +19,6 @@ router = APIRouter(prefix="/api/benchmarks", tags=["benchmarking"])
 
 class RunBenchmarkRequest(BaseModel):
     deployment_id: str
-    baseline_id: str | None = None
     recipe_id: str = ""
     recipe_name: str = ""
     params: dict = {}
@@ -171,13 +170,19 @@ def compare_runs(req: CompareRunsRequest):
     run's change from the base (``base_id``, else the first) and a verdict by
     the figure's direction. ``settings_diff`` names what they asked for
     differently. 409 when the runs measured different kinds (chat, pictures,
-    clips, embeddings), where each has its own figures, and when one of them
-    measured nothing.
+    clips, embeddings), where each has its own figures, and when one of them is
+    still measuring, failed or measured nothing. 400 for a ``base_id`` that is
+    not one of the ids; 404 when an id has no benchmark.
     """
     if len(req.run_ids) < 2:
         raise HTTPException(
             status_code=400,
             detail="At least 2 benchmark IDs required for comparison",
+        )
+    if req.base_id is not None and req.base_id not in req.run_ids:
+        raise HTTPException(
+            status_code=400,
+            detail=f"base_id {req.base_id} is not one of the benchmarks compared",
         )
     try:
         result = tools.benchmarking.compare_runs(req.run_ids, req.base_id)
@@ -242,7 +247,6 @@ def run_benchmark(req: RunBenchmarkRequest, background_tasks: BackgroundTasks):
     try:
         record = tools.benchmarking.create_benchmark(
             deployment_id=req.deployment_id,
-            baseline_id=req.baseline_id,
             params=req.params,
             recipe_id=recipe_id,
             recipe_name=recipe_name,

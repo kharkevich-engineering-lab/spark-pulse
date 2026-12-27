@@ -8,18 +8,31 @@
 import type { Translator } from "@/lib/i18n";
 import type { BenchmarkFigure, BenchmarkResult, BenchmarkView, FigureDirection } from "@/lib/types";
 
-/** A figure to the digits that mean something: 52.8, 340, 0.31. */
-export function formatNumber(value: number): string {
+/** The language numbers are written in: the page's own, as the i18n provider sets it. */
+function locale(): string {
+  return (typeof document !== "undefined" && document.documentElement.lang) || "en";
+}
+
+/** A figure to the digits that mean something, written the way the page's
+ *  language writes numbers (3,794 in English, 3 794 in French). Seconds keep two
+ *  significant digits, because a wait of 0.177 s and one of 0.18 s are the same
+ *  wait; everything else keeps three or four, fewer as the number grows. */
+export function formatNumber(value: number, unit?: string): string {
   const size = Math.abs(value);
-  if (size >= 100) return String(Math.round(value));
-  if (size >= 10) return value.toFixed(1).replace(/\.0$/, "");
-  if (size >= 1) return value.toFixed(2).replace(/0$/, "").replace(/\.0$/, "");
-  return value.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
+  let digits: number;
+  if (unit === "s" && size < 100) {
+    digits = size === 0 ? 0 : Math.max(0, 1 - Math.floor(Math.log10(size)));
+    value = Number(value.toPrecision(2));
+  } else if (size >= 100) digits = 0;
+  else if (size >= 10) digits = 1;
+  else if (size >= 1) digits = 2;
+  else digits = 3;
+  return new Intl.NumberFormat(locale(), { maximumFractionDigits: digits }).format(value);
 }
 
 /** A figure with its unit: "52.8 tok/s", "6.25 %" as "6.25%". */
 export function formatFigure(figure: Pick<BenchmarkFigure, "value" | "unit">): string {
-  const number = formatNumber(figure.value);
+  const number = formatNumber(figure.value, figure.unit);
   if (!figure.unit) return number;
   return figure.unit === "%" ? `${number}%` : `${number} ${figure.unit}`;
 }
@@ -31,7 +44,7 @@ const BESIDE = ["first_token_seconds", "word_error_rate", "first_audio_seconds"]
 export function headlineText(view: BenchmarkView, t: Translator["t"]): string | null {
   const head = view.headline;
   if (!head) return null;
-  const value = formatNumber(head.value);
+  const value = formatNumber(head.value, head.unit);
   let main: string;
   if (view.kind === "chat") {
     const users = Number(head.condition.users ?? 1);
@@ -46,7 +59,7 @@ export function headlineText(view: BenchmarkView, t: Translator["t"]): string | 
   }
   const beside = head.beside
     .filter((f) => (BESIDE as readonly string[]).includes(f.key))
-    .map((f) => t(`benchmarking.sayBeside.${f.key}`, { value: formatNumber(f.value) }));
+    .map((f) => t(`benchmarking.sayBeside.${f.key}`, { value: formatNumber(f.value, f.unit) }));
   return [main, ...beside].join(" · ");
 }
 
@@ -112,4 +125,17 @@ export function latestMeasured(benchmarks: readonly BenchmarkResult[] | null, re
     if (!latest || bench.started_at > latest.started_at) latest = bench;
   }
   return latest;
+}
+
+/** A figure's name. The energy figure is for one item, and what an item is
+ *  depends on the kind: the whole benchmark for chat, a picture, a clip, a request. */
+export function figureLabel(key: string, kind: string, t: Translator["t"]): string {
+  if (key === "gpu_energy_wh_per_item") return t(`benchmarking.energyFor.${kind}`);
+  return t(`benchmarking.metric.${key}.label`);
+}
+
+/** What a figure means, in the same kind-aware way. */
+export function figureHelp(key: string, kind: string, t: Translator["t"]): string {
+  if (key === "gpu_energy_wh_per_item") return t(`benchmarking.energyHelp.${kind}`);
+  return t(`benchmarking.metric.${key}.help`);
 }

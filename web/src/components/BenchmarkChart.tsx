@@ -9,7 +9,7 @@
  * of the picture. One point is not a line, so it draws nothing.
  */
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { axisTop } from "@/components/HealthHistoryChart";
 import { formatNumber } from "@/lib/benchmarks";
 
@@ -36,12 +36,14 @@ export interface BenchmarkChartProps {
   "data-testid"?: string;
 }
 
-const W = 520;
-const H = 210;
+/** The width a chart is drawn at before it has been measured (and where nothing measures). */
+const FALLBACK_W = 520;
+const MIN_W = 260;
+const H = 220;
 const LEFT = 44;
 const RIGHT = 26;
 const TOP = 22;
-const BOTTOM = 34;
+const BOTTOM = 38;
 
 const SERIES_STROKE = ["var(--blue2)", "var(--text)"];
 
@@ -57,6 +59,18 @@ export function BenchmarkChart({
 }: BenchmarkChartProps) {
   const [focus, setFocus] = useState<number | null>(null);
   const id = useId();
+  // Drawn at its real width, one unit to a pixel, so the type stays the size it
+  // was set at on a phone instead of shrinking with the picture.
+  const box = useRef<HTMLDivElement>(null);
+  const [measured, setMeasured] = useState(0);
+  useEffect(() => {
+    const el = box.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => setMeasured(Math.floor(el.getBoundingClientRect().width)));
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  const W = Math.max(MIN_W, measured || FALLBACK_W);
   if (at.length < 2) return null;
   const top = axisTop(Math.max(...lines.flatMap((l) => l.values)));
   const width = W - LEFT - RIGHT;
@@ -93,26 +107,26 @@ export function BenchmarkChart({
           </ul>
         )}
       </figcaption>
-      <div className="relative">
-        <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-labelledby={`${id}-t`}>
+      <div className="relative" ref={box}>
+        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} className="block max-w-full" role="img" aria-labelledby={`${id}-t`}>
           <title id={`${id}-t`}>{title}</title>
           {ticks.map((tick) => (
             <g key={tick}>
               <line x1={LEFT} x2={W - RIGHT} y1={y(tick)} y2={y(tick)} stroke="var(--line)" strokeWidth="1" />
-              <text x={LEFT - 6} y={y(tick) + 4} textAnchor="end" fontSize="11" fill="var(--color-text-muted)">
-                {formatNumber(tick)}
+              <text x={LEFT - 6} y={y(tick) + 4} textAnchor="end" fontSize="12" fill="var(--color-text-muted)">
+                {formatNumber(tick, unit === "s" ? "s" : undefined)}
               </text>
             </g>
           ))}
-          <text x={LEFT - 6} y={10} textAnchor="start" fontSize="10.5" fill="var(--color-text-muted)">
+          <text x={LEFT - 6} y={10} textAnchor="start" fontSize="12" fill="var(--color-text-muted)">
             {unit}
           </text>
           {at.map((value, i) => (
-            <text key={value} x={x(i)} y={H - BOTTOM + 15} textAnchor="middle" fontSize="11" fill="var(--color-text-muted)">
+            <text key={value} x={x(i)} y={H - BOTTOM + 15} textAnchor="middle" fontSize="12" fill="var(--color-text-muted)">
               {formatAt(value)}
             </text>
           ))}
-          <text x={LEFT + width / 2} y={H - 3} textAnchor="middle" fontSize="11" fill="var(--color-text-muted)">
+          <text x={LEFT + width / 2} y={H - 3} textAnchor="middle" fontSize="12" fill="var(--color-text-muted)">
             {xLabel}
           </text>
           {focus !== null && (
@@ -145,7 +159,7 @@ export function BenchmarkChart({
               fill="transparent"
               tabIndex={0}
               role="img"
-              aria-label={`${formatAt(value)}: ${lines.map((l) => `${l.name} ${formatNumber(l.values[i])} ${unit}`).join(", ")}`}
+              aria-label={`${formatAt(value)}: ${lines.map((l) => `${l.name} ${formatNumber(l.values[i], unit)} ${unit}`).join(", ")}`}
               onMouseEnter={() => setFocus(i)}
               onMouseLeave={() => setFocus(null)}
               onFocus={() => setFocus(i)}
@@ -162,7 +176,7 @@ export function BenchmarkChart({
             <p className="font-medium">{formatAt(at[focus])}</p>
             {lines.map((line) => (
               <p key={line.name} className="tabular-nums text-muted">
-                {line.name}: <span className="text-text">{formatNumber(line.values[focus])}</span> {unit}
+                {line.name}: <span className="text-text">{formatNumber(line.values[focus], unit)}</span> {unit}
               </p>
             ))}
           </div>

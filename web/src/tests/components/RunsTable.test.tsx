@@ -74,7 +74,7 @@ describe("RunsTable", () => {
   /** A picture or clip run was timed, not counted in tokens: the figure says
    *  what one costs, and never borrows the tokens unit. */
   it.each([
-    ["image", "s", 2.13, "2.13 s"],
+    ["image", "s", 2.13, "2.1 s"],
     ["video", "s", 68, "68 s"],
   ])("says seconds for one on a measured %s run", (kind, unit, value, text) => {
     const measured = measuredWith("seconds_per_item", unit, value, kind);

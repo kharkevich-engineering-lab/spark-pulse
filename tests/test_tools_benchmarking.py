@@ -125,16 +125,6 @@ class TestCreateBenchmark:
         assert data[0]["deployment_id"] == "dep-1"
         assert data[0]["recipe_id"] == "r1"
 
-    def test_create_with_baseline(self, monkeypatch, _bench_path):
-        """create_benchmark stores baseline_id when provided."""
-        from spark_pulse.tools import benchmarking
-
-        result = benchmarking.create_benchmark(
-            "dep-1",
-            baseline_id="baseline-abc",
-        )
-        assert result["baseline_id"] == "baseline-abc"
-
     def test_create_default_params_empty(self, monkeypatch, _bench_path):
         """create_benchmark defaults params to empty dict when not provided."""
         from spark_pulse.tools import benchmarking
@@ -303,6 +293,35 @@ class TestExecuteBenchmark:
             data = json.loads(path.read_text())
             assert len(data) == 0
 
+    @pytest.mark.parametrize(
+        ("engine", "counted"), [("sglang", "usage"), ("vllm", "token_ids")]
+    )
+    def test_a_simulated_chat_counts_tokens_as_the_real_driver_would(
+        self, monkeypatch, _bench_path, engine, counted
+    ):
+        """SGLang is told not to ask for token ids, so the tool counts from the
+        stream's usage: the twin takes the same decision."""
+        from spark_pulse import tools
+        from spark_pulse.tools import benchmarking
+
+        run = {"id": "dep-1", "serves": "chat", "engine": engine}
+        monkeypatch.setattr(tools.deploy_dispatch, "get_deployment", lambda _id: run)
+        record = benchmarking.create_benchmark("dep-1", recipe_id="r")
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        done = benchmarking.get_benchmark(record["benchmark_id"])
+        assert done["results"]["token_counting"] == counted
+
+    def test_simulated_models_differ_in_speed_by_family_and_by_size(self):
+        from spark_pulse.mock import benchmarking as mock
+
+        gemma = mock._family_speed("custom-gemma-4-12b", "Gemma 4 12B")[0]
+        qwen = mock._family_speed("bundled/qwen3.8-27b", "Qwen3.8-27B")[0]
+        small = mock._family_speed("x", "Mystery 8B")[0]
+        large = mock._family_speed("x", "Mystery 70B")[0]
+        assert len({gemma, qwen, small, large}) == 4
+        assert small > large
+
     def test_a_simulated_failure_ends_as_an_error_with_the_engines_reason(
         self, monkeypatch, _bench_path
     ):
@@ -350,6 +369,34 @@ class TestExecuteBenchmark:
         assert updated["status"] == "running"
         assert benchmark_figures.state_of(updated) == "measuring"
         assert benchmark_figures.progress_of(updated) == {"done": 4, "total": 12}
+
+    def test_a_simulated_measuring_one_ends_once_stale_and_frees_its_run(
+        self, monkeypatch, _bench_path
+    ):
+        """It must not hold a simulated run for good: it ends as interrupted,
+        can be deleted, and the run can be benchmarked again."""
+        from spark_pulse.tools import benchmarking
+
+        record = benchmarking.create_benchmark(
+            "dep-1", recipe_id="r", params={"simulate": "measuring"}
+        )
+        benchmarking.execute_benchmark(record["benchmark_id"])
+        with pytest.raises(benchmarking.BenchmarkBusy):
+            benchmarking.create_benchmark("dep-1", recipe_id="r")
+
+        bench_file = _bench_path / "benchmarks.json"
+        stored = json.loads(bench_file.read_text())
+        for b in stored:
+            b["started_at"] = _ago(1 / 24)
+            b.pop("heartbeat_at", None)
+        bench_file.write_text(json.dumps(stored))
+
+        ended = benchmarking.get_benchmark(record["benchmark_id"])
+        assert ended["status"] == "error"
+        assert "progress" not in ended
+        assert benchmark_figures.state_of(ended) == "failed"
+        again = benchmarking.create_benchmark("dep-1", recipe_id="r")
+        assert again["benchmark_id"] != record["benchmark_id"]
 
     def test_a_chat_benchmark_completes_in_simulation_without_the_tool(
         self, monkeypatch, _bench_path
@@ -643,7 +690,7 @@ class TestCompareRuns:
         assert benchmarking.compare_runs(["b1", "missing"]) is None
 
     def test_compare_run_without_results(self, monkeypatch, _bench_path):
-        """compare_runs returns None when a run has no results."""
+        """compare_runs refuses, in words, a run with no results to set beside."""
         bench_file = _bench_path / "benchmarks.json"
         bench_file.write_text(
             json.dumps(
@@ -666,7 +713,8 @@ class TestCompareRuns:
 
         from spark_pulse.tools import benchmarking
 
-        assert benchmarking.compare_runs(["b1", "b2"]) is None
+        with pytest.raises(ValueError, match="nothing to compare"):
+            benchmarking.compare_runs(["b1", "b2"])
 
     def test_compare_single_run(self, monkeypatch, _bench_path):
         """compare_runs returns None for a single run."""

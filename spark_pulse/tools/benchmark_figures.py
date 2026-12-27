@@ -90,6 +90,11 @@ METRICS: dict[str, dict[str, str]] = {
     "ready_seconds": _m("s", LOWER, "node"),
 }
 
+#: A change smaller than this, in percent, is noise: two runs of one setup differ
+#: by a few percent without anything having changed. One threshold for the list,
+#: the benchmark's page and the comparison, beside the directions it applies to.
+SAME_WITHIN_PERCENT = 3.0
+
 #: Figures kept as a share (0.0625) and shown as a percentage.
 SHARES = frozenset(
     {
@@ -187,10 +192,6 @@ _NODE_FIGURES = (
     "gpu_memory_peak_gb",
     "ready_seconds",
 )
-
-#: A change smaller than this is noise: two runs of one setup differ by a few
-#: percent without anything having changed.
-SAME_WITHIN_PERCENT = 2.0
 
 
 def kind_of(results: dict | None) -> str:
@@ -315,6 +316,12 @@ def headline(results: dict | None, kind: str | None = None) -> dict[str, Any] | 
 
     ``None`` when the record measured nothing: no figure the kind's headline is
     made of. That is the one test of "was there a result".
+
+    A chat record from before the test table was kept (a single stored
+    throughput and no ``tests``) has no condition to read a figure at, so it
+    reads as measuring nothing. That is accepted: guessing a condition for it
+    would put an average back that the page exists to avoid. Nothing is
+    rewritten; the record stays in the store.
     """
     if not isinstance(results, dict):
         return None
@@ -546,11 +553,21 @@ def progress_of(record: dict) -> dict[str, Any] | None:
     return {"done": min(done, total), "total": total}
 
 
-def comparable_key(record: dict) -> tuple[Any, ...]:
-    """What two benchmarks must share for one to be 'the previous' of the other."""
+def comparable_key(record: dict) -> tuple[Any, ...] | None:
+    """What two benchmarks must share for one to be 'the previous' of the other.
+
+    The model is part of it, so two old records with no recipe id cannot be
+    taken for one another when they measured different models. A record that
+    names neither a recipe nor a model has nothing to be compared by: ``None``.
+    """
     results = record.get("results") or {}
+    recipe = record.get("recipe_id") or ""
+    model = results.get("model") or ""
+    if not recipe and not model:
+        return None
     return (
-        record.get("recipe_id") or "",
+        recipe,
+        model,
         results.get("engine") or "",
         results.get("node_count"),
         settings_key(record),
@@ -612,9 +629,10 @@ def present(records: Iterable[dict]) -> list[dict]:
             view["headline"] = headline(results, kind)
             view["figures"] = figures(results, kind)
             key = comparable_key(record)
-            previous = last.get(key)
+            previous = last.get(key) if key is not None else None
             view["change"] = change(record, previous) if previous else None
-            last[key] = record
+            if key is not None:
+                last[key] = record
         else:
             view["headline"] = None
             view["figures"] = []
@@ -660,7 +678,9 @@ def compare(runs: dict[str, dict], base_id: str | None = None) -> dict[str, Any]
     figure is only comparable where they match.
     """
     ids = list(runs)
-    base = base_id if base_id in runs else ids[0]
+    if base_id is not None and base_id not in runs:
+        raise ValueError(f"base_id {base_id} is not one of the benchmarks compared")
+    base = base_id or ids[0]
     shown = {rid: figures(r.get("results")) for rid, r in runs.items()}
     keys: list[str] = []
     for listed in shown.values():

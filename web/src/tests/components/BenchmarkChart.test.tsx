@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import BenchmarkChart from "@/components/BenchmarkChart";
 
 const base = {
@@ -50,6 +50,31 @@ describe("BenchmarkChart", () => {
     const xs = [...container.querySelectorAll("circle")].map((c) => Number(c.getAttribute("cx")));
     expect(xs[1] - xs[0]).toBeLessThan((xs[2] - xs[1]) / 5);
     expect(screen.getByText("65.536k")).toBeInTheDocument();
+  });
+
+  it("is drawn at its real width, so the type is not scaled down on a phone", () => {
+    const original = globalThis.ResizeObserver;
+    let notify: () => void = () => {};
+    globalThis.ResizeObserver = class {
+      constructor(cb: () => void) {
+        notify = cb;
+      }
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 340 } as DOMRect);
+    try {
+      const { container } = render(<BenchmarkChart {...base} lines={[{ name: "Total", values: [45, 80, 120] }]} />);
+      act(() => notify());
+      const svg = container.querySelector("svg[role=img]")!;
+      expect(svg.getAttribute("width")).toBe("340");
+      expect(svg.getAttribute("viewBox")).toBe("0 0 340 220");
+      // One unit to a pixel: the labels are the 12px they were set at.
+      expect(container.querySelector("text")!.getAttribute("font-size")).toBe("12");
+    } finally {
+      rect.mockRestore();
+      globalThis.ResizeObserver = original;
+    }
   });
 
   it("draws nothing for a single point: that is not a line", () => {

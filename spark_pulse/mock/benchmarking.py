@@ -3,6 +3,7 @@
 import json
 import logging
 import random
+import re
 import sys
 import uuid
 from contextlib import contextmanager
@@ -20,6 +21,7 @@ from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not 
     DECISION_DEFAULTS,
     EMBEDDING_DEFAULTS,
     ENERGY_ITEM,
+    INTERRUPTED_REASON,
     MEDIA_DEFAULTS,
     MEDIA_KINDS,
     MIN_HOST_SAMPLES,
@@ -28,6 +30,7 @@ from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not 
     SPEECH_TEXTS,
     TRANSCRIPTION_DEFAULTS,
     _media_speeds,
+    _refuses_token_ids,
     _summarize_benchy,
     build_comparison,
     bench_audio,
@@ -62,6 +65,10 @@ _BENCHMARKS_LOCK = FileLock(f"{_BENCHMARKS_PATH}.lock", timeout=30)
 #: made from these and read by the real `_summarize_benchy`, so what the page
 #: shows follows the real path from the tool's report on.
 _FAMILY_SPEED: dict[str, tuple[float, float]] = {
+    "gemma": (64.0, 4300.0),
+    "nemotron": (47.5, 3400.0),
+    "llama": (33.0, 2600.0),
+    "mistral": (58.0, 4100.0),
     "qwen": (52.8, 3900.0),
     "gpt": (61.5, 4600.0),
     "minimax": (38.5, 2900.0),
@@ -108,9 +115,25 @@ def _load() -> list[dict]:
         return []
     try:
         with open(_BENCHMARKS_PATH) as f:
-            return json.load(f)
+            data = json.load(f)
     except (json.JSONDecodeError, OSError):
         return []
+    return [_expired(record) for record in data]
+
+
+def _expired(record: dict) -> dict:
+    """A benchmark left measuring (``simulate: measuring``) past the stale limit ends.
+
+    As the real sweeper ends one nothing is running any more: an error that says
+    so, which can be deleted and no longer holds its run.
+    """
+    if not is_stale(record):
+        return record
+    done = {k: v for k, v in record.items() if k != "progress"}
+    done["status"] = "error"
+    done["completed_at"] = datetime.now(timezone.utc).isoformat()
+    done["results"] = {"error": INTERRUPTED_REASON}
+    return done
 
 
 def _save(data: list[dict]) -> None:
@@ -136,6 +159,12 @@ def _family_speed(recipe_id: str, recipe_name: str) -> tuple[float, float]:
     for key, speeds in _FAMILY_SPEED.items():
         if key in text:
             return speeds
+    # An unnamed family reads at what a model of its size does on a GB10:
+    # decode is bound by reading the weights, so it falls with their number.
+    size = re.search(r"(\d+(?:\.\d+)?)\s*b\b", text)
+    if size and float(size.group(1)) > 0:
+        decode = round(700 / float(size.group(1)) ** 0.85, 1)
+        return decode, round(decode * 70, 0)
     return _FAMILY_SPEED["qwen"]
 
 
@@ -234,7 +263,6 @@ def _empty_results(kind: str) -> dict:
 
 def create_benchmark(
     deployment_id: str,
-    baseline_id: str | None = None,
     params: dict | None = None,
     recipe_id: str = "",
     recipe_name: str = "",
@@ -248,7 +276,6 @@ def create_benchmark(
         "deployment_id": deployment_id,
         "recipe_id": recipe_id,
         "recipe_name": recipe_name,
-        "baseline_id": baseline_id,
         "status": "running",
         "started_at": now,
         "completed_at": None,
@@ -312,6 +339,10 @@ def _name_engine(results: dict, deployment_id: str) -> dict:
     """``results`` with what the run was, as the real module records it."""
     for fact, value in benchmark_figures.run_facts(_deployment(deployment_id)).items():
         results.setdefault(fact, value)
+    if "token_counting" in results and _refuses_token_ids(results.get("engine")):
+        # The real driver tells SGLang not to ask for token ids and the tool then
+        # counts from the stream's usage: the twin takes the same decision.
+        results["token_counting"] = "usage"
     return results
 
 
@@ -713,7 +744,7 @@ def compare_runs(ids: list[str], base_id: str | None = None) -> dict | None:
     runs: dict[str, dict] = {}
     for bid in ids:
         b = get_benchmark(bid)
-        if b is None or not b.get("results"):
+        if b is None:
             return None
         runs[bid] = b
     if len(runs) < 2:

@@ -1072,7 +1072,6 @@ TOOLS: list[Tool] = [
         "/benchmarks",
         properties={
             "deployment_id": RUN_ID,
-            "baseline_id": _s("A benchmark id to compare against"),
             "params": _o(
                 "llama-benchy parameters for a chat run: pp, tg, depth, "
                 "concurrency (lists of sizes and numbers of users) and runs; "
@@ -1094,8 +1093,9 @@ TOOLS: list[Tool] = [
         "least two have, grouped, with every run's change from the base and "
         "whether it is better or worse (by the figure's direction), and what "
         "the runs asked for differently. Runs that measured different kinds "
-        "(chat, image, video, embedding), or one that measured nothing, are "
-        "refused",
+        "(chat, image, video, embedding), or one that is still measuring, failed "
+        "or measured nothing, are refused (409); a base that is not one of the "
+        "ids is a 400",
         "POST",
         "/benchmarks/compare",
         properties={

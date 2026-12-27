@@ -70,7 +70,7 @@ const COMPARISON: BenchmarkComparison = {
       ],
     },
   ],
-  settings_diff: [{ key: "concurrency", values: { a: [1], b: [1, 4] } }],
+  settings_diff: [{ key: "users", values: { a: [1], b: [1, 4] } }],
 };
 
 beforeEach(() => {
@@ -119,8 +119,9 @@ describe("BenchmarkComparePage", () => {
 
     const differs = await screen.findByTestId("compare-differs");
     expect(differs).toHaveTextContent("not like for like");
-    expect(differs).toHaveTextContent("Qwen3 8B · Jan 2 → 1");
-    expect(differs).toHaveTextContent("Gemma · Jan 3 → 1, 4");
+    // Said in column order and without naming the columns when there are two.
+    expect(differs).toHaveTextContent("Parallel users: 1 and 1, 4");
+    expect(differs).not.toHaveTextContent("Qwen3 8B · Jan 2");
   });
 
   it("tells two benchmarks of one recipe on one day apart, by engine and then by time", async () => {
@@ -136,6 +137,20 @@ describe("BenchmarkComparePage", () => {
     vi.mocked(compareRuns).mockResolvedValue({ ...COMPARISON, runs: { a: sg, b: later } });
     show();
     expect(await screen.findAllByRole("link", { name: /Gemma · Jan 2 · sglang · Jan 2/ })).toHaveLength(2);
+  });
+
+  it("names the columns in a settings difference only when there are more than two", async () => {
+    const c = benchmark({ benchmark_id: "c", recipe_name: "Mistral", started_at: "2026-01-04T12:00:00+00:00" });
+    vi.mocked(compareRuns).mockResolvedValue({
+      ...COMPARISON,
+      run_ids: ["a", "b", "c"],
+      runs: { a: A, b: B, c },
+      settings_diff: [{ key: "users", values: { a: [1], b: [1, 4], c: [1, 8] } }],
+    });
+    show("?ids=a,b,c");
+
+    const differs = await screen.findByTestId("compare-differs");
+    expect(differs).toHaveTextContent("Qwen3 8B · Jan 2: 1; Gemma · Jan 3: 1, 4; Mistral · Jan 4: 1, 8");
   });
 
   it("says nothing of settings when they match", async () => {
@@ -175,6 +190,18 @@ describe("BenchmarkComparePage", () => {
     show();
 
     expect(await screen.findByText(/measured nothing, so there is nothing to compare/)).toBeInTheDocument();
+  });
+
+  it("says one still measuring and one that failed in their own words", async () => {
+    vi.mocked(compareRuns).mockRejectedValue(new ApiError(409, "benchmark b is still measuring, so there is nothing to compare yet", null));
+    const first = show();
+
+    expect(await screen.findByText(/still measuring\. Compare them once/)).toBeInTheDocument();
+    first.unmount();
+
+    vi.mocked(compareRuns).mockRejectedValue(new ApiError(409, "benchmark b failed, so there is nothing to compare", null));
+    show();
+    expect(await screen.findByText(/One of these failed/)).toBeInTheDocument();
   });
 
   it("says a failed read as a failed read", async () => {

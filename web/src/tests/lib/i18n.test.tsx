@@ -75,6 +75,8 @@ describe("the dictionaries", () => {
     "benchmarking.back",
     "benchmarking.chartContextUnit",
     "benchmarking.setting.api",
+    "benchmarking.setting.response_format",
+    "benchmarking.setting.voice",
     "benchmarking.setting.instrumental",
     "library.catalogue",
     "library.sources",

@@ -61,7 +61,6 @@ class TestListBenchmarks:
                 "benchmark_id": "b1",
                 "deployment_id": "dep-1",
                 "recipe_id": "qwen3.5-397b",
-                "baseline_id": None,
                 "status": "completed",
                 "started_at": "2026-05-27T10:00:00Z",
                 "completed_at": "2026-05-27T10:05:00Z",
@@ -259,7 +258,6 @@ class TestGetBenchmark:
             "benchmark_id": "abc-def",
             "deployment_id": "dep-x",
             "recipe_id": "model-v1",
-            "baseline_id": None,
             "status": "completed",
             "started_at": "2026-05-27T08:00:00Z",
             "completed_at": "2026-05-27T08:02:00Z",
@@ -299,7 +297,6 @@ def _record(**over):
         "benchmark_id": "abc-def",
         "deployment_id": "dep-x",
         "recipe_id": "model-v1",
-        "baseline_id": None,
         "status": "completed",
         "started_at": "2026-05-27T08:00:00Z",
         "completed_at": "2026-05-27T08:02:00Z",
@@ -410,7 +407,6 @@ class TestRunBenchmark:
             "benchmark_id": "new-bench-id",
             "deployment_id": "dep-123",
             "recipe_id": "qwen3.5-397b",
-            "baseline_id": None,
             "status": "running",
             "started_at": "2026-05-27T12:00:00Z",
             "completed_at": None,
@@ -439,40 +435,6 @@ class TestRunBenchmark:
         data = resp.json()
         assert data["benchmark_id"] == "new-bench-id"
         assert data["status"] == "running"
-
-    def test_run_benchmark_with_baseline(self, app_client):
-        """POST /api/benchmarks with baseline_id includes it in the result."""
-        mock_result = {
-            "benchmark_id": "b2",
-            "deployment_id": "dep-1",
-            "baseline_id": "baseline-1",
-            "status": "running",
-            "started_at": "2026-05-27T12:00:00Z",
-            "completed_at": None,
-            "params": {"benchmarks": ["throughput"]},
-            "results": None,
-        }
-
-        with (
-            patch(
-                "spark_pulse.routers.benchmarking.tools.benchmarking.create_benchmark",
-                return_value=mock_result,
-            ),
-            patch(
-                "spark_pulse.routers.benchmarking.tools.benchmarking.execute_benchmark",
-            ),
-        ):
-            resp = app_client.post(
-                "/api/benchmarks",
-                json={
-                    "deployment_id": "dep-1",
-                    "baseline_id": "baseline-1",
-                },
-            )
-
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["baseline_id"] == "baseline-1"
 
     def test_run_benchmark_missing_deployment_id(self, app_client):
         """POST /api/benchmarks without deployment_id returns 422."""
@@ -633,6 +595,27 @@ class TestCompareRuns:
 
         assert resp.status_code == 409
         assert "different kinds" in resp.json()["detail"]
+
+    def test_compare_a_base_outside_the_ids_is_400(self, app_client):
+        resp = app_client.post(
+            "/api/benchmarks/compare",
+            json={"run_ids": ["a", "b"], "base_id": "c"},
+        )
+
+        assert resp.status_code == 400
+        assert "base_id" in resp.json()["detail"]
+
+    def test_compare_one_still_measuring_is_409_with_the_reason(self, app_client):
+        with patch(
+            "spark_pulse.routers.benchmarking.tools.benchmarking.compare_runs",
+            side_effect=ValueError("benchmark b is still measuring, so nothing"),
+        ):
+            resp = app_client.post(
+                "/api/benchmarks/compare", json={"run_ids": ["a", "b"]}
+            )
+
+        assert resp.status_code == 409
+        assert "still measuring" in resp.json()["detail"]
 
     def test_compare_empty_run_ids(self, app_client):
         """POST /api/benchmarks/compare with empty IDs list returns 400."""

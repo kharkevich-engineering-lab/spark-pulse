@@ -1075,7 +1075,6 @@
     "sectionTests": "Every test",
     "sectionNode": "What the node did",
     "sectionSettings": "Settings used",
-    "sectionChange": "Against the previous one",
     "sectionRaw": "Raw result",
     "moreFigures": "More figures",
     "chartUsers": "Speed against parallel users",
@@ -1113,7 +1112,10 @@
       "num_frames": "Frames",
       "fps": "Frames a second",
       "guidance_scale": "Guidance",
-      "tokens": "Counted from"
+      "tokens": "Counted from",
+      "response_format": "Format",
+      "stream": "Streamed",
+      "voice": "Voice"
     },
     "tokenCounting": {
       "token_ids": "The engine's token ids",
@@ -1162,7 +1164,10 @@
       "noFigures": "These benchmarks share no figure to compare.",
       "failed": "Could not compare these benchmarks: {error}",
       "kinds": "These benchmarks measured different kinds of work. Their figures do not compare; pick benchmarks of one kind.",
-      "empty": "One of these measured nothing, so there is nothing to compare."
+      "empty": "One of these measured nothing, so there is nothing to compare.",
+      "running": "One of these is still measuring. Compare them once it has finished.",
+      "failedRun": "One of these failed, so there is nothing to compare.",
+      "and": "{first} and {second}"
     },
     "preset": {
       "heading": "What do you want to know?",
@@ -1180,7 +1185,7 @@
       }
     },
     "contextUnknown": "The recipe does not state a context limit, so a long prompt cannot be sized safely.",
-    "takes": "Up to about {time}, judging by the last benchmark of this recipe.",
+    "takes": "Up to about {time}",
     "takesUnknown": "No earlier benchmark of this recipe to judge the time by.",
     "advanced": "Advanced",
     "advancedHint": "What the tool is given. Lists are comma-separated.",
@@ -1312,10 +1317,6 @@
         "label": "A batch, slow",
         "help": "How long the slower 1 in 20 batches took."
       },
-      "gpu_energy_wh_per_item": {
-        "label": "Energy for one",
-        "help": "What the GPU drew to make one item, in watt-hours."
-      },
       "gpu_power_mean_w": {
         "label": "GPU power",
         "help": "The average power the GPU drew while it measured."
@@ -1347,7 +1348,28 @@
       "wait": "Waiting",
       "quality": "Quality",
       "node": "Node"
-    }
+    },
+    "energyFor": {
+      "chat": "Energy, whole benchmark",
+      "image": "Energy a picture",
+      "video": "Energy a clip",
+      "embedding": "Energy a request",
+      "speech": "Energy a request",
+      "transcription": "Energy a request",
+      "music": "Energy a track",
+      "decision": "Energy a question"
+    },
+    "energyHelp": {
+      "chat": "What the GPU drew over the whole benchmark, in watt-hours.",
+      "image": "What the GPU drew to make one picture, in watt-hours.",
+      "video": "What the GPU drew to make one clip, in watt-hours.",
+      "embedding": "What the GPU drew for one request, in watt-hours.",
+      "speech": "What the GPU drew for one request, in watt-hours.",
+      "transcription": "What the GPU drew for one request, in watt-hours.",
+      "music": "What the GPU drew to make one track, in watt-hours.",
+      "decision": "What the GPU drew to answer one question, in watt-hours."
+    },
+    "takesBasis": "Times are ceilings, judged by the last benchmark of this recipe."
   },
   "oci": {
     "noRegistries": "No registries configured",

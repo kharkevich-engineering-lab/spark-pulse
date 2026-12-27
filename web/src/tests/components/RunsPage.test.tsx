@@ -997,6 +997,9 @@ describe("RunsPage benchmark launcher", () => {
 
     // Three passes of reading 512 tokens at 2100 tok/s and writing 128 at 45.2: 9 s, rounded up.
     expect(await screen.findByTestId("preset-quick")).toHaveTextContent("Up to about 10 s");
+    // The basis is said once, under the cards, not on each of them.
+    expect(screen.getByTestId("benchmark-estimate-basis")).toHaveTextContent("Times are ceilings, judged by the last benchmark");
+    expect(screen.getByTestId("preset-quick")).not.toHaveTextContent("judged");
   });
 
   it("says there is nothing to judge the time by when the recipe was never measured", async () => {
@@ -1007,7 +1010,8 @@ describe("RunsPage benchmark launcher", () => {
     const row = await screen.findByTestId("deployment-run1");
     await user.click(within(row).getByRole("button", { name: "Benchmark" }));
 
-    expect(await screen.findByTestId("preset-quick")).toHaveTextContent("No earlier benchmark");
+    expect(await screen.findByTestId("benchmark-estimate-basis")).toHaveTextContent("No earlier benchmark");
+    expect(screen.getByTestId("preset-quick")).not.toHaveTextContent("Up to about");
   });
 
   it("explains a refused benchmark rather than closing on a failure", async () => {

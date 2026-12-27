@@ -96,7 +96,6 @@ def _record(bid: str, **overrides) -> dict:
         "deployment_id": "dep-1",
         "recipe_id": "qwen3-30b",
         "recipe_name": "Qwen3 30B",
-        "baseline_id": None,
         "status": "completed",
         "started_at": YESTERDAY,
         "completed_at": NOW,
@@ -334,7 +333,6 @@ class TestCreateBenchmark:
     def test_persists_a_running_record_with_the_supplied_metadata(self, store):
         record = benchmarking.create_benchmark(
             deployment_id="dep-42",
-            baseline_id="base-1",
             params={"port": 8001, "model": "qwen"},
             recipe_id="qwen3-30b",
             recipe_name="Qwen3 30B",
@@ -342,7 +340,6 @@ class TestCreateBenchmark:
 
         assert record["status"] == "running"
         assert record["deployment_id"] == "dep-42"
-        assert record["baseline_id"] == "base-1"
         assert record["recipe_id"] == "qwen3-30b"
         assert record["recipe_name"] == "Qwen3 30B"
         assert record["params"] == {"port": 8001, "model": "qwen"}
@@ -568,6 +565,21 @@ class TestProgress:
         assert (
             benchmarking.get_benchmark(record["benchmark_id"])["progress"]["done"] == 4
         )
+
+    def test_a_finished_or_interrupted_one_keeps_no_progress(
+        self, store, benchy_run, monkeypatch
+    ):
+        benchy_run()
+        record = benchmarking.create_benchmark("dep-1")
+        benchmarking._set_progress(record["benchmark_id"], 4, 30)
+        benchmarking.execute_benchmark(record["benchmark_id"])
+        assert "progress" not in benchmarking.get_benchmark(record["benchmark_id"])
+
+        stale = _record("gone", status="running", progress={"done": 1, "total": 9})
+        stale["started_at"] = "2020-01-01T00:00:00+00:00"
+        _seed(store, [stale])
+        assert benchmarking.sweep_interrupted() == 1
+        assert "progress" not in benchmarking.get_benchmark("gone")
 
     def test_the_watcher_counts_the_requests_the_tool_has_ended(
         self, store, tmp_path, monkeypatch
@@ -1117,7 +1129,6 @@ class TestCompareRuns:
         )
 
         assert benchmarking.compare_runs(["a", "missing"]) is None
-        assert benchmarking.compare_runs(["a", "pending"]) is None
         assert benchmarking.compare_runs(["a"]) is None
         assert benchmarking.compare_runs(["a", "a"]) is None
 
@@ -1467,6 +1478,32 @@ class TestOneBenchmarkPerRun:
         ).isoformat()
         _seed(store, [old])
         benchmarking.create_benchmark("dep-1")
+
+
+class TestCompareRefusals:
+    def test_one_still_measuring_is_refused_in_words_not_missing(self, store):
+        _seed(
+            store,
+            [_record("a"), _record("pending", status="running", results=None)],
+        )
+
+        with pytest.raises(ValueError, match="still measuring"):
+            benchmarking.compare_runs(["a", "pending"])
+
+    def test_a_failed_one_and_an_unknown_base_are_refused(self, store):
+        _seed(
+            store,
+            [
+                _record("a"),
+                _record("b"),
+                _record("bad", status="error", results={"error": "HTTP 400"}),
+            ],
+        )
+
+        with pytest.raises(ValueError, match="failed"):
+            benchmarking.compare_runs(["a", "bad"])
+        with pytest.raises(ValueError, match="base_id"):
+            benchmarking.compare_runs(["a", "b"], "zzz")
 
 
 class TestInterruptedBenchmarks:

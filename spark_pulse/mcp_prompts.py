@@ -139,12 +139,16 @@ PROMPTS: list[Prompt] = [
         embed=mcp_resources.SCHEME + "runs/{run}",
         template=(
             "Benchmark the Spark Pulse run `{run}`, which is attached.\n\n"
-            "Check it is `running` and serves chat. Find the last benchmark for "
-            "its recipe with list_recipe_benchmarks and pass it as baseline_id "
-            "to run_benchmark. Wait with get_benchmark until it finishes, then "
-            "compare_benchmarks against the baseline.\n\n"
-            "Report throughput and time to first token, and the change from the "
-            "baseline as percentages."
+            "Check it is `running` and serves chat. Start it with run_benchmark "
+            "(the Quick check parameters are enough), and wait with "
+            "get_benchmark until `view.state` is `measured`. `view.change` is "
+            "how it moved from the previous benchmark of the same recipe, "
+            "engine, nodes and settings. To set it beside a specific earlier "
+            "one, find that one with list_recipe_benchmarks and call "
+            "compare_benchmarks with both ids.\n\n"
+            "Report the headline figure with its condition, the time to first "
+            "word, and the change as a percentage with whether it is better or "
+            "worse. If `view.state` is `failed`, report the reason it gives."
         ),
     ),
 ]
