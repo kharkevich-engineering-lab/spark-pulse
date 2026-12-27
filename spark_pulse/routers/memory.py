@@ -19,6 +19,7 @@ router = APIRouter(prefix="/api/memory", tags=["memory"])
 
 @router.get("")
 def get_all_memory():
+    """One memory and GPU block per registered node, control plane first."""
     return tools.node_stats.collect()
 
 

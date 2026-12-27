@@ -1,4 +1,7 @@
-# Engine metrics
+---
+title: Engine metrics
+description: What Spark Pulse reads from a running engine's Prometheus endpoint, what it keeps and what it leaves out.
+---
 
 Spark Pulse reads each running deployment's engine from the engine's own
 Prometheus endpoint and keeps a short window of it in memory. This page says
@@ -21,15 +24,19 @@ per deployment, tens of kilobytes.
 Each reading carries only what the engine published directly, plus rates
 differenced from its counters:
 
-| Reading field | vLLM | SGLang | llama.cpp |
-|---|---|---|---|
-| `running` | `vllm:num_requests_running` | `sglang:num_running_reqs` | `llamacpp:requests_processing` |
-| `waiting` | `vllm:num_requests_waiting` | `sglang:num_queue_reqs` | `llamacpp:requests_deferred` |
-| `kv_fraction` (0–1) | `vllm:kv_cache_usage_perc` (`gpu_cache_usage_perc` before v0.12.0) | `sglang:token_usage` | — |
-| `prompt_tokens_total` | `vllm:prompt_tokens_total` | `sglang:realtime_tokens_total{mode="prefill_compute"}` + `{mode="prefill_cache"}` (`sglang:prompt_tokens_total` before it existed) | `llamacpp:prompt_tokens_total` |
-| `generation_tokens_total` | `vllm:generation_tokens_total` | `sglang:realtime_tokens_total{mode="decode"}` (`sglang:generation_tokens_total` before it existed) | `llamacpp:tokens_predicted_total` |
-| `preemptions_total` | `vllm:num_preemptions_total` | `sglang:num_retracted_reqs` | — |
-| `completed_total` | `vllm:request_success_total` | `sglang:num_requests_total` | — |
+A name in the table is the metric the engine publishes; *then* means the second is read only when the first is absent (an image from before the first existed). A list of candidates is never added together.
+
+<!-- generated:engine-metrics -->
+| Reading field | vLLM | SGLang | llama.cpp | SGLang Diffusion | vLLM-Omni |
+|---|---|---|---|---|---|
+| `running` | `vllm:num_requests_running` | `sglang:num_running_reqs` | `llamacpp:requests_processing` | `sglang:diffusion_num_running_reqs` | `vllm_omni:num_requests_running` |
+| `waiting` | `vllm:num_requests_waiting` | `sglang:num_queue_reqs` | `llamacpp:requests_deferred` | `sglang:diffusion_num_queue_reqs` | `vllm_omni:num_requests_waiting` |
+| `kv_fraction` | `vllm:kv_cache_usage_perc` then `vllm:gpu_cache_usage_perc` | `sglang:token_usage` | none | none | none |
+| `prompt_tokens_total` | `vllm:prompt_tokens_total` | `sglang:realtime_tokens_total{mode="prefill_compute"}` + `sglang:realtime_tokens_total{mode="prefill_cache"}` then `sglang:prompt_tokens_total` | `llamacpp:prompt_tokens_total` | none | none |
+| `generation_tokens_total` | `vllm:generation_tokens_total` | `sglang:realtime_tokens_total{mode="decode"}` then `sglang:generation_tokens_total` | `llamacpp:tokens_predicted_total` | none | none |
+| `preemptions_total` | `vllm:num_preemptions_total` | `sglang:num_retracted_reqs` | none | none | none |
+| `completed_total` | `vllm:request_success_total` | `sglang:num_requests_total` | none | `sglang:diffusion_requests_total` | `vllm_omni:requests_success_total` |
+<!-- /generated:engine-metrics -->
 
 SGLang's `prompt_tokens_total` and `generation_tokens_total` move only when a
 request *finishes*. Read off a running engine, a 900-token answer that took 20
@@ -44,14 +51,7 @@ iteration stats, not Prometheus text) or names nobody here has read off a
 running instance, so they have no map: an unknown engine is tried against
 every map in turn, and a body in one of these dialects still charts.
 
-The two image and video engines count requests rather than tokens, and are read for
-what they count:
-
-| Reading field | SGLang Diffusion | vLLM-Omni |
-|---|---|---|
-| `running` | `sglang:diffusion_num_running_reqs` | `vllm_omni:num_requests_running` |
-| `waiting` | `sglang:diffusion_num_queue_reqs` | `vllm_omni:num_requests_waiting` |
-| `completed_total` | `sglang:diffusion_requests_total` | `vllm_omni:requests_success_total` |
+The two image and video engines count requests rather than tokens, so only `running`, `waiting` and `completed_total` have names for them (columns above).
 
 `completed_total` is requests finished since the engine started: for SGLang
 Diffusion every status, without the warm-up request the server sends itself

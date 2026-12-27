@@ -51,6 +51,7 @@ def _with_run(entry: dict[str, Any]) -> dict[str, Any]:
 
 @router.get("")
 def list_scheduled(active_only: bool = False) -> list[dict[str, Any]]:
+    """Every scheduled run, or only the active ones."""
     return [
         _with_run(entry)
         for entry in tools.scheduled_deploys.listing(active_only=active_only)

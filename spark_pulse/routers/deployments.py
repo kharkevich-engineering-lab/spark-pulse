@@ -79,6 +79,7 @@ class PlanRequest(BaseModel):
 
 @router.get("")
 def list_deployments():
+    """Every run, reconciled against what the nodes are running."""
     return tools.deploy_dispatch.list_deployments()
 
 
@@ -142,6 +143,7 @@ def plan_kubernetes(req: KubernetesPlanRequest):
 
 @router.post("")
 def create_deployment(req: dict):
+    """Start a run: pre-flight first, then the run is recorded and the nodes converge on it."""
     recipe_id = req.get("recipe_id", "")
     name = req.get("name", recipe_id)
 
@@ -276,6 +278,7 @@ def stop_or_delete_deployment(deployment_id: str, remove: bool = False):
 
 @router.get("/{deployment_id}")
 def get_deployment(deployment_id: str):
+    """One run, with its live phase."""
     dep = tools.deploy_dispatch.get_deployment(deployment_id)
     if dep is None:
         raise HTTPException(
@@ -286,6 +289,7 @@ def get_deployment(deployment_id: str):
 
 @router.get("/{deployment_id}/logs")
 def get_logs(deployment_id: str, lines: int = 200):
+    """The tail of a run's log, `lines` long."""
     logs = tools.deploy_dispatch.get_logs(deployment_id, lines)
     return {"logs": logs}
 

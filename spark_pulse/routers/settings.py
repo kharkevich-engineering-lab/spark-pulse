@@ -510,11 +510,13 @@ def _checked_block(name: str, value: object, allowed: frozenset[str]) -> dict:
 
 @router.get("")
 def get_settings():
+    """Every setting: the editable ones, the environment block and the derived cluster block."""
     return _settings_response()
 
 
 @router.put("")
 def update_settings(req: dict):
+    """Change editable settings; `unset` lists keys to return to their default."""
     reported_only = {
         "env_managed",
         "env_fixed",
@@ -849,6 +851,7 @@ def save_secrets(req: dict):
 
 @router.delete("/secrets/{key}")
 def delete_secret(key: str):
+    """Remove one secret."""
     if key not in _ALLOWED_SECRET_KEYS:
         raise HTTPException(status_code=400, detail=f"Unknown secret key: {key}")
     config.delete_secret(key)
