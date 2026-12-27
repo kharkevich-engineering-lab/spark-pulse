@@ -335,7 +335,7 @@ This script:
 
 ### Branches and releases
 
-Feature PRs go to `next`; a batch is merged from `next` into `main` in one PR, and a push to `main` runs `release.yml`: semantic-release works out the version, the agents and helpers are built natively per architecture, `release.sh` builds the wheel with them, and it is published to PyPI. `release.sh` refuses to build a wheel without both agent binaries. Never hand-edit the version in `pyproject.toml`.
+Feature PRs go to `next`; a batch is merged from `next` into `main` in one PR, and a push to `main` runs `release.yml`: semantic-release works out the version, the agents and helpers are built natively per architecture, `release.sh` builds the wheel with them in a job that cannot publish, and the release job publishes it to PyPI. `release.sh` refuses to build a wheel without both agent binaries. Never hand-edit the version in `pyproject.toml`.
 
 To try a build on hardware before it is released, build the wheel the way `release.sh` does (both agents in `spark_pulse/agent/bin/`) and install it into the Python the control node's service runs (the interpreter in the unit's `ExecStart`), then restart the service. The control node's agent moves with the package; peers are moved by the agent auto-update. [Upgrades](guide/upgrades.md) has the order.
 

@@ -826,6 +826,8 @@
       "one": "{count} node, ranks 0-{last}",
       "other": "{count} nodes, ranks 0-{last}"
     },
+    "environment": "Environment",
+    "mounts": "Mounts",
     "fromCommand": "(from the command)",
     "privileged": "privileged",
     "unprivileged": "unprivileged",

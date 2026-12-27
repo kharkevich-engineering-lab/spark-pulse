@@ -554,6 +554,28 @@ describe("DeployOptions model presence", () => {
     );
   });
 
+  it("lists the environment's names and the mounts, never a credential's value", async () => {
+    vi.mocked(planDeployment).mockResolvedValue({
+      ...PLAN,
+      container: {
+        ...PLAN.container,
+        env: { HF_TOKEN: "[REDACTED]", VLLM_X: "1" },
+        mounts: { "/home/op/.cache/huggingface": "/home/spark/.cache/huggingface" },
+      },
+    } as never);
+    render(<DeployOptions recipe={V1_RECIPE} value={{ engine: "vllm" }} onChange={vi.fn()} />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    await user.click(screen.getByRole("button", { name: /preview/i }));
+
+    const env = await screen.findByTestId("deploy-plan-env");
+    expect(env).toHaveTextContent("HF_TOKEN, VLLM_X");
+    expect(env).not.toHaveTextContent("REDACTED");
+    expect(screen.getByTestId("deploy-plan-mounts")).toHaveTextContent(
+      "/home/op/.cache/huggingface → /home/spark/.cache/huggingface",
+    );
+  });
+
   it("stays quiet when the model is already in the catalogue", async () => {
     vi.mocked(planDeployment).mockResolvedValue({
       ...PLAN,

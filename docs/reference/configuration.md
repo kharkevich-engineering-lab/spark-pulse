@@ -139,7 +139,7 @@ mod:
   network_policy: warn   # allow, warn or deny
 ```
 
-What a mod that reaches the network is met with when it is checked.
+What a mod that reaches the network is met with when a deploy resolves it: `warn` logs it, `deny` refuses the deploy, `allow` says nothing.
 
 ## Image registry
 
