@@ -165,8 +165,15 @@ fn read_failed(root: &Path) -> Option<Failed> {
 
 /// The build this agent rolled back from, for its facts.
 pub fn rolled_back() -> Option<Failed> {
-    let (root, _) = running_version()?;
-    read_failed(&root)
+    let (root, running) = running_version()?;
+    let failed = read_failed(&root)?;
+    // A marker that names the binary now running is stale: that build was
+    // installed on purpose and came up.
+    if failed.version == running || failed.sha256 == crate::facts::binary_sha256() {
+        let _ = std::fs::remove_file(root.join(FAILED));
+        return None;
+    }
+    Some(failed)
 }
 
 /// The words of the refusal, and the `CommandFailure.type` that carries them.
@@ -334,6 +341,10 @@ pub fn rollback_if_unconfirmed() -> bool {
 }
 
 fn rollback_in(root: &Path, running: &str) -> bool {
+    rollback_in_with(root, running, &START)
+}
+
+fn rollback_in_with(root: &Path, running: &str, start: &Start) -> bool {
     let current = current_target(root);
     match judge(read_pending(root), running, current.as_deref()) {
         Verdict::Nothing => false,
@@ -343,7 +354,9 @@ fn rollback_in(root: &Path, running: &str) -> bool {
         }
         Verdict::Count(pending) => {
             match write_pending(root, &pending) {
-                Ok(()) => COUNTED.store(true, std::sync::atomic::Ordering::SeqCst),
+                Ok(()) => start
+                    .counted
+                    .store(true, std::sync::atomic::Ordering::SeqCst),
                 Err(error) => {
                     tracing::warn!(%error, "could not count this start of an unconfirmed update");
                 }
@@ -354,18 +367,63 @@ fn rollback_in(root: &Path, running: &str) -> bool {
     }
 }
 
-/// Whether this process added one to the update's count at its start.
-static COUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What this process did about the trial count, and what it has since seen.
+#[derive(Default)]
+struct Start {
+    /// This start was counted.
+    counted: std::sync::atomic::AtomicBool,
+    /// A dial of this process succeeded: it reached the control plane, so a
+    /// failure from here on is the build's and never the network's.
+    dialed: std::sync::atomic::AtomicBool,
+}
 
-/// Give back this process's start: it failed to dial, or it is stopping
-/// cleanly. A no-op when this start was not counted (a confirmed version, or
-/// one that is not on trial). Once per process.
-pub fn forgive_start() {
-    if !COUNTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-        return;
+static START: Start = Start {
+    counted: std::sync::atomic::AtomicBool::new(false),
+    dialed: std::sync::atomic::AtomicBool::new(false),
+};
+
+impl Start {
+    fn forgive(&self, root: &Path, running: &str) {
+        // Once per process.
+        if self
+            .counted
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            forgive_in(root, running);
+        }
     }
+
+    /// A dial failed. Given back only if no dial of this process ever
+    /// succeeded: a build that connects and then dies before `Welcome` is the
+    /// build's failure, however its later dials go.
+    fn failed_dial(&self, root: &Path, running: &str) {
+        if !self.dialed.load(std::sync::atomic::Ordering::SeqCst) {
+            self.forgive(root, running);
+        }
+    }
+}
+
+/// A dial succeeded: from here this process's start always counts.
+pub fn dialed() {
+    START
+        .dialed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// A dial failed, which says nothing of this version: its start is given back
+/// (unless an earlier dial of this process succeeded).
+pub fn forgive_failed_dial() {
     if let Some((root, running)) = running_version() {
-        forgive_in(&root, &running);
+        START.failed_dial(&root, &running);
+    }
+}
+
+/// The agent was stopped by a shutdown signal (`SIGTERM`, an interrupt): that
+/// is the unit being stopped, not this build failing. Only that; a process that
+/// is ending any other way is not forgiven.
+pub fn forgive_shutdown() {
+    if let Some((root, running)) = running_version() {
+        START.forgive(&root, &running);
     }
 }
 
@@ -443,10 +501,19 @@ pub fn rollback_now_if_unconfirmed() -> bool {
 
 /// The first `Welcome` of this version: the update is confirmed.
 pub fn confirm() {
-    let Some((root, running)) = running_version() else {
-        return;
-    };
+    if let Some((root, running)) = running_version() {
+        confirm_in(&root, &running);
+    }
+}
+
+fn confirm_in(root: &Path, running: &str) {
+    let (root, running) = (root.to_path_buf(), running.to_string());
     if read_pending(&root).is_some_and(|p| p.new == running) {
+        // This version is what is meant to run: a failure recorded for it is
+        // over, and must not mark the node as rolled back for ever.
+        if read_failed(&root).is_some_and(|f| f.version == running) {
+            let _ = std::fs::remove_file(root.join(FAILED));
+        }
         let _ = std::fs::remove_file(root.join(PENDING));
         tracing::info!(version = %running, "the update is confirmed: the control plane welcomed it");
     }
@@ -1197,6 +1264,65 @@ mod tests {
         assert!(rollback_in(root, "1.4.0"));
         // A version that is not on trial gives nothing back.
         forgive_in(root, "1.3.0");
+    }
+
+    #[test]
+    fn a_start_that_connected_and_died_before_welcome_is_never_forgiven() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install_layout(root);
+        // A crash-looping build: counted, dials fine, then fails before Welcome.
+        // A later failed dial in the same process does not give the start back,
+        // and nothing else does (a crash runs no shutdown path).
+        for expected in 1..=MAX_UNCONFIRMED_STARTS {
+            let start = Start::default();
+            assert!(!rollback_in_with(root, "1.4.0", &start));
+            start
+                .dialed
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            start.failed_dial(root, "1.4.0");
+            assert_eq!(read_pending(root).unwrap().starts, expected);
+        }
+        assert!(rollback_in(root, "1.4.0"), "rolled back after its starts");
+    }
+
+    #[test]
+    fn a_start_that_never_dialled_is_given_back_once_by_a_failed_dial_or_a_signal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install_layout(root);
+        let start = Start::default();
+        assert!(!rollback_in_with(root, "1.4.0", &start));
+        assert_eq!(read_pending(root).unwrap().starts, 1);
+        start.failed_dial(root, "1.4.0");
+        assert_eq!(read_pending(root).unwrap().starts, 0);
+        // Once per process: a second failed dial or the stop gives nothing more.
+        start.failed_dial(root, "1.4.0");
+        start.forgive(root, "1.4.0");
+        assert_eq!(read_pending(root).unwrap().starts, 0);
+        // A stop by signal gives it back too.
+        let start = Start::default();
+        assert!(!rollback_in_with(root, "1.4.0", &start));
+        start.forgive(root, "1.4.0");
+        assert_eq!(read_pending(root).unwrap().starts, 0);
+    }
+
+    #[test]
+    fn a_failure_marker_ends_when_that_version_is_confirmed_or_is_the_one_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install_layout(root);
+        record_failed(
+            root,
+            &Failed {
+                version: "1.4.0".into(),
+                sha256: "abc".into(),
+            },
+        );
+        assert!(read_failed(root).is_some());
+        // What `confirm` does for the version that was welcomed.
+        confirm_in(root, "1.4.0");
+        assert!(read_failed(root).is_none() && read_pending(root).is_none());
     }
 
     #[test]

@@ -214,6 +214,34 @@ class TestRolledBack:
         assert report["detail"].startswith("needs a look")
 
 
+class TestRetryReachesTheHelperPass:
+    async def test_an_explicit_update_carries_retry_failed_into_the_helper_pass(
+        self, running, monkeypatch
+    ):
+        au = real_agent_update()
+        seen = []
+        monkeypatch.setattr(
+            au,
+            "_helper_pass",
+            lambda node, retry_failed=False: seen.append(retry_failed),
+        )
+        node = next(n for n in mock_registry.admitted_nodes() if n.id == PEER_ID)
+        au._passes_running.discard(PEER_ID)
+        au.helper_after_update(node, {"updated": True}, True)
+        for _ in range(100):
+            if seen:
+                break
+            time.sleep(0.01)
+        assert seen == [True]
+
+    def test_the_helpers_own_bundle_push_can_be_a_retry(self):
+        import inspect
+
+        au = real_agent_update()
+        for fn in (au.update_helper, au._update_helper, au._helper_pass, au._run_pass):
+            assert "retry_failed" in inspect.signature(fn).parameters
+
+
 class TestStalePeers:
     async def test_a_peer_whose_digest_we_do_not_ship_is_stale(
         self, running, monkeypatch
@@ -569,7 +597,9 @@ class TestHelperUpdate:
         patch(monkeypatch)
         self.attach(running, state, helper_staged_sha256=self.PACKAGED)
         passes = []
-        monkeypatch.setattr(au, "_helper_pass", lambda node: passes.append(node.id))
+        monkeypatch.setattr(
+            au, "_helper_pass", lambda node, retry_failed=False: passes.append(node.id)
+        )
         monkeypatch.setattr(
             au, "update_node", lambda node, retry_failed=False: {"updated": True}
         )
@@ -999,7 +1029,7 @@ class TestHelperUpdate:
         started, release = threading.Event(), threading.Event()
         runs = []
 
-        def slow(node):
+        def slow(node, retry_failed=False):
             runs.append(node.id)
             started.set()
             release.wait(2)

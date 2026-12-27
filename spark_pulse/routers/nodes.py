@@ -1232,7 +1232,7 @@ async def update_node_agent(node_id: str):
     report = await asyncio.to_thread(tools.agent_update.update_node, node, True)
     # The helper rides the same bundle: say where it stands, now.
     report["helper_update"] = await asyncio.to_thread(
-        tools.agent_update.helper_after_update, node, report
+        tools.agent_update.helper_after_update, node, report, True
     )
     return report
 

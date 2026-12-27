@@ -486,9 +486,13 @@ async fn run(args: Args) -> Result<()> {
         let _ = tx.send(true);
     });
 
+    let signalled = rx.clone();
     agent.run_forever(rx).await;
-    // Told to stop, and stopped cleanly: not a start that failed.
-    spark_pulse_agent::executor::selfupdate::forgive_start();
+    // Stopped by a real shutdown signal: the unit being stopped, not this build
+    // failing. A sender that went away without a signal is not that.
+    if *signalled.borrow() {
+        spark_pulse_agent::executor::selfupdate::forgive_shutdown();
+    }
     Ok(())
 }
 

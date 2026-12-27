@@ -107,8 +107,12 @@ pub fn run(mut command: Command, timeout: Duration) -> io::Result<Output> {
     // get a grace to reach EOF and, if they do not, the output read so far is
     // returned and the reader abandoned. The wait never depends on the child.
     let deadline = Instant::now() + DRAIN_GRACE;
-    out_drain.finished(deadline);
-    err_drain.finished(deadline);
+    // A reader still waiting is told to end, so a command that is polled does
+    // not leak a thread and a descriptor for as long as the stray process lives.
+    if !(out_drain.finished(deadline) & err_drain.finished(deadline)) {
+        out_drain.abandon();
+        err_drain.abandon();
+    }
     Ok(Output {
         status,
         truncated: out_drain.truncated() || err_drain.truncated(),
@@ -130,13 +134,31 @@ const REAP_GRACE: Duration = Duration::from_secs(2);
 
 /// One pipe being read on its own thread.
 struct Drain {
+    /// Told to end when the reader is abandoned.
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     buffer: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
     done: std::sync::mpsc::Receiver<()>,
     finished: std::cell::Cell<bool>,
 }
 
-fn drain<R: Read + Send + 'static>(mut pipe: R) -> Drain {
+/// How often a reader looks at its stop flag while nothing is arriving.
+const DRAIN_POLL_MS: libc::c_int = 100;
+
+fn drain<R: Read + std::os::fd::AsRawFd + Send + 'static>(mut pipe: R) -> Drain {
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = stop.clone();
+    let fd = pipe.as_raw_fd();
+    // Non-blocking, and waited for with `poll`, so a reader that has been
+    // abandoned (a process that left the group still holds the write end)
+    // notices its flag and ends, closing its descriptor, instead of sitting in
+    // `read` for as long as that process lives.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags >= 0 {
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
     let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let (tx, done) = std::sync::mpsc::channel();
     let sink = buffer.clone();
@@ -145,8 +167,32 @@ fn drain<R: Read + Send + 'static>(mut pipe: R) -> Drain {
     thread::spawn(move || {
         let mut chunk = [0u8; 8192];
         loop {
+            if stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let mut waiting = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut waiting, 1, DRAIN_POLL_MS) };
+            if ready < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            if ready == 0 {
+                continue;
+            }
             match pipe.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => break,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(_) => break,
                 Ok(n) => {
                     if let Ok(mut held) = sink.lock() {
                         held.extend_from_slice(&chunk[..n]);
@@ -162,6 +208,7 @@ fn drain<R: Read + Send + 'static>(mut pipe: R) -> Drain {
         let _ = tx.send(());
     });
     Drain {
+        stop,
         buffer,
         dropped,
         done,
@@ -183,6 +230,11 @@ impl Drain {
         );
         self.finished.set(done);
         done
+    }
+
+    /// Tell the reader to end (it does within one poll interval).
+    fn abandon(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn truncated(&self) -> bool {
@@ -258,6 +310,9 @@ fn wait_exited_unreaped(pid: libc::pid_t, dur: Duration) -> bool {
             )
         };
         if rc == -1 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
             return false;
         }
         // With WNOHANG a child that has not changed state leaves si_pid at 0.
@@ -441,6 +496,23 @@ mod tests {
         assert!(String::from_utf8_lossy(&out.stdout)
             .trim_end()
             .ends_with("END"));
+    }
+
+    #[test]
+    fn an_abandoned_reader_ends_and_a_pipe_nobody_writes_to_does_not_hold_it() {
+        let mut fds = [0 as libc::c_int; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // Safety: both descriptors are fresh and owned here.
+        let reader = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fds[0]) };
+        let _writer = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fds[1]) };
+        let drained = drain(reader);
+        // The write end stays open and silent: the reader waits for it.
+        assert!(!drained.finished(Instant::now() + Duration::from_millis(250)));
+        drained.abandon();
+        assert!(
+            drained.finished(Instant::now() + Duration::from_secs(2)),
+            "the reader did not end when abandoned"
+        );
     }
 
     #[test]

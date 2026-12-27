@@ -731,7 +731,9 @@ def claim_helper(node_id: str) -> Callable[[], None] | None:
     return release
 
 
-def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
+def update_helper(
+    node: Any, *, repush: bool = True, retry_failed: bool = False
+) -> dict[str, Any]:
     """:func:`_update_helper` under the node's own lock: the sweep, the update
     route's pass and a retry never decide and push for one node at once. A node
     whose helper an operator is reinstalling is left to the next pass, so one
@@ -740,10 +742,12 @@ def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
         if node.id in _reinstalling:
             return {"node_id": node.id, "state": "pending", "pushed": False}
     with _node_lock(node.id):
-        return _update_helper(node, repush=repush)
+        return _update_helper(node, repush=repush, retry_failed=retry_failed)
 
 
-def _update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
+def _update_helper(
+    node: Any, *, repush: bool = True, retry_failed: bool = False
+) -> dict[str, Any]:
     """Bring a peer's running helper to the one this control plane ships (#302).
 
     One model: "out of date" is the *running* helper's digest (each unit's own
@@ -842,7 +846,7 @@ def _update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
         if extra:
             with _lock:
                 _repushed.add(key)
-        report = update_node(node)
+        report = update_node(node, retry_failed)
         if not report.get("updated"):
             return _helper_unavailable(
                 node,
@@ -923,7 +927,7 @@ def _wait_for_agent(node: Any, agent_digest: str) -> bool:
         _pause()
 
 
-def _helper_pass(node: Any) -> None:
+def _helper_pass(node: Any, retry_failed: bool = False) -> None:
     """The helper pass after a pushed bundle, whatever ``agent_auto_update``
     says: wait (bounded) for the agent to come back on it, keep polling past
     "the staged helper is being checked", then bring the helper along (one
@@ -953,26 +957,29 @@ def _helper_pass(node: Any) -> None:
             and time.monotonic() < deadline
         ):
             _pause()
-        update_helper(node)
+        update_helper(node, retry_failed=retry_failed)
     except Exception as exc:
         logger.warning("helper pass for %s failed: %s", node.id, exc)
         with _lock:
             _helper_state[node.id] = f"unavailable: {type(exc).__name__}: {exc}"
 
 
-def _run_pass(node: Any) -> None:
+def _run_pass(node: Any, retry_failed: bool = False) -> None:
     try:
-        _helper_pass(node)
+        _helper_pass(node, retry_failed)
     finally:
         with _lock:
             _passes_running.discard(node.id)
 
 
-def helper_after_update(node: Any, report: dict[str, Any]) -> str | None:
+def helper_after_update(
+    node: Any, report: dict[str, Any], retry_failed: bool = False
+) -> str | None:
     """The helper's state for ``POST /api/nodes/{id}/update``, which answers at
     once: a pushed bundle records ``pending`` (never over a known verdict) and
     the helper pass runs in the background; with no push, what the heartbeat
-    says. ``None`` for the control node."""
+    says. ``None`` for the control node. ``retry_failed`` is the operator's
+    explicit update, which the helper's own push follows."""
     if node.is_control_plane:
         return None
     try:
@@ -985,7 +992,7 @@ def helper_after_update(node: Any, report: dict[str, Any]) -> str | None:
         if not already:
             threading.Thread(
                 target=_run_pass,
-                args=(node,),
+                args=(node, retry_failed),
                 name=f"helper-pass-{node.id[:8]}",
                 daemon=True,
             ).start()
@@ -1066,10 +1073,11 @@ def stale_peers() -> list[Any]:
         platform = str(getattr(connection.facts, "platform", "") or "")
         if is_current(digest, platform):
             continue
-        if rolled_back_reason(connection.facts):
+        held = rolled_back_reason(connection.facts)
+        if held:
             # Pushed once and rolled back: not again every sweep. Said where an
             # operator reads (`needs a look`), not retried.
-            logger.debug("%s: %s", node.id, rolled_back_reason(connection.facts))
+            logger.debug("%s: %s", node.id, held)
             continue
         stale.append(node)
     return stale
