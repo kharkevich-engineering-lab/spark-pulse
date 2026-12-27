@@ -43,6 +43,7 @@ pub mod serve;
 pub mod snapshots;
 pub mod socket;
 pub mod stats;
+pub mod waiting;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -197,6 +198,9 @@ struct Stored {
 /// Executes commands against this machine's Docker daemon.
 pub struct Executor {
     docker: Option<bollard::Docker>,
+    /// The last runtime a detection answered with, kept for when the daemon
+    /// accepts a connection and never answers.
+    last_runtime: std::sync::Mutex<Option<facts::ContainerRuntime>>,
     /// The unix socket the daemon answered on, when it is one: where
     /// Podman's own API is reached for a create (#167).
     socket: Option<std::path::PathBuf>,
@@ -227,6 +231,43 @@ pub struct Executor {
     serve_identity: Option<serve::Identity>,
 }
 
+/// How long runtime detection may take. A daemon that accepts the connection
+/// and never answers would otherwise hold the Hello and every heartbeat (both
+/// collect facts) for as long as the request timeout, and the node would read
+/// as gone while it is up.
+const RUNTIME_DETECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Run `detect` for at most `limit`. An answer is remembered; a daemon that
+/// did not answer in time keeps the last answer (or none, when it never has
+/// answered), and the reason is logged: a wedged daemon is not a stopped one,
+/// and neither erases what was known.
+async fn bounded_runtime(
+    last: &std::sync::Mutex<Option<facts::ContainerRuntime>>,
+    limit: std::time::Duration,
+    detect: impl std::future::Future<Output = facts::ContainerRuntime>,
+) -> facts::ContainerRuntime {
+    match tokio::time::timeout(limit, detect).await {
+        Ok(runtime) => {
+            // An empty answer is the daemon not answering a question it was
+            // asked, not news: it does not displace a real one.
+            if !runtime.name.is_empty() {
+                *last.lock().unwrap_or_else(|e| e.into_inner()) = Some(runtime.clone());
+            }
+            runtime
+        }
+        Err(_) => {
+            let kept = last.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            tracing::warn!(
+                limit_secs = limit.as_secs(),
+                kept = kept.as_ref().map_or("none", |r| r.name.as_str()),
+                "the container daemon accepted a connection and did not answer; \
+                 keeping the last known runtime"
+            );
+            kept.unwrap_or_default()
+        }
+    }
+}
+
 impl Executor {
     /// Connect to the node's daemon, or record that we could not.
     ///
@@ -239,6 +280,7 @@ impl Executor {
         let daemon = socket::connect().await;
         Self {
             docker: daemon.docker,
+            last_runtime: std::sync::Mutex::new(None),
             socket: daemon.socket,
             epoch: Arc::new(AtomicU64::new(0)),
             epoch_dir: None,
@@ -590,6 +632,19 @@ impl Executor {
     /// `/info` failing on its own leaves the runtime named and `rootless`
     /// false rather than losing the version too.
     pub async fn container_runtime(&self) -> facts::ContainerRuntime {
+        if self.docker.is_none() {
+            return facts::ContainerRuntime::default();
+        }
+        bounded_runtime(
+            &self.last_runtime,
+            RUNTIME_DETECT_TIMEOUT,
+            self.detect_runtime(),
+        )
+        .await
+    }
+
+    /// The questions themselves; [`Executor::container_runtime`] bounds them.
+    async fn detect_runtime(&self) -> facts::ContainerRuntime {
         let Some(docker) = &self.docker else {
             return facts::ContainerRuntime::default();
         };
@@ -1307,6 +1362,35 @@ pub fn failure(id: String, kind: &str, message: impl Into<String>) -> CommandRes
 mod tests {
     use super::*;
     use command::Op;
+
+    fn docker_runtime() -> facts::ContainerRuntime {
+        facts::ContainerRuntime {
+            name: "docker".into(),
+            version: "27.0".into(),
+            rootless: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_never_answers_keeps_the_last_known_runtime_and_does_not_hold_the_caller()
+    {
+        let last = std::sync::Mutex::new(None);
+        let limit = std::time::Duration::from_millis(100);
+        let first = bounded_runtime(&last, limit, async { docker_runtime() }).await;
+        assert_eq!(first.name, "docker");
+        let started = std::time::Instant::now();
+        let wedged = bounded_runtime(&last, limit, std::future::pending()).await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(wedged, docker_runtime(), "the last answer is kept");
+        // A daemon that answers "nothing here" is reported, not papered over.
+        let stopped =
+            bounded_runtime(&last, limit, async { facts::ContainerRuntime::default() }).await;
+        assert!(stopped.name.is_empty());
+        // Never answered at all: unknown, not invented.
+        let fresh = std::sync::Mutex::new(None);
+        let none = bounded_runtime(&fresh, limit, std::future::pending()).await;
+        assert!(none.name.is_empty());
+    }
 
     #[test]
     fn what_only_linux_has_is_named_and_the_rest_is_not() {

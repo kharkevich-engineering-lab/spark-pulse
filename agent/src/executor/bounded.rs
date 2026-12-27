@@ -85,45 +85,110 @@ pub fn run(mut command: Command, timeout: Duration) -> io::Result<Output> {
     // child a group leader. Signalling `-pid` reaches the whole group.
     let pid = child.id() as libc::pid_t;
 
-    // Drain both pipes on their own threads: a full pipe must never wedge the
-    // child while we wait, and reading to EOF is how we learn every process in
-    // the group has released the write end.
-    let mut out = child.stdout.take().expect("stdout was piped");
-    let mut err = child.stderr.take().expect("stderr was piped");
-    let out_thread = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = out.read_to_end(&mut buf);
-        buf
-    });
-    let err_thread = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = err.read_to_end(&mut buf);
-        buf
-    });
+    // Drain both pipes on their own threads into buffers we also hold: a full
+    // pipe must never wedge the child while we wait, and reading to EOF is how
+    // we learn every process in the group has released the write end. The
+    // buffers are shared so that what was read survives a reader we have to
+    // abandon (a process that escaped the group and keeps the pipe open).
+    let out = child.stdout.take().expect("stdout was piped");
+    let err = child.stderr.take().expect("stderr was piped");
+    let out_drain = drain(out);
+    let err_drain = drain(err);
 
-    let status = wait_bounded(&mut child, pid, timeout);
+    let status = wait_bounded(child, pid, timeout);
 
     // The group is dead (either it exited or we KILLed it), so the write ends
-    // are closed and these joins return promptly.
-    let stdout = out_thread.join().unwrap_or_default();
-    let stderr = err_thread.join().unwrap_or_default();
-
+    // are closed and the readers finish at once. When they do not, a survivor
+    // outside the group holds the pipe: it is signalled once more and, if that
+    // changes nothing, the output read so far is returned and the reader left
+    // behind. The wait never depends on the child.
+    let deadline = Instant::now() + DRAIN_GRACE;
+    let drained = out_drain.finished(deadline) & err_drain.finished(deadline);
+    if !drained {
+        kill_group(pid, libc::SIGKILL);
+        let again = Instant::now() + DRAIN_GRACE;
+        out_drain.finished(again);
+        err_drain.finished(again);
+    }
     Ok(Output {
         status,
-        stdout,
-        stderr,
+        stdout: out_drain.take(),
+        stderr: err_drain.take(),
     })
+}
+
+/// How long the readers get to reach EOF once the child is gone.
+const DRAIN_GRACE: Duration = Duration::from_secs(1);
+
+/// How long a killed leader is waited for before it is left to a reaper thread
+/// (a process in uninterruptible sleep does not die when signalled).
+const REAP_GRACE: Duration = Duration::from_secs(2);
+
+/// One pipe being read on its own thread.
+struct Drain {
+    buffer: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    done: std::sync::mpsc::Receiver<()>,
+    finished: std::cell::Cell<bool>,
+}
+
+fn drain<R: Read + Send + 'static>(mut pipe: R) -> Drain {
+    let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (tx, done) = std::sync::mpsc::channel();
+    let sink = buffer.clone();
+    thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if let Ok(mut held) = sink.lock() {
+                        held.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            }
+        }
+        let _ = tx.send(());
+    });
+    Drain {
+        buffer,
+        done,
+        finished: std::cell::Cell::new(false),
+    }
+}
+
+impl Drain {
+    /// Whether the reader reached EOF by `deadline`.
+    fn finished(&self, deadline: Instant) -> bool {
+        if self.finished.get() {
+            return true;
+        }
+        let wait = deadline.saturating_duration_since(Instant::now());
+        // A disconnected channel means the thread ended either way.
+        let done = !matches!(
+            self.done.recv_timeout(wait),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        self.finished.set(done);
+        done
+    }
+
+    fn take(&self) -> Vec<u8> {
+        self.buffer
+            .lock()
+            .map(|mut held| std::mem::take(&mut *held))
+            .unwrap_or_default()
+    }
 }
 
 /// Wait for the child, escalating `TERM` → `KILL` if it overruns `timeout`.
 ///
 /// Returns `Some(status)` if it exited on its own, `None` if we had to kill it.
 fn wait_bounded(
-    child: &mut std::process::Child,
+    mut child: std::process::Child,
     pid: libc::pid_t,
     timeout: Duration,
 ) -> Option<ExitStatus> {
-    if let Some(status) = poll_for(child, timeout) {
+    if let Some(status) = poll_for(&mut child, timeout) {
         return Some(status);
     }
 
@@ -133,7 +198,7 @@ fn wait_bounded(
     // KILL — having had to signal it *is* the timeout; only finishing on its
     // own before we signalled counts as a real exit.
     kill_group(pid, libc::SIGTERM);
-    let leader_exited = poll_for(child, KILL_GRACE);
+    let leader_exited = poll_for(&mut child, KILL_GRACE);
     // SIGKILL the whole group unconditionally — even when the leader exited on
     // our TERM. A same-group child that outlived it (a double-fork, or one that
     // re-traps TERM) still holds the write end of the output pipes, so the
@@ -142,11 +207,18 @@ fn wait_bounded(
     // prevent. SIGKILL cannot be caught, so it ends any survivor for certain
     // and closes the pipes.
     kill_group(pid, libc::SIGKILL);
-    if leader_exited.is_none() {
-        // We never reaped the leader — do so now, as its only waiter, so the
-        // pid is freed. A survivor that was not our direct child is reaped by
-        // init once SIGKILL lands; we only needed its pipe fds closed.
-        let _ = child.wait();
+    if leader_exited.is_none() && poll_for(&mut child, REAP_GRACE).is_none() {
+        // Still not gone after SIGKILL: it is in uninterruptible sleep (a
+        // wedged driver). It is this function's only waiter, so a detached
+        // thread reaps it whenever the kernel lets it go, and the caller is
+        // answered now instead of waiting on the driver.
+        tracing::warn!(
+            pid,
+            "a killed child has not exited; reaping it in the background"
+        );
+        thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
     None
 }
@@ -255,6 +327,43 @@ mod tests {
             "the surviving child held the pipe; group was not SIGKILLed: {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn a_background_child_that_holds_the_pipe_after_a_clean_exit_does_not_hold_the_caller() {
+        // The command exits at once and says its piece; a `sleep` it left
+        // behind keeps the pipe open for 20 s. The caller used to wait for
+        // that EOF; now the group is killed after a grace and it returns.
+        let started = Instant::now();
+        let out = run(sh("echo said; sleep 20 &"), Duration::from_secs(10)).unwrap();
+        assert!(!out.timed_out());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "waited for the pipe: {:?}",
+            started.elapsed()
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("said"));
+    }
+
+    #[test]
+    fn a_process_that_left_the_group_and_holds_the_pipe_is_abandoned_not_waited_for() {
+        // `perl` makes the sleeper a session leader, out of reach of the group
+        // kill, with the pipe still open for 20 s.
+        if Command::new("perl").arg("-e").arg("1").status().is_err() {
+            return;
+        }
+        let started = Instant::now();
+        let out = run(
+            sh("echo said; perl -e 'use POSIX; setsid(); sleep 20' & exit 0"),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "waited for the pipe: {:?}",
+            started.elapsed()
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("said"));
     }
 
     #[test]

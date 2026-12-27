@@ -451,17 +451,21 @@ pub(crate) fn parse_vmstat(text: &str) -> HashMap<String, u64> {
 /// machines that run this agent have no NVIDIA driver, and they still have
 /// memory and disks worth reporting.
 fn nvidia_smi(args: &[&str]) -> Result<Vec<Vec<String>>, String> {
+    let _flight = SMI_GATE.enter(Instant::now())?;
     let mut command = Command::new("nvidia-smi");
     command.args(args).arg("--format=csv,noheader,nounits");
     let output = bounded::run(command, NVIDIA_SMI_TIMEOUT)
         .map_err(|error| format!("nvidia-smi could not be run ({error})"))?;
 
     if output.timed_out() {
-        return Err(format!(
+        let why = format!(
             "nvidia-smi timed out after {}s (the driver may be wedged)",
             NVIDIA_SMI_TIMEOUT.as_secs()
-        ));
+        );
+        SMI_GATE.remember_failure(Instant::now(), &why);
+        return Err(why);
     }
+    SMI_GATE.forget_failure();
     if !output.status.map(|s| s.success()).unwrap_or(false) {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let first = stderr.lines().next().unwrap_or("no output").trim();
@@ -474,6 +478,82 @@ fn nvidia_smi(args: &[&str]) -> Result<Vec<Vec<String>>, String> {
         .map(|line| line.split(',').map(|f| f.trim().to_string()).collect())
         .collect())
 }
+
+/// How long a timed-out `nvidia-smi` is not asked again: every poll that
+/// followed it would otherwise spend another `NVIDIA_SMI_TIMEOUT` on a wedged
+/// driver and leave an abandoned process each time.
+const SMI_BACKOFF: Duration = Duration::from_secs(60);
+
+/// One `nvidia-smi` at a time, and none for a while after one hung. The
+/// stats are asked every few seconds by several callers; the fallback must
+/// not stack processes on a driver that does not answer.
+struct SmiGate {
+    state: std::sync::Mutex<SmiState>,
+}
+
+#[derive(Default)]
+struct SmiState {
+    running: bool,
+    failed: Option<(Instant, String)>,
+}
+
+/// Held while one `nvidia-smi` runs.
+struct SmiFlight<'a>(&'a SmiGate);
+
+impl Drop for SmiFlight<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.state.lock() {
+            state.running = false;
+        }
+    }
+}
+
+impl SmiGate {
+    const fn new() -> Self {
+        SmiGate {
+            state: std::sync::Mutex::new(SmiState {
+                running: false,
+                failed: None,
+            }),
+        }
+    }
+
+    /// Permission to run one, or why not (said as the reading's reason).
+    fn enter(&self, now: Instant) -> Result<SmiFlight<'_>, String> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "nvidia-smi is not asked".to_string())?;
+        if let Some((at, why)) = &state.failed {
+            let age = now.saturating_duration_since(*at);
+            if age < SMI_BACKOFF {
+                return Err(format!(
+                    "{why}; not asked again for {}s",
+                    (SMI_BACKOFF - age).as_secs() + 1
+                ));
+            }
+        }
+        if state.running {
+            return Err("nvidia-smi from an earlier poll is still running".to_string());
+        }
+        state.running = true;
+        Ok(SmiFlight(self))
+    }
+
+    fn remember_failure(&self, now: Instant, why: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            state.failed = Some((now, why.to_string()));
+        }
+    }
+
+    fn forget_failure(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.failed = None;
+        }
+    }
+}
+
+static SMI_GATE: SmiGate = SmiGate::new();
 
 /// `[N/A]`, `[Not Supported]` and an empty field all mean "no measurement".
 fn measured(field: Option<&String>) -> Option<&str> {
@@ -853,6 +933,26 @@ fn load_average() -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nvidia_smi_runs_one_at_a_time_and_not_again_soon_after_a_hang() {
+        let gate = SmiGate::new();
+        let now = Instant::now();
+        let first = gate.enter(now).unwrap();
+        let busy = gate.enter(now).err().unwrap();
+        assert!(busy.contains("still running"), "{busy}");
+        drop(first);
+        assert!(gate.enter(now).is_ok());
+        gate.remember_failure(now, "nvidia-smi timed out after 8s");
+        let held = gate.enter(now + Duration::from_secs(5)).err().unwrap();
+        assert!(
+            held.contains("timed out") && held.contains("not asked again"),
+            "{held}"
+        );
+        assert!(gate.enter(now + SMI_BACKOFF).is_ok());
+        gate.forget_failure();
+        assert!(gate.enter(now + Duration::from_secs(5)).is_ok());
+    }
 
     #[test]
     fn a_run_on_a_mac_is_listed_with_what_it_holds() {

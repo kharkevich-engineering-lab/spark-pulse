@@ -30,6 +30,14 @@ use crate::proto::{BundleInstalled, InstallBundle};
 
 const UNIT: &str = "spark-pulse-agent.service";
 
+/// The symlink the unit runs through.
+const CURRENT: &str = "current";
+
+/// How long the new binary's `--version` may take. It prints one line; one that
+/// does not is wedged (a wrong dynamic loader, a missing library on a network
+/// mount), and an unbounded wait would hold the update and its worker.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// How long a `systemctl cat` probe (used to find the unit's scope) may run.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -67,10 +75,246 @@ fn install_root() -> Result<PathBuf, OpError> {
     Ok(root)
 }
 
+/// Atomically make `<root>/current` name `dir`, and flush the link.
+fn repoint_current(root: &Path, dir: &str) -> std::io::Result<()> {
+    let link_tmp = root.join(".current.new");
+    let _ = std::fs::remove_file(&link_tmp);
+    std::os::unix::fs::symlink(dir, &link_tmp)?;
+    std::fs::rename(&link_tmp, root.join(CURRENT))?;
+    sync_path(root)
+}
+
+fn sync_path(path: &Path) -> std::io::Result<()> {
+    std::fs::File::open(path)?.sync_all()
+}
+
+/// Flush every file and directory under `dir`.
+fn sync_tree(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            sync_tree(&entry.path())?;
+        } else if kind.is_file() {
+            sync_path(&entry.path())?;
+        }
+    }
+    sync_path(dir)
+}
+
+// ── A new version is on trial until it is welcomed ──────────────────────────
+
+/// Where an unconfirmed update is recorded, beside `current`.
+const PENDING: &str = ".update-pending";
+
+/// How many starts an unconfirmed version gets. The unit restarts a crashing
+/// agent every few seconds, so a version that cannot run reaches the limit in
+/// under a minute; one that runs and only cannot reach the control plane does
+/// not restart at all and is never counted.
+pub const MAX_UNCONFIRMED_STARTS: u32 = 3;
+
+/// The update that has not been confirmed: what was installed, what it
+/// replaced, and how many times the new one has started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pending {
+    new: String,
+    previous: String,
+    starts: u32,
+}
+
+impl Pending {
+    fn render(&self) -> String {
+        format!(
+            "new={}\nprevious={}\nstarts={}\n",
+            self.new, self.previous, self.starts
+        )
+    }
+
+    fn parse(text: &str) -> Option<Pending> {
+        let field = |key: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(key).and_then(|v| v.strip_prefix('=')))
+                .map(|v| v.trim().to_string())
+        };
+        let safe = |name: &String| {
+            !name.is_empty() && !name.contains('/') && !name.starts_with('.') && name != CURRENT
+        };
+        let new = field("new").filter(safe)?;
+        let previous = field("previous").filter(safe)?;
+        Some(Pending {
+            new,
+            previous,
+            starts: field("starts")?.parse().ok()?,
+        })
+    }
+}
+
+fn record_pending(root: &Path, new: &str, previous: &str) -> std::io::Result<()> {
+    write_pending(
+        root,
+        &Pending {
+            new: new.to_string(),
+            previous: previous.to_string(),
+            starts: 0,
+        },
+    )
+}
+
+fn write_pending(root: &Path, pending: &Pending) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = root.join(".update-pending.new");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(pending.render().as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&tmp, root.join(PENDING))?;
+    sync_path(root)
+}
+
+fn read_pending(root: &Path) -> Option<Pending> {
+    Pending::parse(&std::fs::read_to_string(root.join(PENDING)).ok()?)
+}
+
+/// What a start of an agent that finds an update on trial does about it.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Nothing is on trial, or it is not this process's to judge.
+    Nothing,
+    /// The record is stale (`current` names something else): remove it.
+    Forget,
+    /// Another start of the version on trial: count it.
+    Count(Pending),
+    /// It has had its starts: return to the version it replaced.
+    RollBack(Pending),
+}
+
+/// Pure: the decision from the record, the version directory this process runs
+/// from and the one `current` names.
+fn judge(pending: Option<Pending>, running: &str, current: Option<&str>) -> Verdict {
+    let Some(pending) = pending else {
+        return Verdict::Nothing;
+    };
+    if current != Some(pending.new.as_str()) {
+        return Verdict::Forget;
+    }
+    if running != pending.new {
+        return Verdict::Nothing;
+    }
+    if pending.starts >= MAX_UNCONFIRMED_STARTS {
+        Verdict::RollBack(pending)
+    } else {
+        Verdict::Count(Pending {
+            starts: pending.starts + 1,
+            ..pending
+        })
+    }
+}
+
+/// The version directory this process runs from, and the install root.
+fn running_version() -> Option<(PathBuf, String)> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let dir = exe.parent()?.parent()?;
+    let name = dir.file_name()?.to_string_lossy().into_owned();
+    Some((dir.parent()?.to_path_buf(), name))
+}
+
+fn current_target(root: &Path) -> Option<String> {
+    std::fs::read_link(root.join(CURRENT))
+        .ok()?
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+}
+
+/// Called first thing at a start of the agent proper. `true` means this
+/// version has run out of starts and `current` now names the one before it:
+/// the caller must exit with a failure so the unit starts that one.
+pub fn rollback_if_unconfirmed() -> bool {
+    let Some((root, running)) = running_version() else {
+        return false;
+    };
+    rollback_in(&root, &running)
+}
+
+fn rollback_in(root: &Path, running: &str) -> bool {
+    let current = current_target(root);
+    match judge(read_pending(root), running, current.as_deref()) {
+        Verdict::Nothing => false,
+        Verdict::Forget => {
+            let _ = std::fs::remove_file(root.join(PENDING));
+            false
+        }
+        Verdict::Count(pending) => {
+            if let Err(error) = write_pending(root, &pending) {
+                tracing::warn!(%error, "could not count this start of an unconfirmed update");
+            }
+            false
+        }
+        Verdict::RollBack(pending) => rollback(root, &pending),
+    }
+}
+
+fn rollback(root: &Path, pending: &Pending) -> bool {
+    let binary = root.join(&pending.previous).join("bin/spark-pulse-agent");
+    if !binary.is_file() {
+        tracing::error!(
+            version = %pending.new,
+            previous = %pending.previous,
+            "the update never started cleanly and the version before it is gone; staying on it"
+        );
+        let _ = std::fs::remove_file(root.join(PENDING));
+        return false;
+    }
+    match repoint_current(root, &pending.previous) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(root.join(PENDING));
+            tracing::error!(
+                version = %pending.new,
+                previous = %pending.previous,
+                "the new agent version did not come up cleanly {MAX_UNCONFIRMED_STARTS} times; \
+                 `current` is back on the version it replaced"
+            );
+            true
+        }
+        Err(error) => {
+            tracing::error!(%error, "could not return to the previous agent version");
+            false
+        }
+    }
+}
+
+/// This process is on trial and cannot start for want of a configuration the
+/// version before it accepted (a refusal that systemd would not restart): go
+/// back now rather than stay down. Same contract as [`rollback_if_unconfirmed`].
+pub fn rollback_now_if_unconfirmed() -> bool {
+    let Some((root, running)) = running_version() else {
+        return false;
+    };
+    let Some(pending) = read_pending(&root) else {
+        return false;
+    };
+    if pending.new != running || current_target(&root).as_deref() != Some(running.as_str()) {
+        return false;
+    }
+    rollback(&root, &pending)
+}
+
+/// The first `Welcome` of this version: the update is confirmed.
+pub fn confirm() {
+    let Some((root, running)) = running_version() else {
+        return;
+    };
+    if read_pending(&root).is_some_and(|p| p.new == running) {
+        let _ = std::fs::remove_file(root.join(PENDING));
+        tracing::info!(version = %running, "the update is confirmed: the control plane welcomed it");
+    }
+}
+
 pub fn install(request: &InstallBundle) -> Result<BundleInstalled, OpError> {
+    // `current` is the link itself: a directory of that name would be created
+    // under it and the "switch" would then replace the link with itself.
     if request.dir_name.is_empty()
         || request.dir_name.contains('/')
         || request.dir_name.starts_with('.')
+        || request.dir_name == CURRENT
     {
         return Err(err(format!(
             "unsafe bundle dir name {:?}",
@@ -111,11 +355,17 @@ pub fn install(request: &InstallBundle) -> Result<BundleInstalled, OpError> {
     // bundle for the wrong architecture would otherwise brick the node on the
     // next restart, with no agent left to fix it.
     let binary = target.join("bin/spark-pulse-agent");
-    let versioned = Command::new(&binary)
-        .arg("--version")
-        .output()
+    let mut version = Command::new(&binary);
+    version.arg("--version");
+    let versioned = bounded::run(version, VERSION_TIMEOUT)
         .map_err(|e| err(format!("the new binary does not run: {e}")))?;
-    if !versioned.status.success() {
+    if versioned.timed_out() {
+        return Err(err(format!(
+            "the new binary did not answer --version within {}s; not switching to it",
+            VERSION_TIMEOUT.as_secs()
+        )));
+    }
+    if !versioned.status.is_some_and(|s| s.success()) {
         return Err(err(
             "the new binary did not answer --version; not switching to it",
         ));
@@ -159,13 +409,23 @@ pub fn install(request: &InstallBundle) -> Result<BundleInstalled, OpError> {
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
 
+    // What the switch points at must be on disk before it is the thing the
+    // next boot runs: a power cut between a renamed link and unwritten data
+    // would leave `current` naming a binary that is not there.
+    sync_tree(&target).map_err(|e| err(format!("could not flush the new version to disk: {e}")))?;
+
+    // The new version is on trial until it has been welcomed: written before
+    // the switch, so a version that never gets as far as saying so is found
+    // out by its own next start and returned to `previous`.
+    if let Some(previous) = previous.as_deref().filter(|p| *p != request.dir_name) {
+        if let Err(error) = record_pending(&root, &request.dir_name, previous) {
+            tracing::warn!(%error, "could not record the update as unconfirmed; it has no rollback");
+        }
+    }
+
     // Repoint `current` atomically: write a new symlink to a temp name and
     // rename it over the old one, so a crash never leaves `current` dangling.
-    let link_tmp = root.join(".current.new");
-    let _ = std::fs::remove_file(&link_tmp);
-    std::os::unix::fs::symlink(&request.dir_name, &link_tmp)
-        .map_err(|e| err(format!("could not stage the current symlink: {e}")))?;
-    std::fs::rename(&link_tmp, root.join("current"))
+    repoint_current(&root, &request.dir_name)
         .map_err(|e| err(format!("could not repoint current: {e}")))?;
 
     // Old version directories otherwise accumulate forever, one per update.
@@ -640,6 +900,7 @@ fn prune_old_versions(root: &Path, keep_new: &str, keep_prev: Option<&str>) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use super::{extract_bundle, install, prune_old_versions, stage_helper, validate_tar_members};
     use crate::proto::InstallBundle;
     use sha2::{Digest, Sha256};
@@ -663,6 +924,125 @@ mod tests {
         header.set_cksum();
         builder.append(&header, &data[..]).unwrap();
         builder.into_inner().unwrap().finish().unwrap();
+    }
+
+    #[test]
+    fn a_bundle_cannot_be_named_after_the_link() {
+        for name in ["current", ".hidden", "a/b", ""] {
+            let request = InstallBundle {
+                dir_name: name.to_string(),
+                ..Default::default()
+            };
+            let error = install(&request).unwrap_err();
+            assert!(error.message.contains("unsafe bundle dir name"), "{name}");
+        }
+    }
+
+    fn on_trial(starts: u32) -> Pending {
+        Pending {
+            new: "1.4.0".into(),
+            previous: "1.3.0".into(),
+            starts,
+        }
+    }
+
+    #[test]
+    fn an_unconfirmed_version_is_counted_and_then_judged_by_its_own_starts() {
+        assert_eq!(judge(None, "1.4.0", Some("1.4.0")), Verdict::Nothing);
+        // Counted on each of its first starts.
+        assert_eq!(
+            judge(Some(on_trial(0)), "1.4.0", Some("1.4.0")),
+            Verdict::Count(on_trial(1))
+        );
+        assert_eq!(
+            judge(Some(on_trial(2)), "1.4.0", Some("1.4.0")),
+            Verdict::Count(on_trial(3))
+        );
+        // Out of starts: back to the one before.
+        assert_eq!(
+            judge(
+                Some(on_trial(MAX_UNCONFIRMED_STARTS)),
+                "1.4.0",
+                Some("1.4.0")
+            ),
+            Verdict::RollBack(on_trial(MAX_UNCONFIRMED_STARTS))
+        );
+        // `current` names something else (a manual switch, a rollback already
+        // done): the record is stale. A process that is not the version on
+        // trial does not judge it.
+        assert_eq!(
+            judge(Some(on_trial(1)), "1.4.0", Some("1.3.0")),
+            Verdict::Forget
+        );
+        assert_eq!(
+            judge(Some(on_trial(1)), "1.3.0", Some("1.4.0")),
+            Verdict::Nothing
+        );
+    }
+
+    #[test]
+    fn the_record_round_trips_and_refuses_unsafe_names() {
+        let pending = on_trial(2);
+        assert_eq!(Pending::parse(&pending.render()), Some(pending));
+        assert_eq!(Pending::parse("new=../x\nprevious=1.3.0\nstarts=1\n"), None);
+        assert_eq!(
+            Pending::parse("new=current\nprevious=1.3.0\nstarts=1\n"),
+            None
+        );
+        assert_eq!(
+            Pending::parse("new=1.4.0\nprevious=1.3.0\nstarts=x\n"),
+            None
+        );
+    }
+
+    fn install_layout(root: &Path) {
+        for version in ["1.3.0", "1.4.0"] {
+            let bin = root.join(version).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join("spark-pulse-agent"), b"#!/bin/sh\n").unwrap();
+        }
+        std::os::unix::fs::symlink("1.4.0", root.join("current")).unwrap();
+        record_pending(root, "1.4.0", "1.3.0").unwrap();
+    }
+
+    #[test]
+    fn a_version_that_never_comes_up_is_put_back_after_its_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install_layout(root);
+        for _ in 0..MAX_UNCONFIRMED_STARTS {
+            assert!(!rollback_in(root, "1.4.0"), "still on trial");
+        }
+        assert_eq!(current_target(root).as_deref(), Some("1.4.0"));
+        assert!(rollback_in(root, "1.4.0"), "out of starts");
+        assert_eq!(current_target(root).as_deref(), Some("1.3.0"));
+        assert!(!root.join(PENDING).exists(), "the trial is over");
+        // The version it went back to starts as normal.
+        assert!(!rollback_in(root, "1.3.0"));
+    }
+
+    #[test]
+    fn a_confirmed_version_is_never_rolled_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install_layout(root);
+        assert!(!rollback_in(root, "1.4.0"));
+        // What `confirm` does once welcomed.
+        std::fs::remove_file(root.join(PENDING)).unwrap();
+        for _ in 0..10 {
+            assert!(!rollback_in(root, "1.4.0"));
+        }
+        assert_eq!(current_target(root).as_deref(), Some("1.4.0"));
+    }
+
+    #[test]
+    fn a_rollback_with_no_binary_to_return_to_stays_put_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install_layout(root);
+        std::fs::remove_dir_all(root.join("1.3.0")).unwrap();
+        assert!(!rollback(root, &on_trial(3)));
+        assert_eq!(current_target(root).as_deref(), Some("1.4.0"));
     }
 
     #[test]

@@ -411,20 +411,17 @@ pub async fn exec_in_container(
         .start_exec(&created.id, None)
         .await
         .map_err(OpError::from_docker)?;
-    let (mut stdout, mut stderr) = (String::new(), String::new());
+    let (mut stdout, mut stderr) = (Tail::new(MAX_OUTPUT_BYTES), Tail::new(MAX_OUTPUT_BYTES));
     if let bollard::exec::StartExecResults::Attached { mut output, .. } = started {
         while let Some(chunk) = output.next().await {
             match chunk.map_err(OpError::from_docker)? {
-                bollard::container::LogOutput::StdOut { message } => {
-                    stdout.push_str(&String::from_utf8_lossy(&message))
-                }
-                bollard::container::LogOutput::StdErr { message } => {
-                    stderr.push_str(&String::from_utf8_lossy(&message))
-                }
-                other => stdout.push_str(&String::from_utf8_lossy(&other.into_bytes())),
+                bollard::container::LogOutput::StdOut { message } => stdout.push(&message),
+                bollard::container::LogOutput::StdErr { message } => stderr.push(&message),
+                other => stdout.push(&other.into_bytes()),
             }
         }
     }
+    let (stdout, stderr) = (stdout.finish(), stderr.finish());
     // Inspecting *after* draining: the exit code is only final once the
     // process has finished writing, and reading it early reports 0 for a
     // command that is about to fail.
@@ -528,10 +525,10 @@ pub async fn get_logs(docker: &Docker, name: &str, tail: Option<i32>) -> DockerR
         .tail(&tail.unwrap_or(200).to_string())
         .build();
     let mut stream = docker.logs(name, Some(options));
-    let mut out = String::new();
+    let mut out = Tail::new(MAX_OUTPUT_BYTES);
     while let Some(chunk) = stream.next().await {
         match chunk {
-            Ok(line) => out.push_str(&String::from_utf8_lossy(&line.into_bytes())),
+            Ok(line) => out.push(&line.into_bytes()),
             // A missing container is a *string*, not an error, because every
             // caller displays this and a 404 dump helps nobody.
             Err(error) if is_not_found(&error) => {
@@ -540,7 +537,63 @@ pub async fn get_logs(docker: &Docker, name: &str, tail: Option<i32>) -> DockerR
             Err(error) => return Err(OpError::from_docker(error)),
         }
     }
-    Ok(out)
+    Ok(out.finish())
+}
+
+/// The most of one output stream (an exec's stdout or stderr, a container's
+/// logs) kept and sent: a command that prints without end must not grow the
+/// agent without bound, or turn into a result past the protocol's message size
+/// (which ends the whole session and cancels everything else on it).
+pub const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+
+/// The last `cap` bytes of a stream, and how many came before them. The end is
+/// kept because it is where a command says why it stopped.
+pub struct Tail {
+    kept: Vec<u8>,
+    cap: usize,
+    dropped: u64,
+}
+
+impl Tail {
+    pub fn new(cap: usize) -> Self {
+        Tail {
+            kept: Vec::new(),
+            cap,
+            dropped: 0,
+        }
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.kept.extend_from_slice(bytes);
+        // Trimmed only once it holds twice the cap, so a long stream costs one
+        // move per `cap` bytes rather than one per chunk.
+        if self.kept.len() > self.cap.saturating_mul(2) {
+            self.trim();
+        }
+    }
+
+    fn trim(&mut self) {
+        if self.kept.len() > self.cap {
+            let excess = self.kept.len() - self.cap;
+            self.kept.drain(..excess);
+            self.dropped += excess as u64;
+        }
+    }
+
+    /// The kept text, led by a line that says what was cut when anything was.
+    pub fn finish(mut self) -> String {
+        self.trim();
+        let text = String::from_utf8_lossy(&self.kept).into_owned();
+        if self.dropped == 0 {
+            text
+        } else {
+            format!(
+                "[output truncated: the first {} bytes were dropped, the last {} follow]\n{text}",
+                self.dropped,
+                self.kept.len()
+            )
+        }
+    }
 }
 
 /// Every spark-pulse managed container, filtered by label.
@@ -654,6 +707,27 @@ pub fn is_not_found(error: &bollard::errors::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unbounded_stream_keeps_its_tail_and_says_what_it_dropped() {
+        let mut tail = Tail::new(10);
+        for chunk in ["0123456789", "abcdef", "GHIJKLMNOPQRSTUVWXYZ"] {
+            tail.push(chunk.as_bytes());
+        }
+        let text = tail.finish();
+        assert!(text.ends_with("QRSTUVWXYZ"), "{text}");
+        assert!(text.starts_with("[output truncated: the first 26 bytes were dropped"));
+        assert!(!text.contains("abcdef"));
+        // Under the cap nothing is added.
+        let mut small = Tail::new(10);
+        small.push(b"ok\n");
+        assert_eq!(small.finish(), "ok\n");
+        // A cut inside a character does not fail.
+        let mut cut = Tail::new(3);
+        cut.push("aé".as_bytes());
+        cut.push("éé".as_bytes());
+        assert!(cut.finish().contains("truncated"));
+    }
+
     use super::*;
     use crate::proto::{Cmd, RunContainer};
 
