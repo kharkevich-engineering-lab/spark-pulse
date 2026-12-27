@@ -599,7 +599,7 @@ export default function DeployOptions({
     void loadEngines();
     void loadModels();
     // read once when the options mount
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the loaders only set state and are new every render
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the loaders only set state; the read is for mount
   }, []);
 
   // The registry is read again each time the options open: a node switched
@@ -607,7 +607,7 @@ export default function DeployOptions({
   useEffect(() => {
     void loadNodes();
     // read again when the options open
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the loader only sets state and is new every render
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- loadNodes only sets state; the read follows `open`
   }, [open]);
   // With no node list at all there is nothing to pick from, which the form
   // would otherwise draw as a cluster of one.
@@ -619,12 +619,12 @@ export default function DeployOptions({
     const timer = setInterval(() => void loadNodes(true), NODES_RETRY_MS);
     return () => clearInterval(timer);
     // loadNodes only sets state
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- loadNodes is new every render; the timer follows nodesUnreadable alone
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the timer follows nodesUnreadable alone
   }, [nodesUnreadable]);
   useEffect(() => {
     onNodesUnreadable?.(nodesUnreadable);
     return () => onNodesUnreadable?.(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the parent's callback is told when the state changes, not when it is redefined
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the callback is told when the flag changes, not when its identity does
   }, [nodesUnreadable]);
 
   // Control-only is what the configuration says, not what the node list lacks:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import builtins
 import importlib
+import sys
 
 
 def test_a_missing_llama_benchy_is_reported_with_the_install_command(monkeypatch):
@@ -25,7 +26,7 @@ def test_a_missing_llama_benchy_is_reported_with_the_install_command(monkeypatch
     assert status == {
         "available": False,
         "reason": "llama-benchy is not installed on the control plane",
-        "install": "pip install 'spark-pulse[benchmarking]'",
+        "install": f"{sys.executable} -m pip install 'spark-pulse[benchmarking]'",
     }
 
 

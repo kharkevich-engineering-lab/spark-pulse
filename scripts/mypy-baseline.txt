@@ -65,8 +65,6 @@ spark_pulse/mcp_tasks.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attri
 spark_pulse/mcp_tasks.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
 spark_pulse/mock/agent_node.py: [assignment] Incompatible types in assignment (expression has type "CommandResult | None", variable has type "CommandResult")
 spark_pulse/mock/agent_node.py: [union-attr] Item "None" of "Welcome | None" has no attribute "endpoints"
-spark_pulse/mock/benchmarking.py: [assignment] Incompatible types in assignment (expression has type "str", variable has type "dict[Any, Any] | None")
-spark_pulse/mock/benchmarking.py: [index] Invalid index type "dict[Any, Any] | None" for "dict[str, dict[Any, Any]]"; expected type "str"
 spark_pulse/mock/bootstrap_node.py: [arg-type] Argument 1 to "_stop_unit" has incompatible type "UnitState | None"; expected "UnitState"
 spark_pulse/mock/bootstrap_node.py: [attr-defined] "SimulatedNode" has no attribute "_last_agent_session"
 spark_pulse/mock/bootstrap_node.py: [attr-defined] "SimulatedNode" has no attribute "_last_agent_session"
@@ -140,10 +138,7 @@ spark_pulse/tools/agent_update.py: [arg-type] Argument 1 to "service_for" has in
 spark_pulse/tools/agent_update.py: [assignment] Incompatible types in assignment (expression has type "Node", variable has type "str")
 spark_pulse/tools/backends/docker/narrowing.py: [arg-type] Argument 1 to "set" has incompatible type "list[str] | None"; expected "Iterable[str]"
 spark_pulse/tools/benchmarking.py: [arg-type] Argument 1 to "round" has incompatible type "float | None"; expected "_SupportsRound2[float]"
-spark_pulse/tools/benchmarking.py: [arg-type] Argument 1 to "sum" has incompatible type "list[Any | float | None]"; expected "Iterable[bool]"
 spark_pulse/tools/benchmarking.py: [assignment] Incompatible types in assignment (expression has type "_BenchmarkRow | None", variable has type "_BenchmarkRow")
-spark_pulse/tools/benchmarking.py: [assignment] Incompatible types in assignment (expression has type "str", variable has type "dict[Any, Any] | None")
-spark_pulse/tools/benchmarking.py: [index] Invalid index type "dict[Any, Any] | None" for "dict[str, dict[Any, Any]]"; expected type "str"
 spark_pulse/tools/benchmarking.py: [var-annotated] Need type annotation for "said"
 spark_pulse/tools/custom_files.py: [var-annotated] Need type annotation for "mods" (hint: "mods: list[<type>] = ...")
 spark_pulse/tools/custom_files.py: [var-annotated] Need type annotation for "recipes" (hint: "recipes: list[<type>] = ...")

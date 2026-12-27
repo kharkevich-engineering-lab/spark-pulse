@@ -39,6 +39,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_the_product_argv_runs_llama_benchy_and_its_report_is_read(tmp_path):
+    from spark_pulse.tools.benchmark_figures import headline
     from spark_pulse.tools.benchmarking import _benchy_command, _summarize_benchy
 
     server, base_url = openai_stub.serve()
@@ -69,15 +70,15 @@ def test_the_product_argv_runs_llama_benchy_and_its_report_is_read(tmp_path):
 
     assert summary["tool"] == "llama-benchy"
     assert summary["model"] == openai_stub.MODEL
-    assert summary["throughput"] and summary["throughput"] > 0, (
-        summary["tests"],
-        done.stdout[-1500:],
-    )
     # Not asserted: against a stub that answers instantly, llama-benchy has no
     # time to divide a prefill rate by and may report none, or a huge one.
-    assert summary["ttft_ms"] is not None
-    assert summary["latency_ms"] is not None
+    assert summary["raw"]["latency_ms"] is not None
     (test,) = summary["tests"]
+    assert test["tg_tps"] and test["tg_tps"] > 0, (test, done.stdout[-1500:])
+    assert test["ttft_ms"] is not None
+    # The figure the page leads with is read off this very report.
+    found = headline(summary)
+    assert found and found["value"] == pytest.approx(test["tg_tps"], rel=0.01)
     assert (test["concurrency"], test["prompt_size"], test["response_size"]) == (
         1,
         32,

@@ -13,6 +13,9 @@ const RecipesPage = lazyPage(() => import("@/pages/RecipesPage"));
 const ModsPage = lazyPage(() => import("@/pages/ModsPage"));
 const OverviewPage = lazyPage(() => import("@/pages/OverviewPage"));
 const RunsPage = lazyPage(() => import("@/pages/RunsPage"));
+const BenchmarksPage = lazyPage(() => import("@/pages/BenchmarksPage"));
+const BenchmarkDetailPage = lazyPage(() => import("@/pages/BenchmarkDetailPage"));
+const BenchmarkComparePage = lazyPage(() => import("@/pages/BenchmarkComparePage"));
 const EnginesPage = lazyPage(() => import("@/pages/EnginesPage"));
 const ModelsPage = lazyPage(() => import("@/pages/ModelsPage"));
 const SettingsPage = lazyPage(() => import("@/pages/SettingsPage"));
@@ -22,26 +25,18 @@ const FleetPage = lazyPage(() => import("@/pages/FleetPage"));
 const RunDetailPage = lazyPage(() => import("@/pages/RunDetailPage"));
 const NodeDetailPage = lazyPage(() => import("@/pages/NodeDetailPage"));
 
-/** `/benchmarking` is Runs, opened on its Benchmarks tab.
+/** The Benchmarks pages, which exist only while the feature is on.
  *
- * The page it used to render is that tab now. The route is kept because
- * bookmarks, the MCP tools and the docs all name it — and because a benchmark
- * is something you do to a run, so the two were never separate destinations.
- * With the feature off there is no tab to open, and the route goes home. */
-function BenchmarkingRoute() {
+ * With the feature off there is nothing to list and the launcher refuses, so
+ * the route goes home. The wait for the config matters: `/api/config` arrives
+ * a tick after the first render, so deciding on a null config sent *every*
+ * direct navigation home — a bookmark, a link in the docs, the URL the MCP
+ * tools hand back. Nothing renders while the question is open, which is not
+ * the same as answering it no. */
+function BenchmarkingRoute({ children }: { children: React.ReactNode }) {
   const { config, configLoaded } = useConfig();
-  // Wait for the answer rather than assume one. `/api/config` arrives a tick
-  // after the first render, so deciding on a null config sent *every* direct
-  // navigation home — a bookmark, a link in the docs, the URL the MCP tools
-  // hand back — and the route only ever worked when it was reached from
-  // inside the app. Nothing renders while the question is open, which is not
-  // the same as answering it no.
   if (!configLoaded) return null;
-  return config?.benchmarking_enabled ? (
-    <RunsPage initialTab="benchmarks" />
-  ) : (
-    <Navigate to="/" replace />
-  );
+  return config?.benchmarking_enabled ? <>{children}</> : <Navigate to="/" replace />;
 }
 
 /** The application's pages, as data.
@@ -64,7 +59,11 @@ const PAGES: { path: string; element: React.ReactNode }[] = [
   { path: "/jobs/:id", element: <RunDetailPage /> },
   { path: "/cluster", element: <FleetPage /> },
   { path: "/cluster/:id", element: <NodeDetailPage /> },
-  { path: "/benchmarking", element: <BenchmarkingRoute /> },
+  // A benchmark is a page of its own, and so is a comparison of several. The
+  // fixed `compare` outranks the `:id` beside it.
+  { path: "/benchmarking", element: <BenchmarkingRoute><BenchmarksPage /></BenchmarkingRoute> },
+  { path: "/benchmarking/compare", element: <BenchmarkingRoute><BenchmarkComparePage /></BenchmarkingRoute> },
+  { path: "/benchmarking/:id", element: <BenchmarkingRoute><BenchmarkDetailPage /></BenchmarkingRoute> },
   // Monitoring is a tab of Fleet; the route deep-links to it.
   { path: "/monitoring", element: <FleetPage /> },
   // Four addresses, one page. Library is tabbed, and each tab keeps the

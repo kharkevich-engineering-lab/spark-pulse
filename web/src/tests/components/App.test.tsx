@@ -41,9 +41,10 @@ vi.mock("@/components/Layout", () => ({
 vi.mock("@/pages/RecipesPage", () => ({ default: () => <div>recipes page</div> }));
 vi.mock("@/pages/ModsPage", () => ({ default: () => <div>mods page</div> }));
 vi.mock("@/pages/OverviewPage", () => ({ default: () => <div>overview page</div> }));
-vi.mock("@/pages/RunsPage", () => ({
-  default: ({ initialTab }: { initialTab?: string }) => <div>runs page {initialTab ?? "live"}</div>,
-}));
+vi.mock("@/pages/RunsPage", () => ({ default: () => <div>runs page</div> }));
+vi.mock("@/pages/BenchmarksPage", () => ({ default: () => <div>benchmarks page</div> }));
+vi.mock("@/pages/BenchmarkDetailPage", () => ({ default: () => <div>benchmark detail page</div> }));
+vi.mock("@/pages/BenchmarkComparePage", () => ({ default: () => <div>benchmark compare page</div> }));
 vi.mock("@/pages/FleetPage", () => ({ default: () => <div>fleet page</div> }));
 // One page under four addresses: Library is tabbed, and each tab kept the
 // route it had when it was a page of its own.
@@ -61,7 +62,7 @@ const ROUTES: [string, string][] = [
   ["/", "overview page"],
   ["/recipes", "recipes page"],
   ["/mods", "mods page"],
-  ["/jobs", "runs page live"],
+  ["/jobs", "runs page"],
   ["/cluster", "fleet page"],
   // Monitoring is a tab of Fleet, so the route renders the same page.
   ["/monitoring", "fleet page"],
@@ -124,14 +125,27 @@ describe("App routing", () => {
     renderAt("/benchmarking");
 
     await waitFor(() => expect(screen.getByText("overview page")).toBeInTheDocument());
-    expect(screen.queryByText("runs page benchmarks")).toBeNull();
+    expect(screen.queryByText("benchmarks page")).toBeNull();
   });
 
-  it("routes to /benchmarking once the backend enables it", async () => {
-    config = { ...config!, benchmarking_enabled: true };
-    renderAt("/benchmarking");
+  it("sends a benchmark's own page home too while the feature is off", async () => {
+    renderAt("/benchmarking/b1");
 
-    expect(await screen.findByText("runs page benchmarks")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("overview page")).toBeInTheDocument());
+    expect(screen.queryByText("benchmark detail page")).toBeNull();
+  });
+
+  /** Benchmarks are a page of their own, not a pill of Runs. */
+  it.each([
+    ["/benchmarking", "benchmarks page"],
+    ["/benchmarking/b1", "benchmark detail page"],
+    // `compare` is a fixed address and outranks the id beside it.
+    ["/benchmarking/compare?ids=a,b", "benchmark compare page"],
+  ])("routes %s once the backend enables it", async (path, content) => {
+    config = { ...config!, benchmarking_enabled: true };
+    renderAt(path);
+
+    expect(await screen.findByText(content)).toBeInTheDocument();
   });
 
   /** Config arrives a tick after the first render. The gate stays shut while
@@ -143,7 +157,7 @@ describe("App routing", () => {
     renderAt("/benchmarking");
 
     await waitFor(() => expect(screen.getByTestId("shell")).toBeInTheDocument());
-    expect(screen.queryByText("runs page benchmarks")).toBeNull();
+    expect(screen.queryByText("benchmarks page")).toBeNull();
     expect(screen.queryByText("overview page")).toBeNull();
   });
 });
