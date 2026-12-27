@@ -217,6 +217,14 @@ pub fn collect(include: &[String]) -> NodeStats {
         (None, HashMap::new())
     };
 
+    let load = wants(include, "load");
+    // Read only with `load`, and only when asked for: the first read of a fresh
+    // agent has nothing to compare with and says so by saying nothing.
+    let cpu = if load {
+        super::cpu::read()
+    } else {
+        super::cpu::Use::default()
+    };
     let (disks, cpu_count, load_average_1m) = (
         if wants(include, "disks") {
             disks()
@@ -228,14 +236,20 @@ pub fn collect(include: &[String]) -> NodeStats {
         } else {
             0
         },
-        if wants(include, "load") {
-            load_average().unwrap_or(0.0)
-        } else {
-            0.0
-        },
+        // Absent when unread or not asked for, never 0.
+        if load { load_average() } else { None },
     );
 
+    // With the GPUs: the hottest sensor beside the GPU's own temperature.
+    let hottest = if wants(include, "gpus") {
+        super::thermal::read()
+    } else {
+        None
+    };
+
     NodeStats {
+        hottest_sensor_name: hottest.as_ref().map(|h| h.name.clone()).unwrap_or_default(),
+        hottest_sensor_celsius: hottest.map(|h| h.celsius),
         gpu_source,
         gpu_source_detail,
         gpus,
@@ -245,6 +259,8 @@ pub fn collect(include: &[String]) -> NodeStats {
         processes,
         cpu_count,
         load_average_1m,
+        cpu_percent: cpu.total_percent,
+        cpu_busiest_core_percent: cpu.busiest_core_percent,
         pressure,
         vm_counters,
         unavailable,
@@ -1245,6 +1261,10 @@ mod tests {
         assert!(stats.memory.is_none() && stats.buddy.is_none());
         assert!(stats.disks.is_empty());
         assert_eq!(stats.cpu_count, 0);
+        // Not asked for is not 0: the load and the CPU use are absent.
+        assert!(stats.load_average_1m.is_none());
+        assert!(stats.hottest_sensor_celsius.is_none() && stats.hottest_sensor_name.is_empty());
+        assert!(stats.cpu_percent.is_none() && stats.cpu_busiest_core_percent.is_none());
         assert!(!stats.unavailable.iter().any(|u| u.starts_with("GPUs")));
     }
 

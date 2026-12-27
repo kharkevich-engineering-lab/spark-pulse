@@ -115,7 +115,7 @@ describe("NodeGpu", () => {
 
   it("still shows a fault on a GPU with no rows", () => {
     render(<NodeGpu stats={stats({ gpu: [gpu({ throttle_faults: ["thermal"] })] })} />);
-    expect(screen.getByTestId("gpu-throttle-chip")).toHaveTextContent("Thermal");
+    expect(screen.getByTestId("gpu-throttle-chip")).toHaveTextContent("Slowed down by heat");
   });
 
   it("ignores a fault name it does not know, inherited keys included", () => {
@@ -163,7 +163,7 @@ describe("NodeGpu", () => {
       />,
     );
     const chips = screen.getAllByTestId("gpu-throttle-chip");
-    expect(chips.map((c) => c.textContent)).toEqual(["Power cap", "Thermal"]);
+    expect(chips.map((c) => c.textContent)).toEqual(["Held at the power limit", "Slowed down by heat"]);
     rerender(<NodeGpu stats={stats({ gpu: [{ ...GB10, throttle_reasons: ["idle"], throttle_faults: [] }] })} />);
     expect(screen.queryAllByTestId("gpu-throttle-chip")).toHaveLength(0);
     expect(screen.queryByText(/idle/i)).toBeNull();
@@ -191,7 +191,7 @@ describe("gpuThrottleFindings", () => {
       {
         code: "gpu-throttled-0",
         severity: "warning",
-        summary: "NVIDIA GB10 #0 is throttled: Power cap, Power brake, Hardware slowdown.",
+        summary: "NVIDIA GB10 #0: Held at the power limit, Slowed down by the power brake, Slowed down by the hardware.",
         remedy: "",
         node_ids: ["n"],
       },
@@ -203,13 +203,13 @@ describe("gpuThrottleFindings", () => {
   it("reads holding at the power cap as information, not a warning", () => {
     const [cap] = gpuThrottleFindings(stats({ gpu: [{ ...GB10, throttle_faults: ["power_cap"] }] }), t);
     expect(cap.severity).toBe("info");
-    expect(cap.summary).toBe("NVIDIA GB10 is throttled: Power cap.");
+    expect(cap.summary).toBe("NVIDIA GB10: Held at the power limit.");
     const [hot] = gpuThrottleFindings(stats({ gpu: [{ ...GB10, throttle_faults: ["power_cap", "thermal"] }] }), t);
     expect(hot.severity).toBe("warning");
   });
 
   it("names a GPU with no name by its slot", () => {
     const [finding] = gpuThrottleFindings(stats({ gpu: [gpu({ name: "", throttle_faults: ["thermal"] })] }), t);
-    expect(finding.summary).toBe("GPU 0 is throttled: Thermal.");
+    expect(finding.summary).toBe("GPU 0: Slowed down by heat.");
   });
 });

@@ -24,6 +24,7 @@ pub mod cache;
 pub mod checks;
 pub mod containers;
 pub mod copy;
+pub mod cpu;
 pub mod download;
 pub mod fabric;
 pub mod gpu_sensor;
@@ -43,6 +44,7 @@ pub mod serve;
 pub mod snapshots;
 pub mod socket;
 pub mod stats;
+pub mod thermal;
 pub mod waiting;
 
 use std::collections::BTreeMap;

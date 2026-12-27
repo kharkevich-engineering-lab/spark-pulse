@@ -1780,6 +1780,7 @@
     "memoryUnknown": "Mémoire non signalée",
     "agentOutdated": "Agent obsolète",
     "gpu": "GPU",
+    "cpu": "CPU",
     "temp": "Temp.",
     "power": "Puissance",
     "liveRuns": "Exécutions actives",
@@ -1898,6 +1899,13 @@
     "runChecksAgain": "Relancer",
     "checksIdle": "Les vérifications se connectent au nœud. Lancez-les au besoin.",
     "noGpu": "Aucun GPU signalé.",
+    "cpu": "CPU",
+    "cpuBusiestCore": "cœur le plus chargé {percent} %",
+    "cpuUse": "Utilisation du CPU",
+    "cpuBusiestCoreSeries": "Cœur le plus chargé",
+    "cpuBoundNote": "Sur {node}, un cœur du CPU est presque à sa limite depuis une minute alors que le GPU est utilisé à moins de la moitié. Un travail qui tient sur un seul fil, comme l'ordonnancement ou la tokenisation, peut retenir le GPU.",
+    "hottestSensorValue": "capteur le plus chaud {celsius} °C",
+    "hottestSensor": "Capteur le plus chaud",
     "memoryShape": "Libre contigu",
     "memoryShapeDetail": "{contiguous} sur {free} en blocs de 2 Mio ou plus · le plus grand {largest}",
     "memoryShapeFragmented": "Fragmentée. Compactez-la avant la prochaine exécution.",
@@ -2113,12 +2121,12 @@
     "wiredLimitDefault": "Choisie par macOS",
     "whyNotNvml": "Pourquoi pas NVML",
     "whyNoClock": "Pourquoi la fréquence manque",
-    "finding": "{gpu} est bridé : {reasons}.",
+    "finding": "{gpu} : {reasons}.",
     "fault": {
-      "powerCap": "Limite de puissance",
-      "thermal": "Thermique",
-      "powerBrake": "Frein de puissance",
-      "hwSlowdown": "Ralentissement matériel"
+      "powerCap": "Tenu à la limite de puissance",
+      "thermal": "Ralenti par la chaleur",
+      "powerBrake": "Ralenti par le frein de puissance",
+      "hwSlowdown": "Ralenti par le matériel"
     }
   },
   "nodeEventSources": {

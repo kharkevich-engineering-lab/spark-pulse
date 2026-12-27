@@ -176,8 +176,8 @@ describe("NodeDetailPage", () => {
     renderAt("/cluster/peer");
 
     const finding = await screen.findByTestId("node-finding-peer");
-    expect(finding).toHaveTextContent("GB10 is throttled: Power cap.");
-    expect(screen.getByTestId("gpu-throttle-chip")).toHaveTextContent("Power cap");
+    expect(finding).toHaveTextContent("GB10: Held at the power limit.");
+    expect(screen.getByTestId("gpu-throttle-chip")).toHaveTextContent("Held at the power limit");
 
     const idle = stats();
     idle.gpu = [{ ...idle.gpu[0], throttle_reasons: ["idle"], throttle_faults: [] }];

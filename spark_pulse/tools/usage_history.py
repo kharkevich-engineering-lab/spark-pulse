@@ -45,7 +45,7 @@ SAMPLE_INTERVAL_SECONDS = 10.0
 RING_SIZE = 360
 
 #: The sections of ``GetNodeStats`` this sampler asks for.
-INCLUDE = ("gpus", "memory", "fabric")
+INCLUDE = ("gpus", "memory", "fabric", "load")
 
 MIB = 1024 * 1024
 
@@ -58,6 +58,12 @@ class UsageReading:
     #: Host memory in use and in all, in megabytes.
     memory_used: int | None = None
     memory_total: int | None = None
+    #: How busy the CPUs were since the last reading, in percent: all the cores
+    #: together, and the busiest one. ``None`` from an agent that does not say.
+    cpu: float | None = None
+    cpu_busiest_core: float | None = None
+    #: The hottest sensor of the node in degrees Celsius, beside the GPU's own.
+    hottest_sensor: float | None = None
     gpus: list[dict[str, Any]] = field(default_factory=list)
     #: The RoCE ports with a link, with their rates in Gbit/s. ``None`` from an
     #: agent that does not read them.
@@ -155,6 +161,13 @@ def reading_from(
         t=t,
         memory_used=used,
         memory_total=total,
+        cpu=tools.node_stats._percent(stats, "cpu_percent"),
+        cpu_busiest_core=tools.node_stats._percent(stats, "cpu_busiest_core_percent"),
+        hottest_sensor=(
+            round(stats.hottest_sensor_celsius, 1)
+            if stats.HasField("hottest_sensor_celsius")
+            else None
+        ),
         gpus=[_gpu(gpu) for gpu in stats.gpus],
         fabric=fabric,
         counters=counters,
@@ -211,7 +224,11 @@ class UsageSampler(host_signals.SignalSampler):
             issued, stats, previous, host_signals.GAP_FACTOR * self._interval
         )
         self._set_status(node_id, _unread(stats, reading))
-        if reading.memory_total is None and not (reading.gpus or reading.fabric):
+        if (
+            reading.memory_total is None
+            and reading.cpu is None
+            and not (reading.gpus or reading.fabric)
+        ):
             # It answered and had nothing to say: no point to draw.
             return None
         with self._lock:

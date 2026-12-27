@@ -118,10 +118,15 @@ export default function NodeCard({ stats, node, layout, usage, now = 0 }: NodeCa
         <p className="text-[12px] text-muted">{stats.error || t("overview.memoryUnknown")}</p>
       )}
 
-      <div className="grid grid-cols-3 gap-2">
+      <div className={cn("grid gap-2", stats.cpu_percent != null ? "grid-cols-4" : "grid-cols-3")}>
         <Stat label={t("overview.gpu")} value={gpu?.utilization != null ? `${gpu.utilization}%` : dash} />
         <Stat label={t("overview.temp")} value={gpu?.temperature != null ? `${gpu.temperature}°` : dash} />
         <Stat label={t("overview.power")} value={gpu?.power_draw != null ? `${Math.round(gpu.power_draw)} W` : dash} />
+        {stats.cpu_percent != null && (
+          <div title={stats.cpu_busiest_core_percent != null ? t("nodesPage.cpuBusiestCore", { percent: Math.round(stats.cpu_busiest_core_percent) }) : undefined}>
+            <Stat label={t("overview.cpu")} value={`${Math.round(stats.cpu_percent)}%`} />
+          </div>
+        )}
       </div>
 
       {line && line.samples.length >= DRAW_MIN_SAMPLES && <Sparkline compact series={line} />}

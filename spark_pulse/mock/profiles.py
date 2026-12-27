@@ -107,6 +107,12 @@ class NodeProfile:
     #: has no recording (#245 did not run on it), so its figures are plausible
     #: ones for an idle RTX 3060. ``gpu_source`` is what the agent reports.
     gpu_utilization_percent: float = 12.0
+    #: How busy the CPUs read: all together, and the busiest core.
+    cpu_percent: float = 6.0
+    cpu_busiest_core_percent: float = 31.0
+    #: The hottest sensor the node publishes (a GB10 reads its GPU well below it).
+    hottest_sensor_celsius: float | None = 68.0
+    hottest_sensor_name: str = "acpitz (thermal_zone3)"
     gpu_temperature_celsius: float = 41.0
     gpu_power_watts: float = 46.5
     gpu_source: str = "nvml"
