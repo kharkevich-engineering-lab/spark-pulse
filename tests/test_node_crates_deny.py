@@ -33,6 +33,12 @@ def test_ci_checks_both_crates_against_that_config():
         )
 
 
+def test_ci_installs_the_cargo_deny_that_was_tested():
+    workflow = (REPO / ".github/workflows/unit-tests.yml").read_text()
+    assert "tool: cargo-deny@0.20.2" in workflow
+    assert "install-action@cargo-deny" not in workflow
+
+
 def test_ci_lints_and_tests_the_helper_on_macos_beside_the_agent():
     workflow = (REPO / ".github/workflows/unit-tests.yml").read_text()
     job = workflow.split("  rust-agent-macos:")[1].split("\n  rust-")[0]

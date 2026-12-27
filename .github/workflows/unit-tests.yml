@@ -683,7 +683,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
       - name: Install cargo-deny
-        uses: taiki-e/install-action@cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.20.2
       - name: Check the agent
         run: cargo deny --manifest-path agent/Cargo.toml --config deny.toml check advisories sources
       - name: Check the helper
