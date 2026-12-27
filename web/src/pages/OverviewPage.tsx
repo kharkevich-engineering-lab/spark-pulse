@@ -310,7 +310,8 @@ export default function OverviewPage() {
         fetchDeploymentEvents(id, { limit: ACTIVITY_LIMIT }).then(
           (page) => {
             const events = page.events.map(eventFromFrame);
-            storedByRun.current.set(id, events);
+            // An answer to a read the page has moved on from is not kept.
+            if (!cancelled) storedByRun.current.set(id, events);
             return events;
           },
           (e: unknown) => {

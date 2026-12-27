@@ -566,14 +566,29 @@ export default function DeployOptions({
         noteRead("models", null);
       })
       .catch((e) => noteRead("models", e));
-  const loadNodes = () =>
-    fetchNodes()
+  /** Which node read is the latest, and whether one is under way. An answer
+   *  to an older read is dropped (a late failure must not put the error back
+   *  after a success), and a timer tick does not start a read on top of one. */
+  const nodesSeq = useRef(0);
+  const nodesBusy = useRef(false);
+  const loadNodes = (onlyIfIdle = false) => {
+    if (onlyIfIdle && nodesBusy.current) return Promise.resolve();
+    const mine = ++nodesSeq.current;
+    nodesBusy.current = true;
+    return fetchNodes()
       .then((list) => {
+        if (mine !== nodesSeq.current) return;
         setNodes(list);
         noteRead("nodes", null);
       })
-      .catch((e) => noteRead("nodes", e));
-  const retryRead = { engines: loadEngines, models: loadModels, nodes: loadNodes };
+      .catch((e) => {
+        if (mine === nodesSeq.current) noteRead("nodes", e);
+      })
+      .finally(() => {
+        if (mine === nodesSeq.current) nodesBusy.current = false;
+      });
+  };
+  const retryRead = { engines: loadEngines, models: loadModels, nodes: () => loadNodes() };
 
   useEffect(() => {
     void loadEngines();
@@ -594,7 +609,7 @@ export default function DeployOptions({
   // own rather than wait for somebody to find the button.
   useEffect(() => {
     if (!nodesUnreadable) return;
-    const timer = setInterval(() => void loadNodes(), NODES_RETRY_MS);
+    const timer = setInterval(() => void loadNodes(true), NODES_RETRY_MS);
     return () => clearInterval(timer);
     // loadNodes only sets state
   }, [nodesUnreadable]);

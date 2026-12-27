@@ -249,6 +249,44 @@ describe("OverviewPage", () => {
     }
   });
 
+  it("does not keep what a read the page had moved on from brought back", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let answerOld!: (v: unknown) => void;
+      let failNew!: (e: Error) => void;
+      vi.mocked(fetchDeployments).mockResolvedValueOnce([run()]);
+      vi.mocked(fetchDeploymentEvents).mockImplementationOnce(() => new Promise((r) => (answerOld = r)) as never);
+      show();
+      await screen.findByTestId("overview-runs");
+      await act(async () => {});
+
+      // A second run appears: the effect runs again, and its read of r1 is pending too.
+      vi.mocked(fetchDeployments).mockResolvedValue([run(), run({ id: "r2", name: "second", created_at: "2026-11-22T11:00:00Z" })]);
+      vi.mocked(fetchDeploymentEvents).mockImplementation((id) =>
+        id === "r1"
+          ? (new Promise((_, reject) => (failNew = reject)) as never)
+          : (Promise.resolve({ resource: id, total: 0, limit: 8, events: [] }) as never),
+      );
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10500)));
+
+      // The first read lands late, after its effect was cancelled; then the new one fails.
+      await act(async () =>
+        answerOld({
+          resource: "r1",
+          total: 1,
+          limit: 8,
+          events: [{ event_id: "old", type: "deployment_ready", message: "from a cancelled read", resource: "r1", timestamp: "2026-11-22T10:02:00Z" }],
+        }),
+      );
+      await act(async () => failNew(new Error("events down")));
+
+      expect(await screen.findByText("Could not read the run's events: events down")).toBeInTheDocument();
+      expect(screen.queryByText("from a cancelled read")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows no uptime for a run that is not yet serving", async () => {
     vi.mocked(fetchDeployments).mockResolvedValue([
       run({ status: "pulling", phase: "pulling", port: null, started_at: null }),

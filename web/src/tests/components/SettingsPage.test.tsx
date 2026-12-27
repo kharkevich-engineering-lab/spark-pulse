@@ -354,6 +354,38 @@ describe("SettingsPage deployment tab", () => {
     expect(screen.queryByRole("button", { name: /save settings/i })).toBeNull();
   });
 
+  it("keeps a typed HF token through a clash and never sends the masked value", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, hf_token: "••••••••old1" } as never);
+    renderPage();
+    await screen.findByLabelText("Port range start");
+
+    // A token typed on the Secrets tab, not yet saved.
+    await openTab(/secrets/i);
+    await user.type(await screen.findByPlaceholderText(/hf_|replace/i), "hf_typed");
+    await openTab("Runs");
+
+    // Somebody else changed the port and the token (so the masked value moved).
+    vi.mocked(fetchSettings).mockResolvedValue({
+      ...SETTINGS,
+      default_port_range_start: 9300,
+      hf_token: "••••••••new2",
+    } as never);
+    fireEvent.change(await screen.findByLabelText("Port range start"), { target: { value: "9500" } });
+    await user.click(saveButton());
+    await screen.findByText(/Changed elsewhere since this page loaded: default_port_range_start/);
+
+    await user.click(saveButton());
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
+    const sent = vi.mocked(updateSettings).mock.calls[0][0] as Record<string, unknown>;
+    expect(sent).toEqual({ default_port_range_start: 9500 });
+    expect(JSON.stringify(sent)).not.toContain("••");
+
+    await openTab(/secrets/i);
+    expect(await screen.findByDisplayValue("hf_typed")).toBeInTheDocument();
+    expect(saveSecrets).not.toHaveBeenCalled();
+  });
+
   it("no longer offers the v1 container name or a global VRAM share", async () => {
     renderPage();
     await screen.findByLabelText("Port range start");

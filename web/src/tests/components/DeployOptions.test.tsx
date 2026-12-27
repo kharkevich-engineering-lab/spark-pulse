@@ -1455,6 +1455,38 @@ describe("DeployOptions when the form's own lookups fail", () => {
     }
   });
 
+  it("drops a node read that finishes after a newer one, and does not start a tick on top of one", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(fetchEngines).mockResolvedValue({ engines: [] } as never);
+      vi.mocked(fetchModels).mockResolvedValue([] as never);
+      let failLate!: (e: Error) => void;
+      vi.mocked(fetchNodes)
+        .mockRejectedValueOnce(new Error("first"))
+        .mockImplementationOnce(() => new Promise((_, reject) => (failLate = reject)) as never)
+        .mockResolvedValue([CONTROL_NODE, PEER_NODE]);
+      const held = vi.fn();
+      render(<DeployOptions recipe={V1_RECIPE} value={{}} onChange={vi.fn()} onNodesUnreadable={held} />);
+      await act(async () => {});
+      expect(held).toHaveBeenLastCalledWith(true);
+
+      // The tick starts a read that hangs; the next tick must not start another.
+      await act(async () => void vi.advanceTimersByTime(5100));
+      await act(async () => void vi.advanceTimersByTime(5100));
+      expect(vi.mocked(fetchNodes)).toHaveBeenCalledTimes(2);
+
+      // A manual Retry is a newer read: it succeeds, and the hung one failing
+      // afterwards must not bring the error back.
+      await act(async () => screen.getByTestId("deploy-read-retry-nodes").click());
+      expect(held).toHaveBeenLastCalledWith(false);
+      await act(async () => failLate(new Error("late")));
+      expect(screen.queryByTestId("deploy-read-error-nodes")).toBeNull();
+      expect(held).toHaveBeenLastCalledWith(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the nodes it already had when a later read fails", async () => {
     vi.mocked(fetchEngines).mockResolvedValue({ engines: [] } as never);
     vi.mocked(fetchModels).mockResolvedValue([] as never);
