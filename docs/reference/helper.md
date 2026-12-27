@@ -56,13 +56,13 @@ The install runs from:
 - **The join command with `--helper`.** It uses `sudo` on the node.
 - **The node page's *Install* / *Reinstall* button**, under Helper, on any node, the control node included (`POST /api/nodes/{id}/helper/install`). It is the way back when the helper cannot update itself. One SSH login puts the root services back and touches nothing else: with the control plane's key and a sudo password where the node was onboarded from here, with an SSH user and password anywhere else. The host key is shown first and the install refuses another one. No secret is kept, and no key is left on the node. With the agent not answering, log in as the user it is installed under: any other login is refused, because the helper serves one account. The doctor's *Install the helper* opens the same dialog.
 - **A treat that names it** (`apply: ["helper"]`, which is what MCP uses). The generic repair never installs it.
-- **`spark-pulse install-helper` on the control node.** The control node's helper moves with the package and is never updated over the stream. Where sudo asks for a password with no terminal attached, add `--sudo-password-stdin` and pipe the password in.
+- **`spark-pulse install-helper` on the control node.** It is the way to install it there first, and to take changed unit files. After that the helper follows the package (below). Where sudo asks for a password with no terminal attached, add `--sudo-password-stdin` and pipe the password in.
 
 A downgrade is refused unless forced (`force_helper`, or `install-helper --force`).
 
 ## Signed updates, and who holds the keys
 
-The control plane updates a peer's helper after an agent update: the agent stages the bundle's helper, and the helper's own `UpdateHelper` action verifies and installs it. `UpdateHelper` takes no path. It reads four fixed names from the stage with `O_NOFOLLOW` into memory and installs only those bytes.
+The control plane updates a node's helper after its agent: the agent stages the helper, and the helper's own `UpdateHelper` action verifies and installs it. A peer's agent stages the one in its bundle. The control node's agent is never sent a bundle, so it stages the one its package ships when it starts. `UpdateHelper` takes no path. It reads four fixed names from the stage with `O_NOFOLLOW` into memory and installs only those bytes.
 
 The trust chain (`helper/src/trust.rs`, `scripts/helper-trust.py`, #299 and #302):
 

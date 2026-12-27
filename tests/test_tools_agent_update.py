@@ -408,6 +408,55 @@ class TestHelperUpdate:
         assert calls == {"invoked": [], "pushed": []}
         assert report["state"] == f"unavailable: could not stage: {reason}"
 
+    async def test_the_control_nodes_helper_is_updated_and_never_pushed_to(
+        self, running, helper
+    ):
+        """#619: its agent stages the helper its own package ships."""
+        au, calls, state = helper
+        control = next(n for n in mock_registry.list_nodes() if n.is_control_plane)
+        connection = AgentConnection(
+            control.id,
+            facts=pb.NodeFacts(helper_stage_reason="the stage is incomplete"),
+        )
+        running.hub.attach(connection)
+        assert control.id in [n.id for n in au._connected_nodes()]
+
+        # Nothing staged: said, and not answered with a bundle.
+        au.sweep_once()
+        assert calls == {"invoked": [], "pushed": []}
+        assert au.helper_state_now(control) == (
+            "unavailable: could not stage: the stage is incomplete"
+        )
+
+        connection.facts.helper_staged_sha256 = self.PACKAGED
+        au.sweep_once()
+        assert calls == {"invoked": [control.id], "pushed": []}
+        state["running"] = self.PACKAGED
+        au.sweep_once()
+        assert au.helper_state_now(control) == "current"
+
+    async def test_a_control_node_that_never_had_a_helper_reports_nothing(
+        self, running, helper
+    ):
+        from spark_pulse.agent import helper_pb2
+
+        au, calls, state = helper
+        state["signed"] = False
+        control = next(n for n in mock_registry.list_nodes() if n.is_control_plane)
+        units = [
+            pb.UnitStatus(
+                unit=helper_pb2.Unit.Value(name), state=pb.UnitStatus.State.ABSENT
+            )
+            for name in UNITS
+        ]
+        running.hub.attach(
+            AgentConnection(control.id, facts=pb.NodeFacts(helper_units=units))
+        )
+        au.sweep_once()
+        assert calls == {"invoked": [], "pushed": []}
+        assert au.helper_state_now(control) is None
+        assert au.helper_update_state(control.id) is None
+
     async def test_a_stage_being_checked_is_pending_not_failed(self, running, helper):
         au, calls, state = helper
         self.attach(
@@ -434,7 +483,7 @@ class TestHelperUpdate:
         au, calls, state = helper
         self.attach(running, state)
         monkeypatch.setattr(au, "stale_peers", lambda: [])
-        monkeypatch.setattr(au, "_connected_peers", lambda: [self.node()])
+        monkeypatch.setattr(au, "_connected_nodes", lambda: [self.node()])
 
         def boom(node, **_):
             raise RuntimeError("the agent exploded")
@@ -987,7 +1036,7 @@ class TestHelperUpdate:
         self.attach(running, state)
         stale = [self.node()]
         monkeypatch.setattr(au, "stale_peers", lambda: stale)
-        monkeypatch.setattr(au, "_connected_peers", lambda: [self.node()])
+        monkeypatch.setattr(au, "_connected_nodes", lambda: [self.node()])
         au.sweep_once()
         # The agent loop pushed; the helper pass was told and did not push or
         # ask the helper in the same sweep.

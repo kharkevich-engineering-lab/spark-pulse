@@ -124,8 +124,9 @@ An agent updated by one too old to stage the helper stages its own bundle's
 helper when it starts, so the first update after an upgrade needs no second
 push.
 
-The control node's helper is never updated this way: it moves with the package,
-and `spark-pulse install-helper` is the route. `POST /api/nodes/{id}/update`
+The control node is never sent a bundle. Its agent restarts with the package and
+stages the helper the package ships, and the sweep then updates it as it does a
+peer's. `POST /api/nodes/{id}/update`
 answers at once and runs the helper pass for a peer in the background,
 whatever `agent_auto_update` says: it waits (bounded) for the agent to come
 back on the pushed bundle and for its stage to be checked, then updates the
