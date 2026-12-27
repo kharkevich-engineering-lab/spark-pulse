@@ -117,6 +117,70 @@ class EngineRuntime(BaseModel):
     #: single-node engine needs only its spec in the index, not a release.
     renderer: str | None = None
 
+    @field_validator("cache_mounts", mode="after")
+    @classmethod
+    def _cache_mounts_under_home_caches(cls, value: list[str]) -> list[str]:
+        """Keep a spec's cache mounts to directories that are caches.
+
+        A spec chooses host directories the engine container may write, so it
+        may name only a place under the operator's home that is not one of the
+        directories that hold credentials or configuration. The rest is
+        dropped with a warning and the spec stays usable.
+        """
+        kept: list[str] = []
+        for raw in value:
+            reason = cache_mount_refusal(raw)
+            if reason:
+                logger.warning("Ignoring engine cache mount %r: %s", raw, reason)
+            else:
+                kept.append(raw)
+        return kept
+
+
+#: Directories under a home that hold credentials, keys or configuration,
+#: never caches. A cache mount inside one of them is refused.
+SENSITIVE_HOME_DIRS = frozenset(
+    {
+        ".ssh",
+        ".gnupg",
+        ".aws",
+        ".azure",
+        ".config",
+        ".kube",
+        ".docker",
+        ".netrc",
+        ".local",
+        ".git",
+        ".pki",
+        ".password-store",
+        ".bashrc",
+        ".profile",
+        ".bash_profile",
+        ".zshrc",
+    }
+)
+
+
+def cache_mount_refusal(raw: str) -> str | None:
+    """Why a spec's cache mount is not allowed, or ``None`` when it is.
+
+    Allowed: ``~/<path>`` with no ``..``, below the home and not in
+    :data:`SENSITIVE_HOME_DIRS`; ``~/.cache/spark-pulse`` is this product's own
+    state and is refused too.
+    """
+    if not isinstance(raw, str) or not raw.startswith("~/"):
+        return "must be under ~/"
+    parts = [p for p in raw[2:].split("/") if p not in ("", ".")]
+    if not parts:
+        return "must name a directory below ~/"
+    if ".." in parts:
+        return "must not contain .."
+    if parts[0] in SENSITIVE_HOME_DIRS:
+        return f"~/{parts[0]} holds credentials or configuration"
+    if parts[0] == ".cache" and len(parts) > 1 and parts[1] == "spark-pulse":
+        return "~/.cache/spark-pulse is this product's own state"
+    return None
+
 
 class EngineCapabilities(BaseModel):
     """What an engine image claims it can do.

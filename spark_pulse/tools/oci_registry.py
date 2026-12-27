@@ -35,6 +35,21 @@ OCI_CACHE_DIR = Path.home() / ".cache" / "spark-pulse" / "oci"
 #: Beside the pulled recipe files: ``{pulled filename: path in the repository}``,
 #: from each recipe's ``path`` annotation, for collections that publish it.
 LAYOUT_PATHS_FILE = ".paths.json"
+#: The digest of the index a layout was pulled from (see :func:`index_digest`).
+LAYOUT_INDEX_DIGEST_FILE = ".index-digest"
+
+
+def index_digest(manifests: list[dict]) -> str:
+    """The identity of what a collection tag points at: a digest over the
+    digests of the recipe manifests its index lists.
+
+    A recipe manifest is content-addressed, so this changes exactly when the
+    collection's contents do, including when a tag is pushed again with the
+    same name. It is recorded when a collection is installed, so an update
+    that would change it can say so.
+    """
+    digests = sorted(str(m.get("digest", "")) for m in manifests or [])
+    return "sha256:" + hashlib.sha256(json.dumps(digests).encode()).hexdigest()
 OCI_META_CACHE_DIR = OCI_CACHE_DIR / "meta_cache"
 #: Where an installed OCI recipe lands. ``recipe_sources`` lists this directory
 #: directly, under ``oci-<stem>`` ids.
@@ -517,6 +532,10 @@ def _oras_pull_to_layout(
 
     # Fetch the index manifest
     index = client.get_manifest(f"{url}:{tag}")
+    write_text_atomic(
+        layout_dir / LAYOUT_INDEX_DIGEST_FILE,
+        index_digest(index.get("manifests", [])),
+    )
     # The file each recipe has in the collection's repository, by the name it
     # is pulled under. The layer is titled for the recipe's display name, so
     # without this a recipe could not be asked for by its file name.
@@ -988,6 +1007,17 @@ def list_collection_recipes(
     return results
 
 
+def _attach_index_digest(recipes: list[dict], layout_dir: Path) -> list[dict]:
+    """Stamp each pulled recipe with the digest of the collection it came from."""
+    try:
+        digest = (layout_dir / LAYOUT_INDEX_DIGEST_FILE).read_text().strip()
+    except OSError:
+        digest = ""
+    for recipe in recipes:
+        recipe["collection_digest"] = digest
+    return recipes
+
+
 def _fetch_collection(
     name: str,
     version: str,
@@ -1031,7 +1061,9 @@ def _fetch_collection(
         raise RuntimeError(f"Failed to pull OCI image: {exc}")
 
     # Extract recipes
-    recipes = _extract_recipes_from_layout(cache_dir, extract_dir)
+    recipes = _attach_index_digest(
+        _extract_recipes_from_layout(cache_dir, extract_dir), cache_dir
+    )
     if not recipes:
         raise RuntimeError("No recipe files found in collection")
     return reg, recipes
@@ -1097,6 +1129,7 @@ def _write_collection(
             version,
             recipe["digest"],
             display_name=_declared_name(recipe["content"]),
+            collection_digest=recipe.get("collection_digest", ""),
         )
         installed.append(filename)
 
@@ -1194,7 +1227,9 @@ def _fetch_recipe(
         raise RuntimeError(f"Failed to pull OCI image: {exc}")
 
     # Extract recipes and find the target
-    recipes = _extract_recipes_from_layout(cache_dir, extract_dir)
+    recipes = _attach_index_digest(
+        _extract_recipes_from_layout(cache_dir, extract_dir), cache_dir
+    )
     target = _find_in_layout(recipes, recipe_name)
 
     if not target:
@@ -1279,6 +1314,7 @@ def _write_recipe(
         version,
         target["digest"],
         display_name=_declared_name(target["content"]) or _recipe_stem(recipe_name),
+        collection_digest=target.get("collection_digest", ""),
     )
 
     logger.info(
@@ -1456,6 +1492,9 @@ class RecipeMeta:
     installed_at: str
     updated_at: str
     local_changes: bool
+    #: The digest of the collection this was installed from; empty for an
+    #: install from before it was recorded.
+    collection_digest: str = ""
     #: The recipe's own ``name:`` — what a collection listing calls it, and
     #: what an id minted before the slug rule was made of. Recorded so a
     #: display name still finds the file it was installed as.
@@ -1833,6 +1872,7 @@ def _write_recipe_meta(
     version: str,
     digest: str,
     display_name: str = "",
+    collection_digest: str = "",
 ) -> None:
     """Write (or update) a recipe's metadata sidecar file."""
     meta_path = _meta_path(recipe_filename)
@@ -1851,6 +1891,8 @@ def _write_recipe_meta(
         "collection": collection,
         "version": version,
         "digest": digest,
+        # The collection's own digest at install (:func:`index_digest`).
+        "collection_digest": collection_digest or existing.get("collection_digest", ""),
         "installed_at": existing.get("installed_at", now),
         "updated_at": now,
         "local_changes": existing.get("local_changes", False),
@@ -1904,6 +1946,7 @@ def _read_recipe_meta(recipe_filename: str) -> RecipeMeta | None:
         collection=data.get("collection", ""),
         version=data.get("version", ""),
         digest=data.get("digest", ""),
+        collection_digest=str(data.get("collection_digest", "") or ""),
         installed_at=data.get("installed_at", ""),
         updated_at=data.get("updated_at", ""),
         local_changes=local_changes,
@@ -2158,7 +2201,10 @@ def _collection_layout(reg: dict, name: str, tag: str) -> list[dict]:
         pulled = list(layout.glob("*.yaml")) + list(layout.glob("*.yml"))
         if len(pulled) >= len(manifests):
             marker.write_text(tag)
-    return _extract_recipes_from_layout(layout, layout / "extracted")
+    recipes = _extract_recipes_from_layout(layout, layout / "extracted")
+    for recipe in recipes:
+        recipe["collection_digest"] = index_digest(manifests)
+    return recipes
 
 
 def collection_state(name: str, registry_name: str | None = None) -> dict:
@@ -2175,9 +2221,13 @@ def collection_state(name: str, registry_name: str | None = None) -> dict:
     )
 
     latest_digests: dict[str, str] | None = None
+    latest_collection_digest = ""
     file_stems: dict[str, str] = {}
     try:
         pulled = _collection_layout(reg, name, latest.version)
+        latest_collection_digest = next(
+            (r.get("collection_digest", "") for r in pulled), ""
+        )
         latest_digests = {}
         for r in listed:
             target = _find_in_layout(pulled, r.name)
@@ -2195,10 +2245,23 @@ def collection_state(name: str, registry_name: str | None = None) -> dict:
     installed_versions = sorted(
         {m.version for m in metas if m.version}, key=_version_sort_key
     )
+    installed_digests = sorted(
+        {m.collection_digest for m in metas if m.collection_digest}
+    )
     return {
         "collection": name,
         "registry": latest.registry,
         "description": latest.description,
+        # What the newest version is, and what was installed: an update that
+        # would change the second to the first says so, even under the same
+        # version string (a tag pushed again).
+        "latest_digest": latest_collection_digest,
+        "installed_digest": installed_digests[0] if len(installed_digests) == 1 else "",
+        "digest_changes": bool(
+            latest_collection_digest
+            and installed_digests
+            and installed_digests != [latest_collection_digest]
+        ),
         "latest_version": latest.version,
         "display_version": latest.display_version or latest.version,
         # The oldest version anything was installed from: the header's
@@ -2292,6 +2355,7 @@ def _write_collection_recipes(
                 tag,
                 target["digest"],
                 display_name=_declared_name(target["content"]) or recipe_name,
+                collection_digest=target.get("collection_digest", ""),
             )
             result.update(success=True, action=action)
         except Exception as exc:

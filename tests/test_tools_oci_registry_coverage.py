@@ -376,7 +376,11 @@ class TestPullToLayout:
         layout = tmp_path / "root" / "layout"
         oci._oras_pull_to_layout("ghcr.io/x/y", "1.0.0", layout)
 
-        written = [p for p in layout.rglob("*") if p.is_file()]
+        written = [
+            p
+            for p in layout.rglob("*")
+            if p.is_file() and p.name != oci.LAYOUT_INDEX_DIGEST_FILE
+        ]
         assert len(written) == 1
         assert written[0].parent == layout
         # Nothing landed anywhere else under the sandbox.
@@ -407,7 +411,11 @@ class TestPullToLayout:
         layout = tmp_path / "root" / "layout"
         oci._oras_pull_to_layout("ghcr.io/x/y", "1.0.0", layout)
 
-        assert [p.name for p in layout.iterdir()] == ["pwned.yaml"]
+        assert [
+            p.name
+            for p in layout.iterdir()
+            if p.name != oci.LAYOUT_INDEX_DIGEST_FILE
+        ] == ["pwned.yaml"]
         assert not (tmp_path / "pwned.yaml").exists()
 
     def test_safe_layer_filename_keeps_ordinary_names(self):
