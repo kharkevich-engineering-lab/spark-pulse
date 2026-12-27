@@ -278,6 +278,12 @@ describe("Library — engines", () => {
     vi.mocked(fetchImagePresence).mockRejectedValue(new Error("no route"));
   });
 
+  it("says when the image pulls could not be read, instead of showing none", async () => {
+    vi.mocked(fetchImagePulls).mockRejectedValue(new Error("pulls down"));
+    renderPage();
+    expect(await screen.findByText("Could not read the image pulls: pulls down")).toBeInTheDocument();
+  });
+
   it("offers no image copy and says why when the control plane keeps no registry", async () => {
     vi.mocked(fetchSettings).mockResolvedValue({
       ...SETTINGS,

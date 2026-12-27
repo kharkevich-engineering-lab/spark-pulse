@@ -44,17 +44,45 @@ const LOSES: Record<HelperUnit["unit"], string> = {
 };
 
 export interface HelperChipProps {
-  node: Pick<ClusterNode, "id" | "platform">;
+  node: Pick<ClusterNode, "id" | "platform" | "helper_update" | "helper_units_behind">;
   /** `null` while the read is in flight. */
   helper: NodeHelper | null;
   error?: string | null;
 }
 
+/** Whether the node's helper is behind the agent's release, from the node record. */
+function UpdateLine({ node }: { node: HelperChipProps["node"] }) {
+  const t = useT();
+  return (
+    <>
+      {node.helper_update === "pending" && (
+        <p className="text-warn" data-testid={`helper-update-${node.id}`}>
+          {node.helper_units_behind?.length
+            ? t("helperUpdate.pendingUnits", { units: node.helper_units_behind.join(", ") })
+            : t("helperUpdate.pending")}
+        </p>
+      )}
+      {node.helper_update?.startsWith("unavailable") && (
+        <p className="text-muted" data-testid={`helper-update-${node.id}`}>
+          {t("helperUpdate.unavailable", { reason: node.helper_update.replace(/^unavailable:?\s*/, "") || "—" })}
+        </p>
+      )}
+    </>
+  );
+}
+
 export default function HelperChip({ node, helper, error }: HelperChipProps) {
   const t = useT();
   // A read that failed beside one that worked keeps the last reading on screen.
+  // The control plane's own record of an upgrade does not depend on the read
+  // of the unit states, so it is said while that read loads or has failed.
   if (!helper) {
-    return error ? <ErrorLine>{t("helper.failed", { error })}</ErrorLine> : <Spinner size="sm" label={t("common.loading")} />;
+    return (
+      <div className="space-y-2 text-[12.5px]">
+        {error ? <ErrorLine>{t("helper.failed", { error })}</ErrorLine> : <Spinner size="sm" label={t("common.loading")} />}
+        <UpdateLine node={node} />
+      </div>
+    );
   }
 
   const isMac = (node.platform ?? "").startsWith("darwin/");
@@ -77,6 +105,7 @@ export default function HelperChip({ node, helper, error }: HelperChipProps) {
         </div>
       ))}
       {helper.reason && <p className="text-muted">{helper.reason}</p>}
+      <UpdateLine node={node} />
     </div>
   );
 }

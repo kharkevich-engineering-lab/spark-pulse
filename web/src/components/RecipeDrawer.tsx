@@ -36,6 +36,7 @@ export default function RecipeDrawer({ recipe, customization, isRunning, cluster
   const hasCustomization = customization && Object.keys(customization).length > 0;
   const [isEditing, setIsEditing] = useState(false);
   const [deploying, setDeploying] = useState(false);
+  const [nodesUnreadable, setNodesUnreadable] = useState(false);
   const [resetConfirm, setResetConfirm] = useState(false);
 
   useEffect(() => {
@@ -117,7 +118,7 @@ export default function RecipeDrawer({ recipe, customization, isRunning, cluster
                     size="sm"
                     variant="primary"
                     onClick={handleDeploy}
-                    disabled={deploying || isRunning || clusterBlocked || Boolean(notHere)}
+                    disabled={deploying || isRunning || clusterBlocked || nodesUnreadable || Boolean(notHere)}
                     title={notHere ? t("recipeCard.notHere", { reason: notHere }) : undefined}
                   >
                     {deploying ? "…" : t("recipes.deploy")}
@@ -157,7 +158,7 @@ export default function RecipeDrawer({ recipe, customization, isRunning, cluster
         </div>
       )}
       {onDeploy && !isEditing && (
-        <DeployOptions recipe={recipe} value={deployOptions} onChange={setDeployOptions} />
+        <DeployOptions recipe={recipe} value={deployOptions} onChange={setDeployOptions} onNodesUnreadable={setNodesUnreadable} />
       )}
       <RecipeForm
         ref={formRef}

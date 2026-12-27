@@ -279,6 +279,114 @@ describe("SettingsPage deployment tab", () => {
   /** Two fields on this tab reached no launch: `default_container` named a v1
    *  image that engines replaced, and `default_gpu_mem_util` was superseded by
    *  the recipe's own value. Neither had a reader in the backend. */
+  it("sends only the keys this page changed, so a change made elsewhere is not undone", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByLabelText("Port range start");
+
+    // Someone else changed the retention while this page was open.
+    vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, job_retention_days: 99 });
+    fireEvent.change(screen.getByLabelText("Port range start"), { target: { value: "9500" } });
+    await user.click(saveButton());
+
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(updateSettings).mock.calls[0][0]).toEqual({ default_port_range_start: 9500 });
+  });
+
+  it("does not write over a key somebody else changed, and says which", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByLabelText("Port range start");
+
+    vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, default_port_range_start: 9300 });
+    fireEvent.change(screen.getByLabelText("Port range start"), { target: { value: "9500" } });
+    await user.click(saveButton());
+
+    expect(await screen.findByText(/Changed elsewhere since this page loaded: default_port_range_start/)).toBeInTheDocument();
+    expect(updateSettings).not.toHaveBeenCalled();
+    // The edit is still there, and saving again is the deliberate overwrite.
+    expect(screen.getByLabelText("Port range start")).toHaveValue(9500);
+    await user.click(saveButton());
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ default_port_range_start: 9500 }));
+  });
+
+  it("after a clash, what was not touched follows the server: a second save and Discard do not revert it", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByLabelText("Port range start");
+
+    // Somebody else changed two keys: one this page is editing, one it is not.
+    vi.mocked(fetchSettings).mockResolvedValue({
+      ...SETTINGS,
+      default_port_range_start: 9300,
+      job_retention_days: 99,
+    });
+    fireEvent.change(screen.getByLabelText("Port range start"), { target: { value: "9500" } });
+    await user.click(saveButton());
+    await screen.findByText(/Changed elsewhere since this page loaded: default_port_range_start/);
+
+    // The key that was not touched now shows what the server holds.
+    expect(screen.getByDisplayValue("99")).toBeInTheDocument();
+
+    // Saving again sends only the edit; the retention is not written back.
+    await user.click(saveButton());
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(updateSettings).mock.calls[0][0]).toEqual({ default_port_range_start: 9500 });
+  });
+
+  it("after a clash, Discard puts back what the server holds now, not the page's first reading", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByLabelText("Port range start");
+
+    vi.mocked(fetchSettings).mockResolvedValue({
+      ...SETTINGS,
+      default_port_range_start: 9300,
+      job_retention_days: 99,
+    });
+    fireEvent.change(screen.getByLabelText("Port range start"), { target: { value: "9500" } });
+    await user.click(saveButton());
+    await screen.findByText(/Changed elsewhere/);
+
+    await user.click(screen.getByRole("button", { name: /discard/i }));
+    expect(screen.getByLabelText("Port range start")).toHaveValue(9300);
+    expect(screen.getByDisplayValue("99")).toBeInTheDocument();
+    // Nothing is left to save: the form is the server's, so the bar is gone.
+    expect(screen.queryByRole("button", { name: /save settings/i })).toBeNull();
+  });
+
+  it("keeps a typed HF token through a clash and never sends the masked value", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, hf_token: "••••••••old1" } as never);
+    renderPage();
+    await screen.findByLabelText("Port range start");
+
+    // A token typed on the Secrets tab, not yet saved.
+    await openTab(/secrets/i);
+    await user.type(await screen.findByPlaceholderText(/hf_|replace/i), "hf_typed");
+    await openTab("Runs");
+
+    // Somebody else changed the port and the token (so the masked value moved).
+    vi.mocked(fetchSettings).mockResolvedValue({
+      ...SETTINGS,
+      default_port_range_start: 9300,
+      hf_token: "••••••••new2",
+    } as never);
+    fireEvent.change(await screen.findByLabelText("Port range start"), { target: { value: "9500" } });
+    await user.click(saveButton());
+    await screen.findByText(/Changed elsewhere since this page loaded: default_port_range_start/);
+
+    await user.click(saveButton());
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
+    const sent = vi.mocked(updateSettings).mock.calls[0][0] as Record<string, unknown>;
+    expect(sent).toEqual({ default_port_range_start: 9500 });
+    expect(JSON.stringify(sent)).not.toContain("••");
+
+    await openTab(/secrets/i);
+    expect(await screen.findByDisplayValue("hf_typed")).toBeInTheDocument();
+    expect(saveSecrets).not.toHaveBeenCalled();
+  });
+
   it("no longer offers the v1 container name or a global VRAM share", async () => {
     renderPage();
     await screen.findByLabelText("Port range start");

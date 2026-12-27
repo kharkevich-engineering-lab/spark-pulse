@@ -1044,6 +1044,7 @@ export default function NodeRegistry({
   // The health sweep says so, once, when what it found on a node changes.
   useEffect(() => nodeHealth?.subscribe(refetch), [nodeHealth, refetch]);
   const [findings, setFindings] = useState<NodeFinding[]>([]);
+  const [findingsError, setFindingsError] = useState<string | null>(null);
   const [ownAdd, setOwnAdd] = useState(false);
 
   // Controlled when the page owns the button, uncontrolled otherwise, so the
@@ -1057,8 +1058,12 @@ export default function NodeRegistry({
 
   const loadDiagnostics = useCallback(() => {
     fetchNodeDiagnostics()
-      .then((result) => setFindings(result.findings))
-      .catch(() => setFindings([]));
+      .then((result) => {
+        setFindings(result.findings);
+        setFindingsError(null);
+      })
+      // The last findings stay: a failed read is not "nothing found".
+      .catch((e) => setFindingsError(e instanceof Error ? e.message : String(e)));
   }, []);
 
   useEffect(() => {
@@ -1123,6 +1128,9 @@ export default function NodeRegistry({
       )}
 
       <ErrorLine>{error}</ErrorLine>
+      {findingsError && (
+        <ErrorLine>{t("readErrors.failed", { what: t("readErrors.findings"), error: findingsError })}</ErrorLine>
+      )}
       <ErrorLine>{actionError}</ErrorLine>
 
       <AwaitingNodes nodes={awaiting} onChanged={reload} />

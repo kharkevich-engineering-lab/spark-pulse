@@ -2054,5 +2054,30 @@
     "lost": "The live connection was lost. Last update: {time}.",
     "reconnecting": "Reconnecting to the live stream.",
     "refused": "The server refused the live connection."
+  },
+  "settingsConflict": {
+    "changedElsewhere": "Changed elsewhere since this page loaded: {keys}. Nothing was saved; check the values and save again."
+  },
+  "readErrors": {
+    "failed": "Could not read {what}: {error}",
+    "engines": "the engines",
+    "models": "the models",
+    "nodes": "the nodes",
+    "registry": "the node list",
+    "findings": "the node findings",
+    "events": "the run's events",
+    "metrics": "the engine's metrics",
+    "helper": "the helper's status",
+    "versions": "the collection versions",
+    "downloads": "the downloads",
+    "scheduled": "the waiting deploys",
+    "pulls": "the image pulls",
+    "nodesHeld": "Deploy is off until they load.",
+    "retry": "Retry"
+  },
+  "helperUpdate": {
+    "pending": "A helper update is waiting.",
+    "pendingUnits": "A helper update is waiting for: {units}.",
+    "unavailable": "Helper updates are off here: {reason}"
   }
 }
