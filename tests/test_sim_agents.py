@@ -236,3 +236,114 @@ def test_an_error_from_the_node_model_is_a_definite_failure(agents_on):
         assert result.WhichOneof("outcome") == "failure"
         assert result.failure.type
         assert NodeOperationError  # the type callers re-raise it as
+
+
+# ── What a simulated run leaves behind, and where it refuses to run ──────────
+
+
+def test_the_state_directory_of_a_dead_process_is_swept_and_a_live_ones_is_not(
+    monkeypatch, tmp_path
+):
+    import os
+
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    dead = tmp_path / "spark-pulse-sim-999999999-abc"
+    live = tmp_path / f"spark-pulse-sim-{os.getpid()}-xyz"
+    other = tmp_path / "spark-pulse-sim-notapid"
+    for d in (dead, live, other):
+        d.mkdir()
+    app_module._sweep_simulation_state_dirs()
+    assert not dead.exists() and live.exists() and other.exists()
+
+
+def test_the_state_directory_is_made_named_for_the_process_and_removed(
+    monkeypatch, tmp_path
+):
+    import os
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(app_module, "_SIM_STATE_DIR", None)
+    made = app_module._simulation_state_dir()
+    assert made.parent == tmp_path and f"-{os.getpid()}-" in made.name
+    assert app_module._simulation_state_dir() == made
+    app_module.remove_simulation_state_dir()
+    assert not made.exists()
+
+
+def test_a_stopped_app_leaves_no_state_directory(agents_on, monkeypatch, tmp_path):
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(app_module, "_SIM_STATE_DIR", None)
+    monkeypatch.setattr(app_module, "agent_state_dir", _REAL_STATE_DIR)
+    with TestClient(create_app()) as client:
+        assert client.get("/health").status_code == 200
+        assert list(tmp_path.glob("spark-pulse-sim-*"))
+    assert not list(tmp_path.glob("spark-pulse-sim-*"))
+
+
+def test_a_server_stopped_by_sigterm_leaves_no_state_directory(tmp_path):
+    import os
+    import signal
+    import socket
+    import subprocess
+    import sys
+    import time
+    import urllib.request
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    home = tmp_path / "home"
+    home.mkdir()
+    temp = tmp_path / "tmp"
+    temp.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "TMPDIR": str(temp),
+        "SPARK_PULSE_SIM_AGENTS": "1",
+        "SPARK_PULSE_DATABASE_URL": f"sqlite:///{tmp_path}/s.db",
+    }
+    server = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "spark_pulse.app:app", "--port", str(port)],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(120):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
+                break
+            except OSError:
+                time.sleep(0.5)
+        else:
+            pytest.fail("the server never answered")
+        assert list(temp.glob("spark-pulse-sim-*"))
+        server.send_signal(signal.SIGTERM)
+        server.wait(timeout=30)
+    finally:
+        if server.poll() is None:
+            server.kill()
+    assert not list(temp.glob("spark-pulse-sim-*"))
+    assert not (home / ".config" / "spark-pulse" / "agent").exists()
+
+
+def test_simulation_will_not_start_on_a_postgresql_database(monkeypatch):
+    from spark_pulse import db
+
+    monkeypatch.setattr(db, "database_url", lambda: "postgresql://u@db/spark")
+    monkeypatch.delenv(app_module.SIM_ALLOW_DATABASE_ENV, raising=False)
+    with pytest.raises(RuntimeError, match="real cluster's CA"):
+        app_module.refuse_simulation_on_a_shared_database()
+    monkeypatch.setenv(app_module.SIM_ALLOW_DATABASE_ENV, "1")
+    app_module.refuse_simulation_on_a_shared_database()
+
+
+def test_simulation_on_sqlite_is_not_refused(monkeypatch):
+    monkeypatch.delenv(app_module.SIM_ALLOW_DATABASE_ENV, raising=False)
+    app_module.refuse_simulation_on_a_shared_database()

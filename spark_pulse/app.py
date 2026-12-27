@@ -79,19 +79,74 @@ def agent_state_dir() -> Path:
 
 
 _SIM_STATE_DIR: Path | None = None
+_SIM_PREFIX = "spark-pulse-sim-"
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _sweep_simulation_state_dirs() -> None:
+    """Remove the directories of simulated runs that no longer exist.
+
+    A directory is named for the process that made it, so a server killed
+    without running its exit handlers (SIGTERM, a reload, a crash) leaves one
+    that the next start can tell is dead, and another live server's is left.
+    """
+    import shutil
+    import tempfile
+
+    for found in Path(tempfile.gettempdir()).glob(f"{_SIM_PREFIX}*"):
+        pid = found.name[len(_SIM_PREFIX) :].split("-", 1)[0]
+        if pid.isdigit() and not _pid_alive(int(pid)):
+            shutil.rmtree(found, ignore_errors=True)
 
 
 def _simulation_state_dir() -> Path:
     global _SIM_STATE_DIR
     if _SIM_STATE_DIR is None:
-        import atexit
-        import shutil
         import tempfile
 
-        created = Path(tempfile.mkdtemp(prefix="spark-pulse-sim-"))
-        atexit.register(shutil.rmtree, created, ignore_errors=True)
-        _SIM_STATE_DIR = created
+        _sweep_simulation_state_dirs()
+        _SIM_STATE_DIR = Path(tempfile.mkdtemp(prefix=f"{_SIM_PREFIX}{os.getpid()}-"))
     return _SIM_STATE_DIR
+
+
+def remove_simulation_state_dir() -> None:
+    """Delete this process's simulated CA and identities (shutdown)."""
+    import shutil
+
+    global _SIM_STATE_DIR
+    if _SIM_STATE_DIR is not None:
+        shutil.rmtree(_SIM_STATE_DIR, ignore_errors=True)
+        _SIM_STATE_DIR = None
+
+
+#: Simulation on a shared database would issue certificates from the real
+#: cluster CA that database holds. ``tests/integration`` needs simulation on
+#: PostgreSQL and says so through this.
+SIM_ALLOW_DATABASE_ENV = "SPARK_PULSE_SIM_ALLOW_DATABASE"
+
+
+def refuse_simulation_on_a_shared_database() -> None:
+    from spark_pulse import db
+
+    if not is_simulation() or os.environ.get(SIM_ALLOW_DATABASE_ENV):
+        return
+    url = db.database_url()
+    if not db._is_sqlite(url):
+        raise RuntimeError(
+            "Simulation mode will not start on a PostgreSQL database: it would "
+            "issue certificates from the real cluster's CA. Unset "
+            "SPARK_PULSE_DATABASE_URL to try the simulation, or run without "
+            "SIMULATION_MODE."
+        )
 
 
 # ── SPA serving ──────────────────────────────────────────────────────────────
@@ -445,6 +500,8 @@ async def lifespan(app: FastAPI):
 
     from spark_pulse.tools.atomic_json import harden_config_dir
 
+    refuse_simulation_on_a_shared_database()
+
     for tightened in harden_config_dir():
         logging.getLogger(__name__).info("Tightened permissions on %s", tightened)
     warning = spark_pulse.shared_blobs_warning()
@@ -770,6 +827,7 @@ async def lifespan(app: FastAPI):
         await agent_runtime.stop_runtime(getattr(app.state, "control_plane", None))
     except Exception as e:  # pragma: no cover — shutdown is best effort
         print(f"Warning: could not stop the agent transport: {e}")
+    remove_simulation_state_dir()
 
     try:
         tools.engine_metrics.stop_sampler()
