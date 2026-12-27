@@ -462,7 +462,7 @@ def _defaults() -> dict:
     out = _editable(fresh)
     out["agent_auto_update"] = bool(fresh._data.get("agent_auto_update", True))
     out["benchmarking_enabled"] = bool(fresh._data.get("benchmarking_enabled", False))
-    out["playground_enabled"] = bool(fresh._data.get("playground_enabled", False))
+    out["playground_enabled"] = bool(fresh._data.get("playground_enabled", True))
     for key in (
         "default_engine",
         "engine_indexes",

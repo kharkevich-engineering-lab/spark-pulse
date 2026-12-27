@@ -601,7 +601,7 @@ class _Config:
         return (
             os.environ.get(
                 "SPARK_PULSE_PLAYGROUND_ENABLED",
-                str(self._data.get("playground_enabled", False)),
+                str(self._data.get("playground_enabled", True)),
             ).lower()
             == "true"
         )

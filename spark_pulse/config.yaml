@@ -5,7 +5,7 @@ control_plane:
   # every GPU node an agent-only peer. Env SPARK_PULSE_CONTROL_AGENT wins.
   agent: auto
 benchmarking_enabled: false
-playground_enabled: false
+playground_enabled: true
 job_retention_days: 7
 deploy_ready_timeout_seconds: 900
 # Seconds of *silence* from a docker pull — no bytes at all, not merely slow
