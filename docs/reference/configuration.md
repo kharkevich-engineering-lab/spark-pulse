@@ -18,7 +18,6 @@ In HA mode (PostgreSQL plus a cluster key) settings and secrets are shared state
 | Key | Default | What it does |
 |---|---|---|
 | `webui_port` | `8100` | Port the UI and API listen on. |
-| `runtime` | `native` | Deployment runtime. `native` — Spark Pulse drives Docker through the engine registry — is the only one. |
 | `job_retention_days` | `7` | How long finished deployment records are kept. |
 | `deploy_ready_timeout_seconds` | `900` | How long a deploy waits for an engine to report ready. |
 | `docker_pull_stall_timeout_seconds` | `600` | Seconds of *silence* from a pull — no bytes at all, not merely slow — before it is failed rather than left holding a worker thread. A pull is also retried up to three times before the deployment is failed. `0` disables. |
@@ -31,12 +30,11 @@ In HA mode (PostgreSQL plus a cluster key) settings and secrets are shared state
 | `external_url` | *(empty)* | The address browsers reach this control plane at. Empty works it out from the request; set it behind a proxy so the OIDC `redirect_uri` does not come from the `Host` header. |
 | `agent_auto_update` | `true` | Keeps every connected peer's agent on the shipped binary. Env `SPARK_PULSE_AGENT_AUTO_UPDATE`. |
 
-## Cluster and features
+## Features
 
 | Key | Default | What it does |
 |---|---|---|
-| `cluster_enabled` | `false` | Forces recipes marked `cluster_only` on the Recipes page. They are offered anyway once a second node is enrolled, so this is an override for a cluster still being built. |
-| `benchmarking_enabled` | `false` | Shows the Benchmarks tab of Runs, and the Benchmark action on a live run. |
+| `benchmarking_enabled` | `false` | Shows the Benchmarks page, and the Benchmark action on a live run. |
 
 ## Control plane
 
@@ -98,6 +96,8 @@ docker:
   cache_dirs: [~/.cache/vllm, ~/.cache/flashinfer, ~/.triton]
   keep_entrypoint: false
 ```
+
+`keep_entrypoint` is read from the file only: the Settings page does not offer it. Off, the launch script runs as PID 1, which is what puts the engine's output in the run log; on, the image's own entrypoint runs and the run log loses it. A file that still holds the retired `cluster_enabled` key loads as it did and the key is ignored.
 
 The block also takes `ipc_host`, `network_host`, `devices`, `cap_add` and `ulimits`, which override the engine's own container profile when set. Anything else is refused.
 
@@ -219,8 +219,12 @@ Read only by the Kubernetes backend, which renders manifests and runs nothing (`
 
 `PUT /api/settings` writes into `settings.json`, and that file is where `auth_enabled` and `oidc_client_secret` are read from — so the editable set is an **allowlist**, not a filter. Without one, `{"auth_enabled": false}` would be the way past every other check.
 
+A nested block (`docker`, `memory`, `mod`, `doctor`, `models`, `image_registry`) is **merged onto the stored block**: only the keys in the request are written, inside one locked write, so keys the page does not know (`devices`, `cap_add`, `ulimits`) and keys another saver wrote stay. A list is replaced whole, and `null` is a value (`memory_limit_gb: null` is "no limit"), never a removal. To go back to the default, name the key in `unset`, a list of `block.key` paths (`{"unset": ["docker.memory_limit_gb"]}`): the stored key is removed, so the packaged default, or the engine's own profile for a docker limit, applies again. Every write of `settings.json` and `secrets.json` is one read-modify-write under a process lock and an `flock` on a sibling `.lock` file, so two requests, or the CLI beside the page, never lose each other's keys. The page sends only the rows that changed, and a reset is an `unset`; MCP's `update_settings` takes the same body.
+
+**A block you wrote by hand now reads over the packaged one.** The packaged block sits under the stored one, key by key, which is what makes a reset work (removing a key brings the packaged value back). It also changes an install whose `settings.json` holds a partial `docker:` block: a block without `memory_limit_gb` used to mean no limit and now means the packaged 110, and `privileged` and `shm_size_gb` now apply even where an engine's own profile would have decided. To go back to no limit, write `"memory_limit_gb": null`; an explicit `null` is kept through the load and reaches the container's plan as no limit. A request is also refused (400, naming the field) when its merged result contradicts itself: a port range that ends before it starts, or a swap limit under the memory limit it includes, or a key both set and unset. Only a pair the request touches is judged, so an install already holding an odd value can still save something else.
+
 Three kinds, kept apart:
 
-- **Editable** — the allowlist: `webui_port`, the port range, `cluster_enabled`, `agent_auto_update`, `job_retention_days`, `deploy_ready_timeout_seconds`, `docker_pull_stall_timeout_seconds`, `benchmarking_enabled`, the engine keys and `engines`, plus the nested `docker:`, `mod:`, `models:`, `memory:`, `doctor:` and `image_registry:` blocks, each with its own key allowlist (`image_registry` takes `host` only). An unknown key is a 400, not ignored.
-- **Reported, not editable** — `runtime`, the `cluster` block (`available`, `node_count`, `forced`), and the `environment` block: database (its `database_url` with any password stripped), `external_url`, CORS origins, auth, `control_agent`, `advertise_url`, the leader lease, where settings are stored (`config_store`: `files` or `database`), which fields this process's environment pins (`env_overrides`), MCP, `thread_pool_size` and the image registry. So you can see how the process is configured without a browser being able to change it.
+- **Editable** — the allowlist: `webui_port`, the port range, `agent_auto_update`, `job_retention_days`, `deploy_ready_timeout_seconds`, `docker_pull_stall_timeout_seconds`, `benchmarking_enabled`, the engine keys and `engines`, plus the nested `docker:`, `mod:`, `models:`, `memory:`, `doctor:` and `image_registry:` blocks, each with its own key allowlist (`image_registry` takes `host` only). An unknown key is a 400, not ignored.
+- **Reported, not editable** — the `cluster` block (`available`, `node_count`), `defaults` (every editable setting as the install ships it, which is what a row's reset returns to), `env_fixed` (each editable field this process's environment is deciding, and the variable), and the `environment` block: database (its `database_url` with any password stripped), `external_url`, CORS origins, auth, `control_agent`, `advertise_url`, the leader lease, where settings are stored (`config_store`: `files` or `database`), which fields this process's environment pins (`env_overrides`), MCP and the image registry. So you can see how the process is configured without a browser being able to change it.
 - **Secret** — `hf_token`, only ever masked.

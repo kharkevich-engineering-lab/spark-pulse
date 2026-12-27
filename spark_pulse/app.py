@@ -911,7 +911,7 @@ def create_app() -> FastAPI:
             # no session and opens no stream, and 405 is the answer every
             # revision names for that. A *browser* navigating here is another
             # matter: `/mcp` was a page once and the SPA redirects it to
-            # Settings → MCP, so a GET that asks for HTML gets the SPA. An MCP
+            # Settings → Access, so a GET that asks for HTML gets the SPA. An MCP
             # client asks for `text/event-stream`, never `text/html`.
             accept = request.headers.get("accept", "")
             if request.method == "GET" and "text/html" in accept:

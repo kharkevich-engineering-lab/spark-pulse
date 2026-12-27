@@ -133,7 +133,7 @@ Every client signs in this way, including the stdio bridge, which listens on a l
 
 Tokens are opaque and stored only as their SHA-256. An access token is accepted only for the resource it was issued for. A refresh token presented a second time revokes the whole grant, since somebody else holds a copy. The redirect carries `iss` (RFC 9207). Tokens can be revoked at `/oauth/revoke` (RFC 7009).
 
-**Settings → MCP → Connected clients** lists every client holding a grant, who approved it and when. Disconnect stops that user's tokens for that client at once. Managing grants is deliberately not an MCP tool.
+**Settings → Access → MCP → Connected clients** lists every client holding a grant, who approved it and when. Disconnect stops that user's tokens for that client at once. Managing grants is deliberately not an MCP tool.
 
 The spec requires the authorization endpoints to be served over HTTPS, and a client is entitled to refuse an `http://` issuer that is not `localhost`. Serve Spark Pulse behind TLS when sign-in is on and clients connect from other machines. Behind a proxy that terminates TLS, set `external_url`. The issuer, the resource and every endpoint in the metadata are built from it, and a client compares them.
 
@@ -177,4 +177,4 @@ With sign-in on, the first use opens your browser to sign in and approve it (`/m
 }
 ```
 
-**Settings → MCP** in the UI shows the endpoint for the host it is running on, these snippets with that endpoint filled in, and the tools this build exposes, marked read-only or destructive. The page reads that list from the server (`/api/mcp/tools`, the definitions `tools/list` answers), so it cannot go stale. The older `/mcp` address redirects there.
+**Settings → Access** in the UI shows the endpoint for the host it is running on, these snippets with that endpoint filled in, and the tools this build exposes, marked read-only or destructive. The page reads that list from the server (`/api/mcp/tools`, the definitions `tools/list` answers), so it cannot go stale. The older `/mcp` address redirects there.

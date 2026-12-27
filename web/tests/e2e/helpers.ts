@@ -11,10 +11,8 @@ import { expect, type APIRequestContext, type Locator, type Page } from "@playwr
 export interface AppConfig {
   auth_enabled: boolean;
   mcp_enabled: boolean;
-  cluster_enabled: boolean;
   benchmarking_enabled: boolean;
   simulation_mode: boolean;
-  runtime: string;
 }
 
 export interface Deployment {

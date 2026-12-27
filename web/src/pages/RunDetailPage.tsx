@@ -59,7 +59,7 @@ import RankList, { hasRanksToShow } from "@/components/RankList";
 import EngineMetricsPanel from "@/components/EngineMetrics";
 import ServesChip from "@/components/ServesChip";
 import BenchmarkLauncher from "@/components/BenchmarkLauncher";
-import { Chip, CurlExample, Endpoint, endpointUrl, metric, placement } from "@/components/RunRow";
+import { Chip, CurlExample, Endpoint, endpointUrl, firstWordReading, placement } from "@/components/RunRow";
 import { runTiming, teardownIcon, teardownKind, teardownLabel, throughputOf } from "@/components/RunsTable";
 import type { BenchmarkResult, Deployment, EngineMetricsWindow } from "@/lib/types";
 
@@ -370,7 +370,7 @@ export default function RunDetailPage() {
   const live = isLiveRun(run);
   const settling = isSettling(run.sync, run.phase);
   const url = endpointUrl(run, window.location.hostname);
-  const latency = metric(benchmark, "ttft_ms", "latency_ms");
+  const firstWord = firstWordReading(benchmark);
   const label = teardownLabel(run, t);
   const kind = teardownKind(run);
   const TeardownIcon = teardownIcon(run);
@@ -489,7 +489,7 @@ export default function RunDetailPage() {
               <p className={cn(READING, measuring && "animate-pulse text-blue2")}>{throughputOf(benchmark, t)}</p>
             </Stat>
             <Stat label={t("runs.firstToken")}>
-              <p className={READING}>{latency != null ? `${latency.toFixed(1)} ms` : "—"}</p>
+              <p className={READING}>{firstWord ?? "—"}</p>
             </Stat>
           </StatStrip>
           {/* A failed read is not "no metrics yet"; the last window stays. */}

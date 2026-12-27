@@ -60,16 +60,20 @@ const SHOTS = [
     settle: "[data-testid=runs-table]",
     expand: '[data-testid=runs-table] a[href^="/jobs/"]',
   },
-  // The Benchmarks tab of that same page, on its History sub-view (Summary
-  // is empty until two benchmarks are compared). Needs `benchmarking_enabled`
-  // on — `SPARK_PULSE_BENCHMARKING_ENABLED=true` on the backend — or the tab is
-  // not there and this shot fails loudly rather than capturing a page with a
-  // tab missing from it.
+  // The Benchmarks page: one row per benchmark, said in words. Needs
+  // `benchmarking_enabled` on (`SPARK_PULSE_BENCHMARKING_ENABLED=true` on the
+  // backend) and a few benchmarks, or the route goes home and this shot fails
+  // loudly rather than capturing the Overview.
+  { name: "benchmarking", path: "/benchmarking", settle: "[data-testid=benchmark-list]" },
+  // One benchmark's own page, opened from the first measured chat row: the
+  // sentence, the figures with what they mean, the charts and every test.
   {
-    name: "benchmarking",
+    name: "benchmark-detail",
     path: "/benchmarking",
-    settle: '[role="tab"]:has-text("History")',
-    expand: '[role="tab"]:has-text("History")',
+    settle: "[data-testid=benchmark-list]",
+    expand: '[data-testid=benchmark-list] li:has-text("tok/s") a',
+    ready: "[data-testid=benchmark-sentence]",
+    fullPage: true,
   },
   { name: "fleet", path: "/cluster", settle: "[data-testid=node-registry]" },
   // What one node is doing: its own page, opened from the registry. Full
@@ -92,7 +96,7 @@ const SHOTS = [
   { name: "library-engines", path: "/engines", settle: "[data-testid=engines-table]" },
   // There is no MCP shot: MCP is a section of Settings, and a page that is
   // one section of another page is documented by that page's screenshot.
-  { name: "settings", path: "/settings", settle: "role=heading[level=1][name=\"Settings\"]" },
+  { name: "settings", path: "/settings#runs", settle: "role=heading[level=1][name=\"Settings\"]" },
   // One phone-width shot, because the shell is the change a reader most needs
   // to see at 390: the sidebar folds into a menu button and nothing overlaps.
   {

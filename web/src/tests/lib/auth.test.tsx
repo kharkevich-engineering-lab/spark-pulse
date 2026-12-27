@@ -31,10 +31,8 @@ vi.mock("@/lib/config", () => ({
 const AUTH_ON: AppConfig = {
   auth_enabled: true,
   mcp_enabled: true,
-  cluster_enabled: false,
   benchmarking_enabled: false,
   simulation_mode: true,
-  runtime: "native",
 };
 const AUTH_OFF: AppConfig = { ...AUTH_ON, auth_enabled: false };
 

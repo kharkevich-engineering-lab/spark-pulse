@@ -219,9 +219,15 @@ class FileConfigStore:
     def modify_settings(self, change: Callable[[dict], None]) -> None:
         from spark_pulse import config as cfg
 
-        data = cfg._load_user_settings()
-        change(data)
-        cfg._save_user_settings(data)
+        from spark_pulse.tools.atomic_json import file_lock
+
+        # Load, change and save under one lock: two writers (threads of this
+        # process, or the CLI beside it) otherwise each save their own copy and
+        # lose the other's keys.
+        with file_lock(cfg._SETTINGS_PATH):
+            data = cfg._load_user_settings()
+            change(data)
+            cfg._save_user_settings(data)
 
     def load_secrets(self) -> dict:
         from spark_pulse import config as cfg
@@ -231,9 +237,12 @@ class FileConfigStore:
     def modify_secrets(self, change: Callable[[dict], None]) -> None:
         from spark_pulse import config as cfg
 
-        data = cfg._load_secrets()
-        change(data)
-        cfg._save_secrets(data)
+        from spark_pulse.tools.atomic_json import file_lock
+
+        with file_lock(cfg._SECRETS_PATH):
+            data = cfg._load_secrets()
+            change(data)
+            cfg._save_secrets(data)
 
     def version(self) -> object:
         return None
@@ -628,48 +637,14 @@ def scrub_files(
     database lacks, was never imported (this replica's own token, say) and
     stays in the file, with a warning naming the keys.
     """
-    from spark_pulse.tools.atomic_json import write_json_atomic
+    from spark_pulse.tools.atomic_json import file_lock
 
     kept: list[str] = []
     try:
-        if settings_path.exists():
-            settings = _read_strict(settings_path)
-            clean = copy.deepcopy(settings)
-            for name in _SCRUB_SETTING_KEYS:
-                if name in clean:
-                    if sealed_settings.get(name) == clean[name]:
-                        clean.pop(name)
-                    else:
-                        kept.append(name)
-            sealed_sources = sealed_settings.get("model_sources") or {}
-            for index, entry in enumerate(clean.get("model_sources") or []):
-                if not isinstance(entry, dict):
-                    continue
-                held = sealed_sources.get(str(index)) or {}
-                for field in SECRET_SOURCE_FIELDS:
-                    if field in entry:
-                        if held.get(field) == entry[field]:
-                            entry.pop(field)
-                        else:
-                            kept.append(f"model_sources[{index}].{field}")
-            if clean != settings:
-                clean[NOTE_KEY] = NOTE
-                write_json_atomic(
-                    settings_path, clean, mode=0o600, indent=2, private_dir=True
-                )
-        if secrets_path.exists():
-            local = _read_strict(secrets_path)
-            remaining = {
-                k: v
-                for k, v in local.items()
-                if k != "_note" and sealed_secrets.get(k) != v
-            }
-            kept.extend(k for k in remaining)
-            wanted = {**remaining, "_note": NOTE}
-            if local != wanted and not (not remaining and not local):
-                write_json_atomic(
-                    secrets_path, wanted, mode=0o600, indent=None, private_dir=True
-                )
+        with file_lock(settings_path), file_lock(secrets_path):
+            _scrub_locked(
+                settings_path, secrets_path, sealed_secrets, sealed_settings, kept
+            )
     except (ConfigImportError, OSError):
         logger.warning(
             "could not scrub the secrets from the local files", exc_info=True
@@ -684,18 +659,70 @@ def scrub_files(
         )
 
 
+def _scrub_locked(
+    settings_path: Path,
+    secrets_path: Path,
+    sealed_secrets: dict,
+    sealed_settings: dict,
+    kept: list[str],
+) -> None:
+    from spark_pulse.tools.atomic_json import write_json_atomic
+
+    if settings_path.exists():
+        settings = _read_strict(settings_path)
+        clean = copy.deepcopy(settings)
+        for name in _SCRUB_SETTING_KEYS:
+            if name in clean:
+                if sealed_settings.get(name) == clean[name]:
+                    clean.pop(name)
+                else:
+                    kept.append(name)
+        sealed_sources = sealed_settings.get("model_sources") or {}
+        for index, entry in enumerate(clean.get("model_sources") or []):
+            if not isinstance(entry, dict):
+                continue
+            held = sealed_sources.get(str(index)) or {}
+            for field in SECRET_SOURCE_FIELDS:
+                if field in entry:
+                    if held.get(field) == entry[field]:
+                        entry.pop(field)
+                    else:
+                        kept.append(f"model_sources[{index}].{field}")
+        if clean != settings:
+            clean[NOTE_KEY] = NOTE
+            write_json_atomic(
+                settings_path, clean, mode=0o600, indent=2, private_dir=True
+            )
+    if secrets_path.exists():
+        local = _read_strict(secrets_path)
+        remaining = {
+            k: v
+            for k, v in local.items()
+            if k != "_note" and sealed_secrets.get(k) != v
+        }
+        kept.extend(k for k in remaining)
+        wanted = {**remaining, "_note": NOTE}
+        if local != wanted and not (not remaining and not local):
+            write_json_atomic(
+                secrets_path, wanted, mode=0o600, indent=None, private_dir=True
+            )
+
+
 def drop_local_secret(key: str) -> None:
     """Remove one secret from this replica's ``secrets.json`` (HA mode)."""
     from spark_pulse import config as cfg
 
+    from spark_pulse.tools.atomic_json import file_lock
+
     try:
-        if not cfg._SECRETS_PATH.exists():
-            return
-        data = _read_strict(cfg._SECRETS_PATH)
-        if key in data:
-            data.pop(key)
-            data["_note"] = NOTE
-            cfg._save_secrets(data)
+        with file_lock(cfg._SECRETS_PATH):
+            if not cfg._SECRETS_PATH.exists():
+                return
+            data = _read_strict(cfg._SECRETS_PATH)
+            if key in data:
+                data.pop(key)
+                data["_note"] = NOTE
+                cfg._save_secrets(data)
     except (ConfigImportError, OSError):
         logger.warning("could not drop %s from the local secrets file", key)
 

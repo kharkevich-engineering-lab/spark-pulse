@@ -6,6 +6,7 @@ import RecipeForm from "./RecipeForm";
 import DeployOptions, { EngineSelect, deployParams, type DeployOptionsValue } from "./DeployOptions";
 import { Button, ConfirmModal } from "@/ui";
 import { X } from "lucide-react";
+import { Link } from "react-router-dom";
 import SlideDrawer from "./SlideDrawer";
 import ServesChip from "./ServesChip";
 import type { RecipeDetail, RecipeCustomization, RecipeFormRef } from "@/lib/types";
@@ -153,7 +154,10 @@ export default function RecipeDrawer({ recipe, customization, isRunning, cluster
       {clusterBlocked && (
         <div className="px-6 py-3 border-b border-border">
           <div className="flex items-start gap-3 p-3 rounded-sm bg-warning/10 border border-warning/30">
-            <p className="text-sm text-warning">{t("recipeCard.clusterRequired")}</p>
+            <p className="text-sm text-warning">
+              {t("recipeCard.clusterRequired")}{" "}
+              <Link to="/cluster" className="text-blue2 hover:underline">{t("recipeCard.joinNode")}</Link>
+            </p>
           </div>
         </div>
       )}

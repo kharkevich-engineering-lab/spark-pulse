@@ -1,4 +1,4 @@
-import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy } from "@/lib/types";
+import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, BenchmarkComparison, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy } from "@/lib/types";
 
 import type { DeploymentEventPage } from "@/lib/operations";
 
@@ -303,22 +303,15 @@ export async function deleteBenchmark(id: string): Promise<void> {
   await json(`/benchmarks/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
-export async function fetchLatestByRecipe(signal?: AbortSignal): Promise<Record<string, BenchmarkResult>> {
-  return json<Record<string, BenchmarkResult>>("/benchmarks/latest-by-recipe", { signal });
+export async function fetchBenchmark(id: string, signal?: AbortSignal): Promise<BenchmarkResult> {
+  return json<BenchmarkResult>(`/benchmarks/${encodeURIComponent(id)}`, { signal });
 }
 
-export async function compareRuns(runIds: string[]): Promise<{
-  runs: Record<string, BenchmarkResult>;
-  comparison: Record<string, any>;
-  run_ids: string[];
-}> {
-  return json<{
-    runs: Record<string, BenchmarkResult>;
-    comparison: Record<string, any>;
-    run_ids: string[];
-  }>("/benchmarks/compare", {
+export async function compareRuns(runIds: string[], baseId?: string, signal?: AbortSignal): Promise<BenchmarkComparison> {
+  return json<BenchmarkComparison>("/benchmarks/compare", {
     method: "POST",
-    body: JSON.stringify({ run_ids: runIds }),
+    body: JSON.stringify({ run_ids: runIds, base_id: baseId }),
+    signal,
   });
 }
 
@@ -404,7 +397,6 @@ export async function uninstallOciRecipe(recipeName: string): Promise<{ success:
 
 export async function runBenchmark(body: {
   deployment_id: string;
-  baseline_id?: string;
   recipe_id?: string;
   recipe_name?: string;
   params?: Record<string, unknown>;

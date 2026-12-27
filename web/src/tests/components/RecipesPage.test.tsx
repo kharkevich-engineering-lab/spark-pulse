@@ -177,15 +177,12 @@ const MOD: ModSummary = {
 
 /** A solo install: this machine and nothing else enrolled. */
 const SETTINGS = {
-  cluster_enabled: false,
-  cluster: { available: false, node_count: 1, forced: false },
+  cluster: { available: false, node_count: 1 },
 } as Settings;
 
-/** The same install once a second Spark is enrolled. The switch stays off:
- *  the point is that it no longer has to be on. */
+/** The same install once a second Spark is enrolled. */
 const CLUSTER_SETTINGS = {
-  cluster_enabled: false,
-  cluster: { available: true, node_count: 2, forced: false },
+  cluster: { available: true, node_count: 2 },
 } as Settings;
 
 const CUSTOM_RECIPE: CustomRecipeInfo = {
@@ -525,9 +522,9 @@ describe("RecipesPage", () => {
       });
     });
 
-    /** "Enable cluster mode" named a setting and not a condition, which is
-     *  how an operator with a real cluster ended up hunting for a toggle. */
-    it("says how many nodes there are and where to add one", async () => {
+    /** What decides is the count of nodes, and the page says so rather than
+     *  naming a setting: there is no switch to hunt for. */
+    it("says how many nodes there are and where to join one", async () => {
       vi.mocked(fetchRecipes).mockResolvedValue([SOLO, CLUSTER_ONLY]);
       renderPage();
 
@@ -536,13 +533,11 @@ describe("RecipesPage", () => {
       expect(
         screen.getByText(/Cluster recipes need two or more nodes\. You have 1\./),
       ).toBeInTheDocument();
-      expect(screen.getByRole("link", { name: "Add a node" })).toHaveAttribute(
+      expect(screen.getByRole("link", { name: "Join a node" })).toHaveAttribute(
         "href",
         "/cluster",
       );
-      expect(
-        screen.getByRole("link", { name: "Force cluster mode in Settings" }),
-      ).toHaveAttribute("href", "/settings");
+      expect(screen.queryByText(/Force cluster mode/)).not.toBeInTheDocument();
     });
 
     /** The defect this page had: a healthy two-node cluster still filed every
@@ -550,17 +545,6 @@ describe("RecipesPage", () => {
     it("offers every recipe once a second node is enrolled", async () => {
       vi.mocked(fetchRecipes).mockResolvedValue([SOLO, CLUSTER_ONLY]);
       vi.mocked(fetchSettings).mockResolvedValue(CLUSTER_SETTINGS);
-      renderPage();
-
-      expect(await screen.findByText("Big Mesh")).toBeInTheDocument();
-      expect(screen.queryByText(/unavailable recipe/)).not.toBeInTheDocument();
-    });
-
-    /** The override still works, and a control plane too old to report the
-     *  derived block falls back to it rather than hiding everything. */
-    it("offers every recipe when the override is on below two nodes", async () => {
-      vi.mocked(fetchRecipes).mockResolvedValue([SOLO, CLUSTER_ONLY]);
-      vi.mocked(fetchSettings).mockResolvedValue({ cluster_enabled: true } as Settings);
       renderPage();
 
       expect(await screen.findByText("Big Mesh")).toBeInTheDocument();

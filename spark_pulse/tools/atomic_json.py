@@ -23,12 +23,20 @@ modules import it directly.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
+import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+
+try:  # not on Windows; the lock then holds within one process only
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
 
 __all__ = [
     "StateFileError",
@@ -37,7 +45,49 @@ __all__ = [
     "read_state_file",
     "quarantine_corrupt",
     "harden_config_dir",
+    "file_lock",
 ]
+
+_THREAD_LOCKS: dict[str, threading.RLock] = {}
+_THREAD_LOCKS_GUARD = threading.Lock()
+_HELD = threading.local()
+
+
+@contextlib.contextmanager
+def file_lock(path: Path | str) -> Iterator[None]:
+    """Hold the lock for a read-modify-write of one state file.
+
+    Two parts, because there are two kinds of writer. A process-wide lock keeps
+    two threads of this process (the request threadpool) apart; an ``flock`` on
+    a sibling ``<name>.lock`` keeps another process (the CLI, a second replica
+    on the same disk) apart. Both are held across the whole load, change and
+    save, which an atomic write alone does not give: two writers that each
+    load, change and replace lose the other's keys. Re-entrant for the thread
+    that holds it, so a writer may call another that locks the same file.
+    """
+    key = str(Path(path).resolve())
+    with _THREAD_LOCKS_GUARD:
+        thread_lock = _THREAD_LOCKS.setdefault(key, threading.RLock())
+    held: dict[str, int] = _HELD.__dict__.setdefault("paths", {})
+    with thread_lock:
+        depth = held.get(key, 0)
+        fd = None
+        if depth == 0 and fcntl is not None:
+            lock_path = Path(key + ".lock")
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        held[key] = depth + 1
+        try:
+            yield
+        finally:
+            held[key] = depth
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
+
 
 #: Files in the config directory that carry credentials.
 CREDENTIAL_FILES = ("secrets.json", "settings.json", "registries.yaml")

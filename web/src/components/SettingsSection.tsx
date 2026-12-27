@@ -86,7 +86,9 @@ export function SettingRow({ label, hint, error, children, end, className }: Set
   return (
     <div
       className={cn(
-        "grid grid-cols-1 gap-x-8 gap-y-2 min-[760px]:grid-cols-[minmax(0,45fr)_minmax(0,55fr)] min-[760px]:items-start",
+        "grid gap-x-8 gap-y-2 min-[760px]:grid-cols-[minmax(0,45fr)_minmax(0,55fr)] min-[760px]:items-start",
+        // A switch stays beside its name on a phone; anything wider stacks.
+        end ? "grid-cols-[minmax(0,1fr)_auto] items-start" : "grid-cols-1",
         className,
       )}
     >

@@ -11,7 +11,8 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import RunsPage from "@/pages/RunsPage";
 import RunDetailPage from "@/pages/RunDetailPage";
-import type { BenchmarkResult, Deployment, EngineMetricsWindow } from "@/lib/types";
+import { benchmark, measuring } from "@/tests/benchmarkFixtures";
+import type { Deployment, EngineMetricsWindow } from "@/lib/types";
 
 vi.mock("@/lib/api", () => ({
   // Inert by default: only the tests that care about rank state stub it.
@@ -78,22 +79,6 @@ function deployment(over: Partial<Deployment> = {}): Deployment {
     stopped_at: null,
     error_message: null,
     node_count: 1,
-    ...over,
-  };
-}
-
-function benchmark(over: Partial<BenchmarkResult> = {}): BenchmarkResult {
-  return {
-    benchmark_id: "b1",
-    deployment_id: "solo",
-    recipe_id: "qwen3-8b",
-    recipe_name: "Qwen3 8B",
-    baseline_id: null,
-    status: "completed",
-    started_at: "2026-01-02T00:00:00+00:00",
-    completed_at: "2026-01-02T00:01:00+00:00",
-    params: {},
-    results: { throughput: 45.2, latency_ms: 12.3 },
     ...over,
   };
 }
@@ -1093,7 +1078,7 @@ describe("RunDetailPage header and tabs", () => {
     expect(within(page).getByRole("heading", { level: 1, name: "solo job" })).toBeInTheDocument();
     expect(within(page).getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
     expect(await within(page).findByText("45.2 tok/s")).toBeInTheDocument();
-    expect(within(page).getByText("12.3 ms")).toBeInTheDocument();
+    expect(within(page).getByText("0.4 s")).toBeInTheDocument();
     expect(within(page).getByTestId("run-endpoint")).toHaveTextContent(":9000/v1");
   });
 
@@ -1194,7 +1179,7 @@ describe("RunDetailPage header and tabs", () => {
   });
 
   it("says the benchmark is measuring while it runs", async () => {
-    vi.mocked(fetchBenchmarks).mockResolvedValue([benchmark({ status: "running", results: null })]);
+    vi.mocked(fetchBenchmarks).mockResolvedValue([measuring()]);
     show("/jobs/solo");
     const page = await screen.findByTestId("run-detail-solo");
     expect(await within(page).findByText("measuring…")).toBeInTheDocument();
