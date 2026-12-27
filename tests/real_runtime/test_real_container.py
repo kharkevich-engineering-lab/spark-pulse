@@ -354,8 +354,14 @@ def test_a_run_goes_from_create_to_ready_to_removal(control_plane):
         final_logs = json.dumps(final.get("final_logs") or {})
         assert "listening on" in final_logs, final_logs[-1500:]
 
-        # ── Removal: the record goes, and nothing is left behind ──────────
+        # ── A repeated stop changes nothing: the history is still there ───
         status, answer = http("DELETE", f"/api/deployments/{run_id}")
+        assert status == 200, answer
+        assert answer["noop"] is True, answer
+        assert http("GET", f"/api/deployments/{run_id}")[0] == 200
+
+        # ── Removal: the record goes, and nothing is left behind ──────────
+        status, answer = http("DELETE", f"/api/deployments/{run_id}?remove=true")
         assert status == 200, answer
         wait_for(
             lambda: http("GET", f"/api/deployments/{run_id}")[0] == 404,
