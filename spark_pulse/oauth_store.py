@@ -308,17 +308,15 @@ def issue_tokens(
     }
 
 
-def _family_start(family: str, fallback: float | None = None) -> float:
-    """When ``family`` began: the time its name carries.
+def _family_stamped(family: str) -> bool:
+    return family.partition(".")[0].isdigit() and "." in family
 
-    A family issued before names carried it has no stamp; it is dated from
-    ``fallback`` (its oldest remaining token), so the first rotation after an
-    upgrade starts its 90 days.
-    """
-    head, _, _ = family.partition(".")
-    if head.isdigit():
-        return float(head)
-    return time.time() if fallback is None else fallback
+
+def _family_start(family: str) -> float:
+    """When ``family`` began: the time its name carries (now, if it has none)."""
+    if _family_stamped(family):
+        return float(family.partition(".")[0])
+    return time.time()
 
 
 def _live(row: OAuthToken | None, kind: str) -> bool:
@@ -365,12 +363,23 @@ def rotate_refresh(value: str, client_id: str) -> dict[str, Any] | str:
             return "refresh token was already used; its grant is revoked"
         if row.expires_at <= time.time():
             return "refresh token expired"
-        oldest = db.execute(
-            select(func.min(OAuthToken.created_at)).where(
-                OAuthToken.family == row.family
+        if not _family_stamped(row.family):
+            # A family from before names carried their start: stamp it, once,
+            # with its oldest remaining token, so it ends 90 days after that
+            # and not 90 days after each rotation.
+            oldest = db.execute(
+                select(func.min(OAuthToken.created_at)).where(
+                    OAuthToken.family == row.family
+                )
+            ).scalar()
+            stamped = f"{int(oldest or time.time())}.{row.family}"
+            db.execute(
+                update(OAuthToken)
+                .where(OAuthToken.family == row.family)
+                .values(family=stamped)
             )
-        ).scalar()
-        if time.time() - _family_start(row.family, oldest) >= FAMILY_SECONDS:
+            row.family = stamped
+        if time.time() - _family_start(row.family) >= FAMILY_SECONDS:
             db.execute(
                 update(OAuthToken)
                 .where(OAuthToken.family == row.family)

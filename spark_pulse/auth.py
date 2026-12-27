@@ -107,7 +107,13 @@ async def _load_session(token: str) -> dict | None:
     "all access off the event loop", and which is what keeps this correct when
     the URL points at PostgreSQL across a network rather than at a local file.
     """
-    return await run_in_threadpool(sessions.get, token)
+    stored = await run_in_threadpool(sessions.get, token)
+    # The list is read on every request, so taking someone off it ends their
+    # open sessions at once. What the provider knows (a group they left) is
+    # only seen at their next sign-in.
+    if stored and not signin_policy.allowed(stored.get("user") or {}):
+        return None
+    return stored
 
 
 async def discover(provider_url: str, *, refresh: bool = False) -> dict:

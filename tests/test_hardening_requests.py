@@ -392,3 +392,171 @@ def test_credential_flags_and_key_names_are_redacted():
     assert "sk-1" not in out and "abc" not in out
     assert "--kv-cache-dtype fp8" in out and "--port 1" in out
     assert "--api-key-file /x" in redaction.redact_script("serve --api-key-file /x")
+
+
+# ── Review follow-ups ───────────────────────────────────────────────────────
+
+
+def test_taking_someone_off_auth_allow_ends_their_open_session(
+    monkeypatch, oidc_server
+):
+    client = _oidc_app(monkeypatch, oidc_server)
+    monkeypatch.setitem(config._data, "auth_allow", {"subjects": ["alice@example.com"]})
+    cookie = _sign_in(client, oidc_server).cookies.get("token")
+    client.cookies.set("token", cookie)
+    assert client.get("/auth/me").status_code == 200
+    monkeypatch.setitem(config._data, "auth_allow", {"subjects": ["someone-else"]})
+    assert client.get("/auth/me").status_code == 401
+
+
+@pytest.mark.parametrize(
+    "host", ["spark", "spark.local", "box.lan", "nas.home.arpa", "x.internal"]
+)
+def test_single_label_and_private_suffix_names_keep_working(host):
+    with _client(host) as client:
+        assert client.get("/api/recipes").status_code == 200
+
+
+def test_a_refused_host_is_logged_once_with_the_setting_to_add(caplog):
+    from spark_pulse import host_guard
+
+    host_guard._logged.clear()
+    with caplog.at_level("WARNING"):
+        with _client("pulse.corp.example") as client:
+            body = client.get("/api/recipes").json()["detail"]
+            client.get("/api/recipes")
+    assert '"allowed_hosts": ["pulse.corp.example"]' in body
+    lines = [r for r in caplog.records if "pulse.corp.example" in r.getMessage()]
+    assert len(lines) == 1
+
+
+def test_auth_enabled_null_reads_as_off(monkeypatch):
+    monkeypatch.setitem(config._data, "auth_enabled", None)
+    assert config.auth_enabled is False
+    assert_auth_config_complete()
+
+
+def test_a_legacy_family_is_stamped_on_its_first_rotation(monkeypatch):
+    """A family issued before names carried their start must not restart its
+    90 days on every rotation."""
+    from spark_pulse.db import session_scope
+
+    old = time.time() - oauth_store.FAMILY_SECONDS - 100
+    refresh = oauth_store.new_secret()
+    with session_scope() as db:
+        db.add(
+            oauth_store.OAuthToken(
+                token_hash=oauth_store.digest(refresh),
+                kind="refresh",
+                client_id="c",
+                family="deadbeef" * 4,
+                scope="mcp",
+                resource="r",
+                user={},
+                expires_at=time.time() + 1000,
+                created_at=old,
+            )
+        )
+    outcome = oauth_store.rotate_refresh(refresh, "c")
+    assert isinstance(outcome, str) and "lifetime" in outcome
+
+
+def test_a_young_legacy_family_gets_its_stamp_and_rotates():
+    from spark_pulse.db import session_scope
+
+    refresh = oauth_store.new_secret()
+    born = time.time() - 3600
+    with session_scope() as db:
+        db.add(
+            oauth_store.OAuthToken(
+                token_hash=oauth_store.digest(refresh),
+                kind="refresh",
+                client_id="c",
+                family="cafebabe" * 4,
+                scope="mcp",
+                resource="r",
+                user={},
+                expires_at=time.time() + 1000,
+                created_at=born,
+            )
+        )
+    rotated = oauth_store.rotate_refresh(refresh, "c")
+    assert isinstance(rotated, dict)
+    with session_scope() as db:
+        families = {r.family for r in db.query(oauth_store.OAuthToken).all()}
+    assert len(families) == 1
+    assert next(iter(families)).startswith(f"{int(born)}.")
+
+
+def test_two_requests_with_the_same_old_cookie_both_succeed():
+    import threading
+
+    from spark_pulse.db import session_scope
+
+    legacy = "legacy-cookie-value-of-forty-three-characters"
+    with session_scope() as db:
+        db.add(
+            sessions.Session(
+                token=legacy, expires_at=time.time() + 60, user={"sub": "old"}
+            )
+        )
+    results: list = []
+    barrier = threading.Barrier(8)
+
+    def hit():
+        barrier.wait()
+        try:
+            results.append(sessions.get(legacy))
+        except Exception as exc:  # pragma: no cover
+            results.append(exc)
+
+    threads = [threading.Thread(target=hit) for _ in range(8)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert all(isinstance(r, dict) for r in results), results
+    assert sessions.get(legacy)["user"]["sub"] == "old"
+
+
+def test_an_existing_runs_intent_hash_is_unchanged_by_the_wider_name_rule():
+    """Pinned: a recorded run keeps its hash (and its footprints)."""
+    from spark_pulse.tools import intent as intent_module
+    from spark_pulse.tools.redaction import is_secret_env_legacy
+
+    class _Probe(intent_module.RunIntent):
+        pass
+
+    payload = {"env": {"NGC_KEY": "a", "HF_TOKEN": "b", "OTHER": "c"}}
+    legacy = intent_module._redacted(payload, is_secret_env_legacy)
+    assert legacy["env"]["NGC_KEY"] == "a"  # the old rule did not cover it
+    assert legacy["env"]["HF_TOKEN"] == "[REDACTED]"
+    shown = intent_module._redacted(payload)
+    assert shown["env"]["NGC_KEY"] == "[REDACTED]"
+
+
+def test_list_form_and_continued_flags_are_redacted_and_prose_is_not():
+    from spark_pulse.tools import redaction
+
+    assert redaction.redact_flag_args(["--api-key", "X", "--port", "1"]) == [
+        "--api-key",
+        "[REDACTED]",
+        "--port",
+        "1",
+    ]
+    assert redaction.redact_flag_args(["--hf-token=zz"]) == ["--hf-token=[REDACTED]"]
+    out = redaction.redact_script("vllm \\\n --api-key \\\n SECRET9 \\\n --port 1")
+    assert "SECRET9" not in out and "--port 1" in out
+    assert redaction.redact_script("a non-auth failure") == "a non-auth failure"
+
+
+def test_harden_defaults_to_the_config_directory_and_private_dir_is_opt_in(
+    tmp_path,
+):
+    from spark_pulse.tools.atomic_json import harden_config_dir, write_text_atomic
+
+    write_text_atomic(tmp_path / "plain" / "f.txt", "x", mode=0o600)
+    assert stat.S_IMODE((tmp_path / "plain").stat().st_mode) != 0o700
+    write_text_atomic(tmp_path / "cfg" / "f.txt", "x", mode=0o600, private_dir=True)
+    assert stat.S_IMODE((tmp_path / "cfg").stat().st_mode) == 0o700
+    # The default is derived from the config paths (patched to tmp_path here).
+    os.chmod(tmp_path, 0o755)
+    assert str(tmp_path) in harden_config_dir()

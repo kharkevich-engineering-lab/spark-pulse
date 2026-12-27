@@ -41,7 +41,12 @@ from spark_pulse.tools.parallelism import (
     validate_cluster_capacity,
 )
 from spark_pulse.tools import node_choice, recipe_fit
-from spark_pulse.tools.redaction import REDACTED, is_secret_env
+from spark_pulse.tools.redaction import (
+    REDACTED,
+    is_secret_env,
+    is_secret_env_legacy,
+    redact_flag_args,
+)
 from spark_pulse.tools.runtime_errors import MissingModelError, NativeRuntimeError
 
 #: Recipe keys that are computed against this control plane when a recipe is
@@ -53,7 +58,7 @@ RECIPE_ANNOTATIONS = frozenset({"engine_support", "fit"})
 BLOCK_ANNOTATIONS = frozenset({"memory_gib"})
 
 
-def _redacted(value: Any) -> Any:
+def _redacted(value: Any, matches=is_secret_env) -> Any:
     """``value`` with every credential-named key's value replaced.
 
     The intent is stored on the run's record, which a browser reads, and a
@@ -62,11 +67,11 @@ def _redacted(value: Any) -> Any:
     """
     if isinstance(value, dict):
         return {
-            k: (REDACTED if is_secret_env(str(k)) else _redacted(v))
+            k: (REDACTED if matches(str(k)) else _redacted(v, matches))
             for k, v in value.items()
         }
     if isinstance(value, (list, tuple)):
-        return [_redacted(v) for v in value]
+        return [_redacted(v, matches) for v in value]
     return value
 
 
@@ -122,6 +127,9 @@ class RunIntent:
         ``downloads``, ``warnings``): two runs of the same thing have the same
         intent.
         """
+        return self._payload(is_secret_env, shown=True)
+
+    def _payload(self, matches, *, shown: bool) -> dict[str, Any]:
         recipe = {k: v for k, v in self.recipe.items() if k not in RECIPE_ANNOTATIONS}
         for key in ("engines", "engine_specs"):
             blocks = recipe.get(key)
@@ -137,6 +145,9 @@ class RunIntent:
                     )
                     for name, block in blocks.items()
                 }
+        extra = list(self.extra_args)
+        if shown:
+            extra = redact_flag_args(extra)
         return _redacted(
             {
                 "recipe_id": self.recipe_id,
@@ -151,13 +162,14 @@ class RunIntent:
                 "mods": list(self.mods),
                 "overrides": dict(self.overrides),
                 "defaults": dict(self.defaults),
-                "extra_args": list(self.extra_args),
+                "extra_args": extra,
                 "port_pin": self.port_pin,
                 "port_preference": self.port_preference,
                 "rendezvous_port": self.rendezvous_port,
                 "rpc_port": self.rpc_port,
                 "serves": self.serves,
-            }
+            },
+            matches,
         )
 
     def intent_hash(self) -> str:
@@ -168,7 +180,10 @@ class RunIntent:
         Over the redacted form, so a rotated token is not a different run.
         """
         canonical = json.dumps(
-            self.to_dict(), sort_keys=True, separators=(",", ":"), default=str
+            self._payload(is_secret_env_legacy, shown=False),
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
         )
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

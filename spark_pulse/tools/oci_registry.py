@@ -319,6 +319,7 @@ def _save_registries(registries: list[dict]) -> None:
         REGISTRIES_CONFIG,
         yaml.dump({"registries": registries}, default_flow_style=False),
         mode=0o600,
+        private_dir=True,
     )
 
 

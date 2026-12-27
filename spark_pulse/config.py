@@ -59,7 +59,7 @@ def _save_secrets(data: dict) -> None:
     # through the same durable path as deployment state.
     from spark_pulse.tools.atomic_json import write_json_atomic
 
-    write_json_atomic(_SECRETS_PATH, data, mode=0o600, indent=None)
+    write_json_atomic(_SECRETS_PATH, data, mode=0o600, indent=None, private_dir=True)
 
 
 def _load_user_settings() -> dict:
@@ -78,7 +78,7 @@ def _save_user_settings(data: dict) -> None:
     # 0600, not the default 0644: ``oidc_client_secret`` is read from this file
     # (see the property below), so it is a secrets file whenever OIDC is
     # configured through settings rather than through secrets.json.
-    write_json_atomic(_SETTINGS_PATH, data, mode=0o600, indent=2)
+    write_json_atomic(_SETTINGS_PATH, data, mode=0o600, indent=2, private_dir=True)
 
 
 _UNREAD = object()
@@ -467,11 +467,10 @@ class _Config:
     @property
     def auth_enabled_raw(self) -> str:
         """The configured value as text: the env var, else settings.json."""
-        return str(
-            os.environ.get(
-                "SPARK_PULSE_AUTH_ENABLED", self._data.get("auth_enabled", False)
-            )
-        )
+        value = os.environ.get("SPARK_PULSE_AUTH_ENABLED")
+        if value is None:
+            value = self._data.get("auth_enabled")
+        return "" if value is None else str(value)
 
     @property
     def auth_enabled(self) -> bool:

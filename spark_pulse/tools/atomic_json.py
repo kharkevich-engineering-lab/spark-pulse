@@ -50,7 +50,11 @@ def harden_config_dir(directory: Path | str | None = None) -> list[str]:
     start so an existing install is tightened, not only a new one. Returns
     what it changed. A path that is missing or not ours to change is skipped.
     """
-    root = Path(directory) if directory else Path.home() / ".config" / "spark-pulse"
+    if directory is None:
+        from spark_pulse import config as config_module
+
+        directory = config_module._SETTINGS_PATH.parent
+    root = Path(directory)
     changed: list[str] = []
     targets = [(root, 0o700)] + [(root / name, 0o600) for name in CREDENTIAL_FILES]
     for target, mode in targets:
@@ -105,7 +109,9 @@ def _fsync_dir(directory: Path) -> None:
         os.close(dir_fd)
 
 
-def write_text_atomic(path: Path | str, text: str, *, mode: int = 0o644) -> None:
+def write_text_atomic(
+    path: Path | str, text: str, *, mode: int = 0o644, private_dir: bool = False
+) -> None:
     """Write ``text`` to ``path`` atomically and durably.
 
     The sequence is: temp file in the same directory, write, ``flush``,
@@ -123,11 +129,9 @@ def write_text_atomic(path: Path | str, text: str, *, mode: int = 0o644) -> None
     """
     path = Path(path)
     directory = path.parent
-    # A file only its owner may read goes in a directory only its owner may
-    # enter, when this is the one that creates it.
-    directory.mkdir(
-        parents=True, exist_ok=True, mode=0o700 if (mode & 0o077) == 0 else 0o777
-    )
+    # ``private_dir``: the config directory, which holds credentials, is 0700
+    # when this write is what creates it. No other directory is touched.
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700 if private_dir else 0o777)
 
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(directory)
@@ -153,6 +157,7 @@ def write_json_atomic(
     mode: int = 0o644,
     indent: int | None = 2,
     default: Any = None,
+    private_dir: bool = False,
 ) -> None:
     """Write ``data`` as JSON to ``path`` atomically and durably.
 
@@ -164,6 +169,7 @@ def write_json_atomic(
         path,
         json.dumps(data, indent=indent, default=default),
         mode=mode,
+        private_dir=private_dir,
     )
 
 

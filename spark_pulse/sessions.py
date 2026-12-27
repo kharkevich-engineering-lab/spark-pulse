@@ -30,14 +30,17 @@ decide deliberately rather than inherit.
 from __future__ import annotations
 
 import hashlib
+import logging
 import secrets
 import time
 from typing import Any
 
-from sqlalchemy import JSON, Float, String, Text, delete, select
+from sqlalchemy import JSON, Float, String, Text, delete, select, update
 from sqlalchemy.orm import Mapped, mapped_column
 
 from spark_pulse.db import Base, session_scope
+
+logger = logging.getLogger(__name__)
 
 __all__ = ["Session", "create", "get", "remove", "sweep", "count", "clear"]
 
@@ -152,32 +155,39 @@ def create(
     return session_id
 
 
-def _find(db, token: str) -> Session | None:
-    """The row for a cookie value.
+def _find(db, token: str) -> tuple[Session | None, bool]:
+    """``(row, legacy)`` for a cookie value, read only.
 
     A session stored before ids were hashed is found by its raw id and
-    re-keyed on the way past, with its refresh token dropped, so a login
-    survives the upgrade and the plaintext id does not outlive its first use.
+    ``legacy`` is true; the caller re-keys it afterwards with :func:`_rekey`.
     """
     row = db.get(Session, digest(token))
     if row is not None or not _legacy(token):
-        return row
+        return row, False
     old = db.get(Session, token)
     if old is None:
-        return None
-    moved = Session(
-        token=digest(token),
-        access_token=old.access_token,
-        refresh_token="",
-        expires_at=old.expires_at,
-        created_at=old.created_at,
-        user=old.user or {},
-    )
-    db.delete(old)
-    db.flush()
-    db.add(moved)
-    db.flush()
-    return moved
+        # Between the two reads another request may have re-keyed it.
+        db.expire_all()
+        return db.get(Session, digest(token)), False
+    return old, True
+
+
+def _rekey(token: str) -> None:
+    """Move a legacy row to its hashed key and drop its refresh token.
+
+    One UPDATE in a transaction of its own: of two requests carrying the same
+    old cookie, the second matches no row (or loses the write lock) and that is
+    fine, because the first already moved it. Nothing here may fail a request.
+    """
+    try:
+        with session_scope() as db:
+            db.execute(
+                update(Session)
+                .where(Session.token == token)
+                .values(token=digest(token), refresh_token="")
+            )
+    except Exception:  # pragma: no cover - the other request won
+        logger.debug("session re-key lost a race", exc_info=True)
 
 
 def get(token: str, *, now: float | None = None) -> dict[str, Any] | None:
@@ -191,13 +201,17 @@ def get(token: str, *, now: float | None = None) -> dict[str, Any] | None:
         return None
     moment = time.time() if now is None else now
     with session_scope() as db:
-        row = _find(db, token)
+        row, legacy = _find(db, token)
         if row is None:
             return None
         if row.expires_at and moment >= row.expires_at:
             db.delete(row)
             return None
-        return row.to_dict()
+        found = row.to_dict()
+        found["refresh_token"] = ""
+    if legacy:
+        _rekey(token)
+    return found
 
 
 def remove(token: str) -> bool:
@@ -205,7 +219,7 @@ def remove(token: str) -> bool:
     if not token:
         return False
     with session_scope() as db:
-        row = _find(db, token)
+        row, _legacy_row = _find(db, token)
         if row is None:
             return False
         db.delete(row)

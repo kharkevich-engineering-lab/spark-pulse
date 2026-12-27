@@ -4735,6 +4735,19 @@ class TestARunRecordsItsBackendAndIntent:
         assert one.intent_hash() == two.intent_hash()
         assert len(one.intent_hash()) == 64
 
+    def test_a_recorded_runs_hash_is_the_one_it_always_had(self, native, registry):
+        """Pinned from the code before the wider credential-name rule: the hash
+        is taken over the narrower redaction, so existing runs do not drift."""
+        intent = self._intent(
+            deployment_id="a",
+            name="n",
+            extra_args=["--api-key", "X", "--max-num-seqs", "4"],
+        )
+        assert intent.intent_hash() == (
+            "bebc3da8199f34fe892ba0e2fb06ea88c97760af5438173c6208bd98e25f07f2"
+        )
+        assert "X" not in intent.to_dict()["extra_args"]
+
     def test_a_different_run_hashes_differently(self, native, registry):
         base = self._intent().intent_hash()
         assert self._intent(params={"port": 9123}).intent_hash() != base
