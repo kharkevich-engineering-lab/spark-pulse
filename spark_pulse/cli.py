@@ -12,6 +12,10 @@ from spark_pulse.service import (
     SERVICE_NAME,
     install_systemd,
     installed_bind,
+    EnvFileUnreadable,
+    bind_problem,
+    planned_env,
+    _get_env_file,
     kept_env_names,
     uninstall_systemd,
     start_server,
@@ -394,13 +398,14 @@ def install(
     explicit = role is not None
     control_only = role == "control"
     scope = "user" if use_user else "system"
-    host, port = _resolve_bind(host, port, scope)
-    # A non-loopback bind with auth off will refuse to start at runtime; warn
-    # at install time so the operator learns it now rather than from a service
-    # that flaps on start.
+    host, port, reinstall, kept_message = _resolve_bind(host, port, scope)
+    # A non-loopback bind with auth off will refuse to start at runtime. A
+    # first install warns, so the operator learns it now rather than from a
+    # service that flaps on start; a reinstall is refused below, once the
+    # environment file it would write is known.
     from spark_pulse.config import bind_is_loopback
 
-    if not bind_is_loopback(host) and not config.auth_enabled:
+    if not reinstall and not bind_is_loopback(host) and not config.auth_enabled:
         click.echo(
             f"Warning: binding {host} with auth disabled. The service will "
             "refuse to start unless you enable auth or set "
@@ -441,6 +446,28 @@ def install(
         # nothing to claim.
         role_to_record = not explicit and ROLE_ENV not in env_extra
         env_extra[ROLE_ENV] = "control"
+    service_user_name = service_user
+    if reinstall:
+        # The service as it will be, not this shell: the merged environment file
+        # and the service user's settings. A service the start-up check would
+        # refuse is not installed over one that is serving.
+        try:
+            merged = planned_env(scope, port, control_only, env_extra)
+        except EnvFileUnreadable as exc:
+            click.echo(f"Error: {exc}", err=True)
+            sys.exit(1)
+        refused = bind_problem(host, scope, service_user_name, merged)
+        if refused:
+            click.echo(
+                f"Error: the service would not start on {host}:{port}: {refused}\n"
+                "Nothing was changed. Either turn sign-in on, or add "
+                f"SPARK_PULSE_ALLOW_INSECURE_BIND=1 to {_get_env_file(scope)} "
+                "and run this again. It is not added for you.",
+                err=True,
+            )
+            sys.exit(1)
+    if kept_message:
+        click.echo(kept_message)
     if explicit:
         # Before anything starts: the unit reads this on its first boot, and a
         # setting that cannot be written must stop the install, not follow it.
@@ -502,22 +529,31 @@ def install(
         sys.exit(1)
 
 
-def _resolve_bind(host, port, scope) -> tuple[str, int]:
-    """The bind address for a (re)install, and a line saying what was kept.
+def _resolve_bind(host, port, scope) -> tuple[str, int, bool, str]:
+    """``(host, port, reinstall, what was kept)`` for a (re)install.
 
     ``--host`` and ``--port`` win when given. Otherwise a reinstall keeps what
     the installed unit has, if it is a unit this installer wrote and can read
-    back; a unit edited by hand is named and nothing is taken from it. With no
-    unit, the first-install defaults.
+    back. A unit it cannot read back, or one edited by hand, is named, nothing
+    is taken from it, and unless both flags are given the command stops with
+    nothing changed rather than move the service to a guessed address.
     """
-    bind, problem = installed_bind(scope)
+    try:
+        bind, problem = installed_bind(scope)
+        names = kept_env_names(scope)
+    except EnvFileUnreadable as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
     if problem:
-        click.echo(
-            f"Warning: {problem}. Nothing is kept from it: the service will bind "
-            "what --host and --port say, else 127.0.0.1 and the default port. "
-            "Pass --host and --port to choose.",
-            err=True,
-        )
+        if host is None or port is None:
+            click.echo(
+                f"Error: {problem}. It cannot be read back with certainty, so "
+                "nothing was changed. Run the install again with both --host and "
+                "--port to say where the service should listen.",
+                err=True,
+            )
+            sys.exit(2)
+        click.echo(f"Note: {problem}; nothing is kept from it.", err=True)
     kept = []
     if host is None:
         host = bind[0] if bind else "127.0.0.1"
@@ -527,15 +563,13 @@ def _resolve_bind(host, port, scope) -> tuple[str, int]:
         port = bind[1] if bind else config.webui_port
         if bind:
             kept.append(f"port {port}")
-    names = kept_env_names(scope)
     if names:
         kept.append(
             f"{len(names)} other line{'s' if len(names) != 1 else ''} "
             f"({', '.join(names)})"
         )
-    if kept:
-        click.echo(f"Kept from the installed service: {', '.join(kept)}.")
-    return host, port
+    message = f"Kept from the installed service: {', '.join(kept)}." if kept else ""
+    return host, port, bind is not None or bool(problem), message
 
 
 def _install_agent_role(

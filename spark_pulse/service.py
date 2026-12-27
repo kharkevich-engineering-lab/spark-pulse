@@ -467,13 +467,82 @@ def _env_updates(
     return {k: updates[k] for k in dict.fromkeys([*order, *updates])}
 
 
+class EnvFileUnreadable(RuntimeError):
+    """The environment file exists and cannot be read; it is never treated as
+    empty, because writing over it would lose the operator's lines."""
+
+
+def read_env_text(scope: ServiceScope = "system") -> tuple[str, int | None]:
+    """``(text, mode)`` of this scope's env file; ``("", None)`` only when it
+    does not exist. Any other failure raises :class:`EnvFileUnreadable`."""
+    path = _get_env_file(scope)
+    try:
+        return path.read_text(), stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        return "", None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise EnvFileUnreadable(
+            f"{path} cannot be read ({getattr(exc, 'strerror', None) or exc}); "
+            "nothing was changed. Fix its permissions or move it aside, then "
+            "run this again."
+        ) from exc
+
+
 def kept_env_names(scope: ServiceScope = "system") -> list[str]:
     """The operator's own keys in the installed env file (names, never values)."""
-    try:
-        text = _get_env_file(scope).read_text()
-    except OSError:
-        return []
-    return merge_env(text, {})[1]
+    return merge_env(read_env_text(scope)[0], {})[1]
+
+
+def planned_env(
+    scope: ServiceScope,
+    port: int,
+    control_only: bool,
+    env_extra: dict[str, str] | None,
+) -> str:
+    """The env file a (re)install would write, as the service will read it."""
+    old, _mode = read_env_text(scope)
+    return merge_env(old, _env_updates(port, control_only, env_extra))[0]
+
+
+def env_values(text: str) -> dict[str, str]:
+    """``KEY -> value`` for every assignment in env-file ``text`` (last wins)."""
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        key = _env_key(line)
+        if key:
+            values[key] = parse_env_value(line.partition("=")[2])
+    return values
+
+
+def bind_problem(
+    host: str, scope: ServiceScope, user: str | None, env_text: str
+) -> str | None:
+    """Why a service bound to ``host`` would refuse to start, or ``None``.
+
+    The rule is ``config.bind_refusal``'s, asked about the service as it will
+    run: ``SPARK_PULSE_AUTH_ENABLED`` and ``SPARK_PULSE_ALLOW_INSECURE_BIND``
+    from the merged env file, else the service user's settings.json for
+    ``auth_enabled``. Not this shell's environment.
+    """
+    import json
+
+    from spark_pulse import config as config_module
+
+    values = env_values(env_text)
+    raw = values.get("SPARK_PULSE_AUTH_ENABLED")
+    if raw is None:
+        try:
+            data = json.loads(_settings_path(user).read_text())
+            raw = data.get("auth_enabled") if isinstance(data, dict) else None
+        except (OSError, ValueError, SettingsFileError):
+            raw = None
+    # An unrecognised value counts as on, as it does in the service.
+    auth = config_module.parse_flag("" if raw is None else str(raw)) is not False
+    return config_module.bind_refusal(
+        host,
+        auth_enabled=auth,
+        allow_insecure=values.get(config_module.ALLOW_INSECURE_BIND_ENV),
+    )
 
 
 def _template_line_patterns() -> list[re.Pattern[str]]:
@@ -507,6 +576,16 @@ def _template_line_patterns() -> list[re.Pattern[str]]:
     return patterns
 
 
+def _describe_line(line: str) -> str:
+    """A unit line for a message: its directive, and for ``Environment=`` the
+    variable's name. Never a value."""
+    directive, equals, rest = line.strip().partition("=")
+    if directive == "Environment" and rest.strip():
+        name = rest.lstrip("\"' ").partition("=")[0].strip()
+        return f"Environment={name}=<value not shown>"
+    return f"{directive}=<not shown>" if equals else directive[:40]
+
+
 _EXEC_RE = re.compile(r"^ExecStart=.*\s--host\s+(\S+)\s+--port\s+(\d+)(?:\s|$)")
 _BIND_ENV_RE = re.compile(r"^Environment=SPARK_PULSE_BIND_HOST=(\S+)$")
 
@@ -536,7 +615,7 @@ def installed_bind(
         if not line.strip():
             continue
         if not any(p.match(line) for p in patterns):
-            return None, f"{path} was edited by hand (line: {line.strip()[:60]!r})"
+            return None, f"{path} was edited by hand (line: {_describe_line(line)})"
         match = _EXEC_RE.match(line)
         if match:
             host, port = match.group(1), int(match.group(2))
@@ -616,11 +695,7 @@ def install_systemd(
     # Create env file. A reinstall merges into the one there: the installer's
     # own keys are set in place and every other line stays as the operator
     # left it.
-    try:
-        old_env = env_file.read_text()
-        old_mode = stat.S_IMODE(env_file.stat().st_mode)
-    except OSError:
-        old_env, old_mode = "", None
+    old_env, old_mode = read_env_text(scope)
     env_content, _kept = merge_env(old_env, _env_updates(port, control_only, env_extra))
     _write_env_file(
         env_file,

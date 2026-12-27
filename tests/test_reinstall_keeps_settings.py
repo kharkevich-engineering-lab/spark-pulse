@@ -39,6 +39,9 @@ def _env_path(home):
     return home / ".config/spark-pulse/spark-pulse.env"
 
 
+_ALLOW = "SPARK_PULSE_ALLOW_INSECURE_BIND=1\n"
+
+
 def _install(*args):
     return CliRunner().invoke(main, ["install", "--user", "--no-start", *args])
 
@@ -84,29 +87,43 @@ def test_a_reinstall_keeps_host_port_and_the_operators_own_lines(home):
 def test_given_flags_win_and_update_the_port_line_in_place(home):
     assert _install("--host", "0.0.0.0", "--port", "9000").exit_code == 0
     env = _env_path(home)
-    env.write_text("A=1\nWEBUI_PORT=9000\nB=2\n")
+    env.write_text("A=1\nWEBUI_PORT=9000\nB=2\n" + _ALLOW)
     result = _install("--port", "9100")
     assert result.exit_code == 0, result.output
     assert "--host 0.0.0.0 --port 9100" in _unit(home)  # host kept, port given
-    assert env.read_text() == "A=1\nWEBUI_PORT=9100\nB=2\n"
+    assert env.read_text() == "A=1\nWEBUI_PORT=9100\nB=2\n" + _ALLOW
     result = _install("--host", "127.0.0.1", "--port", "8200")
     assert "--host 127.0.0.1 --port 8200" in _unit(home)
 
 
-def test_a_kept_non_loopback_host_with_sign_in_off_gets_the_same_warning(home):
-    assert _install("--host", "0.0.0.0").exit_code == 0
-    result = _install()
+def test_a_first_install_on_all_interfaces_with_sign_in_off_only_warns(home):
+    result = _install("--host", "0.0.0.0")
+    assert result.exit_code == 0
     assert "binding 0.0.0.0 with auth disabled" in result.output
 
 
-def test_a_unit_edited_by_hand_is_named_and_nothing_is_kept(home):
+def test_a_unit_edited_by_hand_stops_the_install_unless_both_flags_are_given(home):
     assert _install("--host", "0.0.0.0", "--port", "9000").exit_code == 0
     unit = home / ".config/systemd/user" / service.SERVICE_NAME
-    unit.write_text(unit.read_text() + "ExecStartPre=/usr/bin/true\n")
+    unit.write_text(
+        unit.read_text()
+        + "ExecStartPre=/usr/bin/true\nEnvironment=SOME_API_TOKEN=hunter2\n"
+    )
+    env = _env_path(home)
+    before = (unit.read_bytes(), env.read_bytes())
+    for flags in ([], ["--host", "127.0.0.1"], ["--port", "8100"]):
+        result = _install(*flags)
+        assert result.exit_code == 2, result.output
+        assert "edited by hand" in result.output
+        assert "both --host and --port" in result.output
+        assert "hunter2" not in result.output
+        assert (unit.read_bytes(), env.read_bytes()) == before
+    # The variable's name is shown, never its value.
+    unit.write_text(unit.read_text().replace("ExecStartPre=/usr/bin/true\n", ""))
     result = _install()
+    assert "Environment=SOME_API_TOKEN=<value not shown>" in result.output
+    result = _install("--host", "127.0.0.1", "--port", "8100")
     assert result.exit_code == 0, result.output
-    assert "edited by hand" in result.output
-    assert "ExecStartPre" in result.output
     assert "--host 127.0.0.1 --port 8100" in _unit(home)
 
 
@@ -125,6 +142,7 @@ def test_a_unit_that_cannot_be_parsed_is_not_guessed_at(home):
 
 def test_two_different_bind_hosts_in_one_unit_are_refused(home):
     assert _install("--host", "0.0.0.0").exit_code == 0
+    _env_path(home).write_text(_env_path(home).read_text() + _ALLOW)
     unit = home / ".config/systemd/user" / service.SERVICE_NAME
     unit.write_text(
         unit.read_text().replace(
@@ -159,7 +177,9 @@ def test_a_control_role_reinstall_keeps_its_settings_and_the_operators_lines(hom
     ]
     assert _install(*args).exit_code == 0
     env = _env_path(home)
-    env.write_text(env.read_text() + "# mine\nSPARK_PULSE_ALLOWED_HOSTS=a.example\n")
+    env.write_text(
+        env.read_text() + "# mine\nSPARK_PULSE_ALLOWED_HOSTS=a.example\n" + _ALLOW
+    )
     result = _install()
     assert result.exit_code == 0, result.output
     text = env.read_text()
@@ -185,7 +205,7 @@ def test_switching_back_to_both_drops_only_the_installers_own_role_lines(home):
 def test_a_control_only_reinstall_keeps_it_and_the_other_lines(home):
     assert _install("--control-only", "--host", "0.0.0.0").exit_code == 0
     env = _env_path(home)
-    env.write_text(env.read_text() + "KEEP_ME=1\n")
+    env.write_text(env.read_text() + "KEEP_ME=1\n" + _ALLOW)
     assert _install().exit_code == 0
     assert "SPARK_PULSE_CONTROL_AGENT=off" in env.read_text()
     assert "KEEP_ME=1" in env.read_text()
@@ -219,3 +239,111 @@ def test_merge_env_updates_in_place_drops_repeats_and_removes_unset_keys():
     assert kept == ["X"]
     text, _ = service.merge_env("X=1", {"WEBUI_PORT": "WEBUI_PORT=8100\n"})
     assert text == "X=1\nWEBUI_PORT=8100\n"
+
+
+# ── A reinstall never takes a working service down ──────────────────────────
+
+_OLD_UNIT_ENV = "SPARK_VLLM_PATH=/opt/vllm\nWEBUI_PORT=8100\n"
+
+
+def _old_release_install(home):
+    """A user unit from an older release: 0.0.0.0, no BIND_HOST line."""
+    unit_dir = home / ".config/systemd/user"
+    unit_dir.mkdir(parents=True)
+    text = service._USER_SERVICE_TEMPLATE.format(
+        docker_after=" docker.service",
+        work_dir=home / "w",
+        env_file=_env_path(home),
+        host="0.0.0.0",
+        port=8100,
+        python_exe="/tmp/venv/bin/python",
+        control_env="",
+    ).replace("Environment=SPARK_PULSE_BIND_HOST=0.0.0.0\n", "")
+    assert "BIND_HOST" not in text
+    (unit_dir / service.SERVICE_NAME).write_text(text)
+    _env_path(home).parent.mkdir(parents=True)
+    _env_path(home).write_text(_OLD_UNIT_ENV)
+
+
+def test_an_old_open_install_is_refused_with_nothing_changed_then_accepted(home):
+    _old_release_install(home)
+    unit = home / ".config/systemd/user" / service.SERVICE_NAME
+    env = _env_path(home)
+    before = (unit.read_bytes(), env.read_bytes())
+
+    result = _install()
+
+    assert result.exit_code == 1
+    assert "would not start on 0.0.0.0:8100" in result.output
+    assert "SPARK_PULSE_ALLOW_INSECURE_BIND=1" in result.output
+    assert str(env) in result.output
+    assert "sign-in" in result.output
+    assert (unit.read_bytes(), env.read_bytes()) == before  # and none added for them
+
+    env.write_text(_OLD_UNIT_ENV + _ALLOW)
+    result = _install()
+    assert result.exit_code == 0, result.output
+    assert "--host 0.0.0.0 --port 8100" in _unit(home)
+    assert env.read_text() == "SPARK_VLLM_PATH=/opt/vllm\nWEBUI_PORT=8100\n" + _ALLOW
+
+
+def test_sign_in_on_in_the_env_file_lets_the_reinstall_through(home):
+    _old_release_install(home)
+    env = _env_path(home)
+    env.write_text(_OLD_UNIT_ENV + "SPARK_PULSE_AUTH_ENABLED=true\n")
+    assert _install().exit_code == 0
+    assert "--host 0.0.0.0" in _unit(home)
+
+
+def test_the_check_reads_the_merged_env_file_not_this_shell(home, monkeypatch):
+    _old_release_install(home)
+    monkeypatch.setenv("SPARK_PULSE_ALLOW_INSECURE_BIND", "1")
+    monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
+    assert _install().exit_code == 1
+
+
+def test_sign_in_in_the_service_users_settings_counts(home, monkeypatch):
+    _old_release_install(home)
+    (home / "s.json").write_text('{"auth_enabled": true}')
+    assert _install().exit_code == 0
+
+
+def test_an_explicit_open_host_on_a_reinstall_is_refused_too(home):
+    assert _install().exit_code == 0
+    result = _install("--host", "0.0.0.0")
+    assert result.exit_code == 1
+    assert "--host 127.0.0.1" in _unit(home)
+
+
+def test_an_unreadable_env_file_stops_the_install_instead_of_being_overwritten(
+    home, monkeypatch
+):
+    assert _install().exit_code == 0
+    env = _env_path(home)
+    env.write_text("PRECIOUS=1\n")
+    real = service.Path.read_text
+
+    def refuse(self, *args, **kwargs):
+        if self == env:
+            raise PermissionError(13, "Permission denied")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(service.Path, "read_text", refuse)
+    unit_before = (home / ".config/systemd/user" / service.SERVICE_NAME).read_bytes()
+    result = _install()
+    assert result.exit_code == 1
+    assert "cannot be read" in result.output
+    monkeypatch.undo()
+    assert env.read_text() == "PRECIOUS=1\n"
+    assert (
+        home / ".config/systemd/user" / service.SERVICE_NAME
+    ).read_bytes() == unit_before
+
+
+def test_only_a_missing_env_file_counts_as_empty(home):
+    assert service.read_env_text("user") == ("", None)
+    with pytest.raises(service.EnvFileUnreadable):
+        env = _env_path(home)
+        env.parent.mkdir(parents=True)
+        env.write_bytes(b"\xff\xfe not utf-8")
+        service.read_env_text("user")
