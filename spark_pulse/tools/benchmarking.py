@@ -13,6 +13,7 @@ from __future__ import annotations
 
 
 import functools
+import importlib.util
 import json
 import logging
 import math
@@ -2684,10 +2685,23 @@ def _run_music(record: dict, params: dict) -> dict:
     }
 
 
-#: What an operator runs to get the tool, said everywhere it is missing. It
-#: names the interpreter that is running the control plane: a bare ``pip`` is
-#: refused on DGX OS, and may belong to another Python than this one.
-INSTALL_COMMAND = f"{sys.executable} -m pip install 'spark-pulse[benchmarking]'"
+def install_command(prefix: str | None = None) -> str:
+    """What an operator runs to get the tool, said everywhere it is missing.
+
+    An install made by ``uv tool`` has no pip and is changed through uv, which
+    leaves its receipt in the environment. ``uv tool install`` replaces the
+    extras it had, so the PostgreSQL driver is named again when it is there.
+    Any other install names the interpreter running the control plane: a bare
+    ``pip`` is refused on DGX OS, and may belong to another Python than this one.
+    """
+    if (Path(prefix or sys.prefix) / "uv-receipt.toml").is_file():
+        postgres = importlib.util.find_spec("psycopg") is not None
+        extras = "benchmarking,postgres" if postgres else "benchmarking"
+        return f"uv tool install 'spark-pulse[{extras}]'"
+    return f"{sys.executable} -m pip install 'spark-pulse[benchmarking]'"
+
+
+INSTALL_COMMAND = install_command()
 
 
 def tool_status() -> dict[str, Any]:

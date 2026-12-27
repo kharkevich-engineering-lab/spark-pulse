@@ -34,12 +34,10 @@ Linux machines run engines in containers, so they need Docker or Podman with the
 
 ## Try it without a GPU
 
-This runs the whole app with simulated machines. It needs Python 3.10 or newer.
+This runs the whole app with simulated machines. It needs [uv](https://docs.astral.sh/uv/).
 
 ```bash
-python3 -m venv ~/spark-pulse
-~/spark-pulse/bin/pip install spark-pulse
-SIMULATION_MODE=1 ~/spark-pulse/bin/spark-pulse start
+SIMULATION_MODE=1 uvx spark-pulse start
 ```
 
 Then open <http://localhost:8100>.
@@ -49,10 +47,12 @@ Then open <http://localhost:8100>.
 On a Spark, or on a Linux PC with an NVIDIA GPU:
 
 ```bash
-python3 -m venv ~/spark-pulse
-~/spark-pulse/bin/pip install spark-pulse
-~/spark-pulse/bin/spark-pulse install --user
+curl -LsSf https://astral.sh/uv/install.sh | sh   # skip it if you have uv
+uv tool install spark-pulse
+spark-pulse install --user
 ```
+
+Open a new terminal after the first line, so that it finds `uv`.
 
 It runs as a service and answers on <http://localhost:8100> on that machine. [Getting started](https://kharkevich-engineering-lab.github.io/spark-pulse/#/guide/getting-started) covers the first model, and [joining a node](https://kharkevich-engineering-lab.github.io/spark-pulse/#/guide/joining) adds another machine, a Mac included.
 
