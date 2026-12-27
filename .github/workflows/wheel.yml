@@ -1,6 +1,7 @@
 name: Wheel
 # Builds the wheel the way scripts/release.sh does (UI, version, python -m
-# build), installs it in a clean virtualenv outside the checkout and boots it.
+# build), installs it in a clean virtualenv outside the checkout and boots it,
+# then starts it on data the previous release created.
 # Nothing else installs what would be published before it is published.
 on:
   pull_request:
@@ -67,3 +68,8 @@ jobs:
       # --require-agents.
       - name: Install it in a clean virtualenv and boot it
         run: python scripts/check-wheel.py dist/*.whl
+      # The previous release (PyPI's latest) runs in simulation on a fresh
+      # $HOME and database, saves a setting and stops; this build's wheel then
+      # starts on the same data. Needs the network for the previous wheel.
+      - name: Start this build on the previous release's data
+        run: python scripts/check-upgrade.py dist/*.whl
