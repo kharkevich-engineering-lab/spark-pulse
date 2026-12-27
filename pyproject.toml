@@ -7,10 +7,26 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "spark-pulse"
 version = "1.2.3"
-description = "A control plane for NVIDIA Spark-class clusters — recipes, deployment and monitoring for DGX Spark"
+description = "Run AI models on NVIDIA DGX Spark, on one machine or a cluster, from your browser"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
+keywords = ["dgx-spark", "nvidia", "llm", "inference", "vllm", "sglang", "llama.cpp", "mcp", "self-hosted"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Web Environment",
+    "Framework :: FastAPI",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: System :: Clustering",
+]
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.34.0",
@@ -92,8 +108,10 @@ name = "Alexander Kharkevich"
 email = "alex@kharkevich.org"
 
 [project.urls]
-homepage = "https://github.com/kharkevich-engineering-lab/spark-pulse"
-repository = "https://github.com/kharkevich-engineering-lab/spark-pulse"
+Documentation = "https://kharkevich-engineering-lab.github.io/spark-pulse/"
+Source = "https://github.com/kharkevich-engineering-lab/spark-pulse"
+Issues = "https://github.com/kharkevich-engineering-lab/spark-pulse/issues"
+Changelog = "https://github.com/kharkevich-engineering-lab/spark-pulse/releases"
 
 # ── Console script ──────────────────────────────────────────────────────────
 

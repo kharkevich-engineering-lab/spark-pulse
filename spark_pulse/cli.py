@@ -128,9 +128,13 @@ def start(host, port, workers, env_file, control_only, dry_run):
         _restore_env("SPARK_PULSE_CONTROL_AGENT", before)
         return
 
-    os.execvp(
-        "uvicorn",
+    # This interpreter's own uvicorn: a virtual environment that is not
+    # activated has none on PATH, and one found there may be another's.
+    os.execv(
+        sys.executable,
         [
+            sys.executable,
+            "-m",
             "uvicorn",
             "spark_pulse.app:app",
             "--host",
