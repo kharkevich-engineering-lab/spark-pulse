@@ -345,7 +345,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # /mcp only, never /api/*.
         # A browser opening /mcp (a bookmark, the old page's address) is not
         # an MCP client: it takes the normal sign-in path to the SPA, which
-        # sends it on to Settings → MCP.
+        # sends it on to Settings → Access.
         browser_visit = request.method == "GET" and "text/html" in request.headers.get(
             "accept", ""
         )

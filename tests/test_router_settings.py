@@ -51,10 +51,8 @@ class TestGetSettings:
             "default_port_range_start",
             "default_port_range_end",
             "webui_port",
-            "cluster_enabled",
             "agent_auto_update",
             "job_retention_days",
-            "runtime",
             "deploy_ready_timeout_seconds",
             "benchmarking_enabled",
             "default_engine",
@@ -69,6 +67,8 @@ class TestGetSettings:
             "doctor",
             "image_registry",
             "env_managed",
+            "env_fixed",
+            "defaults",
             "environment",
             "cluster",
         }
@@ -441,28 +441,6 @@ class TestTheNodeCleanUps:
         assert config.memory_node_tuning == []
 
 
-class TestTheRuntimeReport:
-    """``runtime`` is reported, because an operator asks how a run is launched.
-
-    It is not a field. There is one deploy path, so a value written into
-    settings.json would select nothing — and the form sends the whole body
-    back, so the endpoint has to accept the key it just reported and drop it.
-    """
-
-    def test_it_is_reported(self, client):
-        assert client.get("/api/settings").json()["runtime"] == "native"
-
-    def test_sending_it_back_writes_nothing(self, client, private_config_files):
-        body = client.get("/api/settings").json()
-        body["runtime"] = "nonsense"
-
-        assert client.put("/api/settings", json=body).status_code == 200
-
-        written = json.loads(private_config_files["settings"].read_text())
-        assert "runtime" not in written
-        assert config.runtime == "native"
-
-
 class TestTheEnvironmentReport:
     """Configuration the operator must see and the browser must not change."""
 
@@ -471,7 +449,7 @@ class TestTheEnvironmentReport:
 
         assert environment["auth_enabled"] == config.auth_enabled
         assert environment["cors_allowed_origins"] == config.cors_allowed_origins
-        assert environment["thread_pool_size"] == config.thread_pool_size
+        assert "thread_pool_size" not in environment
 
     def test_sending_it_back_writes_nothing(self, client, private_config_files):
         body = client.get("/api/settings").json()
@@ -510,14 +488,31 @@ class TestTheEnvironmentReport:
         assert "hunter2" not in reported
         assert "db/pulse" in reported
 
-    def test_a_url_with_no_password_is_left_alone(self, client, monkeypatch):
+    def test_the_user_and_a_password_in_the_query_are_not_shown_either(
+        self, client, monkeypatch
+    ):
         monkeypatch.setenv(
-            "SPARK_PULSE_DATABASE_URL", "sqlite:////var/lib/spark-pulse/db.sqlite"
+            "SPARK_PULSE_DATABASE_URL",
+            "postgresql+psycopg://pulse:hunter2@db.example:5433/pulse"
+            "?password=hunter3&sslmode=require",
         )
 
         reported = client.get("/api/settings").json()["environment"]["database_url"]
 
-        assert reported == "sqlite:////var/lib/spark-pulse/db.sqlite"
+        assert reported == "postgresql+psycopg://db.example:5433/pulse"
+
+    def test_a_file_database_shows_its_path_with_home_as_a_tilde(
+        self, client, monkeypatch
+    ):
+        from pathlib import Path
+
+        path = f"{Path.home()}/.local/share/spark-pulse/db.sqlite"
+        monkeypatch.setenv("SPARK_PULSE_DATABASE_URL", f"sqlite:///{path}")
+
+        reported = client.get("/api/settings").json()["environment"]["database_url"]
+
+        assert reported == "sqlite:///~/.local/share/spark-pulse/db.sqlite"
+        assert str(Path.home()) not in reported
 
     def test_the_environment_wins_over_settings_json(self, client, monkeypatch):
         """The bug the e2e backend check caught.
@@ -595,45 +590,49 @@ class TestClusterAvailability:
         self, client, monkeypatch
     ):
         self._registry(monkeypatch, self._peer("spark-02", "healthy"))
-        config._data["cluster_enabled"] = False
 
         block = client.get("/api/settings").json()["cluster"]
 
-        assert block == {"available": True, "node_count": 2, "forced": False}
+        assert block == {"available": True, "node_count": 2}
 
     def test_one_node_alone_is_not_a_cluster(self, client, monkeypatch):
         self._registry(monkeypatch)
-        config._data["cluster_enabled"] = False
 
         block = client.get("/api/settings").json()["cluster"]
 
-        assert block == {"available": False, "node_count": 1, "forced": False}
+        assert block == {"available": False, "node_count": 1}
 
-    def test_the_flag_forces_the_recipes_on_below_two_nodes(self, client, monkeypatch):
-        """The override a cluster still being built is for: read the recipe
-        before the second machine arrives."""
+    def test_the_old_switch_is_gone_and_a_file_that_holds_it_still_loads(
+        self, client, monkeypatch
+    ):
+        """`cluster_enabled` forced the recipes on below two nodes and did
+        nothing else. It is not a setting any more: it is neither reported nor
+        accepted, and an old settings.json that still carries it loads."""
         self._registry(monkeypatch)
-        config._data["cluster_enabled"] = True
+        config._data["cluster_enabled"] = True  # an old file
 
-        block = client.get("/api/settings").json()["cluster"]
+        body = client.get("/api/settings").json()
 
-        assert block == {"available": True, "node_count": 1, "forced": True}
+        assert "cluster_enabled" not in body
+        assert body["cluster"] == {"available": False, "node_count": 1}
+        assert (
+            client.put("/api/settings", json={"cluster_enabled": True}).status_code
+            == 400
+        )
 
     def test_a_peer_out_of_contact_still_counts(self, client, monkeypatch):
         """Unknown is not gone. Availability that flickers with a heartbeat
         would fold the recipes away mid-session."""
         self._registry(monkeypatch, self._peer("spark-02", "unknown"))
-        config._data["cluster_enabled"] = False
 
         assert client.get("/api/settings").json()["cluster"]["available"] is True
 
     def test_a_dead_peer_is_not_a_node_to_deploy_across(self, client, monkeypatch):
         self._registry(monkeypatch, self._peer("spark-02", "dead"))
-        config._data["cluster_enabled"] = False
 
         block = client.get("/api/settings").json()["cluster"]
 
-        assert block == {"available": False, "node_count": 1, "forced": False}
+        assert block == {"available": False, "node_count": 1}
 
     def test_a_registry_that_cannot_be_read_does_not_fail_the_page(
         self, client, monkeypatch
@@ -644,7 +643,6 @@ class TestClusterAvailability:
             raise RuntimeError("no database here")
 
         monkeypatch.setattr(tools.node_registry, "list_nodes", boom)
-        config._data["cluster_enabled"] = False
 
         assert client.get("/api/settings").json()["cluster"]["available"] is False
 
@@ -754,3 +752,367 @@ def test_the_environment_block_names_the_store_and_this_replicas_overrides(
     environment = client.get("/api/settings").json()["environment"]
     assert environment["config_store"] == "files"
     assert environment["env_overrides"] == ["webui_port"]
+
+
+class TestDefaults:
+    """What reset to default means is served, not copied into the page."""
+
+    def test_the_defaults_come_from_the_packaged_file_through_the_same_properties(
+        self, client
+    ):
+        body = client.get("/api/settings").json()
+        defaults = body["defaults"]
+
+        assert defaults["default_port_range_start"] == 9000
+        assert defaults["default_port_range_end"] == 9100
+        assert defaults["deploy_ready_timeout_seconds"] == 900
+        assert defaults["job_retention_days"] == 7
+        assert defaults["docker"]["memory_limit_gb"] == 110
+        assert defaults["docker"]["keep_entrypoint"] is False
+        assert defaults["memory"]["check_before_launch"] is True
+        assert defaults["memory"]["launch_wait_seconds"] == 90
+        assert defaults["doctor"]["sweep_interval_seconds"] == 600
+        assert defaults["image_registry"] == {"host": ""}
+
+    def test_a_changed_setting_does_not_change_its_default(self, client):
+        client.put("/api/settings", json={"default_port_range_start": 9050})
+
+        body = client.get("/api/settings").json()
+
+        assert body["default_port_range_start"] == 9050
+        assert body["defaults"]["default_port_range_start"] == 9000
+
+    def test_the_environment_variable_that_fixes_a_field_is_named(
+        self, client, monkeypatch
+    ):
+        assert client.get("/api/settings").json()["env_fixed"] == {}
+
+        monkeypatch.setenv("SPARK_PULSE_AGENT_AUTO_UPDATE", "false")
+        monkeypatch.setenv("SPARK_PULSE_BENCHMARKING_ENABLED", "true")
+        body = client.get("/api/settings").json()
+
+        assert body["env_fixed"] == {
+            "agent_auto_update": "SPARK_PULSE_AGENT_AUTO_UPDATE",
+            "benchmarking_enabled": "SPARK_PULSE_BENCHMARKING_ENABLED",
+        }
+        # What the environment says is the value; the default is still the file's.
+        assert body["agent_auto_update"] is False
+        assert body["defaults"]["agent_auto_update"] is True
+        assert body["defaults"]["benchmarking_enabled"] is False
+
+    def test_the_environment_block_names_version_file_and_what_the_environment_decides(
+        self, client, monkeypatch
+    ):
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        env = client.get("/api/settings").json()["environment"]
+
+        assert env["version"]
+        assert env["settings_path"].endswith("settings.json")
+        assert (
+            env["environment_decides"]["control_agent"] == "SPARK_PULSE_CONTROL_AGENT"
+        )
+
+    def test_the_defaults_are_not_writable(self, client):
+        response = client.put(
+            "/api/settings", json={"defaults": {"job_retention_days": 1}}
+        )
+        assert response.status_code == 200
+        assert client.get("/api/settings").json()["job_retention_days"] == 7
+
+
+class TestNestedBlocksMergeOntoWhatIsStored:
+    """A nested block is written leaf by leaf; ``unset`` removes a stored key."""
+
+    def _stored(self, files):
+        return json.loads(files["settings"].read_text())
+
+    def _seed(self, files, data):
+        files["settings"].write_text(json.dumps(data))
+        config._load()
+
+    def test_saving_one_docker_row_keeps_keys_the_page_does_not_know(
+        self, client, private_config_files
+    ):
+        self._seed(
+            private_config_files,
+            {
+                "docker": {
+                    "cap_add": ["SYS_NICE"],
+                    "devices": ["/dev/infiniband"],
+                    "ulimits": {"memlock": -1},
+                    "ipc_host": True,
+                    "network_host": True,
+                }
+            },
+        )
+
+        assert (
+            client.put(
+                "/api/settings", json={"docker": {"pids_limit": 2048}}
+            ).status_code
+            == 200
+        )
+
+        assert self._stored(private_config_files)["docker"] == {
+            "cap_add": ["SYS_NICE"],
+            "devices": ["/dev/infiniband"],
+            "ulimits": {"memlock": -1},
+            "ipc_host": True,
+            "network_host": True,
+            "pids_limit": 2048,
+        }
+        assert config.docker_pids_limit == 2048
+
+    def test_saving_the_memory_limit_writes_no_other_key(
+        self, client, private_config_files
+    ):
+        client.put("/api/settings", json={"docker": {"memory_limit_gb": 96}})
+
+        assert self._stored(private_config_files) == {"docker": {"memory_limit_gb": 96}}
+
+    def test_null_is_a_value_not_a_removal(self, client, private_config_files):
+        client.put("/api/settings", json={"docker": {"memory_limit_gb": 96}})
+        client.put("/api/settings", json={"docker": {"memory_limit_gb": None}})
+
+        assert self._stored(private_config_files) == {
+            "docker": {"memory_limit_gb": None}
+        }
+
+    def test_unset_removes_the_stored_key_and_the_default_applies_again(
+        self, client, private_config_files
+    ):
+        self._seed(
+            private_config_files,
+            {"docker": {"memory_limit_gb": 96, "cap_add": ["SYS_NICE"]}},
+        )
+        assert config.docker_memory_limit_gb == 96
+
+        body = client.put(
+            "/api/settings", json={"unset": ["docker.memory_limit_gb"]}
+        ).json()
+
+        assert self._stored(private_config_files) == {
+            "docker": {"cap_add": ["SYS_NICE"]}
+        }
+        assert body["docker"]["memory_limit_gb"] == 110
+        assert config.docker_memory_limit_gb == 110
+
+    def test_unsetting_the_last_key_drops_the_block(self, client, private_config_files):
+        client.put("/api/settings", json={"memory": {"check_before_launch": False}})
+        client.put("/api/settings", json={"unset": ["memory.check_before_launch"]})
+
+        assert self._stored(private_config_files) == {}
+        assert config.memory_check_before_launch is True
+
+    def test_a_block_and_its_unset_in_one_save(self, client, private_config_files):
+        client.put("/api/settings", json={"docker": {"pids_limit": 1}})
+        client.put(
+            "/api/settings",
+            json={"docker": {"shm_size_gb": 8}, "unset": ["docker.pids_limit"]},
+        )
+
+        assert self._stored(private_config_files) == {"docker": {"shm_size_gb": 8}}
+
+    def test_unset_refuses_what_is_not_editable(self, client):
+        for bad in (["auth_enabled"], ["docker.nope"], ["nope.key"], "docker.x"):
+            assert (
+                client.put("/api/settings", json={"unset": bad}).status_code == 400
+            ), bad
+
+    def test_the_registry_host_is_merged_and_cleared(
+        self, client, private_config_files
+    ):
+        self._seed(private_config_files, {"image_registry": {"mode": "proxy"}})
+
+        client.put("/api/settings", json={"image_registry": {"host": "control"}})
+        assert self._stored(private_config_files)["image_registry"] == {
+            "mode": "proxy",
+            "host": "control",
+        }
+
+        client.put("/api/settings", json={"image_registry": {"host": ""}})
+        assert self._stored(private_config_files)["image_registry"] == {"mode": "proxy"}
+
+    def test_an_unstored_pull_stall_of_zero_is_accepted(
+        self, client, private_config_files
+    ):
+        body = client.put(
+            "/api/settings", json={"docker_pull_stall_timeout_seconds": 0}
+        ).json()
+
+        assert body["docker_pull_stall_timeout_seconds"] == 0
+
+
+@pytest.mark.parametrize(
+    "url, shown",
+    [
+        ("", ""),
+        ("postgresql://pulse:hunter2@db/pulse", "postgresql://db/pulse"),
+        ("postgres://pulse@db:5432/pulse", "postgres://db:5432/pulse"),
+        (
+            "postgresql+psycopg://pulse:p%40ss@[2001:db8::1]:5433/pulse?sslmode=x",
+            "postgresql+psycopg://[2001:db8::1]:5433/pulse",
+        ),
+        ("postgresql://pulse:hunter2@/pulse?host=/run/pg", "postgresql:///pulse"),
+        (
+            "sqlite:////var/lib/spark-pulse/db.sqlite",
+            "sqlite:////var/lib/spark-pulse/db.sqlite",
+        ),
+        ("sqlite://", "sqlite://"),
+        # Credentials the parser cannot tell from a path are never shown.
+        ("postgresql:pulse:hunter2@db/pulse", "(unparseable)"),
+        ("postgresql:///pulse:hunter2@db", "(unparseable)"),
+        ("postgresql+psycopg:pulse:hunter2@db/pulse", "(unparseable)"),
+        ("mysql://pulse:hunter2@db/pulse", "(unparseable)"),
+        ("pulse:hunter2@db/pulse", "(unparseable)"),
+        ("hunter2", "(unparseable)"),
+        ("postgresql://pulse:hunter2@db:notaport/pulse", "(unparseable)"),
+        ("sqlite://pulse:hunter2@db/x", "(unparseable)"),
+    ],
+)
+def test_a_database_url_is_shown_without_its_credentials(url, shown):
+    from spark_pulse.routers.settings import _redacted
+
+    assert _redacted(url) == shown
+    assert "hunter2" not in _redacted(url)
+
+
+class TestTheMergedResultIsChecked:
+    """The page sends single leaves, so a pair that must agree is judged merged."""
+
+    def _put(self, client, body):
+        return client.put("/api/settings", json=body)
+
+    def test_a_range_that_ends_before_it_starts_is_refused_naming_the_field(
+        self, client, private_config_files
+    ):
+        response = self._put(client, {"default_port_range_start": 9500})
+
+        assert response.status_code == 400
+        assert "default_port_range_start" in response.json()["detail"]
+        assert not private_config_files["settings"].exists()
+
+    def test_one_end_is_judged_against_the_stored_other(self, client):
+        client.put("/api/settings", json={"default_port_range_end": 9800})
+        assert self._put(client, {"default_port_range_start": 9700}).status_code == 200
+        response = self._put(client, {"default_port_range_end": 9700})
+        assert response.status_code == 400
+        assert "default_port_range_end" in response.json()["detail"]
+
+    def test_a_swap_limit_under_the_memory_limit_is_refused(self, client):
+        response = self._put(
+            client, {"docker": {"memory_limit_gb": 100, "memory_swap_limit_gb": 50}}
+        )
+        assert response.status_code == 400
+        assert "docker.memory_swap_limit_gb" in response.json()["detail"]
+
+        assert (
+            self._put(
+                client,
+                {"docker": {"memory_limit_gb": 100, "memory_swap_limit_gb": 100}},
+            ).status_code
+            == 200
+        )
+
+    def test_a_swap_limit_is_judged_against_the_stored_memory_limit(self, client):
+        client.put("/api/settings", json={"docker": {"memory_limit_gb": 100}})
+
+        assert (
+            self._put(client, {"docker": {"memory_swap_limit_gb": 60}}).status_code
+            == 400
+        )
+        # No limit is not a number to be under.
+        assert (
+            self._put(client, {"docker": {"memory_limit_gb": None}}).status_code == 200
+        )
+        assert (
+            self._put(client, {"docker": {"memory_swap_limit_gb": 60}}).status_code
+            == 200
+        )
+
+    def test_unsetting_the_limit_is_judged_at_its_default(self, client):
+        client.put(
+            "/api/settings",
+            json={"docker": {"memory_limit_gb": 40, "memory_swap_limit_gb": 60}},
+        )
+
+        # The packaged limit (110) would put the stored swap limit under it.
+        response = self._put(client, {"unset": ["docker.memory_limit_gb"]})
+
+        assert response.status_code == 400
+        assert "docker.memory_swap_limit_gb" in response.json()["detail"]
+
+    def test_a_key_both_set_and_unset_is_refused(self, client):
+        response = self._put(
+            client,
+            {"docker": {"pids_limit": 1024}, "unset": ["docker.pids_limit"]},
+        )
+
+        assert response.status_code == 400
+        assert "docker.pids_limit" in response.json()["detail"]
+
+    def test_an_odd_value_already_stored_does_not_block_saving_something_else(
+        self, client, private_config_files
+    ):
+        private_config_files["settings"].write_text(
+            json.dumps(
+                {
+                    "default_port_range_start": 9500,
+                    "default_port_range_end": 9100,
+                    "docker": {"memory_limit_gb": 100, "memory_swap_limit_gb": 50},
+                }
+            )
+        )
+        config._load()
+
+        assert self._put(client, {"job_retention_days": 3}).status_code == 200
+        assert self._put(client, {"docker": {"pids_limit": 2048}}).status_code == 200
+
+
+class TestAnExplicitNullIsNoLimit:
+    """A hand-written partial docker block now reads over the packaged one.
+
+    A block with no ``memory_limit_gb`` used to mean no limit and now means the
+    packaged 110; ``null`` is the way to say no limit, and it must survive the
+    load and reach the container's plan.
+    """
+
+    def test_a_block_without_the_key_reads_the_packaged_limit(
+        self, private_config_files
+    ):
+        private_config_files["settings"].write_text(
+            json.dumps({"docker": {"pids_limit": 2048}})
+        )
+        config._load()
+
+        assert config.docker_memory_limit_gb == 110
+        assert config.docker_pids_limit == 2048
+
+    def test_null_survives_the_load(self, private_config_files):
+        private_config_files["settings"].write_text(
+            json.dumps({"docker": {"memory_limit_gb": None}})
+        )
+        config._load()
+
+        assert config.docker_memory_limit_gb is None
+        assert config.docker_shm_size_gb == 64
+
+    def test_null_reaches_the_plan_as_no_limit(self, client, private_config_files):
+        private_config_files["settings"].write_text(
+            json.dumps({"docker": {"memory_limit_gb": None}})
+        )
+        config._load()
+        recipe = client.get("/api/recipes").json()[0]["id"]
+
+        plan = client.post(
+            "/api/deployments/plan", json={"recipe_id": recipe, "params": {}}
+        ).json()
+
+        assert plan["container"]["memory_limit_gb"] is None
+
+        private_config_files["settings"].write_text(json.dumps({"docker": {}}))
+        config._load()
+        plan = client.post(
+            "/api/deployments/plan", json={"recipe_id": recipe, "params": {}}
+        ).json()
+        assert plan["container"]["memory_limit_gb"] == 110

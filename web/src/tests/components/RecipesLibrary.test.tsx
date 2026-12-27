@@ -193,7 +193,7 @@ describe("RecipesPage as a library", () => {
     // Cards by default; a test that wants the table says so.
     Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 1024 });
     vi.mocked(fetchRecipes).mockResolvedValue(INSTALLED);
-    vi.mocked(fetchSettings).mockResolvedValue({ cluster: { available: true, node_count: 2, forced: false } } as Settings);
+    vi.mocked(fetchSettings).mockResolvedValue({ cluster: { available: true, node_count: 2 } } as Settings);
     vi.mocked(fetchOciRegistries).mockResolvedValue([REGISTRY]);
     vi.mocked(fetchOciCollections).mockResolvedValue([COLLECTION]);
     vi.mocked(fetchOciCollectionState).mockResolvedValue(STATE);

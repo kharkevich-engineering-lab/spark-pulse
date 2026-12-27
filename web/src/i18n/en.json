@@ -7,10 +7,8 @@
     "close": "Close",
     "confirm": "Confirm",
     "customize": "Customize",
-    "days": "days",
     "delete": "Delete",
     "disabled": "disabled",
-    "enabled": "enabled",
     "error": "Error",
     "loading": "Loading…",
     "no": "no",
@@ -22,7 +20,6 @@
     "save": "Save",
     "saved": "Saved!",
     "saving": "Saving…",
-    "milliseconds": "milliseconds",
     "seconds": "seconds",
     "uninstall": "Uninstall",
     "unknownError": "Unknown error",
@@ -33,7 +30,9 @@
     "copied": "Copied",
     "copyFailed": "Could not copy",
     "disable": "Disable",
-    "enable": "Enable"
+    "enable": "Enable",
+    "on": "On",
+    "off": "Off"
   },
   "status": {
     "running": "Running",
@@ -103,21 +102,6 @@
     "heading": "Not here.",
     "body": "Spark Pulse has no page at this address. If you followed a link from somewhere inside the application, the route it pointed at has been renamed or removed.",
     "home": "Back to recipes"
-  },
-  "preferences": {
-    "appearance": "Appearance",
-    "theme": "Colour theme",
-    "themeNote": "Remembered in this browser. It is a preference of yours, not a setting of the control plane's — nothing here is sent to the server or shared with anyone else signing in.",
-    "themeSystem": "System",
-    "themeSystemHint": "Follow the operating system",
-    "themeLight": "Light",
-    "themeLightHint": "Always light",
-    "themeDark": "Dark",
-    "themeDarkHint": "Always dark",
-    "language": "Language",
-    "languageLabel": "Interface language",
-    "languageNote": "Also remembered in this browser. Recipes, logs and anything the engines report stay in the language they were written in.",
-    "languageFailed": "The language could not be loaded, so nothing changed."
   },
   "cache": {
     "clean": "Clean",
@@ -284,8 +268,7 @@
   "recipes": {
     "assets": "Assets",
     "clusterHint": "Cluster recipes need two or more nodes. You have {count}.",
-    "clusterHintAddNode": "Add a node",
-    "clusterHintForce": "Force cluster mode in Settings",
+    "clusterHintAddNode": "Join a node",
     "customRecipeCount": {
       "one": "{count} custom recipe",
       "other": "{count} custom recipes"
@@ -358,7 +341,7 @@
     "running": "Running",
     "clusterOnly": "Cluster only",
     "resetToOriginal": "Reset to original",
-    "clusterRequired": "This recipe requires cluster mode.",
+    "clusterRequired": "This recipe needs two or more nodes, and it can still be installed.",
     "solo": "Single node",
     "cluster": "Cluster",
     "custom": "Custom",
@@ -366,7 +349,8 @@
     "notHere": "Won't run here: {reason}",
     "notHereBanner": "This recipe won't run on this fleet: {reason}. It can be read, not deployed.",
     "queued": "Queued",
-    "tight": "Tight fit"
+    "tight": "Tight fit",
+    "joinNode": "Join a node"
   },
   "registry": {
     "versions": "Available versions",
@@ -862,125 +846,39 @@
     "yamlOnly": "Please upload a .yaml or .yml file"
   },
   "settings": {
-    "access": "Access",
-    "auth": "Authentication",
-    "authOff": "This API answers every caller that can reach it. The browser boundary is the origin check.",
-    "authOn": "OIDC sign-in is required.",
-    "benchmarking": "Benchmarking",
-    "benchmarkingHelp": "Show the Benchmarking page and its API.",
-    "cacheDirs": "Cache directories",
-    "cacheDirsHelp": "One per line. Mounted into every container, so a compiled kernel survives the container that built it — the difference between a warm start and several minutes of recompilation.",
-    "caches": "Caches and entrypoint",
     "clearToken": "Clear token",
-    "clusterMode": "Force cluster mode",
-    "clusterModeHelp": "Forces recipes that need more than one node on. They are offered anyway once a second node is enrolled, so this is for a cluster still being built.",
     "defaultPath": "{backend} (default path)",
-    "defaults": "Run defaults",
     "discover": "Discover",
     "discoveryIdle": "Detects this node's interfaces and the NCCL defaults they imply. Reports only — nothing is saved.",
     "ethernet": "Ethernet",
-    "externalUrl": "External URL",
-    "externalUrlHelp": "Pins the OIDC redirect. Empty means it is worked out from the request, which trusts the Host header.",
-    "features": "Optional features",
-    "featuresHelp": "Switches that change what this control plane offers, not how a run behaves. Turning one off removes its page and its route.",
     "hfActive": "Active ···{tail}",
-    "hfHelp": "Passed as HF_TOKEN when launching a run and used to fetch gated models. Stored in ~/.config/spark-pulse/secrets.json; it is never sent back to this page.",
     "hfReplace": "Enter new token to replace…",
-    "hfToken": "HuggingFace token",
     "hideToken": "Hide token",
-    "idp": "Identity provider",
-    "imageRegistry": "Image registry",
-    "imageRegistryLocal": "A full registry on this node. Worker nodes pull from here rather than from the internet.",
     "imageRegistryProxy": "Pull-through cache of {upstream}. Worker nodes pull from here rather than from the internet.",
     "registryControlOnly": "Control-only: this control plane runs no Docker of its own, so it keeps no image registry. Nodes pull images from upstream.",
-    "controlAgent": "Control agent",
-    "controlAgentHelp": "auto runs an agent for this machine; off is a control-only deployment with no node of its own. Set in settings.json or SPARK_PULSE_CONTROL_AGENT.",
     "infiniband": "InfiniBand",
-    "keepEntrypoint": "Keep the image entrypoint",
-    "keepEntrypointHelp": "Off means the launch script runs as PID 1, which is what puts the engine's output in the run log.",
-    "limits": "Container limits",
-    "limitsHelp": "Applied on top of the engine's own profile, so a value here overrides what the engine asked for. Leave a limit empty to let the engine decide.",
     "localIp": "Local IP",
-    "mcpEndpoint": "MCP endpoint",
-    "mcpFeatureHelp": "Lets an MCP client drive this control plane. Set in the environment, so it is shown here rather than switched.",
-    "mcpHelp": "Model Context Protocol, on this same app and behind the same auth.",
-    "memLimit": "Memory limit (GB)",
-    "memLimitHelp": "Empty means no limit — which is not the same as a limit of zero.",
-    "modAllow": "Allow — mods may reach the network",
-    "modDeny": "Deny — refuse a mod that reaches out",
-    "modPolicy": "Network access policy",
-    "modPolicyHelp": "A mod is a shell script that runs inside the container before the engine starts. One that downloads something is installing code nobody reviewed.",
-    "modPolicyLabel": "Mod network access policy",
-    "modWarn": "Warn — allowed, but reported",
-    "mode600": "mode 600",
-    "mods": "Mods",
     "ncclDisabled": "NCCL IB disabled",
     "ncclHca": "NCCL IB HCA",
     "ncclNote": "Detected on this node. Interface pinning is per node, not global: record these on the node's entry in the Fleet page's registry, which is what a deploy reads.",
     "ncclSocket": "NCCL socket",
     "networkHealthy": "Network: Healthy",
     "networkIssues": "Network: Issues found",
-    "noLimit": "no limit",
-    "nofile": "Open file limit",
     "notPinned": "not pinned",
-    "origins": "Allowed origins",
-    "originsHelp": "Browser origins that may call this API. Never a wildcard.",
-    "pids": "Process limit",
-    "portRange": "Port range",
-    "portRangeEnd": "Port range end",
-    "portRangeHelp": "A run that does not ask for a port is given a free one from this range.",
-    "portRangeStart": "Port range start",
-    "privileged": "Privileged mode",
-    "privilegedHelp": "Full host access. The GPU devices need it; nothing else here does.",
-    "pullTimeout": "Image pull stall timeout",
-    "pullTimeoutHelp": "A pull making no progress for this long is abandoned rather than left hanging. Measured from the last byte, not from the start.",
-    "readyTimeout": "Readiness timeout",
-    "readyTimeoutHelp": "How long a run may take to answer its readiness probe before it is called failed. A large model loading from cold disk is slow.",
-    "retention": "Run history retention",
-    "retentionHelp": "Stopped and failed runs older than this are removed automatically. 0 = keep forever.",
-    "runtime": "Runtime",
-    "runtimeNote": "How this process is configured. Read-only here on purpose: these are set in settings.json or the environment, and a browser that could change them would be a way past every other check.",
-    "runtimeRow": "Runtime",
-    "runtimeRowHelp": "How runs are launched.",
     "save": "Save settings",
     "saveFailed": "Failed to save settings",
     "savedTo": "Saved to",
-    "secrets": "Secrets",
-    "shm": "Shared memory (GB)",
     "showToken": "Show token",
-    "stateStore": "State store",
-    "stateStoreHelp": "Runs, nodes, sessions and the enrolment ledger.",
-    "swapLimit": "Memory + swap limit (GB)",
-    "swapLimitHelp": "Total of memory and swap. Set it equal to the memory limit to forbid swapping.",
-    "tabContainers": "Containers",
-    "tabDeployment": "Runs",
-    "tabEnvironment": "Environment",
-    "tabFeatures": "Features",
-    "tabPreferences": "Preferences",
-    "tabSecrets": "Secrets",
     "theUpstream": "the upstream",
-    "timeouts": "Timeouts and history",
     "title": "Settings",
     "tokenClearFailed": "Failed to clear token",
     "tokenSaveFailed": "Failed to save token",
     "unsaved": "Unsaved changes on this page.",
-    "webuiPort": "Web UI port",
-    "webuiPortEnv": "Controlled by the WEBUI_PORT environment variable.",
-    "workerThreads": "Worker threads",
-    "workerThreadsHelp": "Blocking work is offloaded here rather than run on the event loop.",
-    "agentAutoUpdate": "Automatically update agents",
-    "healthSweep": "Health sweep",
-    "healthSweepHelp": "How often each node's light checks are read through its agent, in seconds. 0 turns the sweep off; otherwise 60 to 86400. It repairs nothing.",
-    "agentAutoUpdateHelp": "Keep each node's agent on the version this control plane ships. A node running an older binary is updated over its own stream, no SSH. On by default.",
     "heading": "Settings",
-    "envBadge": "env",
     "discard": "Discard",
     "more": "More about this",
-    "registrySection": "Image registry",
-    "registrySectionHelp": "Where engine images are kept so nodes do not each pull from the internet.",
-    "registryHost": "Registry host",
-    "registryHostHelp": "This machine, a node of your choice, or none. With none, every node pulls from upstream.",
-    "registryHostDefault": "Default ({host})",
+    "registryHostDefault": "This control plane (default)",
+    "registryHostDefaultOff": "Off, pull from upstream (default)",
     "registryHostControl": "This control plane",
     "registryHostOff": "Off, pull from upstream",
     "registryHostUnknown": "{id} (not a registered node)",
@@ -1060,32 +958,15 @@
     "narrowAfterStartOff": "Forbidden"
   },
   "mcp": {
-    "status": "Server status",
     "active": "Active",
     "disabled": "Disabled",
-    "notMounted": "The MCP endpoint is not mounted.",
     "turnOn": "Turn it on either way, then restart Spark Pulse:",
-    "endpoint": "Endpoint",
-    "transport": "Transport",
-    "transportValue": "Streamable HTTP · MCP 2026-07-28 and 2025",
-    "security": "Security",
-    "guides": "Setup guides",
-    "curl": "curl — quick test",
-    "toolsNote": "These are what MCP would expose. None of them can be called while it is disabled.",
-    "claudeCode": "Claude Code",
-    "remote": "Claude Desktop, Cursor, VS Code (remote HTTP)",
-    "stdio": "Any client that starts a process (stdio)",
     "stdioBody": "spark-pulse mcp bridges stdio to this endpoint, from any machine with spark-pulse installed. Add to your",
     "readOnly": "read-only",
     "destructive": "destructive",
-    "securityOpen": "Open while sign-in is off",
-    "securityOAuth": "Sign in with OAuth",
-    "claudeCodeBodyOpen": "Add it once. Sign-in is off, so there is nothing to send.",
-    "claudeCodeBodyOAuth": "Add it once. The first time, Claude Code opens your browser to sign in and approve it.",
     "remoteBodyOpen": "For a client that connects to a URL itself. Sign-in is off, so the URL is all it needs.",
     "remoteBodyOAuth": "For a client that connects to a URL itself. It opens your browser to sign in and approve it.",
     "clients": "Connected clients",
-    "clientsHint": "Clients you approved. Disconnecting one stops its tokens at once.",
     "noClients": "No client has connected yet.",
     "clientsFailed": "Could not read the connected clients.",
     "disconnect": "Disconnect",
@@ -1099,7 +980,7 @@
     "copyInstall": "Copy the install command {command}",
     "installCopied": "Copied to clipboard",
     "offNotice": "Benchmarking is off, so nothing would be measured.",
-    "turnOn": "Turn it on in Settings → Features",
+    "turnOn": "Turn it on in Settings → General",
     "imageHint": "Pictures are asked for one after another and timed; the first is a warm-up and is not counted. Empty fields take the defaults.",
     "videoHint": "A clip takes minutes, so one short clip is made and timed unless you ask for more. Empty fields take the defaults.",
     "pictures": "Pictures",
@@ -1805,10 +1686,6 @@
     "killError": "Could not kill PID {pid}"
   },
   "settingsPage": {
-    "tabMcp": "MCP",
-    "shmHelp": "/dev/shm. Tensor-parallel workers pass tensors through it; too small shows up as a hang, not an error.",
-    "pidsHelp": "Processes and threads a container may hold. An engine with many workers needs more than the Docker default.",
-    "nofileHelp": "Open file descriptors a container may hold. A large model is thousands of shards.",
     "defaultEngineHint": "Used by a recipe that does not name one.",
     "indexTtlHint": "How long a fetched index is reused before it is read again.",
     "sourcesHint": "Where a model is downloaded from. A name here is what the download form and a recipe's source field select.",
@@ -1818,22 +1695,15 @@
     "runNow": "Run now",
     "autoUpdateSkipped": "Skipped.",
     "autoUpdateDone": "{count} recipe(s) updated.",
-    "mcpSameOrigin": "This page is served by the backend, so {endpoint} is the same origin.",
     "mcpDevServer": "This page is the Vite dev server on port {devPort}; MCP lives on the backend, at {endpoint}.",
-    "mcpOffHint": "This server started with MCP disabled.",
     "mcpNotMountedBody": "Nothing is listening at /mcp — a client pointed there would be refused. No endpoint is shown until it is turned back on.",
     "envVarLabel": "environment variable",
-    "callToolLabel": "call get_memory",
-    "toolsHeading": "Tools ({count})",
-    "toolsHint": "What the endpoint offers a client, read from the server — not a list kept by hand here.",
     "toolsFailed": "Could not read the tool list from {endpoint}.",
-    "guidesHint": "Each snippet carries the endpoint above, so there is nothing to fill in.",
     "indexesFromEnv": "Set by SPARK_PULSE_ENGINE_INDEXES in this process's environment; change it there.",
     "useDefaultIndex": "Use the default index",
     "indexFetched": "· {count} engines, fetched {time}",
     "indexNeverFetched": "· not fetched yet",
-    "addServerLabel": "add the server",
-    "discoverLabel": "discover the server"
+    "addServerLabel": "add the server"
   },
   "deployPort": {
     "label": "API port",
@@ -2056,25 +1926,11 @@
     "historyCaption": "Read from the node every ten seconds and held in the control plane's memory only. Restarting Spark Pulse empties it."
   },
   "memorySettings": {
-    "tab": "Memory",
-    "title": "Memory",
-    "hint": "How free memory is prepared before a run starts.",
     "enableAll": "Enable all",
-    "compact": "Compact before launch",
-    "compactHelp": "Drops caches and compacts memory on each idle node before a run starts. Needs the agent's sudoers rule.",
-    "lazyNccl": "Lazy NCCL communicators",
-    "lazyNcclHelp": "Experimental, torch 2.16 and later. Multi-node ranks build NCCL communicators on first use.",
-    "previewCompact": "Memory is compacted on each idle node before launch.",
-    "checkLaunch": "Check memory before launch",
-    "checkLaunchHelp": "Waits for free memory, dropping caches if needed, before a run starts.",
-    "launchWait": "Memory wait",
-    "launchWaitHelp": "Seconds a launch waits for memory before it fails. 0 checks once.",
-    "stallEvent": "Stall event threshold",
-    "stallEventHelp": "A single reclaim or compaction stall at least this long is recorded as a node event. Shorter ones only count in the totals."
+    "previewCompact": "Memory is compacted on each idle node before launch."
   },
   "nodeCleanup": {
     "title": "Node clean-up",
-    "settingsHint": "Checked by each node's doctor. Nothing is applied from here.",
     "items": {
       "desktop": {
         "name": "Desktop session",
@@ -2301,13 +2157,243 @@
     "pendingUnits": "A helper update is waiting for: {units}.",
     "unavailable": "Helper updates are off here: {reason}"
   },
-  "streams": {
-    "logGap": "Some lines were not read: more were written than one read holds.",
-    "readingsStale": "Live readings stopped. These are the last ones received.",
-    "logRepeated": "The last lines repeat: new ones may be hidden among them.",
-    "serverError": "The stream reported: {message}",
-    "lost": "The live connection was lost. Last update: {time}.",
-    "reconnecting": "Reconnecting to the live stream.",
-    "refused": "The server refused the live connection."
+  "settingsForm": {
+    "sections": {
+      "general": "General",
+      "runs": "Runs",
+      "nodes": "Nodes",
+      "access": "Access",
+      "about": "About"
+    },
+    "rows": {
+      "theme": {
+        "name": "Colour theme",
+        "help": "System follows your operating system."
+      },
+      "language": {
+        "name": "Language",
+        "help": "Recipes, logs and what engines report stay in the language they were written in."
+      },
+      "hf_token": {
+        "name": "Hugging Face token",
+        "help": "Lets runs download gated or private models. It is kept on this machine in secrets.json and only its last four characters are ever shown."
+      },
+      "benchmarking": {
+        "name": "Benchmarks page",
+        "help": "Turns the Benchmarks page and its API on or off."
+      },
+      "port_range": {
+        "name": "Port range",
+        "help": "A run that does not name a port gets a free one from this range."
+      },
+      "ready_timeout": {
+        "name": "Time to become ready",
+        "help": "How long a run may take to answer its readiness check before it is called failed. A large model loading from a cold disk is slow."
+      },
+      "retention": {
+        "name": "Keep finished runs",
+        "help": "Stopped and failed runs older than this are removed. 0 keeps them for ever."
+      },
+      "memory_check": {
+        "name": "Check memory before a start",
+        "help": "Waits for free memory, dropping caches if needed, before a run starts."
+      },
+      "launch_wait": {
+        "name": "Longest wait for memory",
+        "help": "How long a start waits for memory before it fails. 0 checks once."
+      },
+      "compact": {
+        "name": "Compact memory before a start",
+        "help": "Drops caches and compacts memory on each idle node first. The helper does it when it is installed on the node; otherwise it needs the agent's sudo rule."
+      },
+      "mod_policy": {
+        "name": "Mods that fetch from the network",
+        "help": "A mod is a script run in the container before the engine. This looks for curl, wget and pip in its run.sh and reports or refuses it; it does not stop a mod that reaches out another way."
+      },
+      "privileged": {
+        "name": "Privileged containers",
+        "help": "Gives each run's containers every host device, which the GPU needs. Turn it off only for engines that work without it."
+      },
+      "memory_limit": {
+        "name": "Memory limit",
+        "help": "The most memory one container may use. Empty means no limit, which is not the same as 0."
+      },
+      "swap_limit": {
+        "name": "Memory and swap limit",
+        "help": "Set equal to the memory limit to forbid swapping. Empty means no limit."
+      },
+      "shm": {
+        "name": "Shared memory",
+        "help": "/dev/shm. Tensor-parallel workers pass tensors through it; too small shows up as a hang, not an error."
+      },
+      "pids": {
+        "name": "Process limit",
+        "help": "Processes and threads one container may hold. An engine with many workers needs more than Docker's default."
+      },
+      "nofile": {
+        "name": "Open file limit",
+        "help": "File descriptors one container may hold. A large model is thousands of shards."
+      },
+      "cache_dirs": {
+        "name": "Cache directories",
+        "help": "One per line. Mounted into every container, so a compiled kernel survives the container that built it."
+      },
+      "pull_stall": {
+        "name": "Image pull stall timeout",
+        "help": "A pull that makes no progress for this long is abandoned. Measured from the last byte, not from the start. 0 turns it off."
+      },
+      "lazy_nccl": {
+        "name": "Lazy NCCL communicators",
+        "help": "Experimental, torch 2.16 and later: multi-node ranks build NCCL communicators on first use."
+      },
+      "agent_auto_update": {
+        "name": "Update agents automatically",
+        "help": "Keeps each node's agent on the version this control plane ships, over its own connection."
+      },
+      "sweep": {
+        "name": "Health check interval",
+        "help": "How often each node's light checks are read. 0 turns it off; otherwise a minute to a day. It repairs nothing."
+      },
+      "registry_host": {
+        "name": "Image registry",
+        "help": "Where engine images are kept so nodes do not each pull from the internet. Off means every node pulls from upstream."
+      },
+      "node_cleanup": {
+        "name": "Node clean-up",
+        "help": "Services each node's doctor checks and can free. Nothing is changed from here; a repair is something you choose on a node."
+      },
+      "stall_event": {
+        "name": "Stall event threshold",
+        "help": "A single reclaim or compaction stall at least this long is recorded as a node event. Shorter ones only count in the totals."
+      },
+      "sign_in": {
+        "name": "Sign-in",
+        "help": "Whether the interface and the API ask who you are."
+      },
+      "external_url": {
+        "name": "External address",
+        "help": "Pins the sign-in redirect. Empty means it is worked out from the request."
+      },
+      "origins": {
+        "name": "Allowed origins",
+        "help": "Browser origins that may call this API. Never a wildcard."
+      },
+      "mcp": {
+        "name": "MCP",
+        "help": "Lets an MCP client drive this control plane, behind the same sign-in."
+      },
+      "version": {
+        "name": "Version",
+        "help": "The control plane you are using."
+      },
+      "database": {
+        "name": "Database",
+        "help": "Runs, nodes, sessions and the enrolment ledger."
+      },
+      "config_file": {
+        "name": "Configuration file",
+        "help": "Where the settings on this page are saved."
+      },
+      "webui_port": {
+        "name": "Web UI port",
+        "help": "Where this control plane listens."
+      },
+      "control_agent": {
+        "name": "Control agent",
+        "help": "Whether this machine is a node of its own."
+      },
+      "environment": {
+        "name": "Fixed by the environment",
+        "help": "Variables set for this process. A setting they fix cannot be changed here."
+      }
+    },
+    "options": {
+      "mod_policy": {
+        "allow": "Allow",
+        "warn": "Warn, and still run it",
+        "deny": "Refuse it"
+      }
+    },
+    "units": {
+      "seconds": "seconds",
+      "minutes": "minutes",
+      "days": "days",
+      "ms": "ms",
+      "gb": "GB"
+    },
+    "applies": {
+      "nextRun": "Applies from the next run.",
+      "nextPull": "Applies from the next image pull.",
+      "nextCheck": "Applies at the next health check.",
+      "nextCleanup": "Applies at the next clean-up of old runs.",
+      "now": "Applies as soon as it is saved."
+    },
+    "noLimit": "no limit",
+    "default": "Default: {value}",
+    "fixedBy": "Fixed by {variable} in this process's environment; change it there.",
+    "resetRow": "Reset {name} to its default",
+    "unitOf": "Unit of {name}",
+    "advanced": "Advanced",
+    "advancedChanged": {
+      "one": "{count} changed",
+      "other": "{count} changed"
+    },
+    "registryDefault": "Default ({host})",
+    "registryNow": "Now: {where}",
+    "registryNone": "no registry is running",
+    "portStart": "Port range start",
+    "portEnd": "Port range end",
+    "thisBrowser": "This browser",
+    "thisBrowserHint": "Kept in this browser, not sent to the control plane.",
+    "controlPlane": "Control plane",
+    "theme": {
+      "system": "System",
+      "light": "Light",
+      "dark": "Dark",
+      "systemHint": "Follow the operating system",
+      "lightHint": "Always light",
+      "darkHint": "Always dark"
+    },
+    "languageFailed": "The language could not be loaded, so nothing changed.",
+    "hfNotSet": "Not set.",
+    "turnAllOff": "Turn all off",
+    "runsHint": "Changes apply from the next run unless a row says otherwise.",
+    "nodesHint": "How the machines are kept.",
+    "reach": "Who can reach this",
+    "signInOn": "Sign-in is on: the interface and the API need a session from your identity provider.",
+    "signInOff": "Sign-in is off: anyone who can reach this address can use it. A browser on another site is still refused by the origin check.",
+    "signInDocs": "How sign-in works",
+    "nothingFixed": "Nothing is fixed by the environment.",
+    "search": "Search settings",
+    "noMatch": "No setting matches \"{query}\".",
+    "unsaved": {
+      "one": "{count} unsaved change on this page.",
+      "other": "{count} unsaved changes on this page."
+    },
+    "refused": "Not saved: a setting was refused.",
+    "leaveTitle": "Leave without saving?",
+    "controlAgentAuto": "This machine also runs models.",
+    "controlAgentOff": "Control only: no models run on this machine.",
+    "leaveBody": {
+      "one": "{count} change on this page is not saved and will be lost.",
+      "other": "{count} changes on this page are not saved and will be lost."
+    },
+    "leave": "Leave",
+    "mcp": {
+      "tools": {
+        "one": "{count} tool",
+        "other": "{count} tools"
+      },
+      "filterTools": "Filter tools",
+      "noTool": "No tool matches.",
+      "signedIn": "Clients sign in through OAuth.",
+      "open": "Open while sign-in is off.",
+      "otherClients": "Other clients"
+    },
+    "cards": {
+      "runs": "Starting a run",
+      "nodes": "Upkeep",
+      "about": "This installation"
+    }
   }
 }

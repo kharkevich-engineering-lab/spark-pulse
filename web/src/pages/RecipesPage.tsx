@@ -204,12 +204,11 @@ export default function RecipesPage() {
 
   const [showNewRecipe, setShowNewRecipe] = useState(false);
 
-  // What decides whether a `cluster_only` recipe is offered is the cluster the
-  // control plane actually has — `/api/settings` derives it from the registry
-  // — not the `cluster_enabled` switch, which only forces the recipes on below
-  // two nodes. An operator who had enrolled a second Spark used to be told
-  // every multi-node recipe was unavailable until they found that toggle.
-  const clusterAvailable = settings?.cluster?.available ?? settings?.cluster_enabled ?? false;
+  // What decides whether a `cluster_only` recipe can run is the cluster the
+  // control plane actually has: `/api/settings` derives it from the registry.
+  // There is no switch to force it on; a recipe that needs more nodes says so
+  // and points at joining one.
+  const clusterAvailable = settings?.cluster?.available ?? false;
   const clusterNodeCount = settings?.cluster?.node_count ?? 1;
 
   // Deploys waiting on their model download: the card says "queued" from the
@@ -728,8 +727,6 @@ export default function RecipesPage() {
                     <p className="mb-2 text-[13px] text-muted">
                       {t("recipes.clusterHint", { count: clusterNodeCount })}{" "}
                       <Link to="/cluster" className="text-blue2 hover:underline">{t("recipes.clusterHintAddNode")}</Link>
-                      {" · "}
-                      <Link to="/settings" className="text-blue2 hover:underline">{t("recipes.clusterHintForce")}</Link>
                     </p>
                   )}
                   {showUnavailable && wide && (

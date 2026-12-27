@@ -75,7 +75,7 @@ const PAGES: { path: string; element: React.ReactNode }[] = [
   // `/mcp` was a page; its content is a tab of Settings now. The route is
   // kept as a redirect so a bookmark, a link in the docs and the nav group
   // that speaks for it all still land on the same content.
-  { path: "/mcp", element: <Navigate to="/settings#mcp" replace /> },
+  { path: "/mcp", element: <Navigate to="/settings#access" replace /> },
   // Collections are where recipes come from: the Sources section of Recipes.
   { path: "/oci", element: <Navigate to="/recipes#sources" replace /> },
   { path: "/settings", element: <SettingsPage /> },

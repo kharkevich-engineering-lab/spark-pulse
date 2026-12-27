@@ -74,6 +74,12 @@ MAY_TOUCH_THE_FILESYSTEM: dict[str, str] = {
         "write_text_atomic",
     ),
     **_excuse(
+        "atomic_json.py",
+        "the lock file beside the control plane's own settings and secrets "
+        "(~/.config/spark-pulse), so two savers cannot lose each other's keys",
+        "file_lock",
+    ),
+    **_excuse(
         "benchmarking.py",
         "the temp file llama-benchy writes its JSON report to on this machine, "
         "read back and deleted here",

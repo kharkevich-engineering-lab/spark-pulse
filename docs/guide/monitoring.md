@@ -57,7 +57,7 @@ For reference, a DGX Spark runs 4 KiB pages with 14 orders, so its largest possi
 
 ### Compacting memory before a run
 
-Settings → **Memory** has two switches and an **Enable all** button, saved with the rest of the form. Both are off by default.
+Settings → **Runs** has the compaction switch, and lazy NCCL communicators sit under **Advanced**, both saved with the rest of the form. Both are off by default.
 
 **Compact before launch** (`memory.compact_before_launch`). After the images and the model are ready and before the first rank starts, the control plane asks each node of the run, in parallel, to run what the remedy above runs: `sync`, then `3` into `/proc/sys/vm/drop_caches`, then `1` into `/proc/sys/vm/compact_memory`. It is the agent's `CompactMemory` operation. When the node runs the privileged helper, its `actions` unit does the two writes; on a node without one, the agent is rootless, so each write goes through `sudo -n /usr/bin/tee <path>` with the value on stdin. Each event says which path wrote (`via the helper` or `via the sudo rule`), and with neither the event points you at the node's doctor, where the helper is installed. The agent installer's sudoers drop-in, `/etc/sudoers.d/spark-pulse-agent-memory`, grants exactly those two argument vectors, with no wildcard:
 
@@ -75,7 +75,7 @@ Because the rule names the whole command line, it cannot be used to write any ot
 
 ### Memory the operating system holds
 
-DGX OS ships a full desktop, and on unified memory every MiB a background service holds is a MiB the model cannot have. Settings → **Memory** has a **Node clean-up** group with one switch per item, eight in all. **Enable all** there covers them too.
+DGX OS ships a full desktop, and on unified memory every MiB a background service holds is a MiB the model cannot have. Settings → **Nodes** has a **Node clean-up** group with one switch per item, nine in all. **Enable all** there turns on these and nothing else.
 
 Switching one on means *check this*. It adds a finding to each node's doctor, and nothing is applied to any node from Settings. Applying is a click on one node's doctor, per node and per item, and each has a **Restore**. The doctor shows `3 of 7 applied` and what each unit holds now (`systemctl show -p MemoryCurrent`). A unit the node does not have is *not present*, not a finding. The default is none selected, so a fresh install's doctor reports nothing new.
 

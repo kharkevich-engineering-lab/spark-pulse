@@ -525,32 +525,12 @@ class TestLifecycleEndpoints:
         assert listed[0]["runtime"] == "native"
 
 
-class TestConfigExposesRuntime:
-    def test_api_config_reports_the_runtime(self, client):
-        assert client.get("/api/config").json()["runtime"] == "native"
+class TestConfigReportsNoRuntime:
+    """There is one runtime, so nothing reports or reads one."""
 
-    def test_settings_report_the_runtime(self, client):
-        data = client.get("/api/settings").json()
-        assert data["runtime"] == "native"
-        assert data["deploy_ready_timeout_seconds"] == 900
-
-
-class TestRuntimeIsAConstant:
-    """``native`` is the only runtime, and it is not a setting.
-
-    It was one once, resolved from settings.json or ``SPARK_PULSE_RUNTIME``
-    with anything unrecognised falling back to ``native``. There is one deploy
-    path, so there is nothing to select: the value is a constant an operator
-    can read and cannot set.
-    """
-
-    def test_nothing_in_the_environment_can_change_it(self):
-        with patch.dict("os.environ", {"SPARK_PULSE_RUNTIME": "nonsense"}):
-            assert config.runtime == "native"
-
-    def test_nothing_in_settings_can_change_it(self):
-        with patch.dict(config._data, {"runtime": "nonsense"}):
-            assert config.runtime == "native"
+    def test_neither_endpoint_carries_it(self, client):
+        assert "runtime" not in client.get("/api/config").json()
+        assert "runtime" not in client.get("/api/settings").json()
 
 
 class TestUnreadableRecordFile:

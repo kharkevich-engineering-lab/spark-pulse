@@ -22,10 +22,6 @@ _CONFIG_PATH = Path(__file__).resolve().parent / "config.yaml"
 _SECRETS_PATH = Path.home() / ".config" / "spark-pulse" / "secrets.json"
 _SETTINGS_PATH = Path.home() / ".config" / "spark-pulse" / "settings.json"
 
-#: The one deployment runtime. Kept as a named constant because deployment
-#: records carry the string, and because a second runtime would be added here.
-RUNTIME_NATIVE = "native"
-
 #: ``memory.stall_event_ms`` (#256): the default and the range the settings
 #: page and the validation share.
 STALL_EVENT_MS_DEFAULT = 500
@@ -42,6 +38,14 @@ SWEEP_INTERVAL_MAX = 86_400
 # key = settings field name, value = env var name
 _ENV_MAP: dict[str, str] = {
     "webui_port": "WEBUI_PORT",
+}
+
+
+# Fields whose property reads an environment variable of its own. Together with
+# `_ENV_MAP` this is every editable field the environment can decide.
+_ENV_FIELD_VARS: dict[str, str] = {
+    "agent_auto_update": "SPARK_PULSE_AGENT_AUTO_UPDATE",
+    "benchmarking_enabled": "SPARK_PULSE_BENCHMARKING_ENABLED",
 }
 
 
@@ -165,6 +169,9 @@ def parse_control_agent(raw: Any) -> str:
     )
 
 
+NESTED_BLOCKS = ("docker", "memory", "mod", "doctor", "models", "image_registry")
+
+
 class HaConfigError(ValueError):
     """The configuration cannot run as one of several control planes (#284)."""
 
@@ -252,6 +259,10 @@ class _Config:
         else:
             data = {}
 
+        packaged_blocks = {
+            b: dict(data[b]) for b in NESTED_BLOCKS if isinstance(data.get(b), dict)
+        }
+
         # 2. User overrides (persistent across deploys): the files, or the
         # shared database row in HA mode. Built locally, swapped in below.
         version: object = self._stored_version
@@ -281,6 +292,12 @@ class _Config:
         finally:
             self._loading = False
 
+        # A stored block is written leaf by leaf, so what it does not name is
+        # still the packaged value, never absent.
+        for name, base in packaged_blocks.items():
+            if isinstance(data.get(name), dict) and data[name] is not base:
+                data[name] = {**base, **data[name]}
+
         # 3. Env var overrides (highest priority — mark as externally managed)
         env_managed: set[str] = set()
         for field, env_var in _ENV_MAP.items():
@@ -296,6 +313,43 @@ class _Config:
     @property
     def env_managed(self) -> list[str]:
         return sorted(self._env_managed)
+
+    @property
+    def env_fixed(self) -> dict[str, str]:
+        """Each editable field this process's environment is deciding, and the
+        variable that does. A saved value changes nothing while one is set, so
+        the page shows the variable instead of a control."""
+        fixed = {
+            field: var for field, var in _ENV_MAP.items() if field in self._env_managed
+        }
+        for field, var in _ENV_FIELD_VARS.items():
+            if os.environ.get(var) is not None:
+                fixed[field] = var
+        return fixed
+
+    @classmethod
+    def packaged(cls) -> "_Config":
+        """What the install holds before anyone changes anything.
+
+        The packaged ``config.yaml`` read through the same properties as the
+        live settings, so a default is whatever the code would use, never a
+        second copy of it. No file, database or environment is consulted: it is
+        the answer to "what does reset to default mean".
+        """
+        fresh = cls.__new__(cls)
+        data: dict = {}
+        if _CONFIG_PATH.exists():
+            with open(_CONFIG_PATH) as f:
+                data = yaml.safe_load(f) or {}
+        fresh._raw = data
+        fresh._env_managed = set()
+        fresh._stored_version = _UNREAD
+        # Never due for a refresh: there is nothing to refresh from.
+        fresh._checked_at = float("inf")
+        fresh._loading = False
+        fresh._key_fault_logged = False
+        fresh._lock = threading.RLock()
+        return fresh
 
     @property
     def default_port_range_start(self) -> int:
@@ -444,39 +498,8 @@ class _Config:
         return self.control_agent != "off"
 
     @property
-    def cluster_enabled(self) -> bool:
-        """Force cluster-only recipes on, below two nodes.
-
-        An **override**, not the condition. What normally decides whether a
-        ``cluster_only`` recipe is offered is the registry: a control plane
-        with a peer enrolled has a cluster, and the recipes page reads the
-        derived ``cluster`` block ``/api/settings`` reports for that. This flag
-        only adds to it — for a cluster being built, or a recipe somebody wants
-        to read before the second machine arrives. Turning it off never takes
-        cluster recipes away from a fleet that really has two nodes.
-
-        Served by ``/api/settings`` and by nothing else — ``/api/config``
-        carried a second copy that no component ever read, which is exactly how
-        a setting comes to look inert.
-        """
-        return bool(self._data.get("cluster_enabled", False))
-
-    @property
     def job_retention_days(self) -> int:
         return int(self._data.get("job_retention_days", 7))
-
-    @property
-    def runtime(self) -> str:
-        """Deployment runtime. ``native`` is the only one there is.
-
-        A constant, not a setting: there is one way to run a deployment, so
-        nothing an operator could put in settings.json or the environment
-        would select anything else. Reported by ``/api/config`` and
-        ``/api/settings`` so an operator can see what runs; never read to
-        decide a path. Deployment *records* still carry their own ``runtime``
-        field, which is data about how a run was made, not a choice.
-        """
-        return RUNTIME_NATIVE
 
     @property
     def deploy_ready_timeout_seconds(self) -> int:
@@ -725,13 +748,44 @@ class _Config:
         return True
 
     def update(self, **kwargs):
+        """Replace whole top-level settings. ``None`` is skipped."""
+        self.apply(kwargs)
+
+    def apply(
+        self,
+        changes: dict | None = None,
+        blocks: dict[str, dict] | None = None,
+        unset: list[str] | None = None,
+    ) -> None:
+        """Write settings, nested blocks leaf by leaf, in one locked write.
+
+        ``changes`` replaces whole top-level settings (``None`` skipped, as
+        ``update`` always did). ``blocks`` maps a nested block (``docker``, ...)
+        to the leaves to write: the stored block is read inside the write and
+        only those keys are set on it, so two savers never lose each other's
+        keys and keys the form does not know (``devices``, ``cap_add``) stay.
+        ``unset`` lists ``"block.key"`` paths to remove from the stored block,
+        so the packaged default applies again; a ``None`` leaf stays a value
+        (no limit), it never means "remove". Env-managed top-level fields are
+        skipped.
+        """
         changes = {
             k: v
-            for k, v in kwargs.items()
+            for k, v in (changes or {}).items()
             # None values are skipped; env vars take priority and are not
             # overwritten.
             if v is not None and k not in self._env_managed
         }
+        blocks = {
+            b: dict(v)
+            for b, v in (blocks or {}).items()
+            if b not in self._env_managed and v
+        }
+        removals: list[tuple[str, str]] = []
+        for path in unset or []:
+            block, _, key = path.partition(".")
+            if key and block not in self._env_managed:
+                removals.append((block, key))
         applied = dict(changes)
         store = config_store.store()
         if _is_db_store(store):
@@ -739,9 +793,35 @@ class _Config:
             local = {k: changes.pop(k) for k in config_store.LOCAL_KEYS if k in changes}
             if local:
                 config_store.FILES.modify_settings(lambda user: user.update(local))
+
+        def write(user: dict) -> None:
+            user.update(changes)
+            for block, leaves in blocks.items():
+                stored = user.get(block)
+                user[block] = {**(stored if isinstance(stored, dict) else {}), **leaves}
+            for block, key in removals:
+                stored = user.get(block)
+                if isinstance(stored, dict):
+                    stored.pop(key, None)
+                    if not stored:
+                        user.pop(block)
+
         # In HA mode the store seals every secret-bearing setting itself.
-        store.modify_settings(lambda user: user.update(changes))
-        self._raw.update(applied)
+        store.modify_settings(write)
+        with self._lock:
+            self._raw.update(applied)
+            packaged = _Config.packaged()._raw
+            for block, leaves in blocks.items():
+                now = self._raw.get(block)
+                self._raw[block] = {**(now if isinstance(now, dict) else {}), **leaves}
+            for block, key in removals:
+                now = self._raw.get(block)
+                if isinstance(now, dict):
+                    base = packaged.get(block)
+                    if isinstance(base, dict) and key in base:
+                        now[key] = base[key]
+                    else:
+                        now.pop(key, None)
 
     # ── Secrets ──────────────────────────────────────────────────────────────
 

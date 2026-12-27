@@ -10,6 +10,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import RecipeDrawer from "@/components/RecipeDrawer";
 import type { RecipeDetail } from "@/lib/types";
 
@@ -65,6 +66,7 @@ function renderDrawer(props: Partial<React.ComponentProps<typeof RecipeDrawer>> 
   const onSaveCustomization = vi.fn();
   const onReset = vi.fn().mockResolvedValue(undefined);
   const result = render(
+    <MemoryRouter>
     <RecipeDrawer
       recipe={RECIPE}
       customization={{}}
@@ -76,7 +78,8 @@ function renderDrawer(props: Partial<React.ComponentProps<typeof RecipeDrawer>> 
       onSaveCustomization={onSaveCustomization}
       onReset={onReset}
       {...props}
-    />,
+    />
+    </MemoryRouter>,
   );
   return { ...result, onClose, onError, onDeploy, onSaveCustomization, onReset };
 }
@@ -173,16 +176,17 @@ describe("RecipeDrawer", () => {
     const clusterOnly = { ...RECIPE, cluster_only: true } as RecipeDetail;
     renderDrawer({ recipe: clusterOnly, clusterAvailable: false });
 
-    expect(screen.getByText("This recipe requires cluster mode.")).toBeInTheDocument();
+    expect(screen.getByText(/needs two or more nodes/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Join a node" })).toHaveAttribute("href", "/cluster");
     expect(screen.getByRole("button", { name: "Deploy" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Customize" })).toBeDisabled();
   });
 
-  it("allows a cluster-only recipe once the cluster is enabled", () => {
+  it("allows a cluster-only recipe once there are two nodes", () => {
     const clusterOnly = { ...RECIPE, cluster_only: true } as RecipeDetail;
     renderDrawer({ recipe: clusterOnly, clusterAvailable: true });
 
-    expect(screen.queryByText("This recipe requires cluster mode.")).not.toBeInTheDocument();
+    expect(screen.queryByText(/needs two or more nodes/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Deploy" })).toBeEnabled();
   });
 

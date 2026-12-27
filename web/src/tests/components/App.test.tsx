@@ -77,10 +77,8 @@ describe("App routing", () => {
     config = {
       auth_enabled: false,
       mcp_enabled: true,
-      cluster_enabled: false,
       benchmarking_enabled: false,
       simulation_mode: true,
-      runtime: "native",
     };
   });
 
@@ -100,7 +98,7 @@ describe("App routing", () => {
 
     expect(await screen.findByText("settings page")).toBeInTheDocument();
     expect(window.location.pathname).toBe("/settings");
-    expect(window.location.hash).toBe("#mcp");
+    expect(window.location.hash).toBe("#access");
   });
 
   /** Collections were a page; they are where recipes come from, which is

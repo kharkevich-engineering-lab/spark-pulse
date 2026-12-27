@@ -41,7 +41,7 @@ export interface BenchmarkLauncherProps {
   onClose: () => void;
   /** Fired once the backend has accepted the run. */
   onStarted: (started: BenchmarkResult) => void;
-  /** Whether benchmarking is on (Settings → Features). Off, the dialog says
+  /** Whether benchmarking is on (Settings → General). Off, the dialog says
    *  so and where to turn it on, and does not start what the API refuses. */
   enabled?: boolean;
   /** Whether the benchmark tool is installed; missing, the dialog says what
@@ -236,7 +236,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
             className="rounded-sm border border-warning/30 bg-warning/10 p-3 text-[14px] text-warning"
           >
             {t("benchmarking.offNotice")}{" "}
-            <Link to="/settings#features" className="font-medium underline" onClick={onClose}>
+            <Link to="/settings#general" className="font-medium underline" onClick={onClose}>
               {t("benchmarking.turnOn")}
             </Link>
           </p>

@@ -42,12 +42,6 @@ const ALLOWED = new Set([
   "vllm",
   "https://huggingface.co",
   "/models",
-  "~/.cache/vllm",
-  "9000",
-  "9100",
-  "64",
-  "4096",
-  "1048576",
   // The transcription benchmark's default count, a song's default length.
   "10",
   "30",

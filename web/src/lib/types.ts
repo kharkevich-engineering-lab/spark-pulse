@@ -644,15 +644,16 @@ export interface RecipeFormRef {
   getDeployName: () => string;
 }
 
+/** The editable part of the settings, which is also the shape of their defaults. */
+export type SettingsDefaults = Partial<Omit<Settings, "env_managed" | "env_fixed" | "defaults" | "environment" | "cluster">>;
+
 export interface Settings {
   default_port_range_start: number;
   default_port_range_end: number;
   webui_port: number;
-  cluster_enabled: boolean;
   agent_auto_update?: boolean;
   job_retention_days: number;
   benchmarking_enabled: boolean;
-  runtime?: string;
   deploy_ready_timeout_seconds?: number;
   default_engine?: string;
   engine_indexes?: string[];
@@ -673,23 +674,23 @@ export interface Settings {
   mod?: { network_policy?: "allow" | "warn" | "deny" };
   /** Fields the environment owns; the form shows them but cannot write them. */
   env_managed?: string[];
+  /** The environment variable that fixes each editable field it is fixing now. */
+  env_fixed?: Record<string, string>;
+  /** Every editable setting as the install ships it, in the same shape, so a
+   *  row can offer "reset to default" without keeping a second copy. */
+  defaults?: SettingsDefaults;
   /** How this process is configured. Reported, never written from the UI. */
   environment?: EnvironmentReport;
   /** The cluster this control plane actually has. Derived, never written. */
   cluster?: ClusterReport;
 }
 
-/** Whether cluster-only recipes are offered, and what decided it.
- *
- * The condition is the registry, not the switch: a control plane with a peer
- * enrolled has a cluster. `forced` is `cluster_enabled`, which can only add —
- * it offers the recipes below two nodes, for a cluster still being built.
- */
+/** Whether cluster-only recipes can run: a control plane with a peer
+ * enrolled has a cluster. Derived from the registry, never written. */
 export interface ClusterReport {
   available: boolean;
   /** Nodes to deploy across, this machine included. */
   node_count: number;
-  forced: boolean;
 }
 
 /** The `doctor:` block: how often the health sweep runs, in seconds. 0 is off. */
@@ -767,7 +768,12 @@ export interface EnvironmentReport {
   mcp_path: string;
   /** `auto` runs an agent for this machine; `off` is a control-only deployment. */
   control_agent?: "auto" | "off";
-  thread_pool_size: number;
+  /** The installed version of the control plane. */
+  version?: string;
+  /** The settings file, with the home directory shortened to `~`. */
+  settings_path?: string;
+  /** Every value this process's environment fixes, by the variable that does. */
+  environment_decides?: Record<string, string>;
   /** The control node's own image registry: how a worker node gets an engine
    *  image without every node pulling from the internet. Empty when it could
    *  not be resolved. */
