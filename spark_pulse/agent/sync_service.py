@@ -43,7 +43,10 @@ from spark_pulse.agent.errors import NodeOperationError
 from spark_pulse.agent.hub import DEFAULT_COMMAND_TIMEOUT, AgentHub
 from spark_pulse.agent.operations import NodeOperations
 from spark_pulse.config import config
-from spark_pulse.tools.node_service import STATUS_PROBE_TIMEOUT
+from spark_pulse.tools.node_service import (
+    LIST_PROBE_TIMEOUT,
+    STATUS_PROBE_TIMEOUT,
+)
 from spark_pulse.tools.docker import (
     PULL_PROGRESS_INTERVAL,
     ContainerInfo,
@@ -321,35 +324,35 @@ class AgentNodeService:
     ) -> list[ContainerInfo]:
         """Every spark-pulse managed container on the node, filtered by label."""
         return self._run(
-            self.ops.list_managed_containers(labels), timeout=STATUS_PROBE_TIMEOUT
+            self.ops.list_managed_containers(labels), timeout=LIST_PROBE_TIMEOUT
         )
 
     def get_container_by_deployment(self, deployment: str) -> ContainerInfo | None:
         """The container carrying a deployment label, or None."""
         return self._run(
             self.ops.get_container_by_deployment(deployment),
-            timeout=STATUS_PROBE_TIMEOUT,
+            timeout=LIST_PROBE_TIMEOUT,
         )
 
     def get_container_by_recipe(self, recipe: str) -> list[ContainerInfo]:
         """Every container carrying a recipe label."""
         return self._run(
-            self.ops.get_container_by_recipe(recipe), timeout=STATUS_PROBE_TIMEOUT
+            self.ops.get_container_by_recipe(recipe), timeout=LIST_PROBE_TIMEOUT
         )
 
     # ── Images ───────────────────────────────────────────────────────────
 
     def image_exists(self, ref: str) -> bool:
         """Whether the image reference resolves on the node."""
-        return self._run(self.ops.image_exists(ref), timeout=STATUS_PROBE_TIMEOUT)
+        return self._run(self.ops.image_exists(ref), timeout=LIST_PROBE_TIMEOUT)
 
     def image_info(self, ref: str) -> dict[str, Any] | None:
         """``{id, size_bytes, created, repo_tags, repo_digests}`` or None."""
-        return self._run(self.ops.image_info(ref), timeout=STATUS_PROBE_TIMEOUT)
+        return self._run(self.ops.image_info(ref), timeout=LIST_PROBE_TIMEOUT)
 
     def list_images(self) -> list[dict[str, Any]]:
         """Every image on the node, shaped like :meth:`image_info`."""
-        return self._run(self.ops.list_images(), timeout=STATUS_PROBE_TIMEOUT)
+        return self._run(self.ops.list_images(), timeout=LIST_PROBE_TIMEOUT)
 
     def pull_image(
         self,
@@ -488,7 +491,7 @@ class AgentNodeService:
 
     def list_native(self, labels: dict[str, str] | None = None) -> list[ContainerInfo]:
         """Every run on a Mac, filtered by label."""
-        return self._run(self.ops.list_native(labels), timeout=STATUS_PROBE_TIMEOUT)
+        return self._run(self.ops.list_native(labels), timeout=LIST_PROBE_TIMEOUT)
 
     def get_artifact(self, name: str, sha256: str, entry: str) -> Any:
         """Whether an engine archive is on the node, and its program's path."""
@@ -583,7 +586,7 @@ class AgentNodeService:
         """Whether a run's serve process is still in ``container`` (#354)."""
         return self._run(
             self.ops.probe_serve_process(container, patterns),
-            timeout=STATUS_PROBE_TIMEOUT,
+            timeout=LIST_PROBE_TIMEOUT,
         )
 
     def terminate_process(self, pid: int, force: bool = False) -> Any:

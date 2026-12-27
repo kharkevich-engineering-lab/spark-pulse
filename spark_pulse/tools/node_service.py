@@ -85,6 +85,12 @@ LOOPBACK_ADDRESSES = frozenset(
 #: which is the honest outcome: unknown, not missing.
 STATUS_PROBE_TIMEOUT = 3
 
+#: The bound on the reads that walk something rather than ask after one
+#: container: the image list, a container listing, an image's details, a
+#: process table. Three seconds is too tight for them on a node that is loading
+#: a model, and a node that is merely busy would read as unreachable.
+LIST_PROBE_TIMEOUT = 15
+
 
 # ── The node record ──────────────────────────────────────────────────────────
 
@@ -726,6 +732,7 @@ __all__ = [
     "LOOPBACK_ADDRESSES",
     "NODE_MACHINE_METHODS",
     "NODE_SERVICE_METHODS",
+    "LIST_PROBE_TIMEOUT",
     "STATUS_PROBE_TIMEOUT",
     "NoAgent",
     "Node",

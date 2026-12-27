@@ -37,7 +37,10 @@ from spark_pulse.agent import codec
 from spark_pulse.agent.errors import NodeOperationError
 from spark_pulse.agent.hub import AgentHub
 from spark_pulse.tools.docker import ContainerInfo, ContainerMetadata, ExecResult
-from spark_pulse.tools.node_service import STATUS_PROBE_TIMEOUT
+from spark_pulse.tools.node_service import (
+    LIST_PROBE_TIMEOUT,
+    STATUS_PROBE_TIMEOUT,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -273,7 +276,7 @@ class NodeOperations:
         command = self.hub.new_command(
             list_managed_containers=pb.ListManagedContainers(labels=labels or {})
         )
-        listing = await self._call(command, "containers", timeout=STATUS_PROBE_TIMEOUT)
+        listing = await self._call(command, "containers", timeout=LIST_PROBE_TIMEOUT)
         return [codec.decode_container_info(c) for c in listing.containers]
 
     async def get_container_by_deployment(
@@ -284,32 +287,30 @@ class NodeOperations:
                 deployment=deployment
             )
         )
-        ref = await self._call(command, "container", timeout=STATUS_PROBE_TIMEOUT)
+        ref = await self._call(command, "container", timeout=LIST_PROBE_TIMEOUT)
         return codec.decode_container_info(ref.container) if ref.found else None
 
     async def get_container_by_recipe(self, recipe: str) -> list[ContainerInfo]:
         command = self.hub.new_command(
             get_container_by_recipe=pb.GetContainerByRecipe(recipe=recipe)
         )
-        listing = await self._call(command, "containers", timeout=STATUS_PROBE_TIMEOUT)
+        listing = await self._call(command, "containers", timeout=LIST_PROBE_TIMEOUT)
         return [codec.decode_container_info(c) for c in listing.containers]
 
     # ── Images ───────────────────────────────────────────────────────────
 
     async def image_exists(self, ref: str) -> bool:
         command = self.hub.new_command(image_exists=pb.ImageExists(ref=ref))
-        return (
-            await self._call(command, "boolean", timeout=STATUS_PROBE_TIMEOUT)
-        ).value
+        return (await self._call(command, "boolean", timeout=LIST_PROBE_TIMEOUT)).value
 
     async def image_info(self, ref: str) -> dict[str, Any] | None:
         command = self.hub.new_command(image_info=pb.ImageInfo(ref=ref))
-        found = await self._call(command, "image", timeout=STATUS_PROBE_TIMEOUT)
+        found = await self._call(command, "image", timeout=LIST_PROBE_TIMEOUT)
         return codec.decode_image_info(found.image) if found.found else None
 
     async def list_images(self) -> list[dict[str, Any]]:
         command = self.hub.new_command(list_images=pb.ListImages())
-        listing = await self._call(command, "images", timeout=STATUS_PROBE_TIMEOUT)
+        listing = await self._call(command, "images", timeout=LIST_PROBE_TIMEOUT)
         return [codec.decode_image_info(i) for i in listing.images]
 
     async def pull_image(
@@ -621,7 +622,7 @@ class NodeOperations:
         self, labels: dict[str, str] | None = None
     ) -> list[ContainerInfo]:
         command = self.hub.new_command(list_native=pb.ListNative(labels=labels or {}))
-        listing = await self._call(command, "containers", timeout=STATUS_PROBE_TIMEOUT)
+        listing = await self._call(command, "containers", timeout=LIST_PROBE_TIMEOUT)
         return [codec.decode_container_info(c) for c in listing.containers]
 
     async def get_artifact(self, name: str, sha256: str, entry: str) -> pb.ArtifactRef:
@@ -839,7 +840,7 @@ class NodeOperations:
                 container=container, patterns=list(patterns)
             )
         )
-        return await self._call(command, "serve_probe", timeout=STATUS_PROBE_TIMEOUT)
+        return await self._call(command, "serve_probe", timeout=LIST_PROBE_TIMEOUT)
 
     # ── Processes ────────────────────────────────────────────────────────
 

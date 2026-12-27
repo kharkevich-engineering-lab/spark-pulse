@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent.operations import NodeOperations
 from spark_pulse.agent.sync_service import AgentNodeService
-from spark_pulse.tools.node_service import STATUS_PROBE_TIMEOUT
+from spark_pulse.tools.node_service import LIST_PROBE_TIMEOUT, STATUS_PROBE_TIMEOUT
 
 
 def _ops(outcome: pb.CommandResult) -> tuple[NodeOperations, AsyncMock]:
@@ -30,13 +30,26 @@ async def test_a_container_status_read_carries_the_probe_timeout():
 async def test_a_listing_and_a_serve_probe_carry_it_too():
     ops, call = _ops(pb.CommandResult(command_id="c1", containers=pb.ContainerList()))
     await ops.list_managed_containers({})
-    assert call.await_args.kwargs["timeout"] == STATUS_PROBE_TIMEOUT
+    assert call.await_args.kwargs["timeout"] == LIST_PROBE_TIMEOUT
 
     ops, call = _ops(
         pb.CommandResult(command_id="c1", serve_probe=pb.ServeProcessProbe())
     )
     await ops.probe_serve_process("x", ["vllm"])
-    assert call.await_args.kwargs["timeout"] == STATUS_PROBE_TIMEOUT
+    assert call.await_args.kwargs["timeout"] == LIST_PROBE_TIMEOUT
+
+
+async def test_the_reads_that_walk_something_are_given_longer_than_a_status():
+    """A loaded node answers a listing in seconds, and must not look gone."""
+    assert LIST_PROBE_TIMEOUT > STATUS_PROBE_TIMEOUT
+    ops, call = _ops(pb.CommandResult(command_id="c1", images=pb.ImageList()))
+    await ops.list_images()
+    assert call.await_args.kwargs["timeout"] == LIST_PROBE_TIMEOUT
+    ops, call = _ops(
+        pb.CommandResult(command_id="c1", boolean=pb.BoolValue(value=True))
+    )
+    await ops.image_exists("x")
+    assert call.await_args.kwargs["timeout"] == LIST_PROBE_TIMEOUT
 
 
 async def test_work_that_is_slow_by_nature_keeps_its_own_deadline():
@@ -61,4 +74,6 @@ def test_the_sync_bridge_waits_no_longer_than_the_probe_timeout(monkeypatch):
     service.get_container_status("x")
     service.list_managed_containers()
     service.probe_serve_process("x", [])
-    assert seen == [STATUS_PROBE_TIMEOUT] * 3
+    service.list_images()
+    service.image_exists("x")
+    assert seen == [STATUS_PROBE_TIMEOUT] + [LIST_PROBE_TIMEOUT] * 4

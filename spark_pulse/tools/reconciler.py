@@ -331,7 +331,10 @@ class Reconciler:
             and r.get("status") == "running"
             and r.get("sync") not in (SYNC_IN_PROGRESS, SYNC_DELETING)
         ]
-        for gone in [k for k in _liveness_seen if k not in set(ids)]:
+        # Late workers of an earlier pass insert while this one prunes, so it
+        # walks a snapshot.
+        wanted = set(ids)
+        for gone in [k for k in list(_liveness_seen) if k not in wanted]:
             _liveness_seen.pop(gone, None)
         touched: list[dict[str, Any]] = []
         done: list[threading.Event] = []

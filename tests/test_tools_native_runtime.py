@@ -6205,6 +6205,9 @@ class TestARunWhoseWatcherDied:
         plan = native.plan("qwen3-8b")
         record = native.start(plan, docker=docker, wait=False)
         assert record["status"] == "starting" and record["started_at"]
+        # The launcher's own watcher is what holds the claim; this is the run
+        # whose watcher died with its process.
+        docker_lifecycle._release_watch(plan.deployment_id)
         return plan
 
     def test_recovery_resumes_the_wait_and_the_run_becomes_ready(self, native, docker):
@@ -6281,6 +6284,168 @@ class TestARunWhoseWatcherDied:
                 )
                 == 0
             )
+
+
+class TestTheLauncherKeepsItsOwnWait:
+    """A recovery pass cannot take the wait from the thread that launched."""
+
+    def test_a_run_is_claimed_before_it_looks_abandoned(self, native, docker):
+        plan = native.plan("qwen3-8b")
+        record = native.start(plan, docker=docker, wait=False)
+        assert record["started_at"]
+
+        # The UI polls the list right after the POST: the record is launched
+        # and its own watcher has not started yet.
+        assert (
+            docker_lifecycle.resume_watchers(
+                tools.deployment_records.load(), services=lambda _n: docker
+            )
+            == 0
+        )
+
+        # The watcher then takes over the claim it was handed, and ends it.
+        with patch.object(docker_lifecycle, "probe_ready", return_value=True):
+            docker_lifecycle._watch_ready(lambda _n: docker, plan, 5, handed_over=True)
+        assert plan.deployment_id not in docker_lifecycle._watching
+        assert native.get_deployment(plan.deployment_id)["status"] == "running"
+
+    def test_a_start_that_waits_ends_its_claim(self, native, docker):
+        plan = native.plan("qwen3-8b")
+        native.start(plan, docker=docker, wait=True)
+        assert plan.deployment_id not in docker_lifecycle._watching
+
+    def test_the_launcher_narrows_once_and_a_resume_cannot_run_beside_it(
+        self, native, docker
+    ):
+        plan = native.plan("qwen3-8b")
+        plan.keep_after_start = ["*.json"]
+        native.start(plan, docker=docker, wait=False)
+        narrowed: list[object] = []
+        with (
+            patch.object(docker_lifecycle, "probe_ready", return_value=True),
+            patch.object(
+                docker_lifecycle.narrowing,
+                "after_ready",
+                side_effect=lambda p: narrowed.append(p),
+            ),
+        ):
+            assert (
+                docker_lifecycle.resume_watchers(
+                    tools.deployment_records.load(), services=lambda _n: docker
+                )
+                == 0
+            )
+            docker_lifecycle._watch_ready(lambda _n: docker, plan, 5, handed_over=True)
+        assert len(narrowed) == 1
+
+
+class TestAResumedWaitKnowsWhatItWasStartedWith:
+    """What the plan held and the record did not, kept on the record."""
+
+    def _record(self, native, docker, **resume):
+        plan = native.plan("qwen3-8b")
+        plan.keep_after_start = ["*.json"]
+        native.start(plan, docker=docker, wait=False)
+        docker_lifecycle._release_watch(plan.deployment_id)
+        record = tools.deployment_records.get(plan.deployment_id)
+        return plan, record
+
+    def test_the_start_keeps_the_artifact_narrowing_and_timeout(self, native, docker):
+        plan = native.plan("qwen3-8b")
+        plan.keep_after_start = ["*.json"]
+        native.start(plan, docker=docker, wait=False)
+        record = tools.deployment_records.get(plan.deployment_id)
+
+        assert record["resume"] == {
+            "artifact": None,
+            "keep_after_start": ["*.json"],
+            "ready_timeout": config.deploy_ready_timeout_seconds,
+        }
+        # A start given its own deadline keeps that one, and a Mac's artifact.
+        plan.artifact = {"kind": "download", "url": "u", "sha256": "s"}
+        kept = docker_lifecycle._resume_data(plan, 321)
+        assert kept["ready_timeout"] == 321
+        assert kept["artifact"] == plan.artifact
+
+    @staticmethod
+    def _created(_node):
+        class _Docker:
+            def get_container_status(self, _name):
+                return {"status": "created", "running": False}
+
+        return _Docker()
+
+    def test_a_mac_rank_that_is_created_is_not_an_exit_when_resumed(
+        self, native, docker
+    ):
+        plan, record = self._record(native, docker)
+        record["resume"] = {
+            "artifact": {"kind": "system", "entry": "x"},
+            "keep_after_start": [],
+            "ready_timeout": 5,
+        }
+        resumed, _entries = docker_lifecycle._resumed_plan(record)
+        with patch.object(docker_lifecycle, "probe_ready", return_value=False):
+            with pytest.raises(docker_lifecycle.NativeRuntimeError) as err:
+                docker_lifecycle._wait_ready(self._created, resumed, 0.2, 0.05)
+        assert "did not become ready" in str(err.value)
+
+    def test_without_the_record_of_it_created_is_still_not_evidence(
+        self, native, docker
+    ):
+        plan, record = self._record(native, docker)
+        record.pop("resume", None)
+        resumed, _entries = docker_lifecycle._resumed_plan(record)
+        with patch.object(docker_lifecycle, "probe_ready", return_value=False):
+            with pytest.raises(docker_lifecycle.NativeRuntimeError) as err:
+                docker_lifecycle._wait_ready(self._created, resumed, 0.2, 0.05)
+        assert "did not become ready" in str(err.value)
+
+    def test_a_container_that_is_created_and_not_a_mac_job_is_an_exit(
+        self, native, docker
+    ):
+        plan, record = self._record(native, docker)
+        resumed, _entries = docker_lifecycle._resumed_plan(record)
+        assert resumed.artifact is None
+        with patch.object(docker_lifecycle, "probe_ready", return_value=False):
+            with pytest.raises(docker_lifecycle.NativeRuntimeError) as err:
+                docker_lifecycle._wait_ready(self._created, resumed, 5, 0.05)
+        assert "did not become ready" not in str(err.value)
+
+    def test_a_resumed_wait_narrows_with_what_the_run_started_with(
+        self, native, docker
+    ):
+        plan, record = self._record(native, docker)
+        resumed, _entries = docker_lifecycle._resumed_plan(record)
+        assert resumed.keep_after_start == ["*.json"]
+        assert resumed.model == record["model"]
+        assert docker_lifecycle.narrowing.patterns_of(resumed) == ["*.json"]
+
+    def test_the_wait_is_counted_from_the_resume_not_from_the_start(
+        self, native, docker
+    ):
+        from datetime import datetime, timedelta, timezone
+
+        plan, record = self._record(native, docker)
+        old = (datetime.now(timezone.utc) - timedelta(minutes=14)).isoformat()
+        tools.deployment_records.update(plan.deployment_id, started_at=old)
+        given: list[float] = []
+
+        def _watch(_services, _plan, timeout=None, entries=None, handed_over=False):
+            given.append(timeout)
+
+        with patch.object(docker_lifecycle, "_watch_ready", _watch):
+            assert (
+                docker_lifecycle.resume_watchers(
+                    tools.deployment_records.load(), services=lambda _n: docker
+                )
+                == 1
+            )
+            for thread in threading.enumerate():
+                if thread.name == f"native-ready-{plan.deployment_id}":
+                    thread.join(2)
+        assert given == [float(record["resume"]["ready_timeout"])]
+        assert given[0] >= 60
 
 
 class TestAStartThatCrashedBetweenCreateAndLaunchRecord:
@@ -6410,6 +6575,24 @@ class TestOrphanSweepAndRepeatedStops:
         assert after["stopped_at"] == before["stopped_at"]
         kinds = [kind for kind, _ in _events_of(plan.deployment_id)]
         assert kinds.count("deployment_stopped") == 1
+
+    def test_a_rank_newly_found_unreachable_is_recorded_as_an_orphan(
+        self, native, docker
+    ):
+        plan = native.plan("qwen3-8b")
+        native.start(plan, docker=docker, wait=True)
+        stopped = native.stop_deployment(plan.deployment_id, docker=docker)
+        assert stopped["status"] == "stopped" and not stopped["orphans"]
+
+        # A second stop asks the nodes again, and this time one rank is there
+        # and cannot be confirmed gone: equal counts must not hide it.
+        with (
+            patch.object(docker_lifecycle, "_rank_confirmed_gone", return_value=False),
+            patch.object(docker_lifecycle, "_confirm_gone", return_value=False),
+        ):
+            native.stop_deployment(plan.deployment_id, docker=docker)
+
+        assert native.get_deployment(plan.deployment_id)["orphans"]
 
     def test_a_retried_stop_asks_only_the_ranks_still_outstanding(self, native, docker):
         plan = self._stopped_with_orphan(native, docker)

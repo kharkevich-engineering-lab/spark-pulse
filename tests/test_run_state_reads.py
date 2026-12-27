@@ -113,6 +113,39 @@ def test_a_liveness_pass_records_that_it_looked(monkeypatch):
     assert rc.liveness_checked_at("d1")
 
 
+def test_a_pass_that_prunes_while_late_workers_insert_does_not_raise(monkeypatch):
+    """The worker of an earlier pass records its look after the pass moved on."""
+    import threading
+
+    seen: dict = {}
+    monkeypatch.setattr(rc, "_liveness_seen", seen)
+    stop = threading.Event()
+    failures: list[BaseException] = []
+
+    def _late_workers():
+        n = 0
+        while not stop.is_set():
+            n += 1
+            seen[f"late-{n}"] = time.time()
+
+    def _passes():
+        try:
+            for _ in range(300):
+                rc.Reconciler().check_liveness()
+        except BaseException as exc:  # noqa: BLE001
+            failures.append(exc)
+
+    worker = threading.Thread(target=_late_workers, daemon=True)
+    worker.start()
+    try:
+        _passes()
+    finally:
+        stop.set()
+        worker.join(2)
+
+    assert failures == []
+
+
 # ── A stop that is waiting says so once ──────────────────────────────────────
 
 

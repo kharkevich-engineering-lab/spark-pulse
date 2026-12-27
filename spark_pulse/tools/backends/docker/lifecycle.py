@@ -1551,16 +1551,34 @@ def start(
         # rather than this method releasing the lock, a stop tearing down and
         # marking stopped, and then these writes resurrecting it to "running"
         # over a gang that no longer exists.
-        started = state._now()
-        launched = state._update_record(
-            dep_id, status="starting", started_at=started, warnings=warnings
-        )
-        state.publish_event(
-            EventType.DEPLOYMENT_SERVING,
-            dep_id,
-            f"launch script running in {spec.name}",
-            {"command": plan_obj.launch_command},
-        )
+        #
+        # The wait is claimed before `started_at` is written, because that
+        # write is what makes the run look abandoned to a recovery pass: one
+        # that reads the record between this write and the watcher's own
+        # claim would start a second waiter, and two waiters write `running`
+        # twice and narrow once or not at all. The claim is handed to whoever
+        # waits (this method, or the caller's `_watch_ready`).
+        timeout = ready_timeout or config.deploy_ready_timeout_seconds
+        claimed = _claim_watch(dep_id)
+        try:
+            started = state._now()
+            launched = state._update_record(
+                dep_id,
+                status="starting",
+                started_at=started,
+                warnings=warnings,
+                resume=_resume_data(plan_obj, timeout),
+            )
+            state.publish_event(
+                EventType.DEPLOYMENT_SERVING,
+                dep_id,
+                f"launch script running in {spec.name}",
+                {"command": plan_obj.launch_command},
+            )
+        except BaseException:
+            if claimed:
+                _release_watch(dep_id)
+            raise
 
         if not wait:
             # Still "starting". The script has been exec'd and nothing has
@@ -1574,9 +1592,8 @@ def start(
     # deployment. Each terminal write then re-checks teardown under the lock: a
     # stop that settled the record while we waited keeps its verdict, because a
     # readiness result reported after a deliberate stop reads as a crash.
-    timeout = ready_timeout or config.deploy_ready_timeout_seconds
     try:
-        with _watching_run(dep_id):
+        with _watching_run(dep_id, handed_over=claimed):
             _wait_ready(services, plan_obj, timeout)
     except NativeRuntimeError as exc:
         with _lifecycle_lock(dep_id):
@@ -1615,19 +1632,53 @@ _watching: set[str] = set()
 _watching_lock = threading.Lock()
 
 
-@contextmanager
-def _watching_run(deployment_id: str) -> Iterator[bool]:
-    """Claim the wait on a run for this thread; ``False`` when it is claimed."""
+def _claim_watch(deployment_id: str) -> bool:
+    """Take the wait on a run; ``False`` when somebody already has it."""
     with _watching_lock:
-        mine = deployment_id not in _watching
+        if deployment_id in _watching:
+            return False
+        _watching.add(deployment_id)
+        return True
+
+
+def _release_watch(deployment_id: str) -> None:
+    with _watching_lock:
+        _watching.discard(deployment_id)
+
+
+@contextmanager
+def _watching_run(deployment_id: str, handed_over: bool = False) -> Iterator[bool]:
+    """Claim the wait on a run for this thread; ``False`` when it is claimed.
+
+    ``handed_over`` says the caller was given a claim already made for it (by
+    :func:`start`, or :func:`resume_watchers`): the claim is taken over when it
+    is there, and made as usual when it is not (a start that was cancelled
+    before it launched made none).
+    """
+    with _watching_lock:
+        held = deployment_id in _watching
+        mine = handed_over or not held
         if mine:
             _watching.add(deployment_id)
     try:
         yield mine
     finally:
         if mine:
-            with _watching_lock:
-                _watching.discard(deployment_id)
+            _release_watch(deployment_id)
+
+
+def _resume_data(plan_obj: Any, timeout: Any) -> dict[str, Any]:
+    """What a wait resumed from the record needs and the record does not hold.
+
+    The artifact says a rank on a Mac is a launchd job whose ``created`` is
+    not an exit; ``keep_after_start`` is what narrowing does after the wait;
+    the timeout is the one this run was started with.
+    """
+    return {
+        "artifact": plan_obj.artifact or None,
+        "keep_after_start": list(getattr(plan_obj, "keep_after_start", None) or []),
+        "ready_timeout": int(timeout or config.deploy_ready_timeout_seconds),
+    }
 
 
 def _watch_ready(
@@ -1635,6 +1686,7 @@ def _watch_ready(
     plan_obj: Any,
     timeout: float | None = None,
     entries: list[dict[str, Any]] | None = None,
+    handed_over: bool = False,
 ) -> None:
     """Wait for a launched run's engine and write what was observed.
 
@@ -1644,7 +1696,7 @@ def _watch_ready(
     when the plan that launched them is gone.
     """
     dep_id = plan_obj.deployment_id
-    with _watching_run(dep_id) as mine:
+    with _watching_run(dep_id, handed_over=handed_over) as mine:
         if not mine:
             return
         try:
@@ -1697,6 +1749,7 @@ class _ResumedRank:
     container: Any
     command: str = ""
     serve_patterns: list[str] = field(default_factory=list)
+    is_head: bool = False
 
 
 @dataclass
@@ -1714,6 +1767,10 @@ class _ResumedPlan:
     served_model: str
     rank_plans: list[_ResumedRank]
     artifact: dict[str, Any] | None = None
+    model: str = ""
+    keep_after_start: list[str] = field(default_factory=list)
+    rpc_port: Any = None
+    downloads: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def head(self) -> _ResumedRank:
@@ -1728,10 +1785,22 @@ def _resumed_plan(record: dict[str, Any]) -> tuple[_ResumedPlan, list[dict[str, 
             node=str(e.get("node") or ""),
             container=SimpleNamespace(name=str(e.get("container_name") or "")),
             serve_patterns=[str(p) for p in e.get("serve_patterns") or [] if p],
+            is_head=bool(e.get("is_head")),
         )
         for e in entries
     ]
     port = record.get("port")
+    resume = record.get("resume")
+    if isinstance(resume, dict):
+        artifact = resume.get("artifact") or None
+        keep = [str(p) for p in resume.get("keep_after_start") or []]
+    else:
+        # A record written before this was kept. Whether its ranks are jobs on
+        # a Mac is not known, and "created" is an exit only on a rank that is
+        # not one: the marker makes the wait read it as "not yet" and leaves
+        # the deadline to decide, which is the safe answer for either.
+        artifact = {"unknown": True}
+        keep = []
     plan = _ResumedPlan(
         deployment_id=str(record.get("id") or ""),
         recipe_id=str(record.get("recipe_id") or ""),
@@ -1741,14 +1810,13 @@ def _resumed_plan(record: dict[str, Any]) -> tuple[_ResumedPlan, list[dict[str, 
         ),
         served_model=str(record.get("served_model") or ""),
         rank_plans=ranks,
+        artifact=artifact,
+        model=str(record.get("model") or ""),
+        keep_after_start=keep,
+        rpc_port=record.get("rpc_port"),
+        downloads=[d for d in record.get("downloads") or [] if isinstance(d, dict)],
     )
     return plan, entries
-
-
-#: The least a resumed wait is given, whatever is left of the run's deadline: a
-#: run that started waiting long ago and whose watcher has only just been
-#: replaced gets this long to answer before it is failed.
-RESUMED_WAIT_MINIMUM_SECONDS = 60.0
 
 
 def _resumable(record: dict[str, Any]) -> bool:
@@ -1772,8 +1840,9 @@ def resume_watchers(
     ends it, and so does losing the lease while the engine loads; the record
     then says ``starting`` for ever, the liveness pass looks only at ``running``
     runs, and the run is never judged. This starts a new wait from the record:
-    for what is left of the readiness deadline, counted from ``started_at``,
-    and no less than :data:`RESUMED_WAIT_MINIMUM_SECONDS`. Only the leader
+    for the run's whole readiness timeout, counted from now (the downtime is
+    not the engine's), with the artifact and narrowing it was started with
+    read back from the record. Only the leader
     does it, and returns how many waits it started.
     """
     from spark_pulse.tools import leadership
@@ -1785,27 +1854,29 @@ def resume_watchers(
         if not _resumable(record):
             continue
         dep_id = str(record.get("id") or "")
-        with _watching_lock:
-            if dep_id in _watching:
-                continue
-        try:
-            age = (
-                datetime.now(timezone.utc)
-                - datetime.fromisoformat(str(record.get("started_at")))
-            ).total_seconds()
-        except (TypeError, ValueError):
-            age = 0.0
-        remaining = max(
-            RESUMED_WAIT_MINIMUM_SECONDS,
-            float(config.deploy_ready_timeout_seconds) - age,
+        if not _claim_watch(dep_id):
+            continue  # somebody is waiting on it: its launcher or an earlier pass
+        resume = record.get("resume")
+        # A full wait, counted from now. The time the control plane was down
+        # is not time the engine spent failing to load, and a run that took
+        # ten minutes of its fifteen before the restart still needs the rest
+        # of its load, not a minute of it.
+        remaining = float(
+            (resume.get("ready_timeout") if isinstance(resume, dict) else None)
+            or config.deploy_ready_timeout_seconds
         )
-        plan, entries = _resumed_plan(record)
-        threading.Thread(
-            target=_watch_ready,
-            args=(services or state.rank_services(), plan, remaining, entries),
-            name=f"native-ready-{dep_id}",
-            daemon=True,
-        ).start()
+        try:
+            plan, entries = _resumed_plan(record)
+            threading.Thread(
+                target=_watch_ready,
+                args=(services or state.rank_services(), plan, remaining, entries),
+                kwargs={"handed_over": True},
+                name=f"native-ready-{dep_id}",
+                daemon=True,
+            ).start()
+        except BaseException:
+            _release_watch(dep_id)
+            raise
         started += 1
         logger.info("resumed the readiness wait of %s", dep_id)
     return started
@@ -1895,7 +1966,8 @@ def create_deployment(
     services = state.rank_services()
 
     def _watch() -> None:
-        _watch_ready(services, plan_obj)
+        # `start` claimed the wait before it wrote `started_at`; this takes it.
+        _watch_ready(services, plan_obj, handed_over=True)
 
     if (
         copies is None
@@ -2029,16 +2101,20 @@ def stop_deployment(
                 orphans=orphans,
                 final_logs=kept,
             )
-        if len(orphans) == len(outstanding):
-            # The same ranks are still outstanding: nothing changed, so nothing
-            # is written and nothing is published, however often the sweep asks.
+        if len(orphans) == len(outstanding) and (record.get("orphans") or not orphans):
+            # The same ranks are still outstanding and the record says so:
+            # nothing changed, so nothing is written and nothing is published,
+            # however often the sweep asks. A rank newly found unreachable on a
+            # run that recorded none is a change the record has to take, or
+            # the run would read as cleanly stopped and free its ports.
             return record
         gone = len(outstanding) - len(orphans)
-        state.publish_event(
-            EventType.DEPLOYMENT_STOPPED,
-            deployment_id,
-            f"{gone} more rank(s) confirmed gone",
-        )
+        if gone > 0:
+            state.publish_event(
+                EventType.DEPLOYMENT_STOPPED,
+                deployment_id,
+                f"{gone} more rank(s) confirmed gone",
+            )
         return state._update_record(deployment_id, orphans=orphans, final_logs=kept)
 
 
