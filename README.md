@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/kharkevich-engineering-lab/spark-pulse/blob/main/LICENSE)
 [![Docs](https://img.shields.io/badge/docs-site-informational)](https://kharkevich-engineering-lab.github.io/spark-pulse/)
 
-**Run AI models on NVIDIA DGX Spark, on one machine or a cluster, from your browser.**
+**Run AI models on your own machines, from your browser: NVIDIA DGX Spark, PCs with an NVIDIA GPU, and Apple silicon Macs.**
 
 Pick a recipe and press Deploy. Spark Pulse checks that the model fits, downloads what is missing, starts the engine and watches it until you stop it.
 
@@ -15,14 +15,24 @@ Pick a recipe and press Deploy. Spark Pulse checks that the model fits, download
 
 - **Many engines, one way to run them:** vLLM, SGLang, llama.cpp, TensorRT-LLM and more, for chat, embeddings, images, video, speech and music.
 - **Problems found before the start:** memory, ports, the image and the model are checked first, and you are told what is wrong.
-- **One Spark or several:** add a node from the browser, and split a model too big for one machine across two.
+- **One machine or several:** add a node from the browser, mix Sparks, PCs and Macs, and split a model too big for one Spark across two.
 - **Fast copies:** nodes pass models to each other directly. 31 GB takes about a minute between two Sparks.
 - **Health at a glance:** GPU, memory, power and errors for every node, and a doctor that finds faults and repairs what it can.
 - **Automation:** a command line, a REST API and an MCP server for AI assistants.
 
 Recipes, mods and engine images from [spark-vllm-docker](https://github.com/eugr/spark-vllm-docker) work here too.
 
-## Try it without a Spark
+## Where it runs
+
+| Machine | Engines |
+|---|---|
+| **NVIDIA DGX Spark** and other GB10 machines | All of them, except the two for Macs |
+| **Linux PC or workstation (x86-64) with an NVIDIA GPU**, Blackwell cards included | vLLM, SGLang, llama.cpp |
+| **Mac with Apple silicon**, joined as a node | llama.cpp, MLX, and Apple's own model on macOS 27 |
+
+Linux machines run engines in containers, so they need Docker or Podman with the NVIDIA Container Toolkit. A Mac runs them directly and needs neither.
+
+## Try it without a GPU
 
 This runs the whole app with simulated machines. It needs Python 3.10 or newer.
 
@@ -34,7 +44,9 @@ SIMULATION_MODE=1 ~/spark-pulse/bin/spark-pulse start
 
 Then open <http://localhost:8100>.
 
-## Install it on a Spark
+## Install it
+
+On a Spark, or on a Linux PC with an NVIDIA GPU:
 
 ```bash
 python3 -m venv ~/spark-pulse
@@ -42,7 +54,7 @@ python3 -m venv ~/spark-pulse
 ~/spark-pulse/bin/spark-pulse install --user
 ```
 
-It runs as a service and answers on <http://localhost:8100> on that machine. [Getting started](https://kharkevich-engineering-lab.github.io/spark-pulse/#/guide/getting-started) covers the first model, and [joining a node](https://kharkevich-engineering-lab.github.io/spark-pulse/#/guide/joining) the second Spark.
+It runs as a service and answers on <http://localhost:8100> on that machine. [Getting started](https://kharkevich-engineering-lab.github.io/spark-pulse/#/guide/getting-started) covers the first model, and [joining a node](https://kharkevich-engineering-lab.github.io/spark-pulse/#/guide/joining) adds another machine, a Mac included.
 
 ## Learn more
 
