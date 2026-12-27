@@ -2070,5 +2070,14 @@
     "pending": "A helper update is waiting.",
     "pendingUnits": "A helper update is waiting for: {units}.",
     "unavailable": "Helper updates are off here: {reason}"
+  },
+  "streams": {
+    "logGap": "Some lines were not read: more were written than one read holds.",
+    "readingsStale": "Live readings stopped. These are the last ones received.",
+    "logRepeated": "The last lines repeat: new ones may be hidden among them.",
+    "serverError": "The stream reported: {message}",
+    "lost": "The live connection was lost. Last update: {time}.",
+    "reconnecting": "Reconnecting to the live stream.",
+    "refused": "The server refused the live connection."
   }
 }

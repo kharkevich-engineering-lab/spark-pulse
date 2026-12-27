@@ -20,6 +20,7 @@ type T = (key: string, vars?: Record<string, string | number>) => string;
 import { useQuery } from "@/hooks/useQuery";
 import { useDeployments, isLiveRun } from "@/hooks/useDeployments";
 import { useNodeStats } from "@/hooks/useNodeStats";
+import StatsStreamNote from "@/components/StatsStreamNote";
 import { useUsageHistory } from "@/hooks/useUsageHistory";
 import { fetchDeploymentEvents, fetchNodeDiagnostics, fetchNodes } from "@/lib/api";
 import { eventFromFrame, mergeEvents, type DeploymentEvent } from "@/lib/operations";
@@ -256,7 +257,8 @@ export default function OverviewPage() {
   const { t, plural } = useI18n();
   const navigate = useNavigate();
   const { deployments, loading: runsLoading, error: runsError, events: liveEvents } = useDeployments();
-  const { nodes: stats, loading: statsLoading, error: statsError } = useNodeStats();
+  const nodeStats = useNodeStats();
+  const { nodes: stats, loading: statsLoading, error: statsError } = nodeStats;
   const usage = useUsageHistory(CARD_WINDOW);
   const { data: registry, error: registryError } = useQuery<ClusterNode[]>(fetchNodes);
   const { data: diagnostics, error: diagnosticsError } = useQuery(fetchNodeDiagnostics);
@@ -369,6 +371,7 @@ export default function OverviewPage() {
       ) : (
         <>
           <ErrorLine>{statsError}</ErrorLine>
+          <StatsStreamNote stats={nodeStats} />
           <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,340px),1fr))] gap-3">
             {stats.map((s) => (
               <NodeCard

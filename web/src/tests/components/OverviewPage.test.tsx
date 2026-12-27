@@ -18,14 +18,22 @@ vi.mock("@/lib/api", () => ({
   fetchDeploymentEvents: vi.fn(),
   fetchMemory: vi.fn(),
   fetchUsageHistory: vi.fn(() => Promise.reject(new Error("not asked"))),
-  connectMetricsStream: vi.fn(),
   fetchNodes: vi.fn(),
   fetchNodeDiagnostics: vi.fn(),
   fetchRecipes: vi.fn(() => Promise.resolve([])),
 }));
 
+// The metrics stream is the shared SSE hook; its callback is kept so a test
+// can push a frame.
+let metricsFrame: (event: string, data: unknown) => void = () => {};
+vi.mock("@/hooks/useSSEConnection", () => ({
+  useSSEConnection: vi.fn((url: string, cb: (event: string, data: unknown) => void) => {
+    if (url === "/sse/metrics") metricsFrame = cb;
+    return { state: "connected", reconnect_attempts: 0 };
+  }),
+}));
+
 import {
-  connectMetricsStream,
   fetchDeploymentEvents,
   fetchDeployments,
   fetchMemory,
@@ -109,10 +117,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   pushMetrics = null;
   vi.mocked(fetchMemory).mockResolvedValue({ nodes: [stats(), stats({ id: "n2", name: "spark-02", is_control_plane: false, processes: [] })] });
-  vi.mocked(connectMetricsStream).mockImplementation((cb) => {
-    pushMetrics = cb;
-    return () => {};
-  });
+  pushMetrics = (event, data) => metricsFrame(event, data);
   vi.mocked(fetchDeployments).mockResolvedValue([run(), run({ id: "old", name: "old run", status: "stopped", phase: "stopped", created_at: "2026-11-01T00:00:00Z" })]);
   vi.mocked(fetchNodes).mockResolvedValue([NODE]);
   vi.mocked(fetchNodeDiagnostics).mockResolvedValue({
