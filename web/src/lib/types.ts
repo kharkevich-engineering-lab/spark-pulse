@@ -158,6 +158,8 @@ export interface Deployment {
   started_at: string | null;
   /** When readiness was observed: `running` means this is set. */
   ready_at?: string | null;
+  /** When the liveness loop last looked at this run; null when it has not yet. */
+  liveness_checked_at?: string | null;
   stopped_at: string | null;
   error_message: string | null;
   launch_command?: string;
