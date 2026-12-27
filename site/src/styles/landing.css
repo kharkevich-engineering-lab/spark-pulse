@@ -212,6 +212,10 @@ h1 {
   box-shadow: 0 24px 60px -30px #000;
 }
 
+:root[data-theme="light"] .shot img {
+  box-shadow: 0 18px 40px -28px rgb(15 40 80 / 45%);
+}
+
 .section {
   padding-top: 56px;
 }
