@@ -12,7 +12,7 @@ When enabled, only /health, /auth/*, and static files are public.
 
 from __future__ import annotations
 
-import os
+import logging
 import secrets
 import time
 from datetime import datetime, timezone
@@ -23,10 +23,12 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from spark_pulse import mcp_auth, oauth, oauth_store, sessions
+from spark_pulse import mcp_auth, oauth, oauth_store, sessions, signin_policy
 from spark_pulse.rate_limit import SlidingWindow
 from spark_pulse.config import config
 from spark_pulse.routers import agent_public
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -105,7 +107,13 @@ async def _load_session(token: str) -> dict | None:
     "all access off the event loop", and which is what keeps this correct when
     the URL points at PostgreSQL across a network rather than at a local file.
     """
-    return await run_in_threadpool(sessions.get, token)
+    stored = await run_in_threadpool(sessions.get, token)
+    # The list is read on every request, so taking someone off it ends their
+    # open sessions at once. What the provider knows (a group they left) is
+    # only seen at their next sign-in.
+    if stored and not signin_policy.allowed(stored.get("user") or {}):
+        return None
+    return stored
 
 
 async def discover(provider_url: str, *, refresh: bool = False) -> dict:
@@ -206,7 +214,7 @@ async def _verify_id_token(id_token: str, document: dict, nonce: str) -> dict:
 def _oidc_configured() -> bool:
     """Check if OIDC is configured and enabled."""
     return bool(
-        os.environ.get("SPARK_PULSE_AUTH_ENABLED", str(config.auth_enabled)) == "true"
+        config.auth_enabled
         and config.oidc_provider_url
         and config.oidc_client_id
         and config.oidc_client_secret
@@ -485,7 +493,6 @@ async def callback(request: Request, code: str, state: str):
 
             token_data = resp.json()
             access_token = token_data.get("access_token", "")
-            refresh_token = token_data.get("refresh_token", "")
             expires_in = token_data.get("expires_in", 3600)
 
             # The assertion itself, checked. We asked for the ``openid``
@@ -516,6 +523,15 @@ async def callback(request: Request, code: str, state: str):
                         # fetched with a bearer token and must not be able to
                         # rename the principal the ID token established.
                         user_info = {**published, "sub": claims.get("sub", "")}
+            # What the sign-in policy reads, from the verified token first.
+            identity = signin_policy.identity_from(claims, user_info)
+            if not signin_policy.allowed(identity):
+                logger.warning("Sign-in refused by auth_allow for %s", identity["sub"])
+                raise HTTPException(
+                    status_code=403,
+                    detail="This account is not permitted to sign in (auth_allow)",
+                )
+            user_info = {**user_info, **identity}
 
             # Store token, dropping anything that has already expired so the
             # store stays bounded by the number of live sessions.
@@ -523,7 +539,6 @@ async def callback(request: Request, code: str, state: str):
             token_key = await run_in_threadpool(
                 lambda: sessions.create(
                     access_token=access_token,
-                    refresh_token=refresh_token,
                     expires_at=datetime.now(timezone.utc).timestamp() + expires_in,
                     user=user_info,
                     created_at=datetime.now(timezone.utc).isoformat(),
