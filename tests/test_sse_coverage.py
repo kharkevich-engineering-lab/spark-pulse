@@ -683,6 +683,19 @@ class TestLogFollowsPastTheWindow:
         distinct = [f"l{i}" for i in range(sse.LOG_WINDOW)]
         assert sse.new_log_lines(distinct, list(distinct)) == ([], None)
 
+    def test_an_idle_window_that_starts_and_ends_alike_is_not_repeating(self):
+        lines = ["start"] + [f"l{i}" for i in range(sse.LOG_WINDOW - 2)] + ["start"]
+        assert sse.new_log_lines(lines, list(lines)) == ([], None)
+
+    def test_a_short_motif_repeated_through_the_window_is_repeating(self):
+        motif = ["a", "b", "c"]
+        lines = (motif * sse.LOG_WINDOW)[: sse.LOG_WINDOW]
+        assert sse.new_log_lines(lines, list(lines)) == ([], "repeated")
+        # A motif longer than the cap is an ordinary log that happens to loop.
+        long = [f"m{i}" for i in range(sse.MAX_MOTIF + 1)]
+        looped = (long * sse.LOG_WINDOW)[: sse.LOG_WINDOW]
+        assert sse.new_log_lines(looped, list(looped)) == ([], None)
+
     async def test_the_repeated_window_is_said_once_not_every_poll(
         self, sleeps, dispatch
     ):

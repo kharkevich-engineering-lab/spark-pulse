@@ -70,10 +70,32 @@ def new_log_lines(previous: list[str], current: list[str]) -> tuple[list[str], b
     return current, None
 
 
+#: The longest motif that counts as a repeating log: a progress dot, a
+#: heartbeat, a few lines of a loop. A window that merely starts and ends on the
+#: same line is not one.
+MAX_MOTIF = 50
+
+
 def _repeats(lines: list[str]) -> bool:
-    """Whether the lines are their own shift: the same text recurring on a period."""
+    """Whether one short motif of lines repeats through the whole window.
+
+    The smallest period of the window, from the prefix function: one pass over
+    the lines, because this runs on the event loop at every poll. It counts only
+    when the motif is at most ``MAX_MOTIF`` lines and fits at least twice.
+    """
     count = len(lines)
-    return any(lines[period:] == lines[: count - period] for period in range(1, count))
+    if count < 2:
+        return False
+    border = [0] * count
+    for i in range(1, count):
+        k = border[i - 1]
+        while k and lines[i] != lines[k]:
+            k = border[k - 1]
+        if lines[i] == lines[k]:
+            k += 1
+        border[i] = k
+    period = count - border[-1]
+    return period <= min(MAX_MOTIF, count // 2)
 
 
 async def metrics_generator() -> AsyncGenerator[str, None]:
