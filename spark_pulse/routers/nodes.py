@@ -46,7 +46,11 @@ from spark_pulse.agent import onboarding
 from spark_pulse.agent.doctor_checks import helper_currency
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.agent.bootstrap import ExistingIdentity
-from spark_pulse.agent.errors import NodeOperationError, NodeUnreachable
+from spark_pulse.agent.errors import (
+    NodeOperationError,
+    NodeUnreachable,
+    UnreachableReason,
+)
 from spark_pulse.config import config
 from spark_pulse.agent.bootstrap_transport import (
     AuthFailed,
@@ -1603,23 +1607,26 @@ def remove_node(node_id: str):
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if node.state == "awaiting_approval":
-        # Its identity goes too: left in the ledger, a rerun of the join would
-        # find an awaiting identity for a node nobody knows and keep it.
-        runtime = agent_runtime.current()
-        if runtime is not None:
-            try:
-                runtime.server.ledger.remove(node_id)
-            except Exception:
-                # Roll the row back: forgotten here and still known there is
-                # the inconsistent half.
-                tools.node_registry.register_joined(
-                    node_id=node.id,
-                    name=node.name,
-                    address=node.address,
-                    state="awaiting_approval",
-                )
-                raise
+    # Its identity goes too, whatever its state: left in the ledger, the node's
+    # certificate would still open a session and renew, and a rerun of the join
+    # would find an identity for a node nobody knows and keep it.
+    runtime = agent_runtime.current()
+    if runtime is not None:
+        try:
+            runtime.server.ledger.remove(node_id)
+        except Exception:
+            # Roll the row back: forgotten here and still known there is the
+            # inconsistent half.
+            tools.node_registry.register_joined(
+                node_id=node.id,
+                name=node.name,
+                address=node.address,
+                state=node.state,
+            )
+            raise
+        live = runtime.server.hub.get(node_id)
+        if live is not None:
+            live.abandon(UnreachableReason.DISCONNECTED, "the node was removed")
     tools.agent_update.forget_node(node_id)
     _forget_history_writes(node_id)
     try:

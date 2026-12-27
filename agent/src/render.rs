@@ -58,7 +58,12 @@ const MEMORY_SYSCTL_PATHS: [&str; 2] = ["/proc/sys/vm/drop_caches", "/proc/sys/v
 /// pins one literal argv per line, so nothing here is a pattern. Kept in step
 /// with `spark_pulse/agent/node_tuning.py`'s catalogue by a Python test that
 /// holds that catalogue to `render sudoers tuning`.
-const TUNING_COMMANDS: [&str; 37] = [
+///
+/// No `tee` of a `/etc/sysctl.d` file is here: sudoers cannot pin what `tee`
+/// is fed, so a grant on it is a grant to write any content into a file the
+/// kernel reads as root. The persistent half of a sysctl tuning goes through
+/// the helper's fixed action, or the operator's own sudo over SSH.
+const TUNING_COMMANDS: [&str; 35] = [
     "/usr/bin/systemctl set-default multi-user.target",
     "/usr/bin/systemctl disable --now gdm3.service",
     "/usr/bin/systemctl set-default graphical.target",
@@ -88,11 +93,9 @@ const TUNING_COMMANDS: [&str; 37] = [
     "/usr/bin/systemctl disable --now fwupd-refresh.timer",
     "/usr/bin/systemctl stop fwupd.service",
     "/usr/bin/systemctl enable --now fwupd-refresh.timer",
-    "/usr/bin/tee /etc/sysctl.d/90-watermark-boost.conf",
     "/usr/sbin/sysctl -w vm.watermark_boost_factor=0",
     "/usr/bin/rm -f /etc/sysctl.d/90-watermark-boost.conf",
     "/usr/sbin/sysctl -w vm.watermark_boost_factor=15000",
-    "/usr/bin/tee /etc/sysctl.d/90-swappiness.conf",
     "/usr/sbin/sysctl -w vm.swappiness=10",
     "/usr/bin/rm -f /etc/sysctl.d/90-swappiness.conf",
     "/usr/sbin/sysctl -w vm.swappiness=60",
@@ -353,18 +356,28 @@ WantedBy=default.target
     ))
 }
 
-/// A drop-in granting `nmcli connection add|modify|up|down` and nothing else.
+/// The five `nmcli` shapes `agent/src/executor/fabric.rs` issues under
+/// `sudo -n`, each with every fixed word pinned and a `*` only where a value
+/// (a connection name or uuid, an interface, an address, an MTU) goes. A
+/// sudoers `*` matches across spaces, so a value is the one thing left open;
+/// the verbs, the property names and their fixed values are not.
+const NMCLI_COMMANDS: [&str; 5] = [
+    "/usr/bin/nmcli connection modify uuid * connection.autoconnect no",
+    "/usr/bin/nmcli connection down uuid *",
+    "/usr/bin/nmcli connection modify * ipv4.method manual ipv4.addresses * ipv6.method disabled 802-3-ethernet.mtu * connection.autoconnect yes",
+    "/usr/bin/nmcli connection add type ethernet con-name * ifname * ipv4.method manual ipv4.addresses * ipv6.method disabled 802-3-ethernet.mtu * connection.autoconnect yes",
+    "/usr/bin/nmcli connection up *",
+];
+
+/// A drop-in granting those five `nmcli connection` commands and nothing else.
 fn nmcli_sudoers(user: &str) -> String {
-    let verbs = ["add", "modify", "up", "down"]
-        .iter()
-        .map(|verb| format!("/usr/bin/nmcli connection {verb} *"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let commands = NMCLI_COMMANDS.join(", ");
     format!(
-        "# Installed by spark-pulse. Covers connection add/modify/up/down \u{2014}\n\
-         # what agent/src/executor/fabric.rs issues under sudo -n \u{2014} and\n\
-         # nothing else: no other nmcli object, no shell, no arbitrary command.\n\
-         {user} ALL=(root) NOPASSWD: {verbs}\n"
+        "# Installed by spark-pulse. Covers the five nmcli connection commands\n\
+         # that agent/src/executor/fabric.rs issues under sudo -n, with their\n\
+         # fixed words pinned: no other nmcli object or property, no shell, no\n\
+         # arbitrary command.\n\
+         {user} ALL=(root) NOPASSWD: {commands}\n"
     )
 }
 
@@ -452,6 +465,22 @@ mod tests {
                 "{kind}"
             );
         }
+    }
+
+    #[test]
+    fn the_nmcli_grant_pins_every_fixed_word_and_the_tuning_grant_has_no_tee() {
+        let nmcli = sudoers("nmcli", "spark").unwrap();
+        assert!(!nmcli.contains("connection add *"));
+        assert!(!nmcli.contains("connection modify *,"));
+        for command in NMCLI_COMMANDS {
+            assert!(nmcli.contains(command), "{command}");
+        }
+        assert!(NMCLI_COMMANDS
+            .iter()
+            .all(|c| c.contains("connection.autoconnect")
+                || c.ends_with("uuid *")
+                || c.ends_with("up *")));
+        assert!(!sudoers("tuning", "spark").unwrap().contains("/usr/bin/tee"));
     }
 
     #[test]

@@ -196,6 +196,53 @@ async def test_renewal_does_not_extend_an_awaiting_nodes_certificate(
     assert agent_server.ledger.get(identity.node_id).issued == 1
 
 
+async def test_renewal_checks_the_presented_key_against_the_recorded_one(
+    agent_server, tmp_path
+):
+    identity = await join_node(agent_server, tmp_path, join_token(agent_server))
+    agent_server.ledger.admit(identity.node_id)
+    # The record holds another key than the one the channel authenticates with.
+    agent_server.ledger.get(identity.node_id).public_key_fingerprint = "ab" * 32
+    credentials = grpc.ssl_channel_credentials(
+        root_certificates=identity.trust_bundle_pem,
+        private_key=identity.key_pem,
+        certificate_chain=identity.certificate_pem,
+    )
+    async with grpc.aio.secure_channel(
+        agent_server.session_target(), credentials
+    ) as channel:
+        with pytest.raises(grpc.aio.AioRpcError) as refused:
+            await pb_grpc.EnrollmentStub(channel).Renew(
+                pb.RenewRequest(csr_pem=b"unused", facts=stub.facts())
+            )
+    assert refused.value.code() == grpc.StatusCode.PERMISSION_DENIED
+    assert "different key" in refused.value.details()
+
+
+async def test_deleting_an_accepted_node_ends_its_identity_and_its_session(
+    client, running, agent_server, tmp_path
+):
+    identity = await join_node(agent_server, tmp_path, join_token(agent_server))
+    node_id = identity.node_id
+    assert (await client.post(f"/api/nodes/{node_id}/admit")).status_code == 200
+    assert mock_registry.get_node(node_id).state != "awaiting_approval"
+    assert (await client.delete(f"/api/nodes/{node_id}")).status_code == 200
+    assert agent_server.ledger.get(node_id) is None
+    credentials = grpc.ssl_channel_credentials(
+        root_certificates=identity.trust_bundle_pem,
+        private_key=identity.key_pem,
+        certificate_chain=identity.certificate_pem,
+    )
+    async with grpc.aio.secure_channel(
+        agent_server.session_target(), credentials
+    ) as channel:
+        with pytest.raises(grpc.aio.AioRpcError) as refused:
+            await pb_grpc.EnrollmentStub(channel).Renew(
+                pb.RenewRequest(csr_pem=b"unused", facts=stub.facts())
+            )
+    assert refused.value.code() == grpc.StatusCode.PERMISSION_DENIED
+
+
 async def test_the_trust_bundle_is_served_without_a_certificate_or_a_token(
     agent_server,
 ):

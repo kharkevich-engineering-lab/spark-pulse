@@ -117,3 +117,57 @@ def test_the_index_then_the_platform_manifest_is_read(monkeypatch):
     assert image_size.transfer_bytes(REF, "linux/amd64") == 100
     assert "/v2/lab/engine/llama-cpp/manifests/sha256:amd" in seen
     assert image_size.transfer_bytes(REF, "linux/s390x") is None
+
+
+@pytest.mark.parametrize(
+    "realm",
+    [
+        "http://ghcr.io/token",
+        "https://10.1.2.3/token",
+        "https://127.0.0.1:5000/token",
+        "https://[::1]/token",
+        "file:///etc/passwd",
+    ],
+)
+def test_a_token_realm_that_is_not_https_and_public_is_never_asked(monkeypatch, realm):
+    import httpx
+
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        return httpx.Response(
+            401,
+            headers={"www-authenticate": f'Bearer realm="{realm}",service="x"'},
+        )
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+
+    assert image_size.transfer_bytes(REF, "linux/amd64") is None
+    assert not any(url.startswith(realm.split("/token")[0]) for url in asked[1:])
+    assert len(asked) == 1
+
+
+def test_a_manifest_redirect_is_not_followed(monkeypatch):
+    import httpx
+
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.host)
+        return httpx.Response(302, headers={"location": "https://elsewhere.example/x"})
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+
+    assert image_size.transfer_bytes(REF, "linux/amd64") is None
+    assert asked == ["ghcr.io"]

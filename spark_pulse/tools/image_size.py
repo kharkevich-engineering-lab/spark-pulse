@@ -21,10 +21,13 @@ than replacing with a guess.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
+import socket
 import threading
 from typing import Any
+from urllib.parse import urlsplit
 
 from spark_pulse.tools import registry
 
@@ -110,7 +113,9 @@ def _ask(ref: str, platform: str) -> int | None:
     if host in _DOCKER_HUB and "/" not in path:
         path = f"library/{path}"
 
-    with httpx.Client(timeout=TIMEOUT, follow_redirects=True) as client:
+    # No redirects: a bearer token is only ever sent to the host that asked for
+    # it, and a registry that answers a manifest with a redirect is unknown.
+    with httpx.Client(timeout=TIMEOUT, follow_redirects=False) as client:
         token: list[str] = []
 
         def get(name: str) -> dict[str, Any]:
@@ -121,7 +126,7 @@ def _ask(ref: str, platform: str) -> int | None:
             response = client.get(url, headers=headers)
             if response.status_code == 401 and not token:
                 token.append(
-                    _token(client, response.headers.get("www-authenticate", ""))
+                    _token(client, response.headers.get("www-authenticate", ""), api)
                 )
                 headers["Authorization"] = f"Bearer {token[0]}"
                 response = client.get(url, headers=headers)
@@ -138,7 +143,35 @@ def _ask(ref: str, platform: str) -> int | None:
         return size or None
 
 
-def _token(client: Any, challenge: str) -> str:
+def _public_host(host: str) -> bool:
+    """Whether every address ``host`` names is a public one."""
+    try:
+        addresses = [ipaddress.ip_address(host)]
+    except ValueError:
+        try:
+            found = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        except OSError:
+            return False
+        addresses = [ipaddress.ip_address(item[4][0].split("%")[0]) for item in found]
+    return bool(addresses) and all(address.is_global for address in addresses)
+
+
+def _check_realm(realm: str, registry_host: str) -> None:
+    """Refuse a token realm that is not https, or is neither the registry's own
+    host nor a public address: the challenge is the registry's word, and a
+    request to a private address on its say-so is not one this control plane
+    makes."""
+    parts = urlsplit(realm)
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or not host:
+        raise RuntimeError(f"registry token realm {realm!r} is not https")
+    if host == registry_host.lower().split(":")[0]:
+        return
+    if not _public_host(host):
+        raise RuntimeError(f"registry token realm {host!r} is not a public address")
+
+
+def _token(client: Any, challenge: str, registry_host: str) -> str:
     """A pull token from the realm the registry's challenge names."""
     scheme, _, rest = challenge.partition(" ")
     if scheme.lower() != "bearer":
@@ -147,6 +180,7 @@ def _token(client: Any, challenge: str) -> str:
     realm = params.pop("realm", "")
     if not realm:
         raise RuntimeError("registry challenge names no token realm")
+    _check_realm(realm, registry_host)
     response = client.get(realm, params=params)
     response.raise_for_status()
     body = response.json()
