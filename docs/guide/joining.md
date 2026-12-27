@@ -88,4 +88,4 @@ An Apple silicon Mac joins either way. Its agent runs as your own launchd job an
 
 ## What the node needs afterwards
 
-A node that joined has no SSH login on record. Its models arrive by the agents' own copy ([replication](models.md#replicating-to-other-nodes)), and the doctor repairs it through its helper or hands you the lines to run.
+A node that joined has no SSH login on record. Its models arrive by the agents' own copy ([replication](models.md#copy-to-other-nodes)), and the doctor repairs it through its helper or hands you the lines to run.

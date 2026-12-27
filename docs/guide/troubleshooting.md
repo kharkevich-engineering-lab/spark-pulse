@@ -1,6 +1,6 @@
 ---
 title: Troubleshooting
-description: What a message means and what to do, by what you see: runs that do not start, memory, downloads, nodes, ports, host names and benchmarks.
+description: "What a message means and what to do, by what you see: runs that do not start, memory, downloads, nodes, ports, host names and benchmarks."
 ---
 
 Find the symptom, read the message the product prints, and follow the step. Quotes are the product's own words, with names filled in as examples.
@@ -49,7 +49,7 @@ There are three places memory is checked, and each says something different.
 
 **A Mac:** `macOS still reports critical memory pressure after 90s`. Close applications or stop a run on that Mac, then start again. If a run ended with `SIGKILL`, it was most likely out of memory. See [Macs](macs.md#memory-and-the-wired-limit).
 
-**Memory seems held by nothing.** The page cache counts as used on a Spark. [Monitoring](monitoring.md#memory-the-operating-system-holds) shows what the OS holds, and the doctor can free some of it.
+**Memory seems held by nothing.** The page cache counts as used on a Spark. [Monitoring](monitoring.md#memory-the-system-holds) shows what the OS holds, and the doctor can free some of it.
 
 ## An engine image or a model does not download
 
