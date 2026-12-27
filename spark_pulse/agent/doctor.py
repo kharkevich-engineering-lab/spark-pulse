@@ -59,6 +59,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Sequence
 from xml.parsers.expat import ExpatError
 
+from spark_pulse.agent.errors import agent_too_old
 from spark_pulse import tools
 from spark_pulse.agent import (
     bundle,
@@ -1239,7 +1240,7 @@ async def _check_runtime(
                     or str(exc)[:160]
                     or type(exc).__name__
                 )
-                outdated = "carries no op" in reason
+                outdated = agent_too_old(exc)
                 if not outdated:
                     # No answer from the hub: the rest of the node's checks
                     # are unknown at once rather than one timeout each.
@@ -2091,7 +2092,7 @@ async def _tuning_via_helper(
         )
         return True
     except tools.helper.HelperRefused as exc:
-        if exc.kind == "FAILED" and exc.detail.startswith("partial: "):
+        if tools.helper.is_partial(exc):
             # A step ran and a later one did not: the node is half-changed.
             # Running everything again over SSH would stack a second attempt
             # on an unknown state, so say what ran and stop. Only a file the
@@ -2103,7 +2104,7 @@ async def _tuning_via_helper(
                     shown,
                     False,
                     "the helper stopped part-way and the node may be half-changed "
-                    f"(not retried over SSH): {exc.detail.removeprefix('partial: ')}"
+                    f"(not retried over SSH): {tools.helper.partial_detail(exc)}"
                     "; unit and target changes already made are not rolled back, "
                     "only files it wrote are put back",
                     via=doctor_repairs.HELPER,
@@ -3037,11 +3038,6 @@ async def _via_ssh(
     return replace(repair, via="ssh")
 
 
-#: Row actions whose partial failure is reported here and never retried over
-#: SSH. A clean-up has its own handling (`_tuning_via_helper`).
-_REPORTS_PARTIAL = ("SetTimeSync", "SetKernelCmdlineSnippet", "SetGpuPersistence")
-
-
 def _forced(
     force: Sequence[str], finding: Finding, row: doctor_repairs.RepairAction
 ) -> bool:
@@ -3127,11 +3123,7 @@ async def _via_helper(
             via=doctor_repairs.HELPER,
         )
     except tools.helper.HelperRefused as exc:
-        if (
-            row.helper_action in _REPORTS_PARTIAL
-            and exc.kind == "FAILED"
-            and exc.detail.startswith("partial: ")
-        ):
+        if tools.helper.is_partial(exc):
             # A step ran and a later one did not: running it all again over SSH
             # would stack a second attempt on a node in an unknown state.
             return Repair(
@@ -3139,7 +3131,7 @@ async def _via_helper(
                 shown,
                 False,
                 "the helper stopped part-way and the node may be half-changed "
-                f"(not retried over SSH): {exc.detail.removeprefix('partial: ')}",
+                f"(not retried over SSH): {tools.helper.partial_detail(exc)}",
                 via=doctor_repairs.HELPER,
             )
         if exc.kind not in ("REFUSED", "INVALID_ARGUMENT", "NEEDS_DECISION"):

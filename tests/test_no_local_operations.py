@@ -42,11 +42,23 @@ TOOLS = Path(__file__).resolve().parents[1] / "spark_pulse" / "tools"
 
 #: Modules allowed to reach the container service without a node.
 #:
-#: ``docker`` *is* that service, and ``node_service`` is what binds it to a
-#: node — the two ends of the seam. Everything else goes through the seam.
-MAY_TOUCH_DOCKER_DIRECTLY = {"docker.py", "node_service.py"}
+#: ``docker`` *is* that service. ``node_service`` binds it to a node but only
+#: imports it (nothing there builds or reaches one without a node), so it needs
+#: no excuse. Everything else goes through the seam.
+MAY_TOUCH_DOCKER_DIRECTLY = {"docker.py"}
 
-#: Modules that legitimately write to *this* machine's filesystem, and why.
+
+def _excuse(module: str, reason: str, *functions: str) -> dict[str, str]:
+    """``module::function`` entries sharing one reason.
+
+    An excuse names the function that does the thing, not the file, so a second
+    ``subprocess.run`` added to an excused module somewhere else in it is a
+    finding rather than a free pass. ``"<module>"`` is code at import time.
+    """
+    return {f"{module}::{function}": reason for function in functions}
+
+
+#: Functions that legitimately write to *this* machine's filesystem, and why.
 #:
 #: The distinction is whose state it is. The control plane's own config,
 #: caches and recipe directories are this process's to write; a node's Docker
@@ -55,29 +67,85 @@ MAY_TOUCH_DOCKER_DIRECTLY = {"docker.py", "node_service.py"}
 #: node is deleting it here and reporting it as everywhere — which is how a
 #: 26 GB model came to be removed from one Spark out of four while the page
 #: said it was gone.
-MAY_TOUCH_THE_FILESYSTEM = {
-    "atomic_json.py": "the temp file it renames into place, by definition",
-    "benchmarking.py": (
+MAY_TOUCH_THE_FILESYSTEM: dict[str, str] = {
+    **_excuse(
+        "atomic_json.py",
+        "the temp file it renames into place, by definition",
+        "write_text_atomic",
+    ),
+    **_excuse(
+        "benchmarking.py",
         "the temp file llama-benchy writes its JSON report to on this machine, "
-        "read back and deleted here"
+        "read back and deleted here",
+        "_run_llama_benchy",
     ),
-    "models.py": (
+    **_excuse(
+        "models.py",
         "the model manifests the control plane keeps under ~/.config/spark-pulse "
-        "(its own state: what the verifier checks a node's listing against)"
+        "(its own state: what the verifier checks a node's listing against)",
+        "_forget_filter",
+        "_run_node_download",
+        "_store_manifest",
+        "_write_manifest",
     ),
-    "docker.py": "the executor itself — it runs *on* the node, as the agent",
-    "launch_script.py": "a temp directory it owns, copied into containers",
-    "ssh.py": (
+    **_excuse(
+        "docker.py",
+        "the executor itself — it runs *on* the node, as the agent",
+        "DockerService.ensure_directories",
+    ),
+    **_excuse(
+        "launch_script.py",
+        "a temp directory it owns, copied into containers",
+        "LaunchScriptManager.create_patched_bundle",
+    ),
+    **_excuse(
+        "ssh.py",
         "its own directory under ~/.config/spark-pulse: the control sockets, "
-        "and the known_hosts holding the keys bootstrap confirmed"
+        "and the known_hosts holding the keys bootstrap confirmed",
+        "_write_known_hosts",
+        "ensure_control_dir",
     ),
-    "custom_files.py": "the operator's own recipe and mod directories",
-    "hub_cache.py": "a standalone layout/verification module with no node in it",
-    "oci_registry.py": "the control plane's own registry cache and recipe files",
-    "backends/docker/lifecycle.py": (
-        "the temp launch script it hands to copy_to_container"
+    **_excuse(
+        "custom_files.py",
+        "the operator's own recipe and mod directories",
+        "_ensure_dirs",
+        "delete_custom_mod",
+        "delete_custom_recipe",
+        "save_custom_mod",
+        "save_custom_recipe",
+        "upload_custom_recipe",
     ),
-    "registry.py": "the local registry container's data directory",
+    **_excuse(
+        "hub_cache.py",
+        "a standalone layout/verification module with no node in it",
+        "_prune_empty_dirs",
+        "narrow_snapshot",
+        "write_marker",
+    ),
+    **_excuse(
+        "oci_registry.py",
+        "the control plane's own registry cache and recipe files",
+        "_cache_path",
+        "_clear_cache",
+        "_collection_layout",
+        "_extract_recipes_from_layout",
+        "_oras_pull_to_layout",
+        "_pull_oci_to_layout",
+        "_read_cache",
+        "_write_cache",
+        "_write_collection",
+        "_write_collection_recipes",
+        "_write_recipe",
+        "_write_recipe_meta",
+        "clear_oci_cache",
+        "uninstall_oci_recipe",
+    ),
+    **_excuse(
+        "backends/docker/lifecycle.py",
+        "the temp launch script it hands to copy_to_container",
+        "_deploy_script",
+    ),
+    **_excuse("registry.py", "the local registry container's data directory", "start"),
 }
 
 #: Modules allowed to signal a process, and why.
@@ -89,26 +157,64 @@ MAY_TOUCH_THE_FILESYSTEM = {
 #: records it was for.
 MAY_SIGNAL_A_PROCESS: dict[str, str] = {}
 
-#: Modules that legitimately shell out, and what for.
+#: Functions that legitimately shell out, and what for.
 #:
 #: Each is about *this machine as a machine* rather than as a node: its
 #: hardware, its network, its SSH client, its registry daemon. A node-scoped
 #: operation belongs on the agent instead.
-MAY_USE_SUBPROCESS = {
-    "benchmarking.py": (
+MAY_USE_SUBPROCESS: dict[str, str] = {
+    **_excuse(
+        "benchmarking.py",
         "the llama-benchy load generator: a client of a deployment's own "
-        "HTTP endpoint, run from this machine by design, never on a node"
+        "HTTP endpoint, run from this machine by design, never on a node",
+        "_run_llama_benchy",
     ),
-    "discovery.py": "this host's own interfaces and RoCE devices",
-    "docker.py": "the Docker client itself",
-    "registry.py": "the local registry container",
-    "ssh.py": "the SSH transport, used for bootstrap only",
-    "models.py": (
-        "rsync and the hub-cache verifier it ships over SSH, now only for an "
+    **_excuse(
+        "discovery.py",
+        "this host's own interfaces and RoCE devices",
+        "_get_default_route_ip",
+        "_parse_ibstat",
+        "detect_fabric",
+        "ibdev2netdev_up",
+    ),
+    **_excuse(
+        "docker.py", "the Docker client itself", "DockerService.copy_to_container"
+    ),
+    **_excuse("registry.py", "the local registry container", "subprocess_runner"),
+    **_excuse(
+        "ssh.py",
+        "the SSH transport, used for bootstrap only",
+        "OpenSSHClient.copy",
+        "OpenSSHClient.copy_dir",
+        "OpenSSHClient.exec",
+        "OpenSSHClient.reverse_tunnel",
+    ),
+    **_excuse(
+        "models.py",
+        "the hub-cache verifier it ships over SSH, now only for an "
         "agent without the peer_pull capability (or models.replicate_via: rsync); "
-        "with it a node pulls a snapshot from another through the agents"
+        "with it a node pulls a snapshot from another through the agents",
+        "_hf_cache_verify",
     ),
 }
+
+#: Which call shapes each ratchet is about. One definition, so the test that
+#: finds the offenders and the one that finds the dead excuses cannot disagree.
+_SUBPROCESS_PREFIXES = ("subprocess.", "os.system", "os.popen")
+_FILESYSTEM_CALLS = {
+    "shutil.rmtree",
+    "shutil.move",
+    "shutil.copytree",
+    "os.remove",
+    "os.unlink",
+    "os.rmdir",
+    "os.makedirs",
+    "os.rename",
+}
+#: `path.unlink()`, `path.write_text(...)`, `path.mkdir(...)` — the method name
+#: alone, because the receiver is a Path built anywhere.
+_FILESYSTEM_METHODS = {"rmtree", "unlink", "write_bytes", "write_text", "mkdir"}
+_SIGNAL_CALLS = {"os.kill", "os.killpg", "signal.raise_signal"}
 
 
 def _tool_modules() -> list[Path]:
@@ -141,6 +247,98 @@ def _dotted(node: ast.AST) -> str:
         parts.append(node.id)
         return ".".join(reversed(parts))
     return ""
+
+
+def _calls_by_function(tree: ast.AST) -> list[tuple[str, ast.Call]]:
+    """Every call with the qualified name of the function that contains it.
+
+    A decorator, a default value and an annotation run in the *enclosing*
+    scope, so they are charged to it. A function defined inside another is
+    charged to its outermost function: the parent's excuse covers it (a
+    closure cannot be excused apart from the code that makes and runs it).
+    """
+    found: list[tuple[str, ast.Call]] = []
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+    def visit(node: ast.AST, scope: list[str], inside_function: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, functions + (ast.ClassDef,)):
+                outer = ".".join(scope) or "<module>"
+                # Evaluated where the def statement sits.
+                header = list(child.decorator_list)
+                if isinstance(child, ast.ClassDef):
+                    header += list(child.bases) + list(child.keywords)
+                else:
+                    header += [d for d in child.args.defaults if d is not None]
+                    header += [d for d in child.args.kw_defaults if d is not None]
+                    header += [
+                        a.annotation
+                        for a in child.args.posonlyargs
+                        + child.args.args
+                        + child.args.kwonlyargs
+                        if a.annotation is not None
+                    ]
+                    if child.returns is not None:
+                        header.append(child.returns)
+                for part in header:
+                    for sub in ast.walk(part):
+                        if isinstance(sub, ast.Call):
+                            found.append((outer, sub))
+                inner = (
+                    scope
+                    if inside_function and not isinstance(child, ast.ClassDef)
+                    else [*scope, child.name]
+                )
+                for statement in child.body:
+                    if isinstance(statement, ast.Call):
+                        found.append((".".join(inner) or "<module>", statement))
+                    visit_one(
+                        statement,
+                        inner,
+                        inside_function or isinstance(child, functions),
+                    )
+                continue
+            if isinstance(child, ast.Call):
+                found.append((".".join(scope) or "<module>", child))
+            visit(child, scope, inside_function)
+
+    def visit_one(node: ast.AST, scope: list[str], inside_function: bool) -> None:
+        # A statement of a body: handle it as a child of a synthetic parent.
+        holder = ast.Module(body=[node], type_ignores=[])
+        visit(holder, scope, inside_function)
+
+    visit(tree, [], False)
+    return found
+
+
+def _is_subprocess(call: ast.Call) -> str:
+    dotted = _dotted(call.func)
+    return dotted if dotted.startswith(_SUBPROCESS_PREFIXES) else ""
+
+
+def _is_filesystem_write(call: ast.Call) -> str:
+    dotted = _dotted(call.func)
+    if dotted in _FILESYSTEM_CALLS:
+        return dotted
+    if isinstance(call.func, ast.Attribute) and call.func.attr in _FILESYSTEM_METHODS:
+        return call.func.attr
+    return ""
+
+
+def _is_signal(call: ast.Call) -> str:
+    dotted = _dotted(call.func)
+    return dotted if dotted in _SIGNAL_CALLS else ""
+
+
+def _doers(module: Path, detect) -> dict[str, set[str]]:
+    """``{function: {what it calls}}`` for the calls ``detect`` recognises."""
+    tree = ast.parse(module.read_text(encoding="utf-8"))
+    found: dict[str, set[str]] = {}
+    for function, call in _calls_by_function(tree):
+        what = detect(call)
+        if what:
+            found.setdefault(function, set()).add(what)
+    return found
 
 
 @pytest.mark.parametrize("module", _tool_modules(), ids=_key)
@@ -205,99 +403,69 @@ def test_no_tool_constructs_the_container_service_directly(module: Path):
 
 
 @pytest.mark.parametrize("module", _tool_modules(), ids=_key)
-def test_only_the_named_modules_shell_out(module: Path):
+def test_only_the_named_functions_shell_out(module: Path):
     """Shelling out is how a local operation gets written by accident.
 
-    The allowed list is small and each entry says what it is for. Adding to it
-    is a decision; adding a `subprocess.run` to a module that has never had one
-    should not be an accident.
+    The allowed list is small and each entry names the function and says what
+    it is for. Adding to it is a decision; adding a `subprocess.run` to a
+    function that has never had one should not be an accident, not even in a
+    module that is excused for a different function.
     """
-    tree = ast.parse(module.read_text(encoding="utf-8"))
-    uses = {
-        _dotted(call.func)
-        for call in _calls(tree)
-        if _dotted(call.func).startswith(("subprocess.", "os.system", "os.popen"))
+    offenders = {
+        function: calls
+        for function, calls in _doers(module, _is_subprocess).items()
+        if f"{_key(module)}::{function}" not in MAY_USE_SUBPROCESS
     }
-
-    if _key(module) in MAY_USE_SUBPROCESS:
-        return
-    assert uses == set(), (
-        f"{_key(module)} shells out ({', '.join(sorted(uses))}) and is not in "
-        "MAY_USE_SUBPROCESS. If it operates on a node, send it to that node's "
-        "agent; if it reads this machine's own hardware, add it to the list "
-        "with the reason."
+    assert offenders == {}, (
+        f"{_key(module)} shells out in {sorted(offenders)} "
+        f"({', '.join(sorted(c for calls in offenders.values() for c in calls))}) "
+        "and it is not in MAY_USE_SUBPROCESS. If it operates on a node, send it "
+        "to that node's agent; if it reads this machine's own hardware, add "
+        "`module::function` to the list with the reason."
     )
 
 
 @pytest.mark.parametrize("module", _tool_modules(), ids=_key)
-def test_only_the_named_modules_write_to_this_machine(module: Path):
+def test_only_the_named_functions_write_to_this_machine(module: Path):
     """Deleting something without naming a node deletes it here only.
 
     The failure this catches is not a crash — it is an answer. A model removed
     from the control node and reported as removed leaves 26 GB on every other
     Spark, and nothing on the page ever says so again.
     """
-    if _key(module) in MAY_TOUCH_THE_FILESYSTEM:
-        return
-
-    tree = ast.parse(module.read_text(encoding="utf-8"))
-    writes = set()
-    for call in _calls(tree):
-        dotted = _dotted(call.func)
-        if dotted in {
-            "shutil.rmtree",
-            "shutil.move",
-            "shutil.copytree",
-            "os.remove",
-            "os.unlink",
-            "os.rmdir",
-            "os.makedirs",
-            "os.rename",
-        }:
-            writes.add(dotted)
-        # `path.unlink()`, `path.write_text(...)`, `path.mkdir(...)` — the
-        # method name alone, because the receiver is a Path built anywhere.
-        if isinstance(call.func, ast.Attribute) and call.func.attr in {
-            "rmtree",
-            "unlink",
-            "write_bytes",
-            "write_text",
-            "mkdir",
-        }:
-            writes.add(call.func.attr)
-
-    assert writes == set(), (
-        f"{_key(module)} writes to this machine's filesystem "
-        f"({', '.join(sorted(writes))}) and is not in "
-        "MAY_TOUCH_THE_FILESYSTEM. If the path is on a node, send the "
-        "operation to that node's agent — `RemoveSnapshot` and `RemoveImage` "
-        "already exist. If it is the control plane's own state, add it to the "
-        "list with the reason."
+    offenders = {
+        function: calls
+        for function, calls in _doers(module, _is_filesystem_write).items()
+        if f"{_key(module)}::{function}" not in MAY_TOUCH_THE_FILESYSTEM
+    }
+    assert offenders == {}, (
+        f"{_key(module)} writes to this machine's filesystem in "
+        f"{sorted(offenders)} "
+        f"({', '.join(sorted(c for calls in offenders.values() for c in calls))}) "
+        "and it is not in MAY_TOUCH_THE_FILESYSTEM. If the path is on a node, "
+        "send the operation to that node's agent — `RemoveSnapshot` and "
+        "`RemoveImage` already exist. If it is the control plane's own state, "
+        "add `module::function` to the list with the reason."
     )
 
 
 @pytest.mark.parametrize("module", _tool_modules(), ids=_key)
-def test_only_the_named_modules_signal_a_process(module: Path):
+def test_only_the_named_functions_signal_a_process(module: Path):
     """A pid is meaningless without the machine it is on.
 
     The Monitoring page's kill button was an `os.kill` in this process, so it
     worked on exactly one machine out of however many the operator has, and
     the button on every other node's rows was a lie.
     """
-    if _key(module) in MAY_SIGNAL_A_PROCESS:
-        return
-
-    tree = ast.parse(module.read_text(encoding="utf-8"))
-    signals = {
-        _dotted(call.func)
-        for call in _calls(tree)
-        if _dotted(call.func) in {"os.kill", "os.killpg", "signal.raise_signal"}
+    offenders = {
+        function: calls
+        for function, calls in _doers(module, _is_signal).items()
+        if f"{_key(module)}::{function}" not in MAY_SIGNAL_A_PROCESS
     }
-
-    assert signals == set(), (
-        f"{_key(module)} signals a process on this machine "
-        f"({', '.join(sorted(signals))}). Processes live on nodes: send it "
-        "through the node's agent with `terminate_process`."
+    assert offenders == {}, (
+        f"{_key(module)} signals a process on this machine in {sorted(offenders)}. "
+        "Processes live on nodes: send it through the node's agent with "
+        "`terminate_process`."
     )
 
 
@@ -340,7 +508,10 @@ def test_nothing_asks_this_machine_about_its_own_gpu():
     offenders = []
     for module in _tool_modules():
         source = module.read_text(encoding="utf-8")
-        if _key(module) in MAY_USE_SUBPROCESS or _key(module) in ships_to_the_agent:
+        shells_out_legitimately = any(
+            name.startswith(f"{_key(module)}::") for name in MAY_USE_SUBPROCESS
+        )
+        if shells_out_legitimately or _key(module) in ships_to_the_agent:
             continue
         for tool in ("nvidia-smi", "free -m", "df -B1"):
             # In a string that is *run*, not in prose about what used to be.
@@ -358,27 +529,49 @@ def test_nothing_asks_this_machine_about_its_own_gpu():
 def test_every_exception_is_one_something_actually_needs():
     """An allowlist with dead entries is a claim nobody checked.
 
-    Each name here is a module that *does* the thing, with a reason. A module
-    that stopped needing the exception has to leave, or the list stops meaning
-    what it says — which is how `system.py` sat in MAY_USE_SUBPROCESS for a
-    release after the parsing it needed moved into the agent.
+    Each name here is a function that *does* the thing, with a reason. One that
+    stopped needing the exception has to leave, or the list stops meaning what
+    it says — which is how `system.py` sat in MAY_USE_SUBPROCESS for a release
+    after the parsing it needed moved into the agent. Existing is not enough:
+    the function must still make the call the list excuses it for.
     """
-    present = {_key(module) for module in _tool_modules()}
-    stale = {
-        name
-        for group in (
-            MAY_TOUCH_THE_FILESYSTEM,
-            MAY_SIGNAL_A_PROCESS,
-            MAY_USE_SUBPROCESS,
-            MAY_TOUCH_DOCKER_DIRECTLY,
-        )
-        for name in group
-        if name not in present
-    }
+    modules = {_key(module): module for module in _tool_modules()}
+    stale = []
+    for group, detect in (
+        (MAY_TOUCH_THE_FILESYSTEM, _is_filesystem_write),
+        (MAY_SIGNAL_A_PROCESS, _is_signal),
+        (MAY_USE_SUBPROCESS, _is_subprocess),
+    ):
+        doing: dict[str, dict[str, set[str]]] = {}
+        for name in group:
+            module_key, _, function = name.partition("::")
+            if module_key not in modules:
+                stale.append(f"{name} (no such module)")
+                continue
+            if module_key not in doing:
+                doing[module_key] = _doers(modules[module_key], detect)
+            if function not in doing[module_key]:
+                stale.append(f"{name} (no longer does it)")
 
-    assert (
-        stale == set()
-    ), f"these modules no longer exist but are still excused: {sorted(stale)}"
+    # The seam is excused for being the seam: it must still name the service.
+    for name in MAY_TOUCH_DOCKER_DIRECTLY:
+        if name not in modules:
+            stale.append(f"{name} (no such module)")
+            continue
+        tree = ast.parse(modules[name].read_text(encoding="utf-8"))
+        names = {
+            node.name
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+        } | {
+            _dotted(call.func).rsplit(".", 1)[-1]
+            for call in _calls(tree)
+            if _dotted(call.func)
+        }
+        if not names & {"DockerService", "_get_service"}:
+            stale.append(f"{name} (no longer builds or names the container service)")
+
+    assert stale == [], f"these excuses no longer match anything: {sorted(stale)}"
 
 
 def test_the_node_resolver_has_no_local_branch():
@@ -469,3 +662,23 @@ def test_the_model_file_is_resolved_by_asking_the_node_that_will_load_it():
         "_resolve_model_file reads this machine's filesystem "
         f"({', '.join(walks)}). On a two-node deploy that is the wrong disk."
     )
+
+
+def test_calls_are_charged_to_the_scope_that_runs_them():
+    tree = ast.parse(
+        "@deco(x())\n"
+        "def outer(a=default()):\n"
+        "    def inner(b=in_default()):\n"
+        "        body()\n"
+        "    return inner\n"
+    )
+    charged = {
+        (scope, ast.unparse(call.func)) for scope, call in _calls_by_function(tree)
+    }
+    assert charged == {
+        ("<module>", "deco"),
+        ("<module>", "x"),
+        ("<module>", "default"),
+        ("outer", "in_default"),
+        ("outer", "body"),
+    }

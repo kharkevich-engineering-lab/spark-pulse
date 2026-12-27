@@ -7,10 +7,26 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "spark-pulse"
 version = "1.2.3"
-description = "A control plane for NVIDIA Spark-class clusters — recipes, deployment and monitoring for DGX Spark"
+description = "Run AI models on NVIDIA DGX Spark, on one machine or a cluster, from your browser"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
+keywords = ["dgx-spark", "nvidia", "llm", "inference", "vllm", "sglang", "llama.cpp", "mcp", "self-hosted"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Web Environment",
+    "Framework :: FastAPI",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: System :: Clustering",
+]
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.34.0",
@@ -66,6 +82,7 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24.0",
     "pytest-env>=1.6.0",
+    "pytest-cov>=5.0",
     "httpx>=0.28",
     "oidc-provider-mock>=0.4.0",
     # authlib 1.10 dropped `request.redirect_uri`, which the mock provider above
@@ -92,8 +109,10 @@ name = "Alexander Kharkevich"
 email = "alex@kharkevich.org"
 
 [project.urls]
-homepage = "https://github.com/kharkevich-engineering-lab/spark-pulse"
-repository = "https://github.com/kharkevich-engineering-lab/spark-pulse"
+Documentation = "https://kharkevich-engineering-lab.github.io/spark-pulse/"
+Source = "https://github.com/kharkevich-engineering-lab/spark-pulse"
+Issues = "https://github.com/kharkevich-engineering-lab/spark-pulse/issues"
+Changelog = "https://github.com/kharkevich-engineering-lab/spark-pulse/releases"
 
 # ── Console script ──────────────────────────────────────────────────────────
 
@@ -165,3 +184,17 @@ force-exclude = "spark_pulse/agent/(agent|helper)_pb2(_grpc)?\\.pyi?$"
 
 [tool.ruff]
 extend-exclude = ["spark_pulse/agent/agent_pb2.py", "spark_pulse/agent/agent_pb2_grpc.py", "spark_pulse/agent/agent_pb2.pyi", "spark_pulse/agent/helper_pb2.py", "spark_pulse/agent/helper_pb2.pyi"]
+
+# ── Type checking ───────────────────────────────────────────────────────────
+
+# Not a gate on a clean tree: `scripts/check-types.py` holds the findings to the
+# committed `scripts/mypy-baseline.txt`, which can only shrink. The generated
+# protobuf stubs are not ours to annotate.
+[tool.mypy]
+files = ["spark_pulse"]
+# Pinned so a finding does not depend on the interpreter that happens to run it.
+python_version = "3.13"
+ignore_missing_imports = true
+exclude = ["spark_pulse/agent/(agent|helper)_pb2(_grpc)?\\.pyi?$"]
+show_error_codes = true
+pretty = false

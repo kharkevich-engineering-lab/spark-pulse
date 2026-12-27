@@ -14,6 +14,7 @@ from spark_pulse.agent import checks as node_checks
 from spark_pulse.config import config
 from spark_pulse.tools import memory_budget
 from spark_pulse.tools.runtime_errors import NativeRuntimeError
+from spark_pulse.tools import run_state
 
 if TYPE_CHECKING:
     from spark_pulse.engines import Engine
@@ -72,7 +73,7 @@ def _occupied_nodes(record: dict[str, Any]) -> set[str] | None:
     one rule both the port choice and the memory budget read, so a node cannot
     be busy for one and free for the other.
     """
-    finished = record.get("status") in ("stopped", "error")
+    finished = run_state.is_finished(record)
     orphans = record.get("orphans") or []
     if finished and not orphans:
         return None

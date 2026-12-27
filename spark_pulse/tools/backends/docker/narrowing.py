@@ -49,11 +49,9 @@ from spark_pulse.agent.leadership import LeadershipError
 from spark_pulse.config import config
 from spark_pulse.tools.backends.docker import replication, state
 from spark_pulse.tools.events import EventType
+from spark_pulse.tools import run_state
 
 logger = logging.getLogger(__name__)
-
-#: A record in one of these has no engine reading the model.
-FINISHED = ("stopped", "error")
 
 _threads: dict[str, threading.Thread] = {}
 _threads_lock = threading.Lock()
@@ -172,7 +170,7 @@ def others_using(model: str, deployment_id: str) -> list[str]:
     for record in tools.deployment_records.load() or []:
         if str(record.get("id")) == deployment_id:
             continue
-        if str(record.get("status") or "") in FINISHED:
+        if not run_state.holds_resources(record):
             continue
         named = _model_of(record).lower()
         if named == wanted or named in ("", "unknown") or wanted in _repos_of(record):

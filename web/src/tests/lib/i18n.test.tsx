@@ -58,11 +58,9 @@ describe("the dictionaries", () => {
     // The accelerator, written the same in French.
     "nodeRole.gpu",
     // A product's name.
-    "mcp.claudeCode",
     // The Library's two sections and a held item's state: Catalogue, Sources
     // and Local are the same words in French.
     // "Questions / min" is written the same in French.
-    "benchmarking.colQuestionsPerMinute",
     // A recipe's kind: "Transcription" is the same word in French.
     "serves.transcription",
     "benchmarking.kind.transcription",
@@ -76,7 +74,6 @@ describe("the dictionaries", () => {
     "benchmarking.chartContextUnit",
     "benchmarking.setting.api",
     "benchmarking.setting.response_format",
-    "benchmarking.setting.voice",
     "benchmarking.setting.instrumental",
     "library.catalogue",
     "library.sources",
@@ -87,7 +84,6 @@ describe("the dictionaries", () => {
     "overview.colPhase",
     "overview.colPort",
     "palette.groupPages",
-    "nav.collections",
     // A node page's GPU tab and section; "Fabric" is the ConnectX term of art.
     // "Normal" is the same word in French.
     "nodesPage.thermalNominal",
@@ -95,14 +91,10 @@ describe("the dictionaries", () => {
     "fabric.gbps",
     "fabric.gbpsUnit",
     "fabric.portTraffic",
-    "nodesPage.tabGpu",
     "nodesPage.reachHub",
-    "nodesPage.gpu",
-    "nodesPage.tabFabric",
     // Kubernetes and its object kinds are names, the same in every language.
     "kubernetesPreview.heading",
     "kubernetesPreview.cachePvc",
-    "engines.none",
     // "Image" and "RAM" are the same word in French; "PID" and "MCP" are
     // initialisms.
     "runs.image",
@@ -111,19 +103,15 @@ describe("the dictionaries", () => {
     "monitoring.ram",
     "engines.colActions",
     // "Mods" is the term of art the recipes themselves use, in both languages.
-    "recipes.tabMods",
     "eventStream.info",
     // "Interfaces", "Agent", "Port" and "MTU" carry over into French
     // unchanged, and "Spark Pulse {version}" is a product name.
     "fleet.labelMtu",
     "fleet.peerSparkPulse",
-    "nodes.doctor.applied",
     "nodes.doctor.category.agent",
     "nodes.doctor.category.gpu",
-    "fabric.showPlan",
     "nodes.agentVersion",
     "nodes.runtime",
-    "nodes.updating",
     // Placeholders that are literal examples — an address, a key path, an
     // image reference — not prose. Translating them would make them wrong.
     "engines.refPlaceholder",
@@ -137,26 +125,18 @@ describe("the dictionaries", () => {
     "deployOptions.port",
     // "Secrets", "Mods", "Ethernet", "InfiniBand" and "mode 600" carry over
     // into French unchanged.
-    "settings.tabSecrets",
-    "settings.secrets",
-    "settings.mods",
     "settings.ethernet",
     "settings.infiniband",
-    "settings.mode600",
     // "Source", "Actions" and "Transport" carry over; the rest are product
     // names and literal examples.
     "models.source",
     "models.colActions",
-    "mcp.transport",
-    "mcp.transportValue",
-    "mcp.cursor",
     "oci.url",
     // "Menu" and "Cache" are the same word in both languages, and the page
     // title is that word with a full stop.
     "a11y.menu",
     "library.caches",
     // The Settings tab that carries the initialism, same word in both.
-    "settingsPage.tabMcp",
     // "version" is the same word in French, singular and plural.
     "registry.versionCount.one",
     "registry.versionCount.other",
@@ -191,6 +171,18 @@ describe("the dictionaries", () => {
     "playground.decision.question",
     "playground.decision.options",
   ]);
+
+  /** The set only shrinks: a key listed here must still exist and must still
+   *  read the same in both languages, or it is one more claim nobody checked
+   *  (the key was renamed, removed, or finally translated). */
+  it("excuses only keys that are still identical in both languages", () => {
+    const all = new Set(keysOf(en));
+    const stale = [...IDENTICAL_ON_PURPOSE].filter(
+      (k) => !all.has(k) || translate("en", k) !== translate("fr", k),
+    );
+
+    expect(stale).toEqual([]);
+  });
 
   /** A French dictionary that is a copy of the English one is not a
    *  translation. This does not check quality — it checks that the work

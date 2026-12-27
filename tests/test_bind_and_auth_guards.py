@@ -229,7 +229,7 @@ def test_cli_start_refuses_a_public_bind_with_auth_off(monkeypatch):
 
     with pytest.MonkeyPatch.context() as mp:
         exec_called = []
-        mp.setattr(cli.os, "execvp", lambda *a, **k: exec_called.append(a))
+        mp.setattr(cli.os, "execv", lambda *a, **k: exec_called.append(a))
         result = runner.invoke(cli.main, ["start", "--host", "0.0.0.0", "--dry-run"])
 
     assert result.exit_code == 1

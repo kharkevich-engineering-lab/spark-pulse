@@ -13,7 +13,7 @@
 
 use crate::catalogue::{Action, Env};
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure};
-use crate::services::{failed, load_state, need_systemctl, NO_SYSTEMCTL};
+use crate::services::{failed, load_state, need_systemctl, partial, NO_SYSTEMCTL};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -406,8 +406,8 @@ fn stopped(ran: &[String], failed_step: &str, why: &str, undone: &[String]) -> F
     if ran.is_empty() && undone.is_empty() {
         return failed(format!("{failed_step}: {why}"));
     }
-    failed(format!(
-        "partial: {failed_step}: {why}; ran: [{}]; undone: [{}]",
+    partial(format!(
+        "{failed_step}: {why}; ran: [{}]; undone: [{}]",
         ran.join("; "),
         undone.join("; ")
     ))
@@ -708,13 +708,12 @@ impl Action for SetTimeSync {
         let first = remaining(deadline).map_err(failed)?.min(STEP_TIMEOUT);
         run_bounded_do(&env.timedatectl, &["set-ntp", word], first)
             .map_err(|why| failed(format!("{step}: {why}")))?;
-        let partial =
-            |why: String| failed(format!("partial: reading NTP back: {why}; ran: [{step}]"));
+        let partial = |why: String| partial(format!("reading NTP back: {why}; ran: [{step}]"));
         let left = remaining(deadline).map_err(partial)?.min(STEP_TIMEOUT);
         let enabled = ntp_enabled(env, left).map_err(partial)?;
         if enabled != req.enabled {
-            return Err(failed(format!(
-                "partial: timedatectl still reads NTP={}; ran: [{step}]",
+            return Err(partial(format!(
+                "timedatectl still reads NTP={}; ran: [{step}]",
                 if enabled { "yes" } else { "no" }
             )));
         }
@@ -958,7 +957,7 @@ mod tests {
             "case \"$*\" in *cups.path*) echo nope >&2; exit 1;; *) echo loaded;; esac",
         );
         let err = SetTuning::run(&set("printing", "apply"), &env).unwrap_err();
-        assert_eq!(err.kind, FailureKind::Failed as i32, "{err:?}");
+        assert_eq!(err.kind, FailureKind::Partial as i32, "{err:?}");
         assert!(err.detail.starts_with("partial: "), "{err:?}");
         assert!(
             err.detail.contains("systemctl disable --now cups.socket"),
@@ -1212,6 +1211,7 @@ mod tests {
         let mut env = env_in(dir.path());
         env.timedatectl = recorder(dir.path(), "timedatectl", "echo no");
         let failure = SetTimeSync::run(&proto::SetTimeSync { enabled: true }, &env).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::Partial as i32);
         assert!(failure.detail.starts_with("partial:"), "{}", failure.detail);
         assert!(
             failure.detail.contains("set-ntp true"),

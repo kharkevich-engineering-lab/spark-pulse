@@ -830,12 +830,13 @@ pub fn helper_staged() -> (String, bool, String) {
             cache.computing = false;
         });
     }
-    (
-        String::new(),
-        false,
-        "the staged helper is being checked".to_string(),
-    )
+    (String::new(), false, STAGE_BEING_CHECKED.to_string())
 }
+
+/// What `helper_stage_reason` says while the stage is still being looked at.
+/// The control plane waits on it (`agent_update.py`), by the words
+/// `being checked`.
+pub const STAGE_BEING_CHECKED: &str = "the staged helper is being checked";
 
 /// Where `UpdateHelper` reads from (#250 creates it, owned by the agent user,
 /// mode 0700). The fixed names inside are `helper/src/update.rs`'s.

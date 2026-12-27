@@ -20,11 +20,17 @@
  * node_modules — the same one the e2e suite uses, at the same version.
  *
  * Simulation mode is the point: the numbers are a DGX Spark's, no real cluster
- * is touched, and the same images come out on any machine.
+ * is touched, and the same images come out on any machine. A local run shows
+ * the name of the machine it is on, and these images are public, so a page that
+ * shows this computer's own name is refused: start the backend with
+ * `socket.gethostname` answering `spark-01`.
+ *
+ * `--only jobs,fleet` captures just those.
  */
 
 import { chromium } from "playwright";
 import { mkdir } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -34,6 +40,9 @@ const OUT = path.join(ROOT, "docs", "assets", "screenshots");
 const args = process.argv.slice(2);
 const base = args.includes("--base") ? args[args.indexOf("--base") + 1] : "http://127.0.0.1:8123";
 const theme = args.includes("--theme") ? args[args.indexOf("--theme") + 1] : "dark";
+
+const only = args.includes("--only") ? args[args.indexOf("--only") + 1].split(",") : null;
+const ownName = os.hostname().split(".", 1)[0].toLowerCase();
 
 /** One shot per page: the route, the file, and what has to be on screen first.
  *
@@ -123,7 +132,9 @@ const failures = [];
 
 const DESKTOP_VIEWPORT = { width: 1440, height: 900 };
 
-for (const shot of SHOTS) {
+const wanted = SHOTS.filter((shot) => !only || only.includes(shot.name));
+
+for (const shot of wanted) {
   const url = `${base}${shot.path}`;
   try {
     // A shot that asks for its own width gets it; everything else is reset to
@@ -142,6 +153,10 @@ for (const shot of SHOTS) {
     // Long enough for the fade-ins every card runs on mount, and for the
     // second render when a page's slower query lands.
     await page.waitForTimeout(1_500);
+    const text = (await page.locator("body").innerText()).toLowerCase();
+    if (ownName !== "localhost" && text.includes(ownName)) {
+      throw new Error("the page shows this computer's own name; nothing was saved");
+    }
     const file = path.join(OUT, `${shot.name}.png`);
     await page.screenshot({ path: file, fullPage: Boolean(shot.fullPage) });
     console.log(`captured ${shot.name.padEnd(12)} ${url}`);
@@ -158,4 +173,4 @@ if (failures.length > 0) {
   for (const failure of failures) console.error(`  ${failure}`);
   process.exit(1);
 }
-console.log(`\n${SHOTS.length} screenshots written to docs/assets/screenshots`);
+console.log(`\n${wanted.length} screenshots written to docs/assets/screenshots`);

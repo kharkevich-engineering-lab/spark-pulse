@@ -44,6 +44,8 @@ RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (r"^spark_pulse/agent/", ("agent", "helper")),
     (r"^scripts/[^/]*agent[^/]*$", ("agent", "python", "topology")),
     (r"^scripts/[^/]*(helper|ebpf|bpf)[^/]*$", ("helper", "python")),
+    # The advisory policy both crates are checked against; Python pins it.
+    (r"^deny\.toml$", ("agent", "helper", "python")),
     # Fixtures and shared test data are read by the crates and by Python.
     (r"(^|/)fixtures?/|^tests/data/", ("agent", "helper", "python")),
     # The control plane and its tests.
