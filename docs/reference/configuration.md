@@ -60,6 +60,8 @@ model_sources:
     token_secret: hf_token
 ```
 
+A source's `token_secret` is `hf_token`, or the name of a key in `secrets.json` that ends in `token`. An environment variable is not read for it. The token is sent to that source's `endpoint`.
+
 `download_on` says where a download runs. `control` (the default) downloads on the control node. `auto` picks the control node when it has an agent and room, else a node that lacks the model downloads for itself. `node:<id>` pins one node, and a node of the run that lacks the model still downloads for itself. A value that is none of them reads as `control`. Anything but `control` makes the agents check, every ten minutes, that they can reach the Hub.
 
 `replicate_via` says how a model reaches a node from another. `auto` (the default) pulls through the two agents when both can, and falls back to rsync over SSH, saying so. `rsync` is always SSH. `pull` is always the agents and reports its failure. A value that is none of them reads as `auto`. See [Models and replication](../guide/models.md) and [Model transfer](../architecture/model-transfer.md).

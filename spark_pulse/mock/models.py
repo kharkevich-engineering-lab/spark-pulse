@@ -54,6 +54,7 @@ from spark_pulse.tools.models import (  # noqa: F401 — shared constants/helper
     remove_finish_listener,
     repo_dir_name,
 )
+from spark_pulse.config import is_token_secret
 from spark_pulse.tools.models import (
     worker_env as _worker_env,
 )
@@ -332,7 +333,13 @@ def save_sources(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
             entry["endpoint"] = (
                 str(raw.get("endpoint", "")).strip() or "https://huggingface.co"
             )
-            entry["token_secret"] = str(raw.get("token_secret", "") or "").strip()
+            secret = str(raw.get("token_secret", "") or "").strip()
+            if secret and not is_token_secret(secret):
+                raise ValueError(
+                    f"Source '{name}': token_secret must be hf_token or a stored "
+                    "secret whose name ends in 'token'"
+                )
+            entry["token_secret"] = secret
         else:
             path = str(raw.get("path", "")).strip()
             if not path:

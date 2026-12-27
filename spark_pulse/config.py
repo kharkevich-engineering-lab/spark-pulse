@@ -6,6 +6,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -41,6 +42,17 @@ SWEEP_INTERVAL_MAX = 86_400
 _ENV_MAP: dict[str, str] = {
     "webui_port": "WEBUI_PORT",
 }
+
+
+#: What a model source may name as its token. The value goes to an endpoint the
+#: same request chose, so a source never names any stored secret: only
+#: ``hf_token``, or a stored secret named as a token.
+_TOKEN_SECRET = re.compile(r"[A-Za-z0-9_-]{0,64}token", re.IGNORECASE)
+
+
+def is_token_secret(name: str) -> bool:
+    """Whether a model source may name ``name`` as its token."""
+    return _TOKEN_SECRET.fullmatch(name) is not None
 
 
 def _load_secrets() -> dict:
@@ -679,6 +691,11 @@ class _Config:
         return os.environ.get(env_name, "") or str(
             config_store.store().load_secrets().get(key, "")
         )
+
+    def stored_secret(self, key: str) -> str:
+        """A secret from the store alone, for a key a caller chose: the
+        environment holds credentials that are nobody's to name."""
+        return str(config_store.store().load_secrets().get(key, "") or "")
 
     def hf_token_masked(self) -> str:
         """Return a masked representation safe to send to the UI."""

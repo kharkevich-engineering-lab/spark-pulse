@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from spark_pulse.agent.leadership import LeadershipError
-from spark_pulse.config import config
+from spark_pulse.config import config, is_token_secret
 from spark_pulse.tools import hub_cache
 from spark_pulse.tools.events import DeploymentEvent, EventType
 from spark_pulse.tools.ssh import (
@@ -147,7 +147,13 @@ def save_sources(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
             entry["endpoint"] = (
                 str(raw.get("endpoint", "")).strip() or "https://huggingface.co"
             )
-            entry["token_secret"] = str(raw.get("token_secret", "") or "").strip()
+            secret = str(raw.get("token_secret", "") or "").strip()
+            if secret and not is_token_secret(secret):
+                raise ValueError(
+                    f"Source '{name}': token_secret must be hf_token or a stored "
+                    "secret whose name ends in 'token'"
+                )
+            entry["token_secret"] = secret
         else:
             path = str(raw.get("path", "")).strip()
             if not path:
@@ -177,7 +183,11 @@ def _source_token(source: dict[str, Any]) -> str:
         return ""
     if key == "hf_token":
         return config.hf_token
-    return config.get_secret(key)
+    if not is_token_secret(key):
+        # A list saved before the check, or edited by hand.
+        logger.warning("model source %r names no token secret", source.get("name"))
+        return ""
+    return config.stored_secret(key)
 
 
 # ── Catalogue ────────────────────────────────────────────────────────────────

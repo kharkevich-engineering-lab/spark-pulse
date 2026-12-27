@@ -551,6 +551,28 @@ class TestTerminate:
         assert service.terminated == [(4242, False)]
         assert service.stopped == []
 
+    def test_a_pid_the_node_does_not_list_on_its_gpu_is_never_signalled(self):
+        service = self._service_with(container_id="")
+
+        result = node_stats.terminate(1, "10.0.0.11", services=services_for(service))
+
+        assert result["killed"] is False
+        assert "no such process" in result["error"]
+        assert service.terminated == [] and service.stopped == []
+
+    def test_an_unreadable_process_list_signals_nothing(self):
+        service = self._service_with(container_id="")
+
+        def _unread():
+            raise RuntimeError("nvidia-smi timed out")
+
+        service.get_node_stats = _unread
+        result = node_stats.terminate(4242, "10.0.0.11", services=services_for(service))
+
+        assert result["killed"] is False
+        assert "nvidia-smi timed out" in result["error"]
+        assert service.terminated == []
+
     def test_force_is_carried_to_the_node(self):
         service = self._service_with(container_id="")
 
@@ -579,7 +601,7 @@ class TestTerminate:
         result = node_stats.terminate(9999, "", services=services_for(service))
 
         assert result["killed"] is False
-        assert result["error"] == "no such process"
+        assert result["error"].startswith("no such process")
 
 
 @pytest.mark.parametrize("address", ["", "localhost", "127.0.0.1"])
