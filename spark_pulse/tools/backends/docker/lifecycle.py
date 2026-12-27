@@ -121,19 +121,10 @@ def _resolve_mod_dir(mod: str) -> Path:
     ``custom-`` prefix the listing shows; all three resolve to the same place,
     because that prefix is all the removed checkout symlinks ever added.
     """
-    candidates: list[Path] = []
-    name = mod.removeprefix("mods/")
-    custom_root = tools.custom_files.custom_mods_dir()
-    candidates.append(custom_root / name)
-    prefix = tools.custom_files.CUSTOM_PREFIX
-    if name.startswith(prefix):
-        candidates.append(custom_root / name.removeprefix(prefix))
-    for candidate in candidates:
-        if (candidate / "run.sh").is_file():
-            return candidate
-    raise NativeRuntimeError(
-        f"mod '{mod}' has no run.sh; looked in " + ", ".join(str(c) for c in candidates)
-    )
+    try:
+        return tools.launch_script.resolve_mod_dir(mod)
+    except FileNotFoundError as exc:
+        raise NativeRuntimeError(str(exc)) from exc
 
 
 def _apply_mods(
@@ -1397,6 +1388,17 @@ def start(
         logger.exception("could not reap earlier generations of %s", dep_id)
         return _fail(f"could not reach the nodes for {dep_id}: {exc}")
 
+    # The files can change between the plan and now: what is about to be
+    # copied into every rank is checked once, here, before anything is pulled.
+    rechecked = tools.launch_script.check_mods(
+        plan_obj.mods, network_policy=config.mod_network_policy
+    )
+    if rechecked.errors:
+        return _fail("; ".join(rechecked.errors))
+    for note in rechecked.warnings:
+        if note not in warnings:
+            warnings.append(note)
+
     try:
         for address in images._pull_targets(plan_obj):
             images._pull_image_if_missing(services(address), plan_obj, address)
@@ -2000,6 +2002,10 @@ def create_deployment(
         name=name,
         allow_missing_model=allow_missing_model,
     )
+    if plan_obj.mod_errors:
+        # Nothing has been pulled or written: a create is refused, and a run
+        # that is already up is not touched (nothing re-plans it).
+        raise NativeRuntimeError("; ".join(plan_obj.mod_errors))
 
     def _copies() -> list[replication.Copy]:
         copies, unasked = replication.needed(plan_obj)

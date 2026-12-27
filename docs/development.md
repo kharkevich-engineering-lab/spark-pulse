@@ -335,7 +335,7 @@ This script:
 
 ### Branches and releases
 
-Feature PRs go to `next`; a batch is merged from `next` into `main` in one PR, and a push to `main` runs `release.yml`: semantic-release works out the version, the agents and helpers are built natively per architecture, `release.sh` builds the wheel with them, and it is published to PyPI. `release.sh` refuses to build a wheel without both agent binaries. Never hand-edit the version in `pyproject.toml`.
+Feature PRs go to `next`; a batch is merged from `next` into `main` in one PR, and a push to `main` runs `release.yml`: semantic-release works out the version, the agents and helpers are built natively per architecture, `release.sh` builds the wheel with them in a job that cannot publish, and the release job publishes it to PyPI. `release.sh` refuses to build a wheel without both agent binaries. Never hand-edit the version in `pyproject.toml`.
 
 To try a build on hardware before it is released, build the wheel the way `release.sh` does (both agents in `spark_pulse/agent/bin/`) and install it into the Python the control node's service runs (the interpreter in the unit's `ExecStart`), then restart the service. The control node's agent moves with the package; peers are moved by the agent auto-update. [Upgrades](guide/upgrades.md) has the order.
 
@@ -370,3 +370,10 @@ Environment variables > ~/.config/spark-pulse/settings.json > config.yaml
 | `simulation_mode` | bool | *(env only)* | Set `SIMULATION_MODE=1` to mock tools |
 
 The full list is [Configuration](reference/configuration.md).
+
+## Type and coverage gates
+
+Two gates only move one way.
+
+- **Types.** `python scripts/check-types.py` runs mypy and compares its findings with `scripts/mypy-baseline.txt` (no line numbers, so an edit above a finding does not move it). A new finding fails; so does a fixed one still listed. `--update` rewrites the baseline and refuses to add a line unless `--allow-new` is given. mypy's output depends on the types of the libraries it reads, so install them the way CI does: `pip install -c scripts/types-constraints.txt -e . mypy types-PyYAML types-requests`, and regenerate the constraints and the baseline together.
+- **Coverage.** `pytest --cov=spark_pulse --cov-report=` then `python scripts/check-coverage.py` holds the package and a few files to the floors in `scripts/coverage-floors.json`. `--print` shows the measure without judging it.

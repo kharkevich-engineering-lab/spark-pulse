@@ -1232,7 +1232,9 @@ class MockDockerService(DockerService):
             return pb.ProcessTermination(terminated=True)
         return pb.ProcessTermination(terminated=False, detail="no such process")
 
-    def install_bundle(self, tarball: bytes, dir_name: str, version: str) -> Any:
+    def install_bundle(
+        self, tarball: bytes, dir_name: str, version: str, retry_failed: bool = False
+    ) -> Any:
         """Accept a self-update on a simulated node and report it staged.
 
         No real filesystem or restart; the flow is exercised without one. A

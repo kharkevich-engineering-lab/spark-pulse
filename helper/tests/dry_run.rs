@@ -87,15 +87,16 @@ fn dry_run_passes_for_write_kernel_knobs_over_files_it_can_open() {
 #[test]
 fn the_repair_actions_pass_the_dry_run_harness_over_a_scratch_host() {
     use spark_pulse_helper::catalogue::AgentUser;
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join(".cache/vllm")).unwrap();
     let group = dir.path().join("group");
     std::fs::write(&group, "docker:x:998:\n").unwrap();
     std::fs::write(dir.path().join(".pwd.lock"), "").unwrap();
     let loginctl = dir.path().join("loginctl");
-    std::fs::write(&loginctl, "#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(&loginctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // `true` itself, not a script written here: a file this thread has just
+    // written can be exec'd while another thread's fork still holds it open
+    // (ETXTBSY).
+    std::os::unix::fs::symlink("/usr/bin/true", &loginctl).unwrap();
     let env = Env {
         agent: Some(AgentUser {
             uid: unsafe { libc::geteuid() },

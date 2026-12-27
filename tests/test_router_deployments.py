@@ -10,6 +10,7 @@ before the upgrade can still be seen, read, stopped and deleted — see
 from __future__ import annotations
 
 import importlib
+import shutil
 import threading
 from unittest.mock import patch
 
@@ -155,6 +156,97 @@ class TestDispatchRouting:
         assert plan["runtime"] == "native"
         assert plan["engine"] == "vllm"
         assert env["docker"].list_managed_containers() == []
+
+
+class TestModsAreCheckedOncePerDeploy:
+    """A mod is judged when the run is planned: in the preview, and before a
+    create pulls or starts anything."""
+
+    @pytest.fixture
+    def mods(self, env, tmp_path, monkeypatch):
+        root = tmp_path / "custom-mods"
+        root.mkdir()
+        monkeypatch.setattr(tools.custom_files, "_CUSTOM_MODS_DIR", root)
+
+        def add(name, script):
+            (root / name).mkdir()
+            (root / name / "run.sh").write_text(script)
+
+        def recipe(*names):
+            return patch.object(
+                tools.recipes,
+                "get_recipe",
+                side_effect=lambda rid, *a, **kw: {**RECIPE, "mods": list(names)},
+            )
+
+        return add, recipe
+
+    def test_a_dangerous_mod_is_shown_in_the_preview_and_refuses_the_create(
+        self, client, env, mods
+    ):
+        add, recipe = mods
+        add("bad", "#!/bin/sh\nrm -rf /\n")
+        with recipe("bad"):
+            planned = client.post(
+                "/api/deployments/plan", json={"recipe_id": "qwen3-8b"}
+            )
+            created = client.post("/api/deployments", json={"recipe_id": "qwen3-8b"})
+        assert planned.status_code == 200
+        body = planned.json()
+        assert body["mod_errors"] and "refused" in body["mod_errors"][0]
+        assert any("refused" in w for w in body["warnings"])
+        # The pre-flight gate refuses it first, with the same reason.
+        assert created.status_code == 409 and "refused" in created.text
+        assert env["docker"].list_managed_containers() == []
+
+    def test_a_create_that_skips_the_preflight_is_still_refused(
+        self, client, env, mods
+    ):
+        add, recipe = mods
+        add("bad", "#!/bin/sh\nrm -rf /\n")
+        with recipe("bad"):
+            created = client.post(
+                "/api/deployments",
+                json={"recipe_id": "qwen3-8b", "skip_preflight": True},
+            )
+        assert created.status_code == 400 and "refused" in created.text
+        assert env["docker"].list_managed_containers() == []
+
+    def test_the_preflight_answers_blocked_with_the_reason(self, client, mods):
+        add, recipe = mods
+        add("bad", "#!/bin/sh\nrm -rf /\n")
+        with recipe("bad"):
+            report = client.post(
+                "/api/preflight/run", json={"recipe_id": "qwen3-8b"}
+            ).json()
+        assert report["verdict"] == "blocked"
+        [mod_check] = [c for c in report["blocking"] if c["id"] == "mods"]
+        assert "refused" in mod_check["observed"]
+
+    def test_a_run_that_is_up_is_not_touched_when_its_mod_goes(self, client, env, mods):
+        add, recipe = mods
+        add("fix-x", "#!/bin/sh\necho ok\n")
+        with recipe("fix-x"):
+            created = client.post("/api/deployments", json={"recipe_id": "qwen3-8b"})
+            _join_deploy_threads()
+        assert created.status_code == 200
+        shutil.rmtree(tools.custom_files.custom_mods_dir() / "fix-x")
+
+        tools.reconciler.get_reconciler().sweep()
+        tools.reconciler.get_reconciler().check_liveness()
+
+        [record] = client.get("/api/deployments").json()
+        assert record["status"] != "error"
+
+    def test_a_warning_is_in_the_preview(self, client, mods):
+        add, recipe = mods
+        add("fetchy", "#!/bin/sh\ncurl http://example\n")
+        with recipe("fetchy"):
+            planned = client.post(
+                "/api/deployments/plan", json={"recipe_id": "qwen3-8b"}
+            )
+        assert planned.status_code == 200
+        assert any("network" in w for w in planned.json()["warnings"])
 
 
 # ── Router ──────────────────────────────────────────────────────────────────

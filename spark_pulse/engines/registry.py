@@ -191,10 +191,30 @@ def parse_index(data: dict[str, Any], source: str) -> list[EngineSpec]:
             payload["legacy_tags"] = entry["legacy_tags"]
         payload["source"] = source
         try:
-            specs.append(EngineSpec.model_validate(payload))
+            spec = EngineSpec.model_validate(payload)
         except ValidationError as exc:  # pragma: no cover - defensive
             logger.warning("Skipping engine entry in %s: %s", source, exc)
+            continue
+        specs.append(spec)
+        _warn_unpinned(spec, source)
     return specs
+
+
+_warned_unpinned: set[tuple[str, str]] = set()
+
+
+def _warn_unpinned(spec: EngineSpec, source: str) -> None:
+    """Say once that a spec names its image by tag, which a registry can move."""
+    if not spec.image or spec.digest or (source, spec.key) in _warned_unpinned:
+        return
+    _warned_unpinned.add((source, spec.key))
+    logger.warning(
+        "Engine %s from %s names its image by tag (%s), not by digest: "
+        "the registry can change what the tag points at",
+        spec.key,
+        source,
+        spec.image_ref,
+    )
 
 
 def load_spec_dir(

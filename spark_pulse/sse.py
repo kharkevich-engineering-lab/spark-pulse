@@ -27,7 +27,9 @@ def _frame(data: object, event: str | None = None) -> str:
     return f"{head}data: {json.dumps(data, default=str)}\n\n"
 
 
-def new_log_lines(previous: list[str], current: list[str]) -> tuple[list[str], bool]:
+def new_log_lines(
+    previous: list[str], current: list[str]
+) -> tuple[list[str], str | None]:
     """The lines of ``current`` that ``previous`` did not already show.
 
     Both are the last ``LOG_WINDOW`` lines of the same log, read one poll

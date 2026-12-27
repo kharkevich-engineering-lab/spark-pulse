@@ -595,10 +595,12 @@ class AgentNodeService:
         """Signal one process on the node."""
         return self._run(self.ops.terminate_process(pid, force))
 
-    def install_bundle(self, tarball: bytes, dir_name: str, version: str) -> Any:
+    def install_bundle(
+        self, tarball: bytes, dir_name: str, version: str, retry_failed: bool = False
+    ) -> Any:
         """Update this node's agent over its stream (no SSH)."""
         return self._run(
-            self.ops.install_bundle(tarball, dir_name, version),
+            self.ops.install_bundle(tarball, dir_name, version, retry_failed),
             timeout=FABRIC_TIMEOUT,
         )
 

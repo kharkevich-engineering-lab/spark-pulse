@@ -230,8 +230,15 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
   const [engineOverrides, setEngineOverrides] = useState<Record<string, boolean>>({});
   const [togglingEngine, setTogglingEngine] = useState<string | null>(null);
 
+  const [jobsError, setJobsError] = useState<string | null>(null);
   const reloadJobs = useCallback(() => {
-    fetchImagePulls().then(setJobs).catch(() => {});
+    fetchImagePulls()
+      .then((list) => {
+        setJobs(list);
+        setJobsError(null);
+      })
+      // The pulls already read stay: a failed read is not "no pulls".
+      .catch((e) => setJobsError(e instanceof Error ? e.message : String(e)));
   }, []);
 
   useEffect(() => {
@@ -634,6 +641,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
           <Skeleton variant="table" label={t("common.loading")} />
         )}
         <ErrorLine>{error}</ErrorLine>
+        {jobsError && <ErrorLine>{t("readErrors.failed", { what: t("readErrors.pulls"), error: jobsError })}</ErrorLine>}
         {!syncAvailable && (
           <p className="mb-3 text-[13px] text-muted" data-testid="engines-registry-unavailable">
             {registry?.reason && registry.reason !== "control_only" ? registry.reason : t("settings.registryControlOnly")}

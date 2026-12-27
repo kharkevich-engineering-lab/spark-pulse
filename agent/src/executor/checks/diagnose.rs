@@ -1986,6 +1986,20 @@ const SWAP_SAMPLE_GAP: Duration = Duration::from_secs(3);
 #[cfg(test)]
 const SWAP_SAMPLE_GAP: Duration = Duration::from_millis(60);
 
+/// What the node does while an on-demand swap read waits between its two
+/// samples, in a test: a `proc/vmstat.later` under the host's root, if there is
+/// one, becomes the counters at that moment. It happens at a point the test
+/// chooses, not in a window a busy machine may miss, and only for the host
+/// whose root holds the file. Renamed into place, a read never sees half.
+#[cfg(test)]
+fn during_swap_gap_for_tests(host: &Host) {
+    let proc = host.root_for_tests().join("proc");
+    let later = proc.join("vmstat.later");
+    if later.exists() {
+        std::fs::rename(later, proc.join("vmstat")).unwrap();
+    }
+}
+
 /// The swap areas and the kernel's swap counters. A file that could not be
 /// read leaves its readings out and its flag false: no areas read is not "no
 /// swap". On an on-demand (`full`) read the counters are read a second time
@@ -2030,6 +2044,8 @@ fn swap(env: &Env, on_demand: bool, deadline: Instant) -> CheckFinding {
         let room = deadline.saturating_duration_since(Instant::now());
         if on_demand && room > SWAP_SAMPLE_GAP + Duration::from_secs(1) {
             let sampled_from = Instant::now();
+            #[cfg(test)]
+            during_swap_gap_for_tests(env.host);
             std::thread::sleep(SWAP_SAMPLE_GAP);
             let elapsed = sampled_from.elapsed();
             if let Some((again_in, again_out)) = env
@@ -2595,6 +2611,16 @@ mod tests {
         let full = root.join(path.trim_start_matches('/'));
         fs::create_dir_all(full.parent().unwrap()).unwrap();
         fs::write(full, body).unwrap();
+    }
+
+    /// Waits for a condition another thread brings about, as long as that
+    /// takes; a condition that never comes is a failure, not a hang.
+    fn wait_for(mut done: impl FnMut() -> bool) {
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(Instant::now() < give_up, "the condition never came");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -3537,31 +3563,13 @@ mod tests {
         let root = scratch("swap-twice");
         write(&root, "/proc/swaps", "Filename Type Size Used Priority\n");
         write(&root, "/proc/vmstat", "pswpin 10\npswpout 20\n");
-        // The node swaps the whole time, so which moment a read hits is not
-        // this test's to guess. Renamed into place: a read never sees half.
-        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (proc, stop) = (root.join("proc"), done.clone());
-        let mover = std::thread::spawn(move || {
-            for swapped in (10..).step_by(5) {
-                let next = format!("pswpin {swapped}\npswpout 20\n");
-                std::fs::write(proc.join("next"), next).unwrap();
-                std::fs::rename(proc.join("next"), proc.join("vmstat")).unwrap();
-                if stop.load(std::sync::atomic::Ordering::SeqCst) {
-                    return swapped;
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            unreachable!()
-        });
+        // The node swaps between the two samples: the second reading is
+        // already on disk, and the read puts it in place after the first.
+        write(&root, "/proc/vmstat.later", "pswpin 57\npswpout 20\n");
         let found = ask(&root, &Table::new(&[]), "swap", |_| {});
-        done.store(true, std::sync::atomic::Ordering::SeqCst);
-        let last: i64 = mover.join().unwrap();
-        let (first, moved) = (
-            int_of(&found[0], "pswpin"),
-            int_of(&found[0], "pswpin_delta"),
-        );
         // The reading itself is the first one, and the difference comes on top.
-        assert!(first >= 10 && moved > 0 && first + moved <= last);
+        assert_eq!(int_of(&found[0], "pswpin"), 10);
+        assert_eq!(int_of(&found[0], "pswpin_delta"), 47);
         assert_eq!(int_of(&found[0], "pswpout_delta"), 0);
         assert!(int_of(&found[0], "sample_seconds") >= 1);
 
@@ -3597,10 +3605,11 @@ mod tests {
         let soon = || Instant::now() + Duration::from_millis(80);
         // The first read starts a walker that never finishes: a timeout.
         let first = engine_caches(&env, &dirs, soon());
+        // The walker is a thread of its own: it has begun once it says so, and
+        // the next read must find it there whatever the machine is doing.
+        wait_for(|| TEST_WALKS_STARTED.load(Ordering::SeqCst) > before);
         // The second answers at once, without starting another.
-        let began = Instant::now();
         let second = engine_caches(&env, &dirs, soon());
-        assert!(began.elapsed() < Duration::from_millis(60));
         for rows in [&first, &second] {
             assert_eq!(rows[1].status, UNKNOWN);
             assert_eq!(rows[1].reason_code, "timeout");
@@ -3608,7 +3617,13 @@ mod tests {
         assert_eq!(TEST_WALKS_STARTED.load(Ordering::SeqCst) - before, 1);
         // Once the walk ends, the directory can be read again.
         TEST_WALK_RELEASE.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(150));
+        // The walk has ended when its claim on the directory is gone.
+        wait_for(|| {
+            let held = WALKING.get().unwrap().lock().unwrap();
+            !held
+                .iter()
+                .any(|key| key.contains(&root.display().to_string()))
+        });
         let third = engine_caches(&env, &dirs, Instant::now() + Duration::from_secs(5));
         assert_eq!(third[1].status, OK, "{:?}", third[1]);
         assert_eq!(TEST_WALKS_STARTED.load(Ordering::SeqCst) - before, 2);
@@ -3920,6 +3935,34 @@ mod tests {
             .all(|c| listed.contains(c)));
     }
 
+    /// An exec that does not finish until another is running beside it (or
+    /// five seconds pass): the most that ran at once is what a test reads, so
+    /// "side by side" does not rest on a stopwatch a busy machine can beat.
+    #[derive(Default)]
+    struct Overlapping {
+        live: std::sync::atomic::AtomicUsize,
+        most: std::sync::atomic::AtomicUsize,
+    }
+    impl Exec for Overlapping {
+        fn run(&self, _program: &str, _args: &[&str], _timeout: Duration) -> Ran {
+            use std::sync::atomic::Ordering::SeqCst;
+            let now = self.live.fetch_add(1, SeqCst) + 1;
+            self.most.fetch_max(now, SeqCst);
+            let give_up = Instant::now() + Duration::from_secs(5);
+            while self.live.load(SeqCst) < 2 && Instant::now() < give_up {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            self.most.fetch_max(self.live.load(SeqCst), SeqCst);
+            std::thread::sleep(Duration::from_millis(20));
+            self.live.fetch_sub(1, SeqCst);
+            Ran {
+                code: -1,
+                timed_out: true,
+                ..Ran::default()
+            }
+        }
+    }
+
     struct Hangs;
     impl Exec for Hangs {
         fn run(&self, _program: &str, _args: &[&str], timeout: Duration) -> Ran {
@@ -3981,9 +4024,10 @@ mod tests {
         let host = Host::for_tests(&root);
         let identity = Identity::default();
         let addresses = Cidrs(BTreeMap::new());
+        let overlap = Overlapping::default();
         let env = Env {
             host: &host,
-            exec: &Hangs,
+            exec: &overlap,
             identity: &identity,
             addresses: &addresses,
         };
@@ -3997,10 +4041,9 @@ mod tests {
             peers: vec!["192.168.100.12".to_string(), "192.168.100.13".to_string()],
             ..Default::default()
         };
-        let started = Instant::now();
         let reply = run(&req, &env);
-        // Each exec sleeps 0.4s: serially these are 1.6s or more.
-        assert!(started.elapsed() < Duration::from_millis(1200));
+        // Run one after another, no exec would ever see another running.
+        assert!(overlap.most.load(std::sync::atomic::Ordering::SeqCst) >= 2);
         assert!(reply.findings.len() >= 5);
     }
 

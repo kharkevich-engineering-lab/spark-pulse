@@ -40,6 +40,9 @@ updated_text = text[:start] + updated_section_body + text[end:]
 path.write_text(updated_text, encoding='utf-8')
 "
 
+# This script runs in the release workflow's `wheel` job, which can neither
+# tag nor publish; semantic-release runs no build command.
+#
 # The node agent has to be in the wheel before the wheel is built.
 #
 # This guard exists because its absence is *silent*: `python -m build` happily
@@ -105,7 +108,7 @@ print('Helper signatures checked:', ', '.join(checked) if checked else 'none')
 
 # Build Python package
 echo "Building Python package..."
-python3 -m pip install --upgrade pip build
+python3 -m pip install --quiet build==1.6.1
 python3 -m build
 
 echo "Release ${VERSION} complete."

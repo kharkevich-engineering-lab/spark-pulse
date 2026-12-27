@@ -659,6 +659,23 @@ mod tests {
         }
     }
 
+    /// Bind and drop: the file stays, the listener is gone. A listener's
+    /// descriptor can be copied into another test's forked child for a moment
+    /// (a macOS socket is made close-on-exec in a second step), and until that
+    /// child execs the socket still answers a connect and hangs up. This
+    /// returns when nothing listens, as the tests using it say.
+    fn stale_socket(path: &std::path::Path) {
+        drop(UnixListener::bind(path).unwrap());
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !matches!(
+            std::os::unix::net::UnixStream::connect(path),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused
+        ) {
+            assert!(std::time::Instant::now() < give_up, "a listener stayed");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
     fn state_of(status: &UnitStatus) -> State {
         State::try_from(status.state).unwrap()
     }
@@ -711,8 +728,7 @@ mod tests {
     #[test]
     fn a_socket_file_nobody_listens_on_is_stopped() {
         let f = fixture();
-        // Bind and drop: the file stays, the listener is gone.
-        drop(UnixListener::bind(&f.paths.serve).unwrap());
+        stale_socket(&f.paths.serve);
         assert_eq!(state_of(&probe(&f.paths, hp::Unit::Serve)), State::Stopped);
     }
 
@@ -744,7 +760,7 @@ mod tests {
         assert_eq!(error.kind, NOT_DELIVERED);
         assert!(never_reached(&error), "{error:?}");
         // A socket nobody accepts on (bound, then dropped) is a failed connect too.
-        drop(UnixListener::bind(&f.paths.serve).unwrap());
+        stale_socket(&f.paths.serve);
         let stale = invoke(&f.paths, &invoke_of(hp::Unit::Serve, hello_bytes())).unwrap_err();
         assert!(never_reached(&stale), "{stale:?}");
         // The unit took the connection and hung up while it stayed alive: it

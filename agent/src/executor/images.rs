@@ -179,20 +179,24 @@ pub async fn pull_image(
                 format!("pull of {reference} cancelled"),
             ));
         }
-        let next = match stall {
-            Some(deadline) => match tokio::time::timeout(deadline, stream.next()).await {
-                Ok(next) => next,
-                Err(_) => {
-                    return Err(OpError::new(
-                        "PullStalled",
-                        format!(
-                            "pull of {reference} stalled: no pull progress for {}s",
-                            terse(deadline.as_secs_f64())
-                        ),
-                    ))
-                }
-            },
-            None => stream.next().await,
+        let next = match super::waiting::until(&cancel, stall, stream.next()).await {
+            super::waiting::Waited::Done(next) => next,
+            super::waiting::Waited::Cancelled => {
+                return Err(OpError::new(
+                    "PullCancelled",
+                    format!("pull of {reference} cancelled"),
+                ))
+            }
+            super::waiting::Waited::TimedOut => {
+                let quiet = stall.map_or(0.0, |d| d.as_secs_f64());
+                return Err(OpError::new(
+                    "PullStalled",
+                    format!(
+                        "pull of {reference} stalled: no pull progress for {}s",
+                        terse(quiet)
+                    ),
+                ));
+            }
         };
         let Some(chunk) = next else { break };
         let chunk = chunk.map_err(|error| {

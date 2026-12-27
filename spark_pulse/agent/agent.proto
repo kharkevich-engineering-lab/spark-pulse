@@ -1063,6 +1063,11 @@ message InstallBundle {
   // matches an SSH install byte for byte.
   string dir_name = 2;
   string version = 3;
+  // Install even a build this agent rolled back from (an operator's explicit
+  // Update). Without it the agent refuses that build with `UpdateRolledBack`,
+  // so a release that does not come up is not pushed again every sweep. An
+  // agent older than the field ignores it and installs.
+  bool retry_failed = 4;
 }
 
 message BundleInstalled {
@@ -1560,6 +1565,19 @@ message NodeFacts {
   string gpu_kind = 32;
   string gpu_model = 33;
   uint32 gpu_cores = 34;
+  // Why the container runtime could not be read this time (the daemon took the
+  // connection and did not answer in time). When `container_runtime` is empty
+  // too, the runtime is **unknown**, not "no container runtime"; when it is
+  // set, it is the last answer the agent had. Empty: the runtime was read, and
+  // empty `container_runtime` then means no daemon answered. Empty from an
+  // agent older than the field.
+  string container_runtime_unknown = 35;
+  // The digest and directory name of the build this agent last rolled back
+  // from (it did not come up cleanly after an update), empty when none. The
+  // control plane does not push that digest again; a different one, or an
+  // explicit Update, is tried.
+  string rolled_back_sha256 = 36;
+  string rolled_back_version = 37;
 }
 
 // ── The privileged helper (#249) ────────────────────────────────────────────
