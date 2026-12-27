@@ -157,6 +157,14 @@ describe("Library — models", () => {
     vi.mocked(fetchScheduledDeploys).mockResolvedValue([]);
   });
 
+  it("says when the downloads or the waiting deploys could not be read, instead of showing none", async () => {
+    vi.mocked(fetchModelDownloads).mockRejectedValue(new Error("downloads down"));
+    vi.mocked(fetchScheduledDeploys).mockRejectedValue(new Error("scheduler down"));
+    renderPage();
+    expect(await screen.findByText("Could not read the downloads: downloads down")).toBeInTheDocument();
+    expect(await screen.findByText("Could not read the waiting deploys: scheduler down")).toBeInTheDocument();
+  });
+
   it("renders the catalogue table", async () => {
     renderPage();
     expect(await screen.findByText("acme/plain-7b")).toBeInTheDocument();

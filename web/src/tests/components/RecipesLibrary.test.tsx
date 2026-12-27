@@ -634,6 +634,8 @@ describe("RecipesPage as a library", () => {
       renderPage("/recipes#sources");
 
       expect(await screen.findByTestId("registry-ghcr")).toBeInTheDocument();
+      // ...and says so, rather than showing a registry with no versions.
+      expect(await screen.findByText("Could not read the collection versions: no")).toBeInTheDocument();
     });
 
     it("turns auto-update on", async () => {
