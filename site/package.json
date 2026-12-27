@@ -9,10 +9,10 @@
     "build": "astro build",
     "preview": "astro preview",
     "check": "node scripts/check-site.mjs",
-    "test": "node --test scripts/"
+    "test": "node --test scripts/lib.test.mjs scripts/redirects.test.mjs"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": "24.x"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "7.4.0",

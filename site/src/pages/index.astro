@@ -1,7 +1,10 @@
 ---
-import { Image } from "astro:assets";
+import { getImage } from "astro:assets";
 import CopyBlock from "../components/CopyBlock.astro";
+// Read from docs/assets/screenshots/ where the documentation keeps them: there
+// is no second copy, so a retaken picture shows up here at the next build.
 import shot from "../../../docs/assets/screenshots/jobs.png";
+import phoneShot from "../../../docs/assets/screenshots/mobile-runs.png";
 import { BASE_PREFIX, SITE, REPO_URL, REPO_BRANCH, PYPI_URL } from "../../site.config.mjs";
 import { getCollection } from "astro:content";
 import "../styles/landing.css";
@@ -18,6 +21,12 @@ const ogImage = `${SITE}${BASE_PREFIX}/og.png`;
 const pages = (await getCollection("docs")).map((entry) => entry.id.replace(/^docs\/?/, ""));
 const redirectData = { base: BASE_PREFIX, pages, repo: `${REPO_URL}/blob/${REPO_BRANCH}/docs/` };
 
+const shotAlt = "A running model in Spark Pulse, with its status, speed and recent events";
+const wide = await Promise.all([640, 960, 1280, 1920].map((width) => getImage({ src: shot, width, format: "webp" })));
+const narrow = await Promise.all([390, 780].map((width) => getImage({ src: phoneShot, width, format: "webp" })));
+const srcset = (images) => images.map((i) => `${i.src} ${i.options.width}w`).join(", ");
+const mid = wide[2];
+
 const install = `python3 -m venv ~/spark-pulse
 ~/spark-pulse/bin/pip install spark-pulse
 ~/spark-pulse/bin/spark-pulse install --user`;
@@ -28,8 +37,8 @@ SIMULATION_MODE=1 ~/spark-pulse/bin/spark-pulse start`;
 const things = [
   ["Many engines, one way to run them", "vLLM, SGLang, llama.cpp, TensorRT-LLM and more, for chat, embeddings, images, video, speech and music."],
   ["Problems found before the start", "Memory, ports, the image and the model are checked first, and you are told what is wrong."],
-  ["One machine or several", "Add a node from the browser, mix Sparks, PCs and Macs, and split a model too big for one Spark across two."],
-  ["Fast copies", "Nodes pass models to each other directly instead of each downloading its own."],
+  ["One machine or several", "Add a node from the browser, mix Sparks, PCs and Macs, and split a model too big for one Spark across two. Nodes pass models to each other directly."],
+  ["Try and measure", "The Playground checks a running model with a real request. Benchmarks shows how fast it is."],
   ["Health at a glance", "GPU, memory, power and errors for every node, and a doctor that finds faults and repairs what it can."],
   ["Automation", "A command line, a REST API and an MCP server for AI assistants."],
 ];
@@ -137,13 +146,19 @@ const things = [
         </div>
         <CopyBlock label="Install on a Spark or a Linux PC with an NVIDIA GPU" code={install} />
         <figure class="shot">
-          <Image
-            src={shot}
-            widths={[640, 960, 1280, 1920]}
-            sizes="(min-width: 1100px) 1080px, 94vw"
-            alt="A running model in Spark Pulse, with its speed, load and recent events"
-            loading="eager"
-          />
+          <picture>
+            <source media="(max-width: 640px)" srcset={srcset(narrow)} sizes="94vw" width={narrow[1].options.width} height={narrow[1].options.height} type="image/webp" />
+            <img
+              src={mid.src}
+              srcset={srcset(wide)}
+              sizes="(min-width: 1100px) 1080px, 94vw"
+              width={mid.options.width}
+              height={mid.options.height}
+              alt={shotAlt}
+              decoding="async"
+              fetchpriority="high"
+            />
+          </picture>
         </figure>
       </section>
 

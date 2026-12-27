@@ -40,6 +40,7 @@ export default defineConfig({
       // heading links) to run on it.
       markdown: { processedDirs: ["../docs"] },
       sidebar: sidebar(),
+      routeMiddleware: "./src/route-middleware.ts",
       lastUpdated: true,
       // Starlight appends the entry's path from this project's root
       // ("../docs/guide/tour.md"), so the base ends in site/ and the ".." takes
@@ -56,6 +57,8 @@ export default defineConfig({
       ],
       expressiveCode: {
         themes: ["github-dark-dimmed", "github-light"],
+        // No window dots or title bar: a code block is a box, as in the app.
+        defaultProps: { frame: "none" },
         styleOverrides: { borderRadius: "8px" },
       },
     }),

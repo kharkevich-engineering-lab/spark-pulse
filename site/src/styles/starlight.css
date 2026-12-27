@@ -10,7 +10,11 @@
   --sl-text-h3: 1.2rem;
   --sl-text-h4: 1.05rem;
   --sl-line-height: 1.65;
-  --sl-content-width: 46rem;
+  --sl-content-width: 60rem; /* tables and code; prose is held to 75ch below */
+  --sl-sidebar-width: 16rem;
+  --sp-toc-width: 13rem;
+  --sp-block: 90rem; /* sidebar + content + toc, centred on a wide screen */
+  --sp-gutter: max(0px, calc((100vw - var(--sp-block)) / 2));
 
   /* Dark: from the page colour up to the text colour. */
   --sl-color-white: var(--text);
@@ -28,7 +32,7 @@
   --sl-color-text-accent: var(--blue2);
   --sl-color-text-invert: #fff;
   --sl-color-bg-nav: var(--bg2);
-  --sl-color-bg-sidebar: var(--bg2);
+  --sl-color-bg-sidebar: var(--bg);
   --sl-color-bg-inline-code: var(--surface);
   --sl-color-hairline: var(--line);
   --sl-color-hairline-light: var(--line);
@@ -155,4 +159,73 @@ starlight-lang-select select {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
   }
+}
+
+/* Code blocks in the app's surface, line and radius, in both themes (Expressive
+   Code's own palette is grey). The variables are its own; the selector is
+   specific enough to beat the ones it writes per theme. */
+:root .expressive-code,
+:root[data-theme] .expressive-code {
+  --ec-codeBg: var(--surface);
+  --ec-brdCol: var(--line);
+  --ec-brdRad: var(--radius-md);
+  --ec-brdWd: 1px;
+  --ec-codeFontFml: var(--font-mono);
+}
+.expressive-code .frame pre {
+  background: var(--surface);
+}
+
+/* ---- Layout: three columns as one centred block --------------------------- */
+
+@media (min-width: 50rem) {
+  /* :not() keeps it above Starlight's own rule whatever the minifier does. */
+  html[data-has-sidebar]:not(.sp-x) {
+    --sl-content-inline-start: calc(var(--sl-sidebar-width) + var(--sp-gutter));
+  }
+  .sidebar-pane {
+    inset-inline-start: var(--sp-gutter);
+  }
+}
+
+/* "On this page" as a slim column, from where a content column still fits. */
+@media (min-width: 72rem) {
+  .right-sidebar-container {
+    width: calc(var(--sp-toc-width) + var(--sp-gutter));
+  }
+  .right-sidebar {
+    border-inline-start: 0;
+    width: calc(var(--sp-toc-width) + var(--sp-gutter));
+  }
+  .right-sidebar-panel {
+    padding: 1.25rem 0.75rem 1rem 1rem;
+    max-width: var(--sp-toc-width);
+  }
+  .right-sidebar-panel .sl-container {
+    width: auto;
+    max-width: none;
+  }
+  .right-sidebar-panel h2 {
+    font-size: 0.75rem;
+    letter-spacing: 0.02em;
+    margin-bottom: 0.4rem;
+    color: var(--sl-color-gray-3);
+    font-weight: 600;
+  }
+  .right-sidebar-panel a {
+    font-size: 0.75rem;
+    line-height: 1.35;
+    padding-block: 0.2rem;
+    overflow-wrap: anywhere;
+  }
+  [data-has-sidebar][data-has-toc] .main-pane {
+    --sl-content-margin-inline: auto;
+    order: 1;
+    width: calc(100% - var(--sp-toc-width) - var(--sp-gutter));
+  }
+}
+
+/* Prose keeps a readable line; tables, code and diagrams take the column. */
+.sl-markdown-content > :is(p, ul, ol, dl, blockquote, h2, h3, h4, h5, details, .starlight-aside) {
+  max-width: 75ch;
 }

@@ -335,3 +335,16 @@ tr:last-child > * {
     color: var(--muted);
   }
 }
+
+.section .note + .copyblock {
+  margin-top: 16px;
+}
+.shot img {
+  aspect-ratio: auto;
+}
+@media (max-width: 640px) {
+  .shot img {
+    max-width: 420px;
+    margin-inline: auto;
+  }
+}
