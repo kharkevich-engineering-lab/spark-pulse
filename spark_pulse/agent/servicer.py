@@ -346,7 +346,18 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
                 "renewal requires the authenticated channel",
             )
             raise AssertionError("unreachable")  # pragma: no cover
-        verdict = self.ledger.authorize(node_id, facts=facts_dict(request.facts))
+        # The key the channel authenticated with must be the key recorded for
+        # this node: a certificate for the right id on any other key is not
+        # entitled to a fresh one. (The *new* key arrives in the CSR.)
+        presented = peer_certificate(context)
+        verdict = self.ledger.authorize(
+            node_id,
+            public_key_fingerprint=(
+                ident.public_key_fingerprint(presented) if presented else ""
+            ),
+            facts=facts_dict(request.facts),
+            renewal=True,
+        )
         if not verdict:
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, verdict.reason)
             raise AssertionError("unreachable")  # pragma: no cover
@@ -364,9 +375,9 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             )
             raise AssertionError("unreachable")  # pragma: no cover
         await self._record(issued, node_id, context)
-        # The fingerprint is *replaced*, not compared: a renewal is exactly the
-        # case where a node legitimately presents a new key, and it does so
-        # over a channel it has already authenticated on the old one.
+        # The fingerprint is *replaced* here: a renewal is where a node
+        # legitimately moves to a new key, and it asked for it over a channel
+        # whose key was checked against the recorded one above.
         self.ledger.record_issue(
             node_id,
             public_key_fingerprint=ident.public_key_fingerprint(issued.certificate_pem),

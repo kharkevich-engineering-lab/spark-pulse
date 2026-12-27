@@ -128,7 +128,7 @@ class SSHClient:
         self, host: str, remote_command: str | None = None
     ) -> list[str]:
         """Argv that would run ``remote_command`` on ``host`` (mocked)."""
-        args = ["ssh", "-o", "BatchMode=yes", host]
+        args = ["ssh", "-o", "BatchMode=yes", "--", host]
         if remote_command:
             args.append(remote_command)
         return args
