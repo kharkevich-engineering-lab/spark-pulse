@@ -1052,20 +1052,33 @@ async fn download_into(
             let _ = file.flush().await;
             return Err(cancelled());
         }
-        let next = tokio::time::timeout(CHUNK_TIMEOUT, response.chunk())
-            .await
-            .map_err(|_| {
-                OpError::new(
+        // Woken by a cancel as well as by a chunk: a source that has gone
+        // quiet must not hold a cancelled job for the whole chunk timeout.
+        let next = match super::waiting::until(
+            &shared.cancel,
+            Some(CHUNK_TIMEOUT),
+            response.chunk(),
+        )
+        .await
+        {
+            super::waiting::Waited::Done(next) => next,
+            super::waiting::Waited::Cancelled => {
+                let _ = file.flush().await;
+                return Err(cancelled());
+            }
+            super::waiting::Waited::TimedOut => {
+                return Err(OpError::new(
                     shared.interrupted_kind(),
                     format!("{} stopped sending (timed out)", shared.origin()),
-                )
-            })?
-            .map_err(|error| {
-                OpError::new(
-                    shared.interrupted_kind(),
-                    format!("reading the file: {}", describe(&error)),
-                )
-            })?;
+                ))
+            }
+        };
+        let next = next.map_err(|error| {
+            OpError::new(
+                shared.interrupted_kind(),
+                format!("reading the file: {}", describe(&error)),
+            )
+        })?;
         let Some(chunk) = next else { break };
         if have + chunk.len() as u64 > entry.size {
             return Err(OpError::new(

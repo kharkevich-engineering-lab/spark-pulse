@@ -248,6 +248,13 @@ fn main() -> ExitCode {
         tracing::debug!("a rustls crypto provider was already installed");
     }
 
+    // A version that was just installed and has not yet been welcomed gets a
+    // few starts; past them the unit is put back on the one before it.
+    let runs_as_the_agent = !(args.enroll_only || args.check_identity || args.reset_epoch);
+    if runs_as_the_agent && spark_pulse_agent::executor::selfupdate::rollback_if_unconfirmed() {
+        return ExitCode::FAILURE;
+    }
+
     // An agent unpacked by one too old to stage its helper does it itself, and
     // so does the control node's, which is never sent a bundle (#619).
     std::thread::spawn(|| {
@@ -279,6 +286,13 @@ fn main() -> ExitCode {
             // and the call that produced it, not just the innermost io error.
             eprintln!("spark-pulse-agent: {error:#}");
             if error.downcast_ref::<ConfigError>().is_some() {
+                // Exit 2 is not restarted: an update that cannot start for a
+                // configuration its predecessor accepted would stay down.
+                if runs_as_the_agent
+                    && spark_pulse_agent::executor::selfupdate::rollback_now_if_unconfirmed()
+                {
+                    return ExitCode::FAILURE;
+                }
                 return config_error_code(std::env::var("XPC_SERVICE_NAME").ok().as_deref());
             }
             ExitCode::FAILURE
@@ -472,7 +486,13 @@ async fn run(args: Args) -> Result<()> {
         let _ = tx.send(true);
     });
 
+    let signalled = rx.clone();
     agent.run_forever(rx).await;
+    // Stopped by a real shutdown signal: the unit being stopped, not this build
+    // failing. A sender that went away without a signal is not that.
+    if *signalled.borrow() {
+        spark_pulse_agent::executor::selfupdate::forgive_shutdown();
+    }
     Ok(())
 }
 

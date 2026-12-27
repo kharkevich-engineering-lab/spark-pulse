@@ -407,7 +407,6 @@ mod tests {
     /// Any other number put an idle Mac mini to sleep the moment it was set.
     #[test]
     fn sleep_is_only_ever_turned_off() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let (tool, set) = (dir.path().join("pmset"), dir.path().join("set"));
         let script = format!(
@@ -416,8 +415,7 @@ mod tests {
              printf 'AC Power:\\n sleep %s\\n' $n\n",
             set.display()
         );
-        std::fs::write(&tool, script).unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::write_executable(&tool, script);
         let mut env = Env::default();
         env.mac.pmset = tool;
         let done = SetServingPower::run(&proto::SetServingPower {}, &env)

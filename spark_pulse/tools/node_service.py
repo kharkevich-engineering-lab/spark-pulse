@@ -492,7 +492,9 @@ class NodeService(Protocol):
         """Apply this node's ConnectX fabric config through its agent."""
         ...
 
-    def install_bundle(self, tarball: bytes, dir_name: str, version: str) -> Any:
+    def install_bundle(
+        self, tarball: bytes, dir_name: str, version: str, retry_failed: bool = False
+    ) -> Any:
         """Update this node's agent over its stream (no SSH)."""
         ...
 

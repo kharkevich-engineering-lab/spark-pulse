@@ -279,6 +279,18 @@ def test_the_docker_socket_check_does_not_apply_to_podman():
     assert not check.applies(CheckContext(runtime="podman"))
 
 
+def test_a_runtime_the_agent_could_not_read_is_not_judged_as_docker():
+    from spark_pulse.agent import agent_pb2 as pb
+
+    check = dc.check_for("docker-socket")
+    unknown = pb.NodeFacts(container_runtime_unknown="the daemon did not answer")
+    assert not check.applies(CheckContext(runtime="", facts=unknown))
+    # A last known answer is still an answer.
+    assert check.applies(CheckContext(runtime="docker", facts=unknown))
+    # No reason given: empty means no daemon answered, as before.
+    assert check.applies(CheckContext(runtime="", facts=pb.NodeFacts()))
+
+
 def test_the_control_node_leaves_the_daemon_to_the_runtime_check():
     assert not dc.check_for("docker-socket").applies(CheckContext(control_node=True))
 

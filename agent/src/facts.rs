@@ -981,6 +981,9 @@ pub struct ContainerRuntime {
     pub name: String,
     pub version: String,
     pub rootless: bool,
+    /// Why detection did not answer this time; empty when it did. With an empty
+    /// `name` the runtime is unknown, which is not "none installed".
+    pub unknown: String,
 }
 
 /// Which runtime a `/version` answer came from, by its components' names.
@@ -1191,6 +1194,7 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
     };
     let (gpu_count, gpu_kind, gpu_model, gpu_cores) = gpu();
     let (helper_staged_sha256, helper_staged_runs, helper_stage_reason) = helper_staged();
+    let rolled = crate::executor::selfupdate::rolled_back();
     NodeFacts {
         hostname: hostname(),
         boot_id: read_boot_id(),
@@ -1216,6 +1220,12 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
         container_runtime: runtime.name,
         runtime_version: runtime.version,
         rootless: runtime.rootless,
+        container_runtime_unknown: runtime.unknown,
+        rolled_back_sha256: rolled
+            .as_ref()
+            .map(|f| f.sha256.clone())
+            .unwrap_or_default(),
+        rolled_back_version: rolled.map(|f| f.version).unwrap_or_default(),
         cdi_devices: cdi_devices(),
         platform: platform(),
         home: crate::executor::cache::home_dir()
