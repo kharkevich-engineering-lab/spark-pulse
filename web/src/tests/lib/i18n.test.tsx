@@ -158,9 +158,12 @@ describe("the dictionaries", () => {
     // "version" is the same word in French, singular and plural.
     "registry.versionCount.one",
     "registry.versionCount.other",
-    // An abbreviation that reads the same in both: the chip marking a field
-    // the environment owns.
-    "settings.envBadge",
+    // Protocol name, "Version", "minutes" and "ms": the same in French.
+    "settingsForm.rows.mcp.name",
+    // A word and a unit that French writes the same.
+    "settingsForm.rows.version.name",
+    "settingsForm.units.minutes",
+    "settingsForm.units.ms",
     // Names of a protocol and of a kernel setting, the same in French.
     "nodeCleanup.items.bluetooth.name",
     "nodeCleanup.items.watermark_boost.name",

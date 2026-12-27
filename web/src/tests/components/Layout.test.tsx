@@ -36,7 +36,6 @@ function withAuth(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     auth_enabled: false,
     mcp_enabled: true,
-    cluster_enabled: true,
     benchmarking_enabled: false,
     simulation_mode: true,
     runtime: "native",
@@ -225,7 +224,7 @@ describe("the header actions", () => {
   it("leaves the theme and the language to Settings", () => {
     renderLayout();
     // Both are preferences set once, not controls used while reading a page;
-    // they live on Settings → Preferences and nowhere in the shell.
+    // they live on Settings → General and nowhere in the shell.
     expect(screen.queryByRole("button", { name: /Colour theme/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Language/ })).toBeNull();
   });

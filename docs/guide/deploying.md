@@ -69,7 +69,7 @@ The plan is judged before the image pull, and on a Spark the pull fills the unif
 
 > not enough free memory on spark-a to start the engine: it asks 0.12 of 121.6 GiB (14.6 GiB) and 11.2 GiB is free after waiting 90s (run inkling holds 85.6 GiB; 21.4 GiB is held outside any run). To start it, lower gpu_memory_utilization to 0.09 or less, or stop a run on this node
 
-A node that cannot be asked is let through with an event saying so — the engine's own check is still there. Settings → Memory turns the check off (`memory.check_before_launch`) or changes the wait. The control node can drop its caches only when the `spark-pulse` service unit lets its agent use sudo; a unit written before this release carried `NoNewPrivileges`, and an event says to reinstall it (`spark-pulse install`, `--user` for a user service).
+A node that cannot be asked is let through with an event saying so — the engine's own check is still there. Settings → Runs turns the check off (`memory.check_before_launch`) or changes the wait. The control node can drop its caches only when the `spark-pulse` service unit lets its agent use sudo; a unit written before this release carried `NoNewPrivileges`, and an event says to reinstall it (`spark-pulse install`, `--user` for a user service).
 
 ### What a run was seen holding
 

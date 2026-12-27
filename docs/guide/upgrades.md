@@ -16,7 +16,7 @@ Add `--user` to both service commands for a user unit. `spark-pulse install` aga
 
 ## Agents
 
-Peers update themselves. With `agent_auto_update` on (the default; Settings → Features, or `SPARK_PULSE_AGENT_AUTO_UPDATE`) the control plane pushes the bundle it ships to every connected peer whose binary differs, over the agent's own stream. **Update** on a node (its tooltip reads *Update agent*), or `POST /api/nodes/{id}/update`, does it by hand (and runs the helper's update after it); turn the setting off to pin versions. A node is judged by its binary's SHA-256, not its version string, and the node list says **update available** until it matches. SSH is not involved. See [the agent's version](nodes.md#the-agents-version).
+Peers update themselves. With `agent_auto_update` on (the default; Settings → Nodes, or `SPARK_PULSE_AGENT_AUTO_UPDATE`) the control plane pushes the bundle it ships to every connected peer whose binary differs, over the agent's own stream. **Update** on a node (its tooltip reads *Update agent*), or `POST /api/nodes/{id}/update`, does it by hand (and runs the helper's update after it); turn the setting off to pin versions. A node is judged by its binary's SHA-256, not its version string, and the node list says **update available** until it matches. SSH is not involved. See [the agent's version](nodes.md#the-agents-version).
 
 A node that is down when you upgrade updates when it reconnects.
 

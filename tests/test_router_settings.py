@@ -51,7 +51,6 @@ class TestGetSettings:
             "default_port_range_start",
             "default_port_range_end",
             "webui_port",
-            "cluster_enabled",
             "agent_auto_update",
             "job_retention_days",
             "runtime",
@@ -69,6 +68,8 @@ class TestGetSettings:
             "doctor",
             "image_registry",
             "env_managed",
+            "env_fixed",
+            "defaults",
             "environment",
             "cluster",
         }
@@ -595,45 +596,49 @@ class TestClusterAvailability:
         self, client, monkeypatch
     ):
         self._registry(monkeypatch, self._peer("spark-02", "healthy"))
-        config._data["cluster_enabled"] = False
 
         block = client.get("/api/settings").json()["cluster"]
 
-        assert block == {"available": True, "node_count": 2, "forced": False}
+        assert block == {"available": True, "node_count": 2}
 
     def test_one_node_alone_is_not_a_cluster(self, client, monkeypatch):
         self._registry(monkeypatch)
-        config._data["cluster_enabled"] = False
 
         block = client.get("/api/settings").json()["cluster"]
 
-        assert block == {"available": False, "node_count": 1, "forced": False}
+        assert block == {"available": False, "node_count": 1}
 
-    def test_the_flag_forces_the_recipes_on_below_two_nodes(self, client, monkeypatch):
-        """The override a cluster still being built is for: read the recipe
-        before the second machine arrives."""
+    def test_the_old_switch_is_gone_and_a_file_that_holds_it_still_loads(
+        self, client, monkeypatch
+    ):
+        """`cluster_enabled` forced the recipes on below two nodes and did
+        nothing else. It is not a setting any more: it is neither reported nor
+        accepted, and an old settings.json that still carries it loads."""
         self._registry(monkeypatch)
-        config._data["cluster_enabled"] = True
+        config._data["cluster_enabled"] = True  # an old file
 
-        block = client.get("/api/settings").json()["cluster"]
+        body = client.get("/api/settings").json()
 
-        assert block == {"available": True, "node_count": 1, "forced": True}
+        assert "cluster_enabled" not in body
+        assert body["cluster"] == {"available": False, "node_count": 1}
+        assert (
+            client.put("/api/settings", json={"cluster_enabled": True}).status_code
+            == 400
+        )
 
     def test_a_peer_out_of_contact_still_counts(self, client, monkeypatch):
         """Unknown is not gone. Availability that flickers with a heartbeat
         would fold the recipes away mid-session."""
         self._registry(monkeypatch, self._peer("spark-02", "unknown"))
-        config._data["cluster_enabled"] = False
 
         assert client.get("/api/settings").json()["cluster"]["available"] is True
 
     def test_a_dead_peer_is_not_a_node_to_deploy_across(self, client, monkeypatch):
         self._registry(monkeypatch, self._peer("spark-02", "dead"))
-        config._data["cluster_enabled"] = False
 
         block = client.get("/api/settings").json()["cluster"]
 
-        assert block == {"available": False, "node_count": 1, "forced": False}
+        assert block == {"available": False, "node_count": 1}
 
     def test_a_registry_that_cannot_be_read_does_not_fail_the_page(
         self, client, monkeypatch
@@ -644,7 +649,6 @@ class TestClusterAvailability:
             raise RuntimeError("no database here")
 
         monkeypatch.setattr(tools.node_registry, "list_nodes", boom)
-        config._data["cluster_enabled"] = False
 
         assert client.get("/api/settings").json()["cluster"]["available"] is False
 
@@ -754,3 +758,69 @@ def test_the_environment_block_names_the_store_and_this_replicas_overrides(
     environment = client.get("/api/settings").json()["environment"]
     assert environment["config_store"] == "files"
     assert environment["env_overrides"] == ["webui_port"]
+
+
+class TestDefaults:
+    """What reset to default means is served, not copied into the page."""
+
+    def test_the_defaults_come_from_the_packaged_file_through_the_same_properties(
+        self, client
+    ):
+        body = client.get("/api/settings").json()
+        defaults = body["defaults"]
+
+        assert defaults["default_port_range_start"] == 9000
+        assert defaults["default_port_range_end"] == 9100
+        assert defaults["deploy_ready_timeout_seconds"] == 900
+        assert defaults["job_retention_days"] == 7
+        assert defaults["docker"]["memory_limit_gb"] == 110
+        assert defaults["docker"]["keep_entrypoint"] is False
+        assert defaults["memory"]["check_before_launch"] is True
+        assert defaults["memory"]["launch_wait_seconds"] == 90
+        assert defaults["doctor"]["sweep_interval_seconds"] == 600
+        assert defaults["image_registry"] == {"host": ""}
+
+    def test_a_changed_setting_does_not_change_its_default(self, client):
+        client.put("/api/settings", json={"default_port_range_start": 9500})
+
+        body = client.get("/api/settings").json()
+
+        assert body["default_port_range_start"] == 9500
+        assert body["defaults"]["default_port_range_start"] == 9000
+
+    def test_the_environment_variable_that_fixes_a_field_is_named(
+        self, client, monkeypatch
+    ):
+        assert client.get("/api/settings").json()["env_fixed"] == {}
+
+        monkeypatch.setenv("SPARK_PULSE_AGENT_AUTO_UPDATE", "false")
+        monkeypatch.setenv("SPARK_PULSE_BENCHMARKING_ENABLED", "true")
+        body = client.get("/api/settings").json()
+
+        assert body["env_fixed"] == {
+            "agent_auto_update": "SPARK_PULSE_AGENT_AUTO_UPDATE",
+            "benchmarking_enabled": "SPARK_PULSE_BENCHMARKING_ENABLED",
+        }
+        # What the environment says is the value; the default is still the file's.
+        assert body["agent_auto_update"] is False
+        assert body["defaults"]["agent_auto_update"] is True
+        assert body["defaults"]["benchmarking_enabled"] is False
+
+    def test_the_environment_block_names_version_file_and_what_the_environment_decides(
+        self, client, monkeypatch
+    ):
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        env = client.get("/api/settings").json()["environment"]
+
+        assert env["version"]
+        assert env["settings_path"].endswith("settings.json")
+        assert (
+            env["environment_decides"]["control_agent"] == "SPARK_PULSE_CONTROL_AGENT"
+        )
+
+    def test_the_defaults_are_not_writable(self, client):
+        response = client.put(
+            "/api/settings", json={"defaults": {"job_retention_days": 1}}
+        )
+        assert response.status_code == 200
+        assert client.get("/api/settings").json()["job_retention_days"] == 7

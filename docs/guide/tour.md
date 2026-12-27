@@ -124,13 +124,12 @@ Recipes ▸ Sources lists each registry with whether it answers — an unreachab
 
 ![Settings](../assets/screenshots/settings.png)
 
-Every setting in the product, in eight sections over one form, the section in the address (`/settings#mcp`). A save bar appears on any section once the form has changed, and **Save settings** writes the whole form, whichever section an edit was made on.
+Every setting in the product, in five sections over one form, the section in the address (`/settings#access`). The search box above them filters settings across all five, inside **Advanced** too. One save bar appears once the form has changed, counts what is unsaved and writes only what you changed, whichever section it was changed in. Leaving the page with changes unsaved asks first.
 
-- **Runs**: port range, the readiness and pull timeouts, how long stopped runs are kept.
-- **Containers**: the profile every engine container is started with (privileged, memory and swap, `/dev/shm`, process and file limits), the cache directories mounted into each one, the registry host, and the network policy a mod runs under.
-- **Memory**: compact before launch, lazy NCCL communicators, the check before launch and its wait, the stall event threshold, and which node clean-ups the doctor checks. **Enable all** turns on compaction, lazy communicators and every clean-up.
-- **Features**: benchmarking, the cluster-mode override, agent auto-update and the health sweep interval.
-- **MCP**: the Model Context Protocol endpoint, its address, and the snippets that point an assistant at it. The tool list is read from the server, so it is what a client would see. `/mcp` redirects here.
-- **Preferences**: theme and language, both remembered in the browser and never sent to the server.
-- **Secrets**: the Hugging Face token, written to a 0600 file and only ever shown masked.
-- **Environment**: how the process is configured (database, CORS origins, auth, MCP, the image registry). Read-only, because a browser that could change these would be the way past every other check. Passwords in a database URL come back stripped.
+Every row has a name, one line on what it changes and its unit beside the input. When its value is not the default it also shows the default and a reset for that row. A row says when a change reaches a run: from the next run, the next image pull, the next health check, or as soon as it is saved. A row whose value the environment fixes names the variable and cannot be edited. A duration is read in minutes when it is whole.
+
+- **General**: theme and language (kept in this browser and never sent to the server), the Hugging Face token (written to a 0600 file and only ever shown masked) and the Benchmarks page switch.
+- **Runs**: the port range, how long a run may take to become ready, how long finished runs are kept, the memory check before a start and its wait, compaction, and the network check on mods. Under **Advanced**: the profile every engine container is started with (privileged, memory and swap, `/dev/shm`, process and file limits), the cache directories mounted into each one, the image pull stall timeout and lazy NCCL communicators.
+- **Nodes**: agent auto-update, the health check interval, where the image registry runs, and the node clean-ups the doctor checks (**Enable all** there turns on the clean-ups and nothing else). Under **Advanced**: the stall event threshold.
+- **Access**: whether sign-in is on, the external address and the allowed origins, and MCP: the endpoint with a copy button, the command that points an assistant at it, snippets for other clients, the connected clients while sign-in is on, and the tool count, with the tools in a searchable list that stays folded until opened. `/mcp` redirects here.
+- **About**: the version, the database, the configuration file, the web UI port, the control agent, and which values the environment fixes. Read-only, because a browser that could change these would be the way past every other check. Passwords in a database URL come back stripped.

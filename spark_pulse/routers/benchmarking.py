@@ -209,7 +209,7 @@ def run_benchmark(req: RunBenchmarkRequest, background_tasks: BackgroundTasks):
         # anyway ran — and on the lab failed — out of sight.
         raise HTTPException(
             status_code=409,
-            detail="benchmarking is disabled; turn it on in Settings → Features",
+            detail="benchmarking is disabled; turn it on in Settings → General",
         )
     kind = tools.recipe_schema.DEFAULT_SERVES
     deployment = tools.deployment_records.get(req.deployment_id)

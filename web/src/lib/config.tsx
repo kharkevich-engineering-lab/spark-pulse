@@ -9,7 +9,6 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 export interface AppConfig {
   auth_enabled: boolean;
   mcp_enabled: boolean;
-  cluster_enabled: boolean;
   benchmarking_enabled: boolean;
   /** Whether llama-benchy is installed, and the command when it is not. */
   benchmarking_tool?: { available: boolean; reason: string; install: string };
@@ -25,7 +24,6 @@ export interface AppConfig {
 const DEFAULT_CONFIG: AppConfig = {
   auth_enabled: false,
   mcp_enabled: true,
-  cluster_enabled: false,
   benchmarking_enabled: false,
   simulation_mode: true,
   runtime: "native",

@@ -207,22 +207,26 @@ def test_mcp_enabled_from_yaml(tmp_path, monkeypatch):
     assert cfg.mcp_enabled is False
 
 
-# ── Cluster config tests ────────────────────────────────────────────────────
+# ── The retired cluster switch ──────────────────────────────────────────────
 
 
-def test_cluster_enabled_defaults_to_false(monkeypatch):
-    """Read by the recipes page, which hides `cluster_only` recipes without it."""
-    cfg = config_module._Config()
-    assert cfg.cluster_enabled is False
-
-
-def test_cluster_enabled_from_yaml(tmp_path, monkeypatch):
+def test_a_settings_file_that_still_holds_cluster_enabled_loads(tmp_path, monkeypatch):
+    """The switch is gone; a file written before that must not break loading."""
     config_file = tmp_path / "config.yaml"
     config_file.write_text(yaml.safe_dump({"cluster_enabled": True}), encoding="utf-8")
     monkeypatch.setattr(config_module, "_CONFIG_PATH", config_file)
 
     cfg = config_module._Config()
-    assert cfg.cluster_enabled is True
+    assert not hasattr(cfg, "cluster_enabled")
+    assert cfg.job_retention_days == 7
+
+
+def test_packaged_defaults_ignore_what_this_install_has_changed(monkeypatch):
+    live = config_module._Config()
+    live._data["job_retention_days"] = 30
+
+    assert live.job_retention_days == 30
+    assert config_module._Config.packaged().job_retention_days == 7
 
 
 # ── Default values tests ────────────────────────────────────────────────────

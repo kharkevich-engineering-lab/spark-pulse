@@ -1904,7 +1904,7 @@ EXCLUDED_ROUTES: dict[str, str] = {
     ),
     "GET /api/oauth/grants": (
         "the credentials MCP clients hold are the operator's to manage, from "
-        "Settings → MCP, not something a client lists about the others"
+        "Settings → Access, not something a client lists about the others"
     ),
     "DELETE /api/oauth/grants/{client_id:path}": (
         "disconnecting an MCP client is the operator's decision, made in the "

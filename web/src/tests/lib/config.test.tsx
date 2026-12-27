@@ -22,7 +22,6 @@ async function freshConfig(): Promise<ConfigModule> {
 const SERVED = {
   auth_enabled: true,
   mcp_enabled: false,
-  cluster_enabled: true,
   benchmarking_enabled: true,
   simulation_mode: false,
   runtime: "native",
@@ -66,14 +65,13 @@ describe("loadConfig", () => {
   });
 
   // A config the SPA cannot load must not blank the app: the defaults are
-  // the conservative reading — no auth, and no cluster recipes forced on.
+  // the conservative reading — no auth.
   it("falls back to defaults when the backend answers with an error status", async () => {
     const { loadConfig } = await freshConfig();
     fetchMock().mockResolvedValue({ ok: false, statusText: "Bad Gateway", json: async () => ({}) });
 
     const config = await loadConfig();
     expect(config.auth_enabled).toBe(false);
-    expect(config.cluster_enabled).toBe(false);
     expect(config.runtime).toBe("native");
   });
 

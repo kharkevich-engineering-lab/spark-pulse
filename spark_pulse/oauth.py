@@ -794,7 +794,7 @@ async def revoke(request: Request):
 
 @router.get("/api/oauth/grants")
 def list_grants() -> dict[str, Any]:
-    """The MCP clients that hold a live grant, for Settings → MCP."""
+    """The MCP clients that hold a live grant, for Settings → Access."""
     return {"enabled": bool(config.auth_enabled), "grants": oauth_store.grants()}
 
 

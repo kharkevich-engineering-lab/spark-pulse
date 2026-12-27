@@ -87,7 +87,7 @@ const SHOTS = [
   { name: "library-engines", path: "/engines", settle: "[data-testid=engines-table]" },
   // There is no MCP shot: MCP is a section of Settings, and a page that is
   // one section of another page is documented by that page's screenshot.
-  { name: "settings", path: "/settings", settle: "role=heading[level=1][name=\"Settings\"]" },
+  { name: "settings", path: "/settings#runs", settle: "role=heading[level=1][name=\"Settings\"]" },
   // One phone-width shot, because the shell is the change a reader most needs
   // to see at 390: the sidebar folds into a menu button and nothing overlaps.
   {

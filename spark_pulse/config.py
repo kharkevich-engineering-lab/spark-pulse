@@ -45,6 +45,14 @@ _ENV_MAP: dict[str, str] = {
 }
 
 
+# Fields whose property reads an environment variable of its own. Together with
+# `_ENV_MAP` this is every editable field the environment can decide.
+_ENV_FIELD_VARS: dict[str, str] = {
+    "agent_auto_update": "SPARK_PULSE_AGENT_AUTO_UPDATE",
+    "benchmarking_enabled": "SPARK_PULSE_BENCHMARKING_ENABLED",
+}
+
+
 #: What a model source may name as its token: ``hf_token``, or a stored secret
 #: named as a token. The value goes to an endpoint the same request chose, so it
 #: is never any other stored secret.
@@ -298,6 +306,43 @@ class _Config:
         return sorted(self._env_managed)
 
     @property
+    def env_fixed(self) -> dict[str, str]:
+        """Each editable field this process's environment is deciding, and the
+        variable that does. A saved value changes nothing while one is set, so
+        the page shows the variable instead of a control."""
+        fixed = {
+            field: var for field, var in _ENV_MAP.items() if field in self._env_managed
+        }
+        for field, var in _ENV_FIELD_VARS.items():
+            if os.environ.get(var) is not None:
+                fixed[field] = var
+        return fixed
+
+    @classmethod
+    def packaged(cls) -> "_Config":
+        """What the install holds before anyone changes anything.
+
+        The packaged ``config.yaml`` read through the same properties as the
+        live settings, so a default is whatever the code would use, never a
+        second copy of it. No file, database or environment is consulted: it is
+        the answer to "what does reset to default mean".
+        """
+        fresh = cls.__new__(cls)
+        data: dict = {}
+        if _CONFIG_PATH.exists():
+            with open(_CONFIG_PATH) as f:
+                data = yaml.safe_load(f) or {}
+        fresh._raw = data
+        fresh._env_managed = set()
+        fresh._stored_version = _UNREAD
+        # Never due for a refresh: there is nothing to refresh from.
+        fresh._checked_at = float("inf")
+        fresh._loading = False
+        fresh._key_fault_logged = False
+        fresh._lock = threading.RLock()
+        return fresh
+
+    @property
     def default_port_range_start(self) -> int:
         return int(self._data.get("default_port_range_start", 9000))
 
@@ -438,24 +483,6 @@ class _Config:
     def control_agent_enabled(self) -> bool:
         """Whether this machine runs an agent of its own (``control_agent`` is not ``off``)."""
         return self.control_agent != "off"
-
-    @property
-    def cluster_enabled(self) -> bool:
-        """Force cluster-only recipes on, below two nodes.
-
-        An **override**, not the condition. What normally decides whether a
-        ``cluster_only`` recipe is offered is the registry: a control plane
-        with a peer enrolled has a cluster, and the recipes page reads the
-        derived ``cluster`` block ``/api/settings`` reports for that. This flag
-        only adds to it — for a cluster being built, or a recipe somebody wants
-        to read before the second machine arrives. Turning it off never takes
-        cluster recipes away from a fleet that really has two nodes.
-
-        Served by ``/api/settings`` and by nothing else — ``/api/config``
-        carried a second copy that no component ever read, which is exactly how
-        a setting comes to look inert.
-        """
-        return bool(self._data.get("cluster_enabled", False))
 
     @property
     def job_retention_days(self) -> int:

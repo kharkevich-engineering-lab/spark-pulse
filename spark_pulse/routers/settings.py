@@ -21,6 +21,7 @@ masked; the raw value leaves this process only in a deployment's environment.
 """
 
 import threading
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -33,8 +34,10 @@ from spark_pulse.config import (
     STALL_EVENT_MS_MIN,
     SWEEP_INTERVAL_MAX,
     SWEEP_INTERVAL_MIN,
+    _SETTINGS_PATH,
     config,
 )
+from spark_pulse.version import get_version
 from spark_pulse.engines import reset_registry
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -54,7 +57,6 @@ _ALLOWED_SETTING_KEYS = frozenset(
         "default_port_range_start",
         "default_port_range_end",
         "webui_port",
-        "cluster_enabled",
         "agent_auto_update",
         "job_retention_days",
         "deploy_ready_timeout_seconds",
@@ -189,7 +191,7 @@ def _redacted(url: str) -> str:
     return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
-def _docker_block() -> dict:
+def _docker_block(src: Any = config) -> dict:
     """The ``docker:`` block, allowlisted keys only, defaults filled in.
 
     Defaults come from ``config``, not from the form: a field showing 110 GB
@@ -198,14 +200,14 @@ def _docker_block() -> dict:
     file carrying a stale one does not fail its own round trip.
     """
     return {
-        "privileged": config.docker_privileged,
-        "memory_limit_gb": config.docker_memory_limit_gb,
-        "memory_swap_limit_gb": config.docker_memory_swap_limit_gb,
-        "shm_size_gb": config.docker_shm_size_gb,
-        "pids_limit": config.docker_pids_limit,
-        "nofile_limit": config.docker_nofile_limit,
-        "cache_dirs": config.docker_cache_dirs,
-        "keep_entrypoint": config.docker_keep_entrypoint,
+        "privileged": src.docker_privileged,
+        "memory_limit_gb": src.docker_memory_limit_gb,
+        "memory_swap_limit_gb": src.docker_memory_swap_limit_gb,
+        "shm_size_gb": src.docker_shm_size_gb,
+        "pids_limit": src.docker_pids_limit,
+        "nofile_limit": src.docker_nofile_limit,
+        "cache_dirs": src.docker_cache_dirs,
+        "keep_entrypoint": src.docker_keep_entrypoint,
     }
 
 
@@ -243,6 +245,11 @@ def _environment_block() -> dict:
         "mcp_enabled": config.mcp_enabled,
         "mcp_path": config.mcp_path,
         "thread_pool_size": config.thread_pool_size,
+        "version": get_version(),
+        "settings_path": str(_SETTINGS_PATH).replace(str(Path.home()), "~", 1),
+        # What this process's environment decides, whatever the page can edit:
+        # a field and the variable behind it.
+        "environment_decides": _environment_decides(),
         # The control node's own image registry: how a worker node gets an
         # engine image without every node pulling from the internet. It had no
         # UI at all, so "why is this node still pulling" had no answer on any
@@ -251,6 +258,24 @@ def _environment_block() -> dict:
         # a form field should imply it did.
         "image_registry": _image_registry(),
     }
+
+
+def _environment_decides() -> dict[str, str]:
+    """Every value this process's environment fixes, by the variable that does:
+    the editable fields, and the few read-only ones an operator also sets there."""
+    import os
+
+    fixed = dict(config.env_fixed)
+    for field, var in (
+        ("database", "SPARK_PULSE_DATABASE_URL"),
+        ("control_agent", "SPARK_PULSE_CONTROL_AGENT"),
+        ("engine_indexes", "SPARK_PULSE_ENGINE_INDEXES"),
+        ("mcp_enabled", "SPARK_PULSE_MCP_ENABLED"),
+        ("auth_enabled", "SPARK_PULSE_AUTH_ENABLED"),
+    ):
+        if os.environ.get(var) is not None:
+            fixed[field] = var
+    return fixed
 
 
 def _leader_block() -> dict:
@@ -308,9 +333,9 @@ def _cluster_block() -> dict:
     The condition is the cluster, not the switch. An operator who enrolled a
     second Spark has a cluster; the recipes page calling every multi-node
     recipe "unavailable" until they find a toggle on another page is the
-    defect this block exists to remove. ``cluster_enabled`` survives as an
-    override — force the recipes on below two nodes — and says so in
-    ``forced``.
+    defect this block exists to remove. There is no switch to force them on:
+    a recipe that needs more nodes than there are says so and points at joining
+    one.
 
     A peer that is merely out of contact still counts. Availability that
     flickers with a heartbeat would fold the recipes away mid-session, and
@@ -340,9 +365,8 @@ def _cluster_block() -> dict:
     )
     node_count = len(peers) + (1 if control_counts else 0)
     return {
-        "available": node_count >= 2 or config.cluster_enabled,
+        "available": node_count >= 2,
         "node_count": node_count,
-        "forced": config.cluster_enabled,
     }
 
 
@@ -372,44 +396,82 @@ def _checked_download_on(value: Any) -> str:
     return f"node:{node_id}" if mode == "node" else mode
 
 
-def _settings_response() -> dict:
+def _editable(src: Any) -> dict:
+    """The editable settings as ``src`` holds them: the live config, or the
+    packaged defaults, through the same properties."""
     return {
-        "default_port_range_start": config.default_port_range_start,
-        "default_port_range_end": config.default_port_range_end,
-        "webui_port": config.webui_port,
-        "cluster_enabled": config.cluster_enabled,
-        "agent_auto_update": config.agent_auto_update,
-        "job_retention_days": config.job_retention_days,
-        "runtime": config.runtime,
-        "deploy_ready_timeout_seconds": config.deploy_ready_timeout_seconds,
-        "docker_pull_stall_timeout_seconds": config.docker_pull_stall_timeout_seconds,
-        "benchmarking_enabled": config.benchmarking_enabled,
-        "default_engine": config.default_engine,
-        "engine_indexes": config.engine_indexes,
-        "engine_index_cache_ttl_seconds": config.engine_index_cache_ttl_seconds,
-        "engines": config.engines,
-        "docker": _docker_block(),
-        "mod": {"network_policy": config.mod_network_policy},
+        "default_port_range_start": src.default_port_range_start,
+        "default_port_range_end": src.default_port_range_end,
+        "webui_port": src.webui_port,
+        "agent_auto_update": src.agent_auto_update,
+        "job_retention_days": src.job_retention_days,
+        "deploy_ready_timeout_seconds": src.deploy_ready_timeout_seconds,
+        "docker_pull_stall_timeout_seconds": src.docker_pull_stall_timeout_seconds,
+        "benchmarking_enabled": src.benchmarking_enabled,
+        "default_engine": src.default_engine,
+        "engine_indexes": src.engine_indexes,
+        "engine_index_cache_ttl_seconds": src.engine_index_cache_ttl_seconds,
+        "engines": src.engines,
+        "docker": _docker_block(src),
+        "mod": {"network_policy": src.mod_network_policy},
         "models": {
-            "download_on": config.models_download_on,
-            "replicate_via": config.models_replicate_via,
-            "narrow_after_start": config.models_narrow_after_start,
+            "download_on": src.models_download_on,
+            "replicate_via": src.models_replicate_via,
+            "narrow_after_start": src.models_narrow_after_start,
         },
         "memory": {
-            "compact_before_launch": config.memory_compact_before_launch,
-            "check_before_launch": config.memory_check_before_launch,
-            "launch_wait_seconds": config.memory_launch_wait_seconds,
-            "lazy_nccl_communicators": config.memory_lazy_nccl_communicators,
-            "node_tuning": config.memory_node_tuning,
-            "stall_event_ms": config.memory_stall_event_ms,
+            "compact_before_launch": src.memory_compact_before_launch,
+            "check_before_launch": src.memory_check_before_launch,
+            "launch_wait_seconds": src.memory_launch_wait_seconds,
+            "lazy_nccl_communicators": src.memory_lazy_nccl_communicators,
+            "node_tuning": src.memory_node_tuning,
+            "stall_event_ms": src.memory_stall_event_ms,
         },
         "doctor": {
-            "sweep_interval_seconds": config.doctor_sweep_interval_seconds,
+            "sweep_interval_seconds": src.doctor_sweep_interval_seconds,
         },
+    }
+
+
+def _defaults() -> dict:
+    """What the page's editable settings are before anyone changes them.
+
+    Read from the packaged file through the same properties. The two that a
+    process's environment can decide are read from the file itself, so a
+    variable set here is never reported as the default.
+    """
+    fresh = type(config).packaged()
+    out = _editable(fresh)
+    out["agent_auto_update"] = bool(fresh._data.get("agent_auto_update", True))
+    out["benchmarking_enabled"] = bool(fresh._data.get("benchmarking_enabled", False))
+    for key in (
+        "default_engine",
+        "engine_indexes",
+        "engine_index_cache_ttl_seconds",
+        "engines",
+        "models",
+        "webui_port",
+    ):
+        out.pop(key, None)
+    return out
+
+
+def _settings_response() -> dict:
+    editable = _editable(config)
+    defaults = _defaults()
+    return {
+        **editable,
+        "runtime": config.runtime,
         # What is stored, not what resolves: an empty host is "the default for
         # this install", and saving another setting must not pin it.
         "image_registry": {"host": str(config.image_registry.get("host") or "")},
+        # What each editable setting is before anyone changes it, served from
+        # the same properties so the page never keeps a second copy. The
+        # registry host's default is where it resolves for this install.
+        "defaults": {**defaults, "image_registry": {"host": ""}},
         "env_managed": config.env_managed,
+        # The variable that fixes each field it can fix, for the row to name.
+        "env_fixed": config.env_fixed,
         "environment": _environment_block(),
         "cluster": _cluster_block(),
     }
@@ -435,7 +497,14 @@ def get_settings():
 
 @router.put("")
 def update_settings(req: dict):
-    reported_only = {"env_managed", "environment", "cluster", "runtime"}
+    reported_only = {
+        "env_managed",
+        "env_fixed",
+        "defaults",
+        "environment",
+        "cluster",
+        "runtime",
+    }
     unknown = sorted(set(req) - _ALLOWED_SETTING_KEYS - reported_only)
     if unknown:
         raise HTTPException(
