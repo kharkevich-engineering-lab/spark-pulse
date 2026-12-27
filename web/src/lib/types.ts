@@ -654,6 +654,7 @@ export interface Settings {
   agent_auto_update?: boolean;
   job_retention_days: number;
   benchmarking_enabled: boolean;
+  playground_enabled: boolean;
   deploy_ready_timeout_seconds?: number;
   default_engine?: string;
   engine_indexes?: string[];

@@ -73,6 +73,7 @@ const DEFAULTS = {
   deploy_ready_timeout_seconds: 900,
   docker_pull_stall_timeout_seconds: 600,
   benchmarking_enabled: false,
+  playground_enabled: false,
   docker: {
     privileged: true,
     memory_limit_gb: 110,
@@ -103,6 +104,7 @@ const SETTINGS: Settings = {
   agent_auto_update: true,
   job_retention_days: 7,
   benchmarking_enabled: false,
+  playground_enabled: false,
   deploy_ready_timeout_seconds: 900,
   docker_pull_stall_timeout_seconds: 600,
   default_engine: "vllm",

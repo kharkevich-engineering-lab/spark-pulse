@@ -61,6 +61,7 @@ _ALLOWED_SETTING_KEYS = frozenset(
         "deploy_ready_timeout_seconds",
         "docker_pull_stall_timeout_seconds",
         "benchmarking_enabled",
+        "playground_enabled",
         "default_engine",
         "engine_indexes",
         "engine_index_cache_ttl_seconds",
@@ -424,6 +425,7 @@ def _editable(src: Any) -> dict:
         "deploy_ready_timeout_seconds": src.deploy_ready_timeout_seconds,
         "docker_pull_stall_timeout_seconds": src.docker_pull_stall_timeout_seconds,
         "benchmarking_enabled": src.benchmarking_enabled,
+        "playground_enabled": src.playground_enabled,
         "default_engine": src.default_engine,
         "engine_indexes": src.engine_indexes,
         "engine_index_cache_ttl_seconds": src.engine_index_cache_ttl_seconds,
@@ -460,6 +462,7 @@ def _defaults() -> dict:
     out = _editable(fresh)
     out["agent_auto_update"] = bool(fresh._data.get("agent_auto_update", True))
     out["benchmarking_enabled"] = bool(fresh._data.get("benchmarking_enabled", False))
+    out["playground_enabled"] = bool(fresh._data.get("playground_enabled", False))
     for key in (
         "default_engine",
         "engine_indexes",

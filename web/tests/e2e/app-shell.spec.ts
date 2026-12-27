@@ -30,7 +30,7 @@ test("the sidebar lists every object type and nothing else", async ({ page, requ
   await gotoPage(page, "/");
 
   const links = (await openNav(page)).getByRole("link");
-  const expected = expectedNavLabels(config.benchmarking_enabled);
+  const expected = expectedNavLabels(config.benchmarking_enabled, config.playground_enabled);
 
   await expect(links).toHaveCount(expected.length);
   expect((await links.allInnerTexts()).map(navLabel)).toEqual(expected);

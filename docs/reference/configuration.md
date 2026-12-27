@@ -35,6 +35,7 @@ In HA mode (PostgreSQL plus a cluster key) settings and secrets are shared state
 | Key | Default | What it does |
 |---|---|---|
 | `benchmarking_enabled` | `false` | Shows the Benchmarks page, and the Benchmark action on a live run. |
+| `playground_enabled` | `false` | Shows the Playground page, and the Try it action on a live run. See [Playground](/guide/playground.md). |
 
 ## Control plane
 
@@ -202,6 +203,7 @@ Read only by the Kubernetes backend, which renders manifests and runs nothing (`
 | `SPARK_PULSE_AUTH_ENABLED` | `auth_enabled` |
 | `SPARK_PULSE_MCP_ENABLED` | `mcp_enabled` |
 | `SPARK_PULSE_BENCHMARKING_ENABLED` | `benchmarking_enabled` |
+| `SPARK_PULSE_PLAYGROUND_ENABLED` | `playground_enabled` |
 | `SPARK_PULSE_CONTROL_AGENT` | `control_plane.agent`, see [Control plane](#control-plane). A value that is neither `auto` nor `off` stops startup, naming it. |
 | `SPARK_PULSE_CLUSTER_KEY_FILE` | Absolute path of the [cluster key](../guide/ha-runbook.md#the-cluster-key). With a PostgreSQL `database_url` it turns on HA mode, and a path that cannot be read then stops startup. `spark-pulse cluster key rotate` [points it at a new key](../guide/ha-runbook.md#rotating-the-key). |
 | `SPARK_PULSE_ADVERTISE_URL` | `control_plane.advertise_url`, see [Control plane](#control-plane). `spark-pulse start --workers` above 1 is refused in every mode: replicas are separate processes, never workers. |
@@ -225,6 +227,6 @@ A nested block (`docker`, `memory`, `mod`, `doctor`, `models`, `image_registry`)
 
 Three kinds, kept apart:
 
-- **Editable** — the allowlist: `webui_port`, the port range, `agent_auto_update`, `job_retention_days`, `deploy_ready_timeout_seconds`, `docker_pull_stall_timeout_seconds`, `benchmarking_enabled`, the engine keys and `engines`, plus the nested `docker:`, `mod:`, `models:`, `memory:`, `doctor:` and `image_registry:` blocks, each with its own key allowlist (`image_registry` takes `host` only). An unknown key is a 400, not ignored.
+- **Editable** — the allowlist: `webui_port`, the port range, `agent_auto_update`, `job_retention_days`, `deploy_ready_timeout_seconds`, `docker_pull_stall_timeout_seconds`, `benchmarking_enabled`, `playground_enabled`, the engine keys and `engines`, plus the nested `docker:`, `mod:`, `models:`, `memory:`, `doctor:` and `image_registry:` blocks, each with its own key allowlist (`image_registry` takes `host` only). An unknown key is a 400, not ignored.
 - **Reported, not editable** — the `cluster` block (`available`, `node_count`), `defaults` (every editable setting as the install ships it, which is what a row's reset returns to), `env_fixed` (each editable field this process's environment is deciding, and the variable), and the `environment` block: database (its `database_url` with any password stripped), `external_url`, CORS origins, auth, `control_agent`, `advertise_url`, the leader lease, where settings are stored (`config_store`: `files` or `database`), which fields this process's environment pins (`env_overrides`), MCP and the image registry. So you can see how the process is configured without a browser being able to change it.
 - **Secret** — `hf_token`, only ever masked.

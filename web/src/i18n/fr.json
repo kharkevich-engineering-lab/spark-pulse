@@ -79,7 +79,8 @@
     "sectionOperate": "Exploiter",
     "sectionLibrary": "Bibliothèque",
     "sectionSystem": "Système",
-    "mods": "Mods (correctifs)"
+    "mods": "Mods (correctifs)",
+    "playground": "Terrain d'essai"
   },
   "brand": {
     "product": "Spark Pulse",
@@ -1584,7 +1585,8 @@
     "copyCurlDecision": "Copier un curl qui pose deux questions sur un message à cette exécution",
     "copyCurlDecisionTitle": "Copier un curl prêt à lancer : un choix et une question oui/non sur un message au support, avec des probabilités en réponse",
     "copyCurlSongJobTitle": "Copier un extrait prêt à lancer : une tâche de chanson de 30 s lancée, suivie jusqu'à la fin et enregistrée dans song.wav (nécessite jq ; la première chanson charge les modèles et prend plus de temps)",
-    "details": "Détails"
+    "details": "Détails",
+    "tryIt": "Essayer"
   },
   "library": {
     "cacheUnreachable": "Injoignable",
@@ -2182,6 +2184,10 @@
         "name": "Page des benchmarks",
         "help": "Active ou désactive la page des benchmarks et son API."
       },
+      "playground": {
+        "name": "Page du terrain d'essai",
+        "help": "Active ou désactive la page du terrain d'essai et son API. Elle permet d'essayer une exécution depuis l'application."
+      },
       "port_range": {
         "name": "Plage de ports",
         "help": "Une exécution qui ne demande pas de port en reçoit un libre dans cette plage."
@@ -2395,5 +2401,159 @@
       "nodes": "Entretien",
       "about": "Cette installation"
     }
+  },
+  "playground": {
+    "title": "Terrain d'essai",
+    "description": "Essayez un modèle en cours d'exécution, et vérifiez qu'il fonctionne.",
+    "run": "Exécution",
+    "runLabel": "{model} sur {node} ({kind})",
+    "later": "viendra dans une prochaine version",
+    "laterNote": "Les exécutions vidéo et musique sont de longs travaux. Le terrain d'essai ne les prend pas encore en charge.",
+    "kept": "Rien n'est conservé ici : une conversation reste dans cette page et disparaît quand vous la quittez.",
+    "failed": "Impossible de lire les exécutions : {error}",
+    "save": "Enregistrer",
+    "copy": "Copier",
+    "copied": "Copié",
+    "empty": {
+      "title": "Aucune exécution n'est prête à essayer.",
+      "action": "Ouvrir les recettes"
+    },
+    "check": {
+      "button": "Vérifier ce modèle",
+      "works": "Il fonctionne.",
+      "looksWrong": "Il a répondu, mais la réponse semble fausse : {reason}.",
+      "failed": "Il a échoué.",
+      "firstToken": "premier jeton {value}",
+      "total": "durée totale {value}",
+      "rate": "{value} jetons par seconde",
+      "tokens": "{value} jetons",
+      "reason": {
+        "empty_text": "le texte est vide",
+        "zero_vector": "le vecteur ne contient que des zéros",
+        "bad_vector": "le vecteur n'est pas fait de nombres",
+        "no_answers": "aucune probabilité n'est revenue",
+        "bad_picture": "l'image ne peut pas être décodée",
+        "silent_audio": "le son est silencieux",
+        "bad_audio": "le son ne peut pas être décodé",
+        "unknown": "la réponse est inutilisable"
+      },
+      "note": {
+        "only_thought": "Il n'a fait que réfléchir : aucun mot n'est venu dans la limite donnée.",
+        "cut_short": "La réponse a été coupée.",
+        "cloned_sample": "Il faut une voix à copier : il a parlé avec l'échantillon fourni."
+      },
+      "back": {
+        "characters": "{value} caractères",
+        "dimensions": "{value} nombres",
+        "picture": "image de {width}×{height}",
+        "seconds": "{value} de son",
+        "words": "{value} mots",
+        "answers": "{value} réponses"
+      }
+    },
+    "chat": {
+      "system": "Consigne système",
+      "maxTokens": "Jetons max",
+      "temperature": "Température",
+      "modelDefault": "Défaut du modèle",
+      "thinking": "Réflexion",
+      "thinkingHint": "Certains modèles réfléchissent quand même.",
+      "thinkingOff": "Désactivée",
+      "conversation": "Conversation",
+      "pictureSent": "Une image était jointe.",
+      "thought": "Réflexion",
+      "stopped": "Arrêtée.",
+      "message": "Message",
+      "placeholder": "Écrivez un message",
+      "send": "Envoyer",
+      "stop": "Arrêter",
+      "clear": "Effacer",
+      "attach": "Joindre une image",
+      "keys": "Entrée envoie. Maj+Entrée passe à la ligne.",
+      "firstToken": "premier jeton {value}",
+      "rate": "{value} jetons par seconde",
+      "tokensIn": "{value} jetons en entrée",
+      "tokensOut": "{value} jetons en sortie",
+      "took": "durée {value}",
+      "options": "Options",
+      "optionsChanged": "{count} modifiée(s)",
+      "cutShort": "Interrompue : le flux s'est arrêté avant la fin de la réponse.",
+      "thinksAnyway": "Ce modèle réfléchit même avec la réflexion désactivée."
+    },
+    "embedding": {
+      "first": "Texte",
+      "second": "Second texte",
+      "secondHint": "Facultatif. Avec deux textes, vous voyez leur ressemblance.",
+      "embed": "Calculer",
+      "dimensions": "Dimensions",
+      "similarity": "Similarité",
+      "tokens": "Jetons",
+      "preview": "Premières valeurs",
+      "took": "Durée"
+    },
+    "decision": {
+      "state": "Situation",
+      "type": "Type",
+      "choice": "Choix",
+      "yesNo": "Oui ou non",
+      "score": "Échelle",
+      "question": "Question",
+      "options": "Options",
+      "optionsHint": "Séparées par des virgules",
+      "remove": "Retirer la question",
+      "add": "Ajouter une question",
+      "ask": "Demander",
+      "unknown": "inconnu",
+      "took": "durée {value}",
+      "example": {
+        "state": "La commande 4417 est arrivée cassée. J'ai été débité deux fois. Merci de me rembourser aujourd'hui.",
+        "team": "Quelle équipe doit prendre ce ticket ?",
+        "teams": "facturation, assistance technique, livraison",
+        "refund": "Le client demande un remboursement.",
+        "urgent": "Quelle est l'urgence ?",
+        "levels": "faible, normale, haute, critique"
+      },
+      "stateHint": "Ce que le modèle juge : un message, une fiche, un rapport."
+    },
+    "image": {
+      "prompt": "Description",
+      "size": "Taille",
+      "sizeHint": "Largeur x hauteur, par exemple 512x512.",
+      "steps": "Étapes",
+      "seed": "Graine",
+      "engineDefault": "Défaut du moteur",
+      "newEachTime": "Nouvelle à chaque fois",
+      "make": "Créer une image",
+      "undecodable": "Le moteur a répondu, mais l'image est illisible.",
+      "took": "durée {value}, graine {seed}"
+    },
+    "speech": {
+      "text": "Texte à dire",
+      "voice": "Voix",
+      "engineDefault": "Défaut du moteur",
+      "speak": "Dire",
+      "undecodable": "Le moteur a répondu, mais le son est illisible.",
+      "silent": "Le son est silencieux.",
+      "took": "durée {value}, {length} de son",
+      "cloneTitle": "Ce modèle copie une voix",
+      "cloneExplain": "Il n'a pas de voix propre. Donnez-lui un enregistrement et ce qu'on y dit, ou prenez l'échantillon fourni.",
+      "cloneFile": "Enregistrement",
+      "cloneText": "Ce que dit l'enregistrement",
+      "cloneSample": "Utiliser l'échantillon fourni"
+    },
+    "transcription": {
+      "file": "Enregistrement",
+      "language": "Langue",
+      "languageHint": "Facultative, par exemple fr.",
+      "transcribe": "Transcrire",
+      "record": "Enregistrer",
+      "stopRecording": "Arrêter l'enregistrement",
+      "micInsecure": "Le micro ne fonctionne que sur une page sécurisée (https, ou localhost). Cette page est en http simple : choisissez plutôt un fichier.",
+      "micUnsupported": "Ce navigateur ne peut pas enregistrer. Choisissez plutôt un fichier.",
+      "nothingHeard": "Rien n'a été entendu.",
+      "took": "durée {value}"
+    },
+    "runLabelNoNode": "{model} ({kind})",
+    "fileUnreadable": "Ce fichier n'a pas pu être lu."
   }
 }

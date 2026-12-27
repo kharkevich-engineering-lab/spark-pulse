@@ -4,7 +4,7 @@ Every screenshot here comes out of simulation mode, captured by `web/scripts/cap
 
 ## The shell
 
-A sidebar on the left, in three sections: **Operate** (Overview, Runs, Benchmarks when `benchmarking_enabled` is on, Nodes), **Library** (Recipes, Models, Engines, Mods) and **System** (Settings). An entry is marked for every route it covers, so `/monitoring` marks Nodes. From 900px to 1199px the sidebar is a 64px rail of icons, each keeping its name as a tooltip. Who is signed in, and the way out, sit at its foot when auth is on.
+A sidebar on the left, in three sections: **Operate** (Overview, Runs, Benchmarks when `benchmarking_enabled` is on, Playground when `playground_enabled` is on, Nodes), **Library** (Recipes, Models, Engines, Mods) and **System** (Settings). An entry is marked for every route it covers, so `/monitoring` marks Nodes. From 900px to 1199px the sidebar is a 64px rail of icons, each keeping its name as a tooltip. Who is signed in, and the way out, sit at its foot when auth is on.
 
 The page header is the top bar: the title, a short description, the search box and the page's own actions. The search box is the command palette (⌘K on a Mac, Ctrl K elsewhere): it deploys a recipe, finds a run, a node or a model, and jumps to a page. Theme and language are in Settings → General.
 
@@ -33,6 +33,12 @@ One list of runs, under two pills: **Live** is what is still serving and **Finis
 A row is the name and *one* status badge; then the engine, the model, where its ranks landed and the port; then the headline figure and first-word time from its latest benchmark that measured something, how long it has been serving (or when it ended and how long it lasted), and the actions as labelled buttons. While a change is being applied the badge says *Stopping…* or *Deleting*, because a run being torn down is still running until a node says otherwise.
 
 A run's name opens its page (`/jobs/:id`), with the actions in its header and three tabs. **Overview** opens with the figures and the engine's own metrics (requests running, queue depth, KV-cache use, tokens a second), then the resolved engine, image and container and the ranks when there are several or one is unhealthy, beside the latest events. **Logs** is the log, streamed. **Events** is the run's stored timeline, so a run that finished before the page was opened still shows what happened. The metrics window is an hour of five-second samples, held in memory and gone on restart; retention is Prometheus's job.
+
+## Playground
+
+![The Playground, chat](../assets/screenshots/playground.png)
+
+Pick a run that is ready, press **Check this model** for a verdict in plain words, or try it in the panel for its kind. Nothing typed there is kept. See [The Playground](/guide/playground.md).
 
 ## Benchmarks
 

@@ -161,6 +161,17 @@ describe("the dictionaries", () => {
     "nodeGpu.clockOf",
     "nodeGpu.kwh",
     "nodeGpu.driverCuda",
+    // Words French writes the same: a conversation, a message, dimensions,
+    // a type, a question, options.
+    "playground.runLabelNoNode",
+    "playground.chat.conversation",
+    "playground.chat.options",
+    "playground.decision.state",
+    "playground.chat.message",
+    "playground.embedding.dimensions",
+    "playground.decision.type",
+    "playground.decision.question",
+    "playground.decision.options",
   ]);
 
   /** The set only shrinks: a key listed here must still exist and must still

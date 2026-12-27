@@ -29,6 +29,7 @@ def get_config(request: Request):
         "auth_enabled": config.auth_enabled,
         "mcp_enabled": config.mcp_enabled,
         "benchmarking_enabled": config.benchmarking_enabled,
+        "playground_enabled": config.playground_enabled,
         # Whether the benchmark tool is installed, and the command when it is
         # not: the launcher says "install this" at the click.
         "benchmarking_tool": tools.benchmarking.tool_status(),

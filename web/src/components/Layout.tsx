@@ -28,6 +28,7 @@ import {
   BookOpen,
   Box,
   Cpu,
+  FlaskConical,
   Gauge,
   LayoutDashboard,
   LogOut,
@@ -59,7 +60,7 @@ export interface NavGroup {
   routes: string[];
   icon: LucideIcon;
   section: "operate" | "library" | "system";
-  flag?: "benchmarking_enabled";
+  flag?: "benchmarking_enabled" | "playground_enabled";
 }
 
 export const NAV_GROUPS: NavGroup[] = [
@@ -72,6 +73,14 @@ export const NAV_GROUPS: NavGroup[] = [
     icon: Gauge,
     section: "operate",
     flag: "benchmarking_enabled",
+  },
+  {
+    href: "/playground",
+    labelKey: "nav.playground",
+    routes: ["/playground"],
+    icon: FlaskConical,
+    section: "operate",
+    flag: "playground_enabled",
   },
   { href: "/cluster", labelKey: "nav.nodes", routes: ["/cluster", "/monitoring"], icon: Server, section: "operate" },
   { href: "/recipes", labelKey: "nav.recipes", routes: ["/recipes", "/oci"], icon: BookOpen, section: "library" },

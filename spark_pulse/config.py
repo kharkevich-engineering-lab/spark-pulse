@@ -46,6 +46,7 @@ _ENV_MAP: dict[str, str] = {
 _ENV_FIELD_VARS: dict[str, str] = {
     "agent_auto_update": "SPARK_PULSE_AGENT_AUTO_UPDATE",
     "benchmarking_enabled": "SPARK_PULSE_BENCHMARKING_ENABLED",
+    "playground_enabled": "SPARK_PULSE_PLAYGROUND_ENABLED",
 }
 
 
@@ -591,6 +592,16 @@ class _Config:
             os.environ.get(
                 "SPARK_PULSE_BENCHMARKING_ENABLED",
                 str(self._data.get("benchmarking_enabled", False)),
+            ).lower()
+            == "true"
+        )
+
+    @property
+    def playground_enabled(self) -> bool:
+        return (
+            os.environ.get(
+                "SPARK_PULSE_PLAYGROUND_ENABLED",
+                str(self._data.get("playground_enabled", False)),
             ).lower()
             == "true"
         )

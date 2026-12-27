@@ -20,9 +20,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { Flame, Terminal } from "lucide-react";
+import { Flame, FlaskConical, Terminal } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useConfig } from "@/lib/config";
+import { playable } from "@/lib/playground";
 import {
   connectLogStream,
   fetchBenchmarks,
@@ -426,6 +427,15 @@ export default function RunDetailPage() {
                 loading={measuring}
               >
                 {t("runs.benchmark")}
+              </Button>
+            )}
+            {live && config?.playground_enabled && playable(run.serves) && (
+              <Button
+                icon={FlaskConical}
+                onClick={() => navigate(`/playground?run=${encodeURIComponent(run.id)}`)}
+                disabled={run.status !== "running"}
+              >
+                {t("runs.tryIt")}
               </Button>
             )}
             <Button

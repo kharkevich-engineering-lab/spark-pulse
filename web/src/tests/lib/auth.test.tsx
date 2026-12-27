@@ -32,6 +32,7 @@ const AUTH_ON: AppConfig = {
   auth_enabled: true,
   mcp_enabled: true,
   benchmarking_enabled: false,
+  playground_enabled: false,
   simulation_mode: true,
 };
 const AUTH_OFF: AppConfig = { ...AUTH_ON, auth_enabled: false };

@@ -1017,6 +1017,23 @@ TOOLS: list[Tool] = [
         read_only=True,
     ),
     Tool(
+        "check_model",
+        "Check a model",
+        "Check that a running model works: one small, safe request for what "
+        "the run serves (a short chat, a vector, a typed question, a picture, "
+        "a spoken phrase, a transcribed clip). Answers with a verdict: works; "
+        "looks_wrong (it answered, but with empty text, a zero vector, "
+        "an undecodable picture or silent audio, with the reason); or failed "
+        "with the engine's own error. Time to the first token, the total time "
+        "and tokens a second are there where they exist, and null where they "
+        "do not. Video and music runs are refused. Needs the playground turned "
+        "on (get_config)",
+        "POST",
+        "/playground/{run_id}/check",
+        properties={"run_id": RUN_ID},
+        required=("run_id",),
+    ),
+    Tool(
         "get_benchmark",
         "Get a benchmark",
         "One benchmark in full: its view, the settings it asked for, and for a "
@@ -1883,6 +1900,35 @@ TOOLS_BY_NAME: dict[str, Tool] = {tool.name: tool for tool in TOOLS}
 #: REST routes with no tool, and why. The coverage test fails on a route that
 #: is in neither place.
 EXCLUDED_ROUTES: dict[str, str] = {
+    "GET /api/playground/runs": (
+        "the picker's list of ready runs for the page; list_deployments says "
+        "the same to a tool, with every run"
+    ),
+    "POST /api/playground/{run_id}/chat": (
+        "a streamed conversation for a person at the page; a tool has "
+        "check_model to know the run answers"
+    ),
+    "POST /api/playground/{run_id}/embeddings": (
+        "an interactive panel of the page; check_model covers whether the run works"
+    ),
+    "POST /api/playground/{run_id}/decision": (
+        "an interactive panel of the page; check_model covers whether the run works"
+    ),
+    "POST /api/playground/{run_id}/image": (
+        "an interactive panel of the page that returns a picture; "
+        "check_model covers whether the run works"
+    ),
+    "GET /api/playground/{run_id}/voices": (
+        "the speech panel's voice list; it has no use apart from the page"
+    ),
+    "POST /api/playground/{run_id}/speech": (
+        "an interactive panel of the page that returns audio; "
+        "check_model covers whether the run works"
+    ),
+    "POST /api/playground/{run_id}/transcription": (
+        "an interactive panel of the page that takes an uploaded recording; "
+        "check_model covers whether the run works"
+    ),
     "POST /api/nodes/join-tokens": (
         "a join token is a credential that lets a machine enrol; it is minted "
         "by the operator, in the browser or `spark-pulse node join-token`, "

@@ -13,6 +13,7 @@ const RecipesPage = lazyPage(() => import("@/pages/RecipesPage"));
 const ModsPage = lazyPage(() => import("@/pages/ModsPage"));
 const OverviewPage = lazyPage(() => import("@/pages/OverviewPage"));
 const RunsPage = lazyPage(() => import("@/pages/RunsPage"));
+const PlaygroundPage = lazyPage(() => import("@/pages/PlaygroundPage"));
 const BenchmarksPage = lazyPage(() => import("@/pages/BenchmarksPage"));
 const BenchmarkDetailPage = lazyPage(() => import("@/pages/BenchmarkDetailPage"));
 const BenchmarkComparePage = lazyPage(() => import("@/pages/BenchmarkComparePage"));
@@ -39,6 +40,14 @@ function BenchmarkingRoute({ children }: { children: React.ReactNode }) {
   return config?.benchmarking_enabled ? <>{children}</> : <Navigate to="/" replace />;
 }
 
+/** The Playground page, which exists only while the feature is on: the same
+ *  wait for the config as `BenchmarkingRoute`, for the same reason. */
+function PlaygroundRoute({ children }: { children: React.ReactNode }) {
+  const { config, configLoaded } = useConfig();
+  if (!configLoaded) return null;
+  return config?.playground_enabled ? <>{children}</> : <Navigate to="/" replace />;
+}
+
 /** The application's pages, as data.
  *
  * One list, so "which paths exist" cannot drift from "which paths render".
@@ -61,6 +70,7 @@ const PAGES: { path: string; element: React.ReactNode }[] = [
   { path: "/cluster/:id", element: <NodeDetailPage /> },
   // A benchmark is a page of its own, and so is a comparison of several. The
   // fixed `compare` outranks the `:id` beside it.
+  { path: "/playground", element: <PlaygroundRoute><PlaygroundPage /></PlaygroundRoute> },
   { path: "/benchmarking", element: <BenchmarkingRoute><BenchmarksPage /></BenchmarkingRoute> },
   { path: "/benchmarking/compare", element: <BenchmarkingRoute><BenchmarkComparePage /></BenchmarkingRoute> },
   { path: "/benchmarking/:id", element: <BenchmarkingRoute><BenchmarkDetailPage /></BenchmarkingRoute> },

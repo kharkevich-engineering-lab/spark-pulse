@@ -75,6 +75,10 @@ const SHOTS = [
     ready: "[data-testid=benchmark-sentence]",
     fullPage: true,
   },
+  // The Playground, on a ready chat run (`SPARK_PULSE_PLAYGROUND_ENABLED=true`):
+  // the page checks the model, so the shot carries a verdict. Needs a run to
+  // exist, as the jobs shot does.
+  { name: "playground", path: "/playground", settle: "[data-testid=chat-panel]", fullPage: true },
   { name: "fleet", path: "/cluster", settle: "[data-testid=node-registry]" },
   // What one node is doing: its own page, opened from the registry. Full
   // page, because the stat strip, the charts, the processes and the storage

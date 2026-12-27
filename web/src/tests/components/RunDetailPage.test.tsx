@@ -42,8 +42,9 @@ vi.mock("@/lib/api", () => ({
 /** The feature flag, readable by the tests that turn it off. */
 const appConfig = vi.hoisted(
   () =>
-    ({ benchmarking_enabled: true }) as {
+    ({ benchmarking_enabled: true, playground_enabled: false }) as {
       benchmarking_enabled: boolean;
+      playground_enabled: boolean;
       benchmarking_tool?: { available: boolean; reason: string; install: string };
     },
 );
@@ -98,6 +99,7 @@ function show(path = "/jobs") {
       <Routes>
         <Route path="/jobs" element={<RunsPage />} />
         <Route path="/jobs/:id" element={<RunDetailPage />} />
+        <Route path="/playground" element={<p>playground page</p>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -115,6 +117,7 @@ async function expand(name: string, tab?: "Logs" | "Events") {
 
 beforeEach(() => {
   appConfig.benchmarking_enabled = true;
+  appConfig.playground_enabled = false;
   appConfig.benchmarking_tool = undefined;
 });
 
@@ -1084,6 +1087,20 @@ describe("RunDetailPage header and tabs", () => {
     show("/jobs/gang");
     const page = await screen.findByTestId("run-detail-gang");
     expect(page).toHaveTextContent("tp 2 · 10.0.0.10 + 10.0.0.11");
+  });
+
+  it("offers Try it in the header only while the playground is on", async () => {
+    show("/jobs/solo");
+    const page = await screen.findByTestId("run-detail-solo");
+    expect(within(page).queryByRole("button", { name: "Try it" })).toBeNull();
+  });
+
+  it("opens the playground on this run from Try it", async () => {
+    appConfig.playground_enabled = true;
+    show("/jobs/solo");
+    const page = await screen.findByTestId("run-detail-solo");
+    await userEvent.click(within(page).getByRole("button", { name: "Try it" }));
+    expect(await screen.findByText("playground page")).toBeInTheDocument();
   });
 
   it("opens the tab a link names", async () => {

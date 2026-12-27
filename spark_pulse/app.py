@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+from spark_pulse.playground_limits import PlaygroundLimits
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.agent.control_state import TermCorrupt
 from spark_pulse.config import config, assert_safe_startup
@@ -31,6 +32,7 @@ from spark_pulse.routers import (
     settings,
     mods,
     benchmarking,
+    playground,
     config as config_router,
     custom_recipes as custom_recipes_router,
     custom_files as custom_files_router,
@@ -789,6 +791,9 @@ def create_app() -> FastAPI:
     # before anything else reads it.
     app.add_middleware(ProxySignature)
 
+    # Bounds a Playground body before anything reads it.
+    app.add_middleware(PlaygroundLimits)
+
     # API routes
     app.include_router(custom_files_router.router)
     app.include_router(custom_recipes_router.router)
@@ -803,6 +808,7 @@ def create_app() -> FastAPI:
     app.include_router(mods.router)
     app.include_router(config_router.router)
     app.include_router(benchmarking.router)
+    app.include_router(playground.router)
     app.include_router(oci_router.router)
     app.include_router(discovery_router.router)
     app.include_router(nodes_router.router)

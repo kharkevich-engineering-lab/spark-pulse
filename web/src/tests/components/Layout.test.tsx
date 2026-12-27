@@ -37,6 +37,7 @@ function withAuth(overrides: Partial<AppConfig> = {}): AppConfig {
     auth_enabled: false,
     mcp_enabled: true,
     benchmarking_enabled: false,
+    playground_enabled: false,
     simulation_mode: true,
     ...overrides,
   };
@@ -139,6 +140,13 @@ describe("the sidebar", () => {
     for (const section of ["Operate", "Library", "System"]) {
       expect(primaryNav().getByText(section)).toBeInTheDocument();
     }
+  });
+
+  it("lists Playground only while the feature is on, and marks it on its own route", () => {
+    config = withAuth({ playground_enabled: true });
+    renderLayout("/playground");
+    const link = primaryNav().getByRole("link", { name: "Playground" });
+    expect(link).toHaveAttribute("aria-current", "page");
   });
 
   /** A route without an entry of its own still belongs to one: `/mcp` is

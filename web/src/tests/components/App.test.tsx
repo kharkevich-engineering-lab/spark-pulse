@@ -42,6 +42,7 @@ vi.mock("@/pages/RecipesPage", () => ({ default: () => <div>recipes page</div> }
 vi.mock("@/pages/ModsPage", () => ({ default: () => <div>mods page</div> }));
 vi.mock("@/pages/OverviewPage", () => ({ default: () => <div>overview page</div> }));
 vi.mock("@/pages/RunsPage", () => ({ default: () => <div>runs page</div> }));
+vi.mock("@/pages/PlaygroundPage", () => ({ default: () => <div>playground page</div> }));
 vi.mock("@/pages/BenchmarksPage", () => ({ default: () => <div>benchmarks page</div> }));
 vi.mock("@/pages/BenchmarkDetailPage", () => ({ default: () => <div>benchmark detail page</div> }));
 vi.mock("@/pages/BenchmarkComparePage", () => ({ default: () => <div>benchmark compare page</div> }));
@@ -78,6 +79,7 @@ describe("App routing", () => {
       auth_enabled: false,
       mcp_enabled: true,
       benchmarking_enabled: false,
+      playground_enabled: false,
       simulation_mode: true,
     };
   });
@@ -131,6 +133,18 @@ describe("App routing", () => {
 
     await waitFor(() => expect(screen.getByText("overview page")).toBeInTheDocument());
     expect(screen.queryByText("benchmark detail page")).toBeNull();
+  });
+
+  it("sends /playground home while the feature is off, and shows it once on", async () => {
+    renderAt("/playground");
+    await waitFor(() => expect(screen.getByText("overview page")).toBeInTheDocument());
+    expect(screen.queryByText("playground page")).toBeNull();
+  });
+
+  it("routes /playground once the backend enables it", async () => {
+    config = { ...config!, playground_enabled: true };
+    renderAt("/playground");
+    expect(await screen.findByText("playground page")).toBeInTheDocument();
   });
 
   /** Benchmarks are a page of their own, not a pill of Runs. */
