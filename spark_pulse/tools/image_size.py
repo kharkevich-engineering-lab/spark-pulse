@@ -143,32 +143,53 @@ def _ask(ref: str, platform: str) -> int | None:
         return size or None
 
 
-def _public_host(host: str) -> bool:
-    """Whether every address ``host`` names is a public one."""
+def _public_address(host: str, port: int) -> str | None:
+    """One public address ``host`` names (resolved once), or None.
+
+    Every address the name resolves to must be public: a name that also names
+    a private one is refused outright.
+    """
     try:
         addresses = [ipaddress.ip_address(host)]
     except ValueError:
         try:
-            found = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError:
-            return False
+            return None
         addresses = [ipaddress.ip_address(item[4][0].split("%")[0]) for item in found]
-    return bool(addresses) and all(address.is_global for address in addresses)
+    if not addresses or not all(address.is_global for address in addresses):
+        return None
+    return str(addresses[0])
 
 
-def _check_realm(realm: str, registry_host: str) -> None:
-    """Refuse a token realm that is not https, or is neither the registry's own
-    host nor a public address: the challenge is the registry's word, and a
-    request to a private address on its say-so is not one this control plane
-    makes."""
+def _realm_request(realm: str, registry_host: str) -> tuple[str, dict[str, Any]]:
+    """Where and how to ask a token realm: ``(url, extra request arguments)``.
+
+    Refuses a realm that is not https, or is neither the registry's own host
+    nor a public address: the challenge is the registry's word, and a request
+    to a private address on its say-so is not one this control plane makes.
+    A realm on another host is reached at the address that was validated (the
+    name is resolved once), with the original name kept for the ``Host``
+    header and for TLS, so what was checked is what is connected to.
+    """
     parts = urlsplit(realm)
     host = (parts.hostname or "").lower()
     if parts.scheme != "https" or not host:
         raise RuntimeError(f"registry token realm {realm!r} is not https")
-    if host == registry_host.lower().split(":")[0]:
-        return
-    if not _public_host(host):
+    port = parts.port or 443
+    own = urlsplit(f"//{registry_host}")
+    if host == (own.hostname or "").lower():
+        return realm, {}
+    address = _public_address(host, port)
+    if address is None:
         raise RuntimeError(f"registry token realm {host!r} is not a public address")
+    shown = f"[{address}]" if ":" in address else address
+    url = parts._replace(netloc=f"{shown}:{port}").geturl()
+    default_port = port == 443
+    return url, {
+        "headers": {"Host": host if default_port else f"{host}:{port}"},
+        "extensions": {"sni_hostname": host},
+    }
 
 
 def _token(client: Any, challenge: str, registry_host: str) -> str:
@@ -180,8 +201,8 @@ def _token(client: Any, challenge: str, registry_host: str) -> str:
     realm = params.pop("realm", "")
     if not realm:
         raise RuntimeError("registry challenge names no token realm")
-    _check_realm(realm, registry_host)
-    response = client.get(realm, params=params)
+    url, extra = _realm_request(realm, registry_host)
+    response = client.get(url, params=params, **extra)
     response.raise_for_status()
     body = response.json()
     return str(body.get("token") or body.get("access_token") or "")

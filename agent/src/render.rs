@@ -357,10 +357,13 @@ WantedBy=default.target
 }
 
 /// The five `nmcli` shapes `agent/src/executor/fabric.rs` issues under
-/// `sudo -n`, each with every fixed word pinned and a `*` only where a value
-/// (a connection name or uuid, an interface, an address, an MTU) goes. A
-/// sudoers `*` matches across spaces, so a value is the one thing left open;
-/// the verbs, the property names and their fixed values are not.
+/// `sudo -n`. What sudoers enforces: the command, the verb and the words that
+/// follow each `*` (so every line ends in its fixed tail). A `*` stands for a
+/// value (a connection name or uuid, an interface, an address, an MTU) but a
+/// sudoers `*` also matches spaces, so a value may carry further `nmcli`
+/// properties. Sudoers regular expressions would pin that, but they need sudo
+/// 1.9.10 and a drop-in an older sudo rejects would break `sudo` for the user,
+/// so they are not used.
 const NMCLI_COMMANDS: [&str; 5] = [
     "/usr/bin/nmcli connection modify uuid * connection.autoconnect no",
     "/usr/bin/nmcli connection down uuid *",
@@ -374,9 +377,10 @@ fn nmcli_sudoers(user: &str) -> String {
     let commands = NMCLI_COMMANDS.join(", ");
     format!(
         "# Installed by spark-pulse. Covers the five nmcli connection commands\n\
-         # that agent/src/executor/fabric.rs issues under sudo -n, with their\n\
-         # fixed words pinned: no other nmcli object or property, no shell, no\n\
-         # arbitrary command.\n\
+         # that agent/src/executor/fabric.rs issues under sudo -n. Each pins the\n\
+         # verb and the words after its wildcards; a wildcard also matches\n\
+         # spaces, so a name may carry more nmcli properties. No other nmcli\n\
+         # object, no shell, no other command.\n\
          {user} ALL=(root) NOPASSWD: {commands}\n"
     )
 }
@@ -468,18 +472,30 @@ mod tests {
     }
 
     #[test]
-    fn the_nmcli_grant_pins_every_fixed_word_and_the_tuning_grant_has_no_tee() {
-        let nmcli = sudoers("nmcli", "spark").unwrap();
-        assert!(!nmcli.contains("connection add *"));
-        assert!(!nmcli.contains("connection modify *,"));
-        for command in NMCLI_COMMANDS {
-            assert!(nmcli.contains(command), "{command}");
-        }
-        assert!(NMCLI_COMMANDS
-            .iter()
-            .all(|c| c.contains("connection.autoconnect")
-                || c.ends_with("uuid *")
-                || c.ends_with("up *")));
+    fn the_nmcli_and_tuning_grants_are_exactly_these() {
+        assert_eq!(
+            NMCLI_COMMANDS,
+            [
+                "/usr/bin/nmcli connection modify uuid * connection.autoconnect no",
+                "/usr/bin/nmcli connection down uuid *",
+                "/usr/bin/nmcli connection modify * ipv4.method manual ipv4.addresses * ipv6.method disabled 802-3-ethernet.mtu * connection.autoconnect yes",
+                "/usr/bin/nmcli connection add type ethernet con-name * ifname * ipv4.method manual ipv4.addresses * ipv6.method disabled 802-3-ethernet.mtu * connection.autoconnect yes",
+                "/usr/bin/nmcli connection up *",
+            ]
+        );
+        let granted: Vec<String> = sudoers("nmcli", "spark")
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            granted,
+            vec![format!(
+                "spark ALL=(root) NOPASSWD: {}",
+                NMCLI_COMMANDS.join(", ")
+            )]
+        );
         assert!(!sudoers("tuning", "spark").unwrap().contains("/usr/bin/tee"));
     }
 

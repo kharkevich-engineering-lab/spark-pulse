@@ -217,6 +217,66 @@ async def test_renewal_checks_the_presented_key_against_the_recorded_one(
             )
     assert refused.value.code() == grpc.StatusCode.PERMISSION_DENIED
     assert "different key" in refused.value.details()
+    # A refused renewal changes nothing: the node is not denied by it.
+    assert agent_server.ledger.get(identity.node_id).state == NodeState.ACCEPTED.value
+
+
+async def _renew(agent_server, identity):
+    from spark_pulse.agent import identity as ident
+
+    credentials = grpc.ssl_channel_credentials(
+        root_certificates=identity.trust_bundle_pem,
+        private_key=identity.key_pem,
+        certificate_chain=identity.certificate_pem,
+    )
+    pair = ident.build_csr()
+    async with grpc.aio.secure_channel(
+        agent_server.session_target(), credentials
+    ) as channel:
+        issued = await pb_grpc.EnrollmentStub(channel).Renew(
+            pb.RenewRequest(csr_pem=pair.csr_pem, facts=stub.facts())
+        )
+    return issued
+
+
+async def test_a_lost_renewal_reply_does_not_lock_the_node_out(agent_server, tmp_path):
+    """The agent keeps its old key when the reply is lost; it must be able to
+    renew again and to connect, and the old key goes only once the new one has
+    been seen on a session."""
+    from spark_pulse.agent import identity as ident
+
+    identity = await join_node(agent_server, tmp_path, join_token(agent_server))
+    node_id = identity.node_id
+    agent_server.ledger.admit(node_id)
+    old = ident.public_key_fingerprint(identity.certificate_pem)
+
+    first = await _renew(agent_server, identity)  # the reply is "lost"
+    entry = agent_server.ledger.get(node_id)
+    new = ident.public_key_fingerprint(first.certificate_pem)
+    assert entry.public_key_fingerprint == new != old
+    assert entry.previous_public_key_fingerprint == old
+
+    # The old key renews again, and connects, without being denied.
+    second = await _renew(agent_server, identity)
+    assert agent_server.ledger.authorize(node_id, public_key_fingerprint=old)
+    assert agent_server.ledger.get(node_id).state == NodeState.ACCEPTED.value
+    assert agent_server.ledger.get(node_id).previous_public_key_fingerprint == old
+    newest = ident.public_key_fingerprint(second.certificate_pem)
+
+    # The newest certificate on a session retires the old key for good.
+    assert agent_server.ledger.authorize(node_id, public_key_fingerprint=newest)
+    assert agent_server.ledger.get(node_id).previous_public_key_fingerprint == ""
+    refused = agent_server.ledger.authorize(node_id, public_key_fingerprint=old)
+    assert not refused and refused.standing == "denied"
+
+
+async def test_a_renewal_with_a_wrong_key_never_denies_by_itself(agent_server):
+    ledger = agent_server.ledger
+    node = ledger.record_issue("n-1", public_key_fingerprint="aa", not_after=1.0)
+    assert node.state == NodeState.ACCEPTED.value
+    verdict = ledger.authorize("n-1", public_key_fingerprint="bb", renewal=True)
+    assert not verdict and verdict.standing == ""
+    assert ledger.get("n-1").state == NodeState.ACCEPTED.value
 
 
 async def test_deleting_an_accepted_node_ends_its_identity_and_its_session(
@@ -765,6 +825,55 @@ async def test_deleting_an_awaiting_node_forgets_its_identity_too(
     assert response.status_code == 200, response.text
     assert mock_registry.get_node(node_id) is None
     assert agent_server.ledger.get(node_id) is None
+
+
+async def test_deleting_a_connected_node_closes_its_session_on_the_loop(
+    client, running, agent_server, tmp_path
+):
+    from spark_pulse.agent.hub import AgentConnection
+
+    identity = await join_node(agent_server, tmp_path, join_token(agent_server))
+    node_id = identity.node_id
+    assert (await client.post(f"/api/nodes/{node_id}/admit")).status_code == 200
+    connection = AgentConnection(node_id)
+    agent_server.hub.attach(connection)
+    assert (await client.delete(f"/api/nodes/{node_id}")).status_code == 200
+    await asyncio.wait_for(connection.closed.wait(), timeout=2)
+
+
+async def test_a_failed_removal_restores_the_whole_record(
+    client, running, agent_server, tmp_path, monkeypatch
+):
+    identity = await join_node(agent_server, tmp_path, join_token(agent_server))
+    node_id = identity.node_id
+    assert (await client.post(f"/api/nodes/{node_id}/admit")).status_code == 200
+    mock_registry.update_node(node_id, ssh_user="ops", fabric_mode="direct")
+    before = mock_registry.get_node(node_id)
+
+    def broken(_node):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(agent_server.ledger, "remove", broken)
+    with pytest.raises(RuntimeError):
+        await client.delete(f"/api/nodes/{node_id}")
+    assert mock_registry.get_node(node_id) == before
+
+
+async def test_a_restore_that_fails_still_reports_the_original_error(
+    client, running, agent_server, tmp_path, monkeypatch
+):
+    node_id = await awaiting_node(agent_server, tmp_path)
+
+    def broken(_node):
+        raise RuntimeError("database is locked")
+
+    def also_broken(_node):
+        raise ValueError("address taken")
+
+    monkeypatch.setattr(agent_server.ledger, "remove", broken)
+    monkeypatch.setattr(mock_registry, "restore_node", also_broken)
+    with pytest.raises(RuntimeError, match="database is locked"):
+        await client.delete(f"/api/nodes/{node_id}")
 
 
 async def test_a_failed_ledger_removal_puts_the_row_back(

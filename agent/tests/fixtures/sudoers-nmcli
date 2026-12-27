@@ -1,5 +1,6 @@
 # Installed by spark-pulse. Covers the five nmcli connection commands
-# that agent/src/executor/fabric.rs issues under sudo -n, with their
-# fixed words pinned: no other nmcli object or property, no shell, no
-# arbitrary command.
+# that agent/src/executor/fabric.rs issues under sudo -n. Each pins the
+# verb and the words after its wildcards; a wildcard also matches
+# spaces, so a name may carry more nmcli properties. No other nmcli
+# object, no shell, no other command.
 spark ALL=(root) NOPASSWD: /usr/bin/nmcli connection modify uuid * connection.autoconnect no, /usr/bin/nmcli connection down uuid *, /usr/bin/nmcli connection modify * ipv4.method manual ipv4.addresses * ipv6.method disabled 802-3-ethernet.mtu * connection.autoconnect yes, /usr/bin/nmcli connection add type ethernet con-name * ifname * ipv4.method manual ipv4.addresses * ipv6.method disabled 802-3-ethernet.mtu * connection.autoconnect yes, /usr/bin/nmcli connection up *

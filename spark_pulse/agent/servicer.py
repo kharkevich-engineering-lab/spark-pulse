@@ -356,6 +356,7 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
                 ident.public_key_fingerprint(presented) if presented else ""
             ),
             facts=facts_dict(request.facts),
+            renewal=True,
         )
         if not verdict:
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, verdict.reason)

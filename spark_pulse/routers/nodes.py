@@ -1597,9 +1597,10 @@ def deny_node(node_id: str):
 def remove_node(node_id: str):
     """Forget a node.
 
-    This is *forget* — it drops what we know about a machine that is already
-    gone. Wiping a node's identity and uninstalling its agent while keeping
-    that identity are separate actions, and they arrive with the agent.
+    This is *forget*: it drops what we know about a machine, and it ends the
+    node's identity with it. Its ledger entry goes, so its certificate no longer
+    opens a session or renews, and a live session is closed. The agent on the
+    machine is not uninstalled; that is a separate action.
     """
     try:
         node = tools.node_registry.remove_node(node_id)
@@ -1615,18 +1616,25 @@ def remove_node(node_id: str):
         try:
             runtime.server.ledger.remove(node_id)
         except Exception:
-            # Roll the row back: forgotten here and still known there is the
-            # inconsistent half.
-            tools.node_registry.register_joined(
-                node_id=node.id,
-                name=node.name,
-                address=node.address,
-                state=node.state,
-            )
+            # Put the exact record back: forgotten here and still known there
+            # is the inconsistent half. If even that fails, say so and let the
+            # operator see the original error; a retry of the delete finishes.
+            try:
+                tools.node_registry.restore_node(node)
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "could not put node %s back after its identity was kept", node_id
+                )
             raise
-        live = runtime.server.hub.get(node_id)
-        if live is not None:
-            live.abandon(UnreachableReason.DISCONNECTED, "the node was removed")
+
+        def end_session() -> None:
+            live = runtime.server.hub.get(node_id)
+            if live is not None:
+                live.abandon(UnreachableReason.DISCONNECTED, "the node was removed")
+
+        # The hub's connections belong to the agent runtime's event loop; this
+        # handler runs in a worker thread.
+        runtime.loop.call_soon_threadsafe(end_session)
     tools.agent_update.forget_node(node_id)
     _forget_history_writes(node_id)
     try:
