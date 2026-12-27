@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 SERVICE_NAME = "spark-pulse.service"
 ServiceScope = Literal["system", "user"]
@@ -83,8 +86,15 @@ def _get_service_dir(scope: ServiceScope = "system") -> Path:
 
 
 def default_service_user() -> str:
-    """The service user when none is named: the invoking user, else ``spark``."""
-    return os.environ.get("USER", "spark")
+    """The service user when none is named: the invoking user, else ``spark``.
+
+    Under ``sudo`` that is the user who ran it, not root.
+    """
+    user = os.environ.get("USER") or "spark"
+    sudo_user = os.environ.get("SUDO_USER")
+    if user == "root" and sudo_user and sudo_user != "root":
+        return sudo_user
+    return user
 
 
 def _home_of(user: str | None) -> Path:
@@ -315,8 +325,13 @@ def render_env_line(key: str, value: str) -> str:
 
 
 def parse_env_value(raw: str) -> str:
-    """The inverse of :func:`render_env_line`'s value."""
+    """A value as systemd's ``EnvironmentFile=`` reads it: surrounding
+    whitespace dropped, and one pair of single quotes (literal) or double
+    quotes (with backslash escapes) removed. The inverse of
+    :func:`render_env_line`'s value."""
     raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] == "'":
+        return raw[1:-1]
     if len(raw) >= 2 and raw[0] == raw[-1] == '"':
         out, i, body = [], 0, raw[1:-1]
         while i < len(body):
@@ -328,18 +343,42 @@ def parse_env_value(raw: str) -> str:
     return raw
 
 
+def _ends_in_continuation(physical: str) -> bool:
+    body = physical.rstrip("\r\n")
+    return (len(body) - len(body.rstrip("\\"))) % 2 == 1
+
+
+def _logical_lines(text: str) -> list[list[str]]:
+    """``text`` as systemd reads it: physical lines (kept as written) grouped
+    into the logical lines that a trailing backslash joins."""
+    groups: list[list[str]] = []
+    current: list[str] = []
+    for physical in text.splitlines(keepends=True):
+        current.append(physical)
+        if not _ends_in_continuation(physical):
+            groups.append(current)
+            current = []
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _joined(group: list[str]) -> str:
+    """One logical line, its continuations joined."""
+    parts = []
+    for physical in group:
+        body = physical.rstrip("\r\n")
+        parts.append(body[:-1] if _ends_in_continuation(physical) else body)
+    return "".join(parts)
+
+
 def read_env_values(scope: ServiceScope = "system") -> dict[str, str]:
     """The role's own keys from this scope's env file; ``{}`` when it has none."""
     try:
         text = _get_env_file(scope).read_text()
     except OSError:
         return {}
-    found: dict[str, str] = {}
-    for line in text.splitlines():
-        key, _, value = line.partition("=")
-        if key.strip() in ROLE_ENV_KEYS:
-            found[key.strip()] = parse_env_value(value)
-    return found
+    return {k: v for k, v in env_values(text).items() if k in ROLE_ENV_KEYS}
 
 
 def _same_path(a: str, b: str) -> bool:
@@ -390,17 +429,549 @@ def point_cluster_key(old: str, new: str) -> tuple[list[Path], list[Path], list[
     return changed, failed, unmatched
 
 
-def _write_env_file(path: Path, content: str, *, private: bool, system: bool) -> None:
-    """Write the env file and set its mode explicitly, whatever it was before.
+def _env_mode(old_mode: int | None, *, private: bool, system: bool) -> int:
+    """The mode the env file ends up with: 0600 when it holds a secret and for
+    a user-scope file, else 0644, and never looser than the file it replaces."""
+    wanted = 0o600 if private or not system else 0o644
+    return wanted if old_mode is None else old_mode & wanted
 
-    0600 when it holds a secret (a database URL) and for a user-scope file;
-    0644 for a system file without one. Created 0600, so it is never readable
-    before the mode is set.
+
+def _stage(
+    path: Path, text: str, mode: int, owner: tuple[int, int] | None = None
+) -> Path:
+    """Write ``text`` to a temporary file beside ``path`` with its final mode
+    and owner, fsynced, ready for ``os.replace``. Nothing at ``path`` changes."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w") as handle:
+            if owner is not None:
+                try:
+                    os.fchown(handle.fileno(), *owner)
+                except (PermissionError, AttributeError):
+                    pass  # not root: the file is ours, as a new one would be
+            os.fchmod(handle.fileno(), mode)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return Path(tmp)
+
+
+def _real(path: Path) -> Path:
+    """``path`` with symlinks resolved: a link is replaced through, never by a
+    regular file."""
+    return Path(os.path.realpath(path))
+
+
+def env_backup_path(scope: ServiceScope) -> Path:
+    """Where the previous env file is kept when a role change removes keys."""
+    target = _real(_get_env_file(scope))
+    return target.with_name(target.name + ".bak")
+
+
+def _owner_of(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return info.st_uid, info.st_gid
+
+
+def _write_env_file(path: Path, content: str, *, private: bool, system: bool) -> None:
+    """Replace one env file atomically, with its owner kept and its mode never
+    looser than it was (see :func:`_env_mode`)."""
+    path = _real(path)
+    try:
+        old_mode: int | None = stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        old_mode = None
+    mode = _env_mode(old_mode, private=private, system=system)
+    os.replace(_stage(path, content, mode, _owner_of(path)), path)
+
+
+# ── What a reinstall keeps ────────────────────────────────────────────────────
+
+#: The env-file keys the installer writes itself. Every other line of the file
+#: is the operator's and is carried over untouched.
+OWNED_ENV_KEYS = frozenset({"WEBUI_PORT", "SPARK_PULSE_CONTROL_AGENT", *ROLE_ENV_KEYS})
+
+
+def _env_key(line: str) -> str | None:
+    """The key a line sets, or ``None`` for a blank line, a comment or text
+    without ``=``."""
+    text = line.strip()
+    if not text or text[0] in "#;" or "=" not in text:
+        return None
+    return text.partition("=")[0].strip()
+
+
+def merge_env(
+    old: str, updates: dict[str, str | None]
+) -> tuple[str, list[str], list[str]]:
+    """``old`` with the keys in ``updates`` set, nothing else touched.
+
+    ``updates`` maps a key to its rendered line (``KEY=value`` and a newline),
+    or to ``None`` to remove it. A key that is not in ``updates`` is left
+    exactly as it is, owned or not. A key already in the file is replaced where
+    it stands (a repeat of it is dropped, and so are its continuation lines);
+    one that is not is appended in ``updates`` order. Comments, blank lines and
+    order stay. Returns the new text, the names of the operator's own keys
+    carried over, and the names removed.
     """
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as handle:
-        os.fchmod(handle.fileno(), 0o600 if private or not system else 0o644)
-        handle.write(content)
+    out: list[str] = []
+    written: set[str] = set()
+    kept: list[str] = []
+    removed: list[str] = []
+    for group in _logical_lines(old):
+        key = _env_key(_joined(group))
+        if key in updates:
+            rendered = updates[key]
+            if rendered is None:
+                if key not in removed:
+                    removed.append(key)
+            elif key not in written:
+                out.append(rendered)
+                written.add(key)
+            continue
+        if key is not None and key not in OWNED_ENV_KEYS and key not in kept:
+            kept.append(key)
+        text = "".join(group)
+        out.append(text if text.endswith("\n") else text + "\n")
+    for key, rendered in updates.items():
+        if rendered is not None and key not in written:
+            out.append(rendered)
+    return "".join(out), kept, removed
+
+
+def _env_updates(
+    port: int,
+    control_only: bool,
+    env_extra: dict[str, str] | None,
+    role_changed: bool = False,
+) -> dict[str, str | None]:
+    """What an install sets in the env file.
+
+    The role keys (database, cluster key, advertise address, replica marker,
+    role) are carried over whenever this install does not set them: a plain
+    reinstall must not take a PostgreSQL service back to SQLite. They are
+    removed only when a flag explicitly changed the role (``role_changed``).
+    """
+    updates: dict[str, str | None] = {"WEBUI_PORT": ENV_TEMPLATE.format(port=port)}
+    if control_only:
+        # The EnvironmentFile is read after Environment=, so it is the file that
+        # has to say it for a hand-edited unit or a later reinstall to agree.
+        updates["SPARK_PULSE_CONTROL_AGENT"] = "SPARK_PULSE_CONTROL_AGENT=off\n"
+    elif role_changed:
+        updates["SPARK_PULSE_CONTROL_AGENT"] = None
+    for key, value in (env_extra or {}).items():
+        updates[key] = render_env_line(key, value)
+    if role_changed:
+        for key in ROLE_ENV_KEYS:
+            updates.setdefault(key, None)
+    return updates
+
+
+class EnvFileUnreadable(RuntimeError):
+    """The environment file exists and cannot be read; it is never treated as
+    empty, because writing over it would lose the operator's lines."""
+
+
+def read_env_text(scope: ServiceScope = "system") -> tuple[str, int | None]:
+    """``(text, mode)`` of this scope's env file; ``("", None)`` only when it
+    does not exist. Any other failure raises :class:`EnvFileUnreadable`."""
+    path = _get_env_file(scope)
+    try:
+        return path.read_text(), stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        return "", None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise EnvFileUnreadable(
+            f"{path} cannot be read ({getattr(exc, 'strerror', None) or exc}); "
+            "nothing was changed. Fix its permissions or move it aside, then "
+            "run this again."
+        ) from exc
+
+
+def kept_env_names(scope: ServiceScope = "system") -> list[str]:
+    """The operator's own keys in the installed env file (names, never values)."""
+    return merge_env(read_env_text(scope)[0], {})[1]
+
+
+def planned_env(
+    scope: ServiceScope,
+    port: int,
+    control_only: bool,
+    env_extra: dict[str, str] | None,
+    role_changed: bool = False,
+) -> tuple[str, list[str]]:
+    """``(the env file a (re)install would write, the names it removes)``."""
+    old, _mode = read_env_text(scope)
+    text, _kept, removed = merge_env(
+        old, _env_updates(port, control_only, env_extra, role_changed)
+    )
+    return text, removed
+
+
+def env_values(text: str) -> dict[str, str]:
+    """``KEY -> value`` for every assignment in env-file ``text``, read the way
+    systemd reads it (comments, quotes, continued lines; the last one wins)."""
+    values: dict[str, str] = {}
+    for group in _logical_lines(text):
+        line = _joined(group)
+        key = _env_key(line)
+        if key:
+            values[key] = parse_env_value(line.partition("=")[2])
+    return values
+
+
+def bind_problem(
+    host: str, scope: ServiceScope, user: str | None, env_text: str
+) -> tuple[str | None, str | None]:
+    """``(refusal, warning)`` for a service bound to ``host``.
+
+    ``refusal`` is why the service would not start, by ``config.bind_refusal``'s
+    rule, asked about the service as it will run: ``SPARK_PULSE_AUTH_ENABLED``
+    and ``SPARK_PULSE_ALLOW_INSECURE_BIND`` from the merged env file, else the
+    service user's settings.json for ``auth_enabled``. Not this shell's
+    environment. When the service uses a shared database, sign-in may be set
+    there, which this cannot read: then it warns and does not refuse.
+    """
+    import json
+
+    from spark_pulse import config as config_module
+
+    values = env_values(env_text)
+    allow = values.get(config_module.ALLOW_INSECURE_BIND_ENV)
+    raw = values.get("SPARK_PULSE_AUTH_ENABLED")
+    settings: dict[str, Any] = {}
+    try:
+        loaded = json.loads(_settings_path(user).read_text())
+        settings = loaded if isinstance(loaded, dict) else {}
+    except (OSError, ValueError, SettingsFileError):
+        pass
+    if raw is None:
+        raw = settings.get("auth_enabled")
+    # An unrecognised value counts as on, as it does in the service.
+    auth = config_module.parse_flag("" if raw is None else str(raw)) is not False
+    refusal = config_module.bind_refusal(host, auth_enabled=auth, allow_insecure=allow)
+    uses_database = bool(
+        values.get("SPARK_PULSE_DATABASE_URL") or settings.get("database_url")
+    )
+    if refusal and uses_database and raw is None:
+        return None, (
+            "this service uses a shared database, where sign-in may be turned on; "
+            "that could not be checked here. If it is off, the service will "
+            f"refuse to start on {host} unless "
+            f"{config_module.ALLOW_INSECURE_BIND_ENV}=1 is in its environment file."
+        )
+    return refusal, None
+
+
+#: Every unit a released version wrote, as it wrote it, so a reinstall reads
+#: them all as this installer's own; the current templates are at the top of
+#: this module. The first release ran ``{venv_bin}/uvicorn``; later ones
+#: ``python -m uvicorn``, with ``NoNewPrivileges`` until the memory operations
+#: needed sudo, and the bind-host line from the middle of that range.
+_RELEASED_UNITS = (
+    """\
+[Unit]
+Description=Spark Pulse Web UI
+After=network.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+User={user}
+WorkingDirectory={work_dir}
+EnvironmentFile={env_file}
+ExecStart={venv_bin}/uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+ProtectSystem=full
+ReadWritePaths={data_dir}
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+""",
+    """\
+[Unit]
+Description=Spark Pulse Web UI
+After=network.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+User={user}
+WorkingDirectory={work_dir}
+EnvironmentFile={env_file}
+ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+ProtectSystem=full
+ReadWritePaths={data_dir}
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+""",
+    """\
+[Unit]
+Description=Spark Pulse Web UI
+After=network.target docker.service
+
+[Service]
+Type=simple
+WorkingDirectory={work_dir}
+EnvironmentFile={env_file}
+ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+ProtectSystem=full
+ReadWritePaths={data_dir}
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
+""",
+    """\
+[Unit]
+Description=Spark Pulse Web UI
+After=network.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+User={user}
+WorkingDirectory={work_dir}
+EnvironmentFile={env_file}
+Environment=SPARK_PULSE_BIND_HOST={host}
+ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+ProtectSystem=full
+ReadWritePaths={data_dir}
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+""",
+    """\
+[Unit]
+Description=Spark Pulse Web UI
+After=network.target docker.service
+
+[Service]
+Type=simple
+WorkingDirectory={work_dir}
+EnvironmentFile={env_file}
+Environment=SPARK_PULSE_BIND_HOST={host}
+ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+ProtectSystem=full
+ReadWritePaths={data_dir}
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
+""",
+    """\
+[Unit]
+Description=Spark Pulse Web UI
+After=network.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+User={user}
+WorkingDirectory={work_dir}
+EnvironmentFile={env_file}
+Environment=SPARK_PULSE_BIND_HOST={host}
+ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+ProtectSystem=full
+ReadWritePaths={data_dir}
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+""",
+    """\
+[Unit]
+Description=Spark Pulse Web UI
+After=network.target docker.service
+
+[Service]
+Type=simple
+WorkingDirectory={work_dir}
+EnvironmentFile={env_file}
+Environment=SPARK_PULSE_BIND_HOST={host}
+ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
+""",
+)
+
+_UNIT_FIELDS = (
+    "user",
+    "work_dir",
+    "env_file",
+    "host",
+    "port",
+    "data_dir",
+    "python_exe",
+    "venv_bin",
+)
+
+
+def render_released_unit(template: str, **overrides: Any) -> str:
+    """One of :data:`_RELEASED_UNITS` filled in (for tests)."""
+    values: dict[str, Any] = {
+        "user": "alice",
+        "work_dir": "/w",
+        "env_file": "/e.env",
+        "host": "127.0.0.1",
+        "port": 8100,
+        "data_dir": "/d",
+        "python_exe": "/venv/bin/python",
+        "venv_bin": "/venv/bin",
+    }
+    values.update(overrides)
+    return template.format(**values)
+
+
+def _unit_templates() -> list[str]:
+    """Every unit shape any release wrote, the current ones with
+    ``control_only`` both ways, placeholders left in."""
+    shapes = list(_RELEASED_UNITS)
+    for template in (_SYSTEM_SERVICE_TEMPLATE, _USER_SERVICE_TEMPLATE):
+        for control_only in (False, True):
+            shapes.append(
+                template.format(
+                    **{name: f"{{{name}}}" for name in _UNIT_FIELDS},
+                    docker_after="" if control_only else " docker.service",
+                    docker_requires="" if control_only else "Requires=docker.service\n",
+                    control_env=(
+                        "Environment=SPARK_PULSE_CONTROL_AGENT=off\n"
+                        if control_only
+                        else ""
+                    ),
+                )
+            )
+    return shapes
+
+
+def _template_line_patterns() -> list[re.Pattern[str]]:
+    """One pattern per line any release's unit can contain."""
+    shape = {"host": r"\S+", "port": r"\d+"}
+    patterns: dict[str, re.Pattern[str]] = {}
+    for template in _unit_templates():
+        marked = template
+        for name in _UNIT_FIELDS:
+            marked = marked.replace(f"{{{name}}}", f"@@{name}@@")
+        for line in marked.splitlines():
+            if not line.strip():
+                continue
+            pattern = re.escape(line)
+            for name in _UNIT_FIELDS:
+                pattern = pattern.replace(f"@@{name}@@", shape.get(name, ".+"))
+            patterns.setdefault(pattern, re.compile(f"^{pattern}$"))
+    return list(patterns.values())
+
+
+def _describe_line(line: str) -> str:
+    """A unit line for a message: its directive, and for ``Environment=`` the
+    variable's name. Never a value."""
+    directive, equals, rest = line.strip().partition("=")
+    if directive == "Environment" and rest.strip():
+        name = rest.lstrip("\"' ").partition("=")[0].strip()
+        return f"Environment={name}=<value not shown>"
+    return f"{directive}=<not shown>" if equals else directive[:40]
+
+
+_EXEC_RE = re.compile(r"^ExecStart=.*\s--host\s+(\S+)\s+--port\s+(\d+)(?:\s|$)")
+_BIND_ENV_RE = re.compile(r"^Environment=SPARK_PULSE_BIND_HOST=(\S+)$")
+_USER_RE = re.compile(r"^User=(\S+)$")
+
+
+class InstalledUnit(NamedTuple):
+    """What a reinstall reads back from the installed unit."""
+
+    host: str
+    port: int
+    user: str | None
+
+
+def installed_bind(
+    scope: ServiceScope = "system",
+) -> tuple[InstalledUnit | None, str | None]:
+    """``(unit, None)`` read from the installed unit, ``(None, None)`` when
+    there is none, or ``(None, reason)`` when there is one this installer
+    cannot read back with certainty.
+
+    "With certainty" means every line is one that some release's template
+    wrote and the two places that name the host agree. A line this installer
+    has never written is reported and nothing is taken from the unit: guessing
+    which of its lines mattered is how a bind address changes without anyone
+    saying so.
+    """
+    path = _get_unit_dir(scope) / SERVICE_NAME
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, f"{path} cannot be read ({exc.strerror or exc})"
+    patterns = _template_line_patterns()
+    host = port = bind_env = user = None
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if not any(p.match(line) for p in patterns):
+            return None, (
+                f"{path} has a line this installer has never written "
+                f"({_describe_line(line)})"
+            )
+        match = _EXEC_RE.match(line)
+        if match:
+            host, port = match.group(1), int(match.group(2))
+        env = _BIND_ENV_RE.match(line)
+        if env:
+            bind_env = env.group(1)
+        who = _USER_RE.match(line)
+        if who:
+            user = who.group(1)
+    if host is None or port is None:
+        return None, f"{path} has no ExecStart with --host and --port"
+    if bind_env is not None and bind_env != host:
+        return None, f"{path} names two different bind hosts ({bind_env}, {host})"
+    return InstalledUnit(host, port, user), None
 
 
 def read_role(scope: ServiceScope = "system") -> str:
@@ -427,6 +998,25 @@ def read_role(scope: ServiceScope = "system") -> str:
     return "agent" if agent_unit.exists() else "both"
 
 
+def _restore_env(path: Path, old: str, old_mode: int | None, cause: BaseException):
+    """Put the env file back as it was after the unit could not be replaced.
+
+    Sets ``cause.files_unchanged`` false when even that failed, so the message
+    says the env file was left changed.
+    """
+    back: Path | None = None
+    try:
+        if old_mode is None:
+            path.unlink(missing_ok=True)
+        else:
+            back = _stage(path, old, old_mode, _owner_of(path))
+            os.replace(back, path)
+    except BaseException:  # noqa: BLE001
+        if back is not None:
+            back.unlink(missing_ok=True)
+        cause.files_unchanged = False  # type: ignore[attr-defined]
+
+
 def install_systemd(
     host: str = "127.0.0.1",
     port: int = 8100,
@@ -435,8 +1025,14 @@ def install_systemd(
     scope: ServiceScope = "system",
     control_only: bool = False,
     env_extra: dict[str, str] | None = None,
+    role_changed: bool = False,
 ) -> list[str]:
     """Install the systemd service unit file and environment file.
+
+    ``role_changed`` is true when a flag explicitly set the role: only then are
+    the role keys the install does not set (database, cluster key, ...) removed
+    from the env file; otherwise they stay. Both files are replaced atomically
+    or neither is: on failure ``exc.files_unchanged`` says which.
 
     ``env_extra`` is written to the env file after the port (a control-plane
     role's database, cluster key and advertise address); a database URL can
@@ -466,22 +1062,16 @@ def install_systemd(
 
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    # Create env file
-    env_content = ENV_TEMPLATE.format(port=port)
-    if control_only:
-        # The EnvironmentFile is read after Environment=, so it is the file that
-        # has to say it for a hand-edited unit or a later reinstall to agree.
-        env_content += "SPARK_PULSE_CONTROL_AGENT=off\n"
-    for key, value in (env_extra or {}).items():
-        env_content += render_env_line(key, value)
-    _write_env_file(
-        env_file,
-        env_content,
-        private="SPARK_PULSE_DATABASE_URL" in (env_extra or {}),
-        system=scope == "system",
+    # Both files are prepared (written beside their targets, fsynced, with
+    # their final mode and owner) before either is replaced, so a full disk or
+    # a read-only directory leaves what was there as it was. A reinstall merges
+    # into the env file: the installer's own keys are set in place and every
+    # other line stays as the operator left it.
+    old_env, old_mode = read_env_text(scope)
+    env_content, _kept, removed = merge_env(
+        old_env, _env_updates(port, control_only, env_extra, role_changed)
     )
-
-    # Create service unit
+    env_target = _real(env_file)
     service_content = _render_service_content(
         scope=scope,
         user=user,
@@ -492,10 +1082,45 @@ def install_systemd(
         data_dir=data_dir,
         control_only=control_only,
     )
-    service_file = unit_dir / SERVICE_NAME
-    service_file.write_text(service_content)
-    if scope == "system":
-        service_file.chmod(0o644)
+    service_file = _real(unit_dir / SERVICE_NAME)
+    env_mode = _env_mode(
+        old_mode,
+        # A database URL can carry a password; a kept line may be a secret.
+        private="SPARK_PULSE_DATABASE_URL" in env_values(env_content),
+        system=scope == "system",
+    )
+    try:
+        old_unit_mode = stat.S_IMODE(service_file.stat().st_mode)
+    except OSError:
+        old_unit_mode = None
+    unit_mode = 0o644 if old_unit_mode is None else old_unit_mode & 0o644
+    staged: list[Path] = []
+    try:
+        if removed and old_mode is not None:
+            # Keys are about to go: the file as it was stays beside it, with its
+            # mode and owner, since it may hold the only copy of a secret.
+            bak = env_target.with_name(env_target.name + ".bak")
+            bak_tmp = _stage(bak, old_env, old_mode, _owner_of(env_target))
+            staged.append(bak_tmp)
+            os.replace(bak_tmp, bak)
+        env_tmp = _stage(env_target, env_content, env_mode, _owner_of(env_target))
+        staged.append(env_tmp)
+        unit_tmp = _stage(
+            service_file, service_content, unit_mode, _owner_of(service_file)
+        )
+        staged.append(unit_tmp)
+        os.replace(env_tmp, env_target)
+        try:
+            os.replace(unit_tmp, service_file)
+        except BaseException as exc:
+            _restore_env(env_target, old_env, old_mode, exc)
+            raise
+    except BaseException as exc:
+        for leftover in staged:
+            leftover.unlink(missing_ok=True)
+        if not hasattr(exc, "files_unchanged"):
+            exc.files_unchanged = True  # type: ignore[attr-defined]
+        raise
 
     # Reload systemd and enable
     _run_cmd(_systemctl_cmd(["daemon-reload"], scope=scope))
