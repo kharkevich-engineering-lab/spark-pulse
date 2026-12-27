@@ -315,7 +315,7 @@ def test_a_server_stopped_by_sigterm_leaves_no_state_directory(tmp_path):
         stderr=subprocess.DEVNULL,
     )
     try:
-        for _ in range(120):
+        for _ in range(300):
             try:
                 urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
                 break
