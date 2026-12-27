@@ -142,6 +142,13 @@ describe("the sidebar", () => {
     }
   });
 
+  it("lists Playground only while the feature is on, and marks it on its own route", () => {
+    config = withAuth({ playground_enabled: true });
+    renderLayout("/playground");
+    const link = primaryNav().getByRole("link", { name: "Playground" });
+    expect(link).toHaveAttribute("aria-current", "page");
+  });
+
   /** A route without an entry of its own still belongs to one: `/mcp` is
    *  Settings, `/cache` is Models, and reading either with nothing lit is how
    *  an operator loses track of where they are. */

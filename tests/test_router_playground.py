@@ -484,3 +484,71 @@ class TestNothingIsKept:
             ) as r:
                 "".join(r.iter_text())
         assert secret not in caplog.text
+
+
+class TestTheEngineIsReachedOnlyThroughTheServer:
+    def test_the_engines_key_is_added_here_and_never_comes_back(self, client, runs):
+        base = _with(runs, "embedding", env={"VLLM_API_KEY": "sk-secret-1"})
+        seen: list[str] = []
+
+        def spy(request):
+            seen.append(request.headers.get("authorization", ""))
+            return httpx.Response(200, json={"data": [{"embedding": [1.0, 0.0]}]})
+
+        with patch.object(
+            pg,
+            "_client",
+            lambda t: httpx.AsyncClient(transport=httpx.MockTransport(spy)),
+        ):
+            r = client.post(f"{base}/embeddings", json={"texts": ["a"]})
+        assert seen == ["Bearer sk-secret-1"]
+        assert "sk-secret-1" not in r.text
+
+    def test_the_url_is_the_runs_own_and_the_path_is_fixed(self, client, runs):
+        base = _with(runs, "embedding", port=8123)
+        urls: list[str] = []
+
+        def spy(request):
+            urls.append(str(request.url))
+            return httpx.Response(200, json={"data": [{"embedding": [1.0]}]})
+
+        with patch.object(
+            pg,
+            "_client",
+            lambda t: httpx.AsyncClient(transport=httpx.MockTransport(spy)),
+        ):
+            client.post(f"{base}/embeddings", json={"texts": ["a"]})
+        assert urls == ["http://127.0.0.1:8123/v1/embeddings"] or urls[0].endswith(
+            ":8123/v1/embeddings"
+        )
+
+    def test_a_redirect_is_not_followed(self, client, runs):
+        base = _with(runs, "embedding")
+        hits: list[str] = []
+
+        def redirect(request):
+            hits.append(request.url.host)
+            return httpx.Response(
+                302, headers={"location": "http://169.254.169.254/latest"}
+            )
+
+        def make(t):
+            return httpx.AsyncClient(
+                transport=httpx.MockTransport(redirect), follow_redirects=False
+            )
+
+        with patch.object(pg, "_client", make):
+            r = client.post(f"{base}/embeddings", json={"texts": ["a"]})
+        assert r.status_code == 502 and len(hits) == 1
+
+    def test_the_real_client_follows_no_redirect(self):
+        assert pg._client(5.0).follow_redirects is False
+
+    def test_the_runs_picker_lists_nothing_while_the_feature_is_off(self, client, runs):
+        with patch.object(
+            type(config),
+            "playground_enabled",
+            new_callable=PropertyMock,
+            return_value=False,
+        ):
+            assert client.get("/api/playground/runs").status_code == 409

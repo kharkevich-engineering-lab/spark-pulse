@@ -46,8 +46,9 @@ vi.mock("@/lib/api", () => ({
 /** The feature flag, readable by the tests that turn it off. */
 const appConfig = vi.hoisted(
   () =>
-    ({ benchmarking_enabled: true }) as {
+    ({ benchmarking_enabled: true, playground_enabled: false }) as {
       benchmarking_enabled: boolean;
+      playground_enabled: boolean;
       benchmarking_tool?: { available: boolean; reason: string; install: string };
     },
 );
@@ -102,6 +103,7 @@ function show(path = "/jobs") {
       <Routes>
         <Route path="/jobs" element={<RunsPage />} />
         <Route path="/jobs/:id" element={<RunDetailPage />} />
+        <Route path="/playground" element={<p>playground page</p>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -115,6 +117,7 @@ async function openTab(label: string) {
 
 beforeEach(() => {
   appConfig.benchmarking_enabled = true;
+  appConfig.playground_enabled = false;
   appConfig.benchmarking_tool = undefined;
 });
 
@@ -249,6 +252,20 @@ describe("RunsPage tabs", () => {
       "aria-selected",
       "true",
     );
+  });
+
+  it("offers no Try it while the playground is off", async () => {
+    show();
+    await screen.findByTestId("deployment-r1");
+    expect(screen.queryByRole("button", { name: "Try it" })).toBeNull();
+  });
+
+  it("offers Try it on a live run once the playground is on, and opens it on that run", async () => {
+    appConfig.playground_enabled = true;
+    show();
+    const row = await screen.findByTestId("deployment-r1");
+    await userEvent.click(within(row).getByRole("button", { name: "Try it" }));
+    expect(await screen.findByText("playground page")).toBeInTheDocument();
   });
 
   it("has no Benchmarks pill: what was measured is a page of its own", async () => {

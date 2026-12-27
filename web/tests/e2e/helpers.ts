@@ -12,6 +12,7 @@ export interface AppConfig {
   auth_enabled: boolean;
   mcp_enabled: boolean;
   benchmarking_enabled: boolean;
+  playground_enabled: boolean;
   simulation_mode: boolean;
 }
 
@@ -40,9 +41,10 @@ export const NAV_GROUPS = [
 ] as const;
 
 /** The labels the sidebar should carry, given whether benchmarking is on. */
-export function expectedNavLabels(benchmarking = false): string[] {
+export function expectedNavLabels(benchmarking = false, playground = false): string[] {
   const labels: string[] = NAV_GROUPS.map((item) => item.label);
   if (benchmarking) labels.splice(2, 0, "Benchmarks");
+  if (playground) labels.splice(benchmarking ? 3 : 2, 0, "Playground");
   return labels;
 }
 
