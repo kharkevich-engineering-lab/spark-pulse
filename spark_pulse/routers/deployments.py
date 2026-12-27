@@ -207,8 +207,8 @@ def create_deployment(req: dict):
 
 
 @router.delete("/{deployment_id}")
-def stop_or_delete_deployment(deployment_id: str):
-    """Record the intent, answer, and let the reconciler make it true.
+def stop_or_delete_deployment(deployment_id: str, remove: bool = False):
+    """Stop a run, or with ``?remove=true`` remove its record. Never one for the other.
 
     This used to tear every rank down on the request's own thread: head first,
     one node at a time, and on a node that had stopped answering, for as long
@@ -222,10 +222,12 @@ def stop_or_delete_deployment(deployment_id: str):
     that stops a half-deleted deployment being redeployed on top of a container
     still holding its GPU.
 
-    The two intents this endpoint has always carried stay apart. On a live
-    deployment it is a *stop*: the containers go and the record stays, because
-    a finished run is history somebody reads. On one that has already ended it
-    is a *removal*: the record itself is what the operator is clearing.
+    The two intents are asked for by name. A *stop* ends a live run's
+    containers and keeps the record, because a finished run is history
+    somebody reads; asked of a run that has already ended it changes nothing,
+    so a retry of a stop that landed cannot delete the history it was meant to
+    leave. A *removal* (``remove=true``) clears the record itself, on a run in
+    any state, its containers going with it.
     """
     deps = tools.deploy_dispatch.list_deployments()
     dep = next((d for d in deps if d.get("id") == deployment_id), None)
@@ -234,12 +236,25 @@ def stop_or_delete_deployment(deployment_id: str):
             status_code=404, detail=f"Deployment '{deployment_id}' not found"
         )
 
-    if dep.get("status") in ("stopped", "error"):
+    if remove:
         state, intent, reason = (
             tools.reconciler.SYNC_DELETING,
             None,
             "removal requested",
         )
+    elif tools.run_state.is_finished(dep) or dep.get("sync") == (
+        tools.reconciler.SYNC_DELETING
+    ):
+        # Nothing to stop: it has ended, or its removal is already under way.
+        # The stop asked for is not turned into the other thing.
+        return {
+            "accepted": True,
+            "id": deployment_id,
+            "sync": dep.get("sync"),
+            "intent": "stop",
+            "noop": True,
+            "status": dep.get("status"),
+        }
     else:
         state, intent, reason = (
             tools.reconciler.SYNC_IN_PROGRESS,
@@ -254,6 +269,7 @@ def stop_or_delete_deployment(deployment_id: str):
         "id": deployment_id,
         "sync": state,
         "intent": intent or "delete",
+        "noop": False,
         "status": (marked or dep).get("status"),
     }
 

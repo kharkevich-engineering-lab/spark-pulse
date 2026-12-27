@@ -779,12 +779,33 @@ def replicate_to_nodes(
     on_progress: Any = None,
     via: str | None = None,
     services: Any = None,
+    lock_held: bool = False,
 ) -> dict[str, Any]:
     """Simulated replication, in the real function's three-state shape.
 
     A simulated pair has agents, so the copy is reported as the agents' own
-    (a pull over the fabric) unless ``via`` forces SSH.
+    (a pull over the fabric) unless ``via`` forces SSH. It takes the
+    repository's lock as the real one does, so a second sync of the same model
+    is refused in simulation too.
     """
+    if not lock_held:
+        from spark_pulse.tools import repo_locks
+
+        with repo_locks.claim(model_id, "sync it again"):
+            return replicate_to_nodes(
+                model_id,
+                nodes,
+                ssh_user=ssh_user,
+                timeout=timeout,
+                client=client,
+                revision=revision,
+                deep=deep,
+                force=force,
+                on_progress=on_progress,
+                via=via,
+                services=services,
+                lock_held=True,
+            )
     entry = get_model(model_id)
     if entry is None:
         raise ValueError(f"Model not in local cache: {model_id}")
@@ -950,42 +971,19 @@ def worker_env(env: dict[str, str] | None = None) -> dict[str, str]:
 # ── Deletion ─────────────────────────────────────────────────────────────────
 
 
-def models_in_use() -> dict[str, list[str]]:
-    in_use: dict[str, list[str]] = {}
-    try:
-        from spark_pulse import tools
-
-        deployments = tools.deployment_records.load()
-        recipes = {
-            str(r.get("id")): str(r.get("model") or "")
-            for r in (tools.recipes.list_recipes() or [])
-        }
-    except Exception:
-        return in_use
-    for dep in deployments or []:
-        if dep.get("status") not in ("running", "pending"):
-            continue
-        params = dep.get("params") or {}
-        model = str(params.get("model") or "") or recipes.get(
-            str(dep.get("recipe_id")), ""
-        )
-        if not model or model == "unknown":
-            continue
-        in_use.setdefault(model.lower(), []).append(str(dep.get("id")))
-    return in_use
-
-
 def delete_model(
     model_id: str,
     nodes: list[str] | None = None,
     revision: str | None = None,
     services: Any | None = None,
 ) -> dict[str, Any]:
-    users = models_in_use().get(model_id.lower(), [])
-    if users:
-        raise ValueError(
-            f"Model {model_id} is in use by running deployment(s): {', '.join(users)}"
-        )
+    from spark_pulse.tools import repo_locks
+
+    with repo_locks.exclusive_for_deletion(model_id):
+        return _delete_model(model_id, nodes)
+
+
+def _delete_model(model_id: str, nodes: list[str] | None) -> dict[str, Any]:
     entry = get_model(model_id)
     if entry is None:
         raise ValueError(f"Model not in local cache: {model_id}")

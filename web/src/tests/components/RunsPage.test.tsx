@@ -31,6 +31,7 @@ vi.mock("@/lib/api", () => ({
     Promise.resolve({ resource: "", events: [], total: 0, limit: 200 }),
   ),
   stopDeployment: vi.fn(),
+  removeDeployment: vi.fn(),
   connectLogStream: vi.fn(() => () => {}),
   runBenchmark: vi.fn(),
   fetchBenchmarks: vi.fn(() => Promise.resolve([])),
@@ -63,6 +64,7 @@ import {
   fetchModelDownloads,
   fetchScheduledDeploys,
   fetchDeployments,
+  removeDeployment,
   runBenchmark,
   stopDeployment,
 } from "@/lib/api";
@@ -787,6 +789,7 @@ describe("RunsPage teardown", () => {
     vi.mocked(connectLogStream).mockReturnValue(() => {});
     vi.mocked(fetchDeployments).mockResolvedValue([RUNNING, PENDING, FINISHED]);
     vi.mocked(stopDeployment).mockResolvedValue(undefined);
+    vi.mocked(removeDeployment).mockResolvedValue(undefined);
   });
 
   it("calls stopping a running model what it is, and terminates it once confirmed", async () => {
@@ -828,7 +831,9 @@ describe("RunsPage teardown", () => {
     expect(screen.queryByText(/Its containers go/)).toBeNull();
 
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
-    await waitFor(() => expect(stopDeployment).toHaveBeenCalledWith("old1"));
+    await waitFor(() => expect(removeDeployment).toHaveBeenCalledWith("old1"));
+    // A removal is its own request: a stop of a finished run clears nothing.
+    expect(stopDeployment).not.toHaveBeenCalled();
   });
 
   it("leaves the run alone when the confirmation is dismissed", async () => {

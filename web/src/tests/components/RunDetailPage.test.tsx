@@ -27,6 +27,7 @@ vi.mock("@/lib/api", () => ({
     Promise.resolve({ resource: "", events: [], total: 0, limit: 200 }),
   ),
   stopDeployment: vi.fn(),
+  removeDeployment: vi.fn(),
   connectLogStream: vi.fn(() => () => {}),
   runBenchmark: vi.fn(),
   fetchBenchmarks: vi.fn(() => Promise.resolve([])),
@@ -60,6 +61,7 @@ import {
   fetchDeployments,
   fetchEngineMetrics,
   runBenchmark,
+  removeDeployment,
   stopDeployment,
 } from "@/lib/api";
 
@@ -1151,14 +1153,15 @@ describe("RunDetailPage header and tabs", () => {
 
   it("goes back to the list once a finished run is removed", async () => {
     const user = userEvent.setup();
-    vi.mocked(stopDeployment).mockResolvedValue(undefined as never);
+    vi.mocked(removeDeployment).mockResolvedValue(undefined as never);
     show("/jobs/done");
     const page = await screen.findByTestId("run-detail-done");
 
     await user.click(within(page).getByRole("button", { name: "Remove" }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove" }));
 
-    await waitFor(() => expect(stopDeployment).toHaveBeenCalledWith("done"));
+    await waitFor(() => expect(removeDeployment).toHaveBeenCalledWith("done"));
+    expect(stopDeployment).not.toHaveBeenCalled();
     expect(await screen.findByRole("tab", { name: /^Finished/ })).toBeInTheDocument();
   });
 

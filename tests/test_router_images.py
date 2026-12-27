@@ -132,7 +132,9 @@ class TestDelete:
     def test_delete_of_an_image_in_use_is_409(self, client, monkeypatch):
         # The mock re-exports the real delete_image, so the guard it consults
         # lives in the real module.
-        monkeypatch.setattr(real_images, "images_in_use", lambda: {VLLM_REF: ["dep-1"]})
+        monkeypatch.setattr(
+            real_images, "images_in_use", lambda *_a, **_k: {VLLM_REF: ["dep-1"]}
+        )
 
         response = client.request("DELETE", "/api/images", params={"ref": VLLM_REF})
 

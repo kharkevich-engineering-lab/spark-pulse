@@ -2065,6 +2065,7 @@ def replicate_to_nodes(
     on_progress: Callable[[dict[str, Any]], None] | None = None,
     via: str | None = None,
     services: Any | None = None,
+    lock_held: bool = False,
 ) -> dict[str, Any]:
     """Replicate a model's cache entry to each node, verified before publish.
 
@@ -2101,6 +2102,8 @@ def replicate_to_nodes(
         on_progress: Called with a progress dict as bytes land on each node.
         via: ``auto``, ``rsync`` or ``pull``; ``None`` reads the setting.
         services: Node-service resolver for the agent path (tests inject one).
+        lock_held: The caller already holds the repository's lock
+            (:mod:`repo_locks`), as a deploy's copy step does.
 
     Returns:
         A result dict with one entry per node carrying its state, byte counts
@@ -2109,8 +2112,27 @@ def replicate_to_nodes(
     Raises:
         ValueError: The model is not cached locally, no nodes were given, or
             the local copy does not itself verify — replicating a broken source
-            only spreads it.
+            only spreads it — or another copy, narrowing or deletion of it is
+            running: two of them at once publish over each other and lose it.
     """
+    if not lock_held:
+        from spark_pulse.tools import repo_locks
+
+        with repo_locks.claim(model_id, "sync it again"):
+            return replicate_to_nodes(
+                model_id,
+                nodes,
+                ssh_user=ssh_user,
+                timeout=timeout,
+                client=client,
+                revision=revision,
+                deep=deep,
+                force=force,
+                on_progress=on_progress,
+                via=via,
+                services=services,
+                lock_held=True,
+            )
     repo_path = local_repo_path(model_id)
     if not repo_path.is_dir():
         raise ValueError(f"Model not in local cache: {model_id}")
@@ -3313,32 +3335,6 @@ def worker_env(env: dict[str, str] | None = None) -> dict[str, str]:
 # ── Deletion ─────────────────────────────────────────────────────────────────
 
 
-def models_in_use() -> dict[str, list[str]]:
-    """Map lowercased model id -> deployment ids of running/pending deployments."""
-    in_use: dict[str, list[str]] = {}
-    try:
-        from spark_pulse import tools
-
-        deployments = tools.deployment_records.load()
-        recipes = {
-            str(r.get("id")): str(r.get("model") or "")
-            for r in (tools.recipes.list_recipes() or [])
-        }
-    except Exception:
-        return in_use
-    for dep in deployments or []:
-        if dep.get("status") not in ("running", "pending"):
-            continue
-        params = dep.get("params") or {}
-        model = str(params.get("model") or "") or recipes.get(
-            str(dep.get("recipe_id")), ""
-        )
-        if not model or model == "unknown":
-            continue
-        in_use.setdefault(model.lower(), []).append(str(dep.get("id")))
-    return in_use
-
-
 def delete_model(
     model_id: str,
     nodes: list[str] | None = None,
@@ -3357,13 +3353,23 @@ def delete_model(
     clearing a model means. Naming one leaves the blobs alone, because they
     are shared with the revisions that stay.
     """
+    from spark_pulse.tools import repo_locks
+
+    # Held for the whole deletion: a copy or a narrowing of this repository
+    # that is running is refused rather than waited on, and what reads it is
+    # one answer shared with narrowing (:func:`repo_locks.runs_reading`).
+    with repo_locks.exclusive_for_deletion(model_id):
+        return _delete_model(model_id, nodes, revision, services)
+
+
+def _delete_model(
+    model_id: str,
+    nodes: list[str] | None,
+    revision: str | None,
+    services: Any | None,
+) -> dict[str, Any]:
     from spark_pulse import tools
 
-    users = models_in_use().get(model_id.lower(), [])
-    if users:
-        raise ValueError(
-            f"Model {model_id} is in use by running deployment(s): {', '.join(users)}"
-        )
     repo_path = hub_dir() / repo_dir_name(model_id)
     local_present = repo_path.is_dir()
     if not local_present and not nodes:

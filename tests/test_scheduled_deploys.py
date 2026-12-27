@@ -552,7 +552,8 @@ class TestARecipeThatNamesAnotherRepository:
 
         settled = scheduled_deploys.get(entry["id"])
         assert settled["status"] == "failed"
-        assert "no longer running" in settled["error"]
+        assert "restarted" in settled["error"]
+        assert "may still be running" in settled["error"]
 
     def test_a_download_two_models_share_outlives_one_cancellation(self, monkeypatch):
         """Two recipes with different models may name the same repository, and
@@ -710,7 +711,99 @@ class TestReconcile:
 
         settled = scheduled_deploys.get(entry["id"])
         assert settled["status"] == "failed"
-        assert "no longer running" in settled["error"]
+        assert "restarted" in settled["error"]
+        assert "not followed to its end" in settled["error"]
+
+    def test_a_half_downloaded_model_is_not_a_model_that_arrived(self):
+        """A cache entry that exists is not a verified snapshot: a download cut
+        off by a restart leaves half of one, and the deploy it would start
+        fails in the engine minutes later."""
+        present = tools.models.list_models()[0]["id"]
+        entry = scheduled_deploys.schedule(
+            model=present,
+            download_job_id="gone",
+            request={"recipe_id": RECIPE, "name": "partial", "model": present},
+        )
+
+        with patch.object(
+            tools.models,
+            "verify_local",
+            return_value={"state": "partial", "reason": "3 of 42 files"},
+        ):
+            assert scheduled_deploys.reconcile() == 1
+
+        settled = scheduled_deploys.get(entry["id"])
+        assert settled["status"] == "failed"
+        assert "does not verify" in settled["error"]
+        assert "partial" not in [
+            d["name"] for d in tools.deploy_dispatch.list_deployments()
+        ]
+
+    def test_a_half_downloaded_model_whose_download_is_running_keeps_waiting(self):
+        present = tools.models.list_models()[0]["id"]
+        entry = scheduled_deploys.schedule(
+            model=present,
+            download_job_id="running",
+            request={"recipe_id": RECIPE, "model": present},
+        )
+        with (
+            patch.object(
+                tools.models,
+                "verify_local",
+                return_value={"state": "partial", "reason": "3 of 42 files"},
+            ),
+            patch.object(
+                tools.models,
+                "get_download",
+                return_value={"id": "running", "status": "running"},
+            ),
+        ):
+            assert scheduled_deploys.reconcile() == 0
+
+        assert scheduled_deploys.get(entry["id"])["status"] == "waiting"
+
+    def test_a_download_that_finished_and_was_cleared_is_not_a_restart(self):
+        """Clear finished drops the job; what it fetched is on disk and
+        verifies, so the entry deploys instead of reporting a restart."""
+        present = tools.models.list_models()[0]["id"]
+        entry = scheduled_deploys.schedule(
+            model=present,
+            download_job_id="cleared",
+            extra_repos=[EXTRA],
+            request={"recipe_id": RECIPE, "name": "cleared", "model": present},
+        )
+        tools.models._record_downloaded(EXTRA, 1_000)
+
+        assert scheduled_deploys.reconcile() == 1
+
+        assert _settles(entry["id"]) == "done"
+
+    def test_a_cleared_download_whose_files_do_not_verify_is_reported(self):
+        present = tools.models.list_models()[0]["id"]
+        entry = scheduled_deploys.schedule(
+            model=present,
+            download_job_id="cleared",
+            extra_repos=[EXTRA],
+            request={"recipe_id": RECIPE, "model": present},
+        )
+        with patch.object(
+            tools.models, "verify_local", return_value={"state": "partial"}
+        ):
+            assert scheduled_deploys.reconcile() == 1
+
+        assert scheduled_deploys.get(entry["id"])["status"] == "failed"
+
+    def test_a_model_that_cannot_be_verified_is_not_present(self):
+        present = tools.models.list_models()[0]["id"]
+        entry = scheduled_deploys.schedule(
+            model=present,
+            download_job_id="gone",
+            request={"recipe_id": RECIPE, "model": present},
+        )
+        with patch.object(tools.models, "verify_local", side_effect=OSError("io")):
+            scheduled_deploys.reconcile()
+
+        assert scheduled_deploys.get(entry["id"])["status"] == "failed"
 
     def test_an_interrupted_deploy_is_reported_not_retried(self):
         """Half a create may have started a container; doing it twice is worse."""

@@ -30,6 +30,7 @@ import {
   fetchDeployment,
   fetchDeploymentEvents,
   fetchEngineMetrics,
+  removeDeployment,
   stopDeployment,
 } from "@/lib/api";
 import { EventType, eventFromFrame, latestPullProgress, mergeEvents } from "@/lib/operations";
@@ -333,7 +334,7 @@ export default function RunDetailPage() {
   const teardown = async (target: Deployment) => {
     const kind = teardownKind(target);
     try {
-      await stopDeployment(target.id);
+      await (kind === "remove" ? removeDeployment(target.id) : stopDeployment(target.id));
       // A removed record has no page to stay on.
       if (kind === "remove") void navigate("/jobs");
       else refetch();

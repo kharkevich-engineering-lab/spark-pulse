@@ -81,7 +81,10 @@ export async function fetchDeployment(id: string): Promise<Deployment> { return 
 /** Check every node the deployment would touch. Takes the plan's own body. */
 export async function runPreflight(body: DeployPlanRequest): Promise<PreflightReport> { return json<PreflightReport>("/preflight/run", { method: "POST", body: JSON.stringify(body) }); }
 
+/** Stops a live run. One that has already ended is left as it is, so a retry cannot clear its history. */
 export async function stopDeployment(id: string): Promise<void> { await json(`/deployments/${id}`, { method: "DELETE" }); }
+/** Clears a run's record, stopping its containers first when it is still live. */
+export async function removeDeployment(id: string): Promise<void> { await json(`/deployments/${id}?remove=true`, { method: "DELETE" }); }
 
 // ── Deployments waiting on a model download ─────────────────────────────────
 

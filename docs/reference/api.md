@@ -14,7 +14,7 @@ Base URL: `http://<host>:8100`.
 | `POST /api/preflight/run` | Check every node the run would touch: `ready`, `slow` or `blocked`, with each check. |
 | `POST /api/deployments` | Create. Runs the pre-flight first; `409` with the report when it blocks, `400` with `detail.missing_model` when the model, or a repository the recipe's `downloads` names, is not downloaded. |
 | `GET /api/deployments/{id}` | One deployment, with live status. |
-| `DELETE /api/deployments/{id}` | Records the intent and returns. `{"accepted": true, "sync": "in_progress"⎮"deleting", "intent": "stop"⎮"delete"}`. |
+| `DELETE /api/deployments/{id}` | Stops the run; a run that has ended is left as it is (`"noop": true`). `?remove=true` clears the record instead, stopping the containers first. Records the intent and returns `{"accepted": true, "sync": "in_progress"⎮"deleting", "intent": "stop"⎮"delete", "noop": false}`. |
 | `GET /api/deployments/{id}/logs?lines=` | Tail of the log. |
 | `GET /api/deployments/{id}/events?limit=&before=` | The run's stored timeline, newest first, with `total`. At most 1000 events per run, none older than 30 days. |
 | `GET /api/deployments/{id}/metrics` | The engine's own metrics window, plus `available` / `reason` / `detail`. |
@@ -139,9 +139,9 @@ curl -s localhost:8100/api/deployments \
   -H 'content-type: application/json' \
   -d '{"recipe_id": "bundled/qwen3.8-27b", "name": "qwen"}' | jq .
 
-# Stop it, then clear the record
+# Stop it (asking again changes nothing), then clear the record
 curl -s -X DELETE localhost:8100/api/deployments/<id>
-curl -s -X DELETE localhost:8100/api/deployments/<id>
+curl -s -X DELETE 'localhost:8100/api/deployments/<id>?remove=true'
 ```
 
 A request with no `Origin` header — curl, a script, an MCP client — is not a browser and passes the CSRF check. A request carrying a *foreign* `Origin` is refused. See [the browser boundary](../architecture/overview.md).

@@ -122,6 +122,9 @@ def sync_model(model_id: str, req: dict):
             deep=bool(req.get("deep")),
             force=bool(req.get("force")),
         )
+    except tools.repo_locks.RepoBusy as exc:
+        # Not a bad request: the same request is fine once the copy ends.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -180,5 +183,8 @@ def delete_model(
         return tools.models.delete_model(model_id, node_list, revision)
     except ValueError as exc:
         message = str(exc)
-        status = 409 if "in use" in message else 404
+        conflict = isinstance(
+            exc, (tools.repo_locks.RepoBusy, tools.repo_locks.ModelInUse)
+        )
+        status = 409 if conflict or "in use" in message else 404
         raise HTTPException(status_code=status, detail=message) from exc

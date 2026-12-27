@@ -17,7 +17,7 @@ import { Navigate, useSearchParams } from "react-router-dom";
 import { useI18n } from "@/lib/i18n";
 import { useConfig } from "@/lib/config";
 import { latestMeasured } from "@/lib/benchmarks";
-import { fetchBenchmarks, stopDeployment, cancelScheduledDeploy } from "@/lib/api";
+import { fetchBenchmarks, removeDeployment, stopDeployment, cancelScheduledDeploy } from "@/lib/api";
 import { latestPullProgress } from "@/lib/operations";
 import { useQuery } from "@/hooks/useQuery";
 import { useDeployments, isLiveRun } from "@/hooks/useDeployments";
@@ -117,9 +117,10 @@ export default function RunsPage() {
   const [searchParams] = useSearchParams();
   const linkedRun = searchParams.get("run");
 
-  const doTeardown = async (id: string) => {
+  const doTeardown = async (run: Deployment) => {
     try {
-      await stopDeployment(id);
+      // A finished run is a record being cleared; anything else is a stop.
+      await (teardownKind(run) === "remove" ? removeDeployment(run.id) : stopDeployment(run.id));
       refetch();
     } catch (e) {
       setAlertModal({
@@ -246,7 +247,7 @@ export default function RunsPage() {
           <ConfirmModal
             open
             onClose={() => setTeardownTarget(null)}
-            onConfirm={() => { void doTeardown(teardownTarget.id); setTeardownTarget(null); }}
+            onConfirm={() => { void doTeardown(teardownTarget); setTeardownTarget(null); }}
             title={t(`runs.${kind}Title`)}
             message={t(`runs.${kind}Body`, { name: teardownTarget.name })}
             confirmLabel={t(`runs.${kind}`)}

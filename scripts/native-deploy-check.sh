@@ -129,7 +129,7 @@ cleanup() {
     fi
     echo "==> Tearing down $id"
     api DELETE "/deployments/$id" >/dev/null 2>&1 || true
-    api DELETE "/deployments/$id" >/dev/null 2>&1 || true
+    api DELETE "/deployments/$id?remove=true" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
