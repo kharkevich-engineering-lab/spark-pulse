@@ -258,8 +258,17 @@ export default function ModelsTab({
     return control?.name || control?.address || t("library.thisNode");
   }, [nodes, t]);
 
+  /** The download and scheduled-deploy lists keep what they held when a read
+   *  fails, and the failure is said: an empty list would read as no downloads. */
+  const [jobsError, setJobsError] = useState<string | null>(null);
+  const [scheduledError, setScheduledError] = useState<string | null>(null);
   const reloadJobs = useCallback(() => {
-    fetchModelDownloads().then(setJobs).catch(() => {});
+    fetchModelDownloads()
+      .then((list) => {
+        setJobs(list);
+        setJobsError(null);
+      })
+      .catch((e) => setJobsError(e instanceof Error ? e.message : String(e)));
   }, []);
 
   // What each download is *for*. A progress bar with no purpose attached is
@@ -267,7 +276,12 @@ export default function ModelsTab({
   // deploy page has no other way to know a deployment is waiting on these
   // bytes, or to call it off.
   const reloadScheduled = useCallback(() => {
-    fetchScheduledDeploys().then(setScheduled).catch(() => {});
+    fetchScheduledDeploys()
+      .then((list) => {
+        setScheduled(list);
+        setScheduledError(null);
+      })
+      .catch((e) => setScheduledError(e instanceof Error ? e.message : String(e)));
   }, []);
 
   useEffect(() => {
@@ -710,6 +724,10 @@ export default function ModelsTab({
           <Skeleton variant="table" label={t("common.loading")} />
         )}
         <ErrorLine>{error}</ErrorLine>
+        {jobsError && <ErrorLine>{t("readErrors.failed", { what: t("readErrors.downloads"), error: jobsError })}</ErrorLine>}
+        {scheduledError && (
+          <ErrorLine>{t("readErrors.failed", { what: t("readErrors.scheduled"), error: scheduledError })}</ErrorLine>
+        )}
 
         {models && models.length > 0 && (
           <>

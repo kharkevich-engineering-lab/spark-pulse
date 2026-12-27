@@ -11,7 +11,7 @@
  * only action of its own is Deploy, which is the command palette's.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AlertTriangle, Rocket, Terminal } from "lucide-react";
 import { useI18n, useT } from "@/lib/i18n";
@@ -260,9 +260,10 @@ export default function OverviewPage() {
   const nodeStats = useNodeStats();
   const { nodes: stats, loading: statsLoading, error: statsError } = nodeStats;
   const usage = useUsageHistory(CARD_WINDOW);
-  const { data: registry } = useQuery<ClusterNode[]>(fetchNodes);
-  const { data: diagnostics } = useQuery(fetchNodeDiagnostics);
+  const { data: registry, error: registryError } = useQuery<ClusterNode[]>(fetchNodes);
+  const { data: diagnostics, error: diagnosticsError } = useQuery(fetchNodeDiagnostics);
   const [stored, setStored] = useState<DeploymentEvent[]>([]);
+  const [storedError, setStoredError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -295,18 +296,36 @@ export default function OverviewPage() {
         .join(","),
     [runs],
   );
+  /** What each run's last successful read gave. A read that fails keeps this
+   *  run's earlier events instead of dropping them from the list. */
+  const storedByRun = useRef(new Map<string, DeploymentEvent[]>());
   useEffect(() => {
     if (!recentIds) return;
     let cancelled = false;
+    let failure: string | null = null;
+    const ids = recentIds.split(",");
+    for (const known of [...storedByRun.current.keys()]) {
+      if (!ids.includes(known)) storedByRun.current.delete(known);
+    }
     void Promise.all(
-      recentIds.split(",").map((id) =>
+      ids.map((id) =>
         fetchDeploymentEvents(id, { limit: ACTIVITY_LIMIT }).then(
-          (page) => page.events.map(eventFromFrame),
-          () => [] as DeploymentEvent[],
+          (page) => {
+            const events = page.events.map(eventFromFrame);
+            // An answer to a read the page has moved on from is not kept.
+            if (!cancelled) storedByRun.current.set(id, events);
+            return events;
+          },
+          (e: unknown) => {
+            failure = e instanceof Error ? e.message : String(e);
+            return storedByRun.current.get(id) ?? ([] as DeploymentEvent[]);
+          },
         ),
       ),
     ).then((lists) => {
-      if (!cancelled) setStored(mergeEvents(...lists));
+      if (cancelled) return;
+      setStored(mergeEvents(...lists));
+      setStoredError(failure);
     });
     return () => {
       cancelled = true;
@@ -338,6 +357,12 @@ export default function OverviewPage() {
       />
 
       <FleetFindings findings={diagnostics?.findings ?? []} />
+      {diagnosticsError && (
+        <ErrorLine>{t("readErrors.failed", { what: t("readErrors.findings"), error: diagnosticsError })}</ErrorLine>
+      )}
+      {registryError && (
+        <ErrorLine>{t("readErrors.failed", { what: t("readErrors.registry"), error: registryError })}</ErrorLine>
+      )}
 
       {statsLoading ? (
         <div className="flex justify-center py-10">
@@ -397,6 +422,9 @@ export default function OverviewPage() {
         )}
         </div>
         <Panel title={t("overview.activity")}>
+          {storedError && (
+            <ErrorLine className="p-3">{t("readErrors.failed", { what: t("readErrors.events"), error: storedError })}</ErrorLine>
+          )}
           <Activity events={activity} names={names} t={t} />
         </Panel>
       </div>

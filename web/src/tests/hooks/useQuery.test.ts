@@ -222,3 +222,71 @@ describe("useQuery", () => {
     expect(result.current.error).toBeNull();
   });
 });
+
+describe("useQuery, one request in flight per fetcher", () => {
+  it("makes one request for two hooks reading the same fetcher at once", async () => {
+    const d = deferred<string>();
+    const fetcher = vi.fn(() => d.promise);
+    const a = renderHook(() => useQuery(fetcher));
+    const b = renderHook(() => useQuery(fetcher));
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await act(async () => d.resolve("nodes"));
+    expect(a.result.current.data).toBe("nodes");
+    expect(b.result.current.data).toBe("nodes");
+  });
+
+  it("hands readers an answer that cannot be sorted in place under the others", async () => {
+    const fetcher = vi.fn<() => Promise<{ id: string }[]>>().mockResolvedValue([{ id: "b" }, { id: "a" }]);
+    const first = renderHook(() => useQuery(fetcher));
+    const second = renderHook(() => useQuery(fetcher));
+    await waitFor(() => expect(first.result.current.data).not.toBeNull());
+    await waitFor(() => expect(second.result.current.data).not.toBeNull());
+
+    expect(() => first.result.current.data!.sort((x, y) => x.id.localeCompare(y.id))).toThrow();
+    // A copy is the way to order it.
+    expect([...first.result.current.data!].sort((x, y) => x.id.localeCompare(y.id))[0].id).toBe("a");
+    expect(second.result.current.data![0].id).toBe("b");
+  });
+
+  it("keeps nothing once the request has settled: the next reader asks again", async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce("one").mockResolvedValueOnce("two");
+    const a = renderHook(() => useQuery(fetcher));
+    await waitFor(() => expect(a.result.current.data).toBe("one"));
+
+    const b = renderHook(() => useQuery(fetcher));
+    await waitFor(() => expect(b.result.current.data).toBe("two"));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not hand a refetch an answer that began before it", async () => {
+    const stale = deferred<string>();
+    const fetcher = vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValueOnce("after the change");
+    const { result } = renderHook(() => useQuery(fetcher));
+
+    await act(async () => void result.current.refetch());
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(result.current.data).toBe("after the change"));
+    await act(async () => stale.resolve("before the change"));
+    expect(result.current.data).toBe("after the change");
+  });
+
+  it("cancels the request only when every reader has left", async () => {
+    let signal: AbortSignal | undefined;
+    const fetcher = vi.fn((s?: AbortSignal) => {
+      signal = s;
+      return new Promise<string>(() => {});
+    });
+    const a = renderHook(() => useQuery(fetcher));
+    const b = renderHook(() => useQuery(fetcher));
+
+    a.unmount();
+    expect(signal?.aborted).toBe(false);
+    b.unmount();
+    expect(signal?.aborted).toBe(true);
+
+    // A cancelled request is not joined by the next reader.
+    renderHook(() => useQuery(fetcher));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+});
