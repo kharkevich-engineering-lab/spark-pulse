@@ -1634,7 +1634,12 @@ def remove_node(node_id: str):
 
         # The hub's connections belong to the agent runtime's event loop; this
         # handler runs in a worker thread.
-        runtime.loop.call_soon_threadsafe(end_session)
+        try:
+            runtime.loop.call_soon_threadsafe(end_session)
+        except RuntimeError:
+            # The loop is closed (shutdown): the session is gone with it, and
+            # the delete itself has already happened.
+            logger.warning("could not close the session of removed node %s", node_id)
     tools.agent_update.forget_node(node_id)
     _forget_history_writes(node_id)
     try:

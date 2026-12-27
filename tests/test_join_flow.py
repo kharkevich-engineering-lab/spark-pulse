@@ -270,6 +270,35 @@ async def test_a_lost_renewal_reply_does_not_lock_the_node_out(agent_server, tmp
     assert not refused and refused.standing == "denied"
 
 
+async def test_the_previous_key_is_accepted_only_until_its_certificate_expires(
+    agent_server,
+):
+    import time
+
+    ledger = agent_server.ledger
+    ledger.record_issue("n-2", public_key_fingerprint="aa", not_after=time.time() + 60)
+    ledger.record_issue("n-2", public_key_fingerprint="bb", not_after=time.time() + 90)
+    assert ledger.authorize("n-2", public_key_fingerprint="aa", renewal=True)
+    ledger.get("n-2").previous_not_after = time.time() - 1
+    assert not ledger.authorize("n-2", public_key_fingerprint="aa", renewal=True)
+
+
+async def test_deleting_after_the_loop_closed_is_not_an_error(
+    client, running, agent_server, tmp_path, monkeypatch
+):
+    identity = await join_node(agent_server, tmp_path, join_token(agent_server))
+    node_id = identity.node_id
+    assert (await client.post(f"/api/nodes/{node_id}/admit")).status_code == 200
+
+    class ClosedLoop:
+        def call_soon_threadsafe(self, _callback):
+            raise RuntimeError("Event loop is closed")
+
+    monkeypatch.setattr(running, "loop", ClosedLoop())
+    assert (await client.delete(f"/api/nodes/{node_id}")).status_code == 200
+    assert agent_server.ledger.get(node_id) is None
+
+
 async def test_a_renewal_with_a_wrong_key_never_denies_by_itself(agent_server):
     ledger = agent_server.ledger
     node = ledger.record_issue("n-1", public_key_fingerprint="aa", not_after=1.0)

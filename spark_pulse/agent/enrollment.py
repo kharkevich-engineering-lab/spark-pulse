@@ -131,6 +131,8 @@ class LedgerEntry:
     #: certificate has been seen on a session the old key is refused for good.
     #: Stored in the entry's JSON, so an older record simply lacks it.
     previous_public_key_fingerprint: str = ""
+    #: When that previous key's certificate expires: it is accepted no longer.
+    previous_not_after: float = 0.0
     #: Diagnostic only — Sparks ship duplicate machine-ids, so this may never
     #: be identity. It exists so duplicates can be *reported*.
     machine_id: str = ""
@@ -637,6 +639,7 @@ class EnrollmentLedger:
                 # before any session must not strand an agent that never
                 # received either reply.
                 entry.previous_public_key_fingerprint = entry.public_key_fingerprint
+                entry.previous_not_after = entry.cert_not_after
             entry.public_key_fingerprint = public_key_fingerprint
             entry.cert_not_after = not_after
             # A counter is the one field a narrow write can silently roll
@@ -834,7 +837,10 @@ class EnrollmentLedger:
                 public_key_fingerprint
                 and entry.public_key_fingerprint
                 and public_key_fingerprint != entry.public_key_fingerprint
-                and public_key_fingerprint != entry.previous_public_key_fingerprint
+                and not (
+                    public_key_fingerprint == entry.previous_public_key_fingerprint
+                    and time.time() < entry.previous_not_after
+                )
             ):
                 reason = "a different key was presented for this node id"
                 if renewal:
@@ -850,6 +856,7 @@ class EnrollmentLedger:
             ):
                 # The new certificate has been seen on a session.
                 entry.previous_public_key_fingerprint = ""
+                entry.previous_not_after = 0.0
                 self._write(nodes=(entry,))
             # The stable print when the agent sends one, and then only that:
             # the legacy one moves when the kernel reports a page more memory

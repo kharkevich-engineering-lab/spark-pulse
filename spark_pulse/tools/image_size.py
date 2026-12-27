@@ -185,9 +185,9 @@ def _realm_request(realm: str, registry_host: str) -> tuple[str, dict[str, Any]]
         raise RuntimeError(f"registry token realm {host!r} is not a public address")
     shown = f"[{address}]" if ":" in address else address
     url = parts._replace(netloc=f"{shown}:{port}").geturl()
-    default_port = port == 443
+    shown_host = f"[{host}]" if ":" in host else host
     return url, {
-        "headers": {"Host": host if default_port else f"{host}:{port}"},
+        "headers": {"Host": shown_host if port == 443 else f"{shown_host}:{port}"},
         "extensions": {"sni_hostname": host},
     }
 
