@@ -423,6 +423,9 @@ def mock_collection_state(name: str, registry_name: str | None = None) -> dict:
         "latest_version": collection.version,
         "display_version": collection.display_version or collection.version,
         "installed_version": versions[0] if versions else "",
+        "latest_digest": "",
+        "installed_digest": "",
+        "digest_changes": False,
         "checked": True,
         "recipes": recipe_states(
             _COLLECTION_RECIPES.get(name, []), metas, _LATEST_DIGESTS.get(name, {})

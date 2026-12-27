@@ -1996,9 +1996,17 @@ class TestPerEngineBlocks:
         assert env.get("SGLANG_ONLY") == "1"
         assert "VLLM_ONLY" not in env
 
-    def test_the_non_default_engine_gets_its_own_mods(self, two_engine):
+    def test_the_non_default_engine_gets_its_own_mods(
+        self, two_engine, tmp_path, monkeypatch
+    ):
         # The default engine's mods would otherwise be applied to an engine
-        # that cannot even run them.
+        # that cannot even run them. A plan checks its mods exist, so this one does.
+        from spark_pulse.tools import custom_files
+
+        mod = tmp_path / "custom-mods" / "vllm-only"
+        mod.mkdir(parents=True)
+        (mod / "run.sh").write_text("#!/bin/bash\necho ok\n")
+        monkeypatch.setattr(custom_files, "_CUSTOM_MODS_DIR", tmp_path / "custom-mods")
         assert two_engine.plan("two-engine", engine="sglang").mods == []
         assert two_engine.plan("two-engine", engine="vllm").mods == ["mods/vllm-only"]
 
@@ -4734,6 +4742,42 @@ class TestARunRecordsItsBackendAndIntent:
         two = self._intent(deployment_id="b", name="second")
         assert one.intent_hash() == two.intent_hash()
         assert len(one.intent_hash()) == 64
+
+    def test_a_recorded_runs_hash_is_the_one_it_always_had(self, native, registry):
+        """A run hashed before the credential-name rule was widened keeps its
+        hash. The rule of that time is written out here rather than imported,
+        and the digest is not pinned: a recipe carries the path it was read
+        from, which differs on every machine."""
+        import hashlib
+
+        old_rule = re.compile(
+            r"TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|ACCESS_KEY|CREDENTIAL",
+            re.IGNORECASE,
+        )
+
+        def as_it_was(value):
+            if isinstance(value, dict):
+                return {
+                    k: nr.REDACTED if old_rule.search(str(k)) else as_it_was(v)
+                    for k, v in value.items()
+                }
+            if isinstance(value, (list, tuple)):
+                return [as_it_was(v) for v in value]
+            return value
+
+        intent = self._intent(extra_args=["--api-key", "X", "--max-num-seqs", "4"])
+        # HF_TOKEN was covered by the old rule; NGC_KEY only by the wider one.
+        env = {"HF_TOKEN": "hf_one", "NGC_KEY": "ngc_one", "PLAIN": "1"}
+        intent.recipe = {**intent.recipe, "env": env}
+        raw = intent._payload(lambda _name: False, shown=False)
+        assert raw["recipe"]["env"] == env
+        assert raw["extra_args"] == ["--api-key", "X", "--max-num-seqs", "4"]
+        canonical = json.dumps(
+            as_it_was(raw), sort_keys=True, separators=(",", ":"), default=str
+        )
+        assert intent.intent_hash() == hashlib.sha256(canonical.encode()).hexdigest()
+        assert "X" not in intent.to_dict()["extra_args"]
+        assert intent.to_dict()["recipe"]["env"]["NGC_KEY"] == nr.REDACTED
 
     def test_a_different_run_hashes_differently(self, native, registry):
         base = self._intent().intent_hash()

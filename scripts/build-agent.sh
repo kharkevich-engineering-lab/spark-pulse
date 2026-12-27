@@ -101,10 +101,10 @@ echo "build-agent: building $TARGET natively on $HOST_ARCH with $ENGINE"
   -w /src/agent \
   -e CARGO_TARGET_DIR=/target \
   -e SPARK_PULSE_VERSION="${SPARK_PULSE_VERSION:-}" \
-  docker.io/library/rust:alpine \
+  docker.io/library/rust:1.100.1-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 \
   sh -euc '
     apk add --no-cache musl-dev protoc protobuf-dev >/dev/null
-    cargo build --release --target '"$TARGET"'
+    cargo build --release --locked --target '"$TARGET"'
     cp "/target/'"$TARGET"'/release/spark-pulse-agent" /src/spark_pulse/agent/bin/spark-pulse-agent-'"$TARGET"'
   '
 

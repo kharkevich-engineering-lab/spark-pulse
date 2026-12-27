@@ -162,6 +162,20 @@ def _canned(recipe: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _listed(recipe: dict[str, Any]) -> dict[str, Any]:
+    """A canned recipe as the listing answers it: production's summary shape.
+
+    ``recipe_sources.summarize`` sends the summary fields, never the command or
+    the per-engine blocks; the detail keeps both.
+    """
+    out = {f: recipe[f] for f in SUMMARY_FIELDS if f in recipe}
+    if recipe.get("memory_gib"):
+        out["memory_gib"] = recipe["memory_gib"]
+    out["download_plan"] = None
+    out["is_customized"] = recipe.get("is_customized", False)
+    return out
+
+
 def list_recipes() -> list[dict[str, Any]]:
     """List every recipe from every source, or the canned catalogue.
 
@@ -176,9 +190,9 @@ def list_recipes() -> list[dict[str, Any]]:
             for p in payloads
         ]
     else:
-        listed = [_canned(r) for r in _RECIPES]
+        listed = [_listed(_canned(r)) for r in _RECIPES]
     seen = {r["id"] for r in listed}
-    return listed + [r for r in _collection_installed() if r["id"] not in seen]
+    return listed + [_listed(r) for r in _collection_installed() if r["id"] not in seen]
 
 
 def _collection_installed() -> list[dict[str, Any]]:

@@ -53,7 +53,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from spark_pulse import mcp_auth, oauth_store, sessions
+from spark_pulse import mcp_auth, oauth_store, sessions, signin_policy
 from spark_pulse.rate_limit import SlidingWindow
 from spark_pulse.config import config
 
@@ -144,6 +144,8 @@ def bearer_principal(request: Request) -> dict[str, Any] | None:
         return None
     grant = oauth_store.access_token(value.strip())
     if grant is None or not _same_resource(grant["resource"], resource_url(request)):
+        return None
+    if not signin_policy.allowed(grant["user"]):
         return None
     return {**grant["user"], "oauth_client": grant["client_id"]}
 
@@ -509,6 +511,10 @@ async def authorize(request: Request):
         target = request.url.path + "?" + request.url.query
         return RedirectResponse(f"/auth/login?{urlencode({'next': target})}", 302)
     session_token, user = session
+    if not signin_policy.allowed(user):
+        return _error_page(
+            "This account is not permitted to connect clients (auth_allow).", status=403
+        )
 
     try:
         client = await resolve_client(client_id)
@@ -629,6 +635,10 @@ async def authorize_decision(request: Request):
     ):
         return _error_page("This approval has expired. Start again from the client.")
     pending = entry[1]
+    if not signin_policy.allowed(pending["user"]):
+        return _error_page(
+            "This account is not permitted to connect clients (auth_allow).", status=403
+        )
     answer: dict[str, str] = {"iss": pending["issuer"]}
     if pending["state"] is not None:
         answer["state"] = pending["state"]

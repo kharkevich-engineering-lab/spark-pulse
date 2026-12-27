@@ -220,4 +220,4 @@ Either way the request returns as soon as the intent is recorded: the badge read
 
 ## Mods
 
-A recipe can name mods — a `run.sh` plus assets, applied inside the container before the engine starts. They are copied into each rank's container at deploy time through that rank's node service. Mods are validated before they run: a `run.sh` that would `rm -rf /`, `mkfs`, reboot or shut down the machine is refused, and one that reaches the network is flagged.
+A recipe can name mods — a `run.sh` plus assets, applied inside the container before the engine starts. They are copied into each rank's container at deploy time through that rank's node service. Mods are validated before they run: a `run.sh` that would `rm -rf /`, `mkfs`, reboot or shut down the machine is refused, and one that reaches the network is flagged, or refused when `mod.network_policy` is `deny` (see [configuration](../reference/configuration.md)). A mod is found only in your own `custom-mods` directory, by a plain name. The deploy preview lists the container's environment variable names (a credential's value is never shown), its mounts and its mods.

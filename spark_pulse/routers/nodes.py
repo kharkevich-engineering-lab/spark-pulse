@@ -46,7 +46,11 @@ from spark_pulse.agent import onboarding
 from spark_pulse.agent.doctor_checks import helper_currency
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.agent.bootstrap import ExistingIdentity
-from spark_pulse.agent.errors import NodeOperationError, NodeUnreachable
+from spark_pulse.agent.errors import (
+    NodeOperationError,
+    NodeUnreachable,
+    UnreachableReason,
+)
 from spark_pulse.config import config
 from spark_pulse.agent.bootstrap_transport import (
     AuthFailed,
@@ -1593,9 +1597,10 @@ def deny_node(node_id: str):
 def remove_node(node_id: str):
     """Forget a node.
 
-    This is *forget* — it drops what we know about a machine that is already
-    gone. Wiping a node's identity and uninstalling its agent while keeping
-    that identity are separate actions, and they arrive with the agent.
+    This is *forget*: it drops what we know about a machine, and it ends the
+    node's identity with it. Its ledger entry goes, so its certificate no longer
+    opens a session or renews, and a live session is closed. The agent on the
+    machine is not uninstalled; that is a separate action.
     """
     try:
         node = tools.node_registry.remove_node(node_id)
@@ -1603,23 +1608,38 @@ def remove_node(node_id: str):
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if node.state == "awaiting_approval":
-        # Its identity goes too: left in the ledger, a rerun of the join would
-        # find an awaiting identity for a node nobody knows and keep it.
-        runtime = agent_runtime.current()
-        if runtime is not None:
+    # Its identity goes too, whatever its state: left in the ledger, the node's
+    # certificate would still open a session and renew, and a rerun of the join
+    # would find an identity for a node nobody knows and keep it.
+    runtime = agent_runtime.current()
+    if runtime is not None:
+        try:
+            runtime.server.ledger.remove(node_id)
+        except Exception:
+            # Put the exact record back: forgotten here and still known there
+            # is the inconsistent half. If even that fails, say so and let the
+            # operator see the original error; a retry of the delete finishes.
             try:
-                runtime.server.ledger.remove(node_id)
-            except Exception:
-                # Roll the row back: forgotten here and still known there is
-                # the inconsistent half.
-                tools.node_registry.register_joined(
-                    node_id=node.id,
-                    name=node.name,
-                    address=node.address,
-                    state="awaiting_approval",
+                tools.node_registry.restore_node(node)
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "could not put node %s back after its identity was kept", node_id
                 )
-                raise
+            raise
+
+        def end_session() -> None:
+            live = runtime.server.hub.get(node_id)
+            if live is not None:
+                live.abandon(UnreachableReason.DISCONNECTED, "the node was removed")
+
+        # The hub's connections belong to the agent runtime's event loop; this
+        # handler runs in a worker thread.
+        try:
+            runtime.loop.call_soon_threadsafe(end_session)
+        except RuntimeError:
+            # The loop is closed (shutdown): the session is gone with it, and
+            # the delete itself has already happened.
+            logger.warning("could not close the session of removed node %s", node_id)
     tools.agent_update.forget_node(node_id)
     _forget_history_writes(node_id)
     try:

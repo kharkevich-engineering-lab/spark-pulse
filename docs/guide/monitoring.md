@@ -108,18 +108,16 @@ How it is applied follows how the doctor repairs anything ([how a repair picks i
 <user> ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now bluetooth.service
 <user> ALL=(root) NOPASSWD: /usr/bin/systemctl set-default multi-user.target
 <user> ALL=(root) NOPASSWD: /usr/bin/systemctl set-default graphical.target
-<user> ALL=(root) NOPASSWD: /usr/bin/tee /etc/sysctl.d/90-watermark-boost.conf
 <user> ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.watermark_boost_factor=0
 <user> ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.watermark_boost_factor=15000
 <user> ALL=(root) NOPASSWD: /usr/bin/rm -f /etc/sysctl.d/90-watermark-boost.conf
-<user> ALL=(root) NOPASSWD: /usr/bin/tee /etc/sysctl.d/90-swappiness.conf
 <user> ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.swappiness=10
 <user> ALL=(root) NOPASSWD: /usr/bin/rm -f /etc/sysctl.d/90-swappiness.conf
 <user> ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.swappiness=60
 <user> ALL=(root) NOPASSWD: /usr/bin/systemctl stop fwupd.service
 ```
 
-The file has the same pair of lines for every unit named above. A unit name is not data, so each is pinned, and the rule cannot disable a unit the catalogue does not name. Settings keeps the choice in `memory.node_tuning`, a list of ids that must come from the catalogue in `spark_pulse/agent/node_tuning.py`.
+The file has the same pair of lines for every unit named above. It has no `tee` of the two `/etc/sysctl.d` drop-ins, because sudoers cannot pin what `tee` writes: persisting a sysctl tuning goes through the helper, or asks for the sudo password over SSH (the live `sysctl -w` and the `rm -f` restore stay passwordless). A unit name is not data, so each is pinned, and the rule cannot disable a unit the catalogue does not name. Settings keeps the choice in `memory.node_tuning`, a list of ids that must come from the catalogue in `spark_pulse/agent/node_tuning.py`.
 
 ### Pressure
 
