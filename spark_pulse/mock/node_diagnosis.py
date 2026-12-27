@@ -134,6 +134,18 @@ def _simulated_node_locked(address: str) -> "SimulatedNode":
             sorted(node.signals.ports.items()), held
         ):
             node.addresses[netdev] = f"{fabric_address}/24"
+        if held:
+            # Addresses on the ports are what a verified apply leaves, and the
+            # same apply sets the MTU: a node that holds one is not at 1500.
+            node.with_fabric_mtu()
+            # ...and the cable answers: the other nodes' fabric addresses are
+            # its peers.
+            node.fabric_peers.update(
+                other
+                for registered, addresses in node_registry._FABRIC.items()
+                if registered != address
+                for other in addresses
+            )
         _SIMULATED[address] = node
     return node
 

@@ -159,6 +159,8 @@ else
   # know. Only the backend moves; Playwright keeps the real home, which is
   # where its browsers are.
   set -g e2e_home (mktemp -d -t spark-pulse-e2e-home.XXXXXX)
+  # The database is in it too: the simulated agents' events are stored, and a
+  # run must not read what the last one (another profile) left.
   # Auth is forced off as well, so nothing can bounce the suite to the OIDC
   # login page; CI has it off already.
   # Benchmarking is forced on because it is a tab of Runs now rather than a
@@ -169,6 +171,7 @@ else
     HOME=$e2e_home SIMULATION_MODE=1 SPARK_PULSE_AUTH_ENABLED=false \
     SPARK_PULSE_BENCHMARKING_ENABLED=true SPARK_PULSE_PLAYGROUND_ENABLED=true \
     SPARK_PULSE_CONTROL_AGENT=$control_agent \
+    SPARK_PULSE_DATABASE_URL=sqlite:///$e2e_home/spark-pulse.db \
     SPARK_PULSE_SIM_PROFILE=$sim_profile SPARK_PULSE_SIM_FLEET=$sim_fleet \
     $python -m uvicorn spark_pulse.app:app --host 127.0.0.1 --port $port --workers 1 \
     >/tmp/spark-pulse-e2e-backend.log 2>&1 &

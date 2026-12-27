@@ -70,7 +70,28 @@ def agent_state_dir() -> Path:
     Beside the node registry, because they describe the same thing from two
     sides, and outside anything a package upgrade replaces.
     """
+    if is_simulation():
+        # A simulated start keeps its CA and every simulated node's identity in
+        # a directory that goes with the process, so trying the product leaves
+        # nothing under ~/.config/spark-pulse for a later real start to read.
+        return _simulation_state_dir()
     return Path.home() / ".config" / "spark-pulse" / "agent"
+
+
+_SIM_STATE_DIR: Path | None = None
+
+
+def _simulation_state_dir() -> Path:
+    global _SIM_STATE_DIR
+    if _SIM_STATE_DIR is None:
+        import atexit
+        import shutil
+        import tempfile
+
+        created = Path(tempfile.mkdtemp(prefix="spark-pulse-sim-"))
+        atexit.register(shutil.rmtree, created, ignore_errors=True)
+        _SIM_STATE_DIR = created
+    return _SIM_STATE_DIR
 
 
 # ── SPA serving ──────────────────────────────────────────────────────────────
@@ -632,7 +653,11 @@ async def lifespan(app: FastAPI):
         print(
             "Agent transport listening on "
             f"{app.state.control_plane.server.session_port}; control node is "
-            + (f"{control_id[:8]}" if control_id else "not running an agent here")
+            + (
+                f"{control_id[:8]}"
+                if control_id
+                else ("simulated" if is_simulation() else "not running an agent here")
+            )
         )
     except TermCorrupt as e:
         # The app still comes up, with the agent layer disabled: the operator
@@ -658,6 +683,27 @@ async def lifespan(app: FastAPI):
         finally:
             leadership.uninstall(lease)
         raise
+
+    # A simulated fleet looks like a healthy install: every node's agent
+    # enrolled and connected (mock/sim_agents.py). Before the loops, so the
+    # first sweep finds them. Failing to start them leaves the fleet as it was
+    # before they existed, which is a thing to say, not a reason not to start.
+    app.state.sim_agents = None
+    current_runtime = getattr(app.state, "control_plane", None)
+    if current_runtime is not None and is_simulation():
+        from spark_pulse.mock import sim_agents
+
+        if sim_agents.enabled():
+            try:
+                app.state.sim_agents = await sim_agents.start(
+                    current_runtime, agent_state_dir() / "sim-nodes"
+                )
+            except Exception as e:  # noqa: BLE001
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "the simulated agents did not start: %s", e
+                )
 
     # Everything below this line that is a singleton (the reconciler, the
     # samplers, the sweeps, the recovery pass) belongs to whichever process
@@ -713,6 +759,12 @@ async def lifespan(app: FastAPI):
         tools.agent_update.stop_updater()
     except Exception:  # pragma: no cover - best effort
         pass
+
+    try:
+        if getattr(app.state, "sim_agents", None) is not None:
+            await app.state.sim_agents.stop()
+    except Exception as e:  # pragma: no cover — shutdown is best effort
+        print(f"Warning: could not stop the simulated agents: {e}")
 
     try:
         await agent_runtime.stop_runtime(getattr(app.state, "control_plane", None))

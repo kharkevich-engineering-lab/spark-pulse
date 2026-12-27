@@ -73,6 +73,11 @@ SCENARIOS = {
     "default": {},
     "spark-with-helper": {"SPARK_PULSE_SIM_PROFILE": "spark-with-helper"},
     "control-only": {"SPARK_PULSE_CONTROL_AGENT": "off"},
+    # The default fleet is a healthy install with nothing to diagnose; this one
+    # has a finding for the diagnostics route to answer with.
+    "duplicate-id": {"SPARK_PULSE_SIM_FLEET": "duplicate-id"},
+    # Connected simulated agents: what a user sees on `spark-pulse start`.
+    "connected-agents": {"SPARK_PULSE_SIM_AGENTS": "1"},
 }
 
 
@@ -251,6 +256,10 @@ def first_id(client: TestClient, route: str) -> str | None:
 def survey(monkeypatch, env: dict[str, str]) -> tuple[set[str], list[str]]:
     for key, value in env.items():
         monkeypatch.setenv(key, value)
+    # The registry is seeded from the fleet the environment names.
+    from spark_pulse.mock import node_registry as simulated_registry
+
+    simulated_registry.reset()
     found: set[str] = set()
     empty: list[str] = []
     with TestClient(create_app()) as client:

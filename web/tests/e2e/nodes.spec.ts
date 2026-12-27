@@ -39,6 +39,16 @@ async function listNodes(request: APIRequestContext): Promise<Node[]> {
   return (await response.json()) as Node[];
 }
 
+/** A peer nobody has installed an agent on: the simulated nodes have agents,
+ * so the specs of the no-agent state add one of their own and remove it after. */
+async function addBareNode(request: APIRequestContext, address: string, name: string): Promise<void> {
+  await purgeNode(request, address);
+  const response = await request.post("/api/nodes", {
+    data: { address, name, ssh_user: "spark" },
+  });
+  expect(response.ok(), "POST /api/nodes should succeed").toBeTruthy();
+}
+
 /** Forget every node at an address, so a spec starts from a known state. */
 async function purgeNode(request: APIRequestContext, address: string): Promise<void> {
   for (const node of await listNodes(request)) {
@@ -238,16 +248,21 @@ test("names each diagnostic finding with its remedy", async ({ page, request }) 
   await expectNoCrash(page);
 });
 
-test("offers to install the agent on a peer, and checks the host key before any secret", async ({
+test("offers to install the agent on a peer without one, and checks the host key before any secret", async ({
   page,
+  request,
 }) => {
+  const address = "10.42.0.9";
+  await addBareNode(request, address, "spark-bare");
   await gotoPage(page, "/cluster");
   const registry = page.getByTestId("node-registry");
-  // The control plane runs its own agent; only peers get the action.
+  // The control plane runs its own agent, and so does the simulated peer;
+  // only a peer with none gets the action.
   await expect(registry.getByRole("button", { name: /^Install agent on spark-01/ })).toHaveCount(0);
-  await registry.getByRole("button", { name: "Install agent on spark-02" }).click();
+  await expect(registry.getByRole("button", { name: "Install agent on spark-02" })).toHaveCount(0);
+  await registry.getByRole("button", { name: "Install agent on spark-bare" }).click();
 
-  const dialog = page.getByRole("dialog", { name: "Install the agent on spark-02" });
+  const dialog = page.getByRole("dialog", { name: "Install the agent on spark-bare" });
   await expect(dialog).toBeVisible();
   // The seeded peer's SSH user is prefilled; the three ways in are offered.
   await expect(dialog.getByLabel("SSH user *")).toHaveValue("spark");
@@ -273,20 +288,33 @@ test("offers to install the agent on a peer, and checks the host key before any 
 
   await dialog.getByRole("button", { name: "Later" }).click();
   await expect(dialog).toBeHidden();
+  await purgeNode(request, address);
   await expectNoCrash(page);
 });
 
-test("shows the fabric card, and says which nodes no agent has reported", async ({ page }) => {
+test("shows the fabric card with the ports the simulated agents report", async ({ page }) => {
   await gotoPage(page, "/cluster");
   const card = page.getByTestId("fabric-card");
   await expect(card).toBeVisible();
-  // In simulation the listeners are up but no agent is connected, so every
-  // node's ports are unknown and there is nothing to configure — said as
-  // such, never as an empty table.
-  await expect(card.getByRole("listitem", { name: "spark-02" })).toContainText(
+  await expect(card.getByRole("listitem", { name: "spark-02" })).not.toContainText(
     "No agent has reported this node",
   );
-  await expect(card.getByRole("button", { name: "Configure fabric" })).toBeDisabled();
+  await expect(card.getByText("enp1s0f0np0").first()).toBeVisible();
+  await expectNoCrash(page);
+});
+
+test("the fabric card says which nodes no agent has reported", async ({ page, request }) => {
+  const address = "10.42.0.8";
+  await addBareNode(request, address, "spark-bare");
+  await gotoPage(page, "/cluster");
+  const card = page.getByTestId("fabric-card");
+  await expect(card).toBeVisible();
+  // A node with no agent has unknown ports and nothing to configure: said as
+  // such, never as an empty table.
+  await expect(card.getByRole("listitem", { name: "spark-bare" })).toContainText(
+    "No agent has reported this node",
+  );
+  await purgeNode(request, address);
   await expectNoCrash(page);
 });
 
@@ -302,9 +330,8 @@ test("diagnoses a node, and shows its ports, on its own page", async ({ page }) 
   await expect(page.getByTestId("doctor-findings")).toHaveCount(0);
 
   await detail.getByRole("button", { name: "Run checks" }).click();
-  // In simulation the node has no live agent, so the doctor reports rather
-  // than repairs; either way the section resolves to a report or a reason,
-  // and the SSH connect timeout is what it can take to get there.
+  // The simulated node's agent answers the checks; either way the section
+  // resolves to a report or a reason.
   await expect(detail.getByTestId("doctor-findings").or(detail.getByRole("alert"))).toBeVisible({
     timeout: 30_000,
   });
@@ -379,7 +406,7 @@ test("a node's page has the last minutes of its GPU and memory before anybody lo
 test("the fabric card draws the cable between two nodes with what it carries", async ({ page, request }) => {
   const nodes = (await (await request.get("/api/nodes")).json()) as { id: string; name: string }[];
   const [a, b] = nodes;
-  // The simulated nodes enrol no agent, so the plan is given here; the traffic
+  // The plan is given here (no apply has run); the traffic
   // is the simulated ports' own.
   const lane = (netdev: string, hca: string, subnet: string, host: number, peer: number, name: string) => ({
     port: { hca, netdev, is_up: true, cidr: `${subnet}.${host}/24`, mtu: 9000 },

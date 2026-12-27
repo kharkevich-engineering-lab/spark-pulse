@@ -606,6 +606,13 @@ def profile_for(address: str) -> NodeProfile:
 #: ``mixed-mac`` is a Spark and a Mac (#522). Each row is
 #: (name, address, is_control_plane, schedulable).
 FLEETS: dict[str, tuple[tuple[str, str, bool, bool], ...]] = {
+    # The two default Sparks, both reporting one machine-id (Sparks ship
+    # duplicates): the fleet the duplicate-id diagnostic is tested on. The
+    # default fleet is a healthy install and has two distinct ids.
+    "duplicate-id": (
+        ("spark-01", "192.168.1.100", True, True),
+        ("spark-02", "10.0.0.11", False, True),
+    ),
     "control-only": (
         ("control-01", "192.168.1.100", True, False),
         ("spark-02", "10.0.0.11", False, True),
