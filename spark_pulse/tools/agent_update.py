@@ -30,7 +30,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from spark_pulse.agent.errors import STAGE_BEING_CHECKED, agent_too_old
+from spark_pulse.agent.errors import STAGE_BEING_CHECKED
 
 logger = logging.getLogger(__name__)
 
@@ -53,13 +53,20 @@ _thread: threading.Thread | None = None
 _stop = threading.Event()
 
 
-#: The agent's own answer to a command whose `op` oneof it does not recognise
-#: (`agent/src/executor/mod.rs`). An agent too old to know `install_bundle`
-#: sees the field as unknown and the oneof as empty, so this is exactly how a
-#: pre-self-update agent reports "I cannot be updated over my stream".
 def _is_unknown_op(exc: Any) -> bool:
-    """Whether ``exc`` is the agent saying it did not recognise the operation."""
-    return agent_too_old(exc)
+    """Whether ``exc`` is the agent saying it did not recognise ``install_bundle``.
+
+    Strict, because the answer is "reinstall this agent over SSH": the typed
+    ``UnknownOp``, or an older agent's ``ValueError`` carrying exactly the words
+    ``command carries no op``. Other errors that merely mention them are not it.
+    An agent too old to know the field sees the oneof as empty, which is how a
+    pre-self-update agent says it cannot be updated over its stream."""
+    from spark_pulse.agent.errors import NO_OP_TEXT, UNKNOWN_OP
+
+    kind = getattr(exc, "error_type", "")
+    return kind == UNKNOWN_OP or (
+        kind == "ValueError" and getattr(exc, "error_message", "") == NO_OP_TEXT
+    )
 
 
 def _rolled_back_for(node: Any) -> str:

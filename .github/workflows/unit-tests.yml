@@ -685,9 +685,9 @@ jobs:
       - name: Install cargo-deny
         uses: taiki-e/install-action@cargo-deny
       - name: Check the agent
-        run: cargo deny --manifest-path agent/Cargo.toml --config deny.toml check advisories
+        run: cargo deny --manifest-path agent/Cargo.toml --config deny.toml check advisories sources
       - name: Check the helper
-        run: cargo deny --manifest-path helper/Cargo.toml --config deny.toml check advisories
+        run: cargo deny --manifest-path helper/Cargo.toml --config deny.toml check advisories sources
 
   rust-helper:
     name: Run node helper tests

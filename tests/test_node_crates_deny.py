@@ -15,12 +15,21 @@ def test_every_ignored_advisory_has_a_written_reason():
         assert entry.get("id") and len(entry.get("reason", "")) > 20, entry
 
 
+def test_the_policy_fails_on_vulnerabilities_yanked_and_sources_but_only_direct_unmaintained():
+    config = tomllib.loads((REPO / "deny.toml").read_text())
+    advisories = config["advisories"]
+    assert advisories["yanked"] == "deny"
+    assert advisories["unmaintained"] == "workspace"
+    sources = config["sources"]
+    assert sources["unknown-registry"] == "deny" and sources["unknown-git"] == "deny"
+
+
 def test_ci_checks_both_crates_against_that_config():
     workflow = (REPO / ".github/workflows/unit-tests.yml").read_text()
     for crate in ("agent", "helper"):
         assert (
             f"cargo deny --manifest-path {crate}/Cargo.toml --config deny.toml "
-            "check advisories" in workflow
+            "check advisories sources" in workflow
         )
 
 
