@@ -1,0 +1,84 @@
+name: Real runtime
+# A run, taken through the API on the real control plane, the real agent and
+# the runner's Docker daemon: create, ready, stop, removal. The engine is a CPU
+# stub built here. See tests/real_runtime/test_real_container.py.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+    paths:
+      - "agent/**"
+      - "spark_pulse/tools/backends/**"
+      - "spark_pulse/tools/native_runtime.py"
+      - "spark_pulse/tools/reconciler.py"
+      - "spark_pulse/tools/readiness.py"
+      - "spark_pulse/engines/**"
+      - "spark_pulse/agent/**"
+      - "tests/real_runtime/**"
+      - ".github/workflows/real-runtime.yml"
+permissions:
+  contents: read
+jobs:
+  real-container:
+    name: Start a container through the real agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Cache cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            agent/target
+          key: real-runtime-${{ runner.os }}-${{ hashFiles('agent/Cargo.lock') }}
+          restore-keys: real-runtime-${{ runner.os }}-
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+      # The control plane finds this build beside the source tree (the same one
+      # a developer's `cargo build` leaves), so no wheel is needed.
+      - name: Build the node agent
+        run: cargo build --release
+        working-directory: agent
+      # The agent asks Docker for every GPU on every container it creates, and
+      # Docker answers that request through the NVIDIA container hook. The
+      # runner has none. Docker registers its GPU driver when the daemon
+      # starts if the hook is on its PATH, and runs the hook, here a no-op, as
+      # the container is created: so the request is accepted, no device is
+      # attached and nothing in the product is switched off.
+      - name: Make a GPU request acceptable without a GPU
+        run: |
+          for hook in nvidia-container-runtime-hook nvidia-container-cli; do
+            printf '#!/bin/sh\nexit 0\n' | sudo tee "/usr/local/bin/$hook" >/dev/null
+            sudo chmod 0755 "/usr/local/bin/$hook"
+          done
+          sudo systemctl restart docker
+          docker version --format '{{.Server.Version}}'
+      - name: Build the stub engine image
+        run: docker build -t spark-pulse-ci/stub-engine:ci tests/real_runtime/stub_engine
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Run a container through the agent
+        env:
+          SPARK_PULSE_REAL_RUNTIME: "1"
+          SPARK_PULSE_REAL_RUNTIME_API_PORT: "8175"
+          SPARK_PULSE_REAL_RUNTIME_ARTIFACTS: ${{ runner.temp }}/real-runtime
+        run: pytest --tb=long -v -s tests/real_runtime
+      - name: Keep what the run left
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: real-runtime
+          path: ${{ runner.temp }}/real-runtime
+          if-no-files-found: ignore
+          retention-days: 7
