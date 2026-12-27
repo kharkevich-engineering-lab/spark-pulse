@@ -203,8 +203,10 @@ function ThemePicker() {
  *  French looks for "Français". Per browser, like the theme. */
 function LanguagePicker() {
   const { language, setLanguage, t } = useI18n();
+  const [failed, setFailed] = useState(false);
 
   return (
+    <>
     <div
       className="grid grid-cols-1 gap-2 md:grid-cols-2"
       role="group"
@@ -216,7 +218,7 @@ function LanguagePicker() {
           <button
             key={id}
             type="button"
-            onClick={() => setLanguage(id)}
+            onClick={() => void setLanguage(id).then((ok) => setFailed(!ok))}
             aria-pressed={active}
             lang={id}
             className={`rounded-sm border px-3 py-3 text-[14px] font-medium transition-colors duration-200 ${
@@ -230,6 +232,8 @@ function LanguagePicker() {
         );
       })}
     </div>
+    {failed && <ErrorLine>{t("preferences.languageFailed")}</ErrorLine>}
+    </>
   );
 }
 
@@ -449,12 +453,13 @@ export default function SettingsPage() {
 
       <div className="min-[900px]:grid min-[900px]:grid-cols-[180px_minmax(0,1100px)] min-[900px]:items-start min-[900px]:gap-6">
         {wide ? (
-          // eslint-disable-next-line jsx-a11y/interactive-supports-focus -- focus is on the tabs inside (roving tabindex); arrow keys bubble up to this list
+          <nav aria-label={t("settings.title")} className="sticky top-[72px]">
+          {/* eslint-disable-next-line jsx-a11y/interactive-supports-focus -- focus is on the tabs inside (roving tabindex); arrow keys bubble up to this list */}
           <div
             role="tablist"
             aria-orientation="vertical"
             aria-label={t("settings.title")}
-            className="sticky top-[72px] flex flex-col gap-0.5"
+            className="flex flex-col gap-0.5"
             onKeyDown={(e) => {
               const at = TABS.findIndex((x) => x.id === tab);
               let next = at;
@@ -487,6 +492,7 @@ export default function SettingsPage() {
               );
             })}
           </div>
+          </nav>
         ) : (
           <Tabs
             label={t("settings.title")}

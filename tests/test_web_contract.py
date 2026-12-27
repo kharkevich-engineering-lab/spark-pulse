@@ -15,7 +15,7 @@ answer and the declared type part ways:
 It can only shrink: a new disagreement fails the test, and so does an entry
 that no longer happens (delete it, that is the point). Simulation answers
 come out empty for some routes, so a route with nothing in it checks nothing;
-the report says which ones those are rather than pass quietly.
+``UNCHECKED_ROUTES`` names the ones left, so none passes quietly.
 """
 
 from __future__ import annotations
@@ -58,6 +58,10 @@ ROUTES: list[tuple[str, str]] = [
 
 #: Read-only POSTs the SPA types: the plan for a run that has not started.
 PLAN_BODY = {"recipe_id": "{recipe}", "params": {}}
+
+#: Routes whose answer was empty (or not offered) in every scenario, so none of
+#: their fields was checked. It can only shrink; none is unchecked today.
+UNCHECKED_ROUTES: list[str] = []
 
 SCENARIOS = {
     "default": {},
@@ -252,10 +256,19 @@ def survey(monkeypatch, env: dict[str, str]) -> tuple[set[str], list[str]]:
 
 def test_the_api_answers_what_types_ts_declares(monkeypatch):
     found: set[str] = set()
+    unchecked: set[str] | None = None
     for env in SCENARIOS.values():
         with monkeypatch.context() as scoped:
-            seen, _ = survey(scoped, env)
+            seen, empty = survey(scoped, env)
         found |= seen
+        # Unchecked means unchecked everywhere: one scenario with data is enough.
+        unchecked = set(empty) if unchecked is None else unchecked & set(empty)
+    assert sorted(unchecked or ()) == sorted(UNCHECKED_ROUTES), (
+        "Routes the survey read but found nothing in, in every scenario, differ "
+        f"from UNCHECKED_ROUTES. Now unchecked: {sorted(unchecked or ())}. The "
+        "list only shrinks: a route with no data checks no field, so give "
+        "simulation something to answer with rather than add one here."
+    )
     baseline = set(json.loads(BASELINE.read_text()))
     new = sorted(found - baseline)
     gone = sorted(baseline - found)
@@ -300,3 +313,18 @@ def test_a_union_with_null_accepts_null_and_the_value():
     assert not found
     check(node, "3", "x", found)
     assert found == {"x: type string is not number | null"}
+
+
+def test_a_function_typed_property_with_several_parameters_is_one_property():
+    decls = ts_types.Parser(
+        ts_types._tokens(
+            ts_types._strip_comments(
+                "export interface Probe { on: (a: string, b: number) => void; next?: string; "
+                "once: (e: Event) => Promise<void>; after: number }"
+            )
+        )
+    ).declarations()
+    fields = ts_types.fields_of(decls, "Probe")
+    assert list(fields) == ["on", "next", "once", "after"]
+    assert fields["next"][0] is True
+    assert fields["after"] == (False, ("number",))

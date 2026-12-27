@@ -82,6 +82,22 @@ class Parser:
             return True
         return False
 
+    def _matching_paren(self) -> int:
+        """Index of the ``)`` closing the ``(`` just taken."""
+        depth = 1
+        j = self.i
+        while j < len(self.t):
+            text = self.t[j][1]
+            if self.t[j][0] == "punct":
+                if text == "(":
+                    depth += 1
+                elif text == ")":
+                    depth -= 1
+                    if depth == 0:
+                        return j
+            j += 1
+        return len(self.t) - 1
+
     # ---- types ----------------------------------------------------------
     def type_(self):
         self.eat("|")
@@ -108,12 +124,15 @@ class Parser:
         if kind == "num":
             return ("lit", float(text))
         if text == "(":
-            inner = self.type_()
-            self.eat(")")
-            if self.peek()[1] == "=>":
-                self.i += 1
+            close = self._matching_paren()
+            if self.t[close + 1 : close + 2] == [("punct", "=>")]:
+                # A function type, however many parameters it takes: its
+                # parameter list is not a type, so it is skipped whole.
+                self.i = close + 2
                 self.type_()
                 return ("any",)
+            inner = self.type_()
+            self.eat(")")
             return inner
         if text == "{":
             return self.object_body()

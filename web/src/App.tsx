@@ -1,25 +1,26 @@
-import { Suspense, lazy } from "react";
+import { Suspense } from "react";
 import { BrowserRouter, Routes, Route, useLocation, Navigate, matchPath } from "react-router-dom";
 import Layout from "@/components/Layout";
 import { AuthProvider } from "@/lib/auth";
 import { ConfigProvider, useConfig } from "@/lib/config";
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { ErrorBoundary, DefaultErrorFallback } from "@/components/ErrorBoundary";
+import { lazyPage } from "@/lib/lazyPage";
 import { Skeleton } from "@/ui";
 
 // One chunk per page: the first screen loads its own code, not every page's.
-const RecipesPage = lazy(() => import("@/pages/RecipesPage"));
-const ModsPage = lazy(() => import("@/pages/ModsPage"));
-const OverviewPage = lazy(() => import("@/pages/OverviewPage"));
-const RunsPage = lazy(() => import("@/pages/RunsPage"));
-const EnginesPage = lazy(() => import("@/pages/EnginesPage"));
-const ModelsPage = lazy(() => import("@/pages/ModelsPage"));
-const SettingsPage = lazy(() => import("@/pages/SettingsPage"));
-const LoginPage = lazy(() => import("@/pages/LoginPage"));
-const NotFoundPage = lazy(() => import("@/pages/NotFoundPage"));
-const FleetPage = lazy(() => import("@/pages/FleetPage"));
-const RunDetailPage = lazy(() => import("@/pages/RunDetailPage"));
-const NodeDetailPage = lazy(() => import("@/pages/NodeDetailPage"));
+const RecipesPage = lazyPage(() => import("@/pages/RecipesPage"));
+const ModsPage = lazyPage(() => import("@/pages/ModsPage"));
+const OverviewPage = lazyPage(() => import("@/pages/OverviewPage"));
+const RunsPage = lazyPage(() => import("@/pages/RunsPage"));
+const EnginesPage = lazyPage(() => import("@/pages/EnginesPage"));
+const ModelsPage = lazyPage(() => import("@/pages/ModelsPage"));
+const SettingsPage = lazyPage(() => import("@/pages/SettingsPage"));
+const LoginPage = lazyPage(() => import("@/pages/LoginPage"));
+const NotFoundPage = lazyPage(() => import("@/pages/NotFoundPage"));
+const FleetPage = lazyPage(() => import("@/pages/FleetPage"));
+const RunDetailPage = lazyPage(() => import("@/pages/RunDetailPage"));
+const NodeDetailPage = lazyPage(() => import("@/pages/NodeDetailPage"));
 
 /** `/benchmarking` is Runs, opened on its Benchmarks tab.
  *

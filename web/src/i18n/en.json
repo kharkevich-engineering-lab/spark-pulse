@@ -116,7 +116,8 @@
     "themeDarkHint": "Always dark",
     "language": "Language",
     "languageLabel": "Interface language",
-    "languageNote": "Also remembered in this browser. Recipes, logs and anything the engines report stay in the language they were written in."
+    "languageNote": "Also remembered in this browser. Recipes, logs and anything the engines report stay in the language they were written in.",
+    "languageFailed": "The language could not be loaded, so nothing changed."
   },
   "cache": {
     "clean": "Clean",
