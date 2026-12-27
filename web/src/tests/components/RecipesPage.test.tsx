@@ -256,6 +256,14 @@ const missingModelError = (model = "unsloth/Qwen3-27B-NVFP4") =>
     },
   });
 
+const memoryFitError = () =>
+  new ApiError(400, "API 400: recipe 'x' will not fit here by memory", {
+    detail: {
+      message: "recipe 'x' will not fit here by memory: needs ~62 GB, 18 GB on spark-01. To start it anyway, set skip_memory_fit",
+      memory_fit: { reason: "needs ~62 GB, 18 GB on spark-01" },
+    },
+  });
+
 /** The page needs a router: the cluster hint links to /cluster and /settings. */
 const renderPage = () => render(<MemoryRouter><RecipesPage /></MemoryRouter>);
 
@@ -805,6 +813,67 @@ describe("RecipesPage", () => {
       expect(within(modal).getByText(/unsloth\/Qwen3-27B-NVFP4/)).toBeInTheDocument();
       // The raw error is not what they see.
       expect(screen.queryByText(/allow_missing_model/)).not.toBeInTheDocument();
+    });
+
+    it("offers Deploy anyway for a memory refusal, in words and without the API field", async () => {
+      vi.mocked(createDeployment).mockRejectedValue(memoryFitError());
+      renderPage();
+      await openDeployDrawer();
+
+      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
+
+      const modal = await screen.findByTestId("memory-fit-modal");
+      expect(within(modal).getByText(/needs ~62 GB, 18 GB on spark-01/)).toBeInTheDocument();
+      expect(within(modal).getByText(/choose Deploy anyway/)).toBeInTheDocument();
+      expect(within(modal).getByText(/may fail while loading/)).toBeInTheDocument();
+      expect(screen.queryByText(/skip_memory_fit/)).not.toBeInTheDocument();
+      expect(screen.queryByTestId("preflight-block-modal")).not.toBeInTheDocument();
+    });
+
+    it("re-issues the identical deploy with skip_memory_fit, and nothing else skipped", async () => {
+      vi.mocked(createDeployment)
+        .mockRejectedValueOnce(memoryFitError())
+        .mockResolvedValueOnce({ id: "d-1" } as unknown as Deployment);
+      renderPage();
+      await openDeployDrawer();
+      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
+      const modal = await screen.findByTestId("memory-fit-modal");
+
+      await userEvent.click(within(modal).getByRole("button", { name: "Deploy anyway" }));
+
+      await waitFor(() => expect(createDeployment).toHaveBeenCalledTimes(2));
+      const first = vi.mocked(createDeployment).mock.calls[0][0];
+      const second = vi.mocked(createDeployment).mock.calls[1][0];
+      expect(second).toEqual({ ...first, skip_memory_fit: true });
+      expect(second.skip_preflight).toBeUndefined();
+      await waitFor(() => expect(screen.queryByTestId("memory-fit-modal")).not.toBeInTheDocument());
+    });
+
+    it("leaves the memory dialog with the deploy not made when Cancel is chosen", async () => {
+      vi.mocked(createDeployment).mockRejectedValue(memoryFitError());
+      renderPage();
+      await openDeployDrawer();
+      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
+      const modal = await screen.findByTestId("memory-fit-modal");
+
+      await userEvent.click(within(modal).getByRole("button", { name: "Cancel" }));
+
+      expect(screen.queryByTestId("memory-fit-modal")).not.toBeInTheDocument();
+      expect(createDeployment).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports a failure of the forced deploy as an error", async () => {
+      vi.mocked(createDeployment)
+        .mockRejectedValueOnce(memoryFitError())
+        .mockRejectedValueOnce(new Error("port 9000 is already bound"));
+      renderPage();
+      await openDeployDrawer();
+      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
+      const modal = await screen.findByTestId("memory-fit-modal");
+
+      await userEvent.click(within(modal).getByRole("button", { name: "Deploy anyway" }));
+
+      expect(await screen.findByText("port 9000 is already bound")).toBeInTheDocument();
     });
 
     it("schedules the identical deploy behind the download", async () => {

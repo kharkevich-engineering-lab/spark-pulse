@@ -47,7 +47,11 @@ from spark_pulse.tools.redaction import (
     is_secret_env_legacy,
     redact_flag_args,
 )
-from spark_pulse.tools.runtime_errors import MissingModelError, NativeRuntimeError
+from spark_pulse.tools.runtime_errors import (
+    MemoryFitError,
+    MissingModelError,
+    NativeRuntimeError,
+)
 
 #: Recipe keys that are computed against this control plane when a recipe is
 #: listed — which engines are enabled, which support it — rather than written
@@ -327,10 +331,7 @@ def resolve_intent(
         extra_args=extra_args,
     )
     if memory.refuse and not skip_memory_fit:
-        raise NativeRuntimeError(
-            f"recipe '{recipe_id}' will not fit here by memory: {memory.refuse}. "
-            "To start it anyway, set skip_memory_fit"
-        )
+        raise MemoryFitError(recipe_id, memory.refuse)
     if memory.refuse or memory.warn:
         warnings.append(f"memory: {memory.refuse or memory.warn}")
 

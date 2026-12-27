@@ -70,6 +70,27 @@ function missingModel(payload: unknown): string | null {
   return typeof model === "string" && model ? model : null;
 }
 
+/** The deploy the nodes' memory refused: what the operator asked for and the
+ *  figures, kept together so "Deploy anyway" re-issues the same create. */
+interface MemoryFitDeploy {
+  recipeId: string;
+  name: string;
+  params: Record<string, unknown>;
+  options?: DeployOptionsValue;
+  reason: string;
+}
+
+/** The figures from a 400's `detail.memory_fit`, or null for any other failure. */
+function memoryFit(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object") return null;
+  const detail = (payload as { detail?: unknown }).detail;
+  if (!detail || typeof detail !== "object") return null;
+  const fit = (detail as { memory_fit?: unknown }).memory_fit;
+  if (!fit || typeof fit !== "object") return null;
+  const reason = (fit as { reason?: unknown }).reason;
+  return typeof reason === "string" && reason ? reason : null;
+}
+
 /** The pre-flight report from a 409's `detail.preflight`, or null when the
  *  failure was something else entirely (not every create failure is a gate). */
 function blockingPreflight(payload: unknown): PreflightReport | null {
@@ -188,6 +209,7 @@ export default function RecipesPage() {
   const [selected, setSelected] = useState<{ recipe: RecipeDetail; customization: RecipeCustomization } | null>(null);
   const [alertModal, setAlertModal] = useState<{ title: string; message: string; tone?: AlertTone } | null>(null);
   const [blockedDeploy, setBlockedDeploy] = useState<BlockedDeploy | null>(null);
+  const [memoryFitDeploy, setMemoryFitDeploy] = useState<MemoryFitDeploy | null>(null);
   const [missingModelDeploy, setMissingModelDeploy] = useState<MissingModelDeploy | null>(null);
   const [scheduling, setScheduling] = useState(false);
   const [showUnavailable, setShowUnavailable] = useState(false);
@@ -496,6 +518,11 @@ export default function RecipesPage() {
       // next step, and telling the operator to go and download it themselves
       // — on another page, matching the id by eye — is a worse answer than
       // offering to do it.
+      const fitReason = e instanceof ApiError && e.status === 400 ? memoryFit(e.payload) : null;
+      if (fitReason) {
+        setMemoryFitDeploy({ recipeId: selected.recipe.id, name, params, options, reason: fitReason });
+        return false;
+      }
       const model = e instanceof ApiError && e.status === 400 ? missingModel(e.payload) : null;
       if (model) {
         setMissingModelDeploy({ recipeId: selected.recipe.id, name, params, options, model });
@@ -555,6 +582,28 @@ export default function RecipesPage() {
       setSelected(null);
     } catch (e) {
       setBlockedDeploy(null);
+      setAlertModal({ title: t("common.error"), message: e instanceof Error ? e.message : t("recipes.deployFailed") });
+    }
+  };
+
+  const handleDeployDespiteMemory = async () => {
+    if (!memoryFitDeploy) return;
+    const { recipeId, name, params, options } = memoryFitDeploy;
+    try {
+      await createDeployment({
+        recipe_id: recipeId,
+        name,
+        params,
+        nodes: options?.nodes?.length ? options.nodes : undefined,
+        engine: options?.engine,
+        model: options?.model,
+        extra_args: options?.extra_args?.length ? options.extra_args : undefined,
+        skip_memory_fit: true,
+      });
+      setMemoryFitDeploy(null);
+      setSelected(null);
+    } catch (e) {
+      setMemoryFitDeploy(null);
       setAlertModal({ title: t("common.error"), message: e instanceof Error ? e.message : t("recipes.deployFailed") });
     }
   };
@@ -933,6 +982,32 @@ export default function RecipesPage() {
             }
           >
             <PreflightPanel report={blockedDeploy.preflight} />
+          </Modal>
+        </div>
+      )}
+
+      {memoryFitDeploy && (
+        <div data-testid="memory-fit-modal">
+          <Modal
+            open
+            size="md"
+            onClose={() => setMemoryFitDeploy(null)}
+            title={t("recipes.memoryFitTitle")}
+            actions={
+              <>
+                <Button size="sm" onClick={() => setMemoryFitDeploy(null)}>
+                  {t("common.cancel")}
+                </Button>
+                <Button size="sm" variant="danger" onClick={handleDeployDespiteMemory}>
+                  {t("recipes.deployAnyway")}
+                </Button>
+              </>
+            }
+          >
+            <div className="space-y-3 text-[14px]">
+              <p>{t("recipes.memoryFitBody", { name: memoryFitDeploy.name, reason: memoryFitDeploy.reason })}</p>
+              <p className="text-muted">{t("recipes.memoryFitRisk")}</p>
+            </div>
           </Modal>
         </div>
       )}

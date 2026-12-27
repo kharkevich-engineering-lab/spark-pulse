@@ -139,12 +139,15 @@ class TestAWeightsOnlyOverflowIsRefused:
         assert [r.status_code for r in answers] == [400, 400, 400], [
             r.text for r in answers
         ]
-        details = {r.json()["detail"] for r in answers}
-        assert len(details) == 1
-        (detail,) = details
-        assert "will not fit here by memory" in detail
-        assert "62 GB" in detail and "18 GB" in detail
-        assert "skip_memory_fit" in detail
+        plan, preflight, create = (r.json()["detail"] for r in answers)
+        # One sentence in all three; the create carries the figures apart too,
+        # for the dialog that offers "Deploy anyway".
+        assert plan == preflight == create["message"]
+        assert "will not fit here by memory" in plan
+        assert "62 GB" in plan and "18 GB" in plan
+        assert "skip_memory_fit" in plan
+        assert "62 GB" in create["memory_fit"]["reason"]
+        assert "skip_memory_fit" not in create["memory_fit"]["reason"]
 
     def test_it_is_refused_with_a_model_that_is_not_downloaded_too(
         self, client, monkeypatch

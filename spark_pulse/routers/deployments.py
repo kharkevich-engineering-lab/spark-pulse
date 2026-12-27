@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from spark_pulse import tools
 from spark_pulse.tools.native_runtime import MissingModelError, NativeRuntimeError
+from spark_pulse.tools.runtime_errors import MemoryFitError
 
 logger = logging.getLogger(__name__)
 
@@ -193,6 +194,13 @@ def create_deployment(req: dict):
                     "name": name,
                 },
             },
+        ) from exc
+    except MemoryFitError as exc:
+        # Structured for the same reason: the dialog offers "Deploy anyway"
+        # and shows the figures in its own words.
+        raise HTTPException(
+            status_code=400,
+            detail={"message": str(exc), "memory_fit": {"reason": exc.reason}},
         ) from exc
     except NativeRuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

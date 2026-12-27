@@ -733,7 +733,11 @@ def select_weights(
             if m and m.group("ext") == ext:
                 families[m.group("stem")] = families.get(m.group("stem"), 0) + size
         if families:
-            family = "model" if "model" in families else max(families, key=families.get)
+            family = (
+                "model"
+                if "model" in families
+                else max(families, key=lambda k: families[k])
+            )
             if len(families) > 1 and family != "model":
                 # Two unrelated sets and no ``model``: not the engine's to guess.
                 top = sorted(families.values(), reverse=True)
