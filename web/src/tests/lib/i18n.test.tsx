@@ -58,7 +58,6 @@ describe("the dictionaries", () => {
     // The accelerator, written the same in French.
     "nodeRole.gpu",
     // A product's name.
-    "mcp.claudeCode",
     // The Library's two sections and a held item's state: Catalogue, Sources
     // and Local are the same words in French.
     // "Questions / min" is written the same in French.
@@ -126,24 +125,18 @@ describe("the dictionaries", () => {
     "deployOptions.port",
     // "Secrets", "Mods", "Ethernet", "InfiniBand" and "mode 600" carry over
     // into French unchanged.
-    "settings.tabSecrets",
-    "settings.secrets",
-    "settings.mods",
     "settings.ethernet",
     "settings.infiniband",
-    "settings.mode600",
     // "Source", "Actions" and "Transport" carry over; the rest are product
     // names and literal examples.
     "models.source",
     "models.colActions",
-    "mcp.transport",
     "oci.url",
     // "Menu" and "Cache" are the same word in both languages, and the page
     // title is that word with a full stop.
     "a11y.menu",
     "library.caches",
     // The Settings tab that carries the initialism, same word in both.
-    "settingsPage.tabMcp",
     // "version" is the same word in French, singular and plural.
     "registry.versionCount.one",
     "registry.versionCount.other",
