@@ -109,8 +109,47 @@ pub(crate) fn run_bounded(
 /// What a bounded child said, whatever its exit status.
 pub(crate) struct Captured {
     pub success: bool,
+    /// How it ended, for a message: `exit status 3`, `signal 11`.
+    pub ended: String,
     pub stdout: String,
     pub stderr: String,
+    /// The child ended but a descendant kept its output open past the grace
+    /// wait, so `stdout` and `stderr` are what arrived, not all of it. An empty
+    /// string here is unknown, not "said nothing".
+    pub truncated: bool,
+}
+
+/// How a child ended, in words: the exit code, or the signal that killed it
+/// (which has no code, and is what a crash or an out-of-memory kill looks like).
+pub(crate) fn describe_status(status: &std::process::ExitStatus) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    match (status.code(), status.signal()) {
+        (Some(code), _) => format!("exit status {code}"),
+        (None, Some(signal)) => format!("killed by signal {signal}"),
+        _ => "ended abnormally".to_string(),
+    }
+}
+
+impl Captured {
+    /// What the child printed, or why that is not known.
+    pub fn stdout_known(&self, label: &str) -> Result<&str, String> {
+        if self.truncated {
+            Err(format!(
+                "{label}: its output was cut short, so it is unknown"
+            ))
+        } else {
+            Ok(&self.stdout)
+        }
+    }
+
+    /// What it said on stderr, saying so when that was cut short.
+    pub fn stderr_note(&self) -> String {
+        if self.truncated {
+            format!("{} (output cut short)", self.stderr.trim())
+        } else {
+            self.stderr.trim().to_string()
+        }
+    }
 }
 
 /// [`run_bounded`] with the named variables and nothing else in the
@@ -122,15 +161,11 @@ pub(crate) fn run_bounded_env(
     vars: &[(&str, &str)],
 ) -> Result<String, String> {
     let out = run_captured(program, args, limit, vars)?;
+    let label = format!("{} {}", program.display(), args.join(" "));
     if out.success {
-        Ok(out.stdout.trim().to_string())
+        Ok(out.stdout_known(&label)?.trim().to_string())
     } else {
-        Err(format!(
-            "{} {} failed: {}",
-            program.display(),
-            args.join(" "),
-            out.stderr.trim()
-        ))
+        Err(format!("{label} failed: {}", out.stderr_note()))
     }
 }
 
@@ -202,10 +237,14 @@ pub(crate) fn spawn_within(
         }
     };
     let grace = Duration::from_secs(1);
+    let stdout = out.recv_timeout(grace);
+    let stderr = err.recv_timeout(grace);
     Ok(Captured {
         success: status.success(),
-        stdout: out.recv_timeout(grace).unwrap_or_default(),
-        stderr: err.recv_timeout(grace).unwrap_or_default(),
+        ended: describe_status(&status),
+        truncated: stdout.is_err() || stderr.is_err(),
+        stdout: stdout.unwrap_or_default(),
+        stderr: stderr.unwrap_or_default(),
     })
 }
 
@@ -943,6 +982,48 @@ mod tests {
         assert!(err.contains("did not finish"), "{err}");
         assert!(spent.contains("time ran out"), "{spent}");
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_child_killed_by_a_signal_says_which() {
+        let out = run_captured(
+            Path::new("/bin/sh"),
+            &["-c", "kill -SEGV $$"],
+            Duration::from_secs(5),
+            &[],
+        )
+        .unwrap();
+        assert!(!out.success);
+        assert_eq!(out.ended, "killed by signal 11");
+        let out = run_captured(
+            Path::new("/bin/sh"),
+            &["-c", "exit 3"],
+            Duration::from_secs(5),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(out.ended, "exit status 3");
+    }
+
+    #[test]
+    fn output_held_open_by_a_descendant_is_flagged_not_read_as_empty() {
+        // The child ends at once; a background sleeper keeps the pipe open.
+        let out = run_captured(
+            Path::new("/bin/sh"),
+            &["-c", "sleep 5 & echo hi"],
+            Duration::from_secs(5),
+            &[],
+        )
+        .unwrap();
+        assert!(out.success && out.truncated);
+        assert!(out.stdout_known("x").is_err());
+        let error = run_bounded(
+            Path::new("/bin/sh"),
+            &["-c", "sleep 5 & echo hi"],
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(error.contains("cut short"), "{error}");
     }
 
     #[test]

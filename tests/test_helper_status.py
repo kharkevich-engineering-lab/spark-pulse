@@ -590,3 +590,13 @@ def test_a_mac_runs_the_actions_unit_and_no_other():
     # Unreadable, it is still the one unit, unknown with the reason.
     unknown = helper.unreadable(NodeUnreachable("n1"), ("ACTIONS",))
     assert [(u.unit, u.state) for u in unknown.units] == [("ACTIONS", "UNKNOWN")]
+
+
+def test_a_request_waits_for_its_own_actions_declared_time_not_the_slowest():
+    short = helper.invoke_timeout(helper_pb2.EnableLinger())
+    slow = helper.invoke_timeout(helper_pb2.SetKernelCmdlineSnippet())
+    assert short == 20 + helper.AGENT_READ_MARGIN + helper.INVOKE_SLACK
+    assert slow == 160 + helper.AGENT_READ_MARGIN + helper.INVOKE_SLACK
+    assert short < slow <= helper.INVOKE_TIMEOUT
+    # Plumbing declares none: it waits the longest.
+    assert helper.invoke_timeout(helper_pb2.Hello()) == helper.INVOKE_TIMEOUT

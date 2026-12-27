@@ -311,6 +311,23 @@ pub fn status(paths: &Paths) -> HelperStatus {
     }
 }
 
+/// Whether this request may change the node: anything but the protocol's own
+/// reads. One that does not decode is treated as if it does.
+fn changes_something(request: &[u8]) -> bool {
+    use hp::helper_request::Action;
+    !matches!(
+        hp::HelperRequest::decode(request)
+            .ok()
+            .and_then(|r| r.action),
+        Some(
+            Action::Hello(_)
+                | Action::Ping(_)
+                | Action::PollEvents(_)
+                | Action::ReadStallSummaries(_)
+        )
+    )
+}
+
 /// Relay one encoded request to `req.unit`'s socket; the encoded reply back.
 pub fn invoke(paths: &Paths, req: &InvokeHelper) -> Result<HelperAnswer, OpError> {
     let unit = hp::Unit::try_from(req.unit).unwrap_or(hp::Unit::Unspecified);
@@ -330,7 +347,7 @@ pub fn invoke(paths: &Paths, req: &InvokeHelper) -> Result<HelperAnswer, OpError
             ),
         ));
     }
-    let read = client::read_timeout();
+    let read = client::read_timeout_for(&req.request);
     let unavailable = |e: &std::io::Error| {
         let why = classify(e, socket, &paths.binary);
         OpError::new(
@@ -338,25 +355,41 @@ pub fn invoke(paths: &Paths, req: &InvokeHelper) -> Result<HelperAnswer, OpError
             format!("{}: {}", why.state.as_str_name(), why.detail),
         )
     };
-    match relay(socket, &req.request, read) {
-        Relay::Reply(reply) => Ok(HelperAnswer { reply }),
-        // The helper hung up after the request was written. Told apart by a
-        // Hello: a helper that refuses this user hangs up on that too and
-        // never read the request (not acted on); one that answers it is alive
-        // and dropped this connection, so the action may have run.
-        Relay::Closed => match relay(socket, &hello_bytes(), HELLO_TIMEOUT) {
-            Relay::Closed => Err(OpError::new(
+    // A `Hello` first, on its own connection, **before** a request that changes
+    // something is sent (a read, or a Hello itself, has nothing at stake).
+    // What it answers is the only thing that can say a refusal is a refusal: a
+    // helper that hangs up on a Hello never read anything, so nothing sent
+    // after is at stake. A hang-up *after* the request was written is the same
+    // for a crashed unit and for a connection cap, and is unknown.
+    match if changes_something(&req.request) {
+        relay(socket, &hello_bytes(), HELLO_TIMEOUT)
+    } else {
+        Relay::Reply(Vec::new())
+    } {
+        Relay::Reply(_) => {}
+        Relay::Closed => {
+            return Err(OpError::new(
                 UNAVAILABLE,
                 "REFUSED: the helper closed the connection without a reply: this agent's user is not the one it serves",
-            )),
-            _ => Err(OpError::new(
-                TIMEOUT,
-                format!(
-                    "the {} unit closed the connection without a reply; the request may have been carried out, so the outcome is unknown",
-                    unit.as_str_name(),
-                ),
-            )),
-        },
+            ))
+        }
+        Relay::Read(e) if e.kind() == ErrorKind::InvalidData => {
+            return Err(OpError::new(PROTOCOL, format!("INCOMPATIBLE: {e}")))
+        }
+        // Not answering a Hello: nothing of the request was sent.
+        Relay::Connect(e) | Relay::Write(e) | Relay::Read(e) => return Err(unavailable(&e)),
+    }
+    match relay(socket, &req.request, read) {
+        Relay::Reply(reply) => Ok(HelperAnswer { reply }),
+        // Hung up after the request was written, after a Hello was answered:
+        // the unit may have been mid-request, so the outcome is unknown.
+        Relay::Closed => Err(OpError::new(
+            TIMEOUT,
+            format!(
+                "the {} unit closed the connection without a reply; the request may have been carried out, so the outcome is unknown",
+                unit.as_str_name(),
+            ),
+        )),
         // Nothing was sent: the unit is unavailable, the request not acted on.
         Relay::Connect(e) | Relay::Write(e) => Err(unavailable(&e)),
         Relay::Read(e) if e.kind() == ErrorKind::InvalidData => {
@@ -515,8 +548,8 @@ mod tests {
         Close,
         /// Read the request, then never answer.
         Silence,
-        /// Close the first connection, answer every later one with this frame.
-        CloseOnce(Vec<u8>),
+        /// Answer the first connection with this frame, close every later one.
+        CloseAfterHello(Vec<u8>),
         /// Send a length prefix over the limit.
         Oversize,
     }
@@ -535,11 +568,11 @@ mod tests {
                 requests.lock().unwrap().push(body);
                 seen += 1;
                 match &behaviour {
-                    Behaviour::CloseOnce(reply) if seen > 1 => {
+                    Behaviour::CloseAfterHello(reply) if seen == 1 => {
                         let _ = stream.write_all(&(reply.len() as u32).to_be_bytes());
                         let _ = stream.write_all(reply);
                     }
-                    Behaviour::CloseOnce(_) => {}
+                    Behaviour::CloseAfterHello(_) => {}
                     Behaviour::Reply(reply) => {
                         let _ = stream.write_all(&(reply.len() as u32).to_be_bytes());
                         let _ = stream.write_all(reply);
@@ -606,6 +639,17 @@ mod tests {
 
     fn state_of(status: &UnitStatus) -> State {
         State::try_from(status.state).unwrap()
+    }
+
+    /// A request that changes something, so `invoke` asks a Hello first.
+    fn action_bytes() -> Vec<u8> {
+        hp::HelperRequest {
+            id: 3,
+            action: Some(hp::helper_request::Action::EnableLinger(
+                hp::EnableLinger::default(),
+            )),
+        }
+        .encode_to_vec()
     }
 
     fn invoke_of(unit: hp::Unit, request: Vec<u8>) -> InvokeHelper {
@@ -685,10 +729,13 @@ mod tests {
         // may have been mid-request, so the outcome is unknown, not "not acted on".
         f.listen(
             hp::Unit::Actions,
-            Behaviour::CloseOnce(hello_reply(hp::Unit::Actions, PROTOCOL_VERSION)),
+            Behaviour::CloseAfterHello(hello_reply(hp::Unit::Actions, PROTOCOL_VERSION)),
         );
-        let closed = invoke(&f.paths, &invoke_of(hp::Unit::Actions, hello_bytes())).unwrap_err();
+        let closed = invoke(&f.paths, &invoke_of(hp::Unit::Actions, action_bytes())).unwrap_err();
         assert_eq!(closed.kind, TIMEOUT);
+        // The Hello was answered, the request itself was written and the unit
+        // hung up: a refusal cannot be told from a crash, so it is unknown.
+        assert_eq!(f.requests.lock().unwrap().len(), 2);
         assert!(!is_unavailable(&closed.kind), "{closed:?}");
         assert!(!never_reached(&closed), "{closed:?}");
         // The kinds that say the outcome is unknown are never proof.
@@ -702,9 +749,12 @@ mod tests {
         let f = fixture();
         f.listen(hp::Unit::Serve, Behaviour::Close);
         assert_eq!(state_of(&probe(&f.paths, hp::Unit::Serve)), State::Refused);
-        let error = invoke(&f.paths, &invoke_of(hp::Unit::Serve, hello_bytes())).unwrap_err();
+        let before = f.requests.lock().unwrap().len();
+        let error = invoke(&f.paths, &invoke_of(hp::Unit::Serve, action_bytes())).unwrap_err();
         assert_eq!(error.kind, UNAVAILABLE);
         assert!(error.message.starts_with("REFUSED: "), "{}", error.message);
+        // The request itself was never sent: only the Hello arrived.
+        assert_eq!(f.requests.lock().unwrap().len(), before + 1);
     }
 
     #[test]

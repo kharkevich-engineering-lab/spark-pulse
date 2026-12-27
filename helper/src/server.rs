@@ -234,7 +234,8 @@ pub fn reply_failure(id: u64, kind: FailureKind, detail: impl Into<String>) -> H
 /// mount namespace. Waits for in-flight actions (up to the longest action
 /// timeout, so a stuck one cannot keep a stale process forever) rather than
 /// cutting them off.
-fn exit_when_idle(actions: Arc<AtomicUsize>) {
+fn exit_when_idle(actions: Arc<AtomicUsize>, draining: Arc<std::sync::atomic::AtomicBool>) {
+    draining.store(true, Ordering::SeqCst);
     crate::vital(move || {
         std::thread::sleep(Duration::from_millis(500));
         wait_idle(&actions, 0, idle_cap());
@@ -649,9 +650,24 @@ impl Server {
         if let Err(reason) = (registered.available)(&self.env) {
             return reply_failure(id, FailureKind::Unsupported, reason);
         }
+        let restarting = || {
+            reply_failure(
+                id,
+                FailureKind::Refused,
+                "the helper is restarting onto a new build and takes no new action; ask again in a few seconds",
+            )
+        };
+        if self.env.draining.load(Ordering::SeqCst) {
+            return restarting();
+        }
         let Some(slot) = Slot::take(actions, MAX_ACTIONS) else {
             return reply_failure(id, FailureKind::Refused, "the helper is busy");
         };
+        // Again, now that the slot is held: a restart that began between the
+        // check and the slot is waiting for the count this action just raised.
+        if self.env.draining.load(Ordering::SeqCst) {
+            return restarting();
+        }
         let timeout = registered.timeout;
         let (tx, rx) = mpsc::channel();
         // Not a bare copy: a later action with a heap field must still compile.
@@ -681,7 +697,7 @@ impl Server {
         });
         let received = rx.recv_timeout(timeout);
         if restart.load(std::sync::atomic::Ordering::SeqCst) {
-            exit_when_idle(counter);
+            exit_when_idle(counter, self.env.draining.clone());
         }
         match received {
             Ok(Some(Ok(outcome))) => HelperReply {

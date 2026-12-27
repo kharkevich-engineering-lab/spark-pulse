@@ -158,6 +158,10 @@ pub struct Env {
     /// every request (the server hands each action a clone of the `Env`), so a
     /// restart can wait for the others to end instead of cutting them off.
     pub in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Set once this process is on its way out (a restart is scheduled): no new
+    /// action is admitted, so the wait for those in flight ends. Shared like
+    /// `in_flight`, and never reset.
+    pub draining: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for Env {
@@ -189,6 +193,7 @@ impl Default for Env {
             cancelled: Default::default(),
             restart: Default::default(),
             in_flight: Default::default(),
+            draining: Default::default(),
         }
     }
 }
@@ -1015,7 +1020,7 @@ impl Action for UpdateHelper {
         let done = crate::update::apply(&env.update)?;
         let restarting = env.update.restart && (done.changed || done.restart_needed);
         if restarting {
-            crate::update::schedule_restart(env.in_flight.clone());
+            crate::update::schedule_restart(env.in_flight.clone(), env.draining.clone());
         }
         Ok(proto::HelperUpdated {
             version: done.version,

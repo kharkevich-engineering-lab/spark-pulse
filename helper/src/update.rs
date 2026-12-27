@@ -141,6 +141,9 @@ fn service_is_active(service: &str) -> Option<bool> {
         &[],
     )
     .ok()?;
+    if out.truncated {
+        return None;
+    }
     match out.stdout.trim() {
         "active" => Some(true),
         // Only `inactive` is idle. `failed`, `activating` and `deactivating`
@@ -257,7 +260,7 @@ fn run_version(binary: &[u8], _dir: &Path) -> Result<String, Failure> {
         if !out.success {
             return Err(refused(
                 "staged helper does not run",
-                format!("`--version` failed: {}", out.stderr.trim()),
+                format!("`--version` failed ({}): {}", out.ended, out.stderr_note()),
             ));
         }
         Ok(out.stdout)
@@ -278,7 +281,7 @@ fn run_version(binary: &[u8], dir: &Path) -> Result<String, Failure> {
     if !out.success {
         return Err(refused(
             "staged helper does not run",
-            format!("`--version` failed: {}", out.stderr.trim()),
+            format!("`--version` failed ({}): {}", out.ended, out.stderr_note()),
         ));
     }
     Ok(out.stdout)
@@ -902,7 +905,15 @@ fn prune(dir: &Path, keep: &str, previous: Option<&str>) {
 ///
 /// `in_flight` is this process's running actions: the restart waits for every
 /// other one to end (up to the longest action timeout) before it begins.
-pub fn schedule_restart(in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+///
+/// From the moment this is called no new action is admitted (`draining`): the
+/// caller is told the helper is restarting and may ask again, so the wait is
+/// for a fixed set of actions and ends.
+pub fn schedule_restart(
+    in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    draining: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    draining.store(true, std::sync::atomic::Ordering::SeqCst);
     crate::vital(move || {
         std::thread::sleep(Duration::from_millis(1000));
         // The update's own action still holds a slot until its thread ends.

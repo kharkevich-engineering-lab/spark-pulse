@@ -84,7 +84,7 @@ fn docker_unit_down(env: &Env) -> bool {
         SYSTEMCTL_LIMIT,
         &[],
     ) {
-        Ok(out) => matches!(out.stdout.trim(), "inactive" | "failed"),
+        Ok(out) => !out.truncated && matches!(out.stdout.trim(), "inactive" | "failed"),
         Err(_) => false,
     }
 }
@@ -205,14 +205,11 @@ const SYSTEMCTL_LIMIT: Duration = Duration::from_secs(20);
 pub(crate) fn systemctl(env: &Env, args: &[&str]) -> Result<String, String> {
     let output = run_captured(&env.systemctl, args, SYSTEMCTL_LIMIT, &[])
         .map_err(|e| format!("systemctl {}: {e}", args.join(" ")))?;
+    let label = format!("systemctl {}", args.join(" "));
     if output.success {
-        Ok(output.stdout.trim().to_string())
+        Ok(output.stdout_known(&label)?.trim().to_string())
     } else {
-        Err(format!(
-            "systemctl {} failed: {}",
-            args.join(" "),
-            output.stderr.trim()
-        ))
+        Err(format!("{label} failed: {}", output.stderr_note()))
     }
 }
 
@@ -239,31 +236,82 @@ fn unit_activity(env: &Env, unit: &str) -> Result<(String, String), String> {
     Ok((field("ActiveState"), field("ActiveEnterTimestampMonotonic")))
 }
 
+/// What the poll of a restarting unit has seen. The restart is queued, so the
+/// first reads can still be the state from before the job ran: a unit is only
+/// "back" or "failed" once it has been seen to move.
+struct Watch {
+    /// `ActiveState` and activity time read before the restart was queued.
+    /// `None` when that read failed: unknown, and never "unchanged".
+    before: Option<(String, String)>,
+    /// The first read after queueing, the baseline when `before` is unknown.
+    first: Option<(String, String)>,
+    /// A state other than the one the unit started from was seen.
+    left: bool,
+}
+
+impl Watch {
+    fn new(before: Option<(String, String)>) -> Self {
+        Watch {
+            before,
+            first: None,
+            left: false,
+        }
+    }
+
+    /// `Some` when the outcome is settled.
+    fn observe(&mut self, state: &str, since: &str) -> Option<Result<(), String>> {
+        if self.first.is_none() {
+            self.first = Some((state.to_string(), since.to_string()));
+        }
+        let (from, from_since) = self
+            .before
+            .as_ref()
+            .or(self.first.as_ref())
+            .map(|b| (b.0.clone(), b.1.clone()))
+            .unwrap_or_default();
+        if state != from {
+            self.left = true;
+        }
+        match state {
+            // Active again: it was seen to stop, or it became active at
+            // another time than before. The same state at the same time is the
+            // unit as it was before the job ran.
+            "active" if self.left || since != from_since => Some(Ok(())),
+            // Failed: not the failure from before the restart, which is only
+            // told apart by the unit having left it and come back.
+            "failed" if from != "failed" || self.left && self.came_back_to_failed() => {
+                Some(Err(format!("{DOCKER_UNIT} failed to start")))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `failed` now is a new failure: a different state was seen since
+    /// the one the poll began in (`left` is set by any such state, and `failed`
+    /// arriving after it is the unit failing again).
+    fn came_back_to_failed(&self) -> bool {
+        self.left
+    }
+}
+
 /// Queue the restart of Docker (`--no-block`, so systemd's own start timeout is
-/// not ours) and poll until the unit is active again, a failed one or the wait
-/// ends. "Again" is a new `ActiveEnterTimestampMonotonic`, so the instant
-/// before the stop runs does not read as done.
+/// not ours) and poll until the unit is active again, has failed again, or the
+/// wait ends.
 pub(crate) fn restart_docker(env: &Env) -> Result<(), String> {
-    let before = unit_activity(env, DOCKER_UNIT).ok();
+    let mut watch = Watch::new(unit_activity(env, DOCKER_UNIT).ok());
     systemctl(env, &["restart", "--no-block", DOCKER_UNIT])?;
     let started = std::time::Instant::now();
     let wait = crate::budget::clamp(DOCKER_UP_WAIT);
     loop {
         std::thread::sleep(Duration::from_millis(250));
-        match unit_activity(env, DOCKER_UNIT) {
-            Ok((state, since))
-                if state == "active" && Some(&since) != before.as_ref().map(|b| &b.1) =>
-            {
-                return Ok(())
+        if let Ok((state, since)) = unit_activity(env, DOCKER_UNIT) {
+            if let Some(done) = watch.observe(&state, &since) {
+                return done;
             }
-            Ok((state, _)) if state == "failed" => {
-                return Err(format!("{DOCKER_UNIT} failed to start"))
-            }
-            _ => {}
         }
         if started.elapsed() >= wait {
             return Err(format!(
-                "{DOCKER_UNIT} was not active again after {}s; the restart is still queued",
+                "{DOCKER_UNIT} was not seen active again after {}s; the restart may still be queued",
                 wait.as_secs()
             ));
         }
@@ -728,6 +776,46 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_state_from_before_the_restart_ran_is_not_the_restarts_failure() {
+        let mut w = Watch::new(Some(("failed".into(), "5".into())));
+        assert_eq!(w.observe("failed", "5"), None);
+        assert_eq!(w.observe("activating", "5"), None);
+        assert_eq!(w.observe("active", "9"), Some(Ok(())));
+        // Failing again after it was seen to leave is a failure.
+        let mut w = Watch::new(Some(("failed".into(), "5".into())));
+        assert_eq!(w.observe("failed", "5"), None);
+        assert_eq!(w.observe("activating", "5"), None);
+        assert!(matches!(w.observe("failed", "5"), Some(Err(_))));
+        // A unit that was running and now reads failed has failed.
+        let mut w = Watch::new(Some(("active".into(), "5".into())));
+        assert!(matches!(w.observe("failed", "5"), Some(Err(_))));
+    }
+
+    #[test]
+    fn the_unit_as_it_was_before_the_job_ran_is_not_a_restart() {
+        let mut w = Watch::new(Some(("active".into(), "5".into())));
+        assert_eq!(w.observe("active", "5"), None);
+        assert_eq!(w.observe("deactivating", "5"), None);
+        assert_eq!(w.observe("active", "8"), Some(Ok(())));
+    }
+
+    #[test]
+    fn an_unknown_before_is_never_counted_as_unchanged_or_as_a_restart() {
+        // The first read is the baseline: active again at the same time proves nothing.
+        let mut w = Watch::new(None);
+        assert_eq!(w.observe("active", "5"), None);
+        assert_eq!(w.observe("active", "5"), None);
+        assert_eq!(w.observe("active", "9"), Some(Ok(())));
+        let mut w = Watch::new(None);
+        assert_eq!(w.observe("active", "5"), None);
+        assert_eq!(w.observe("activating", "5"), None);
+        assert_eq!(w.observe("active", "5"), Some(Ok(())));
+        // A failed first read is not final until the unit is seen to move.
+        let mut w = Watch::new(None);
+        assert_eq!(w.observe("failed", "0"), None);
+    }
+
+    #[test]
     fn a_restart_that_never_comes_back_is_a_failure_within_the_actions_time() {
         let dir = tempfile::tempdir().unwrap();
         let mut env = env_in(dir.path());
@@ -743,7 +831,7 @@ mod tests {
         crate::budget::start(Duration::from_secs(2));
         let started = std::time::Instant::now();
         let err = RestartDocker::run(&proto::RestartDocker { force: false }, &env).unwrap_err();
-        assert!(err.detail.contains("not active again"), "{err:?}");
+        assert!(err.detail.contains("not seen active again"), "{err:?}");
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 

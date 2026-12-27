@@ -45,6 +45,7 @@ __all__ = [
     "HelperRefused",
     "HelperUnavailable",
     "INVOKE_TIMEOUT",
+    "invoke_timeout",
     "STATES",
     "UNITS",
     "UnitReading",
@@ -78,6 +79,21 @@ INVOKE_SLACK = 25
 INVOKE_TIMEOUT = float(
     helper_registry.longest_timeout() + AGENT_READ_MARGIN + INVOKE_SLACK
 )
+
+
+def invoke_timeout(request: Any) -> float:
+    """The wait for one relayed request: its own action's declared
+    ``timeout_seconds`` plus what the agent and this side add, so a short
+    action that hangs is not waited on for as long as the slowest. An action
+    with no declared time (``Hello``, ``Ping``) waits the longest."""
+    name = type(request).DESCRIPTOR.name
+    declared = next(
+        (a.timeout_seconds for a in helper_registry.actions() if a.name == name), 0
+    )
+    if not declared:
+        return INVOKE_TIMEOUT
+    return float(declared + AGENT_READ_MARGIN + INVOKE_SLACK)
+
 
 #: What an agent older than the helper ops answers to one of them.
 _NO_OP = "command carries no op"
@@ -384,7 +400,7 @@ def invoke(
     unit, body = _prepare(request, unit)
     try:
         answer = _service(node, services).invoke_helper(
-            helper_pb2.Unit.Value(unit), body, INVOKE_TIMEOUT
+            helper_pb2.Unit.Value(unit), body, invoke_timeout(request)
         )
     except (NodeUnreachable, NodeOperationError) as exc:
         translated = _translate(exc, unit)
@@ -401,7 +417,7 @@ async def ainvoke(ops: Any, request: Any, *, unit: str | None = None) -> Any:
     unit, body = _prepare(request, unit)
     try:
         answer = await ops.invoke_helper(
-            helper_pb2.Unit.Value(unit), body, INVOKE_TIMEOUT
+            helper_pb2.Unit.Value(unit), body, invoke_timeout(request)
         )
     except (NodeUnreachable, NodeOperationError) as exc:
         translated = _translate(exc, unit)

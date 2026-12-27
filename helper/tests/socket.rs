@@ -752,3 +752,54 @@ fn a_probe_that_does_not_apply_is_absent_from_hello_not_listed_as_a_fault() {
     };
     assert!(h.unavailable.iter().any(|u| u.capability == "ebpf.oom"));
 }
+
+#[test]
+fn a_helper_that_is_restarting_takes_no_new_action_but_still_answers_reads() {
+    let gid = spark_pulse_helper::server::primary_gid(me()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let vm = tempfile::tempdir().unwrap();
+    for knob in ["drop_caches", "compact_memory"] {
+        std::fs::write(vm.path().join(knob), "").unwrap();
+    }
+    let env = Env {
+        vm_dir: vm.path().to_path_buf(),
+        ..Env::default()
+    };
+    let draining = env.draining.clone();
+    let server = Server::bind_with_group(Unit::Actions, dir.path(), me(), gid, env).unwrap();
+    let socket = server.socket_path().unwrap().to_path_buf();
+    std::thread::spawn(move || server.run());
+    let write = || {
+        call(
+            &socket,
+            &request(Action::WriteKernelKnobs(WriteKernelKnobs {
+                drop_caches: 3,
+                compact_memory: false,
+            })),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    assert!(matches!(write().outcome, Some(Outcome::Knobs(_))));
+    draining.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(failure_kind(write()), FailureKind::Refused);
+    // A Hello is not an action: the client's probe still gets its answer.
+    let hello = call(&socket, &request(Action::Hello(Hello {})))
+        .unwrap()
+        .unwrap();
+    assert!(matches!(hello.outcome, Some(Outcome::Hello(_))));
+}
+
+#[test]
+fn a_request_waits_for_its_own_actions_time_and_plumbing_for_the_longest() {
+    use spark_pulse_helper::client::{read_timeout, read_timeout_for};
+    let encode = |a| request(a).encode_to_vec();
+    let linger = read_timeout_for(&encode(Action::EnableLinger(Default::default())));
+    let kernel = read_timeout_for(&encode(Action::SetKernelCmdlineSnippet(Default::default())));
+    assert!(linger < kernel && kernel <= read_timeout());
+    assert_eq!(
+        read_timeout_for(&encode(Action::Hello(Hello {}))),
+        read_timeout()
+    );
+    assert_eq!(read_timeout_for(b"\xff\xff"), read_timeout());
+}
