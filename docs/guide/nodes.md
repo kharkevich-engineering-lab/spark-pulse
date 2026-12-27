@@ -54,7 +54,7 @@ Every agent reports its version and the SHA-256 of its binary. The list says **u
 
 - **Automatic updates** are on by default (**Settings → Nodes → Update agents automatically**, `agent_auto_update`). The control plane pushes its bundle over the agent's own stream to any connected peer that differs. No SSH is involved.
 - **Update** on a peer, or `POST /api/nodes/{id}/update`, does it by hand and also updates the helper.
-- The control node's agent is the one in the package. `pip install --upgrade spark-pulse` and a service restart move it.
+- The control node's agent is the one in the package. `uv tool upgrade spark-pulse` and a service restart move it.
 
 An agent that cannot connect after an update returns to the version it had. The node's agent status (`rolled_back` in `GET /api/nodes`) then reads `needs a look: agent <version> was rolled back on this node`, and the control plane does not push that build again. A different release, or **Update** pressed by hand, tries it again. If an agent is too old to update over its stream, reinstall it from the browser. [Upgrades](upgrades.md) has the order of an upgrade.
 

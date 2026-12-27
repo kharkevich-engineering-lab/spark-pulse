@@ -123,7 +123,7 @@ Five seconds after, the clocks fall back. The driver is the cause, not Spark Pul
 
 ## A benchmark or the Playground fails
 
-**`llama-benchy is not installed on the control plane. Install it: <python> -m pip install 'spark-pulse[benchmarking]'`** (503). Run the command it prints, with that interpreter. Only a chat benchmark needs the tool.
+**`llama-benchy is not installed on the control plane`** (503). The message ends with the command to run. For an install made with uv it is `uv tool install 'spark-pulse[benchmarking]'`; a new `uv tool install` replaces the extras, so name every extra you use, for example `'spark-pulse[benchmarking,postgres]'`. For a pip install it names the interpreter. Only a chat benchmark needs the tool.
 
 **`benchmarking is disabled; turn it on in Settings → General`** and **`the playground is disabled; turn it on in Settings → General`** (409). Turn the feature on.
 

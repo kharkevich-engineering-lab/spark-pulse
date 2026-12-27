@@ -7,7 +7,7 @@ Several control planes on one PostgreSQL database, one of them leading. [Topolog
 
 ## What you need
 
-- **PostgreSQL**, reachable from every replica. SQLite is one replica only: a second process on the same file is refused, and a SQLite file on shared storage is never supported. Install the driver on each replica with `pip install 'spark-pulse[postgres]'`.
+- **PostgreSQL**, reachable from every replica. SQLite is one replica only: a second process on the same file is refused, and a SQLite file on shared storage is never supported. Install the driver on each replica with `uv tool install 'spark-pulse[postgres]'`.
 - **A cluster key**, one file given to every replica.
 - **TLS in front.** Each replica advertises an `https://` address that the other replicas and the agents reach it at. You terminate TLS; Spark Pulse does not.
 - **No agent on a replica.** A replica runs `control_plane.agent: off`. A GPU machine that shares a replica's host runs a normal agent and [joins](joining.md).
@@ -57,7 +57,7 @@ To see who leads, `GET /health` on a replica answers `{"role": "leader"}` or `"s
 
 A single control plane moves to HA with its history. Nothing about the nodes changes: the ledger, the run history, benchmarks, recipe customisations and OAuth grants all move, so no node joins again.
 
-1. Create an empty PostgreSQL database and install the driver: `pip install 'spark-pulse[postgres]'`.
+1. Create an empty PostgreSQL database and install the driver: `uv tool install 'spark-pulse[postgres]'`. A new `uv tool install` replaces the extras, so add `benchmarking` if you use the benchmark tool: `'spark-pulse[benchmarking,postgres]'`.
 2. Stop the control plane (`spark-pulse stop-service`). A write after the copy is not in the copy.
 3. Copy the database. On the machine that holds the SQLite file:
 

@@ -10,13 +10,21 @@ Back up first ([Backups and restore](backups.md)). A database moved to a newer s
 ## The control plane
 
 ```bash
-source ~/spark-pulse/bin/activate   # where you installed it
-pip install --upgrade spark-pulse
+uv tool upgrade spark-pulse     # keeps the extras
 spark-pulse stop-service
 spark-pulse start-service
 ```
 
+For an install made with pip in a virtual environment, use `<venv>/bin/pip install --upgrade spark-pulse` instead.
 Add `--user` to both service commands for a user unit. `spark-pulse install` again rewrites the unit and keeps the role. On a startup the database is checked first: a newer schema is refused, and an older one is migrated at start (with several replicas, by the process that holds the leader lease). The agent of a colocated control plane is the packaged binary, so it moves with the package, and it stages the helper that package ships, so the control node's helper follows like a peer's ([The helper](#the-helper)).
+
+### Moving a pip install to uv
+
+Install with `uv tool install spark-pulse` (with the extras you use), then run `spark-pulse install [--user]` again. That rewrites the unit so it starts the uv-managed interpreter. Settings and data stay: they live in `~/.config/spark-pulse/`. The install rewrites the environment file and the unit from its own options, so pass again what you had set:
+
+- `--host` and `--port`: both go back to `127.0.0.1` and `8100` if you leave them out.
+- The role and the HA options: a reinstall without `--role` keeps the role, `SPARK_PULSE_DATABASE_URL`, `SPARK_PULSE_CLUSTER_KEY_FILE`, `SPARK_PULSE_ADVERTISE_URL` and `SPARK_PULSE_REPLICA`.
+- Any other line you added to the environment file, such as `SPARK_PULSE_ALLOW_INSECURE_BIND=1` or `SPARK_PULSE_ALLOWED_HOSTS`, is dropped. Add it again, then restart.
 
 ## Agents
 
@@ -36,7 +44,7 @@ The helper updates itself from what its agent stages: on a peer the helper in th
 
 Upgrade one replica at a time, **standbys first and the leader last**. Check who leads with `GET /health` on each (`"role"`), and take a replica out of the balancer while you work on it.
 
-1. Upgrade a standby: `python3 -m pip install --upgrade 'spark-pulse[postgres]'` (the extra keeps the PostgreSQL driver), `stop-service`, `start-service`. It rejoins as a standby.
+1. Upgrade a standby: `uv tool upgrade spark-pulse` (it keeps the PostgreSQL driver), `stop-service`, `start-service`. It rejoins as a standby.
 2. Repeat for every other standby.
 3. Stop the leader. It releases the lease at once; an upgraded standby takes it. The first upgraded leader migrates the schema, because only the lease holder migrates.
 4. Upgrade the old leader and start it. It is a standby now.

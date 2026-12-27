@@ -58,13 +58,11 @@ Docker's daemon runs as root, so a Docker node does not meet this.
 On the PC:
 
 ```bash
-python3 -m venv ~/spark-pulse
-source ~/spark-pulse/bin/activate
-pip install spark-pulse
+uv tool install spark-pulse
 spark-pulse install --user        # the control plane and this machine's own agent
 ```
 
-Use `spark-pulse install --user` for a user service, which suits rootless Podman. See [Getting started](getting-started.md) for the rest. To keep the PC as a node of another control plane, [join it](joining.md).
+`--user` makes a user service, which suits rootless Podman. [Getting started](getting-started.md) has uv itself and what to do without it. To keep the PC as a node of another control plane, [join it](joining.md).
 
 ## WSL2
 
