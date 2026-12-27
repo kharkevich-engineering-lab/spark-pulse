@@ -1,9 +1,11 @@
 """The path-to-area mapping that decides which CI jobs run."""
 
 import importlib.util
+import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 _spec = importlib.util.spec_from_file_location(
     "ci_changes", Path(__file__).resolve().parent.parent / "scripts" / "ci-changes.py"
@@ -33,9 +35,16 @@ def test_an_agent_change_runs_the_agent_jobs_and_topology_not_the_helper():
     assert {"agent", "topology"} <= got and "helper" not in got and "ui" not in got
 
 
-def test_a_helper_change_does_not_run_the_agent_jobs():
+def test_a_helper_change_runs_the_agent_too_since_it_is_built_in():
     got = on("helper/src/catalogue.rs")
-    assert "helper" in got and "agent" not in got and "ui" not in got
+    assert {"helper", "agent", "python"} <= got
+    assert "ui" not in got
+
+
+def test_data_the_crates_include_from_the_package_runs_them():
+    assert {"agent", "helper", "python"} <= on(
+        "spark_pulse/agent/nmcli_listing_vectors.tsv"
+    )
 
 
 def test_a_proto_runs_both_crates():
@@ -104,3 +113,35 @@ def test_the_result_job_accepts_skips_and_rejects_failures_and_cancellations():
     assert not ci.result({**ok, "b": {"result": "cancelled"}})[0]
     assert not ci.result({**ok, "b": {"result": "failure"}})[0]
     assert not ci.result({**ok, "changes": {"result": "failure"}})[0]
+
+
+def test_a_file_moved_out_of_an_area_still_counts_for_it(tmp_path, monkeypatch):
+    def git(*args):
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        return subprocess.run(
+            ["git", *who, *args],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    (tmp_path / "agent").mkdir()
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "agent" / "notes.md").write_text("the same words\n" * 20)
+    git("add", "-A")
+    git("commit", "-qm", "one")
+    base = git("rev-parse", "HEAD")
+    git("mv", "agent/notes.md", "docs/notes.md")
+    git("commit", "-qm", "two")
+    monkeypatch.chdir(tmp_path)
+    files = ci.changed_files(base, git("rev-parse", "HEAD"))
+    assert sorted(files) == ["agent/notes.md", "docs/notes.md"]
+
+
+def test_the_result_job_waits_for_every_other_job():
+    """A job left out of its ``needs`` could fail with the result still green."""
+    path = Path(__file__).resolve().parent.parent / ".github/workflows/unit-tests.yml"
+    jobs = yaml.safe_load(path.read_text())["jobs"]
+    assert set(jobs["ci-result"]["needs"]) == set(jobs) - {"ci-result"}

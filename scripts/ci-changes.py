@@ -37,9 +37,11 @@ EVERYTHING = (
 RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # The node binaries, their protocol and what builds them.
     (r"^agent/", ("agent", "topology", "python")),
-    (r"^helper/", ("helper", "python")),
+    # The agent is built with the helper crate (a path dependency).
+    (r"^helper/", ("helper", "agent", "topology", "python")),
     (r"\.proto$", ("agent", "helper", "python", "e2e", "topology")),
-    (r"^spark_pulse/agent/protos/", ("agent", "helper", "python", "e2e", "topology")),
+    # Protos, stubs and the vectors the crates' own tests include.
+    (r"^spark_pulse/agent/", ("agent", "helper")),
     (r"^scripts/[^/]*agent[^/]*$", ("agent", "python", "topology")),
     (r"^scripts/[^/]*(helper|ebpf|bpf)[^/]*$", ("helper", "python")),
     # Fixtures and shared test data are read by the crates and by Python.
@@ -81,7 +83,9 @@ def areas_of(files: list[str]) -> dict[str, bool]:
 
 def changed_files(base_sha: str, head_sha: str) -> list[str]:
     out = subprocess.run(
-        ["git", "diff", "--name-only", f"{base_sha}...{head_sha}"],
+        # Without rename detection: a file moved out of an area changes it too,
+        # and a detected rename lists only the new path.
+        ["git", "diff", "--name-only", "--no-renames", f"{base_sha}...{head_sha}"],
         capture_output=True,
         text=True,
         check=True,
