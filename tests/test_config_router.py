@@ -76,3 +76,26 @@ class TestApiConfigEndpoint:
 
         monkeypatch.setattr(config_router, "is_simulation", lambda: True)
         assert client.get("/api/config").json()["simulation_mode"] is True
+
+    def test_the_playground_is_on_unless_turned_off(self, monkeypatch):
+        """On as shipped and with no key stored; a stored ``false`` or the
+        variable turns it off. Benchmarks, which load a machine, stay opt-in."""
+        import yaml
+        from pathlib import Path
+
+        import spark_pulse.config as config_module
+
+        shipped = yaml.safe_load(
+            (Path(config_module.__file__).parent / "config.yaml").read_text()
+        )
+        assert shipped["playground_enabled"] is True
+        assert shipped["benchmarking_enabled"] is False
+
+        monkeypatch.delenv("SPARK_PULSE_PLAYGROUND_ENABLED", raising=False)
+        monkeypatch.delitem(config._data, "playground_enabled", raising=False)
+        assert config.playground_enabled is True
+        monkeypatch.setitem(config._data, "playground_enabled", False)
+        assert config.playground_enabled is False
+        monkeypatch.setitem(config._data, "playground_enabled", True)
+        monkeypatch.setenv("SPARK_PULSE_PLAYGROUND_ENABLED", "false")
+        assert config.playground_enabled is False
