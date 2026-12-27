@@ -1389,6 +1389,60 @@ def test_the_pasted_command_never_exits_the_operators_shell():
     assert "--retry-all-errors" not in command  # curl 7.68 lacks it
 
 
+def _boot_command(boot: bool):
+    return join.join_command(
+        web_url="http://10.0.0.1:8100",
+        control="10.0.0.1:8110",
+        enroll_targets="10.0.0.1:8111",
+        ca_pin="cGlu",
+        bundles={"aarch64-unknown-linux-musl": "ab" * 32},
+        binaries={"aarch64-unknown-linux-musl": "cd" * 32},
+        boot=boot,
+    )
+
+
+def test_a_command_with_no_boot_choice_carries_no_boot_flag():
+    assert "--boot" not in _boot_command(False)
+    assert "$F" not in _boot_command(False)
+
+
+def test_the_boot_flag_reaches_a_mac_and_only_a_mac(tmp_path):
+    """The agent refuses ``--boot`` on Linux, so the command asks the shell."""
+    import subprocess
+
+    inner = shlex.split(_boot_command(True))[2]
+    install = next(p for p in inner.split(" && ") if "install --join" in p)
+    assert install.endswith("$F --token-stdin")
+    choose = next(p for p in inner.split(" && ") if "Darwin" in p)
+
+    def flag_on(system: str) -> str:
+        fake = tmp_path / system
+        fake.mkdir()
+        uname = fake / "uname"
+        uname.write_text(f"#!/bin/sh\necho {system}\n")
+        uname.chmod(0o755)
+        out = subprocess.run(
+            ["/bin/sh", "-c", f'{choose}; echo "[$F]"'],
+            capture_output=True,
+            text=True,
+            env={"PATH": f"{fake}:/usr/bin:/bin"},
+            check=True,
+        )
+        return out.stdout.strip()
+
+    assert flag_on("Darwin") == "[--boot]"
+    assert flag_on("Linux") == "[]"
+
+
+async def test_minting_takes_the_boot_choice_and_refuses_a_word(client, running):
+    response = await mint(client, boot=True)
+    assert response.status_code == 200, response.text
+    assert "$F --token-stdin" in response.json()["command"]
+
+    assert (await mint(client)).json()["command"].count("--boot") == 0
+    assert (await mint(client, boot="yes")).status_code == 400
+
+
 def test_a_control_plane_url_with_shell_characters_is_refused():
     for bad in ("http://h:1/$(x)", "http://h:1/;rm", "http://h:1/a b", "http://h`x`"):
         with pytest.raises(ValueError):

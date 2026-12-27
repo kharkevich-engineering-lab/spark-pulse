@@ -167,6 +167,7 @@ def render_launch(req: RenderRequest):
 
 @router.get("/{engine}/{variant}")
 def get_engine(engine: str, variant: str = "default"):
+    """One engine variant's spec."""
     registry = get_registry()
     try:
         spec = registry.get(engine, variant)
@@ -187,4 +188,5 @@ def get_engine(engine: str, variant: str = "default"):
 
 @router.get("/{engine}")
 def get_engine_default_variant(engine: str):
+    """One engine's spec, its default variant."""
     return get_engine(engine, "default")

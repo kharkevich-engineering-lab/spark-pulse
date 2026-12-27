@@ -141,7 +141,7 @@ function UserChip({ className, rail = false }: { className?: string; rail?: bool
 }
 
 const AGENT_LAYER_REPAIR_URL =
-  "https://kharkevich-engineering-lab.github.io/spark-pulse/#/architecture/control-plane-ha";
+  "https://spark-pulse.kharkevich.com/docs/architecture/control-plane-ha/";
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   const t = useT();

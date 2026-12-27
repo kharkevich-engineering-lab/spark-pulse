@@ -1,4 +1,7 @@
-# Releases and provenance
+---
+title: Releases and provenance
+description: How a release is built, what is attested, how to verify a binary by hand, and how the helper is updated.
+---
 
 Every release is built by `.github/workflows/release.yml`. The node agent
 (`spark-pulse-agent-<target>`) and the privileged helper
@@ -56,7 +59,7 @@ Apple did not notarize is not shipped. A join with
 All three agent binaries are required: `release.sh` stops when one is missing,
 because the wheel would install and then fail to enrol a node of that kind. The
 helper is not, yet: a missing helper is a warning in the log and the wheel ships
-without it, until signing and its guard land (#299, #300).
+without it, until signing and its guard land.
 
 ## Verifying a binary by hand
 

@@ -1,21 +1,20 @@
-# Authentication
+---
+title: Authentication
+description: Turn on OIDC sign-in for the UI, the API and MCP, and limit who may use the control plane.
+---
 
-Two modes: **off**, the default, where the API answers every caller, and **OIDC sign-in**, where the UI and `/api/*` need a session from your identity provider. MCP clients get OAuth 2.1 tokens on top of the same sign-in ([MCP](reference/mcp.md#authentication)).
+There are two modes. With sign-in **off**, the default, the API answers every caller. With **OIDC sign-in** on, the UI and `/api/*` need a session from your identity provider, and MCP clients get OAuth 2.1 tokens on top of the same sign-in ([MCP](reference/mcp.md#authentication)).
 
 | Mode | Who gets in | Use it for |
 |---|---|---|
-| Off | anyone who can reach the port | one machine, bound to loopback |
-| OIDC | signed-in users | anything another host can reach |
+| Off | anyone who can reach the port | a machine on loopback, or a network you trust |
+| OIDC | signed-in users | anything you want to protect from the other machines that can reach it |
+
+[Security](guide/security.md) says what is open in each mode and why. This page turns sign-in on.
 
 ## Off
 
-`auth_enabled: false` (the default). No login page, no session, every route open.
-
-The boundary is then the socket and the operator's browser:
-
-- **The bind.** `spark-pulse start` and the systemd unit bind `127.0.0.1`. A non-loopback bind with auth off is refused at startup unless `SPARK_PULSE_ALLOW_INSECURE_BIND=1` is set, because it puts every mutating endpoint on the network unauthenticated. The check reads the address the launcher reports in `SPARK_PULSE_BIND_HOST`; a bare `uvicorn --host 0.0.0.0` does not set it and is not caught.
-- **The browser.** CORS uses an explicit origin list (`cors_allowed_origins`, never `*`), and a state-changing request whose `Origin` is not this server or a listed origin is refused. A request with no `Origin` (curl, a script, the MCP bridge) passes: it is not a browser.
-- **The host name.** A request's `Host` must be an IP literal, `localhost`, a single-label name or one under a private-use suffix (`.local`, `.lan`, `.home.arpa`, `.internal`, `.localhost`), this machine's hostname (bare, `.local`, or under its own domain), the host of `external_url` or `control_plane.advertise_url`, or a name listed in `allowed_hosts` (settings.json, a list) or `SPARK_PULSE_ALLOWED_HOSTS` (comma separated). Anything else is answered `421` with the way to allow it. Reaching the machine by its LAN address needs no setting. `/health`, `/agent/bin` and `/agent/bundle` are exempt, and the check is off in simulation and whenever sign-in is on. `allowed_hosts` is not editable from the API.
+`auth_enabled: false` (the default). There is no login page and no session. The service binds loopback unless you choose a wider address; [Security](guide/security.md#who-can-reach-it) has how, and the host-name check that applies while sign-in is off.
 
 ## OIDC
 
@@ -86,4 +85,4 @@ Everything else, `/api/*` and `/sse/*` included, answers `401` without a valid s
 
 Change `auth_enabled` and restart. Going from off to OIDC, provide the provider settings and the secret first, or the start is refused. Sessions are kept across restarts either way; turning auth off simply stops asking for them.
 
-For development, `./scripts/run-dev-oidc.sh` and `./scripts/run-dev-oidc-full.sh` start a mock provider on port 9400 and write matching settings ([Development](development.md)).
+To try it without a provider, `./scripts/run-dev-oidc.sh` and `./scripts/run-dev-oidc-full.sh` start a mock provider on port 9400 and write matching settings ([Development](development.md)).

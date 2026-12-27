@@ -9,6 +9,7 @@ router = APIRouter(prefix="/api/recipes", tags=["recipes"])
 
 @router.get("/{recipe_id:path}")
 def get_recipe(recipe_id: str):
+    """One recipe, resolved, with its source and the engine it runs on."""
     if not recipe_id:
         return tools.recipe_fit.annotate(tools.recipes.list_recipes())
     recipe = tools.recipes.get_recipe(recipe_id)

@@ -972,6 +972,7 @@ def create_app() -> FastAPI:
         # `role` is the leader lease's verdict (#284). `?role=leader` answers
         # 200 on the leader only, for a load balancer that must send agent-
         # facing and write traffic to one replica.
+        """Liveness and role; `?role=leader` answers 503 on a standby."""
         mine = leadership.role()
         if role == "leader" and mine != "leader":
             return JSONResponse({"status": "ok", "role": mine}, status_code=503)
@@ -980,6 +981,7 @@ def create_app() -> FastAPI:
     # Version
     @app.get("/version")
     def version():
+        """The running version."""
         return {"version": get_version()}
 
     # The MCP catalogue for the Settings page. /mcp itself takes only an OAuth
@@ -987,6 +989,7 @@ def create_app() -> FastAPI:
     # reads the same definitions here, whether or not MCP is mounted.
     @app.get("/api/mcp/tools")
     def mcp_tools_catalogue():
+        """The MCP tool catalogue, for the Settings page."""
         return {"tools": [tool.definition() for tool in MCP_TOOLS]}
 
     # MCP over Streamable HTTP (same port, inherits the auth middleware).

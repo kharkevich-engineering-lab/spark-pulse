@@ -24,11 +24,13 @@ router = APIRouter(prefix="/api/mods", tags=["mods"])
 
 @router.get("")
 def list_mods():
+    """Every mod, bundled or installed."""
     return mods.list_mods()
 
 
 @router.get("/{mod_id}")
 def get_mod(mod_id: str):
+    """One mod, with its files."""
     result = mods.get_mod(mod_id)
     if result is None:
         raise HTTPException(status_code=404, detail=f"Mod '{mod_id}' not found")

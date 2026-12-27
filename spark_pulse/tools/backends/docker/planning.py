@@ -18,6 +18,7 @@ from spark_pulse.engines import (
     get_registry,
 )
 from spark_pulse.tools.backends.docker import narrowing, state
+from spark_pulse.tools.runtime_errors import NativeRuntimeError
 from spark_pulse.tools.docker import (
     ContainerMetadata,
 )
@@ -138,6 +139,109 @@ def _resolve_model_file(
     )
 
 
+#: The device an engine profile names for the ConnectX fabric. It exists on a
+#: node only when that node has an InfiniBand/RoCE adapter.
+FABRIC_DEVICE = "/dev/infiniband"
+
+
+def _facts_at(address: str) -> Any | None:
+    """What the node at ``address`` last said of itself (``""`` is the control
+    node), or ``None`` when it has not said: unknown, never an answer."""
+    try:
+        records = tools.node_registry.admitted_nodes()
+        record = next(
+            (
+                n
+                for n in records
+                if (n.address == address if address else n.is_control_plane)
+            ),
+            None,
+        )
+        return tools.node_facts.facts_for(record.id) if record is not None else None
+    except Exception:  # noqa: BLE001 — a node that cannot be asked is unknown
+        return None
+
+
+def _has_fabric_device(facts: Any | None) -> bool | None:
+    """Whether the node has an adapter behind ``/dev/infiniband``, from what its
+    agent reports; ``None`` when it has not reported."""
+    if facts is None or not getattr(facts, "hostname", ""):
+        return None
+    return bool(
+        list(getattr(facts, "infiniband_interfaces", []) or [])
+        or list(getattr(facts, "roce_links", []) or [])
+    )
+
+
+def _devices_for(
+    profile_devices: Any,
+    address: str,
+    facts: Any | None,
+    topology_size: int,
+    operator_listed: bool,
+    node_label: str,
+    warnings: list[str],
+) -> list[str]:
+    """The devices a rank's container gets.
+
+    A device the operator listed in settings is kept as given. One from an
+    engine's profile is passed only where it exists: ``/dev/infiniband`` on a
+    node with no ConnectX adapter does not start (``stat /dev/infiniband: no
+    such file``), so it is dropped there, and said so. A run that needs the
+    fabric (more than one rank) is not started without it.
+    """
+    devices = [str(d) for d in (profile_devices or [])]
+    if operator_listed:
+        return devices
+    kept: list[str] = []
+    for device in devices:
+        if (
+            not device.startswith(FABRIC_DEVICE)
+            or _has_fabric_device(facts) is not False
+        ):
+            kept.append(device)
+            continue
+        if topology_size > 1:
+            raise NativeRuntimeError(
+                f"{node_label} has no InfiniBand or RoCE adapter ({device} "
+                f"does not exist there), and this run spans {topology_size} "
+                "nodes over the fabric. Run it on nodes with ConnectX, or on "
+                "one node"
+            )
+        note = (
+            f"{device} is left out on {node_label}: the node reports no "
+            "InfiniBand or RoCE adapter, and one rank has no fabric to use"
+        )
+        if note not in warnings:
+            warnings.append(note)
+    return kept
+
+
+def _nofile_for(
+    facts: Any | None, requested: int, node_label: str, warnings: list[str]
+) -> int:
+    """The ``nofile`` a rank asks for, lowered to a rootless runtime's hard limit.
+
+    A rootless runtime cannot give a container more open files than its own
+    user may have, and the start fails (``setrlimit RLIMIT_NOFILE: Operation
+    not permitted``) instead of asking for less. The agent reports its hard
+    limit; a node that has not reported keeps the request.
+    """
+    if facts is None or not getattr(facts, "rootless", False):
+        return requested
+    try:
+        hard = int(facts.nofile_hard) if facts.HasField("nofile_hard") else 0
+    except (AttributeError, ValueError):
+        hard = 0
+    if hard and requested > hard:
+        warnings.append(
+            f"nofile is lowered from {requested} to {hard} on {node_label}: "
+            "that is the most a rootless container runtime can give there"
+        )
+        return hard
+    return requested
+
+
 def _container_profile(engine_obj: Engine) -> dict[str, Any]:
     """Engine profile with the user's ``docker:`` block layered on top."""
     profile = dict(engine_obj.container_profile())
@@ -185,6 +289,10 @@ def _build_env(
     )
     # Per-engine env, so deploying a v2 recipe on its non-default engine does
     # not inherit the other engine's variables.
+    # The planner owns the hub cache: it binds one place, as the operator, and
+    # an image's own profile (`HF_HOME=/root/.cache/huggingface`) is root's
+    # home, which the operator cannot read. A recipe that names its own wins.
+    env.pop("HF_HOME", None)
     env.update(engine_obj.block_env(recipe))
     env.setdefault("HF_HOME", state.HF_CACHE_IN_CONTAINER)
     # The image's own HOME is root's, and the container is not root's. Set
@@ -374,6 +482,7 @@ def plan(
     name: str = "",
     deployment_id: str | None = None,
     allow_missing_model: bool = False,
+    skip_memory_fit: bool = False,
     services: Callable[[str], Any] | None = None,
 ) -> state.DeployPlan:
     """Resolve a deployment without starting anything.
@@ -403,6 +512,7 @@ def plan(
         name=name,
         deployment_id=deployment_id,
         allow_missing_model=allow_missing_model,
+        skip_memory_fit=skip_memory_fit,
     )
     return realise(intent, services=services)
 
@@ -493,6 +603,8 @@ def realise(
 
     rank_plans: list[state.RankPlan] = []
     for rank, launch in enumerate(ranks):
+        rank_address = node_list[rank] if rank < len(node_list) else ""
+        rank_facts = _facts_at(rank_address)
         metadata = ContainerMetadata(
             deployment=dep_id,
             recipe=str(recipe.get("id") or recipe_id),
@@ -533,12 +645,25 @@ def realise(
                     ipc_host=bool(profile.get("ipc_host", False)),
                     network_host=network_host,
                     shm_size_gb=shm_size,
-                    devices=[str(d) for d in (profile.get("devices") or [])],
+                    devices=_devices_for(
+                        profile.get("devices"),
+                        rank_address,
+                        rank_facts,
+                        topology.size,
+                        config.docker_overrides.get("devices") is not None,
+                        rank_address or "this machine",
+                        warnings,
+                    ),
                     cap_add=[str(c) for c in (profile.get("cap_add") or [])],
                     ulimits=_engine_ulimits(profile.get("ulimits")),
                     memory_limit_gb=config.docker_memory_limit_gb,
                     pids_limit=config.docker_pids_limit,
-                    nofile_limit=config.docker_nofile_limit,
+                    nofile_limit=_nofile_for(
+                        rank_facts,
+                        config.docker_nofile_limit,
+                        rank_address or "this machine",
+                        warnings,
+                    ),
                     # Only rank zero serves the API; a worker publishes
                     # nothing, and two ranks binding one host port collide.
                     # The exception is an engine whose workers are the servers

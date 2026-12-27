@@ -12,6 +12,23 @@ class NativeRuntimeError(RuntimeError):
     """A native deployment could not be planned or started."""
 
 
+class MemoryFitError(NativeRuntimeError):
+    """The weights alone are more than a node has.
+
+    A subclass for the same reason as :class:`MissingModelError`: there is
+    something to do about it (start the run anyway), and a client that offers
+    that needs the figures as a value, apart from the API's own words about
+    ``skip_memory_fit``.
+    """
+
+    def __init__(self, recipe_id: str, reason: str) -> None:
+        self.reason = reason
+        super().__init__(
+            f"recipe '{recipe_id}' will not fit here by memory: {reason}. "
+            "To start it anyway, set skip_memory_fit"
+        )
+
+
 class MissingModelError(NativeRuntimeError):
     """The model a deployment needs is not in the local catalogue.
 

@@ -82,7 +82,7 @@ def main():
 )
 @click.option("--dry-run", is_flag=True, help="Show command without executing")
 def start(host, port, workers, env_file, control_only, dry_run):
-    """Start the Spark Manager web server."""
+    """Start the Spark Pulse web server."""
     if env_file:
         load_env(env_file)
 
@@ -1088,12 +1088,20 @@ def node():
     help="Also install the privileged helper on the node (needs sudo there).",
 )
 @click.option(
+    "--boot",
+    is_flag=True,
+    help=(
+        "A Mac starts the agent at boot, with nobody logged in (needs sudo "
+        "there). The command carries it only to a Mac."
+    ),
+)
+@click.option(
     "--url",
     envvar="SPARK_PULSE_URL",
     default=None,
     help="The control plane, e.g. http://spark-01:8100 (default: this machine).",
 )
-def join_token(name, ttl, preapproved, sudoers, helper, url):
+def join_token(name, ttl, preapproved, sudoers, helper, boot, url):
     """Mint a join token and print the command to run on the new node.
 
     The token is shown once. It is a credential: anyone holding it can enrol a
@@ -1113,6 +1121,7 @@ def join_token(name, ttl, preapproved, sudoers, helper, url):
                 "preapproved": preapproved,
                 "sudoers": sudoers,
                 "helper": helper,
+                "boot": boot,
             },
             timeout=30,
         )

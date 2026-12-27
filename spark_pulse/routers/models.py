@@ -12,11 +12,13 @@ router = APIRouter(prefix="/api/models", tags=["models"])
 
 @router.get("/sources")
 def get_sources():
+    """The configured model sources."""
     return {"sources": tools.models.list_sources()}
 
 
 @router.put("/sources")
 def put_sources(req: dict):
+    """Replace the configured model sources."""
     sources = req.get("sources")
     if not isinstance(sources, list):
         raise HTTPException(status_code=400, detail="sources must be a list")
@@ -76,11 +78,13 @@ def start_download(req: dict):
 
 @router.get("/downloads")
 def list_downloads():
+    """Every model download job, running or finished."""
     return {"jobs": tools.models.list_downloads()}
 
 
 @router.get("/downloads/{job_id}")
 def get_download(job_id: str):
+    """One model download job."""
     job = tools.models.get_download(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"No such download job: {job_id}")
@@ -89,6 +93,7 @@ def get_download(job_id: str):
 
 @router.post("/downloads/{job_id}/cancel")
 def cancel_download(job_id: str):
+    """Cancel a running model download."""
     job = tools.models.cancel_download(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"No such download job: {job_id}")
@@ -100,6 +105,7 @@ def cancel_download(job_id: str):
 
 @router.get("")
 def list_models():
+    """The models in the control node's cache."""
     return {"models": tools.models.list_models()}
 
 
@@ -159,6 +165,7 @@ def model_presence(
 
 @router.get("/{model_id:path}")
 def get_model(model_id: str):
+    """One cached model, with its config summary and revisions."""
     model = tools.models.get_model(model_id)
     if model is None:
         raise HTTPException(status_code=404, detail=f"Model not found: {model_id}")
