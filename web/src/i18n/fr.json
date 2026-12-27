@@ -1094,37 +1094,12 @@
     "stdioSignIn": "La première fois, il ouvre votre navigateur pour vous connecter et l'autoriser."
   },
   "benchmarking": {
-    "title": "Analyse comparative",
-    "history": "Historique",
-    "summary": "Résumé",
-    "comparison": "Comparaison",
-    "empty": "Aucune analyse lancée pour l'instant.",
-    "emptyHint": "Lancez un banc d'essai depuis une exécution en cours pour voir les résultats ici.",
-    "noData": "Aucune donnée d'analyse pour l'instant.",
-    "noDataHint": "Lancez des analyses pour voir la comparaison des modèles ici.",
-    "colModel": "Modèle",
-    "colThroughput": "Débit",
-    "colLatency": "Latence",
-    "colDecode": "Latence de décodage",
-    "colPrefill": "Vitesse de préremplissage",
-    "colBenchmarked": "Analysé le",
-    "colMetric": "Métrique",
-    "baseline": "Référence (facultatif)",
-    "baselinePlaceholder": "identifiant-d-analyse",
-    "types": "Types d'analyse",
-    "contextLength": "Longueur de contexte",
-    "runFailed": "Échec du lancement de l'analyse",
-    "compareFailed": "Échec de la comparaison des analyses",
-    "delete": "Supprimer cette analyse",
-    "deleteTitle": "Supprimer cette analyse ?",
-    "deleteMessage": "« {name} » et ses mesures seront supprimés définitivement. Rien d'autre ne change.",
-    "deleteFailed": "Échec de la suppression de l'analyse",
-    "offNotice": "Le benchmarking est désactivé : rien ne serait mesuré.",
-    "turnOn": "L'activer dans Réglages → Fonctionnalités",
     "toolMissing": "llama-benchy, l'outil qui mesure une exécution, n'est pas installé sur le plan de contrôle. Installez-le, puis redémarrez le plan de contrôle :",
     "toolMissingHint": "Cliquez sur la commande pour la copier. Lancez-la dans l'environnement Python du plan de contrôle.",
     "copyInstall": "Copier la commande d'installation {command}",
     "installCopied": "Copié dans le presse-papiers",
+    "offNotice": "Le benchmarking est désactivé : rien ne serait mesuré.",
+    "turnOn": "L'activer dans Réglages → Fonctionnalités",
     "imageHint": "Les images sont demandées l'une après l'autre et chronométrées ; la première sert d'échauffement et n'est pas comptée. Un champ vide prend la valeur par défaut.",
     "videoHint": "Un clip prend des minutes : un seul clip court est produit et chronométré, sauf demande contraire. Un champ vide prend la valeur par défaut.",
     "pictures": "Images demandées",
@@ -1137,7 +1112,36 @@
     "embeddingRequests": "Requêtes",
     "batchSize": "Textes par requête",
     "textWords": "Mots par texte",
-    "colTextsPerSecond": "Textes / s",
+    "speechHint": "Des phrases sont prononcées l'une après l'autre et chronométrées par rapport à la durée de la parole produite ; la première sert d'échauffement et n'est pas comptée, et une de plus est demandée en flux pour chronométrer le premier son. Les champs vides prennent les valeurs par défaut : huit phrases, en anglais et en russe, avec la première voix du serveur.",
+    "phrases": "Phrases",
+    "voice": "Voix",
+    "language": "Langue",
+    "phrase": "Texte à dire",
+    "phrasePlaceholder": "Deux phrases intégrées, en anglais et en russe",
+    "transcriptionHint": "Un enregistrement fourni avec le plan de contrôle (FLEURS, CC BY 4.0) est transcrit plusieurs fois de suite et chronométré ; ce qui a été entendu est comparé à ce qui a été dit. La première fois sert d'échauffement et n'est pas comptée.",
+    "transcriptions": "Transcriptions",
+    "recording": "Enregistrement",
+    "recordingEn": "Anglais, 10,8 s",
+    "recordingRu": "Russe, 11,5 s",
+    "api": "API",
+    "apiAuto": "L'une ou l'autre, selon le moteur",
+    "musicHint": "Des chansons sont produites l'une après l'autre et chronométrées par rapport à la durée obtenue. Une chanson prend d'une douzaine de secondes à quelques minutes ; sur ACE-Step, la première charge les modèles et n'est pas comptée. Les champs vides prennent les valeurs par défaut : une chanson de 30 secondes avec un couplet et un refrain.",
+    "songs": "Chansons",
+    "songSeconds": "Durée de la chanson, secondes",
+    "songStyle": "Style musical",
+    "songStylePlaceholder": "Une chanson pop indé entraînante avec une voix féminine lumineuse",
+    "instrumental": "Instrumental, sans paroles",
+    "decisionHint": "Chaque question embarquée par le plan de contrôle (rédigée pour lui, en anglais et en russe, un tiers chacun de choix, d'affirmations oui/non et de notes) est posée une fois et notée ; des températures sont ajustées sur un quart d'entre elles pour montrer ce que donnerait l'étalonnage, sans modifier l'exécution. Puis des lots de questions sur un même état sont chronométrés pendant au moins dix secondes. Les champs vides prennent les valeurs par défaut.",
+    "questionSet": "Questions posées",
+    "questionSetAll": "Anglais et russe, 160",
+    "questionSetEn": "Anglais, 80",
+    "questionSetRu": "Russe, 80",
+    "questionBatch": "Questions par lot",
+    "runFailed": "Échec du lancement de l'analyse",
+    "delete": "Supprimer",
+    "deleteTitle": "Supprimer ce benchmark ?",
+    "deleteMessage": "« {name} » et ses mesures seront supprimés définitivement. Rien d'autre ne change.",
+    "deleteFailed": "Échec de la suppression de l'analyse",
     "kind": {
       "chat": "Conversation",
       "image": "Images",
@@ -1148,122 +1152,346 @@
       "music": "Musique",
       "decision": "Décisions"
     },
-    "colPerPicture": "Par image",
-    "colRange": "Du plus rapide au plus lent",
-    "colPerMinute": "Par minute",
-    "colMegapixels": "Mégapixels / s",
-    "colPerStep": "Par étape",
-    "colPerClip": "Par clip",
-    "colClipLength": "Durée du clip",
-    "colComputePerSecond": "Calcul par seconde de clip",
-    "colFramesPerSecond": "Images / s",
-    "colRequestsPerSecond": "Requêtes / s",
-    "colTokensPerSecond": "Jetons / s",
-    "colPerRequest": "Par requête",
-    "colPeakMemory": "Pic de mémoire du nœud",
-    "colGpuMemory": "Pic de mémoire GPU",
-    "colDimensions": "Taille du vecteur",
-    "colGpuBusy": "GPU occupé",
-    "colGpuPower": "Puissance GPU",
-    "colEnergyRun": "Énergie GPU / analyse",
-    "colEnergyPicture": "Énergie GPU / image",
-    "colEnergyClip": "Énergie GPU / clip",
-    "colEnergyRequest": "Énergie GPU / requête",
-    "colReady": "Délai avant prêt",
-    "compareKinds": "Ces analyses ont mesuré des travaux de nature différente — chat, images, vidéo ou plongements — et leurs chiffres ne se comparent pas. Sélectionnez des analyses d'une même nature.",
-    "metric": {
-      "seconds_per_item": "Secondes pour un",
-      "seconds_min": "Le plus rapide, secondes",
-      "seconds_max": "Le plus lent, secondes",
-      "items_per_minute": "Par minute",
-      "items": "Mesurés",
-      "warmup_seconds": "Échauffement, secondes",
-      "requests_per_second": "Requêtes par seconde",
-      "texts_per_second": "Textes par seconde",
-      "tokens_per_second": "Jetons par seconde",
-      "seconds_per_request": "Secondes par requête",
-      "requests": "Requêtes",
-      "texts": "Textes",
-      "tokens": "Jetons",
-      "dimensions": "Taille du vecteur",
-      "megapixels_per_second": "Mégapixels par seconde",
-      "seconds_per_step": "Secondes par étape",
-      "clip_seconds": "Durée du clip, secondes",
-      "clip_frames": "Durée du clip, images",
-      "compute_seconds_per_clip_second": "Secondes de calcul par seconde de clip",
-      "frames_per_second": "Images par seconde",
-      "node_memory_peak_gb": "Pic de mémoire du nœud, Go",
-      "node_memory_rise_gb": "Hausse de mémoire du nœud, Go",
-      "gpu_memory_peak_gb": "Pic de mémoire GPU, Go",
-      "gpu_utilization_mean": "GPU occupé, moyenne %",
-      "gpu_utilization_peak": "GPU occupé, pic %",
-      "gpu_power_mean_w": "Puissance GPU, moyenne W",
-      "gpu_energy_wh_per_item": "Énergie GPU pour un, Wh",
-      "host_samples": "Relevés du nœud",
-      "ready_seconds": "Délai avant prêt, secondes",
-      "audio_seconds": "Audio, secondes",
-      "compute_seconds_per_audio_second": "Secondes de travail par seconde d'audio",
-      "first_audio_seconds": "Premier son, secondes",
-      "sample_rate": "Fréquence d'échantillonnage, Hz",
-      "word_error_rate": "Taux d'erreur par mot",
-      "accuracy": "Exactitude",
-      "accuracy_choice": "Exactitude sur les choix",
-      "accuracy_noul": "Exactitude sur oui/non",
-      "accuracy_score": "Exactitude sur les notes",
-      "brier": "Score de Brier",
-      "brier_calibrated": "Score de Brier après ajustement",
-      "ece": "Erreur d'étalonnage (ECE)",
-      "ece_calibrated": "Erreur d'étalonnage après ajustement",
-      "question_seconds_p50": "Une question, secondes (p50)",
-      "question_seconds_p95": "Une question, secondes (p95)",
-      "batch_seconds_p50": "Un lot, secondes (p50)",
-      "batch_seconds_p95": "Un lot, secondes (p95)"
+    "title": "Benchmarks",
+    "newBenchmark": "Nouveau benchmark",
+    "count": "{count} benchmarks",
+    "search": "Chercher un benchmark",
+    "allKinds": "Tous",
+    "allResults": "Tous les résultats",
+    "latestOnly": "Dernier par modèle",
+    "empty": "Aucun benchmark pour l'instant",
+    "emptyHint": "Lancez-en un sur un run actif pour voir sa vitesse.",
+    "noMatch": "Aucun benchmark ne correspond",
+    "noMatchHint": "Changez la recherche ou le filtre.",
+    "nodes": {
+      "one": "{count} nœud",
+      "other": "{count} nœuds"
     },
-    "speechHint": "Des phrases sont prononcées l'une après l'autre et chronométrées par rapport à la durée de la parole produite ; la première sert d'échauffement et n'est pas comptée, et une de plus est demandée en flux pour chronométrer le premier son. Les champs vides prennent les valeurs par défaut : huit phrases, en anglais et en russe, avec la première voix du serveur.",
-    "transcriptionHint": "Un enregistrement fourni avec le plan de contrôle (FLEURS, CC BY 4.0) est transcrit plusieurs fois de suite et chronométré ; ce qui a été entendu est comparé à ce qui a été dit. La première fois sert d'échauffement et n'est pas comptée.",
-    "phrases": "Phrases",
-    "voice": "Voix",
-    "voiceCloned": "clonée",
-    "language": "Langue",
-    "phrase": "Texte à dire",
-    "phrasePlaceholder": "Deux phrases intégrées, en anglais et en russe",
-    "transcriptions": "Transcriptions",
-    "recording": "Enregistrement",
-    "recordingEn": "Anglais, 10,8 s",
-    "recordingRu": "Russe, 11,5 s",
-    "api": "API",
-    "apiAuto": "L'une ou l'autre, selon le moteur",
-    "colAudioPerRequest": "Audio par requête",
-    "colWorkPerAudioSecond": "Travail par seconde d'audio",
-    "colFirstAudio": "Premier son",
-    "colWordErrorRate": "Taux d'erreur par mot",
-    "musicHint": "Des chansons sont produites l'une après l'autre et chronométrées par rapport à la durée obtenue. Une chanson prend d'une douzaine de secondes à quelques minutes ; sur ACE-Step, la première charge les modèles et n'est pas comptée. Les champs vides prennent les valeurs par défaut : une chanson de 30 secondes avec un couplet et un refrain.",
-    "songs": "Chansons",
-    "songSeconds": "Durée de la chanson, secondes",
-    "songStyle": "Style musical",
-    "songStylePlaceholder": "Une chanson pop indé entraînante avec une voix féminine lumineuse",
-    "instrumental": "Instrumental, sans paroles",
-    "colPerTrack": "Par morceau",
-    "colTrackLength": "Durée du morceau",
-    "colWorkPerTrackSecond": "Travail par seconde de morceau",
-    "colEnergyTrack": "Énergie GPU / morceau",
-    "decisionHint": "Chaque question embarquée par le plan de contrôle (rédigée pour lui, en anglais et en russe, un tiers chacun de choix, d'affirmations oui/non et de notes) est posée une fois et notée ; des températures sont ajustées sur un quart d'entre elles pour montrer ce que donnerait l'étalonnage, sans modifier l'exécution. Puis des lots de questions sur un même état sont chronométrés pendant au moins dix secondes. Les champs vides prennent les valeurs par défaut.",
-    "questionSet": "Questions posées",
-    "questionSetAll": "Anglais et russe, 160",
-    "questionSetEn": "Anglais, 80",
-    "questionSetRu": "Russe, 80",
-    "questionBatch": "Questions par lot",
-    "colAccuracy": "Exactitude",
-    "colAccuracyChoice": "Choix",
-    "colAccuracyNoul": "Oui/non",
-    "colAccuracyScore": "Note",
-    "colBrier": "Brier (brut → ajusté)",
-    "colEce": "ECE (brut → ajusté)",
-    "colQuestionP50": "Une question, p50",
-    "colQuestionP95": "Une question, p95",
-    "colBatchP50": "Lot, p50",
-    "colQuestionsPerMinute": "Questions / min",
-    "colEnergyQuestion": "Énergie GPU / question"
+    "measuring": "Mesure en cours",
+    "measuringPercent": "Mesure en cours, {percent} %",
+    "failedRow": "Échec : {reason}",
+    "failedNoReason": "Échec",
+    "nothingRow": "N'a rien mesuré",
+    "selectForCompare": "Sélectionner {name} pour comparer",
+    "compareSelected": "Comparer {count}",
+    "clearSelection": "Effacer la sélection",
+    "pickRun": {
+      "title": "Nouveau benchmark",
+      "body": "Choisissez le run à mesurer. Il continue de servir pendant la mesure.",
+      "none": "Aucun run n'est actif. Démarrez-en un, puis mesurez-le ici.",
+      "next": "Continuer"
+    },
+    "back": "Benchmarks",
+    "runAgain": "Relancer",
+    "openRun": "Ouvrir le run",
+    "compareWith": "Comparer avec",
+    "compareWithNone": "Comparer avec…",
+    "ranAt": "Mesuré {when}",
+    "changeFrom": "{change} que le précédent ({when})",
+    "changeFromNeutral": "Précédent : {when}",
+    "noPrevious": "Aucun benchmark antérieur de cette recette avec le même moteur, les mêmes nœuds et les mêmes réglages.",
+    "viewPrevious": "Ouvrir le précédent",
+    "measuredNothing": "Ce benchmark n'a rien mesuré : aucune requête n'a rendu de chiffre. Ce n'est pas un résultat et rien ne le compte.",
+    "failedWhy": "Il a échoué : {reason}",
+    "sectionCharts": "Comment il évolue",
+    "sectionTests": "Chaque test",
+    "sectionNode": "Ce qu'a fait le nœud",
+    "sectionSettings": "Réglages utilisés",
+    "sectionRaw": "Résultat brut",
+    "moreFigures": "Autres chiffres",
+    "chartUsers": "Vitesse selon les utilisateurs en parallèle",
+    "chartUsersX": "Utilisateurs en parallèle",
+    "chartUsersUnit": "jetons/s",
+    "lineTotal": "Tous ensemble",
+    "linePer": "Chaque utilisateur",
+    "chartContext": "Premier mot selon la longueur de la question",
+    "chartContextX": "Question, jetons",
+    "chartContextUnit": "s",
+    "lineFirst": "Premier mot",
+    "colUsers": "Utilisateurs",
+    "colPrompt": "Question, jetons",
+    "colReply": "Réponse, jetons",
+    "colRead": "Lecture, jetons/s",
+    "colTotal": "Vitesse, jetons/s",
+    "colPeak": "Pic, jetons/s",
+    "colFirst": "Premier mot, s",
+    "setting": {
+      "users": "Utilisateurs en parallèle",
+      "context_tokens": "Question, jetons",
+      "reply_tokens": "Réponse, jetons",
+      "engine": "Moteur",
+      "nodes": "Nœuds",
+      "size": "Taille",
+      "steps": "Étapes",
+      "seconds": "Durée, secondes",
+      "batch_size": "Textes par requête",
+      "words": "Mots par texte",
+      "language": "Langue",
+      "api": "API",
+      "min_seconds": "Au moins, secondes",
+      "latency_requests": "Lots chronométrés",
+      "instrumental": "Instrumental",
+      "num_frames": "Images",
+      "fps": "Images par seconde",
+      "guidance_scale": "Guidage",
+      "tokens": "Compté d'après",
+      "response_format": "Format",
+      "stream": "En flux",
+      "voice": "Voix"
+    },
+    "tokenCounting": {
+      "token_ids": "Les identifiants de jetons du moteur",
+      "usage": "Le compte d'usage du moteur",
+      "tokenizer": "Un tokeniseur local",
+      "chunks": "Un jeton par morceau, environ"
+    },
+    "yes": "Oui",
+    "rawHint": "Le rapport de l'outil, tel qu'il est stocké.",
+    "direction": {
+      "higher": "Plus haut, c'est mieux",
+      "lower": "Plus bas, c'est mieux",
+      "neutral": "Ni l'un ni l'autre n'est mieux"
+    },
+    "say": {
+      "chat": "{value} jetons/s pour un utilisateur",
+      "chatUsers": "{value} jetons/s pour {users} utilisateurs",
+      "image": "{value} s par image",
+      "imageAt": "{value} s par image, {size}",
+      "video": "{value} s par clip",
+      "embedding": "{value} textes par seconde",
+      "speech": "{value} s de travail par seconde de parole",
+      "transcription": "{value} s de travail par seconde d'audio",
+      "music": "{value} s de travail par seconde de musique",
+      "decision": "{value} % de questions réussies"
+    },
+    "sayBeside": {
+      "first_token_seconds": "premier mot en {value} s",
+      "word_error_rate": "{value} % de mots faux",
+      "first_audio_seconds": "premier son en {value} s"
+    },
+    "change": {
+      "faster": "plus rapide",
+      "slower": "plus lent",
+      "better": "mieux",
+      "worse": "moins bien",
+      "same": "à peu près pareil"
+    },
+    "compare": {
+      "title": "Comparer des benchmarks",
+      "need": "Choisissez au moins deux benchmarks du même type à comparer.",
+      "base": "Comparé à",
+      "baseTag": "référence",
+      "figure": "Chiffre",
+      "differ": "Ils ont tourné avec des réglages différents : les chiffres ne se comparent pas à l'identique :",
+      "noFigures": "Ces benchmarks n'ont aucun chiffre en commun.",
+      "failed": "Comparaison impossible : {error}",
+      "kinds": "Ces benchmarks ont mesuré des travaux de types différents. Leurs chiffres ne se comparent pas ; choisissez des benchmarks du même type.",
+      "empty": "L'un d'eux n'a rien mesuré : il n'y a rien à comparer.",
+      "running": "L'un d'eux est encore en cours de mesure. Comparez-les une fois terminé.",
+      "failedRun": "L'un d'eux a échoué : il n'y a rien à comparer.",
+      "and": "{first} et {second}"
+    },
+    "preset": {
+      "heading": "Que voulez-vous savoir ?",
+      "quick": {
+        "title": "Contrôle rapide",
+        "says": "À quelle vitesse répond-il pour une personne ?"
+      },
+      "users": {
+        "title": "Plusieurs utilisateurs",
+        "says": "Comment tient-il quand plusieurs personnes demandent en même temps ?"
+      },
+      "context": {
+        "title": "Long contexte",
+        "says": "De combien une longue question le ralentit-elle ?"
+      }
+    },
+    "contextUnknown": "La recette n'indique pas de limite de contexte : une longue question ne peut pas être dimensionnée sans risque.",
+    "takes": "Jusqu'à environ {time}",
+    "takesUnknown": "Aucun benchmark antérieur de cette recette pour estimer la durée.",
+    "advanced": "Avancé",
+    "advancedHint": "Ce qui est donné à l'outil. Les listes sont séparées par des virgules.",
+    "advPrompt": "Tailles de question, jetons",
+    "advReply": "Tailles de réponse, jetons",
+    "advDepth": "Contexte avant la question, jetons",
+    "advUsers": "Utilisateurs en parallèle",
+    "advRuns": "Passes par test",
+    "advInvalid": "Chaque liste prend des entiers positifs séparés par des virgules.",
+    "warnShared": "Un benchmark envoie de vraies requêtes à un run que d'autres personnes utilisent peut-être. Elles le verront ralentir pendant la mesure.",
+    "metric": {
+      "single_user_tps": {
+        "label": "Vitesse pour un utilisateur",
+        "help": "Combien de jetons par seconde il écrit quand une seule personne demande."
+      },
+      "base_tps": {
+        "label": "Vitesse",
+        "help": "Jetons par seconde avec le moins d'utilisateurs mesuré."
+      },
+      "best_total_tps": {
+        "label": "Meilleure vitesse totale",
+        "help": "Le plus de jetons par seconde écrits pour tout le monde ensemble, et avec combien d'utilisateurs."
+      },
+      "prefill_tps": {
+        "label": "Vitesse de lecture",
+        "help": "La vitesse à laquelle il lit la question, en jetons par seconde."
+      },
+      "first_token_seconds": {
+        "label": "Premier mot",
+        "help": "Le temps avant l'apparition du premier mot de la réponse."
+      },
+      "seconds_per_item": {
+        "label": "Durée d'un élément",
+        "help": "Le temps que prend une image, un clip, une phrase, un morceau ou une question."
+      },
+      "items_per_minute": {
+        "label": "Par minute",
+        "help": "Combien il en produit par minute, l'un après l'autre."
+      },
+      "megapixels_per_second": {
+        "label": "Pixels par seconde",
+        "help": "Millions de pixels dessinés chaque seconde, pour comparer des tailles."
+      },
+      "seconds_per_step": {
+        "label": "Durée d'une étape",
+        "help": "Le temps d'une étape de génération."
+      },
+      "compute_seconds_per_clip_second": {
+        "label": "Travail par seconde de clip",
+        "help": "Secondes de travail pour chaque seconde de vidéo produite. Sous 1, c'est plus rapide que le temps réel."
+      },
+      "frames_per_second": {
+        "label": "Images par seconde",
+        "help": "Images vidéo produites chaque seconde."
+      },
+      "compute_seconds_per_audio_second": {
+        "label": "Travail par seconde de son",
+        "help": "Secondes de travail pour chaque seconde de son. Sous 1, c'est plus rapide que le temps réel."
+      },
+      "first_audio_seconds": {
+        "label": "Premier son",
+        "help": "Le temps avant d'entendre le premier son."
+      },
+      "warmup_seconds": {
+        "label": "Première requête",
+        "help": "Le temps en plus de la toute première requête, pendant que le moteur charge ce qu'il lui faut."
+      },
+      "texts_per_second": {
+        "label": "Textes par seconde",
+        "help": "Combien de textes il transforme en vecteurs chaque seconde."
+      },
+      "requests_per_second": {
+        "label": "Requêtes par seconde",
+        "help": "Combien de requêtes il traite chaque seconde."
+      },
+      "tokens_per_second": {
+        "label": "Jetons par seconde",
+        "help": "Combien de jetons de texte il lit chaque seconde."
+      },
+      "seconds_per_request": {
+        "label": "Durée d'une requête",
+        "help": "Le temps d'une requête."
+      },
+      "word_error_rate": {
+        "label": "Mots faux",
+        "help": "La part des mots qu'il a mal compris."
+      },
+      "accuracy": {
+        "label": "Questions réussies",
+        "help": "La part des questions du test auxquelles il a bien répondu."
+      },
+      "accuracy_choice": {
+        "label": "Réussies, à choix",
+        "help": "Bonnes réponses parmi les questions à choix."
+      },
+      "accuracy_noul": {
+        "label": "Réussies, oui ou non",
+        "help": "Bonnes réponses parmi les affirmations à oui ou non."
+      },
+      "accuracy_score": {
+        "label": "Réussies, notes",
+        "help": "Bonnes réponses parmi les questions demandant une note."
+      },
+      "brier": {
+        "label": "Score de Brier",
+        "help": "L'écart entre sa confiance et la vérité. 0 est parfait."
+      },
+      "brier_calibrated": {
+        "label": "Score de Brier, ajusté",
+        "help": "Le même après avoir recalé sa confiance sur les réponses."
+      },
+      "ece": {
+        "label": "Erreur de calibration",
+        "help": "L'écart entre la confiance annoncée et la fréquence des bonnes réponses."
+      },
+      "ece_calibrated": {
+        "label": "Erreur de calibration, ajustée",
+        "help": "La même après avoir recalé sa confiance."
+      },
+      "question_seconds_p95": {
+        "label": "Question lente",
+        "help": "Le temps des questions les plus lentes, 1 sur 20."
+      },
+      "batch_seconds_p50": {
+        "label": "Un lot, en général",
+        "help": "Le temps habituel d'un lot de questions."
+      },
+      "batch_seconds_p95": {
+        "label": "Un lot, lent",
+        "help": "Le temps des lots les plus lents, 1 sur 20."
+      },
+      "gpu_power_mean_w": {
+        "label": "Puissance du GPU",
+        "help": "La puissance moyenne du GPU pendant la mesure."
+      },
+      "gpu_utilization_mean": {
+        "label": "GPU occupé",
+        "help": "À quel point le GPU était occupé en moyenne pendant la mesure."
+      },
+      "node_memory_peak_gb": {
+        "label": "Mémoire, pic",
+        "help": "Le maximum de mémoire utilisé par le nœud."
+      },
+      "node_memory_rise_gb": {
+        "label": "Mémoire ajoutée",
+        "help": "La mémoire utilisée en plus par le nœud par rapport au début."
+      },
+      "gpu_memory_peak_gb": {
+        "label": "Mémoire GPU, pic",
+        "help": "Le maximum de mémoire tenu par le GPU."
+      },
+      "ready_seconds": {
+        "label": "Temps de démarrage",
+        "help": "Le temps que le run a mis à commencer à répondre."
+      }
+    },
+    "atUsers": "Atteint avec {users} utilisateurs.",
+    "group": {
+      "speed": "Vitesse",
+      "wait": "Attente",
+      "quality": "Qualité",
+      "node": "Nœud"
+    },
+    "energyFor": {
+      "chat": "Énergie, benchmark entier",
+      "image": "Énergie par image",
+      "video": "Énergie par clip",
+      "embedding": "Énergie par requête",
+      "speech": "Énergie par requête",
+      "transcription": "Énergie par requête",
+      "music": "Énergie par morceau",
+      "decision": "Énergie par question"
+    },
+    "energyHelp": {
+      "chat": "Ce que le GPU a consommé sur tout le benchmark, en wattheures.",
+      "image": "Ce que le GPU a consommé pour produire une image, en wattheures.",
+      "video": "Ce que le GPU a consommé pour produire un clip, en wattheures.",
+      "embedding": "Ce que le GPU a consommé pour une requête, en wattheures.",
+      "speech": "Ce que le GPU a consommé pour une requête, en wattheures.",
+      "transcription": "Ce que le GPU a consommé pour une requête, en wattheures.",
+      "music": "Ce que le GPU a consommé pour produire un morceau, en wattheures.",
+      "decision": "Ce que le GPU a consommé pour répondre à une question, en wattheures."
+    },
+    "takesBasis": "Les durées sont des plafonds, estimés d'après le dernier benchmark de cette recette."
   },
   "oci": {
     "noRegistries": "Aucun registre configuré",
@@ -1344,7 +1572,6 @@
     "heading": "Exécutions",
     "tabLive": "En cours",
     "tabFinished": "Terminées",
-    "tabBenchmarks": "Analyses",
     "empty": "Aucune exécution — déployez une recette.",
     "emptyHint": "Les recettes sont sur la page Déployer.",
     "noneLive": "Rien ne tourne.",
@@ -1353,8 +1580,8 @@
     "noneFinishedHint": "Une exécution arrêtée reste ici, avec ses journaux.",
     "seeAll": "Voir les exécutions.",
     "thisNode": "ce nœud",
-    "throughput": "Débit",
-    "firstToken": "Premier jeton",
+    "throughput": "Dernier benchmark",
+    "firstToken": "Premier mot",
     "serving": "En service",
     "ended": "Fin",
     "uptime": "depuis {duration}",
@@ -1386,10 +1613,6 @@
     "noLogs": "Aucun journal pour l'instant…",
     "vsBaseline": "vs référence",
     "compare": "Comparer la sélection",
-    "selected": {
-      "one": "{count} exécution sélectionnée",
-      "other": "{count} exécutions sélectionnées"
-    },
     "head": "tête",
     "rank": "rang {rank}",
     "orphanRank": "Le rang {rank} n'a pas pu être confirmé arrêté",
@@ -1462,10 +1685,6 @@
       "net_rdma_reg_mr_failed": "Enregistrement RDMA",
       "other": "Événement de l'hôte"
     },
-    "secondsPerPicture": "{seconds} s / image",
-    "secondsPerClip": "{seconds} s par clip",
-    "textsPerSecond": "{texts} textes/s",
-    "secondsPerAudioSecond": "{seconds} s / seconde d'audio",
     "speechText": "Voici une chose surprenante à propos de {topic}.",
     "songLyrics": "[verse]\nOn m'a conté une histoire sur {topic}\nEt je l'ai chantée jusqu'à la maison",
     "songStyle": "Une chanson pop acoustique et lumineuse, voix féminine chaleureuse, 100 BPM",
@@ -2047,6 +2266,15 @@
   "nodeEventSources": {
     "notWatching": "Les erreurs GPU ne sont pas surveillées sur ce nœud.",
     "unknown": "On ne sait pas encore si les erreurs GPU sont surveillées."
+  },
+  "streams": {
+    "logGap": "Des lignes n'ont pas été lues : il en a été écrit plus qu'une lecture n'en contient.",
+    "readingsStale": "Les mesures en direct se sont arrêtées. Ce sont les dernières reçues.",
+    "logRepeated": "Les dernières lignes se répètent : de nouvelles peuvent s'y cacher.",
+    "serverError": "Le flux a signalé : {message}",
+    "lost": "La connexion en direct a été perdue. Dernière mise à jour : {time}.",
+    "reconnecting": "Reconnexion au flux en direct.",
+    "refused": "Le serveur a refusé la connexion en direct."
   },
   "settingsConflict": {
     "changedElsewhere": "Modifié ailleurs depuis le chargement de cette page : {keys}. Rien n'a été enregistré ; vérifiez les valeurs et enregistrez à nouveau."

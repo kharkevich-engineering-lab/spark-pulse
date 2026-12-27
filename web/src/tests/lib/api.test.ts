@@ -346,17 +346,17 @@ const CASES: Case[] = [
     method: "DELETE",
   },
   {
-    name: "fetchLatestByRecipe",
-    call: () => api.fetchLatestByRecipe(),
-    path: "/api/benchmarks/latest-by-recipe",
+    name: "fetchBenchmark",
+    call: () => api.fetchBenchmark("run 1"),
+    path: "/api/benchmarks/run%201",
     method: "GET",
   },
   {
     name: "compareRuns",
-    call: () => api.compareRuns(["run-1", "run-2"]),
+    call: () => api.compareRuns(["run-1", "run-2"], "run-2"),
     path: "/api/benchmarks/compare",
     method: "POST",
-    body: { run_ids: ["run-1", "run-2"] },
+    body: { run_ids: ["run-1", "run-2"], base_id: "run-2" },
   },
   {
     name: "runBenchmark",

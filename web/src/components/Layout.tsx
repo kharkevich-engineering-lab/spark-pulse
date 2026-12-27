@@ -87,9 +87,11 @@ const SECTIONS: { id: NavGroup["section"]; labelKey: string }[] = [
   { id: "system", labelKey: "nav.sectionSystem" },
 ];
 
-/** Which entry a path belongs to, or "" for a path no entry claims. */
+/** Which entry a path belongs to, or "" for a path no entry claims. A page
+ *  under a route (a run, a node, a benchmark) belongs to its list's entry. */
 export function activeGroup(pathname: string): string {
-  return NAV_GROUPS.find((g) => g.routes.includes(pathname))?.href ?? "";
+  const claims = (route: string) => pathname === route || (route !== "/" && pathname.startsWith(`${route}/`));
+  return NAV_GROUPS.find((g) => g.routes.some(claims))?.href ?? "";
 }
 
 /** The header's hover wash, the hub's `color-mix(in srgb, var(--text) 7%)`. */

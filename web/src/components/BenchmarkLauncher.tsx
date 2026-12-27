@@ -1,31 +1,18 @@
 /** The one way to start a benchmark: from the run it will measure.
  *
- * There were two. The Runs page had a confirm — "benchmark this?" — that ran a
- * fixed throughput-and-latency pass with no options at all. The Benchmarking
- * page had a form with the options, and its first field was a free-text box
- * asking the operator to type a deployment id, followed by a second asking for
- * a recipe id, neither validated against anything. Typing an id that does not
- * exist is not a choice a page should offer; the run is right there on the
- * list, so the launcher opens from it and the target is settled before the
- * dialog appears.
- *
- * What survives from the form is what was actually a choice: which metrics to
- * measure, what context length to measure them at, and which earlier run to
- * diff against.
+ * For a chat run the form is the question the operator has, not the tool's
+ * flags: a preset says what it answers and, when an earlier benchmark of the
+ * recipe allows it, roughly how long it takes; each preset is a set of the
+ * tool's real parameters, which "Advanced" shows and lets be changed. A
+ * benchmark loads the run it measures, so the dialog says that first.
  *
  * A run that serves pictures or clips is timed over its own API instead, so
  * for those the form asks what one request should ask for: how many, at what
- * size and step count, and for a clip how long. Empty means the default: three
- * pictures at 1024x1024 after a warm-up, or one three-second clip.
- *
- * A speech run is asked to speak; the form takes the voice, the language and
- * a phrase, and empty is eight phrases in English and Russian in the server's
- * first voice. A transcription run is handed one of the two recordings the
- * control plane carries; the form takes which (by language) and which API.
- * A decision run is asked the packaged typed questions, in English, Russian or
- * both, and then batches of questions about one state, as big as asked.
- * A music run is asked for songs: how many, how long, in what style, and
- * with lyrics or without.
+ * size and step count, and for a clip how long. Empty means the default.
+ * A speech run is asked to speak, a transcription run is handed one of the two
+ * recordings the control plane carries, a decision run is asked the packaged
+ * typed questions, a music run is asked for songs: each form takes what that
+ * driver takes, and empty is the default.
  */
 
 import { Link } from "react-router-dom";
@@ -36,39 +23,40 @@ import { runBenchmark } from "@/lib/api";
 import { Button, ErrorLine, Field, Input, Modal, Select } from "@/ui";
 import { Flame } from "lucide-react";
 import { benchmarkKind } from "@/lib/utils";
-import type { Deployment } from "@/lib/types";
-
-/** Every metric the backend knows how to measure. */
-export const BENCHMARK_TYPES = [
-  "throughput",
-  "latency",
-  "gpu_memory",
-  "gpu_utilization",
-  "prefill_speed",
-] as const;
-
-const DEFAULT_TYPES = ["throughput", "latency"];
-const DEFAULT_CONTEXT = 4096;
+import {
+  PRESETS,
+  contextLimitOf,
+  estimateSeconds,
+  estimateText,
+  listText,
+  parseList,
+  presetParams,
+  type ChatParams,
+  type PresetId,
+} from "@/lib/benchmarkPresets";
+import type { BenchmarkResult, Deployment } from "@/lib/types";
 
 export interface BenchmarkLauncherProps {
   run: Deployment;
   onClose: () => void;
   /** Fired once the backend has accepted the run. */
-  onStarted: () => void;
+  onStarted: (started: BenchmarkResult) => void;
   /** Whether benchmarking is on (Settings → Features). Off, the dialog says
    *  so and where to turn it on, and does not start what the API refuses. */
   enabled?: boolean;
   /** Whether the benchmark tool is installed; missing, the dialog says what
    *  to install, at the click. Absent is treated as installed. */
   tool?: { available: boolean; reason: string; install: string };
+  /** The newest earlier benchmark of this recipe, to judge the time by. */
+  previous?: BenchmarkResult;
 }
 
-export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = true, tool }: BenchmarkLauncherProps) {
+export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = true, tool, previous }: BenchmarkLauncherProps) {
   const { state: copyState, copy } = useCopy();
   const { t } = useI18n();
-  const [types, setTypes] = useState<string[]>(DEFAULT_TYPES);
-  const [contextLength, setContextLength] = useState(DEFAULT_CONTEXT);
-  const [baseline, setBaseline] = useState("");
+  const limit = contextLimitOf(run);
+  const [preset, setPreset] = useState<PresetId>("quick");
+  const [advanced, setAdvanced] = useState<Record<keyof ChatParams, string> | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The row does not offer this for a run nothing measures (music), but the launcher is a component somebody else can open; saying
@@ -81,7 +69,6 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
   const transcription = kind === "transcription";
   const music = kind === "music";
   const decision = kind === "decision";
-  const timed = media || embedding || speech || transcription || music || decision;
   // Kept as text: an empty field is "the default", which a number cannot say.
   const [requests, setRequests] = useState("");
   const [size, setSize] = useState("");
@@ -148,13 +135,33 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
     return params;
   };
 
+  /** What the preset asks, or the Advanced fields when they were opened. */
+  const chosen = presetParams(preset, limit);
+  const fields = advanced ?? (chosen && Object.fromEntries(
+    (["pp", "tg", "depth", "concurrency"] as const).map((k) => [k, listText(chosen[k])]).concat([["runs", String(chosen.runs)]]),
+  ) as Record<keyof ChatParams, string>);
+  const parsed: ChatParams | null = (() => {
+    if (!fields) return null;
+    const lists = (["pp", "tg", "depth", "concurrency"] as const).map((k) => parseList(fields[k]));
+    const runs = /^\d+$/.test(fields.runs) ? Number(fields.runs) : 0;
+    // A first context of zero is a real choice here, so depth may be zero.
+    const depth = fields.depth.split(",").map((x) => x.trim());
+    const depthOk = depth.every((x) => /^\d+$/.test(x));
+    if (lists[0] === null || lists[1] === null || lists[3] === null || !depthOk || runs < 1) return null;
+    return { pp: lists[0], tg: lists[1], depth: depth.map(Number), concurrency: lists[3], runs };
+  })();
+  const chatParams = (): Record<string, unknown> => ({ ...parsed });
+  const estimate = parsed ? estimateSeconds(parsed, previous) : null;
+  const openAdvanced = () => {
+    if (fields) setAdvanced(fields);
+  };
+
   const start = async () => {
     setRunning(true);
     setError(null);
     try {
-      await runBenchmark({
+      const started = await runBenchmark({
         deployment_id: run.id,
-        baseline_id: baseline || undefined,
         recipe_id: run.recipe_id,
         recipe_name: run.name,
         params: media
@@ -169,9 +176,9 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                   ? musicParams()
                   : decision
                     ? decisionParams()
-                    : { benchmarks: types, context_length: contextLength },
+                    : chatParams(),
       });
-      onStarted();
+      onStarted(started);
     } catch (e) {
       // The dialog stays up: the operator's metric choices are still in it,
       // and a refused run is usually one field away from an accepted one.
@@ -196,7 +203,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
             size="sm"
             variant="primary"
             loading={running}
-            disabled={(chat && types.length === 0) || kind === null || !enabled || Boolean(missing)}
+            disabled={(chat && !parsed) || kind === null || !enabled || Boolean(missing)}
             onClick={start}
           >
             {running ? t("common.working") : t("runs.benchmarkRun")}
@@ -524,57 +531,85 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
           </div>
         )}
 
-        {!timed && (
-        <div>
-          <p className="mb-1.5 text-[13px] font-medium">{t("benchmarking.types")}</p>
-          <div className="flex flex-wrap gap-x-4 gap-y-2">
-            {BENCHMARK_TYPES.map((type) => (
-              <label key={type} className="flex cursor-pointer items-center gap-1.5 text-[14px]">
-                <input
-                  type="checkbox"
-                  className="accent-[var(--blue)]"
-                  checked={types.includes(type)}
-                  onChange={(e) =>
-                    setTypes((prev) =>
-                      e.target.checked ? [...prev, type] : prev.filter((x) => x !== type),
-                    )
-                  }
-                />
-                <span className="text-muted">{type.replace(/_/g, " ")}</span>
-              </label>
-            ))}
+        {chat && (
+          <div className="space-y-3" data-testid="benchmark-chat-fields">
+            <p className="text-[13px] font-medium">{t("benchmarking.preset.heading")}</p>
+            <div role="radiogroup" aria-label={t("benchmarking.preset.heading")} className="grid gap-2 min-[560px]:grid-cols-3">
+              {PRESETS.map((id) => {
+                const params = presetParams(id, limit);
+                const seconds = params ? estimateSeconds(params, previous) : null;
+                const on = preset === id && advanced === null;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    disabled={!params}
+                    data-testid={`preset-${id}`}
+                    onClick={() => {
+                      setPreset(id);
+                      setAdvanced(null);
+                    }}
+                    className={`flex flex-col items-start justify-start rounded-md border p-3 text-left disabled:opacity-50 ${on ? "border-blue2 bg-bg2" : "border-line hover:border-blue2"}`}
+                  >
+                    <span className="block text-[14px] font-medium">{t(`benchmarking.preset.${id}.title`)}</span>
+                    <span className="mt-0.5 block text-[12.5px] text-muted">{t(`benchmarking.preset.${id}.says`)}</span>
+                    {(!params || seconds) && (
+                      <span className="mt-1 block text-[12px] text-muted">
+                        {!params ? t("benchmarking.contextUnknown") : t("benchmarking.takes", { time: estimateText(seconds ?? 0) })}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[12.5px] text-muted" data-testid="benchmark-estimate-basis">
+              {previous && estimateSeconds(presetParams("quick", null)!, previous) !== null
+                ? t("benchmarking.takesBasis")
+                : t("benchmarking.takesUnknown")}
+              {advanced !== null && estimate !== null && ` ${t("benchmarking.takes", { time: estimateText(estimate) })}.`}
+            </p>
+            <details open={advanced !== null} onToggle={(e) => (e.currentTarget.open ? openAdvanced() : setAdvanced(null))}>
+              <summary className="cursor-pointer text-[13px] font-medium">{t("benchmarking.advanced")}</summary>
+              {advanced !== null && (
+                <div className="mt-2 space-y-2" data-testid="benchmark-advanced">
+                  <p className="text-[12.5px] text-muted">{t("benchmarking.advancedHint")}</p>
+                  <div className="flex flex-wrap gap-3">
+                    {(
+                      [
+                        ["pp", "benchmarking.advPrompt"],
+                        ["tg", "benchmarking.advReply"],
+                        ["depth", "benchmarking.advDepth"],
+                        ["concurrency", "benchmarking.advUsers"],
+                        ["runs", "benchmarking.advRuns"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <Field key={key} label={t(label)}>
+                        {(control) => (
+                          <Input
+                            {...control}
+                            mono
+                            className="w-36"
+                            value={advanced[key]}
+                            onChange={(e) => setAdvanced({ ...advanced, [key]: e.target.value })}
+                          />
+                        )}
+                      </Field>
+                    ))}
+                  </div>
+                  {!parsed && <ErrorLine>{t("benchmarking.advInvalid")}</ErrorLine>}
+                </div>
+              )}
+            </details>
           </div>
-        </div>
-
         )}
 
-        {!timed && (
-        <Field label={t("benchmarking.contextLength")}>
-          {(control) => (
-            <Input
-              {...control}
-              mono
-              type="number"
-              className="w-32"
-              value={contextLength}
-              onChange={(e) => setContextLength(parseInt(e.target.value) || DEFAULT_CONTEXT)}
-            />
-          )}
-        </Field>
+        {kind !== null && (
+          <p data-testid="benchmark-shared-warning" className="rounded-sm border border-warning/30 bg-warning/10 p-3 text-[13px] text-warning">
+            {t("benchmarking.warnShared")}
+          </p>
         )}
-
-        <Field label={t("benchmarking.baseline")}>
-          {(control) => (
-            <Input
-              {...control}
-              mono
-              type="text"
-              value={baseline}
-              onChange={(e) => setBaseline(e.target.value)}
-              placeholder={t("benchmarking.baselinePlaceholder")}
-            />
-          )}
-        </Field>
 
         <ErrorLine>{error}</ErrorLine>
       </div>
