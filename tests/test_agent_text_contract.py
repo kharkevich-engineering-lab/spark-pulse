@@ -65,3 +65,12 @@ def test_a_partial_helper_failure_is_never_retried_whichever_way_it_is_said():
     assert helper.is_partial(typed) and helper.is_partial(legacy)
     assert not helper.is_partial(plain)
     assert helper.partial_detail(typed) == "a step ran"
+
+
+def test_the_rollback_refusal_type_is_the_agents():
+    from spark_pulse.tools import agent_update
+
+    assert (
+        rust_const("agent/src/executor/selfupdate.rs", "ROLLED_BACK")
+        == agent_update.ROLLED_BACK
+    )
