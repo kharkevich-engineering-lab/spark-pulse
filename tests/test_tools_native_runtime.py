@@ -4736,17 +4736,40 @@ class TestARunRecordsItsBackendAndIntent:
         assert len(one.intent_hash()) == 64
 
     def test_a_recorded_runs_hash_is_the_one_it_always_had(self, native, registry):
-        """Pinned from the code before the wider credential-name rule: the hash
-        is taken over the narrower redaction, so existing runs do not drift."""
-        intent = self._intent(
-            deployment_id="a",
-            name="n",
-            extra_args=["--api-key", "X", "--max-num-seqs", "4"],
+        """A run hashed before the credential-name rule was widened keeps its
+        hash. The rule of that time is written out here rather than imported,
+        and the digest is not pinned: a recipe carries the path it was read
+        from, which differs on every machine."""
+        import hashlib
+
+        old_rule = re.compile(
+            r"TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|ACCESS_KEY|CREDENTIAL",
+            re.IGNORECASE,
         )
-        assert intent.intent_hash() == (
-            "bebc3da8199f34fe892ba0e2fb06ea88c97760af5438173c6208bd98e25f07f2"
+
+        def as_it_was(value):
+            if isinstance(value, dict):
+                return {
+                    k: nr.REDACTED if old_rule.search(str(k)) else as_it_was(v)
+                    for k, v in value.items()
+                }
+            if isinstance(value, (list, tuple)):
+                return [as_it_was(v) for v in value]
+            return value
+
+        intent = self._intent(extra_args=["--api-key", "X", "--max-num-seqs", "4"])
+        # HF_TOKEN was covered by the old rule; NGC_KEY only by the wider one.
+        env = {"HF_TOKEN": "hf_one", "NGC_KEY": "ngc_one", "PLAIN": "1"}
+        intent.recipe = {**intent.recipe, "env": env}
+        raw = intent._payload(lambda _name: False, shown=False)
+        assert raw["recipe"]["env"] == env
+        assert raw["extra_args"] == ["--api-key", "X", "--max-num-seqs", "4"]
+        canonical = json.dumps(
+            as_it_was(raw), sort_keys=True, separators=(",", ":"), default=str
         )
+        assert intent.intent_hash() == hashlib.sha256(canonical.encode()).hexdigest()
         assert "X" not in intent.to_dict()["extra_args"]
+        assert intent.to_dict()["recipe"]["env"]["NGC_KEY"] == nr.REDACTED
 
     def test_a_different_run_hashes_differently(self, native, registry):
         base = self._intent().intent_hash()
