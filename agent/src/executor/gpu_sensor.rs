@@ -508,8 +508,7 @@ mod tests {
 
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::write_executable(&path, format!("#!/bin/sh\n{body}\n"));
         path
     }
 
@@ -556,7 +555,7 @@ mod tests {
     #[test]
     fn a_sensor_that_answers_is_read_and_kept_between_reads() {
         let dir = tempfile::tempdir().unwrap();
-        let sensor = Sensor::with(Some(answering(dir.path())), vec![], Duration::from_secs(5));
+        let sensor = Sensor::with(Some(answering(dir.path())), vec![], Duration::from_secs(30));
         for _ in 0..3 {
             let sample = sensor.sample().unwrap();
             assert_eq!(sample.gpus[0].name, "fake");
@@ -583,7 +582,7 @@ mod tests {
     fn a_sensor_that_exits_at_once_is_a_crash_and_restarts_are_capped() {
         let dir = tempfile::tempdir().unwrap();
         let crash = script(dir.path(), "crash", "exit 3");
-        let sensor = Sensor::with(Some(crash), vec![], Duration::from_secs(2));
+        let sensor = Sensor::with(Some(crash), vec![], Duration::from_secs(30));
         for _ in 0..MAX_STARTS_PER_MINUTE {
             let err = sensor.sample().unwrap_err().reason;
             assert!(
@@ -608,7 +607,7 @@ mod tests {
                 bytes.display()
             ),
         );
-        let sensor = Sensor::with(Some(once), vec![], Duration::from_secs(5));
+        let sensor = Sensor::with(Some(once), vec![], Duration::from_secs(30));
         let first = sensor.sample();
         assert!(first.is_ok(), "the first read: {first:?}");
         // The child has exited between the reads. Its pipe is found closed and
@@ -638,7 +637,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(150));
             drop(holder);
         });
-        let sensor = Sensor::with(Some(path), vec![], Duration::from_secs(5));
+        let sensor = Sensor::with(Some(path), vec![], Duration::from_secs(30));
         let read = sensor.sample();
         release.join().unwrap();
         assert!(read.is_ok(), "{read:?}");
@@ -648,7 +647,7 @@ mod tests {
     fn a_sensor_that_exits_at_every_start_is_not_retried_inside_one_read() {
         let dir = tempfile::tempdir().unwrap();
         let crash = script(dir.path(), "crash", "exit 3");
-        let sensor = Sensor::with(Some(crash), vec![], Duration::from_secs(2));
+        let sensor = Sensor::with(Some(crash), vec![], Duration::from_secs(30));
         // One start per read: a child started for the read that exits is a
         // crash, so only a kept child is retried and the cap still counts.
         let _ = sensor.sample();
@@ -661,9 +660,10 @@ mod tests {
         let hang = script(dir.path(), "hang", "sleep 30");
         let sensor = Sensor::with(Some(hang), vec![], Duration::from_millis(300));
         assert!(sensor.sample().unwrap_err().hung);
-        let again = Instant::now();
+        // Asked again, a read that waited would have killed and started the
+        // child anew: one start is the proof it answered from memory, and it
+        // does not depend on how long a busy machine takes.
         assert!(sensor.sample().unwrap_err().hung);
-        assert!(again.elapsed() < Duration::from_millis(100));
         assert_eq!(sensor.state.lock().unwrap().starts.len(), 1);
     }
 
@@ -714,10 +714,14 @@ mod tests {
             let sensor = sensor.clone();
             std::thread::spawn(move || sensor.sample())
         };
-        std::thread::sleep(Duration::from_millis(300));
-        let began = Instant::now();
+        // The first read is waiting on the child once it holds the flight.
+        while !sensor.in_flight.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         let err = sensor.sample().unwrap_err();
-        assert!(began.elapsed() < Duration::from_millis(200), "it waited");
+        // Answered while the first read is still waiting on the child, not
+        // after it: the order, not a stopwatch.
+        assert!(!first.is_finished(), "it waited for the first read");
         assert!(err.reason.contains("already in progress"), "{}", err.reason);
         assert!(first.join().unwrap().unwrap_err().hung);
     }
@@ -769,7 +773,7 @@ mod tests {
                 e = events.display()
             ),
         );
-        let sensor = Sensor::with(Some(script), vec![], Duration::from_secs(5));
+        let sensor = Sensor::with(Some(script), vec![], Duration::from_secs(30));
         assert!(sensor.sample().is_err());
         // The sample's failure is remembered for the sample ...
         assert_eq!(

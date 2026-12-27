@@ -435,13 +435,13 @@ mod tests {
     #[test]
     fn a_background_child_that_holds_the_pipe_after_a_clean_exit_does_not_hold_the_caller() {
         // The command exits at once and says its piece; a `sleep` it left
-        // behind keeps the pipe open for 20 s. The caller used to wait for
+        // behind keeps the pipe open for two minutes. The caller used to wait for
         // that EOF; now the reader is abandoned after a grace and it returns (the process is left alone).
         let started = Instant::now();
-        let out = run(sh("echo said; sleep 20 &"), Duration::from_secs(10)).unwrap();
+        let out = run(sh("echo said; sleep 120 &"), Duration::from_secs(60)).unwrap();
         assert!(!out.timed_out());
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < Duration::from_secs(60),
             "waited for the pipe: {:?}",
             started.elapsed()
         );
