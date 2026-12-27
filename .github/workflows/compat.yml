@@ -1,0 +1,87 @@
+name: Compatibility
+# What the main Python job (3.13, one machine's tools) cannot say: that the
+# oldest supported interpreter still imports and runs the package, that the
+# argv the product builds is accepted by the real rsync, ssh, skopeo and sudo,
+# and that the real llama-benchy reads what the product asks of it.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+    paths:
+      - "spark_pulse/**"
+      - "tests/**"
+      - "pyproject.toml"
+      - ".github/workflows/compat.yml"
+permissions:
+  contents: read
+jobs:
+  python-oldest:
+    name: Python 3.10 (light subset)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Set up Python 3.10
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.10"
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      # `requires-python` says 3.10 and nothing else exercises it. The subset
+      # is the parts that are pure Python and fast: the state store, the tools,
+      # the routers and the engine renderers. Anything needing the Rust agent
+      # skips here (SPARK_PULSE_REQUIRE_RUST is not set) and runs on 3.13.
+      - name: Run the subset
+        run: |
+          pytest --tb=short -q -p no:cacheprovider \
+            tests/test_db_*.py tests/test_tools_*.py tests/test_router*.py \
+            tests/test_engines*.py tests/test_recipe*.py tests/test_config*.py \
+            tests/test_mcp*.py tests/test_packaging.py
+
+  external-tools:
+    name: Real rsync, ssh, skopeo and sudo
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install the tools
+        run: sudo apt-get update && sudo apt-get install -y rsync openssh-client skopeo
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Run the product's argv through each tool
+        env:
+          SPARK_PULSE_REQUIRE_TOOLS: "1"
+        run: pytest --tb=short -v tests/test_external_tools.py
+
+  benchy:
+    name: Real llama-benchy against a stub server
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install with the benchmarking extra
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,benchmarking]"
+      - name: Run llama-benchy
+        env:
+          SPARK_PULSE_REQUIRE_BENCHY: "1"
+          SPARK_PULSE_NETWORK_TESTS: "1"
+        run: pytest --tb=short -v tests/test_benchmarking_real_tool.py
