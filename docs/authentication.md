@@ -15,6 +15,7 @@ The boundary is then the socket and the operator's browser:
 
 - **The bind.** `spark-pulse start` and the systemd unit bind `127.0.0.1`. A non-loopback bind with auth off is refused at startup unless `SPARK_PULSE_ALLOW_INSECURE_BIND=1` is set, because it puts every mutating endpoint on the network unauthenticated. The check reads the address the launcher reports in `SPARK_PULSE_BIND_HOST`; a bare `uvicorn --host 0.0.0.0` does not set it and is not caught.
 - **The browser.** CORS uses an explicit origin list (`cors_allowed_origins`, never `*`), and a state-changing request whose `Origin` is not this server or a listed origin is refused. A request with no `Origin` (curl, a script, the MCP bridge) passes: it is not a browser.
+- **The host name.** A request's `Host` must be an IP literal, `localhost`, this machine's hostname (bare, `.local`, or under its own domain), the host of `external_url` or `control_plane.advertise_url`, or a name listed in `allowed_hosts` (settings.json, a list) or `SPARK_PULSE_ALLOWED_HOSTS` (comma separated). Anything else is answered `421` with the way to allow it. Reaching the machine by its LAN address needs no setting. `/health`, `/agent/bin` and `/agent/bundle` are exempt, and the check is off in simulation and whenever sign-in is on. `allowed_hosts` is not editable from the API.
 
 ## OIDC
 
@@ -41,9 +42,17 @@ and the secret in `~/.config/spark-pulse/secrets.json` (0600):
 { "oidc_client_secret": "…" }
 ```
 
-Restart the service. `SPARK_PULSE_AUTH_ENABLED=true` turns it on from the environment instead. None of these keys can be changed from Settings or `PUT /api/settings`; the page reports them, read-only.
+Restart the service. `SPARK_PULSE_AUTH_ENABLED` turns it on from the environment instead; it reads `true`, `1`, `yes` or `on` as on and `false`, `0`, `no`, `off` or empty as off. Any other value stops the start. None of these keys can be changed from Settings or `PUT /api/settings`; the page reports them, read-only.
 
 **A half-configured provider is refused.** With `auth_enabled` true and any of the provider URL, client id or secret missing, the process does not start, naming what is missing, rather than serving every request unauthenticated.
+
+**Limit who may sign in.** The provider decides who can authenticate; `auth_allow` narrows who may use this control plane:
+
+```json
+{ "auth_allow": { "subjects": ["…"], "emails": ["ops@example.com"], "groups": ["spark-ops"] }, "auth_group_claim": "groups" }
+```
+
+An entry of any kind admits a person. An email counts only when the provider marks it verified. The check runs at the callback, at the MCP consent page and on every MCP access token. Unset, anyone the provider authenticates may sign in, and startup logs that. Sign-ins and MCP grants made before `auth_allow` was set carry no group or verified-email facts and match by subject only until they are made again.
 
 **Set `external_url`** whenever there is a proxy in front, or the host name is fixed. Without it the redirect URI is built from the request's `Host` header, which the client chooses. The same value is the issuer the MCP authorization server advertises.
 
@@ -57,7 +66,7 @@ Restart the service. `SPARK_PULSE_AUTH_ENABLED=true` turns it on from the enviro
 
 `POST /auth/logout` deletes the row and the cookie. `GET /auth/me` says who is signed in. Sign-ins are limited to 20 a minute per address.
 
-Sessions live in the database (`sessions` table), so they survive a restart and every replica of an HA control plane accepts them. The row holds the provider's tokens, which is why the SQLite file is 0600. The provider's refresh token is stored and not used: a session ends when its expiry passes, and the user signs in again.
+Sessions live in the database (`sessions` table), so they survive a restart and every replica of an HA control plane accepts them. The row is keyed by the SHA-256 of the cookie value, never the value, and holds the provider's access token, which is why the SQLite file is 0600. The provider's refresh token is not stored: a session ends when its expiry passes, and the user signs in again. An MCP refresh family ends 90 days after it began, however often it was rotated.
 
 ### What is public
 

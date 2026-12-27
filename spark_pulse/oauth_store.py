@@ -41,6 +41,9 @@ from spark_pulse.db import Base, session_scope
 ACCESS_TOKEN_SECONDS = 3600
 REFRESH_TOKEN_SECONDS = 30 * 24 * 3600
 CODE_SECONDS = 600
+#: A refresh family ends this long after its first token, however often it is
+#: rotated. The client signs in again.
+FAMILY_SECONDS = 90 * 24 * 3600
 
 
 def digest(value: str) -> str:
@@ -274,7 +277,10 @@ def issue_tokens(
     """A fresh access token and refresh token, in ``family`` or a new one."""
     access, refresh = new_secret(), new_secret()
     now = time.time()
-    family = family or secrets.token_hex(16)
+    # A new family is named for the moment it began, which is how its absolute
+    # lifetime is known without a column of its own.
+    family = family or f"{int(now)}.{secrets.token_hex(16)}"
+    ends = _family_start(family) + FAMILY_SECONDS
     with session_scope() as db:
         db.execute(delete(OAuthToken).where(OAuthToken.expires_at <= now))
         for value, kind, ttl in (
@@ -290,7 +296,7 @@ def issue_tokens(
                     scope=scope,
                     resource=resource,
                     user=user,
-                    expires_at=now + ttl,
+                    expires_at=min(now + ttl, ends),
                     created_at=now,
                 )
             )
@@ -300,6 +306,19 @@ def issue_tokens(
         "expires_in": ACCESS_TOKEN_SECONDS,
         "scope": scope,
     }
+
+
+def _family_start(family: str, fallback: float | None = None) -> float:
+    """When ``family`` began: the time its name carries.
+
+    A family issued before names carried it has no stamp; it is dated from
+    ``fallback`` (its oldest remaining token), so the first rotation after an
+    upgrade starts its 90 days.
+    """
+    head, _, _ = family.partition(".")
+    if head.isdigit():
+        return float(head)
+    return time.time() if fallback is None else fallback
 
 
 def _live(row: OAuthToken | None, kind: str) -> bool:
@@ -346,6 +365,18 @@ def rotate_refresh(value: str, client_id: str) -> dict[str, Any] | str:
             return "refresh token was already used; its grant is revoked"
         if row.expires_at <= time.time():
             return "refresh token expired"
+        oldest = db.execute(
+            select(func.min(OAuthToken.created_at)).where(
+                OAuthToken.family == row.family
+            )
+        ).scalar()
+        if time.time() - _family_start(row.family, oldest) >= FAMILY_SECONDS:
+            db.execute(
+                update(OAuthToken)
+                .where(OAuthToken.family == row.family)
+                .values(revoked=True)
+            )
+            return "the grant reached its lifetime; connect the client again"
         row.revoked = True
         grant = {
             "client_id": row.client_id,

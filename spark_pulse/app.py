@@ -9,6 +9,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from spark_pulse.agent import runtime as agent_runtime
@@ -44,7 +45,8 @@ from spark_pulse.routers import (
 )
 from spark_pulse.auth import AuthMiddleware, CsrfMiddleware, router as auth_router
 from spark_pulse.sse import router as sse_router
-from spark_pulse import mcp_tasks, oauth, tools
+from spark_pulse import mcp_tasks, oauth, signin_policy, tools
+from spark_pulse.host_guard import HostGuard
 from spark_pulse import library_store
 from spark_pulse.tools import leadership
 from spark_pulse.tools import is_simulation
@@ -419,6 +421,10 @@ async def lifespan(app: FastAPI):
 
     import spark_pulse
 
+    from spark_pulse.tools.atomic_json import harden_config_dir
+
+    for tightened in harden_config_dir():
+        logging.getLogger(__name__).info("Tightened permissions on %s", tightened)
     warning = spark_pulse.shared_blobs_warning()
     if warning:
         logging.getLogger(__name__).warning(warning)
@@ -741,6 +747,7 @@ def create_app() -> FastAPI:
     # launcher reports in SPARK_PULSE_BIND_HOST (the CLI and systemd unit set
     # it), so a bare `uvicorn --host 0.0.0.0` without that env var is not caught.
     assert_safe_startup()
+    signin_policy.log_startup()
 
     app = FastAPI(
         title="Spark Pulse",
@@ -774,6 +781,10 @@ def create_app() -> FastAPI:
     # because the CSRF case is precisely one where the browser *has* the
     # operator's credentials. Added after AuthMiddleware so it runs first.
     app.add_middleware(CsrfMiddleware)
+
+    # Which Host names answer while sign-in is off. Inside ProxySignature, so a
+    # proxied request is judged on the host its client sent.
+    app.add_middleware(HostGuard)
 
     # Outermost: a request claiming to come from a standby must prove it
     # before anything else reads it.

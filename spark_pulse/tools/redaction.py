@@ -17,7 +17,19 @@ from typing import Any
 REDACTED = "[REDACTED]"
 
 _SECRET_NAME_RE = re.compile(
-    r"TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|ACCESS_KEY|CREDENTIAL", re.IGNORECASE
+    r"TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|ACCESS_KEY|CREDENTIAL|BEARER|PRIVATE"
+    r"|AUTH(?!OR)|(?:^|_)KEY(?:$|_)",
+    re.IGNORECASE,
+)
+
+# A command-line flag whose name says its value is a credential:
+# ``--api-key X``, ``--hf-token=X``, ``--ngc-key "X"``. Matched on the words of
+# the flag, so ``--kv-cache-dtype`` and ``--keep-alive`` are left alone.
+_FLAG_RE = re.compile(
+    r"""(?P<flag>--?(?:[\w]+-)*(?:api-?key|key|token|secret|password|passwd|credentials?|bearer|auth\w*)(?:-[\w]+)*)
+        (?P<sep>=|[ \t]+)
+        (?P<value>"[^"\n]*"|'[^'\n]*'|[^\s\\"'-][^\s\\]*)""",
+    re.IGNORECASE | re.VERBOSE,
 )
 
 # ``export NAME="value"``, the line Engine._script renders per variable.
@@ -40,12 +52,18 @@ def redact_script(script: str) -> str:
     A recipe's own ``env:`` block is rendered into the script, so a recipe
     that sets ``HF_TOKEN`` there would otherwise ship it in every preview.
     """
-    return _EXPORT_RE.sub(
+    script = _EXPORT_RE.sub(
         lambda m: (
             f'{m.group(1)}"{REDACTED}"' if is_secret_env(m.group(2)) else m.group(0)
         ),
         script,
     )
+    return redact_flags(script)
+
+
+def redact_flags(text: str) -> str:
+    """``text`` with the value of every credential-named flag replaced."""
+    return _FLAG_RE.sub(lambda m: f"{m.group('flag')}{m.group('sep')}{REDACTED}", text)
 
 
 def _redact_rank(rank: dict[str, Any]) -> dict[str, Any]:
