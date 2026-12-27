@@ -50,6 +50,7 @@ from spark_pulse.agent.errors import (
     NodeOperationError,
     NodeUnreachable,
     UnreachableReason,
+    agent_too_old,
 )
 from spark_pulse.config import config
 from spark_pulse.agent.bootstrap_transport import (
@@ -1255,7 +1256,7 @@ def probe_node_outbound(node_id: str):
         return tools.outbound.probe_node(node)
     except Exception as exc:  # noqa: BLE001 — the transport's own words
         text = str(exc)
-        if "carries no op" in text:
+        if agent_too_old(exc):
             text = "this node's agent is too old to check; update it"
         raise HTTPException(
             status_code=502, detail=text or exc.__class__.__name__

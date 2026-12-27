@@ -29,6 +29,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
+from spark_pulse.agent.errors import SUDO_RULE_MISSING, agent_too_old
 from spark_pulse.tools import memory_shape, placement
 from spark_pulse.tools.backends.docker import state
 from spark_pulse.tools.events import EventType
@@ -110,7 +111,7 @@ def could_not_drop_caches(result: Any) -> str | None:
     if via_of(result) == VIA_UNKNOWN:
         return "the helper did not answer in time, so the page cache may or may not have been dropped"
     detail = (getattr(result, "detail", "") or "").strip()
-    if "sudo rule missing" in detail:
+    if SUDO_RULE_MISSING in detail:
         return f"could not drop the page cache: {NO_PATH_REMEDY}"
     return "could not drop the page cache" + (f" ({detail})" if detail else "")
 
@@ -129,7 +130,7 @@ def _reading(buddy: Any) -> dict[str, Any] | None:
 def _failure_reason(exc: BaseException) -> str:
     """Why a node could not be asked, in words an operator can act on."""
     text = str(exc)
-    if "carries no op" in text:
+    if agent_too_old(exc):
         return "this node's agent is too old to compact memory; update it"
     return text[:300] or exc.__class__.__name__
 
@@ -153,7 +154,7 @@ def describe(label: str, result: Any) -> tuple[str, dict[str, Any]]:
         meta["after_free_bytes"] = after["free_bytes"]
 
     detail = (result.detail or "").strip()
-    if "sudo rule missing" in detail:
+    if SUDO_RULE_MISSING in detail:
         return (
             f"{label}: memory was not compacted; {NO_PATH_REMEDY}",
             meta,

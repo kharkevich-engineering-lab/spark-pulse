@@ -311,22 +311,23 @@ fn refuse(reason: Reason) -> Refusal {
     }
 }
 
+/// The Ed25519 half: `verify_strict` only, which also refuses a signature whose
+/// `S` is not canonical and a public key of small order. Held to fixed vectors
+/// by `ed25519_vectors`, so a change of the library's major version is seen
+/// answering the same.
+fn ed_verify(key: &[u8; ED_KEY_LEN], message: &[u8], sig: &[u8; ED_SIG_LEN]) -> bool {
+    EdKey::from_bytes(key).is_ok_and(|k| {
+        k.verify_strict(message, &EdSignature::from_bytes(sig))
+            .is_ok()
+    })
+}
+
 /// Both halves are always evaluated, so the refusal can say which failed.
 /// `sig` must be exactly [`SIG_LEN`] bytes (the caller checks).
 fn verify_pair(key: &Key, context: &[u8], message: &[u8], sig: &[u8]) -> Result<(), Component> {
     let (ed_sig, pq_sig) = sig.split_at(ED_SIG_LEN);
-    let ed_ok = match (
-        EdKey::from_bytes(&key.ed25519),
-        <&[u8; ED_SIG_LEN]>::try_from(ed_sig),
-    ) {
-        (Ok(k), Ok(s)) => k
-            .verify_strict(
-                &ed25519_input(context, message),
-                &EdSignature::from_bytes(s),
-            )
-            .is_ok(),
-        _ => false,
-    };
+    let ed_ok = <&[u8; ED_SIG_LEN]>::try_from(ed_sig)
+        .is_ok_and(|s| ed_verify(&key.ed25519, &ed25519_input(context, message), s));
     let pq_ok = (|| {
         let enc = EncodedVerifyingKey::<MlDsa65>::try_from(key.ml_dsa.as_slice()).ok()?;
         let sig_enc = EncodedSignature::<MlDsa65>::try_from(pq_sig).ok()?;
@@ -462,6 +463,61 @@ mod tests {
         identity[0] = 1; // y = 1: the neutral point
         let hex: String = identity.iter().map(|b| format!("{b:02x}")).collect();
         assert!(parse_roots(&hex).is_err());
+    }
+
+    /// RFC 8032 section 7.1, test 1 (empty message) and test 2's key, and the
+    /// three ways a signature that is "valid" under looser rules is refused.
+    mod ed25519_vectors {
+        use super::super::*;
+
+        fn hex<const N: usize>(text: &str) -> [u8; N] {
+            from_hex(text).unwrap().try_into().unwrap()
+        }
+
+        const PK1: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        const PK2: &str = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+        const SIG1: &str = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
+                            5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b";
+        // The same signature with S replaced by S + L: the same point equation,
+        // a scalar that is not reduced.
+        const SIG1_NON_CANONICAL: &str = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
+                                          4c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b";
+        // A = R = the neutral point, S = 0: verifies for any message under the
+        // unstrict equation, which is why a small-order key is refused.
+        const SMALL_ORDER_KEY: &str =
+            "0100000000000000000000000000000000000000000000000000000000000000";
+        const SMALL_ORDER_SIG: &str = "0100000000000000000000000000000000000000000000000000000000000000\
+                                       0000000000000000000000000000000000000000000000000000000000000000";
+
+        #[test]
+        fn a_signature_that_must_verify_does() {
+            assert!(ed_verify(&hex(PK1), b"", &hex(SIG1)));
+        }
+
+        #[test]
+        fn a_wrong_key_an_altered_message_a_non_canonical_signature_and_a_small_order_key_are_refused(
+        ) {
+            assert!(!ed_verify(&hex(PK2), b"", &hex(SIG1)), "wrong key");
+            assert!(
+                !ed_verify(&hex(PK1), b"\x00", &hex(SIG1)),
+                "altered message"
+            );
+            assert!(
+                !ed_verify(&hex(PK1), b"", &hex(SIG1_NON_CANONICAL)),
+                "non-canonical S"
+            );
+            assert!(
+                !ed_verify(&hex(SMALL_ORDER_KEY), b"any message", &hex(SMALL_ORDER_SIG)),
+                "small-order key"
+            );
+        }
+
+        #[test]
+        fn a_flipped_bit_in_the_signature_is_refused() {
+            let mut sig: [u8; ED_SIG_LEN] = hex(SIG1);
+            sig[10] ^= 1;
+            assert!(!ed_verify(&hex(PK1), b"", &sig));
+        }
     }
 
     #[test]

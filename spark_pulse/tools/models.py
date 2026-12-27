@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from spark_pulse.agent.errors import agent_too_old
 from spark_pulse.agent.leadership import LeadershipError
 from spark_pulse.config import config, source_token_problem
 from spark_pulse.tools import hub_cache
@@ -3424,10 +3425,6 @@ NARROW_ABSENT = "absent"
 #: ``PruneSnapshot``.
 CAP_PRUNE_SNAPSHOT = "prune_snapshot"
 
-#: How an agent older than an operation answers it: the field is unknown to
-#: it, so the command arrives with nothing in it.
-_NO_OP = "command carries no op"
-
 
 def _same_filter(recorded: list[str] | None, patterns: list[str]) -> bool:
     return recorded is not None and sorted(set(recorded)) == sorted(set(patterns))
@@ -4001,7 +3998,7 @@ def _narrow_node(
     except LeadershipError:
         raise
     except Exception as exc:  # noqa: BLE001 — the agent refuses with nothing changed
-        if _NO_OP in str(exc) or isinstance(exc, AttributeError):
+        if agent_too_old(exc) or isinstance(exc, AttributeError):
             row = _narrow_row(node, NARROW_SKIPPED, _agent_too_old(node))
         else:
             row = _narrow_row(node, NARROW_FAILED, _scrub_error(exc))

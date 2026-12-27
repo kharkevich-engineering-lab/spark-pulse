@@ -66,6 +66,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
+from spark_pulse.agent.errors import agent_too_old
 from spark_pulse import tools
 from spark_pulse.config import config
 from spark_pulse.tools import run_state
@@ -252,7 +253,7 @@ def probe_serve_process(
         raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:
         logger.debug("could not probe the serve process in %s: %s", name, exc)
-        if "carries no op" in str(exc):
+        if agent_too_old(exc):
             return None, (
                 "the node's agent is too old to read a run's process table "
                 "(it does not know ProbeServeProcess): update the agent"

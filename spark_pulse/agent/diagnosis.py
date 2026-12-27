@@ -24,6 +24,7 @@ from typing import Iterable
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import checks as node_checks
 from spark_pulse.agent import node_tuning
+from spark_pulse.agent.errors import agent_too_old
 from spark_pulse.agent.doctor_checks.model import Reads, Row
 
 #: The reads the agent knows, in the order the doctor asks for them.
@@ -50,9 +51,6 @@ READS = (
     "engine_caches",
     "tunings",
 )
-
-#: What an agent that predates the operation answers.
-OUTDATED = "carries no op"
 
 #: What the doctor tells an operator whose agent predates the operation.
 OUTDATED_ADVICE = "update the agent"
@@ -300,4 +298,4 @@ def unreachable(asked: Iterable[str], error: str) -> dict[str, Reads]:
 def words_of(exc: Exception) -> tuple[str, bool]:
     """``(reason, outdated)`` for a transport failure."""
     reason = getattr(exc, "error_message", "") or str(exc)[:160] or type(exc).__name__
-    return reason, OUTDATED in reason
+    return reason, agent_too_old(exc)

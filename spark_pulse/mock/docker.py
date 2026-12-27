@@ -1413,11 +1413,17 @@ class MockDockerService(DockerService):
         profile = profiles.profile_for(self.address)
         return helper_sim.unit_status(unit, state, profile).detail
 
+    #: How this simulated old agent says it does not know an operation: the
+    #: typed ``UnknownOp`` of a current agent, or the ``ValueError`` an agent
+    #: from before the type said (same words). A test sets one to hold the
+    #: control plane to both.
+    unknown_op_type = "ValueError"
+
     def _no_helper_ops(self) -> Any:
-        from spark_pulse.agent.errors import NodeOperationError
+        from spark_pulse.agent.errors import NO_OP_TEXT, NodeOperationError
 
         return NodeOperationError(
-            self.address or "simulated", "ValueError", "command carries no op"
+            self.address or "simulated", self.unknown_op_type, NO_OP_TEXT
         )
 
     def get_helper_status(self) -> Any:

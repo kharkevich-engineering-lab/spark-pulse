@@ -30,6 +30,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
+from spark_pulse.agent.errors import STAGE_BEING_CHECKED
 
 logger = logging.getLogger(__name__)
 
@@ -52,18 +53,19 @@ _thread: threading.Thread | None = None
 _stop = threading.Event()
 
 
-#: The agent's own answer to a command whose `op` oneof it does not recognise
-#: (`agent/src/executor/mod.rs`). An agent too old to know `install_bundle`
-#: sees the field as unknown and the oneof as empty, so this is exactly how a
-#: pre-self-update agent reports "I cannot be updated over my stream".
-_UNKNOWN_OP_MESSAGE = "command carries no op"
-
-
 def _is_unknown_op(exc: Any) -> bool:
-    """Whether ``exc`` is the agent saying it did not recognise the operation."""
-    return (
-        getattr(exc, "error_type", "") == "ValueError"
-        and getattr(exc, "error_message", "") == _UNKNOWN_OP_MESSAGE
+    """Whether ``exc`` is the agent saying it did not recognise ``install_bundle``.
+
+    Strict, because the answer is "reinstall this agent over SSH": the typed
+    ``UnknownOp``, or an older agent's ``ValueError`` carrying exactly the words
+    ``command carries no op``. Other errors that merely mention them are not it.
+    An agent too old to know the field sees the oneof as empty, which is how a
+    pre-self-update agent says it cannot be updated over its stream."""
+    from spark_pulse.agent.errors import NO_OP_TEXT, UNKNOWN_OP
+
+    kind = getattr(exc, "error_type", "")
+    return kind == UNKNOWN_OP or (
+        kind == "ValueError" and getattr(exc, "error_message", "") == NO_OP_TEXT
     )
 
 
@@ -824,7 +826,7 @@ def _update_helper(
             )
     if _staged_digest(node) != packaged:
         reason = _stage_reason(node)
-        if "being checked" in reason:
+        if STAGE_BEING_CHECKED in reason:
             return _pending(node, detail=reason)
         if node.is_control_plane:
             # Its agent runs from the package, so there is no bundle to push.
@@ -953,7 +955,7 @@ def _helper_pass(node: Any, retry_failed: bool = False) -> None:
         deadline = time.monotonic() + STAGE_CHECK_WAIT_SECONDS
         while (
             _staged_digest(node) != packaged
-            and "being checked" in _stage_reason(node)
+            and STAGE_BEING_CHECKED in _stage_reason(node)
             and time.monotonic() < deadline
         ):
             _pause()

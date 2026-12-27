@@ -10,7 +10,7 @@
 
 use crate::catalogue::{Action, Env};
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure, KernelSnippetId};
-use crate::services::failed;
+use crate::services::{failed, partial};
 use crate::tunings::run_bounded_do_env;
 use std::fs;
 use std::io::Write;
@@ -173,8 +173,8 @@ impl Action for SetKernelCmdlineSnippet {
                     "update-grub failed: {why}; {} was put back as it was",
                     path.display()
                 ))),
-                Err(restore) => Err(failed(format!(
-                    "partial: update-grub failed: {why}; putting {} back failed: \
+                Err(restore) => Err(partial(format!(
+                    "update-grub failed: {why}; putting {} back failed: \
                      {restore}; ran: [{} {}]",
                     path.display(),
                     if req.enabled { "wrote" } else { "removed" },
@@ -381,6 +381,7 @@ mod tests {
             ..Env::default()
         };
         let failure = SetKernelCmdlineSnippet::run(&ask(true), &env).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::Partial as i32);
         assert!(failure.detail.starts_with("partial:"), "{}", failure.detail);
     }
 
