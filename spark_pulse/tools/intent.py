@@ -173,11 +173,17 @@ class RunIntent:
         )
 
     def intent_hash(self) -> str:
-        """SHA-256 over :meth:`to_dict`'s canonical JSON.
+        """SHA-256 over the canonical JSON of the intent, redacted by the
+        *original* credential-name rule and with ``extra_args`` as given.
 
-        Canonical — sorted keys, no whitespace, non-JSON values as their string
-        — so the same intent hashes the same in any process on any machine.
-        Over the redacted form, so a rotated token is not a different run.
+        That is not :meth:`to_dict`, which redacts by the wider rule (and
+        hides credential flags in ``extra_args``) because it is shown. The
+        hash keeps the original rule so every record written before the wider
+        rule keeps its hash, and with it the footprints keyed by it. A rotated
+        token under an originally-covered name is still not a different run.
+
+        Canonical: sorted keys, no whitespace, non-JSON values as their string,
+        so the same intent hashes the same in any process on any machine.
         """
         canonical = json.dumps(
             self._payload(is_secret_env_legacy, shown=False),

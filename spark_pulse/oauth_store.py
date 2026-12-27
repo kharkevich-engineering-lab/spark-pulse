@@ -372,13 +372,19 @@ def rotate_refresh(value: str, client_id: str) -> dict[str, Any] | str:
                     OAuthToken.family == row.family
                 )
             ).scalar()
-            stamped = f"{int(oldest or time.time())}.{row.family}"
+            legacy_name = row.family
+            stamped = f"{int(oldest or time.time())}.{legacy_name}"
+            # Conditional on the name still being the old one: of two
+            # concurrent rotations the second matches nothing, and both then
+            # use the name the first stored.
             db.execute(
                 update(OAuthToken)
-                .where(OAuthToken.family == row.family)
+                .where(OAuthToken.family == legacy_name)
                 .values(family=stamped)
             )
-            row.family = stamped
+            row.family = db.execute(
+                select(OAuthToken.family).where(OAuthToken.token_hash == row.token_hash)
+            ).scalar_one()
         if time.time() - _family_start(row.family) >= FAMILY_SECONDS:
             db.execute(
                 update(OAuthToken)
