@@ -206,7 +206,11 @@ export default function GeneralSection() {
       {serverRows.length > 0 && (
         <SettingsSection first={browserRows.length === 0} title={t("settingsForm.controlPlane")}>
           {serverRows.some((r) => r.id === "hf_token") && <HfTokenRow />}
-          {serverRows.some((r) => r.id === "benchmarking") && <ModelRow id="benchmarking" />}
+          {serverRows
+            .filter((r) => r.id !== "hf_token")
+            .map((r) => (
+              <ModelRow key={r.id} id={r.id} />
+            ))}
         </SettingsSection>
       )}
     </>
