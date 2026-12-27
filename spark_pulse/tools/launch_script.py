@@ -370,27 +370,41 @@ class LaunchScriptDistributor:
 _MAX_SCANNED_FILE = 2 * 1024 * 1024
 
 
-def _mod_text_files(mod_path: Path) -> list[Path]:
-    """Every regular text file in a mod directory, ``run.sh`` first. Links are
-    not followed (they are refused separately), binaries and files too large to
-    be a script are skipped."""
+def _mod_text_files(mod_path: Path) -> tuple[list[Path], list[str]]:
+    """Every regular text file in a mod directory, ``run.sh`` first, and the
+    names of those that were not read (binary, or too large to be a script).
+    Links are not followed; they are refused separately."""
     if not mod_path.is_dir():
-        return []
+        return [], []
     found: list[Path] = []
+    skipped: list[str] = []
     for path in sorted(mod_path.rglob("*")):
         if path.is_symlink() or not path.is_file():
             continue
+        name = str(path.relative_to(mod_path))
         try:
             if path.stat().st_size > _MAX_SCANNED_FILE:
+                skipped.append(f"{name} (too large to scan)")
                 continue
             with open(path, "rb") as handle:
                 if b"\0" in handle.read(4096):
+                    skipped.append(f"{name} (binary)")
                     continue
         except OSError:
+            skipped.append(f"{name} (unreadable)")
             continue
         found.append(path)
     found.sort(key=lambda p: (p != mod_path / "run.sh", str(p)))
-    return found
+    return found, skipped
+
+
+def _resolved(path: Path) -> Path | None:
+    """``path`` with every link followed, or ``None`` when that cannot be done
+    (a loop, a dangling link, a name the filesystem refuses)."""
+    try:
+        return path.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def resolve_mod_dir(mod: str) -> Path:
@@ -412,16 +426,25 @@ def resolve_mod_dir(mod: str) -> Path:
         if not plain or plain in {".", ".."} or "/" in plain or "\\" in plain:
             continue
         candidates.append(custom_root / plain)
-    root = custom_root.resolve()
+    root = _resolved(custom_root)
+    problems: list[str] = []
     for candidate in candidates:
+        if not candidate.exists() and not candidate.is_symlink():
+            continue
         # Resolved, so a symlink that leaves custom-mods is refused too.
-        if not candidate.resolve().is_relative_to(root):
+        target = _resolved(candidate)
+        if root is None or target is None:
+            problems.append(
+                f"{candidate} cannot be resolved (a link loop or a dangling link)"
+            )
+            continue
+        if not target.is_relative_to(root):
+            problems.append(f"{candidate} leads out of custom-mods")
             continue
         if (candidate / "run.sh").is_file():
             return candidate
-    raise FileNotFoundError(
-        f"mod '{mod}' has no run.sh; looked in " + ", ".join(str(c) for c in candidates)
-    )
+    detail = "; ".join(problems) or "looked in " + ", ".join(str(c) for c in candidates)
+    raise FileNotFoundError(f"mod '{mod}' has no run.sh; {detail}")
 
 
 def check_mods(mods: list[str], network_policy: str = "warn") -> ValidationResult:
@@ -489,9 +512,17 @@ def validate_mod_content(
     # Symlinks that lead out of the mod are refused: every entry is copied
     # into the container, and a link would carry a file from elsewhere in.
     if mod_path.is_dir():
-        root = mod_path.resolve()
+        root = _resolved(mod_path) or mod_path
         for entry in sorted(mod_path.rglob("*")):
-            if entry.is_symlink() and not entry.resolve().is_relative_to(root):
+            if not entry.is_symlink():
+                continue
+            target = _resolved(entry)
+            if target is None:
+                errors.append(
+                    f"{entry.relative_to(mod_path)} is a symlink that cannot be "
+                    "resolved (a loop or a dangling link)"
+                )
+            elif not target.is_relative_to(root):
                 errors.append(
                     f"{entry.relative_to(mod_path)} is a symlink that leads out of the mod"
                 )
@@ -507,7 +538,10 @@ def validate_mod_content(
         r"\bdnf\b",
     ]
     has_network = False
-    for path in _mod_text_files(mod_path):
+    scanned, skipped = _mod_text_files(mod_path)
+    if skipped:
+        warnings.append("not scanned: " + ", ".join(skipped))
+    for path in scanned:
         name = path.name if path.parent == mod_path else str(path.relative_to(mod_path))
         try:
             content = path.read_text(errors="replace")

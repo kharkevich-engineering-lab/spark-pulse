@@ -147,32 +147,57 @@ CACHE_HOME_DIRS = frozenset({".triton", ".tilelang", "tiktoken_encodings"})
 _OWN_STATE = ".cache/spark-pulse"
 
 
+#: Names under ``~/.cache`` that hold credentials, never a cache. Matched as a
+#: whole name (``exact``) or as part of one (``part``), case-folded.
+_CREDENTIAL_EXACT = frozenset(
+    {"ssh", "gnupg", "gpg", "aws", "azure", "gcloud", "kube", "docker", "pki"}
+)
+_CREDENTIAL_PART = (
+    "keyring",
+    "keychain",
+    "secret",
+    "credential",
+    "token",
+    "password",
+    "passwd",
+    "oauth",
+    "netrc",
+)
+
+
 def cache_mount_refusal(raw: str) -> str | None:
     """Why a spec's cache mount is not allowed, or ``None`` when it is.
 
-    An allowlist, compared case-folded after normalising: a named directory
-    under ``~/.cache`` (never ``~/.cache`` itself, which holds every other
-    program's caches), or one of :data:`CACHE_HOME_DIRS`. This product's own
-    ``~/.cache/spark-pulse``, and anything under it, is refused. A path with
-    ``..`` is refused rather than resolved.
+    An allowlist: a named directory under ``~/.cache`` (spelled exactly so,
+    never ``~/.cache`` itself, which holds every other program's caches, and
+    never a name that says credentials), or one of :data:`CACHE_HOME_DIRS`.
+    Refusals compare case-folded after normalising, so no spelling of this
+    product's own ``~/.cache/spark-pulse`` (or anything under it) gets in. A
+    path with ``..`` is refused rather than resolved.
     """
     if not isinstance(raw, str) or not raw.startswith("~/"):
         return "must be under ~/"
-    parts = [p.casefold() for p in raw[2:].split("/") if p not in ("", ".")]
-    if ".." in parts:
+    exact = [p for p in raw[2:].split("/") if p not in ("", ".")]
+    if ".." in exact:
         return "must not contain .."
-    if not parts:
+    if not exact:
         return "must name a directory below ~/"
-    relative = "/".join(parts)
+    folded = [p.casefold() for p in exact]
+    relative = "/".join(folded)
     if relative == _OWN_STATE or relative.startswith(_OWN_STATE + "/"):
         return "~/.cache/spark-pulse is this product's own state"
-    if parts[0] == ".cache":
-        if len(parts) == 1:
+    if folded[0] == ".cache":
+        if exact[0] != ".cache":
+            return "write ~/.cache exactly"
+        if len(exact) == 1:
             return (
                 "~/.cache itself holds every program's caches; name a directory in it"
             )
+        name = folded[1]
+        if name in _CREDENTIAL_EXACT or any(w in name for w in _CREDENTIAL_PART):
+            return f"~/.cache/{exact[1]} looks like credentials, not a cache"
         return None
-    if parts[0] in CACHE_HOME_DIRS:
+    if exact[0] in CACHE_HOME_DIRS:
         return None
     return "must be a named directory under ~/.cache"
 

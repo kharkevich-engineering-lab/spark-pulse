@@ -86,3 +86,33 @@ def test_the_network_policy_decides_for_a_mod_that_reaches_the_network(
     result = tools.launch_script.check_mods(["fetch"], network_policy=policy)
     assert (not result.healthy) is refused
     assert bool(result.warnings) is (policy == "warn")
+
+
+def test_a_symlink_loop_or_dangling_link_is_a_refusal_not_a_crash(mods_root):
+    (mods_root / "loop").symlink_to(mods_root / "loop")
+    with pytest.raises(lifecycle.NativeRuntimeError, match="cannot be resolved"):
+        lifecycle._resolve_mod_dir("loop")
+    path = _mod(mods_root, "dangling")
+    (path / "gone").symlink_to(path / "nowhere")
+    (path / "a").symlink_to(path / "b")
+    (path / "b").symlink_to(path / "a")
+    result = tools.launch_script.check_mods(["dangling"])
+    assert any("gone" in e and "cannot be resolved" in e for e in result.errors)
+    assert any("a is a symlink" in e for e in result.errors)
+
+
+def test_a_file_that_was_not_scanned_is_named(mods_root):
+    path = _mod(mods_root, "blobby")
+    (path / "model.bin").write_bytes(b"\0\1\2")
+    (path / "big.txt").write_text("x" * (2 * 1024 * 1024 + 1))
+    result = tools.launch_script.check_mods(["blobby"])
+    note = next(w for w in result.warnings if "not scanned" in w)
+    assert "model.bin (binary)" in note and "big.txt (too large to scan)" in note
+
+
+def test_the_files_are_checked_again_when_the_run_starts(mods_root):
+    """A mod that changed between the plan and the start is judged as it is."""
+    path = _mod(mods_root, "later")
+    assert tools.launch_script.check_mods(["later"]).healthy
+    (path / "run.sh").write_text("#!/bin/sh\nreboot\n")
+    assert not tools.launch_script.check_mods(["later"]).healthy
