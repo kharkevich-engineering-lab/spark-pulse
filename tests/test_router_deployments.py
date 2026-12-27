@@ -157,6 +157,52 @@ class TestDispatchRouting:
         assert env["docker"].list_managed_containers() == []
 
 
+class TestModsAreCheckedOncePerDeploy:
+    """A mod is judged when the run is planned: in the preview, and before a
+    create pulls or starts anything."""
+
+    @pytest.fixture
+    def mods(self, env, tmp_path, monkeypatch):
+        root = tmp_path / "custom-mods"
+        root.mkdir()
+        monkeypatch.setattr(tools.custom_files, "_CUSTOM_MODS_DIR", root)
+
+        def add(name, script):
+            (root / name).mkdir()
+            (root / name / "run.sh").write_text(script)
+
+        def recipe(*names):
+            return patch.object(
+                tools.recipes,
+                "get_recipe",
+                side_effect=lambda rid, *a, **kw: {**RECIPE, "mods": list(names)},
+            )
+
+        return add, recipe
+
+    def test_a_dangerous_mod_refuses_the_plan_and_the_create(self, client, env, mods):
+        add, recipe = mods
+        add("bad", "#!/bin/sh\nrm -rf /\n")
+        with recipe("bad"):
+            planned = client.post(
+                "/api/deployments/plan", json={"recipe_id": "qwen3-8b"}
+            )
+            created = client.post("/api/deployments", json={"recipe_id": "qwen3-8b"})
+        assert planned.status_code == 400 and "refused" in planned.text
+        assert created.status_code == 400
+        assert env["docker"].list_managed_containers() == []
+
+    def test_a_warning_is_in_the_preview(self, client, mods):
+        add, recipe = mods
+        add("fetchy", "#!/bin/sh\ncurl http://example\n")
+        with recipe("fetchy"):
+            planned = client.post(
+                "/api/deployments/plan", json={"recipe_id": "qwen3-8b"}
+            )
+        assert planned.status_code == 200
+        assert any("network" in w for w in planned.json()["warnings"])
+
+
 # ── Router ──────────────────────────────────────────────────────────────────
 
 

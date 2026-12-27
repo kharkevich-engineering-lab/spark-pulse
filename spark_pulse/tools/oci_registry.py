@@ -2250,19 +2250,22 @@ def collection_state(name: str, registry_name: str | None = None) -> dict:
     installed_digests = sorted(
         {m.collection_digest for m in metas if m.collection_digest}
     )
+    states = recipe_states(listed, metas, latest_digests, file_stems)
     return {
         "collection": name,
         "registry": latest.registry,
         "description": latest.description,
-        # What the newest version is, and what was installed: an update that
-        # would change the second to the first says so, even under the same
-        # version string (a tag pushed again).
+        # What the newest version is, and what was installed. ``digest_changes``
+        # is true only when something *installed* would change (a recipe that
+        # is behind or gone), even under the same version string: a recipe
+        # added to the collection that nobody installed is not a change.
         "latest_digest": latest_collection_digest,
         "installed_digest": installed_digests[0] if len(installed_digests) == 1 else "",
         "digest_changes": bool(
             latest_collection_digest
             and installed_digests
             and installed_digests != [latest_collection_digest]
+            and any(r["update_available"] or r["state"] == "removed" for r in states)
         ),
         "latest_version": latest.version,
         "display_version": latest.display_version or latest.version,
@@ -2272,7 +2275,7 @@ def collection_state(name: str, registry_name: str | None = None) -> dict:
         # False when the newest version's files could not be read: every
         # installed recipe is then "installed", and this says it is a guess.
         "checked": latest_digests is not None,
-        "recipes": recipe_states(listed, metas, latest_digests, file_stems),
+        "recipes": states,
     }
 
 

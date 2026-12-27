@@ -137,49 +137,44 @@ class EngineRuntime(BaseModel):
         return kept
 
 
-#: Directories under a home that hold credentials, keys or configuration,
-#: never caches. A cache mount inside one of them is refused.
-SENSITIVE_HOME_DIRS = frozenset(
-    {
-        ".ssh",
-        ".gnupg",
-        ".aws",
-        ".azure",
-        ".config",
-        ".kube",
-        ".docker",
-        ".netrc",
-        ".local",
-        ".git",
-        ".pki",
-        ".password-store",
-        ".bashrc",
-        ".profile",
-        ".bash_profile",
-        ".zshrc",
-    }
-)
+#: Directories directly under the home that a spec may mount besides a named
+#: directory of ``~/.cache``: the caches the published engine specs use
+#: (``vllm.yaml``: ``~/.triton`` and ``~/.tilelang``; ``sglang.yaml``:
+#: ``~/tiktoken_encodings``). Compared case-folded.
+CACHE_HOME_DIRS = frozenset({".triton", ".tilelang", "tiktoken_encodings"})
+
+#: This product's own state under ``~/.cache``: never mounted into an engine.
+_OWN_STATE = ".cache/spark-pulse"
 
 
 def cache_mount_refusal(raw: str) -> str | None:
     """Why a spec's cache mount is not allowed, or ``None`` when it is.
 
-    Allowed: ``~/<path>`` with no ``..``, below the home and not in
-    :data:`SENSITIVE_HOME_DIRS`; ``~/.cache/spark-pulse`` is this product's own
-    state and is refused too.
+    An allowlist, compared case-folded after normalising: a named directory
+    under ``~/.cache`` (never ``~/.cache`` itself, which holds every other
+    program's caches), or one of :data:`CACHE_HOME_DIRS`. This product's own
+    ``~/.cache/spark-pulse``, and anything under it, is refused. A path with
+    ``..`` is refused rather than resolved.
     """
     if not isinstance(raw, str) or not raw.startswith("~/"):
         return "must be under ~/"
-    parts = [p for p in raw[2:].split("/") if p not in ("", ".")]
-    if not parts:
-        return "must name a directory below ~/"
+    parts = [p.casefold() for p in raw[2:].split("/") if p not in ("", ".")]
     if ".." in parts:
         return "must not contain .."
-    if parts[0] in SENSITIVE_HOME_DIRS:
-        return f"~/{parts[0]} holds credentials or configuration"
-    if parts[0] == ".cache" and len(parts) > 1 and parts[1] == "spark-pulse":
+    if not parts:
+        return "must name a directory below ~/"
+    relative = "/".join(parts)
+    if relative == _OWN_STATE or relative.startswith(_OWN_STATE + "/"):
         return "~/.cache/spark-pulse is this product's own state"
-    return None
+    if parts[0] == ".cache":
+        if len(parts) == 1:
+            return (
+                "~/.cache itself holds every program's caches; name a directory in it"
+            )
+        return None
+    if parts[0] in CACHE_HOME_DIRS:
+        return None
+    return "must be a named directory under ~/.cache"
 
 
 class EngineCapabilities(BaseModel):

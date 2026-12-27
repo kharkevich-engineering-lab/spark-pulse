@@ -1996,9 +1996,17 @@ class TestPerEngineBlocks:
         assert env.get("SGLANG_ONLY") == "1"
         assert "VLLM_ONLY" not in env
 
-    def test_the_non_default_engine_gets_its_own_mods(self, two_engine):
+    def test_the_non_default_engine_gets_its_own_mods(
+        self, two_engine, tmp_path, monkeypatch
+    ):
         # The default engine's mods would otherwise be applied to an engine
-        # that cannot even run them.
+        # that cannot even run them. A plan checks its mods exist, so this one does.
+        from spark_pulse.tools import custom_files
+
+        mod = tmp_path / "custom-mods" / "vllm-only"
+        mod.mkdir(parents=True)
+        (mod / "run.sh").write_text("#!/bin/bash\necho ok\n")
+        monkeypatch.setattr(custom_files, "_CUSTOM_MODS_DIR", tmp_path / "custom-mods")
         assert two_engine.plan("two-engine", engine="sglang").mods == []
         assert two_engine.plan("two-engine", engine="vllm").mods == ["mods/vllm-only"]
 

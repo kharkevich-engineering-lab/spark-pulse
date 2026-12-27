@@ -117,43 +117,10 @@ def _resolve_mod_dir(mod: str) -> Path:
     ``custom-`` prefix the listing shows; all three resolve to the same place,
     because that prefix is all the removed checkout symlinks ever added.
     """
-    name = mod.removeprefix("mods/")
-    custom_root = tools.custom_files.custom_mods_dir()
-    prefix = tools.custom_files.CUSTOM_PREFIX
-    names = [name]
-    if name.startswith(prefix):
-        names.append(name.removeprefix(prefix))
-    candidates: list[Path] = []
-    for plain in names:
-        # One plain directory name, so ``../x``, ``a/b`` and an absolute path
-        # name nothing.
-        if not plain or plain in {".", ".."} or "/" in plain or "\\" in plain:
-            continue
-        candidates.append(custom_root / plain)
-    root = custom_root.resolve()
-    for candidate in candidates:
-        # Resolved, so a symlink that leaves custom-mods is refused too.
-        if not candidate.resolve().is_relative_to(root):
-            continue
-        if (candidate / "run.sh").is_file():
-            _check_mod_content(mod, candidate)
-            return candidate
-    raise NativeRuntimeError(
-        f"mod '{mod}' has no run.sh; looked in " + ", ".join(str(c) for c in candidates)
-    )
-
-
-def _check_mod_content(mod: str, mod_dir: Path) -> None:
-    """Run the mod through the content check before anything is copied, under
-    the operator's ``mod.network_policy``: an error refuses the deploy, a
-    warning is logged."""
-    result = tools.launch_script.validate_mod_content(
-        mod_dir, network_policy=config.mod_network_policy
-    )
-    for warning in result.warnings:
-        logger.warning("mod '%s': %s", mod, warning)
-    if not result.healthy:
-        raise NativeRuntimeError(f"mod '{mod}' refused: " + "; ".join(result.errors))
+    try:
+        return tools.launch_script.resolve_mod_dir(mod)
+    except FileNotFoundError as exc:
+        raise NativeRuntimeError(str(exc)) from exc
 
 
 def _apply_mods(

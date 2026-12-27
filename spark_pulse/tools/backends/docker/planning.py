@@ -18,6 +18,7 @@ from spark_pulse.engines import (
     get_registry,
 )
 from spark_pulse.tools.backends.docker import narrowing, state
+from spark_pulse.tools.runtime_errors import NativeRuntimeError
 from spark_pulse.tools.docker import (
     ContainerMetadata,
 )
@@ -420,6 +421,13 @@ def realise(
     """
     services = services or state.rank_services()
     warnings = list(intent.warnings)
+    # Once, before anything is pulled or started, and in the preview too.
+    checked = tools.launch_script.check_mods(
+        intent.mods, network_policy=config.mod_network_policy
+    )
+    if not checked.healthy:
+        raise NativeRuntimeError("; ".join(checked.errors))
+    warnings.extend(checked.warnings)
     recipe = intent.recipe
     recipe_id = intent.recipe_id
     engine_obj = intent.engine

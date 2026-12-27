@@ -40,6 +40,21 @@ def test_cache_mounts_outside_a_cache_are_refused(mount):
     assert spec.runtime.cache_mounts == ["~/.cache/huggingface"]
 
 
+@pytest.mark.parametrize(
+    "mount",
+    [
+        "~/.cache/huggingface",
+        "~/.cache/llama.cpp",
+        "~/.cache/vllm/sub",
+        "~/.triton",
+        "~/.tilelang",
+        "~/tiktoken_encodings",
+    ],
+)
+def test_the_caches_the_published_specs_use_are_allowed(mount):
+    assert cache_mount_refusal(mount) is None
+
+
 def test_every_simulated_spec_keeps_all_its_cache_mounts():
     for path in SIMULATION_SPECS_DIR.glob("*.yaml"):
         data = yaml.safe_load(path.read_text())

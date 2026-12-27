@@ -867,12 +867,6 @@ export interface OciCollectionState {
   display_version: string;
   /** The oldest version anything here was installed from; empty when nothing is. */
   installed_version: string;
-  /** The collection's digest at its newest version, and the one installed;
-   *  `digest_changes` says an update would change what was installed, even under
-   *  the same version string. Empty when unknown. */
-  latest_digest?: string;
-  installed_digest?: string;
-  digest_changes?: boolean;
   /** False when the newest version's files could not be read to compare. */
   checked: boolean;
   recipes: OciRecipeState[];

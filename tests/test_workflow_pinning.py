@@ -67,3 +67,13 @@ def test_the_agent_container_build_is_locked_and_pinned_by_digest():
     text = (ROOT / "scripts" / "build-agent.sh").read_text()
     assert re.search(r"docker\.io/library/rust:[\w.-]+@sha256:[0-9a-f]{64}", text)
     assert "cargo build --release --locked --target '\"$TARGET\"'" in text
+
+
+def test_one_sha_is_never_used_under_two_actions():
+    owners: dict[str, set[str]] = {}
+    for name in PINNED:
+        for _job, step in _steps(name):
+            if "uses" in step:
+                action, _, sha = step["uses"].partition("@")
+                owners.setdefault(sha, set()).add(action)
+    assert {sha: a for sha, a in owners.items() if len(a) > 1} == {}
