@@ -776,6 +776,12 @@ def estimate_size(
     return _plan_bytes(_plan_files(model, source, revision, allow_patterns))
 
 
+#: The index of a sharded model is a few hundred KB at most; a bigger answer is
+#: not one, and the read is bounded in time like the listing is.
+_INDEX_MAX_BYTES = 8 * 1024 * 1024
+_INDEX_TIMEOUT_SECONDS = 10.0
+
+
 def weight_listing(
     model: str, source: dict[str, Any], revision: str | None = None
 ) -> dict[str, Any] | None:
@@ -789,21 +795,31 @@ def weight_listing(
     if not files:
         return None
     index: list[str] | None = None
-    if any(f["path"] == "model.safetensors.index.json" for f in files):
+    entry = next(
+        (f for f in files if f["path"] == "model.safetensors.index.json"), None
+    )
+    if entry is not None and 0 < int(entry.get("size") or 0) <= _INDEX_MAX_BYTES:
         try:
             import json
+            import tempfile
 
             from huggingface_hub import hf_hub_download
 
-            path = hf_hub_download(
-                model,
-                "model.safetensors.index.json",
-                revision=revision,
-                endpoint=source.get("endpoint") or None,
-                token=_source_token(source) or None,
-            )
-            with open(path, encoding="utf-8") as fh:
-                weight_map = json.load(fh).get("weight_map") or {}
+            # Read into a directory of its own, removed afterwards: a planning
+            # question must leave nothing in the hub cache, where an entry for
+            # the repository would read as a model that is downloaded.
+            with tempfile.TemporaryDirectory(prefix="spark-pulse-index-") as scratch:
+                path = hf_hub_download(
+                    model,
+                    "model.safetensors.index.json",
+                    revision=revision,
+                    endpoint=source.get("endpoint") or None,
+                    token=_source_token(source) or None,
+                    cache_dir=scratch,
+                    etag_timeout=_INDEX_TIMEOUT_SECONDS,
+                )
+                with open(path, encoding="utf-8") as fh:
+                    weight_map = json.load(fh).get("weight_map") or {}
             index = sorted({str(v) for v in weight_map.values()})
         except Exception:  # noqa: BLE001 — without the index the root shards are read
             index = None

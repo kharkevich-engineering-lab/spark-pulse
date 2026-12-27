@@ -177,5 +177,6 @@ fn the_hard_limit_on_open_files_is_the_one_the_process_has() {
         rlim_max: lowered,
     };
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &set) }, 0);
-    assert_eq!(nofile_hard(), Some(lowered as u64));
+    let expected: u64 = lowered;
+    assert_eq!(nofile_hard(), Some(expected));
 }

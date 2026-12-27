@@ -45,6 +45,8 @@ interface BlockedDeploy {
   params: Record<string, unknown>;
   options?: DeployOptionsValue;
   preflight: PreflightReport;
+  /** The memory refusal was already gone past, so the forced deploy keeps it. */
+  skipMemoryFit?: boolean;
 }
 
 /** A deploy the model has to arrive for first: what the operator asked for,
@@ -56,6 +58,8 @@ interface MissingModelDeploy {
   params: Record<string, unknown>;
   options?: DeployOptionsValue;
   model: string;
+  /** The memory refusal was already gone past; the scheduled run keeps it. */
+  skipMemoryFit?: boolean;
 }
 
 /** The missing model from a 400's `detail.missing_model`, or null when the
@@ -547,6 +551,7 @@ export default function RecipesPage() {
         engine: options?.engine,
         model: options?.model || model,
         extra_args: options?.extra_args?.length ? options.extra_args : undefined,
+        ...(missingModelDeploy.skipMemoryFit ? { skip_memory_fit: true } : {}),
       });
       setMissingModelDeploy(null);
       setSelected(null);
@@ -577,6 +582,7 @@ export default function RecipesPage() {
         model: options?.model,
         extra_args: options?.extra_args?.length ? options.extra_args : undefined,
         skip_preflight: true,
+        ...(blockedDeploy.skipMemoryFit ? { skip_memory_fit: true } : {}),
       });
       setBlockedDeploy(null);
       setSelected(null);
@@ -604,6 +610,19 @@ export default function RecipesPage() {
       setSelected(null);
     } catch (e) {
       setMemoryFitDeploy(null);
+      // The same two stops as a plain deploy: a pre-flight that blocks is the
+      // report, not raw JSON, and a model that is not here is the download
+      // offer. Both keep the memory refusal that was already gone past.
+      const preflight = e instanceof ApiError && e.status === 409 ? blockingPreflight(e.payload) : null;
+      if (preflight) {
+        setBlockedDeploy({ recipeId, name, params, options, preflight, skipMemoryFit: true });
+        return;
+      }
+      const model = e instanceof ApiError && e.status === 400 ? missingModel(e.payload) : null;
+      if (model) {
+        setMissingModelDeploy({ recipeId, name, params, options, model, skipMemoryFit: true });
+        return;
+      }
       setAlertModal({ title: t("common.error"), message: e instanceof Error ? e.message : t("recipes.deployFailed") });
     }
   };

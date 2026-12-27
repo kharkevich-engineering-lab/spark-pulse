@@ -849,6 +849,49 @@ describe("RecipesPage", () => {
       await waitFor(() => expect(screen.queryByTestId("memory-fit-modal")).not.toBeInTheDocument());
     });
 
+    it("opens the pre-flight dialog, not an alert, when the forced deploy is then blocked", async () => {
+      vi.mocked(createDeployment)
+        .mockRejectedValueOnce(memoryFitError())
+        .mockRejectedValueOnce(gateError(blockedReport()))
+        .mockResolvedValueOnce({ id: "d-1" } as unknown as Deployment);
+      renderPage();
+      await openDeployDrawer();
+      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
+      const memory = await screen.findByTestId("memory-fit-modal");
+
+      await userEvent.click(within(memory).getByRole("button", { name: "Deploy anyway" }));
+
+      const block = await screen.findByTestId("preflight-block-modal");
+      expect(within(block).getByText(/Install Docker on spark-02/)).toBeInTheDocument();
+      expect(screen.queryByText(/API 409/)).not.toBeInTheDocument();
+
+      // Going past that too keeps the first choice: both are skipped, once.
+      await userEvent.click(within(block).getByRole("button", { name: "Deploy anyway" }));
+      await waitFor(() => expect(createDeployment).toHaveBeenCalledTimes(3));
+      expect(vi.mocked(createDeployment).mock.calls[2][0]).toMatchObject({
+        skip_preflight: true,
+        skip_memory_fit: true,
+      });
+    });
+
+    it("keeps the choice when the forced deploy then needs the model downloaded", async () => {
+      vi.mocked(createDeployment)
+        .mockRejectedValueOnce(memoryFitError())
+        .mockRejectedValueOnce(missingModelError());
+      vi.mocked(scheduleDeploy).mockResolvedValue({ id: "s-1", model: "m", status: "waiting" } as never);
+      renderPage();
+      await openDeployDrawer();
+      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
+      const memory = await screen.findByTestId("memory-fit-modal");
+      await userEvent.click(within(memory).getByRole("button", { name: "Deploy anyway" }));
+      await screen.findByTestId("missing-model-modal");
+
+      await userEvent.click(screen.getByRole("button", { name: /Download and deploy/ }));
+
+      await waitFor(() => expect(scheduleDeploy).toHaveBeenCalled());
+      expect(vi.mocked(scheduleDeploy).mock.calls[0][0]).toMatchObject({ skip_memory_fit: true });
+    });
+
     it("leaves the memory dialog with the deploy not made when Cancel is chosen", async () => {
       vi.mocked(createDeployment).mockRejectedValue(memoryFitError());
       renderPage();

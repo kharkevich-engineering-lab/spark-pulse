@@ -1256,7 +1256,10 @@ pub fn nofile_hard() -> Option<u64> {
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
         return None;
     }
-    (limit.rlim_max != libc::RLIM_INFINITY).then_some(limit.rlim_max as u64)
+    // `rlim_t` is a `u64` on every target the agent ships for; the binding
+    // says so, and fails to compile on one where it is not.
+    let hard: u64 = limit.rlim_max;
+    (hard != libc::RLIM_INFINITY).then_some(hard)
 }
 
 /// How many NVIDIA GPUs the driver reports.

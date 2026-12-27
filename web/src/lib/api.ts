@@ -95,7 +95,7 @@ export async function fetchScheduledDeploys(activeOnly = false): Promise<Schedul
 /** Start the model download and record this deployment to run when it lands.
  *  Takes the same body as `createDeployment` — the one that just came back
  *  with a missing model — so nothing has to be reassembled. */
-export async function scheduleDeploy(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; engine?: string; variant?: string; model?: string; extra_args?: string[] }): Promise<ScheduledDeploy> {
+export async function scheduleDeploy(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; engine?: string; variant?: string; model?: string; extra_args?: string[]; skip_memory_fit?: boolean }): Promise<ScheduledDeploy> {
   return json<ScheduledDeploy>("/scheduled-deploys", { method: "POST", body: JSON.stringify(body) });
 }
 /** Call it off. The download goes too unless `keepDownload` says otherwise. */

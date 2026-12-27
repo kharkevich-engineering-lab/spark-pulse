@@ -392,13 +392,50 @@ _OFFLOAD_FLAGS = (
 )
 
 
-def _offloads(recipe: dict[str, Any], extra_args: list[str] | None) -> bool:
+#: Quantising while the model loads: the repository holds the bigger weights
+#: and the run keeps fewer bytes than the listing says. ``--quantization`` takes
+#: both the formats a checkpoint is already in (awq, gptq, modelopt, mxfp4: the
+#: size is the listed one) and the ones the engine applies itself, which are
+#: these.
+_ONLINE_QUANTISATION = frozenset(
+    {
+        "fp8",
+        "fbgemm_fp8",
+        "w8a8_fp8",
+        "int8",
+        "w8a8_int8",
+        "experts_int8",
+        "bitsandbytes",
+        "bnb",
+        "torchao",
+        "fp4",
+    }
+)
+_ONLINE_QUANTISATION_FLAGS = ("--load-in-4bit", "--load-in-8bit", "--torchao-config")
+
+
+def _arguments(recipe: dict[str, Any], extra_args: list[str] | None) -> list[str]:
     tokens = [str(t) for t in extra_args or []]
     try:
         tokens += _args_tokens(recipe)
-    except Exception:  # noqa: BLE001 — a recipe that cannot be read offloads nothing
+    except Exception:  # noqa: BLE001 — a recipe that cannot be read says nothing
         pass
-    return any(t.split("=", 1)[0] in _OFFLOAD_FLAGS for t in tokens)
+    return tokens
+
+
+def _offloads(recipe: dict[str, Any], extra_args: list[str] | None) -> bool:
+    return any(
+        t.split("=", 1)[0] in _OFFLOAD_FLAGS for t in _arguments(recipe, extra_args)
+    )
+
+
+def _quantises_online(recipe: dict[str, Any], extra_args: list[str] | None) -> bool:
+    tokens = _arguments(recipe, extra_args)
+    if any(t.split("=", 1)[0] in _ONLINE_QUANTISATION_FLAGS for t in tokens):
+        return True
+    named = _flag_values(tokens, ("--quantization", "-q", "--quantize"))
+    named += _flag_values(tokens, ("--load-format",))
+    return any(v.strip().lower() in _ONLINE_QUANTISATION for v in named)
 
 
 @dataclass(frozen=True)
@@ -465,6 +502,7 @@ def memory_check(
     span = " per node" if spread > 1 else ""
     mac = any(n.platform.startswith("darwin/") for n in targets)
     offload = _offloads(recipe, extra_args)
+    online = _quantises_online(recipe, extra_args)
 
     over = None  # what to say, and whether the weights alone are the reason
     if per_weights is not None and per_weights > capacity:
@@ -482,6 +520,11 @@ def memory_check(
         reason = f"too large for this Mac's GPU memory: needs ~{_gb(figure)}, {where}"
     else:
         reason = f"needs ~{_gb(figure)}{span}, {where}"
+    if firm and online:
+        return MemoryCheck(
+            warn=f"{reason}; the engine quantises the model while loading it, so the "
+            "listed size is an estimate and it may still run"
+        )
     if firm and not offload:
         return MemoryCheck(refuse=reason)
     if firm:

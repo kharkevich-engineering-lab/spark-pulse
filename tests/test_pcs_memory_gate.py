@@ -264,6 +264,45 @@ class TestAnOffloadIsNeverRefusedOnTheCardAlone:
         assert recipe_fit.memory_check({"id": "x", "model": "a/b"}, []).refuse
 
 
+class TestOnlineQuantisationMakesTheListedSizeAnEstimate:
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["--quantization", "fp8"],
+            ["--quantization=fp8"],
+            ["-q", "bitsandbytes"],
+            ["--load-in-4bit"],
+            ["--load-format", "bitsandbytes"],
+            ["--torchao-config", "int8wo"],
+        ],
+    )
+    def test_it_warns_and_does_not_refuse(self, monkeypatch, args):
+        _sized(monkeypatch, node_gib=24, weights_gib=60)
+        check = recipe_fit.memory_check(
+            {"id": "x", "model": "a/b"}, [], extra_args=args
+        )
+        assert not check.refuse and "quantises the model while loading" in check.warn
+
+    def test_the_recipes_own_arguments_count(self, monkeypatch):
+        _sized(monkeypatch, node_gib=24, weights_gib=60)
+        monkeypatch.setattr(
+            recipe_fit, "_args_tokens", lambda r: ["--quantization", "fp8"]
+        )
+        assert not recipe_fit.memory_check({"id": "x", "model": "a/b"}, []).refuse
+
+    @pytest.mark.parametrize(
+        "name", ["awq", "gptq", "modelopt", "mxfp4", "compressed-tensors"]
+    )
+    def test_a_checkpoint_already_in_that_format_is_the_listed_size(
+        self, monkeypatch, name
+    ):
+        _sized(monkeypatch, node_gib=24, weights_gib=60)
+        check = recipe_fit.memory_check(
+            {"id": "x", "model": "a/b"}, [], extra_args=["--quantization", name]
+        )
+        assert check.refuse
+
+
 class TestTheNodesTheModelIsSpreadOver:
     def _two_nodes(self, monkeypatch, sizes):
         monkeypatch.setattr(

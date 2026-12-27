@@ -140,6 +140,11 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
     if tools.recipes.get_recipe(recipe_id) is None:
         raise HTTPException(status_code=404, detail=f"Recipe '{recipe_id}' not found")
 
+    # A refusal by memory is seen here, when the schedule is made, and not at
+    # fire time after a long download; ``skip_memory_fit`` is carried on the
+    # entry when the caller chose to go past it.
+    skip_memory_fit = bool(req.get("skip_memory_fit", False))
+
     # Which model, asked of the planner rather than of the request: the recipe
     # supplies it when the caller does not, and only the planner knows the
     # resolution rules. ``allow_missing_model`` is what makes it answer at all
@@ -154,6 +159,7 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
             extra_args=req.get("extra_args") or [],
             nodes=req.get("nodes") or None,
             allow_missing_model=True,
+            skip_memory_fit=skip_memory_fit,
         )
     except NativeRuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -216,6 +222,7 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
             "variant": req.get("variant"),
             "model": model,
             "extra_args": req.get("extra_args") or [],
+            "skip_memory_fit": skip_memory_fit,
         },
     )
     # The download is part of the answer: the client that just asked for this

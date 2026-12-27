@@ -1021,6 +1021,10 @@ TOOLS: list[Tool] = [
             "name": _s("Run name"),
             "source": _s("Model source name (default: the first configured)"),
             "revision": REVISION,
+            "skip_memory_fit": _b(
+                "Deploy even though the weights alone are more than a node has; "
+                "a refusal is reported now, when the schedule is made"
+            ),
         },
         required=("recipe_id",),
         open_world=True,
