@@ -5,12 +5,16 @@ name: Compatibility
 # and that the real llama-benchy reads what the product asks of it.
 on:
   pull_request:
-    types: [opened, edited, reopened, synchronize]
+    types: [opened, reopened, synchronize]
     paths:
       - "spark_pulse/**"
       - "tests/**"
       - "pyproject.toml"
       - ".github/workflows/compat.yml"
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 jobs:
