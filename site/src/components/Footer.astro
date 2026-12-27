@@ -1,0 +1,16 @@
+---
+import Default from "@astrojs/starlight/components/Footer.astro";
+---
+
+<Default {...Astro.props}><slot /></Default>
+<p class="legal">
+  Not affiliated with NVIDIA. NVIDIA and DGX are trademarks of NVIDIA Corporation.
+</p>
+
+<style>
+  .legal {
+    margin-top: 1.5rem;
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-xs);
+  }
+</style>

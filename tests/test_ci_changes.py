@@ -18,8 +18,19 @@ def on(*files):
     return {a for a, needed in ci.areas_of(list(files)).items() if needed}
 
 
-def test_a_docs_file_runs_only_what_reads_docs():
-    assert on("docs/guide/tour.md") == {"python"}
+def test_a_docs_file_runs_only_what_reads_docs_and_the_site_build():
+    assert on("docs/guide/tour.md") == {"python", "site"}
+
+
+def test_the_site_runs_only_the_site_build():
+    assert on("site/src/pages/index.astro", "site/package-lock.json") == {"site"}
+
+
+def test_what_the_site_builds_in_from_elsewhere_runs_it():
+    assert "site" in on("spark_pulse/schemas/recipe-v2.schema.json")
+    assert "site" in on("web/public/assets/fonts/inter-latin-variable.woff2")
+    assert "site" in on(".github/workflows/pages.yml")
+    assert "site" not in on("web/src/pages/Runs.tsx")
 
 
 def test_a_web_source_runs_the_ui_and_e2e_not_python_or_the_crates():

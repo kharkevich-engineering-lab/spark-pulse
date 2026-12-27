@@ -33,15 +33,15 @@ All scripts live in `scripts/` and are executable (`chmod +x`).
 
 | Script | Mode | Hot-reload | Frontend | Auth | Use Case |
 |---|---|---|---|---|---|
-| [run-dev-server.sh](#run-dev-serversh) | Simulation | ✅ | Vite dev server | None | Full dev (frontend + backend, no auth) |
-| [run-dev-oidc.sh](#run-dev-oidcsh) | Real tools | ✅ | Backend serves built UI (build it first) | Mock OIDC | SSO dev against this machine |
-| [run-dev-oidc-full.sh](#run-dev-oidc-fullsh) | Real tools | ✅ | Builds the UI if missing | Mock OIDC | The same, from a fresh checkout |
-| [run-backend.sh](#run-backends) | Simulation | ✅ | — | Forced off | Backend only (API testing, screenshots, `localhost:8100`) |
-| [run-production.sh](#run-productionsh) | Production | ❌ | Built UI bundled | Configurable | Real environment (production mode) |
-| [build-ui.sh](#build-uish) | N/A | N/A | N/A | N/A | Build frontend bundle only |
-| [release.sh](#releasesh) | N/A | N/A | N/A | N/A | Bump version and build distributable |
-| [native-deploy-check.sh](#native-deploy-checksh) | Production | N/A | — | N/A | Verify the native deploy path on a real Spark |
-| [run-e2e-tests.sh](#run-e2e-testssh) | Simulation | ❌ | Built UI, served by the backend | Forced off | Run the Playwright end-to-end suite |
+| [run-dev-server.sh](#scriptsrun-dev-serversh) | Simulation | ✅ | Vite dev server | None | Full dev (frontend + backend, no auth) |
+| [run-dev-oidc.sh](#scriptsrun-dev-oidcsh) | Real tools | ✅ | Backend serves built UI (build it first) | Mock OIDC | SSO dev against this machine |
+| [run-dev-oidc-full.sh](#scriptsrun-dev-oidc-fullsh) | Real tools | ✅ | Builds the UI if missing | Mock OIDC | The same, from a fresh checkout |
+| [run-backend.sh](#scriptsrun-backendsh) | Simulation | ✅ | — | Forced off | Backend only (API testing, screenshots, `localhost:8100`) |
+| [run-production.sh](#scriptsrun-productionsh) | Production | ❌ | Built UI bundled | Configurable | Real environment (production mode) |
+| [build-ui.sh](#scriptsbuild-uish) | N/A | N/A | N/A | N/A | Build frontend bundle only |
+| [release.sh](#scriptsreleasesh) | N/A | N/A | N/A | N/A | Bump version and build distributable |
+| [native-deploy-check.sh](#scriptsnative-deploy-checksh) | Production | N/A | — | N/A | Verify the native deploy path on a real Spark |
+| [run-e2e-tests.sh](#scriptsrun-e2e-testssh) | Simulation | ❌ | Built UI, served by the backend | Forced off | Run the Playwright end-to-end suite |
 
 The rest of `scripts/` builds and checks the node side, and is what CI runs:
 
@@ -57,7 +57,6 @@ The rest of `scripts/` builds and checks the node side, and is what CI runs:
 | `export-tuning-catalogue.py` | Writes the node-tuning catalogue the helper embeds (`helper/catalogue/tunings.json`). |
 | `helper-trust.py` | The offline tool for the helper's signing keys and certificates. |
 | `check-agent-only.sh` | Runs `tests/test_no_local_operations.py` and prints what is still allowed to act on this machine, and why. |
-| `check-docs-links.py` | Fails on a broken link in `docs/` or a page nothing links to. |
 | `start-pgbouncer-ci.sh` | Starts PgBouncer in front of CI's PostgreSQL for the topology tests. |
 
 ---
@@ -296,13 +295,30 @@ a report behind, viewable with `cd web; and npx playwright show-report`.
 
 ---
 
+## The documentation site
+
+The landing page and the documentation are an Astro + Starlight project in `site/` with its own `package.json`. It reads `docs/` in place, so a page is edited where it always was.
+
+```bash
+cd site
+npm install
+npm run dev            # http://localhost:4321, reloads as you edit docs/
+npm run build          # -> site/dist
+npm run check          # links, anchors, images, nothing loaded from outside
+npm test               # the old #/ links reach their pages (needs a build)
+```
+
+A page needs `title` and `description` frontmatter and no `# H1`; a page without frontmatter still builds, with its first `# Heading` as the title. Link to other pages with relative file links (`../reference/cli.md#install`) and to images under `docs/assets/`. A new page is listed in `site/sidebar.mjs`, the one sidebar; `npm run check` fails for a published page that is not in it. `docs/design/`, `docs/research/` and `docs/reference/internals.md` are not published: links to them go to GitHub. Mermaid diagrams are drawn at build time, so there is nothing to load in the browser. Astro caches rendered Markdown in `site/node_modules/.astro`: delete it after changing a plugin in `site/lib/`.
+
+The address is `site/site.config.mjs`: `SITE_URL` and `SITE_BASE` override it (`SITE_URL=https://example.org SITE_BASE=/docs npm run build`). CI builds the default and a `/spark-pulse` base on every PR that touches `docs/` or `site/` (the `site` job), and `pages.yml` publishes from `main`. The JSON schemas in `spark_pulse/schemas/` are copied into the build at `/schemas/`.
+
 ## Which events start CI
 
 Pull-request workflows run on open, reopen and push. Editing a PR's title or body starts nothing (a skipped job would replace a failed result on the same commit), except the title check, which re-reads the title. A PR retargeted to another branch is not re-tested by itself: push a commit, or run the **Unit tests** workflow by hand (Actions, Run workflow, pick the branch). A new push cancels the run before it.
 
 ### Which jobs run
 
-`unit-tests.yml` starts with a `changes` job (`scripts/ci-changes.py`) that diffs the PR against its own base (for a stacked PR, the other PR's branch) and sets one flag per area: `agent`, `helper`, `python`, `ui`, `e2e`, `topology`. Each job runs only when its flag is true, so a docs-only PR skips the Rust, E2E and topology jobs and a web-only PR skips the Python and Rust ones. The mapping from paths to areas is in the script and tested in `tests/test_ci_changes.py`; add a row there when a new directory matters to a job.
+`unit-tests.yml` starts with a `changes` job (`scripts/ci-changes.py`) that diffs the PR against its own base (for a stacked PR, the other PR's branch) and sets one flag per area: `agent`, `helper`, `python`, `ui`, `e2e`, `topology`, `site`. Each job runs only when its flag is true, so a docs-only PR runs the Python tests and the docs site build and skips the Rust, E2E and topology jobs and a web-only PR skips the Python and Rust ones. The mapping from paths to areas is in the script and tested in `tests/test_ci_changes.py`; add a row there when a new directory matters to a job.
 
 It fails open. A path the script does not know, an empty diff, a git error, a change to `unit-tests.yml` or the script, a manual run and every PR into `main` run every job, so the release PR is always fully tested. `pre-commit` always runs. The `CI result` job runs last, always, and fails if any job failed or was cancelled (or `changes` itself failed); a job skipped on purpose passes. Require that one check, not the individual jobs.
 

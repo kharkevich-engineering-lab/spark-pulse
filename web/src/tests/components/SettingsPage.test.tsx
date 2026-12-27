@@ -910,7 +910,7 @@ describe("SettingsPage Access", () => {
     expect(row.getByText(/Sign-in is off: anyone who can reach this address can use it/)).toBeInTheDocument();
     expect(row.getByRole("link", { name: "How sign-in works" })).toHaveAttribute(
       "href",
-      "https://kharkevich-engineering-lab.github.io/spark-pulse/#/authentication",
+      "https://spark-pulse.kharkevich.com/docs/authentication/",
     );
     expect(row.queryByRole("switch")).toBeNull();
     expect(row.queryByRole("alert")).toBeNull();

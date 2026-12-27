@@ -3,7 +3,7 @@
 [![PyPI](https://img.shields.io/pypi/v/spark-pulse)](https://pypi.org/project/spark-pulse/)
 [![Python](https://img.shields.io/pypi/pyversions/spark-pulse)](https://pypi.org/project/spark-pulse/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/kharkevich-engineering-lab/spark-pulse/blob/main/LICENSE)
-[![Docs](https://img.shields.io/badge/docs-site-informational)](https://kharkevich-engineering-lab.github.io/spark-pulse/)
+[![Docs](https://img.shields.io/badge/docs-site-informational)](https://spark-pulse.kharkevich.com/)
 
 **Run AI models on your own machines, from your browser: NVIDIA DGX Spark, PCs with an NVIDIA GPU, and Apple silicon Macs.**
 
@@ -54,14 +54,14 @@ python3 -m venv ~/spark-pulse
 ~/spark-pulse/bin/spark-pulse install --user
 ```
 
-It runs as a service and answers on <http://localhost:8100> on that machine. [Getting started](https://kharkevich-engineering-lab.github.io/spark-pulse/#/guide/getting-started) covers the first model, and [joining a node](https://kharkevich-engineering-lab.github.io/spark-pulse/#/guide/joining) adds another machine, a Mac included.
+It runs as a service and answers on <http://localhost:8100> on that machine. [Getting started](https://spark-pulse.kharkevich.com/docs/guide/getting-started/) covers the first model, and [joining a node](https://spark-pulse.kharkevich.com/docs/guide/joining/) adds another machine, a Mac included.
 
 ## Learn more
 
-- [A tour of the UI](https://kharkevich-engineering-lab.github.io/spark-pulse/#/guide/tour)
-- [How it works](https://kharkevich-engineering-lab.github.io/spark-pulse/#/architecture/overview)
-- [Configuration](https://kharkevich-engineering-lab.github.io/spark-pulse/#/reference/configuration), [CLI](https://kharkevich-engineering-lab.github.io/spark-pulse/#/reference/cli), [API](https://kharkevich-engineering-lab.github.io/spark-pulse/#/reference/api) and [MCP](https://kharkevich-engineering-lab.github.io/spark-pulse/#/reference/mcp)
-- [Development](https://kharkevich-engineering-lab.github.io/spark-pulse/#/development)
+- [A tour of the UI](https://spark-pulse.kharkevich.com/docs/guide/tour/)
+- [How it works](https://spark-pulse.kharkevich.com/docs/architecture/overview/)
+- [Configuration](https://spark-pulse.kharkevich.com/docs/reference/configuration/), [CLI](https://spark-pulse.kharkevich.com/docs/reference/cli/), [API](https://spark-pulse.kharkevich.com/docs/reference/api/) and [MCP](https://spark-pulse.kharkevich.com/docs/reference/mcp/)
+- [Development](https://spark-pulse.kharkevich.com/docs/development/)
 - [Questions and bugs](https://github.com/kharkevich-engineering-lab/spark-pulse/issues)
 
 [MIT licensed](https://github.com/kharkevich-engineering-lab/spark-pulse/blob/main/LICENSE). Not affiliated with NVIDIA; NVIDIA and DGX are its trademarks.
