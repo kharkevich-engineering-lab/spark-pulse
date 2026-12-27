@@ -89,6 +89,23 @@ RDMA bypasses the network stack, so the interface's `statistics/tx_bytes` does n
 
 The control plane differences the counters every ten seconds into Gbit/s, timed by the node's own uptime at the read so a slow answer does not distort the rate. A counter that went backwards, a silence, or a count that could not be read is an unknown rate, never zero. An agent older than the field sends no `fabric`, and the page asks for its update.
 
+## The memory guard
+
+A std thread of the agent (`executor/guard.rs`), not a task: the runtime's workers may be the ones that are stuck. It keeps `/proc/meminfo`, `/proc/pressure/memory` and `/proc/vmstat` open and reads them with `pread` into buffers allocated once, so a tick allocates nothing. It samples every second, and five times a second while `MemAvailable` is under 8 GiB. Only its own buffers are `mlock`ed (never the whole process); `locked` in the answer says whether that worked.
+
+| | |
+|---|---|
+| Warn | `MemAvailable` under max(3 GiB, 2.5% of `MemTotal`) for 15 s, and (PSI `full avg10` at least 5, or `pswpin` at least 1000 pages/s) |
+| Clear | `MemAvailable` above twice the floor |
+| Unknown | a tick later than 3 s after the last, a missed read, no PSI reading: never a trigger. A `pswpin` that goes backwards is no rate for that interval |
+| Not watched | no `/proc/pressure/memory` (the reason is in the answer, never `MemAvailable` alone), and macOS |
+
+Events come from the source `guard`: `mem.guard_warn` (severity 2, with `avail_bytes`, `total_bytes`, `floor_bytes`, `psi_full_avg10`, `swapin_per_s`, `low_for_s`, and the biggest process by RSS as `pid`, `comm`, `top_rss_bytes`) and `mem.guard_clear`. The source is listed with the others in `HostEvents.sources`.
+
+`GetNodeStats.memory_guard_mode` (`off` or `warn`) sets the mode, which the agent keeps in `memory-guard/mode`; `include: ["memory_guard"]` returns `NodeStats.memory_guard` (`mode`, `state`, `reason`, `locked`). An agent older than the field sends none, which is unknown, never off. Each warn writes `memory-guard/records/warn-<unix seconds>.csv` (`t_ms, avail_bytes, total_bytes, psi_full_avg10, pswpin`), 150 s before and after, the newest ten kept.
+
+Healthy readings checked against the thresholds, none of which warns: MemAvailable 6.4 GB with 7.7 GB swap used; 20.9 GB with 8.9 GB swap; 24.5 GB with 8.3 GB swap, `full avg10` 0.00 (`avg300` 2.60), about 60 swap-ins a second and IO `full avg300` 20.6 from unrelated builds.
+
 ## Where it is kept
 
 | Reading | Kept | Lost on |
@@ -96,7 +113,7 @@ The control plane differences the counters every ten seconds into Gbit/s, timed 
 | Every other GPU reading (NVML or `nvidia-smi`) | not kept: read live by `/api/memory` and `/sse/metrics` | nothing to lose |
 | GPU use, temperature, power, memory and fabric traffic over time | in memory, 360 readings per node every 10 s (one hour), read by `GET /api/memory/history` (MCP `get_usage_history`) | a control-plane restart |
 | Memory pressure, vmstat counters, stall series | in memory, 720 readings per node every 5 s (one hour), read by `GET /api/nodes/{id}/signals` (MCP `get_node_signals`) | a control-plane restart (the page says when its window began) |
-| Host events (`gpu.xid`, `gpu.throttle`, `mem.oom_kill`, `mem.reclaim_stall`, `net.rdma_reg_mr_failed`) | the `node_events` table, 1000 rows per node and 30 days, read by `GET /api/nodes/{id}/events` (MCP `get_node_events`) | nothing; agent, helper and control-plane restarts neither lose nor repeat them, and a loss before they were read is stored as a gap |
+| Host events (`gpu.xid`, `gpu.throttle`, `mem.oom_kill`, `mem.reclaim_stall`, `net.rdma_reg_mr_failed`, `mem.guard_warn`, `mem.guard_clear`) | the `node_events` table, 1000 rows per node and 30 days, read by `GET /api/nodes/{id}/events` (MCP `get_node_events`) | nothing; agent, helper and control-plane restarts neither lose nor repeat them, and a loss before they were read is stored as a gap |
 | Events attributed to a run | that run's event timeline, 1000 per run and 30 days | the run's record being deleted |
 
 The helper's own ring holds 1000 events and the sensor's 256. The agent polls both into its own 1000-entry ring, and the control plane polls the agent every 5 s with a cursor. [Monitoring](../guide/monitoring.md#node-events) describes the page.
