@@ -93,6 +93,7 @@ const DEFAULTS = {
     lazy_nccl_communicators: false,
     node_tuning: [],
     stall_event_ms: 500,
+    guard: "warn" as const,
   },
   doctor: { sweep_interval_seconds: 600 },
   image_registry: { host: "" },
@@ -129,6 +130,7 @@ const SETTINGS: Settings = {
     lazy_nccl_communicators: false,
     node_tuning: [],
     stall_event_ms: 500,
+    guard: "warn" as const,
   },
   doctor: { sweep_interval_seconds: 600 },
   image_registry: { host: "" },
@@ -618,7 +620,7 @@ describe("SettingsPage Nodes", () => {
     const user = userEvent.setup();
     renderPage("/settings#nodes");
 
-    for (const name of ["Update agents automatically", "Health check interval", "Image registry", "Node clean-up"]) {
+    for (const name of ["Update agents automatically", "Health check interval", "Memory guard", "Image registry", "Node clean-up"]) {
       expect(await screen.findByText(name)).toBeInTheDocument();
     }
     expect(screen.queryByText("Stall event threshold")).toBeNull();
@@ -665,6 +667,18 @@ describe("SettingsPage Nodes", () => {
     fireEvent.change(screen.getByLabelText("Health check interval"), { target: { value: "0" } });
     await user.click(saveButton());
     await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ doctor: { sweep_interval_seconds: 0 } }));
+  });
+
+  it("turns the memory guard off and saves only that", async () => {
+    const user = userEvent.setup();
+    renderPage("/settings#nodes");
+    const select = await screen.findByLabelText("Memory guard");
+
+    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Warn", "Off"]);
+    await user.selectOptions(select, "off");
+    await user.click(saveButton());
+
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ memory: { guard: "off" } }));
   });
 
   it("offers the registry host: default, this machine, off and each peer, and saves the choice", async () => {

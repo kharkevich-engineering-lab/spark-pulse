@@ -169,7 +169,7 @@ def test_the_sampler_asks_for_proc_pressure_and_stalls_only(sampler, monkeypatch
     forks nvidia-smi."""
     service = Service([_stats({"oom_kill": 0}, some=1.0)])
     _sample(sampler, service, monkeypatch, at=0.0)
-    assert service.includes == [["proc_pressure", "stalls"]]
+    assert service.includes == [["proc_pressure", "stalls", "memory_guard"]]
 
 
 def test_a_node_nobody_has_sampled_says_so(sampler):
@@ -536,7 +536,7 @@ def test_the_sampler_hands_the_agent_the_configured_event_threshold(
     seen = []
 
     class Recording(Service):
-        def get_node_stats(self, include=(), stall_event_ms=-1):
+        def get_node_stats(self, include=(), stall_event_ms=-1, **_):
             seen.append(stall_event_ms)
             return super().get_node_stats(include)
 
@@ -618,3 +618,79 @@ def test_unmeasured_compaction_is_unknown_not_zero_beside_real_reclaim(
     assert shown["available"] is True
     assert shown["compaction"] == "not measured: would not attach"
     assert shown["degraded"] == "threshold failed 5 times"
+
+
+# -- The memory guard on each node ---------------------------------------------
+
+
+def _guarded(state="watching", mode="warn", reason="", locked=True) -> pb.NodeStats:
+    stats = _stats({"oom_kill": 0}, some=1.0)
+    stats.memory_guard.CopyFrom(
+        pb.MemoryGuard(mode=mode, state=state, reason=reason, locked=locked)
+    )
+    return stats
+
+
+def test_the_sampler_hands_every_agent_the_configured_guard_mode(sampler, monkeypatch):
+    from spark_pulse.config import config
+
+    seen = []
+
+    class Recording(Service):
+        def get_node_stats(self, include=(), stall_event_ms=-1, memory_guard_mode=""):
+            seen.append(memory_guard_mode)
+            return super().get_node_stats(include)
+
+    _sample(sampler, Recording([_guarded()]), monkeypatch, at=0.0)
+    monkeypatch.setattr(type(config), "memory_guard", property(lambda self: "off"))
+    _sample(sampler, Recording([_guarded("off", "off")]), monkeypatch, at=5.0)
+    assert seen == ["warn", "off"]
+
+
+def test_the_snapshot_says_what_the_nodes_guard_is_doing(sampler, monkeypatch):
+    _sample(sampler, Service([_guarded("warning")]), monkeypatch, at=0.0)
+    assert sampler.snapshot("n1")["memory_guard"] == {
+        "mode": "warn",
+        "state": "warning",
+        "reason": None,
+        "locked": True,
+    }
+
+
+def test_an_agent_with_no_guard_has_none_and_is_never_called_off(sampler, monkeypatch):
+    _sample(sampler, Service([_guarded()]), monkeypatch, at=0.0)
+    _sample(sampler, Service([_stats({"oom_kill": 0}, some=1.0)]), monkeypatch, at=5.0)
+    assert sampler.snapshot("n1")["memory_guard"] is None
+
+
+def test_a_guard_that_cannot_watch_says_why(sampler, monkeypatch):
+    why = "this kernel has no memory pressure information (PSI)"
+    _sample(
+        sampler,
+        Service([_guarded("unsupported", reason=why, locked=False)]),
+        monkeypatch,
+        at=0.0,
+    )
+    shown = sampler.snapshot("n1")["memory_guard"]
+    assert shown["state"] == "unsupported"
+    assert shown["reason"] == why
+
+
+def test_simulation_keeps_the_mode_a_node_was_given():
+    from spark_pulse.mock import docker as mock_docker
+    from spark_pulse.mock.docker import MockDockerClient, MockDockerService
+
+    service = MockDockerService(MockDockerClient())
+    service.address = "10.9.9.7"
+    try:
+        asked = service.get_node_stats(["memory_guard"], memory_guard_mode="off")
+        assert (asked.memory_guard.mode, asked.memory_guard.state) == ("off", "off")
+        # A later question that names no mode finds the node as it was left.
+        again = service.get_node_stats(["memory_guard"])
+        assert again.memory_guard.mode == "off"
+        service.get_node_stats([], memory_guard_mode="warn")
+        assert service.get_node_stats(["memory_guard"]).memory_guard.state == "watching"
+        # Not asked for, not answered.
+        assert not service.get_node_stats(["proc_pressure"]).HasField("memory_guard")
+    finally:
+        mock_docker._GUARD_MODES.pop("10.9.9.7", None)

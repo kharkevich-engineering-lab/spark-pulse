@@ -297,6 +297,14 @@ export interface NodeSignalsWindow {
     /** Set when the probe is attached but struggling. */
     degraded?: string | null;
   };
+  /** The node's memory guard; absent from an agent that has none (unknown, not off). */
+  memory_guard?: {
+    mode: "off" | "warn" | "stop";
+    state: "starting" | "watching" | "warning" | "off" | "unsupported";
+    reason: string | null;
+    /** Whether the guard's own memory is locked so it still runs when memory is gone. */
+    locked: boolean;
+  } | null;
   series: NodeSignalSample[];
 }
 
@@ -709,6 +717,8 @@ export interface MemorySettings {
   launch_wait_seconds?: number;
   /** A single reclaim or compaction stall at least this long (ms) becomes a node event. */
   stall_event_ms?: number;
+  /** What each node's memory guard does when memory runs short: `warn` or `off`. */
+  guard?: "off" | "warn";
   /** Which node clean-ups the doctor checks. Checking changes nothing. */
   node_tuning?: NodeTuningId[];
 }

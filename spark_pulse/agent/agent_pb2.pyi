@@ -657,12 +657,14 @@ class GetFacts(_message.Message):
     def __init__(self) -> None: ...
 
 class GetNodeStats(_message.Message):
-    __slots__ = ("include", "stall_event_ms")
+    __slots__ = ("include", "stall_event_ms", "memory_guard_mode")
     INCLUDE_FIELD_NUMBER: _ClassVar[int]
     STALL_EVENT_MS_FIELD_NUMBER: _ClassVar[int]
+    MEMORY_GUARD_MODE_FIELD_NUMBER: _ClassVar[int]
     include: _containers.RepeatedScalarFieldContainer[str]
     stall_event_ms: int
-    def __init__(self, include: _Optional[_Iterable[str]] = ..., stall_event_ms: _Optional[int] = ...) -> None: ...
+    memory_guard_mode: str
+    def __init__(self, include: _Optional[_Iterable[str]] = ..., stall_event_ms: _Optional[int] = ..., memory_guard_mode: _Optional[str] = ...) -> None: ...
 
 class ListSnapshot(_message.Message):
     __slots__ = ("repo_path", "revision", "deep")
@@ -1090,7 +1092,7 @@ class DiskStat(_message.Message):
     def __init__(self, mount: _Optional[str] = ..., total_bytes: _Optional[int] = ..., used_bytes: _Optional[int] = ..., free_bytes: _Optional[int] = ...) -> None: ...
 
 class NodeStats(_message.Message):
-    __slots__ = ("gpus", "memory", "disks", "processes", "cpu_count", "load_average_1m", "unavailable", "buddy", "pressure", "vm_counters", "hub", "stalls", "stalls_window_seconds", "gpu_source", "gpu_source_detail", "mac_pressure", "thermal_state", "fabric")
+    __slots__ = ("gpus", "memory", "disks", "processes", "cpu_count", "load_average_1m", "unavailable", "buddy", "pressure", "vm_counters", "hub", "stalls", "stalls_window_seconds", "gpu_source", "gpu_source_detail", "mac_pressure", "thermal_state", "fabric", "memory_guard")
     class VmCountersEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -1116,6 +1118,7 @@ class NodeStats(_message.Message):
     MAC_PRESSURE_FIELD_NUMBER: _ClassVar[int]
     THERMAL_STATE_FIELD_NUMBER: _ClassVar[int]
     FABRIC_FIELD_NUMBER: _ClassVar[int]
+    MEMORY_GUARD_FIELD_NUMBER: _ClassVar[int]
     gpus: _containers.RepeatedCompositeFieldContainer[GpuStat]
     memory: MemoryStat
     disks: _containers.RepeatedCompositeFieldContainer[DiskStat]
@@ -1134,7 +1137,20 @@ class NodeStats(_message.Message):
     mac_pressure: MacPressure
     thermal_state: int
     fabric: FabricStats
-    def __init__(self, gpus: _Optional[_Iterable[_Union[GpuStat, _Mapping]]] = ..., memory: _Optional[_Union[MemoryStat, _Mapping]] = ..., disks: _Optional[_Iterable[_Union[DiskStat, _Mapping]]] = ..., processes: _Optional[_Iterable[_Union[GpuProcess, _Mapping]]] = ..., cpu_count: _Optional[int] = ..., load_average_1m: _Optional[float] = ..., unavailable: _Optional[_Iterable[str]] = ..., buddy: _Optional[_Union[BuddyInfo, _Mapping]] = ..., pressure: _Optional[_Union[PressureStat, _Mapping]] = ..., vm_counters: _Optional[_Mapping[str, int]] = ..., hub: _Optional[_Union[HubSpace, _Mapping]] = ..., stalls: _Optional[_Iterable[_Union[StallSummary, _Mapping]]] = ..., stalls_window_seconds: _Optional[int] = ..., gpu_source: _Optional[str] = ..., gpu_source_detail: _Optional[str] = ..., mac_pressure: _Optional[_Union[MacPressure, _Mapping]] = ..., thermal_state: _Optional[int] = ..., fabric: _Optional[_Union[FabricStats, _Mapping]] = ...) -> None: ...
+    memory_guard: MemoryGuard
+    def __init__(self, gpus: _Optional[_Iterable[_Union[GpuStat, _Mapping]]] = ..., memory: _Optional[_Union[MemoryStat, _Mapping]] = ..., disks: _Optional[_Iterable[_Union[DiskStat, _Mapping]]] = ..., processes: _Optional[_Iterable[_Union[GpuProcess, _Mapping]]] = ..., cpu_count: _Optional[int] = ..., load_average_1m: _Optional[float] = ..., unavailable: _Optional[_Iterable[str]] = ..., buddy: _Optional[_Union[BuddyInfo, _Mapping]] = ..., pressure: _Optional[_Union[PressureStat, _Mapping]] = ..., vm_counters: _Optional[_Mapping[str, int]] = ..., hub: _Optional[_Union[HubSpace, _Mapping]] = ..., stalls: _Optional[_Iterable[_Union[StallSummary, _Mapping]]] = ..., stalls_window_seconds: _Optional[int] = ..., gpu_source: _Optional[str] = ..., gpu_source_detail: _Optional[str] = ..., mac_pressure: _Optional[_Union[MacPressure, _Mapping]] = ..., thermal_state: _Optional[int] = ..., fabric: _Optional[_Union[FabricStats, _Mapping]] = ..., memory_guard: _Optional[_Union[MemoryGuard, _Mapping]] = ...) -> None: ...
+
+class MemoryGuard(_message.Message):
+    __slots__ = ("mode", "state", "reason", "locked")
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    LOCKED_FIELD_NUMBER: _ClassVar[int]
+    mode: str
+    state: str
+    reason: str
+    locked: bool
+    def __init__(self, mode: _Optional[str] = ..., state: _Optional[str] = ..., reason: _Optional[str] = ..., locked: _Optional[bool] = ...) -> None: ...
 
 class FabricStats(_message.Message):
     __slots__ = ("ports", "uptime_ms")

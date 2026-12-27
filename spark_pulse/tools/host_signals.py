@@ -65,7 +65,7 @@ RING_SIZE = 720
 
 #: The one section of ``GetNodeStats`` this sampler asks for. Asserted by the
 #: tests, because it is what keeps the agent from starting ``nvidia-smi``.
-INCLUDE = ("proc_pressure", "stalls")
+INCLUDE = ("proc_pressure", "stalls", "memory_guard")
 
 REASON_UNREACHABLE = "unreachable"
 REASON_NO_PSI = "no_psi"
@@ -362,6 +362,10 @@ class SignalSampler:
         #: Beside the summaries: why compaction is not measured, and whether the
         #: probe is degraded (each ``None`` when all is well).
         self._stall_notes: dict[str, dict[str, str | None]] = {}
+        #: What each node's memory guard said last. A node that did not answer
+        #: keeps what it said (and the reading's age tells), one that is too
+        #: old to have a guard has none: unknown, never "off".
+        self._guards: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -468,6 +472,7 @@ class SignalSampler:
             for gone in [k for k in self._stalls if k not in keep]:
                 del self._stalls[gone]
                 self._stall_notes.pop(gone, None)
+                self._guards.pop(gone, None)
             for gone in [k for k in self._backoff if k not in keep]:
                 del self._backoff[gone]
 
@@ -501,7 +506,9 @@ class SignalSampler:
         issued = _now()
         try:
             stats = resolve(node).get_node_stats(
-                include=list(INCLUDE), stall_event_ms=config.memory_stall_event_ms
+                include=list(INCLUDE),
+                stall_event_ms=config.memory_stall_event_ms,
+                memory_guard_mode=config.memory_guard,
             )
         except Exception as exc:  # noqa: BLE001 — a silent node contributes nothing
             logger.debug("host signals: %s not asked: %s", node_id, exc)
@@ -518,6 +525,7 @@ class SignalSampler:
             return None
         with self._lock:
             self._backoff.pop(node_id, None)
+        self._set_guard(node_id, stats)
         pressure = _psi_pair(stats)
         counters = {k: int(v) for k, v in stats.vm_counters.items()}
         self._set_stalls(node_id, stalls_unavailable(stats))
@@ -558,6 +566,19 @@ class SignalSampler:
             if reason is not None:
                 self._stall_notes.pop(node_id, None)
 
+    def _set_guard(self, node_id: str, stats: Any) -> None:
+        with self._lock:
+            if stats.HasField("memory_guard"):
+                g = stats.memory_guard
+                self._guards[node_id] = {
+                    "mode": g.mode,
+                    "state": g.state,
+                    "reason": g.reason or None,
+                    "locked": bool(g.locked),
+                }
+            else:
+                self._guards.pop(node_id, None)
+
     def _set_status(self, node_id: str, status: tuple[str, str] | None) -> None:
         with self._lock:
             self._status[node_id] = status
@@ -576,6 +597,7 @@ class SignalSampler:
             stalls_known = node_id in self._stalls
             stalls_reason = self._stalls.get(node_id)
             notes = dict(self._stall_notes.get(node_id) or {})
+            guard = self._guards.get(node_id)
         readings = ring.readings() if ring is not None else []
         if window is not None and window > 0:
             floor = _now() - window
@@ -610,6 +632,8 @@ class SignalSampler:
                 "compaction": notes.get("compaction"),
                 "degraded": notes.get("degraded"),
             },
+            # The node's memory guard, or None from an agent that has none.
+            "memory_guard": guard,
             "series": [r.to_dict() for r in readings],
         }
 

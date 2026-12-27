@@ -37,6 +37,10 @@ from spark_pulse.tools.docker import (
 #: When this process started, so simulated counters have somewhere to count from.
 _SIMULATION_STARTED = time.time()
 
+#: The memory guard's mode on each simulated node, as the agent keeps it on its
+#: own disk: it survives the control plane asking again without a mode.
+_GUARD_MODES: dict[str, str] = {}
+
 
 #: ``NodeProfile`` attribute -> ``GpuStat`` field, for what the NVML sensor
 #: alone reads (#304).
@@ -642,7 +646,10 @@ class MockDockerService(DockerService):
     # ── Beyond containers: what the agent answers about its machine ──────
 
     def get_node_stats(
-        self, include: Sequence[str] = (), stall_event_ms: int = 0
+        self,
+        include: Sequence[str] = (),
+        stall_event_ms: int = 0,
+        memory_guard_mode: str = "",
     ) -> Any:
         """This simulated node's live stats, in the protocol's own shape.
 
@@ -656,6 +663,8 @@ class MockDockerService(DockerService):
         # Which machine this is (#174): a Spark unless the node's profile says
         # otherwise. A discrete card reports memory of its own.
         profile = profiles.profile_for(self.address)
+        if memory_guard_mode in ("off", "warn"):
+            _GUARD_MODES[self.address] = memory_guard_mode
         if profile.mac is not None:
             return self._mac_stats(profile, include)
         stats = pb.NodeStats(
@@ -739,6 +748,15 @@ class MockDockerService(DockerService):
             self._simulated_stalls(stats, profile)
         if "fabric" in include:
             self._simulated_fabric(stats, profile)
+        if "memory_guard" in include:
+            mode = _GUARD_MODES.get(self.address, "warn")
+            stats.memory_guard.CopyFrom(
+                pb.MemoryGuard(
+                    mode=mode,
+                    state="off" if mode == "off" else "watching",
+                    locked=True,
+                )
+            )
         return stats
 
     def _simulated_fabric(self, stats: Any, profile: Any) -> None:
@@ -815,6 +833,14 @@ class MockDockerService(DockerService):
             )
         if "proc_pressure" in include:
             stats.unavailable.append("pressure: macOS publishes no PSI")
+        if "memory_guard" in include:
+            stats.memory_guard.CopyFrom(
+                pb.MemoryGuard(
+                    mode="off",
+                    state="unsupported",
+                    reason="memory pressure is not read on this platform",
+                )
+            )
         return stats
 
     def _simulated_stalls(self, stats: Any, profile: Any) -> None:
@@ -1114,6 +1140,21 @@ class MockDockerService(DockerService):
         event.detail["reason"] = reason
         return event
 
+    def emit_guard_event(self, kind: str = "mem.guard_warn", **detail: str) -> None:
+        """What the memory guard of this simulated node says: an event of the
+        agent's own source, with the numbers it carries on a real node."""
+        from spark_pulse.agent import helper_pb2
+
+        event = helper_pb2.HostEvent(
+            kind=kind,
+            source="guard",
+            severity=0 if kind == "mem.guard_clear" else 2,
+            time_unix_ms=int(time.time() * 1000),
+        )
+        for key, value in detail.items():
+            event.detail[key] = str(value)
+        self._push_host_event(event, "guard", 0, 0)
+
     def get_host_events(
         self, after_seq: int = 0, max_events: int = 0, boot_epoch: int = 0
     ) -> Any:
@@ -1142,6 +1183,16 @@ class MockDockerService(DockerService):
                 pb.HostEventSource.NOT_WATCHING if down else pb.HostEventSource.WATCHING
             ),
             reason=down,
+        )
+        mode = _GUARD_MODES.get(self.address, "warn")
+        answer.sources.add(
+            source="guard",
+            state=(
+                pb.HostEventSource.NOT_WATCHING
+                if mode == "off"
+                else pb.HostEventSource.WATCHING
+            ),
+            reason="the memory guard is off on this node" if mode == "off" else "",
         )
         for seq, event, source, source_epoch, source_seq in picked:
             answer.events.add(

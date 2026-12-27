@@ -418,6 +418,11 @@
     "compactionStallMs": "Compactage (ms/min)",
     "stallsUnavailable": "Durées de blocage indisponibles : {reason}",
     "compactionUnavailable": "Le temps de compaction n'est pas mesuré : {reason}",
+    "guardWatching": "Garde mémoire : surveille ce nœud.",
+    "guardUnlocked": "Garde mémoire : surveille, mais sa propre mémoire n'est pas verrouillée ; elle peut être lente quand la mémoire manque.",
+    "guardWarning": "La mémoire de ce nœud est basse en ce moment.",
+    "guardOff": "La garde mémoire est désactivée sur ce nœud.",
+    "guardUnsupported": "La garde mémoire ne peut pas surveiller ce nœud : {reason}",
     "stallsDegraded": "Sonde de blocages dégradée : {reason}",
     "reasons": {
       "unreachable": "Le nœud n'a pas pu être interrogé.",
@@ -440,7 +445,9 @@
     "kindLabel": {
       "oomKill": "Arrêt par manque de mémoire",
       "reclaimStall": "Blocage de récupération",
-      "rdmaRegistration": "Échec d'enregistrement RDMA"
+      "rdmaRegistration": "Échec d'enregistrement RDMA",
+      "guardWarn": "Mémoire bientôt épuisée",
+      "guardClear": "Mémoire revenue"
     },
     "where": "Conteneur",
     "detail": "Détail",
@@ -2260,6 +2267,10 @@
         "name": "Intervalle des contrôles de santé",
         "help": "À quelle fréquence les contrôles légers de chaque nœud sont lus. 0 les désactive ; sinon de une minute à un jour. Cela ne répare rien."
       },
+      "memory_guard": {
+        "name": "Garde mémoire",
+        "help": "L'agent de chaque nœud surveille sa mémoire et le signale quand le nœud va en manquer, avant qu'il se fige. Il n'arrête rien."
+      },
       "registry_host": {
         "name": "Registre d'images",
         "help": "Où les images de moteurs sont gardées pour que les nœuds ne les téléchargent pas chacun depuis Internet. Désactivé : chaque nœud télécharge depuis la source."
@@ -2314,6 +2325,10 @@
       }
     },
     "options": {
+      "memory_guard": {
+        "warn": "Signaler",
+        "off": "Désactivée"
+      },
       "mod_policy": {
         "allow": "Autoriser",
         "warn": "Signaler, et l'exécuter quand même",

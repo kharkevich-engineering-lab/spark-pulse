@@ -74,6 +74,10 @@ memory:
   # long is recorded as a node event (needs the helper's eBPF probe); shorter
   # ones are only counted. 100 to 60000.
   stall_event_ms: 500
+  # The memory guard in every node's agent: `warn` says so (a node event, and
+  # the series around it kept on the node) when available memory has been short
+  # for fifteen seconds with the kernel stalling on memory; `off` turns it off.
+  guard: warn
   # Which node clean-ups the doctor checks (desktop, bluetooth, printing, snapd,
   # dgx_dashboard, fwupd_refresh, watermark_boost, swappiness). Checking is all this does:
   # a node is changed only when an operator applies one from its doctor.

@@ -442,7 +442,10 @@ class NodeOperations:
         return await self._call(command, "facts")
 
     async def get_node_stats(
-        self, include: Sequence[str] = (), stall_event_ms: int = 0
+        self,
+        include: Sequence[str] = (),
+        stall_event_ms: int = 0,
+        memory_guard_mode: str = "",
     ) -> pb.NodeStats:
         """What the node is doing: utilisation, memory, disks, GPU processes.
 
@@ -453,7 +456,9 @@ class NodeOperations:
         alone makes the agent start no process. ``stalls`` asks the helper's
         eBPF probe for the last minute of reclaim and compaction stalls (#256);
         ``stall_event_ms`` is the length of a single stall that becomes a node
-        event (0 keeps the helper's own).
+        event (0 keeps the helper's own). ``memory_guard`` asks what the node's
+        memory guard is doing; ``memory_guard_mode`` (``off`` or ``warn``) sets
+        its mode, empty leaving it as the node has it.
 
         The live half of ``get_facts``. Every node answers the same question,
         including the one this process runs on — the monitoring page asks all
@@ -461,7 +466,9 @@ class NodeOperations:
         """
         command = self.hub.new_command(
             get_node_stats=pb.GetNodeStats(
-                include=list(include), stall_event_ms=stall_event_ms
+                include=list(include),
+                stall_event_ms=stall_event_ms,
+                memory_guard_mode=memory_guard_mode,
             )
         )
         return await self._call(command, "stats")

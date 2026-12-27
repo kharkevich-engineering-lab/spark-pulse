@@ -82,6 +82,28 @@ export function pressureSeries(w: NodeSignalsWindow, t: Translator["t"]): Health
   ].filter((series) => series.samples.length > 0);
 }
 
+/** One line on what the node's memory guard is doing. */
+function GuardLine({ guard }: { guard: NonNullable<NodeSignalsWindow["memory_guard"]> }) {
+  const { t } = useI18n();
+  if (guard.state === "starting") return null;
+  const warning = guard.state === "warning";
+  const text =
+    guard.state === "unsupported"
+      ? t("pressure.guardUnsupported", { reason: guard.reason ?? t("pressure.unreadable") })
+      : guard.state === "off"
+        ? t("pressure.guardOff")
+        : warning
+          ? t("pressure.guardWarning")
+          : guard.locked
+            ? t("pressure.guardWatching")
+            : t("pressure.guardUnlocked");
+  return (
+    <p data-testid="node-memory-guard" className={`text-[12.5px] ${warning ? "text-warn" : "text-muted"}`}>
+      {text}
+    </p>
+  );
+}
+
 interface NodePressureProps {
   window: NodeSignalsWindow | null;
   loading?: boolean;
@@ -130,6 +152,7 @@ export default function NodePressure({ window: w, loading = false }: NodePressur
           {t("pressure.stallsDegraded", { reason: w.stalls.degraded })}
         </p>
       )}
+      {w.memory_guard && <GuardLine guard={w.memory_guard} />}
       {!reason && w.detail && (
         <p data-testid="node-pressure-note" className="text-[12.5px] text-muted">
           {w.detail}

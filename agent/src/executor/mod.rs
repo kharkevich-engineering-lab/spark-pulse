@@ -28,6 +28,7 @@ pub mod download;
 pub mod fabric;
 pub mod gpu_sensor;
 mod gpu_settle;
+pub mod guard;
 pub mod helper;
 pub mod host_events;
 pub mod images;

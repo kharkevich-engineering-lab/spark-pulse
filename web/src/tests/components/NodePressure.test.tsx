@@ -164,4 +164,27 @@ describe("NodePressure", () => {
     );
     expect(screen.getByTestId("node-stalls-degraded")).toHaveTextContent("Stall probe degraded: threshold refused");
   });
+
+  it("says what the node's memory guard is doing, and stays quiet while it starts", () => {
+    const guard = (over: Partial<NonNullable<NodeSignalsWindow["memory_guard"]>>) =>
+      win({ memory_guard: { mode: "warn", state: "watching", reason: null, locked: true, ...over } });
+    const { rerender } = render(<NodePressure window={guard({})} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("Memory guard: watching this node.");
+    rerender(<NodePressure window={guard({ locked: false })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("not locked");
+    rerender(<NodePressure window={guard({ state: "warning" })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("Memory is short on this node now.");
+    expect(screen.getByTestId("node-memory-guard").className).toContain("text-warn");
+    rerender(<NodePressure window={guard({ state: "off", mode: "off" })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("off on this node");
+    rerender(<NodePressure window={guard({ state: "unsupported", reason: "no PSI" })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("cannot watch this node: no PSI");
+    rerender(<NodePressure window={guard({ state: "unsupported", reason: null })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("The node's agent did not answer.");
+    rerender(<NodePressure window={guard({ state: "starting" })} />);
+    expect(screen.queryByTestId("node-memory-guard")).toBeNull();
+    // An agent with no guard says nothing: unknown is not "off".
+    rerender(<NodePressure window={win()} />);
+    expect(screen.queryByTestId("node-memory-guard")).toBeNull();
+  });
 });

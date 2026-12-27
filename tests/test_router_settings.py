@@ -340,7 +340,19 @@ class TestTheMemoryBlock:
             "lazy_nccl_communicators": False,
             "node_tuning": [],
             "stall_event_ms": 500,
+            "guard": "warn",
         }
+
+    def test_the_memory_guard_is_warn_or_off_and_nothing_else(self, client):
+        ok = client.put("/api/settings", json={"memory": {"guard": "off"}})
+        assert ok.status_code == 200
+        assert client.get("/api/settings").json()["memory"]["guard"] == "off"
+        assert config.memory_guard == "off"
+        # `stop` is not a mode of this build, and a typo is not another mode.
+        for bad in ("stop", "Warn", "", None, True, 1):
+            response = client.put("/api/settings", json={"memory": {"guard": bad}})
+            assert response.status_code == 400, bad
+        assert client.get("/api/settings").json()["memory"]["guard"] == "off"
 
     def test_the_launch_wait_is_whole_seconds_in_range(self, client):
         ok = client.put("/api/settings", json={"memory": {"launch_wait_seconds": 30}})
@@ -382,6 +394,7 @@ class TestTheMemoryBlock:
             "lazy_nccl_communicators": True,
             "node_tuning": [],
             "stall_event_ms": 500,
+            "guard": "warn",
         }
         assert config.memory_compact_before_launch is True
         assert config.memory_lazy_nccl_communicators is True

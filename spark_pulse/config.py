@@ -28,6 +28,10 @@ STALL_EVENT_MS_DEFAULT = 500
 STALL_EVENT_MS_MIN = 100
 STALL_EVENT_MS_MAX = 60_000
 
+#: ``memory.guard``: what a node's agent does when memory runs short.
+MEMORY_GUARD_MODES = ("off", "warn")
+MEMORY_GUARD_DEFAULT = "warn"
+
 #: The health sweep's interval (#271): seconds, 0 is off. A sweep is one probe
 #: per node, so under a minute is never useful and over a day is not a sweep.
 SWEEP_INTERVAL_DEFAULT = 600
@@ -960,6 +964,13 @@ class _Config:
             return max(STALL_EVENT_MS_MIN, min(int(raw), STALL_EVENT_MS_MAX))
         except (TypeError, ValueError):
             return STALL_EVENT_MS_DEFAULT
+
+    @property
+    def memory_guard(self) -> str:
+        """What every node's memory guard does: ``warn`` (the default) or
+        ``off``. An unknown word is the default, never another mode."""
+        raw = self._data.get("memory", {}).get("guard", MEMORY_GUARD_DEFAULT)
+        return raw if raw in MEMORY_GUARD_MODES else MEMORY_GUARD_DEFAULT
 
     @property
     def memory_lazy_nccl_communicators(self) -> bool:

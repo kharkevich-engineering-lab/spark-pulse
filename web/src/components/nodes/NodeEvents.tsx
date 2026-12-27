@@ -70,6 +70,8 @@ const KIND_LABELS: Record<string, string> = {
   "mem.oom_kill": "nodeEvents.kindLabel.oomKill",
   "mem.reclaim_stall": "nodeEvents.kindLabel.reclaimStall",
   "net.rdma_reg_mr_failed": "nodeEvents.kindLabel.rdmaRegistration",
+  "mem.guard_warn": "nodeEvents.kindLabel.guardWarn",
+  "mem.guard_clear": "nodeEvents.kindLabel.guardClear",
 };
 
 /** Where the reader is: the search, and the cursor of each page gone through

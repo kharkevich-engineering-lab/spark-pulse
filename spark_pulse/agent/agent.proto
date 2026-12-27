@@ -543,6 +543,13 @@ message GetNodeStats {
   // this many milliseconds long is a node event (`memory.stall_event_ms`, #256).
   // 0 leaves the helper's own threshold.
   uint32 stall_event_ms = 2;
+  // The memory guard's mode (`off` or `warn`; `stop` from an agent that has
+  // it), as the control plane's settings say. The agent keeps it on its own
+  // disk, so a node whose control plane is gone keeps the mode it was given.
+  // Empty leaves the mode as it is; a value the agent does not know is refused
+  // and reported in `memory_guard.reason`, never taken as another.
+  // Numbered clear of the fields a parallel change may add.
+  string memory_guard_mode = 12;
 }
 
 // The files of one HuggingFace snapshot, as they are on this node.
@@ -967,6 +974,26 @@ message NodeStats {
   // `include`. Absent from an agent older than the field; present and empty on a
   // node with no RoCE port.
   FabricStats fabric = 18;
+  // What the memory guard is doing on this node. Always present from an agent
+  // that has the guard; absent from one that does not, which is unknown and
+  // never "off". Numbered clear of the fields a parallel change may add.
+  MemoryGuard memory_guard = 28;
+}
+
+// The memory guard (#warn-before-freeze): a thread of the agent that watches
+// MemAvailable, PSI and swap-in and says so before a unified-memory node
+// freezes. It needs nothing from the control plane.
+message MemoryGuard {
+  // `off`, `warn` or `stop`: what it was told to do.
+  string mode = 1;
+  // `watching`, `warning` (a warn is open now), `off`, or `unsupported` (this
+  // node has no PSI, is a Mac, or the guard could not start), with the reason
+  // in `reason`. A state is never read as watching unless it says so.
+  string state = 2;
+  string reason = 3;
+  // Whether the guard's own memory is locked, so that it still runs when the
+  // node has none left. False is a guard that may be slow at the worst moment.
+  bool locked = 4;
 }
 
 message FabricStats {
