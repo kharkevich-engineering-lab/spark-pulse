@@ -67,6 +67,15 @@ def _is_unknown_op(exc: Any) -> bool:
     )
 
 
+def _rolled_back_for(node: Any) -> str:
+    """:func:`rolled_back_reason` for the node's connected agent."""
+    from spark_pulse.agent import runtime as agent_runtime
+
+    current = agent_runtime.current()
+    connection = current.hub.get(node.id) if current is not None else None
+    return rolled_back_reason(connection.facts) if connection is not None else ""
+
+
 def _bundle_for(target: str):
     from spark_pulse.agent.bundle import build_bundle
     from spark_pulse.agent import runtime as agent_runtime
@@ -87,8 +96,38 @@ def _platform(node: Any) -> str:
     return str(getattr(connection.facts, "platform", "") or "")
 
 
-def update_node(node: Any) -> dict[str, Any]:
+#: The `CommandFailure.type` an agent answers an install of a build it rolled
+#: back from (`ROLLED_BACK` in `agent/src/executor/selfupdate.rs`, held to it by
+#: `tests/test_agent_text_contract.py`).
+ROLLED_BACK = "UpdateRolledBack"
+
+
+def rolled_back_reason(facts: Any) -> str:
+    """Why this node is not pushed the release this control plane ships, or
+    empty: its agent came up on that build, did not come up cleanly, and went
+    back to the version before it. Decided by the digest the agent reports
+    against the one packaged for its platform, so a different build, shipped
+    later, is tried again; an explicit update tries this one again too."""
+    from spark_pulse.agent.bundle import packaged_digests
+
+    failed = str(getattr(facts, "rolled_back_sha256", "") or "")
+    # A digest this control plane does not ship is a build that has been
+    # replaced: the release now shipped is a different one, and is tried.
+    if not failed or failed not in set(packaged_digests().values()):
+        return ""
+    version = str(getattr(facts, "rolled_back_version", "") or "") or failed[:12]
+    return (
+        f"needs a look: agent {version} was rolled back on this node; it is "
+        "not pushed again until a different build ships or it is updated "
+        "explicitly"
+    )
+
+
+def update_node(node: Any, retry_failed: bool = False) -> dict[str, Any]:
     """Push this control plane's agent bundle to ``node`` over its stream.
+
+    A build the node's agent rolled back from is not pushed again unless
+    ``retry_failed`` (an operator's explicit update) says so.
 
     Returns a report dict. Raises nothing for an expected failure — an
     unreachable node or a refusing agent is recorded in the report — so a
@@ -122,6 +161,12 @@ def update_node(node: Any) -> dict[str, Any]:
             f"{', '.join(sorted(ALL_TARGETS))}"
         )
         return base
+    if not retry_failed:
+        held = _rolled_back_for(node)
+        if held:
+            base["rolled_back"] = True
+            base["detail"] = held
+            return base
     try:
         bundle = _bundle_for(target)
     except MissingAgentBinary as exc:
@@ -130,7 +175,12 @@ def update_node(node: Any) -> dict[str, Any]:
     try:
         target = node_service.node_for(node.address, ssh_user=node.ssh_user)
         service = node_service.service_for(target)
-        result = service.install_bundle(bundle.data, bundle.name, bundle.version)
+        # Only an explicit retry carries the flag, so an agent older than it,
+        # and a service that does not know it, are sent exactly what they were.
+        extra = {"retry_failed": True} if retry_failed else {}
+        result = service.install_bundle(
+            bundle.data, bundle.name, bundle.version, **extra
+        )
     except node_service.NoAgent as exc:
         base["detail"] = str(exc)
         return base
@@ -143,6 +193,13 @@ def update_node(node: Any) -> dict[str, Any]:
         # reinstall over the control-plane key already in the node's
         # `authorized_keys`, which is bootstrap-class work and the one place SSH
         # still belongs.
+        if getattr(exc, "error_type", "") == ROLLED_BACK:
+            base["rolled_back"] = True
+            base["detail"] = (
+                "needs a look: this agent rolled back from the build it was "
+                f"sent and does not install it again ({exc.error_message})"
+            )
+            return base
         if _is_unknown_op(exc):
             base["needs_reinstall"] = True
             base["detail"] = (
@@ -674,7 +731,9 @@ def claim_helper(node_id: str) -> Callable[[], None] | None:
     return release
 
 
-def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
+def update_helper(
+    node: Any, *, repush: bool = True, retry_failed: bool = False
+) -> dict[str, Any]:
     """:func:`_update_helper` under the node's own lock: the sweep, the update
     route's pass and a retry never decide and push for one node at once. A node
     whose helper an operator is reinstalling is left to the next pass, so one
@@ -683,10 +742,12 @@ def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
         if node.id in _reinstalling:
             return {"node_id": node.id, "state": "pending", "pushed": False}
     with _node_lock(node.id):
-        return _update_helper(node, repush=repush)
+        return _update_helper(node, repush=repush, retry_failed=retry_failed)
 
 
-def _update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
+def _update_helper(
+    node: Any, *, repush: bool = True, retry_failed: bool = False
+) -> dict[str, Any]:
     """Bring a peer's running helper to the one this control plane ships (#302).
 
     One model: "out of date" is the *running* helper's digest (each unit's own
@@ -785,7 +846,7 @@ def _update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
         if extra:
             with _lock:
                 _repushed.add(key)
-        report = update_node(node)
+        report = update_node(node, retry_failed)
         if not report.get("updated"):
             return _helper_unavailable(
                 node,
@@ -866,7 +927,7 @@ def _wait_for_agent(node: Any, agent_digest: str) -> bool:
         _pause()
 
 
-def _helper_pass(node: Any) -> None:
+def _helper_pass(node: Any, retry_failed: bool = False) -> None:
     """The helper pass after a pushed bundle, whatever ``agent_auto_update``
     says: wait (bounded) for the agent to come back on it, keep polling past
     "the staged helper is being checked", then bring the helper along (one
@@ -896,26 +957,29 @@ def _helper_pass(node: Any) -> None:
             and time.monotonic() < deadline
         ):
             _pause()
-        update_helper(node)
+        update_helper(node, retry_failed=retry_failed)
     except Exception as exc:
         logger.warning("helper pass for %s failed: %s", node.id, exc)
         with _lock:
             _helper_state[node.id] = f"unavailable: {type(exc).__name__}: {exc}"
 
 
-def _run_pass(node: Any) -> None:
+def _run_pass(node: Any, retry_failed: bool = False) -> None:
     try:
-        _helper_pass(node)
+        _helper_pass(node, retry_failed)
     finally:
         with _lock:
             _passes_running.discard(node.id)
 
 
-def helper_after_update(node: Any, report: dict[str, Any]) -> str | None:
+def helper_after_update(
+    node: Any, report: dict[str, Any], retry_failed: bool = False
+) -> str | None:
     """The helper's state for ``POST /api/nodes/{id}/update``, which answers at
     once: a pushed bundle records ``pending`` (never over a known verdict) and
     the helper pass runs in the background; with no push, what the heartbeat
-    says. ``None`` for the control node."""
+    says. ``None`` for the control node. ``retry_failed`` is the operator's
+    explicit update, which the helper's own push follows."""
     if node.is_control_plane:
         return None
     try:
@@ -928,7 +992,7 @@ def helper_after_update(node: Any, report: dict[str, Any]) -> str | None:
         if not already:
             threading.Thread(
                 target=_run_pass,
-                args=(node,),
+                args=(node, retry_failed),
                 name=f"helper-pass-{node.id[:8]}",
                 daemon=True,
             ).start()
@@ -1007,8 +1071,15 @@ def stale_peers() -> list[Any]:
             continue
         digest = str(getattr(connection.facts, "binary_sha256", "") or "")
         platform = str(getattr(connection.facts, "platform", "") or "")
-        if not is_current(digest, platform):
-            stale.append(node)
+        if is_current(digest, platform):
+            continue
+        held = rolled_back_reason(connection.facts)
+        if held:
+            # Pushed once and rolled back: not again every sweep. Said where an
+            # operator reads (`needs a look`), not retried.
+            logger.debug("%s: %s", node.id, held)
+            continue
+        stale.append(node)
     return stale
 
 
