@@ -83,6 +83,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from spark_pulse.agent.errors import agent_too_old
 from spark_pulse import tools
 from spark_pulse.db import Base, session_scope
 from spark_pulse.tools import host_signals
@@ -1299,7 +1300,7 @@ class EventSampler:
                 with self._lock:
                     self._sources.pop(node_id, None)
                     self._sources_epoch.pop(node_id, None)
-                if "carries no op" in str(exc):
+                if agent_too_old(exc):
                     with self._lock:
                         self._backoff[node_id] = _now() + OLD_AGENT_BACKOFF_SECONDS
                 return total
@@ -1425,7 +1426,7 @@ STORE_FAILED_DETAIL = (
 
 def _status_of(exc: BaseException) -> tuple[str, str]:
     text = str(exc)
-    if "carries no op" in text:
+    if agent_too_old(exc):
         return (
             REASON_AGENT_OLD,
             "This node's agent is too old to report host events; update it.",

@@ -231,6 +231,16 @@ pub struct Executor {
     serve_identity: Option<serve::Identity>,
 }
 
+/// The `CommandFailure.type` of a command whose operation this agent does not
+/// know (the oneof arrived empty: it is from a newer control plane). Agents
+/// from before this answered the same words as `ValueError`; the control plane
+/// reads both through `spark_pulse.agent.errors.agent_too_old`, and
+/// `tests/test_agent_text_contract.py` holds the two sides to one another.
+pub const UNKNOWN_OP: &str = "UnknownOp";
+
+/// The words that go with it, and the older agents' whole answer.
+pub const NO_OP_TEXT: &str = "command carries no op";
+
 /// How long runtime detection may take. A daemon that accepts the connection
 /// and never answers would otherwise hold the Hello and every heartbeat (both
 /// collect facts) for as long as the request timeout, and the node would read
@@ -757,7 +767,7 @@ impl Executor {
     pub async fn execute(&self, command: Command, context: CommandContext) -> CommandResult {
         let id = command.command_id.clone();
         let Some(op) = command.op else {
-            return failure(id, "ValueError", "command carries no op");
+            return failure(id, UNKNOWN_OP, NO_OP_TEXT);
         };
         if self.is_stale(command.epoch) {
             return failure(

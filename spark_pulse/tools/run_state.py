@@ -14,7 +14,7 @@ returns carries ``phase``, and a page renders it rather than the pair.
 ========== ==========================================================
 phase      when
 ========== ==========================================================
-queued     accepted and waiting (``pending``), nothing on a node yet
+queued     accepted and waiting, nothing on a node yet
 pulling    the image is on its way to a node
 starting   containers launched, readiness not yet observed
 running    readiness observed
@@ -38,6 +38,7 @@ from typing import Any
 __all__ = [
     "DELETING",
     "ERROR",
+    "FINISHED",
     "IllegalTransition",
     "TRANSITIONS",
     "check_transition",
@@ -51,6 +52,11 @@ __all__ = [
     "STOPPED",
     "STOPPING",
     "UNKNOWN",
+    "holds_resources",
+    "is_finished",
+    "is_in_flight",
+    "is_mid_creation",
+    "is_pulling",
     "phase_fields",
     "phase_of",
 ]
@@ -82,9 +88,9 @@ PHASES = (
 SETTLING = frozenset({STOPPING, DELETING})
 
 #: The lifecycle's own words, and the phase each one is when nothing is in
-#: flight. ``pending`` is what a run accepted but not yet started says.
+#: flight. Nothing writes ``queued`` today; it is read for a record a build
+#: that did would have left.
 _FROM_STATUS = {
-    "pending": QUEUED,
     "queued": QUEUED,
     "pulling": PULLING,
     "starting": STARTING,
@@ -114,6 +120,56 @@ def phase_of(record: dict[str, Any]) -> str:
         return STOPPING
     status = str(record.get("status") or "").lower()
     return _FROM_STATUS.get(status, UNKNOWN)
+
+
+# ── What a record's status means ─────────────────────────────────────────────
+#
+# Asked in a dozen places, and each place used to spell the words out, some of
+# them with a ``pending`` that nothing has ever written. They are said once.
+
+#: A record in one of these has no engine reading its files and no container
+#: holding its ports.
+FINISHED = frozenset({"stopped", "error"})
+
+
+def _status(record: dict[str, Any]) -> str:
+    return str(record.get("status") or "").lower()
+
+
+def is_finished(record: dict[str, Any]) -> bool:
+    """The run ended: stopped, or failed. Its record is history."""
+    return _status(record) in FINISHED
+
+
+def is_pulling(record: dict[str, Any]) -> bool:
+    """The run's image or files are on their way, so no container exists yet."""
+    return _status(record) == "pulling"
+
+
+def is_in_flight(record: dict[str, Any]) -> bool:
+    """Pulling or starting: launched or being launched, not yet observed serving."""
+    return _status(record) in ("pulling", "starting")
+
+
+def is_mid_creation(record: dict[str, Any]) -> bool:
+    """Whether a start still owns the record: pulling, or ``starting`` before
+    every rank was launched. ``started_at`` tells the second from a run that
+    launched and is waiting for readiness; it is written in the same locked
+    block as ``starting``, after the last rank was created."""
+    return is_pulling(record) or (
+        _status(record) == "starting" and not record.get("started_at")
+    )
+
+
+def holds_resources(record: dict[str, Any]) -> bool:
+    """Whether the run may still be reading its files or holding its ports.
+
+    Anything that is not finished, and a finished run whose ranks could not be
+    confirmed gone. One predicate for model deletion, image deletion and
+    narrowing, so no two of them disagree about whether a run is using
+    something.
+    """
+    return not is_finished(record) or bool(record.get("orphans"))
 
 
 def phase_fields(record: dict[str, Any]) -> dict[str, Any]:

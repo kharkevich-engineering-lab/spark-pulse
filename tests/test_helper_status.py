@@ -249,6 +249,37 @@ def test_a_unit_that_is_not_running_fails_as_the_agent_does(state):
     )
 
 
+@pytest.mark.parametrize("form", ["UnknownOp", "ValueError"])
+def test_a_simulated_old_agent_is_read_the_same_in_both_forms(form, monkeypatch):
+    # The typed answer and the legacy `ValueError` are one finding.
+    from spark_pulse.mock.docker import MockDockerService
+
+    monkeypatch.setattr(MockDockerService, "unknown_op_type", form)
+    svc = service()
+    report = helper.status(object(), resolver(svc))
+    assert {u.state for u in report.units} == {"UNKNOWN"}
+    assert "older" in report.reason
+    with pytest.raises(helper.HelperUnavailable) as caught:
+        helper.invoke(object(), helper_pb2.PollEvents(), services=resolver(svc))
+    assert caught.value.state == "UNKNOWN"
+
+
+@pytest.mark.parametrize("form", ["UnknownOp", "ValueError"])
+def test_self_update_reads_both_forms_strictly(form):
+    from spark_pulse.agent.errors import NO_OP_TEXT, NodeOperationError
+    from spark_pulse.tools import agent_update
+
+    exact = NodeOperationError("n", form, NO_OP_TEXT)
+    assert agent_update._is_unknown_op(exact)
+    # Mentioning the words is not enough for a ValueError.
+    assert form == "UnknownOp" or not agent_update._is_unknown_op(
+        NodeOperationError("n", form, f"bad input: {NO_OP_TEXT} was claimed")
+    )
+    assert not agent_update._is_unknown_op(
+        NodeOperationError("n", "RuntimeError", NO_OP_TEXT)
+    )
+
+
 def test_an_agent_too_old_to_relay_is_unknown_for_a_request_too():
     svc = service()
     with pytest.raises(helper.HelperUnavailable) as caught:

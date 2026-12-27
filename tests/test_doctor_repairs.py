@@ -2559,12 +2559,39 @@ def test_the_simulated_helper_refuses_time_sync_beside_another_time_service(tmp_
 
 
 @pytest.mark.asyncio
-async def test_a_partial_failure_of_another_action_is_not_this_actions_handling(
+async def test_a_partial_failure_of_any_action_is_reported_and_never_retried_over_ssh(
     agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
 ):
-    """Only ``SetTimeSync`` is reported-and-stopped by the generic branch: a
-    ``partial:`` from any other row's action keeps the old handling (it falls to
-    the next transport)."""
+    """``PARTIAL`` is the helper saying a step ran and a later one did not, so
+    the repair is not run again another way, whichever row's action it was
+    (and for a helper from before the kind, ``FAILED`` opening ``partial: ``)."""
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    node.linger[USER] = False
+    monkeypatch.setitem(
+        helper_sim._HANDLERS,
+        "EnableLinger",
+        lambda request, _node: helper_pb2.Failure(
+            kind=helper_pb2.PARTIAL, detail="partial: boom; ran: [x]"
+        ),
+    )
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(PASSWORD),
+    )
+    repair = next(r for r in treated.repairs if r.check == "linger")
+    assert repair.via == "helper" and not repair.applied
+    assert "not retried over SSH" in repair.detail and "boom" in repair.detail
+
+
+@pytest.mark.asyncio
+async def test_a_failure_that_only_opens_with_partial_is_read_as_one_from_an_older_helper(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
     node = make_node(tmp_path)
     report = await install(agent_server, agent_fleet, node, agent_bundle)
     helper_fleet.node = node
@@ -2584,7 +2611,7 @@ async def test_a_partial_failure_of_another_action_is_not_this_actions_handling(
         sudo_password_prompt=password_prompt(PASSWORD),
     )
     repair = next(r for r in treated.repairs if r.check == "linger")
-    assert repair.via == "ssh" and repair.applied
+    assert repair.via == "helper" and not repair.applied
 
 
 def test_the_simulated_helper_sets_time_sync_either_way(tmp_path):

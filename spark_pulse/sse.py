@@ -10,6 +10,7 @@ from starlette.responses import StreamingResponse
 # Use factory to get correct tools (real or mock) based on SIMULATION_MODE
 from spark_pulse.tools.events import RESYNC_TYPE, EventBroadcaster
 from spark_pulse import tools
+from spark_pulse.tools import run_state
 from starlette.concurrency import run_in_threadpool
 
 router = APIRouter(prefix="/sse", tags=["sse"])
@@ -26,7 +27,9 @@ def _frame(data: object, event: str | None = None) -> str:
     return f"{head}data: {json.dumps(data, default=str)}\n\n"
 
 
-def new_log_lines(previous: list[str], current: list[str]) -> tuple[list[str], bool]:
+def new_log_lines(
+    previous: list[str], current: list[str]
+) -> tuple[list[str], str | None]:
     """The lines of ``current`` that ``previous`` did not already show.
 
     Both are the last ``LOG_WINDOW`` lines of the same log, read one poll
@@ -178,7 +181,7 @@ async def _native_log_generator(deployment_id: str) -> AsyncGenerator[str, None]
         if status != last_status:
             last_status = status
             yield _frame({"status": status}, "status")
-        if status in ("stopped", "error"):
+        if status in run_state.FINISHED:
             break
         await asyncio.sleep(2)
 

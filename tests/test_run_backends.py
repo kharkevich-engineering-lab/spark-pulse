@@ -45,16 +45,13 @@ LIFECYCLE = frozenset(
 )
 
 #: Where those may be named: the runtime's re-export, its simulation twin
-#: (which re-exports it), and the Docker backend, which owns the lifecycle
-#: since #163 and delegates to it through that re-export.
+#: (which re-exports it), and the Docker backend's package, which owns the
+#: lifecycle since #163 and delegates to it through that re-export. Its
+#: submodules name no lifecycle function and are not excused.
 MAY_CALL_LIFECYCLE = {
     "tools/native_runtime.py",
     "mock/native_runtime.py",
     "tools/backends/docker/__init__.py",
-    "tools/backends/docker/planning.py",
-    "tools/backends/docker/images.py",
-    "tools/backends/docker/lifecycle.py",
-    "tools/backends/docker/state.py",
 }
 
 
@@ -232,6 +229,27 @@ def test_nothing_outside_the_backends_calls_the_runtimes_lifecycle():
     )
 
 
+def test_every_file_allowed_to_call_the_lifecycle_still_does():
+    """An allowlist that only grows is a claim nobody checked.
+
+    ``tools/native_runtime.py`` and the mock only re-export the names, so they
+    are excused as the seam and must still exist; every other entry must still
+    name a lifecycle function, or it leaves the list.
+    """
+    stale = []
+    for rel in sorted(MAY_CALL_LIFECYCLE):
+        path = PACKAGE / rel
+        if not path.is_file():
+            stale.append(f"{rel} (no such file)")
+        elif rel not in RE_EXPORTERS and not _lifecycle_calls(path):
+            stale.append(f"{rel} (names no lifecycle function)")
+    assert not stale, f"these are excused and no longer need to be: {stale}"
+
+
+#: Files that re-export or delegate by assignment, which the call scan cannot see.
+RE_EXPORTERS = frozenset({"tools/native_runtime.py", "mock/native_runtime.py"})
+
+
 def test_the_ratchet_sees_a_call_when_there_is_one(tmp_path):
     """So an empty answer above means nothing found, not nothing looked at."""
     probe = tmp_path / "probe.py"
@@ -291,6 +309,15 @@ def test_only_the_backends_read_the_runtime_findings():
         "These read or word the runtime's findings directly. Ask the run backend "
         f"instead: backends.backend_for().diagnose(node_id, ...): {offenders}"
     )
+
+
+def test_every_file_allowed_to_speak_the_reason_codes_still_does():
+    stale = [
+        rel
+        for rel in sorted(MAY_SPEAK_RUNTIME_REASONS)
+        if not (PACKAGE / rel).is_file() or not _runtime_report_uses(PACKAGE / rel)
+    ]
+    assert not stale, f"these are excused and no longer need to be: {stale}"
 
 
 def test_the_shell_based_runtime_checks_are_gone():

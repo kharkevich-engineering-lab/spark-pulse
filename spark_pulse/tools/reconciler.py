@@ -31,11 +31,13 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 from spark_pulse import tools
 from spark_pulse.tools import leadership
 from spark_pulse.tools.events import EventType
+from spark_pulse.tools import run_state
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +95,21 @@ LIVENESS_PASS_SECONDS = 20.0
 LIVENESS_REASON_PREFIX = "liveness: "
 
 
+#: When each run's liveness was last asked about, as epoch seconds. In memory:
+#: it says whether *this* process's loop is looking, which is the question.
+_liveness_seen: dict[str, float] = {}
+
+
+def liveness_checked_at(deployment_id: str) -> str | None:
+    """When the liveness loop last looked at a run, as an ISO time, or ``None``
+    when it has not (a run that is not ready, or a loop that has not come
+    round yet)."""
+    seen = _liveness_seen.get(deployment_id)
+    if seen is None:
+        return None
+    return datetime.fromtimestamp(seen, timezone.utc).isoformat()
+
+
 def sync_state(record: dict[str, Any]) -> str:
     """The convergence state of one record, defaulting to settled.
 
@@ -119,9 +136,21 @@ def mark(
     """
     if state not in SYNC_STATES:
         raise ValueError(f"unknown sync state: {state}")
-    updated = tools.deployment_records.update(
-        deployment_id, sync=state, sync_reason=reason, sync_intent=intent or ""
-    )
+    with tools.deployment_records.transaction():
+        current = tools.deployment_records.get(deployment_id)
+        if (
+            current is not None
+            and str(current.get("sync") or "") == state
+            and str(current.get("sync_reason") or "") == reason
+            and str(current.get("sync_intent") or "") == (intent or "")
+        ):
+            # Said already. A stop that is waiting on a node is marked again by
+            # every sweep, and a timeline that repeats the same line every five
+            # seconds pushes the run's history out of the log.
+            return current
+        updated = tools.deployment_records.update(
+            deployment_id, sync=state, sync_reason=reason, sync_intent=intent or ""
+        )
     if updated is not None:
         _publish(EventType.DEPLOYMENT_SYNC, deployment_id, reason or f"sync: {state}")
     return updated
@@ -302,6 +331,11 @@ class Reconciler:
             and r.get("status") == "running"
             and r.get("sync") not in (SYNC_IN_PROGRESS, SYNC_DELETING)
         ]
+        # Late workers of an earlier pass insert while this one prunes, so it
+        # walks a snapshot.
+        wanted = set(ids)
+        for gone in [k for k in list(_liveness_seen) if k not in wanted]:
+            _liveness_seen.pop(gone, None)
         touched: list[dict[str, Any]] = []
         done: list[threading.Event] = []
         slots = threading.Semaphore(LIVENESS_WORKERS)
@@ -353,6 +387,8 @@ class Reconciler:
             logger.debug("liveness of %s failed: %s", deployment_id, exc)
             return None
         verdict = result.get("verdict")
+        if verdict != "skip":
+            _liveness_seen[deployment_id] = time.time()
         # Judged against the record as it is *now*: the probe may have been
         # slow and a stop may have been recorded since the list was read.
         current = tools.deployment_records.get(deployment_id) or {}
@@ -475,7 +511,7 @@ class Reconciler:
         so the pulling/pending check comes *before* the reconcile, not only
         after it.
         """
-        if str(record.get("status")) in ("pulling", "pending"):
+        if run_state.is_pulling(record):
             # Still genuinely in flight: the pull thread owns this one and
             # will settle the record itself.
             return None
@@ -493,7 +529,7 @@ class Reconciler:
         current = tools.deployment_records.get(deployment_id)
         if current is None:
             return {"id": deployment_id, "deleted": True}
-        if str(current.get("status")) in ("pulling", "pending"):
+        if run_state.is_pulling(current):
             return None
         return mark(deployment_id, SYNC_OK)
 
@@ -550,6 +586,7 @@ __all__ = [
     "INTENT_STOP",
     "Reconciler",
     "get_reconciler",
+    "liveness_checked_at",
     "mark",
     "nudge",
     "start_reconciler",

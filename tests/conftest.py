@@ -95,6 +95,21 @@ def _external_database_once():
 
 
 @pytest.fixture(autouse=True)
+def _no_test_becomes_another_program(monkeypatch):
+    """``os.exec*`` replaces the test run itself, which then never ends.
+
+    ``spark-pulse start`` hands over to the server that way. A test that means
+    to reach it patches the call; one that patches the wrong name fails here.
+    """
+
+    def refuse(*args, **kwargs):
+        pytest.fail(f"a test reached os.exec*: {args!r}")
+
+    for name in ("execv", "execve", "execvp", "execvpe"):
+        monkeypatch.setattr(os, name, refuse)
+
+
+@pytest.fixture(autouse=True)
 def isolate_the_database(tmp_path, monkeypatch, _external_database_once):
     """A clean database per test, on whichever backend is configured.
 

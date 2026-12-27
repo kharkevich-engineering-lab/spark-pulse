@@ -7,7 +7,8 @@ Back up first ([Backups and restore](backups.md)). A database moved to a newer s
 ## The control plane
 
 ```bash
-python3 -m pip install --upgrade spark-pulse
+source ~/spark-pulse/bin/activate   # where you installed it
+pip install --upgrade spark-pulse
 spark-pulse stop-service
 spark-pulse start-service
 ```

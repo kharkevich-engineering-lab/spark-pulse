@@ -26,7 +26,9 @@ from spark_pulse.tools.run_state import (
 @pytest.mark.parametrize(
     ("record", "phase"),
     [
-        ({"status": "pending"}, QUEUED),
+        ({"status": "queued"}, QUEUED),
+        # Nothing writes it, so it is not the lifecycle's word.
+        ({"status": "pending"}, UNKNOWN),
         ({"status": "pulling"}, PULLING),
         ({"status": "starting"}, STARTING),
         ({"status": "running"}, RUNNING),

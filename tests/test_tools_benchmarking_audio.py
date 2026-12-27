@@ -218,7 +218,8 @@ class TestSpeech:
         assert len(fake.sent("/v1/audio/speech")) == 8 + 1 + 1  # warm-up, stream
         assert r["audio_seconds"] > 2
         assert r["compute_seconds_per_audio_second"] == pytest.approx(
-            r["seconds_per_item"] / r["audio_seconds"], rel=0.01
+            r["seconds_per_item"] / r["audio_seconds"],
+            abs=0.001,  # both sides are rounded to a millisecond
         )
         assert r["sample_rate"] == 24000
         assert r["first_audio_seconds"] is not None

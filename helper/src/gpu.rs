@@ -8,7 +8,7 @@
 
 use crate::catalogue::{Action, Env};
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure};
-use crate::services::failed;
+use crate::services::{failed, partial};
 use crate::tunings::{run_bounded, run_bounded_do, unit_missing};
 use std::time::{Duration, Instant};
 
@@ -132,8 +132,8 @@ fn run_within(env: &Env, budget: Duration) -> Result<proto::GpuPersistenceSet, F
                 Ok(limit) => {
                     flag_run = true;
                     if let Err(why) = run_bounded_do(&env.nvidia_smi, &["-pm", "1"], limit) {
-                        return Err(failed(format!(
-                            "partial: {UNIT} was enabled, then the flag failed: {why}"
+                        return Err(partial(format!(
+                            "{UNIT} was enabled, then the flag failed: {why}"
                         )));
                     }
                     left(deadline).map_or("unknown", |limit| read_mode(env, limit))
@@ -313,7 +313,7 @@ mod tests {
         let (mut env, log) = env(dir.path(), "loaded", "never", 1);
         env.persistence_settle = Duration::from_millis(200);
         let err = SetGpuPersistence::run(&proto::SetGpuPersistence {}, &env).unwrap_err();
-        assert_eq!(err.kind, proto::FailureKind::Failed as i32, "{err:?}");
+        assert_eq!(err.kind, proto::FailureKind::Partial as i32, "{err:?}");
         assert!(err.detail.starts_with("partial: "), "{}", err.detail);
         assert!(
             logged(&log).ends_with("nvidia-smi -pm 1\n"),
