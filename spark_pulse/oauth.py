@@ -167,7 +167,7 @@ def _protected_resource(request: Request) -> dict[str, Any]:
         "bearer_methods_supported": ["header"],
         "resource_name": "Spark Pulse MCP",
         "resource_documentation": (
-            "https://kharkevich-engineering-lab.github.io/spark-pulse/#/reference/mcp"
+            "https://spark-pulse.kharkevich.com/docs/reference/mcp/"
         ),
     }
 

@@ -1,0 +1,66 @@
+/* Spark Pulse's palette, the app's own (web/src/index.css, itself lifted from
+   hub.kharkevich.com): dark first, `data-theme="light"` for the light values.
+   Starlight sets `data-theme` on <html>; the landing page does the same, so
+   one choice is shared by every page of the site.
+
+   Inter is the app's own file, self-hosted: nothing on these pages is fetched
+   from another origin. */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../../../web/public/assets/fonts/inter-latin-variable.woff2") format("woff2");
+}
+
+:root {
+  --bg: #06101d;
+  --bg2: #091727;
+  --surface: #0b1a2c;
+  --line: #36506a88;
+  --line-strong: #3291ff99;
+  --text: #f2f7ff;
+  --muted: #a3b3c6;
+  --blue: #1683ff;
+  --blue2: #70c1ff;
+  --blue-cta: #0d6ee0;
+  --brand-accent: #38bdf8;
+  --good: #10b981;
+  --warn: #f59e0b;
+  --bad: #ef4444;
+  --radius-sm: 3px;
+  --radius-md: 8px;
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg: #f4f7fb;
+  --bg2: #e7eef6;
+  --surface: #fff;
+  --line: #1b3d602e;
+  --line-strong: #006fed77;
+  --text: #071523;
+  --muted: #476078;
+  --blue: #006fed;
+  --blue2: #0068e0;
+  --blue-cta: #006fed;
+  --brand-accent: #0369a1;
+  --good: #047857;
+  --warn: #9a4a06;
+  --bad: #b91c1c;
+  color-scheme: light;
+}
+
+/* Mermaid diagrams are drawn at build time with these as their colours, so a
+   theme switch recolours them with no script. */
+:root {
+  --sp-diagram-bg: var(--bg);
+  --sp-diagram-fg: var(--text);
+  --sp-diagram-line: color-mix(in srgb, var(--muted) 75%, var(--bg));
+  --sp-diagram-accent: var(--blue2);
+  --sp-diagram-muted: var(--muted);
+  --sp-diagram-surface: color-mix(in srgb, var(--blue) 9%, var(--surface));
+  --sp-diagram-border: color-mix(in srgb, var(--text) 28%, var(--bg));
+}

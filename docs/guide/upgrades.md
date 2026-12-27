@@ -1,4 +1,7 @@
-# Upgrades
+---
+title: Upgrades
+description: Upgrade the control plane, then its agents and helpers, with a rolling upgrade for several replicas.
+---
 
 The order is the control plane, then the agents, then each node's helper. Agents and the helper follow the control plane on their own.
 
@@ -7,19 +10,35 @@ Back up first ([Backups and restore](backups.md)). A database moved to a newer s
 ## The control plane
 
 ```bash
-source ~/spark-pulse/bin/activate   # where you installed it
-pip install --upgrade spark-pulse
+uv tool upgrade spark-pulse     # keeps the extras
 spark-pulse stop-service
 spark-pulse start-service
 ```
 
+For an install made with pip in a virtual environment, use `<venv>/bin/pip install --upgrade spark-pulse` instead.
 Add `--user` to both service commands for a user unit. `spark-pulse install` again rewrites the unit and keeps the role. On a startup the database is checked first: a newer schema is refused, and an older one is migrated at start (with several replicas, by the process that holds the leader lease). The agent of a colocated control plane is the packaged binary, so it moves with the package, and it stages the helper that package ships, so the control node's helper follows like a peer's ([The helper](#the-helper)).
+
+### Moving a pip install to uv
+
+Install with `uv tool install spark-pulse` (name the extras you use), then run `spark-pulse install` again, with `--user` if that is how you installed it. That points the service at the new install. Settings and data stay in `~/.config/spark-pulse/`.
+
+It keeps the service's host, port and role, and every line you added to its environment file, and prints what it kept, by name. Pass `--host` or `--port` to change them.
+
+It stops, and changes nothing, when:
+
+- **The service would not start.** An address other than loopback needs sign-in, or `SPARK_PULSE_ALLOW_INSECURE_BIND=1` in the environment file: `/etc/spark-pulse.env`, or `~/.config/spark-pulse/spark-pulse.env` with `--user`. Do one of the two and run it again.
+- **The unit was edited by hand**, or cannot be read. Pass both `--host` and `--port`.
+- **The environment file cannot be read.** Fix its permissions first.
 
 ## Agents
 
 Peers update themselves. With `agent_auto_update` on (the default; Settings → Nodes, or `SPARK_PULSE_AGENT_AUTO_UPDATE`) the control plane pushes the bundle it ships to every connected peer whose binary differs, over the agent's own stream. **Update** on a node (its tooltip reads *Update agent*), or `POST /api/nodes/{id}/update`, does it by hand (and runs the helper's update after it); turn the setting off to pin versions. A node is judged by its binary's SHA-256, not its version string, and the node list says **update available** until it matches. SSH is not involved. See [the agent's version](nodes.md#the-agents-version).
 
 A node that is down when you upgrade updates when it reconnects.
+
+**A bad build comes back out.** After an update the new agent is on trial. If it cannot start and connect, the unit's own restarts count its starts, and after three the agent returns to the version it replaced and exits so the unit starts that one. A start that fails only because the control plane is unreachable is not counted. The node's `rolled_back` field in `GET /api/nodes` then reads `needs a look: agent <version> was rolled back on this node`, and the control plane does not push that build again until a different one ships. **Update** pressed by hand tries it again.
+
+An agent too old to update itself over the stream answers that it predates the operation. Reinstall it once from the browser ([Joining a node](joining.md#from-the-browser)) and it follows from then on.
 
 ## The helper
 
@@ -29,7 +48,7 @@ The helper updates itself from what its agent stages: on a peer the helper in th
 
 Upgrade one replica at a time, **standbys first and the leader last**. Check who leads with `GET /health` on each (`"role"`), and take a replica out of the balancer while you work on it.
 
-1. Upgrade a standby: `python3 -m pip install --upgrade 'spark-pulse[postgres]'` (the extra keeps the PostgreSQL driver), `stop-service`, `start-service`. It rejoins as a standby.
+1. Upgrade a standby: `uv tool upgrade spark-pulse` (it keeps the PostgreSQL driver), `stop-service`, `start-service`. It rejoins as a standby.
 2. Repeat for every other standby.
 3. Stop the leader. It releases the lease at once; an upgraded standby takes it. The first upgraded leader migrates the schema, because only the lease holder migrates.
 4. Upgrade the old leader and start it. It is a standby now.

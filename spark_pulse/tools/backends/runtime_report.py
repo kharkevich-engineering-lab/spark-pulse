@@ -162,8 +162,46 @@ def _docker_responding(f: node_checks.Finding, label: str) -> RuntimeFinding:
     )
 
 
+#: The one Podman release that cannot start a GPU engine for a rootless user:
+#: it marks every CDI mount ``ridmap`` when the container has a user namespace
+#: of its own, which is what the agent always asks for (``keep-id``), and the
+#: kernel refuses an idmapped mount to an unprivileged user (podman#30233,
+#: reverted in 6.2.1).
+PODMAN_BROKEN_FOR_GPU = (6, 2, 0)
+
+
+def _version_tuple(version: str) -> tuple[int, ...]:
+    """``6.2.0`` and ``6.2.0-dev`` as ``(6, 2, 0)``; ``()`` when it is not one."""
+    head = str(version or "").strip().split("-", 1)[0].split("+", 1)[0]
+    try:
+        return tuple(int(part) for part in head.split("."))
+    except ValueError:
+        return ()
+
+
+def podman_cannot_start_gpu(version: str, rootless: bool) -> bool:
+    """Whether this Podman is the release that fails every rootless GPU start."""
+    return bool(rootless) and _version_tuple(version) == PODMAN_BROKEN_FOR_GPU
+
+
 def _podman_responding(f: node_checks.Finding, label: str) -> RuntimeFinding:
     mode = "rootless" if f.get("rootless") else "rootful"
+    if podman_cannot_start_gpu(str(f.get("version") or ""), bool(f.get("rootless"))):
+        return RuntimeFinding(
+            f.check,
+            f.kind,
+            "Podman",
+            "broken",
+            f"Podman {f.get('version')} responding (rootless), and it cannot "
+            f"start an engine that gets the GPU on {label}: every start fails "
+            "with a mount_setattr / MOUNT_ATTR_IDMAP error (podman#30233)",
+            "Upgrade Podman to 6.2.1 or later on the node.",
+            {
+                "version": f.get("version", ""),
+                "rootless": True,
+                "root": f.get("root", ""),
+            },
+        )
     return _make(
         f,
         "Podman",

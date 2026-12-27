@@ -1605,6 +1605,12 @@ message NodeFacts {
   // explicit Update, is tried.
   string rolled_back_sha256 = 36;
   string rolled_back_version = 37;
+  // The agent's own hard limit on open files (`RLIMIT_NOFILE`). A rootless
+  // container runtime cannot give a container more than it, so a plan lowers
+  // `nofile` to it instead of failing the start. Unset when the limit is
+  // unlimited or could not be read, and from an agent older than the field:
+  // unknown is never "no limit".
+  optional uint64 nofile_hard = 38;
 }
 
 // ── The privileged helper (#249) ────────────────────────────────────────────

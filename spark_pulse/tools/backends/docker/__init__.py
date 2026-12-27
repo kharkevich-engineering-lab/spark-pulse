@@ -41,6 +41,7 @@ class DockerBackend:
         nodes: list[str] | None = None,
         solo: bool = True,
         allow_missing_model: bool = True,
+        skip_memory_fit: bool = False,
     ) -> Any:
         return tools.native_runtime.plan(
             recipe_id,
@@ -52,6 +53,7 @@ class DockerBackend:
             nodes=nodes,
             solo=solo,
             allow_missing_model=allow_missing_model,
+            skip_memory_fit=skip_memory_fit,
         )
 
     def realise(
@@ -93,6 +95,7 @@ class DockerBackend:
         model: str | None = None,
         extra_args: list[str] | None = None,
         allow_missing_model: bool = False,
+        skip_memory_fit: bool = False,
     ) -> dict[str, Any]:
         return tools.native_runtime.create_deployment(
             recipe_id=recipe_id,
@@ -104,6 +107,7 @@ class DockerBackend:
             model=model,
             extra_args=extra_args,
             allow_missing_model=allow_missing_model,
+            skip_memory_fit=skip_memory_fit,
         )
 
     def status(self, run_id: str) -> dict[str, Any] | None:

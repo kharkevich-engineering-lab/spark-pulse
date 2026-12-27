@@ -557,6 +557,7 @@ class KubernetesBackend:
         nodes: list[str] | None = None,
         solo: bool = True,
         allow_missing_model: bool = True,
+        skip_memory_fit: bool = False,
         hf_cache: str | None = None,
     ) -> KubernetesPlan:
         from spark_pulse.engines import get_registry
@@ -573,6 +574,7 @@ class KubernetesBackend:
             nodes=nodes,
             solo=solo,
             allow_missing_model=allow_missing_model,
+            skip_memory_fit=skip_memory_fit,
         )
         return render_manifests(intent, hf_cache=hf_cache)
 
