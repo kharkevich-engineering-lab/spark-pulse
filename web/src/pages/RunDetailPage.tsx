@@ -58,7 +58,6 @@ import {
 import EventStreamViewer from "@/components/EventStreamViewer";
 import RankList, { hasRanksToShow } from "@/components/RankList";
 import EngineMetricsPanel from "@/components/EngineMetrics";
-import CpuBoundNote from "@/components/CpuBoundNote";
 import ServesChip from "@/components/ServesChip";
 import BenchmarkLauncher from "@/components/BenchmarkLauncher";
 import { Chip, CurlExample, Endpoint, endpointUrl, firstWordReading, placement } from "@/components/RunRow";
@@ -503,7 +502,6 @@ export default function RunDetailPage() {
               <p className={READING}>{firstWord ?? "—"}</p>
             </Stat>
           </StatStrip>
-          {run.status === "running" && <CpuBoundNote run={run} />}
           {/* A failed read is not "no metrics yet"; the last window stays. */}
           {metricsError && <ErrorLine>{t("readErrors.failed", { what: t("readErrors.metrics"), error: metricsError })}</ErrorLine>}
           {(!metricsError || metrics) && <EngineMetricsPanel window={metrics} loading={metricsLoading} />}

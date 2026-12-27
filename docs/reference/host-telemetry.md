@@ -55,12 +55,12 @@ The agent reads both without root, with the `load` and `gpus` sections of `GetNo
 | Reading | Source | Notes |
 |---|---|---|
 | CPU use, all cores | `/proc/stat` (Linux), `host_processor_info` (macOS) | percent of the time the cores could have worked, over the interval since the agent's previous read |
-| Busiest core | the same counters, per core | one core at its limit while the average reads 5% is how an engine held up by a single thread looks |
+| Busiest core | the same counters, per core | the use of the most loaded core over the same interval; the kernel moves work between cores, so it is a reading of the node, not of one program |
 | Hottest sensor, with its zone | `/sys/class/thermal/thermal_zone*/{type,temp}`, and `coretemp`, `k10temp`, `zenpower` and `cpu_thermal` in `/sys/class/hwmon` | the highest of them; a GB10 has seven `acpitz` zones, and its GPU reading is said to sit 7 to 17 C below the hottest. A Mac publishes none a program that is not root can read, so it sends none |
 
 Unknown is never 0. A percentage is absent for the first read, for a counter that went backwards, and when a core appeared or vanished between two reads. A sensor reading of 0, below zero or above 125 C is absent. `iowait` is idle time, so it is not counted as busy; `steal` is. Two reads less than a second apart share one answer, so the live page and the history sampler do not disturb each other. An agent older than the fields leaves them unset and the page shows nothing. `load_average_1m` is absent, not 0, when it could not be read.
 
-The node page's CPU tile shows the total and "busiest core N%"; the Temperature tile keeps the GPU figure and says "hottest sensor N C" beneath it. History keeps both CPU readings and the hottest sensor for the same hour as the GPU. A serving run's page says, in one sentence and as information, when the busiest core has been at 95% or more and the GPU under 50% for every reading of the last minute.
+The node page's CPU tile shows the total and "busiest core N%"; the Temperature tile keeps the GPU figure and says "hottest sensor N C" beneath it. History keeps both CPU readings and the hottest sensor for the same hour as the GPU.
 
 A steady poll of every field costs 2 to 3 ms on a GB10, against 21 to 25 ms for one `nvidia-smi` fork.
 

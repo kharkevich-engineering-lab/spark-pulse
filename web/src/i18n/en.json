@@ -1908,7 +1908,6 @@
     "cpuBusiestCore": "busiest core {percent}%",
     "cpuUse": "CPU use",
     "cpuBusiestCoreSeries": "Busiest core",
-    "cpuBoundNote": "On {node}, one CPU core has been near its limit for the last minute while the GPU was under half used. Work that runs on a single thread, such as scheduling or tokenizing, may be holding the GPU back.",
     "hottestSensorValue": "hottest sensor {celsius}°C",
     "hottestSensor": "Hottest sensor",
     "memoryShape": "Contiguous free",

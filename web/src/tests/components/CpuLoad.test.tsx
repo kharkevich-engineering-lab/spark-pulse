@@ -1,21 +1,13 @@
-/** The CPU on a node's page, its card, its history, and the note on a run. */
+/** The CPU on a node's page, its card and its history. */
 
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { NodeHistory, NodeStatStrip } from "@/components/nodes/NodeLive";
 import NodeCard from "@/components/overview/NodeCard";
-import CpuBoundNote, { nodesOf } from "@/components/CpuBoundNote";
-import type { ClusterNode, Deployment, NodeStats, NodeUsage, UsageReading } from "@/lib/types";
-
-const read = vi.hoisted(() => ({ nodes: [] as unknown[], usage: null as unknown }));
-vi.mock("@/lib/api", () => ({
-  fetchNodes: vi.fn(() => Promise.resolve(read.nodes)),
-  fetchUsageHistory: vi.fn(() => Promise.resolve(read.usage)),
-}));
+import type { ClusterNode, NodeStats, NodeUsage, UsageReading } from "@/lib/types";
 
 const NODE = { id: "n1", name: "spark-1", address: "", is_control_plane: true, state: "healthy" } as ClusterNode;
-const PEER = { id: "n2", name: "spark-2", address: "10.0.0.2", is_control_plane: false, state: "healthy" } as ClusterNode;
 
 function stats(over: Partial<NodeStats> = {}): NodeStats {
   return {
@@ -74,6 +66,7 @@ describe("the CPU on the card and in the history", () => {
     );
     expect(screen.getByText("CPU")).toBeInTheDocument();
     expect(screen.getByText("12%")).toBeInTheDocument();
+    expect(screen.getByText("busiest core 90%")).toBeInTheDocument();
     rerender(<MemoryRouter><NodeCard stats={stats()} layout={null} /></MemoryRouter>);
     expect(screen.queryByText("CPU")).toBeNull();
   });
@@ -94,38 +87,5 @@ describe("the CPU on the card and in the history", () => {
     const series = [0, 10, 20, 30].map((t) => ({ ...point(t, 99), hottest_sensor: 70 }));
     render(<NodeHistory usage={usage("n1", series)} now={35} />);
     expect(screen.getByText("Hottest sensor")).toBeInTheDocument();
-  });
-});
-
-describe("the note on a run", () => {
-  const run = { id: "r", status: "running", phase: "running", nodes: [], ranks: [{ rank: 0, node: "", host: "spark-1", container_name: "c", is_head: true }] } as unknown as Deployment;
-  const stuck = Array.from({ length: 7 }, (_, i) => point(Date.now() / 1000 - 60 + i * 10, 99));
-  const window = (nodes: NodeUsage[]) => ({ now: Date.now() / 1000, sample_interval_seconds: 10, window_seconds: 3600, started_at: 1, nodes });
-
-  it("finds the registry nodes a run sits on, the control node for an empty address", () => {
-    expect(nodesOf(run, [PEER, NODE])).toEqual([NODE]);
-    const two = { ...run, ranks: [run.ranks![0], { ...run.ranks![0], rank: 1, node: "10.0.0.2" }] } as Deployment;
-    expect(nodesOf(two, [NODE, PEER])).toEqual([NODE, PEER]);
-    expect(nodesOf({ ...run, ranks: [], nodes: ["10.0.0.2"] } as unknown as Deployment, [NODE, PEER])).toEqual([PEER]);
-    expect(nodesOf({ ...run, ranks: [], nodes: [] } as unknown as Deployment, [NODE])).toEqual([NODE]);
-  });
-
-  it("says it, in one sentence naming the node, when the readings agree", async () => {
-    read.nodes = [NODE];
-    read.usage = window([usage("n1", stuck)]);
-    render(<CpuBoundNote run={run} />);
-    expect(await screen.findByTestId("cpu-bound-note")).toHaveTextContent(/^On spark-1, one CPU core has been near its limit/);
-  });
-
-  it("says nothing when the GPU is busy, or the run is not serving", async () => {
-    read.nodes = [NODE];
-    read.usage = window([usage("n1", stuck.map((r) => ({ ...r, gpus: [{ ...r.gpus[0], utilization: 80 }] })))]);
-    const { rerender } = render(<CpuBoundNote run={run} />);
-    await new Promise((r) => setTimeout(r, 30));
-    expect(screen.queryByTestId("cpu-bound-note")).toBeNull();
-    read.usage = window([usage("n1", stuck)]);
-    rerender(<CpuBoundNote run={{ ...run, phase: "starting", status: "starting" } as Deployment} />);
-    await new Promise((r) => setTimeout(r, 30));
-    expect(screen.queryByTestId("cpu-bound-note")).toBeNull();
   });
 });

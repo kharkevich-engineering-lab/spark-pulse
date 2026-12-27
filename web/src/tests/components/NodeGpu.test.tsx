@@ -191,7 +191,7 @@ describe("gpuThrottleFindings", () => {
       {
         code: "gpu-throttled-0",
         severity: "warning",
-        summary: "NVIDIA GB10 #0: Held at the power limit, Slowed down by the power brake, Slowed down by the hardware.",
+        summary: "NVIDIA GB10 #0: Held at the power limit, slowed down by the power brake, slowed down by the hardware.",
         remedy: "",
         node_ids: ["n"],
       },

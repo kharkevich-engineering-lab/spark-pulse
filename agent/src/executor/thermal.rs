@@ -29,6 +29,19 @@ pub struct Hottest {
     pub name: String,
 }
 
+/// Zone types that are not a sensor of this machine's chips: a wireless card
+/// or a battery has its own temperature, and a virtual or fixed zone is a
+/// constant or a policy. Matched as a lowercase prefix. Unknown types stay:
+/// leaving a real sensor out would hide the very heat this is for.
+const NOT_THIS_MACHINE: [&str; 9] = [
+    "iwlwifi", "wifi", "wlan", "battery", "bat0", "bat1", "ucsi", "int3400", "virtual",
+];
+
+fn is_a_sensor_of_this_machine(kind: &str) -> bool {
+    let kind = kind.to_ascii_lowercase();
+    !NOT_THIS_MACHINE.iter().any(|p| kind.starts_with(p)) && kind != "fixed" && kind != "dummy"
+}
+
 fn text(path: &Path) -> Option<String> {
     Some(fs::read_to_string(path).ok()?.trim().to_string())
 }
@@ -68,11 +81,16 @@ pub fn hottest(thermal: &Path, hwmon: &Path) -> Option<Hottest> {
     let mut best = None;
     for zone in entries(thermal, "thermal_zone") {
         let dir = thermal.join(&zone);
-        consider(&mut best, degrees(&dir.join("temp")), || {
-            match text(&dir.join("type")).filter(|t| !t.is_empty()) {
-                Some(kind) => format!("{kind} ({zone})"),
-                None => zone.clone(),
-            }
+        let kind = text(&dir.join("type")).filter(|t| !t.is_empty());
+        if kind
+            .as_deref()
+            .is_some_and(|k| !is_a_sensor_of_this_machine(k))
+        {
+            continue;
+        }
+        consider(&mut best, degrees(&dir.join("temp")), || match kind {
+            Some(kind) => format!("{kind} ({zone})"),
+            None => zone.clone(),
         });
     }
     for chip in entries(hwmon, "hwmon") {
@@ -203,6 +221,34 @@ mod tests {
         put(&dir, "hwmon/hwmon0/name", "k10temp");
         put(&dir, "hwmon/hwmon0/temp1_input", "45000");
         assert_eq!(at(&dir).unwrap().name, "k10temp temp1");
+    }
+
+    #[test]
+    fn a_wireless_battery_or_virtual_zone_cannot_win_but_an_unknown_type_can() {
+        let dir = tree();
+        put(&dir, "thermal/thermal_zone0/type", "acpitz");
+        put(&dir, "thermal/thermal_zone0/temp", "55000");
+        for (i, kind) in [
+            "iwlwifi_1",
+            "BAT0",
+            "INT3400 Thermal",
+            "virtual-zone",
+            "fixed",
+        ]
+        .iter()
+        .enumerate()
+        {
+            put(&dir, &format!("thermal/thermal_zone{}/type", i + 1), kind);
+            put(
+                &dir,
+                &format!("thermal/thermal_zone{}/temp", i + 1),
+                "99000",
+            );
+        }
+        assert_eq!(at(&dir).unwrap().name, "acpitz (thermal_zone0)");
+        put(&dir, "thermal/thermal_zone7/type", "x86_pkg_temp");
+        put(&dir, "thermal/thermal_zone7/temp", "80000");
+        assert_eq!(at(&dir).unwrap().name, "x86_pkg_temp (thermal_zone7)");
     }
 
     #[test]

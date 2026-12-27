@@ -1,18 +1,24 @@
 //! How busy the CPUs are: all of them together, and the busiest one.
 //!
-//! The load average cannot say this. An engine's scheduler, tokenizer and image
-//! or video pre-processing often sit on one core: that core at 100% while the GPU
-//! waits is the bottleneck, and on a 20-core node the average then reads 5%.
+//! The load average cannot say this, and an average over many cores hides one
+//! saturated core. The busiest core is the most loaded one over the interval;
+//! the kernel moves work between cores, so it describes the node, not one
+//! program.
 //!
-//! A percentage is work over the interval *between two reads*, so the agent keeps
-//! the counters of the last one. Linux reads `/proc/stat` (no root); a Mac reads
-//! `host_processor_info`. Unknown is never 0: the first read, a counter that went
-//! backwards, and a core that appeared or vanished in between give no value.
+//! A percentage is work over an interval between two reads. Several callers ask
+//! (the live page, the history sampler), so the agent keeps a short ring of
+//! counter readings shared by all of them and answers over about the last
+//! [`WINDOW`], whoever asks: a history point taken every ten seconds covers ten
+//! seconds, however many live polls came between. Linux reads `/proc/stat` (no
+//! root); a Mac reads `host_processor_info`. Unknown is never 0: too little
+//! history, a counter that went backwards, and a core that appeared or vanished
+//! give no value.
 //!
 //! Waiting for I/O (`iowait`) is **not** busy: the core was idle and had nothing
 //! to run, it only had a request outstanding. Counting it would make a node that
 //! waits on a disk read as saturated.
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -88,34 +94,60 @@ pub fn between(before: &Cores, now: &Cores) -> Use {
     }
 }
 
-/// Reads closer together than this are one reading: the live page and the
-/// history sampler both ask, and two asks a few milliseconds apart would each
-/// get a handful of ticks, which is noise.
-const MIN_INTERVAL: Duration = Duration::from_secs(1);
-/// A baseline older than this says nothing about now.
+/// The interval an answer covers when the ring is long enough.
+const WINDOW: Duration = Duration::from_secs(10);
+/// The shortest interval worth a percentage: a few ticks are noise.
+const SHORTEST: Duration = Duration::from_secs(2);
+/// Readings are kept this far apart, so a poll every 100 ms does not fill it.
+const SPACING: Duration = Duration::from_secs(1);
+/// A ring older than this says nothing about now and is started again.
 const STALE: Duration = Duration::from_secs(120);
+
+/// Whether `now` cannot be compared with `before` at all (a core came or went,
+/// or a counter went backwards), as opposed to there being no time between.
+fn broken(before: &Cores, now: &Cores) -> bool {
+    before.len() != now.len()
+        || before
+            .iter()
+            .zip(now)
+            .any(|(a, b)| a.0 != b.0 || b.1.busy < a.1.busy || b.1.total < a.1.total)
+}
 
 #[derive(Default)]
 pub struct Sampler {
-    last: Option<(Instant, Cores, Use)>,
+    ring: VecDeque<(Instant, Cores)>,
 }
 
 impl Sampler {
-    /// Take a reading made at `at`, and answer for the interval since the last
-    /// one that counted.
+    /// Take a reading made at `at`, and answer for about the last [`WINDOW`].
     pub fn advance(&mut self, at: Instant, cores: Cores) -> Use {
-        if let Some((then, _, answer)) = &self.last {
-            if at.saturating_duration_since(*then) < MIN_INTERVAL {
-                return *answer;
-            }
+        let age = |then: Instant| at.saturating_duration_since(then);
+        if self.ring.back().is_some_and(|(t, _)| age(*t) > STALE) {
+            self.ring.clear();
         }
-        let answer = match &self.last {
-            Some((then, before, _)) if at.saturating_duration_since(*then) <= STALE => {
-                between(before, &cores)
+        // The baseline: the newest reading at least a window old, else the oldest
+        // there is when that is long enough to mean something.
+        let baseline = self
+            .ring
+            .iter()
+            .rev()
+            .find(|(t, _)| age(*t) >= WINDOW)
+            .or_else(|| self.ring.front().filter(|(t, _)| age(*t) >= SHORTEST));
+        let answer = match baseline {
+            Some((_, before)) if broken(before, &cores) => {
+                self.ring.clear();
+                Use::default()
             }
-            _ => Use::default(),
+            Some((_, before)) => between(before, &cores),
+            None => Use::default(),
         };
-        self.last = Some((at, cores, answer));
+        if self.ring.back().is_none_or(|(t, _)| age(*t) >= SPACING) {
+            self.ring.push_back((at, cores));
+        }
+        // Nothing older than two windows is a baseline again.
+        while self.ring.front().is_some_and(|(t, _)| age(*t) > WINDOW * 2) {
+            self.ring.pop_front();
+        }
         answer
     }
 }
@@ -234,27 +266,77 @@ mod tests {
         let mut sampler = Sampler::default();
         let t0 = Instant::now();
         assert_eq!(sampler.advance(t0, vec![core(0, 0, 0)]), Use::default());
-        let later = t0 + Duration::from_secs(5);
-        let used = sampler.advance(later, vec![core(0, 50, 100)]);
+        // One second is too little to mean anything.
+        assert_eq!(
+            sampler.advance(t0 + Duration::from_secs(1), vec![core(0, 1, 100)]),
+            Use::default()
+        );
+        let used = sampler.advance(t0 + Duration::from_secs(5), vec![core(0, 50, 100)]);
         assert_eq!(used.total_percent, Some(50.0));
         assert_eq!(used.busiest_core_percent, Some(50.0));
     }
 
-    #[test]
-    fn a_second_ask_within_a_second_repeats_the_answer_without_moving_the_baseline() {
-        let mut sampler = Sampler::default();
-        let t0 = Instant::now();
-        sampler.advance(t0, vec![core(0, 0, 0)]);
-        let a = sampler.advance(t0 + Duration::from_secs(2), vec![core(0, 10, 100)]);
-        let b = sampler.advance(t0 + Duration::from_millis(2300), vec![core(0, 99, 130)]);
-        assert_eq!(a, b);
-        // The next real interval runs from the 2 s read.
-        let c = sampler.advance(t0 + Duration::from_secs(4), vec![core(0, 60, 200)]);
-        assert_eq!(c.total_percent, Some(50.0));
+    /// 100 ticks a second, busy at the rate given for each second.
+    fn at_second(s: u64) -> Cores {
+        let busy = if s <= 10 {
+            s * 50
+        } else {
+            500 + (s - 10) * 100
+        };
+        vec![core(0, busy, s * 100)]
     }
 
     #[test]
-    fn a_baseline_gone_stale_answers_nothing_and_starts_again() {
+    fn a_history_point_covers_its_own_ten_seconds_however_often_the_page_polls() {
+        let mut sampler = Sampler::default();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        sampler.advance(at(0), at_second(0));
+        // The history sampler asks at 10 and 20; a live page every two seconds.
+        let mut history = Vec::new();
+        for s in 1..=20 {
+            let used = sampler.advance(at(s), at_second(s));
+            if s == 10 || s == 20 {
+                history.push(used.total_percent);
+            }
+        }
+        // Seconds 0-10 were half busy, 10-20 fully busy.
+        assert_eq!(history, vec![Some(50.0), Some(100.0)]);
+    }
+
+    #[test]
+    fn a_poll_between_two_history_points_does_not_shorten_the_second() {
+        let mut sampler = Sampler::default();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        sampler.advance(at(0), at_second(0));
+        sampler.advance(at(10), at_second(10));
+        // A poll a moment before the next history point.
+        sampler.advance(at(19), at_second(19));
+        let used = sampler.advance(at(20), at_second(20));
+        assert_eq!(used.total_percent, Some(100.0));
+    }
+
+    #[test]
+    fn a_core_that_came_or_a_counter_that_reset_starts_the_ring_again() {
+        let mut sampler = Sampler::default();
+        let t0 = Instant::now();
+        sampler.advance(t0, vec![core(0, 0, 0)]);
+        let reset = sampler.advance(
+            t0 + Duration::from_secs(5),
+            vec![core(0, 0, 0), core(1, 0, 0)],
+        );
+        assert_eq!(reset, Use::default());
+        // The new shape is the baseline now.
+        let used = sampler.advance(
+            t0 + Duration::from_secs(8),
+            vec![core(0, 30, 100), core(1, 30, 100)],
+        );
+        assert_eq!(used.total_percent, Some(30.0));
+    }
+
+    #[test]
+    fn a_ring_gone_stale_answers_nothing_and_starts_again() {
         let mut sampler = Sampler::default();
         let t0 = Instant::now();
         sampler.advance(t0, vec![core(0, 0, 0)]);

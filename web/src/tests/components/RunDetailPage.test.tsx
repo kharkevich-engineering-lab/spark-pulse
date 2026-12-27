@@ -18,9 +18,6 @@ vi.mock("@/lib/api", () => ({
   // Inert by default: only the tests that care about rank state stub it.
   fetchDeployment: vi.fn(() => Promise.resolve(undefined)),
   fetchDeployments: vi.fn(),
-  // Nothing on the CPU to say unless CpuLoad.test.tsx stubs it.
-  fetchNodes: vi.fn(() => Promise.resolve([])),
-  fetchUsageHistory: vi.fn(() => Promise.resolve({ now: 0, sample_interval_seconds: 10, window_seconds: 3600, started_at: 1, nodes: [] })),
   // Also inert by default: the metrics panel is exercised in its own file and
   // in the tests below that stub this deliberately.
   fetchEngineMetrics: vi.fn(() => Promise.resolve(undefined)),

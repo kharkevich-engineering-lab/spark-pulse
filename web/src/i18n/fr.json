@@ -1908,7 +1908,6 @@
     "cpuBusiestCore": "cœur le plus chargé {percent} %",
     "cpuUse": "Utilisation du CPU",
     "cpuBusiestCoreSeries": "Cœur le plus chargé",
-    "cpuBoundNote": "Sur {node}, un cœur du CPU est presque à sa limite depuis une minute alors que le GPU est utilisé à moins de la moitié. Un travail qui tient sur un seul fil, comme l'ordonnancement ou la tokenisation, peut retenir le GPU.",
     "hottestSensorValue": "capteur le plus chaud {celsius} °C",
     "hottestSensor": "Capteur le plus chaud",
     "memoryShape": "Libre contigu",

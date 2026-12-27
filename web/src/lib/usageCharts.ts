@@ -67,7 +67,7 @@ export function usageCharts(usage: NodeUsage, now: number, t: T): UsageGroup[] {
 }
 
 /** How busy the node's CPUs were: all the cores together, and the busiest one.
- *  The second is the one that finds an engine held up by a single thread. */
+ *  The second is the busiest single core over the same interval. */
 export function cpuSeries(usage: NodeUsage, now: number, t: T): HealthSeries[] {
   return [
     { label: t("nodesPage.cpuUse"), unit: "%", max: 100, until: now * 1000, samples: points(usage.series, (r) => r.cpu) },
