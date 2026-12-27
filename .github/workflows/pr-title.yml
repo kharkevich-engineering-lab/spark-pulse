@@ -1,32 +1,23 @@
 name: Semantic Pull Request
+# Our own check, on pull_request with a read-only token: the third-party action
+# on pull_request_target ended in startup_failure on every run from 2026-12-04.
+# The rule is scripts/check-pr-title.py (tested in tests/test_check_pr_title.py).
 on:
-  pull_request_target:
-    types: [opened, edited, synchronize]
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
 
 permissions:
-  pull-requests: read
-  statuses: write
+  contents: read
 
 jobs:
   main:
     name: Conventional commit title validation
     runs-on: ubuntu-latest
+    timeout-minutes: 2
     steps:
-      - uses: amannn/action-semantic-pull-request@v6
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          types: |
-            fix
-            feat
-            docs
-            ci
-            chore
-            build
-            test
-          requireScope: false
-          subjectPattern: ^(?![A-Z]).+$
-          subjectPatternError: |
-            The subject "{subject}" found in the pull request title "{title}"
-            didn't match the configured pattern. Please ensure that the subject
-            doesn't start with an uppercase character.
+          sparse-checkout: scripts/check-pr-title.py
+      - run: python3 scripts/check-pr-title.py
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
