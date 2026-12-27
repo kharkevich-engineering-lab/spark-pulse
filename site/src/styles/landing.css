@@ -350,20 +350,26 @@ tr:last-child > * {
   aspect-ratio: auto;
 }
 @media (max-width: 640px) {
+  /* The phone picture has empty screen below the list: show the top. */
   .shot img {
     max-width: 420px;
     margin-inline: auto;
+    aspect-ratio: 780 / 1000;
+    object-fit: cover;
+    object-position: top;
   }
 }
 
 .steps {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .steps li {
+  min-width: 0;
   padding: 20px;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -413,4 +419,8 @@ tr:last-child > * {
 .foot p {
   flex-basis: 100%;
   margin: 0;
+}
+
+p {
+  text-wrap: pretty;
 }

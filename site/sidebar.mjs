@@ -32,6 +32,7 @@ export const GROUPS = [
     label: "Run it",
     pages: [
       ["guide/nodes"],
+      ["guide/fabric"],
       ["guide/joining"],
       ["guide/topologies"],
       ["guide/macs"],
