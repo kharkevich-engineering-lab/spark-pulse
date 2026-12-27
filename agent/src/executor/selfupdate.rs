@@ -273,9 +273,20 @@ pub fn stage_helper(bundle: &Path, stage: &Path) -> Result<(), StageError> {
 /// At startup: stage the helper of the bundle this agent was unpacked from, when
 /// the stage is empty or holds something else. An agent that was updated by one
 /// too old to stage (N-1) never staged it, and the control plane has no other
-/// way to know. A directory that is not a bundle (the wheel layout, a source
-/// build) is left alone.
+/// way to know. The control node's agent runs from the wheel, not a bundle, and
+/// stages the helper beside it there ([`stage_wheel_helper`]). Anything else (a
+/// source build) is left alone.
 pub fn stage_own_bundle(exe: &Path, stage: &Path) {
+    if let Some(target) = crate::facts::wheel_helper_target(exe) {
+        match stage_wheel_helper(exe, &target, stage) {
+            Ok(true) => tracing::info!("staged the helper this agent's package ships"),
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "the package's helper could not be staged");
+            }
+        }
+        return;
+    }
     let Some(bundle) = exe.parent().and_then(|bin| bin.parent()) else {
         return;
     };
@@ -316,6 +327,61 @@ pub fn stage_own_bundle(exe: &Path, stage: &Path) {
             tracing::warn!(error = %e, "this agent's own helper could not be staged");
         }
     }
+}
+
+/// Stage the helper the wheel ships beside `exe` (#619): no bundle is ever sent
+/// to the control node, whose agent restarts with the package, so this is how
+/// its stage follows a release. `Ok(false)` when there is nothing to do: no
+/// stage directory (no helper was ever installed here), no helper in the
+/// package, or a stage that already holds it.
+fn stage_wheel_helper(exe: &Path, target: &str, stage: &Path) -> Result<bool, String> {
+    let Some(dir) = exe.parent() else {
+        return Ok(false);
+    };
+    let helper = dir.join(format!("{}-{target}", crate::facts::HELPER_NAME));
+    if !stage.is_dir() || !helper.is_file() {
+        return Ok(false);
+    }
+    let beside = |ext: &str| PathBuf::from(format!("{}{ext}", helper.display()));
+    // Written by `scripts/build-helper.sh`: the version is its last word.
+    let recorded = std::fs::read_to_string(beside(".version"))
+        .map_err(|e| format!("cannot read the helper's version: {e}"))?;
+    let version = recorded
+        .split_whitespace()
+        .last()
+        .ok_or("the helper's version file is empty")?;
+    let digest = digest_of(&helper).map_err(|e| format!("cannot read the helper: {e}"))?;
+    // The agent and the helper come from one release, so its protocol is ours.
+    let meta = format!(
+        "version={version}\nprotocol={}\ntarget={target}\nsha256={digest}\n",
+        spark_pulse_helper::PROTOCOL_VERSION
+    );
+    let mut files = vec![(helper.clone(), STAGE_FILES[0].1)];
+    if beside(".sig").is_file() && beside(".cert").is_file() {
+        files.push((beside(".sig"), STAGE_FILES[1].1));
+        files.push((beside(".cert"), STAGE_FILES[2].1));
+    }
+    let same = |from: &Path, name: &str| match (digest_of(from), digest_of(&stage.join(name))) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    let stale_signature = files.len() == 1
+        && STAGE_FILES[1..]
+            .iter()
+            .any(|(_, name)| stage.join(name).exists());
+    if !stale_signature
+        && std::fs::read_to_string(stage.join("spark-pulse-helper.meta"))
+            .is_ok_and(|got| got == meta)
+        && files.iter().all(|(from, name)| same(from, name))
+    {
+        return Ok(false);
+    }
+    write_stage(stage, &files, &meta)?;
+    Ok(true)
+}
+
+fn digest_of(path: &Path) -> std::io::Result<String> {
+    Ok(crate::facts::hex(Sha256::digest(std::fs::read(path)?)))
 }
 
 /// The `.meta` the bundle's helper is staged with: version, protocol, target,
@@ -362,7 +428,6 @@ fn stage_files(bundle: &Path, stage: &Path, files: &[(&str, &str)]) -> Result<()
                 .map(String::from)
         })
         .unwrap_or_default();
-    let unsigned = files.len() == 1;
     if !recorded.is_empty() {
         let bytes = std::fs::read(bundle.join(files[0].0))
             .map_err(|e| format!("cannot read the helper: {e}"))?;
@@ -370,6 +435,17 @@ fn stage_files(bundle: &Path, stage: &Path, files: &[(&str, &str)]) -> Result<()
             return Err("the bundle's helper is not the one BUNDLE.json describes".into());
         }
     }
+    let files: Vec<(PathBuf, &str)> = files
+        .iter()
+        .map(|(from, name)| (bundle.join(from), *name))
+        .collect();
+    write_stage(stage, &files, &meta)
+}
+
+/// Write a set into `stage`: the helper, alone or with its signature pair, and
+/// the `.meta` last.
+fn write_stage(stage: &Path, files: &[(PathBuf, &str)], meta: &str) -> Result<(), String> {
+    let unsigned = files.len() == 1;
     // Invalidate the previous set first: no file of an old release may pair
     // with the new ones.
     let _ = std::fs::remove_file(stage.join("spark-pulse-helper.meta"));
@@ -381,7 +457,7 @@ fn stage_files(bundle: &Path, stage: &Path, files: &[(&str, &str)]) -> Result<()
     }
     for (from, name) in files {
         let tmp = stage.join(format!(".{name}.new"));
-        std::fs::copy(bundle.join(from), &tmp).map_err(|e| format!("cannot stage {name}: {e}"))?;
+        std::fs::copy(from, &tmp).map_err(|e| format!("cannot stage {name}: {e}"))?;
         std::fs::rename(&tmp, stage.join(name)).map_err(|e| format!("cannot stage {name}: {e}"))?;
     }
     let tmp = stage.join(".spark-pulse-helper.meta.new");
@@ -567,7 +643,7 @@ mod tests {
     use super::{extract_bundle, install, prune_old_versions, stage_helper, validate_tar_members};
     use crate::proto::InstallBundle;
     use sha2::{Digest, Sha256};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     /// Build a `.tar.gz` at `path` containing one member named `member_name`,
     /// writing the name straight into the header's raw bytes so a crafted
@@ -793,6 +869,76 @@ mod tests {
         std::fs::remove_file(stage.join("spark-pulse-helper.meta")).unwrap();
         super::stage_own_bundle(&other, &stage);
         assert!(!stage.join("spark-pulse-helper.meta").exists());
+    }
+
+    #[test]
+    fn the_control_nodes_agent_stages_the_helper_its_package_ships() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, stage) = (dir.path().join("bin"), dir.path().join("s"));
+        std::fs::create_dir(&bin).unwrap();
+        let exe = bin.join("spark-pulse-agent-aarch64-unknown-linux-musl");
+        let helper = bin.join("spark-pulse-helper-aarch64-unknown-linux-gnu");
+        let beside = |ext: &str| PathBuf::from(format!("{}{ext}", helper.display()));
+        let staged = |name: &str| std::fs::read(stage.join(name)).unwrap();
+        std::fs::write(&helper, b"helper").unwrap();
+        std::fs::write(beside(".version"), "2.17.0\n").unwrap();
+        let run = || {
+            super::stage_wheel_helper(
+                &exe,
+                &crate::facts::wheel_helper_target(&exe).unwrap(),
+                &stage,
+            )
+        };
+
+        // No stage directory: no helper was installed here, and none is made.
+        assert_eq!(run(), Ok(false));
+        assert!(!stage.exists());
+
+        // An older release's signed set is replaced whole.
+        std::fs::create_dir(&stage).unwrap();
+        for name in ["spark-pulse-helper", "spark-pulse-helper.sig"] {
+            std::fs::write(stage.join(name), b"older").unwrap();
+        }
+        super::stage_own_bundle(&exe, &stage);
+        assert_eq!(staged("spark-pulse-helper"), b"helper");
+        assert!(!stage.join("spark-pulse-helper.sig").exists());
+        assert_eq!(
+            String::from_utf8(staged("spark-pulse-helper.meta")).unwrap(),
+            format!(
+                "version=2.17.0\nprotocol={}\ntarget=aarch64-unknown-linux-gnu\nsha256={}\n",
+                spark_pulse_helper::PROTOCOL_VERSION,
+                crate::facts::hex(Sha256::digest(b"helper"))
+            )
+        );
+        // Already there: not written again.
+        assert_eq!(run(), Ok(false));
+
+        // A signed package brings its pair.
+        std::fs::write(beside(".sig"), b"sig").unwrap();
+        std::fs::write(beside(".cert"), b"cert").unwrap();
+        assert_eq!(run(), Ok(true));
+        assert_eq!(staged("spark-pulse-helper.cert"), b"cert");
+        assert_eq!(run(), Ok(false));
+
+        // No recorded version: said, and the stage is left as it was.
+        std::fs::remove_file(beside(".version")).unwrap();
+        assert!(run().unwrap_err().contains("version"));
+        assert!(stage.join("spark-pulse-helper.meta").is_file());
+    }
+
+    #[test]
+    fn the_wheels_helper_is_named_from_the_agent_beside_it() {
+        let target = |name: &str| crate::facts::wheel_helper_target(&Path::new("/x").join(name));
+        assert_eq!(
+            target("spark-pulse-agent-x86_64-unknown-linux-musl").as_deref(),
+            Some("x86_64-unknown-linux-gnu")
+        );
+        assert_eq!(
+            target("spark-pulse-agent-aarch64-apple-darwin").as_deref(),
+            Some("aarch64-apple-darwin")
+        );
+        // A bundle's agent and a source build are not the wheel's.
+        assert_eq!(target("spark-pulse-agent"), None);
     }
 
     #[test]

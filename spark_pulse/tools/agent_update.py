@@ -15,9 +15,10 @@ Two entry points:
   whose running binary is not the one this control plane ships — decided by
   the binary's digest, which cannot lie the way a version string can.
 
-The control node is never a target: it runs its agent as a child of the
+The control node's *agent* is never a target: it runs as a child of the
 control-plane process, not from a unit, so it moves to a new version when its
-package does, not over the stream.
+package does, not over the stream. Its *helper* is updated like a peer's: the
+agent stages the one its package ships (#619), and nothing is pushed.
 """
 
 from __future__ import annotations
@@ -328,6 +329,20 @@ def _heartbeat_mode(node: Any) -> str:
     return ""
 
 
+def _control_without_helper(node: Any) -> bool:
+    """Whether ``node`` is a control node whose last heartbeat says no helper was
+    ever installed: a choice, not a failure, so it has no update state (#619)."""
+    from spark_pulse.agent import agent_pb2 as pb
+
+    if not node.is_control_plane:
+        return False
+    facts = _facts(node)
+    return any(
+        _unit_name(unit) == "ACTIONS" and unit.state == pb.UnitStatus.State.ABSENT
+        for unit in (list(getattr(facts, "helper_units", []) or []) if facts else [])
+    )
+
+
 def _update_mode(node: Any) -> tuple[str, str]:
     """``(mode, error)``: the ``update_mode`` ``node``'s actions unit reports
     (``signed``, ``unsigned``, ``unavailable``), from its last heartbeat and,
@@ -501,7 +516,7 @@ def _helper_state_now(node: Any) -> str | None:
     since settled is never shown. Only the reason a helper is ``unavailable``
     for comes from the last look; a node with no heartbeat reading keeps what
     was recorded."""
-    if node.is_control_plane:
+    if _control_without_helper(node):
         return None
     recorded = _helper_state.get(node.id)
     plan = _packaged_helper(node)
@@ -683,16 +698,18 @@ def _update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
     with the agent's reason, never pushed again. Only a RUNNING actions unit is
     asked; a stopped or absent helper is a finding (#303), never an
     auto-install. Nothing is sent for a release without a signature for the
-    node's target. The control node is never a target: its helper moves with
-    the package (``spark-pulse install-helper`` is the route), so it reads
-    ``not applicable``. Never raises for an expected failure.
+    node's target. The control node is asked the same way but never pushed to:
+    its agent stages the helper its own package ships when it starts (#619).
+    Never raises for an expected failure.
     """
     from spark_pulse import tools
     from spark_pulse.agent import bundle as agent_bundle
     from spark_pulse.agent import helper_pb2
     from spark_pulse.agent.errors import NodeUnreachable
 
-    if node.is_control_plane:
+    if _control_without_helper(node):
+        with _lock:
+            _helper_state.pop(node.id, None)
         return {"node_id": node.id, "state": "not applicable", "pushed": False}
     plan = _packaged_helper(node)
     if isinstance(plan, str):
@@ -748,6 +765,9 @@ def _update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
         reason = _stage_reason(node)
         if "being checked" in reason:
             return _pending(node, detail=reason)
+        if node.is_control_plane:
+            # Its agent runs from the package, so there is no bundle to push.
+            return _helper_unavailable(node, f"could not stage: {reason}")
         # What the agent says is wrong comes before any push: a stage
         # directory that is missing or not writable is not fixed by a bundle.
         # One more push is allowed when the agent already runs the new build
@@ -1021,18 +1041,19 @@ def lacks_liveness_probe(node: str) -> bool:
     return bool(capabilities) and "probe_serve_process" not in capabilities
 
 
-def _connected_peers() -> list[Any]:
+def _connected_nodes() -> list[Any]:
+    """The admitted nodes with an agent on the wire, the control node included:
+    its helper is updated like any other (#619)."""
     from spark_pulse.agent import runtime as agent_runtime
     from spark_pulse.tools import node_registry
 
     current = agent_runtime.current()
     if current is None:
         return []
-    # Admitted nodes only; the control row is skipped outright.
     return [
         node
         for node in node_registry.admitted_nodes()
-        if not node.is_control_plane and current.hub.get(node.id) is not None
+        if current.hub.get(node.id) is not None
     ]
 
 
@@ -1063,7 +1084,7 @@ def sweep_once() -> None:
             logger.debug(
                 "auto-update skipped %s: %s", report["name"], report.get("detail")
             )
-    for node in _connected_peers():
+    for node in _connected_nodes():
         try:
             if node.id in pushed:
                 note_bundle_pushed(node)

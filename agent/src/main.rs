@@ -248,7 +248,8 @@ fn main() -> ExitCode {
         tracing::debug!("a rustls crypto provider was already installed");
     }
 
-    // An agent unpacked by one too old to stage its helper does it itself.
+    // An agent unpacked by one too old to stage its helper does it itself, and
+    // so does the control node's, which is never sent a bundle (#619).
     std::thread::spawn(|| {
         if let Ok(exe) = std::env::current_exe() {
             executor::selfupdate::stage_own_bundle(

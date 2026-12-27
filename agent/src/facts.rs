@@ -909,19 +909,27 @@ fn bundle_has_helper(exe: &Path) -> bool {
         return false;
     };
     // The bundle layout (`bin/spark-pulse-helper` beside the agent) and the
-    // wheel's, which the control node's own agent runs from
-    // (`spark-pulse-agent-<arch>-unknown-linux-musl` beside
-    // `spark-pulse-helper-<arch>-unknown-linux-gnu`).
-    let mut bases = vec![HELPER_NAME.to_string()];
-    if let Some(arch) = exe
-        .file_name()
-        .and_then(|n| n.to_str())
-        .and_then(|n| n.strip_prefix("spark-pulse-agent-"))
-        .and_then(|n| n.strip_suffix("-unknown-linux-musl"))
-    {
-        bases.push(format!("{HELPER_NAME}-{arch}-unknown-linux-gnu"));
+    // wheel's, which the control node's own agent runs from.
+    dir.join(HELPER_NAME).is_file()
+        || wheel_helper_target(exe)
+            .is_some_and(|target| dir.join(format!("{HELPER_NAME}-{target}")).is_file())
+}
+
+/// The target of the helper that ships beside `exe` in the wheel, when `exe` is
+/// an agent in the wheel's layout: `spark-pulse-agent-<arch>-unknown-linux-musl`
+/// has `spark-pulse-helper-<arch>-unknown-linux-gnu`, and a Mac's agent the
+/// helper of its own triple.
+pub fn wheel_helper_target(exe: &Path) -> Option<String> {
+    let target = exe
+        .file_name()?
+        .to_str()?
+        .strip_prefix("spark-pulse-agent-")?;
+    if let Some(arch) = target.strip_suffix("-unknown-linux-musl") {
+        return Some(format!("{arch}-unknown-linux-gnu"));
     }
-    bases.iter().any(|b| dir.join(b).is_file())
+    target
+        .ends_with("-apple-darwin")
+        .then(|| target.to_string())
 }
 
 /// The file name the helper has in a bundle's `bin/`.
