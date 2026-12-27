@@ -259,7 +259,7 @@ def test_a_run_goes_from_create_to_ready_to_removal(control_plane):
             "recipe_id": "custom-ci-stub",
             "name": "ci-stub-run",
             "params": {"port": ENGINE_PORT},
-            "nodes": [node["id"]],
+            "nodes": [node["address"]],
             # No GPU on the runner, and no model to download: the two things
             # the pre-flight exists to refuse. Everything after it is real.
             "skip_preflight": True,
