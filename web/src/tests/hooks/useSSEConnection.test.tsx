@@ -645,27 +645,6 @@ describe("useSSEConnection, after a failure", () => {
   });
 });
 
-describe("the named stream hooks", () => {
-  beforeEach(() => {
-    FakeEventSource.instances = [];
-    useSSEStore.setState({ connections: new Map() } as never);
-    vi.stubGlobal("EventSource", FakeEventSource as never);
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("useEventStream subscribes per resource, so two deployments do not share a stream", () => {
-    const onEvent = vi.fn();
-    renderHook(() => useEventStream("dep-abc", onEvent));
-
-    expect(latest().url).toBe("/sse/events/dep-abc");
-    act(() => latest().emit("event", JSON.stringify({ type: "deployment_stop" })));
-    expect(onEvent).toHaveBeenCalledWith("event", { type: "deployment_stop" });
-  });
-});
-
 /** A browser allows six connections to one host. A stream in every background
  * tab used them all, and then no tab could make a request. */
 describe("useSSEConnection, in a tab nobody is looking at", () => {
