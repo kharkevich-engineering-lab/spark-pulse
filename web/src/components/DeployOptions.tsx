@@ -99,6 +99,17 @@ export function parseFraction(raw: string): number | undefined {
   return n > 0 && n <= 1 ? n : undefined;
 }
 
+/** The names of the variables the container is given, sorted. Values are not
+ *  listed here: a credential's is already replaced by the server. */
+function planEnvNames(plan: DeployPlan): string[] {
+  return Object.keys(plan.container.env ?? {}).sort();
+}
+
+/** What the container mounts, as ``host`` and ``inside`` pairs. */
+function planMounts(plan: DeployPlan): [string, string][] {
+  return Object.entries(plan.container.mounts ?? {}).sort(([a], [b]) => a.localeCompare(b));
+}
+
 /** One node's budget in one line: who is there, and how much fits beside them. */
 export function describeBudget(entry: MemoryBudget, i18n: Translator): string {
   const runs = entry.holders
@@ -1159,6 +1170,22 @@ export default function DeployOptions({
                   {plan.container.ipc_host ? ` · ${t("deployOptions.ipcHost")}` : ""}
                   {` · ${t("deployOptions.shm", { gb: plan.container.shm_size_gb })}`}
                 </p>
+                {planEnvNames(plan).length > 0 && (
+                  <p className="mt-1 text-[12.5px] text-muted" data-testid="deploy-plan-env">
+                    <span>{t("deployOptions.environment")}</span>{" "}
+                    <span className="font-mono break-all">{planEnvNames(plan).join(", ")}</span>
+                  </p>
+                )}
+                {planMounts(plan).length > 0 && (
+                  <div className="mt-1 text-[12.5px] text-muted" data-testid="deploy-plan-mounts">
+                    <p>{t("deployOptions.mounts")}</p>
+                    {planMounts(plan).map(([host, inside]) => (
+                      <p key={host} className="font-mono break-all">
+                        {`${host} → ${inside}`}
+                      </p>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {planBody && <KubernetesPreview body={planBody} />}

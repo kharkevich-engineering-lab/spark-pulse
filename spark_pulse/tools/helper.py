@@ -45,6 +45,7 @@ __all__ = [
     "HelperRefused",
     "HelperUnavailable",
     "INVOKE_TIMEOUT",
+    "invoke_timeout",
     "STATES",
     "UNITS",
     "UnitReading",
@@ -63,11 +64,36 @@ UNITS = helper_registry.UNITS
 #: The states a unit reports, by the ``UnitStatus.State`` enum's names.
 STATES = tuple(pb.UnitStatus.State.keys())
 
-#: The wait for a relayed request. The agent bounds its own read by the helper
-#: registry's longest action timeout plus a margin (65 s today: 60 + 5); this
-#: is longer so the agent's answer, not this deadline, is what a slow action
-#: produces. `tests/test_helper_status.py` holds the two in step.
-INVOKE_TIMEOUT = 90.0
+#: What the agent adds to the longest action's timeout when it bounds its own
+#: read of the helper's reply (``MARGIN`` in ``helper/src/client.rs``, held to
+#: this by ``tests/test_helper_status.py``), and what this side adds beyond
+#: that so the agent's answer, not this deadline, is what a slow action
+#: produces.
+AGENT_READ_MARGIN = 5
+INVOKE_SLACK = 25
+
+#: The wait for a relayed request, derived from the timeouts the proto declares
+#: (``timeout_seconds``, exported through the generated registry and held to
+#: each action's Rust ``TIMEOUT`` by a helper test), so a longer action is
+#: waited for without a number here being edited.
+INVOKE_TIMEOUT = float(
+    helper_registry.longest_timeout() + AGENT_READ_MARGIN + INVOKE_SLACK
+)
+
+
+def invoke_timeout(request: Any) -> float:
+    """The wait for one relayed request: its own action's declared
+    ``timeout_seconds`` plus what the agent and this side add, so a short
+    action that hangs is not waited on for as long as the slowest. An action
+    with no declared time (``Hello``, ``Ping``) waits the longest."""
+    name = type(request).DESCRIPTOR.name
+    declared = next(
+        (a.timeout_seconds for a in helper_registry.actions() if a.name == name), 0
+    )
+    if not declared:
+        return INVOKE_TIMEOUT
+    return float(declared + AGENT_READ_MARGIN + INVOKE_SLACK)
+
 
 #: What an agent older than the helper ops answers to one of them.
 _NO_OP = "command carries no op"
@@ -374,7 +400,7 @@ def invoke(
     unit, body = _prepare(request, unit)
     try:
         answer = _service(node, services).invoke_helper(
-            helper_pb2.Unit.Value(unit), body, INVOKE_TIMEOUT
+            helper_pb2.Unit.Value(unit), body, invoke_timeout(request)
         )
     except (NodeUnreachable, NodeOperationError) as exc:
         translated = _translate(exc, unit)
@@ -391,7 +417,7 @@ async def ainvoke(ops: Any, request: Any, *, unit: str | None = None) -> Any:
     unit, body = _prepare(request, unit)
     try:
         answer = await ops.invoke_helper(
-            helper_pb2.Unit.Value(unit), body, INVOKE_TIMEOUT
+            helper_pb2.Unit.Value(unit), body, invoke_timeout(request)
         )
     except (NodeUnreachable, NodeOperationError) as exc:
         translated = _translate(exc, unit)

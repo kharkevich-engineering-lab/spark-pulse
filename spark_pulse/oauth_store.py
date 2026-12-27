@@ -41,6 +41,9 @@ from spark_pulse.db import Base, session_scope
 ACCESS_TOKEN_SECONDS = 3600
 REFRESH_TOKEN_SECONDS = 30 * 24 * 3600
 CODE_SECONDS = 600
+#: A refresh family ends this long after its first token, however often it is
+#: rotated. The client signs in again.
+FAMILY_SECONDS = 90 * 24 * 3600
 
 
 def digest(value: str) -> str:
@@ -274,7 +277,10 @@ def issue_tokens(
     """A fresh access token and refresh token, in ``family`` or a new one."""
     access, refresh = new_secret(), new_secret()
     now = time.time()
-    family = family or secrets.token_hex(16)
+    # A new family is named for the moment it began, which is how its absolute
+    # lifetime is known without a column of its own.
+    family = family or f"{int(now)}.{secrets.token_hex(16)}"
+    ends = _family_start(family) + FAMILY_SECONDS
     with session_scope() as db:
         db.execute(delete(OAuthToken).where(OAuthToken.expires_at <= now))
         for value, kind, ttl in (
@@ -290,7 +296,7 @@ def issue_tokens(
                     scope=scope,
                     resource=resource,
                     user=user,
-                    expires_at=now + ttl,
+                    expires_at=min(now + ttl, ends),
                     created_at=now,
                 )
             )
@@ -300,6 +306,17 @@ def issue_tokens(
         "expires_in": ACCESS_TOKEN_SECONDS,
         "scope": scope,
     }
+
+
+def _family_stamped(family: str) -> bool:
+    return family.partition(".")[0].isdigit() and "." in family
+
+
+def _family_start(family: str) -> float:
+    """When ``family`` began: the time its name carries (now, if it has none)."""
+    if _family_stamped(family):
+        return float(family.partition(".")[0])
+    return time.time()
 
 
 def _live(row: OAuthToken | None, kind: str) -> bool:
@@ -346,6 +363,35 @@ def rotate_refresh(value: str, client_id: str) -> dict[str, Any] | str:
             return "refresh token was already used; its grant is revoked"
         if row.expires_at <= time.time():
             return "refresh token expired"
+        if not _family_stamped(row.family):
+            # A family from before names carried their start: stamp it, once,
+            # with its oldest remaining token, so it ends 90 days after that
+            # and not 90 days after each rotation.
+            oldest = db.execute(
+                select(func.min(OAuthToken.created_at)).where(
+                    OAuthToken.family == row.family
+                )
+            ).scalar()
+            legacy_name = row.family
+            stamped = f"{int(oldest or time.time())}.{legacy_name}"
+            # Conditional on the name still being the old one: of two
+            # concurrent rotations the second matches nothing, and both then
+            # use the name the first stored.
+            db.execute(
+                update(OAuthToken)
+                .where(OAuthToken.family == legacy_name)
+                .values(family=stamped)
+            )
+            row.family = db.execute(
+                select(OAuthToken.family).where(OAuthToken.token_hash == row.token_hash)
+            ).scalar_one()
+        if time.time() - _family_start(row.family) >= FAMILY_SECONDS:
+            db.execute(
+                update(OAuthToken)
+                .where(OAuthToken.family == row.family)
+                .values(revoked=True)
+            )
+            return "the grant reached its lifetime; connect the client again"
         row.revoked = True
         grant = {
             "client_id": row.client_id,

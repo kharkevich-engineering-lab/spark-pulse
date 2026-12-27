@@ -246,6 +246,38 @@ describe("RunDetailPage overview and logs", () => {
     expect(screen.queryByText("Streaming")).toBeNull();
   });
 
+  it("marks where lines were skipped when the server says more was written than it could read", async () => {
+    let push: ((event: string, data: unknown) => void) | undefined;
+    vi.mocked(connectLogStream).mockImplementation((_id, onMessage) => {
+      push = onMessage;
+      return () => {};
+    });
+    show();
+    await expand("native job", "Logs");
+
+    act(() => push!("log", { text: "before" }));
+    act(() => push!("gap", {}));
+    act(() => push!("log", { text: "after" }));
+
+    expect(await screen.findByText(/Some lines were not read/)).toBeInTheDocument();
+  });
+
+  it("says a window of repeating lines may hide new ones, in its own words", async () => {
+    let push: ((event: string, data: unknown) => void) | undefined;
+    vi.mocked(connectLogStream).mockImplementation((_id, onMessage) => {
+      push = onMessage;
+      return () => {};
+    });
+    show();
+    await expand("native job", "Logs");
+
+    act(() => push!("log", { text: "tick" }));
+    act(() => push!("gap", { reason: "repeated" }));
+
+    expect(await screen.findByText(/new ones may be hidden/)).toBeInTheDocument();
+    expect(screen.queryByText(/Some lines were not read/)).toBeNull();
+  });
+
   /** A stream in a background tab holds one of the browser's six connections
    *  to this host. The stream replays the log when it opens, so what is on
    *  screen is replaced and not repeated, and a finished log is left alone. */

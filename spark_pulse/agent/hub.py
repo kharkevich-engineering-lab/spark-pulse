@@ -103,6 +103,10 @@ class AgentConnection:
         self.node_id = node_id
         self.agent_version = agent_version
         self.facts = facts or pb.NodeFacts()
+        #: Whether the agent has sent its facts on this connection. Until it
+        #: has, ``facts`` is empty because nothing is known, which is not an
+        #: agent that lists no capabilities.
+        self.facts_received = facts is not None
         self.connected_at = time.monotonic()
         self.last_seen = self.connected_at
         #: When ``facts`` last arrived, on this process's monotonic clock.
@@ -118,6 +122,7 @@ class AgentConnection:
         self.last_seen = time.monotonic()
         if facts is not None and facts.ByteSize():
             self.facts = facts
+            self.facts_received = True
             self.facts_at = self.last_seen
 
     def liveness(self, *, now: float | None = None) -> Liveness:

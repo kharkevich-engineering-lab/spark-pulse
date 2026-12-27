@@ -29,6 +29,8 @@ from spark_pulse.tools.launch_script import (
     PatchedScriptBundle as PatchedScriptBundle,
     ValidationResult as ValidationResult,
     analyze_launch_script as analyze_launch_script,
+    check_mods as check_mods,
+    resolve_mod_dir as resolve_mod_dir,
     validate_launch_script as validate_launch_script,
     validate_mod_content as validate_mod_content,
 )

@@ -407,3 +407,113 @@ class TestApplyCollectionRecipes:
                 oci.apply_collection_recipes(
                     "spark-recipes", ["beta"], version="1", registry_name="x"
                 )
+
+
+# ── The collection's own digest ──────────────────────────────────────────────
+
+
+class TestCollectionDigest:
+    def _puller(self, content):
+        def pull(url, tag, layout, auth=None):
+            layout.mkdir(parents=True, exist_ok=True)
+            (layout / "alpha-one.yaml").write_text(content)
+
+        return pull
+
+    def test_an_install_records_it_and_a_re_pushed_tag_shows_it(self, recipes_dir):
+        first = {"manifests": [{"digest": "sha256:a"}]}
+        second = {"manifests": [{"digest": "sha256:b"}]}
+        with (
+            patch.object(oci, "_fetch_oci_index", return_value=first),
+            patch.object(
+                oci, "_pull_oci_to_layout", side_effect=self._puller(ALPHA_V1)
+            ),
+            patch.object(oci, "get_registry", return_value=REG),
+        ):
+            oci.apply_collection_recipes(
+                "spark-recipes", ["alpha-one"], version="1.0.0", registry_name="ghcr"
+            )
+        [meta] = oci.list_oci_recipes()
+        assert meta.collection_digest == oci.index_digest(first["manifests"])
+        assert meta.collection_digest != oci.index_digest(second["manifests"])
+
+        # The same version, pushed again with other content.
+        with (
+            patch.object(oci, "list_collections", return_value=[_collection("1.0.0")]),
+            patch.object(
+                oci, "list_collection_recipes", return_value=[_listed("alpha-one")]
+            ),
+            patch.object(oci, "get_registry", return_value=REG),
+            patch.object(oci, "_fetch_oci_index", return_value=second),
+            patch.object(
+                oci, "_pull_oci_to_layout", side_effect=self._puller(ALPHA_V2)
+            ),
+        ):
+            state = oci.collection_state("spark-recipes")
+        assert state["installed_digest"] == meta.collection_digest
+        assert state["latest_digest"] == oci.index_digest(second["manifests"])
+        assert state["digest_changes"] is True
+
+    def test_the_same_collection_does_not_change(self, recipes_dir):
+        index = {"manifests": [{"digest": "sha256:a"}]}
+        with (
+            patch.object(oci, "_fetch_oci_index", return_value=index),
+            patch.object(
+                oci, "_pull_oci_to_layout", side_effect=self._puller(ALPHA_V1)
+            ),
+            patch.object(oci, "get_registry", return_value=REG),
+            patch.object(oci, "list_collections", return_value=[_collection("1.0.0")]),
+            patch.object(
+                oci, "list_collection_recipes", return_value=[_listed("alpha-one")]
+            ),
+        ):
+            oci.apply_collection_recipes(
+                "spark-recipes", ["alpha-one"], version="1.0.0", registry_name="ghcr"
+            )
+            state = oci.collection_state("spark-recipes")
+        assert state["digest_changes"] is False
+
+    def test_the_pull_leaves_the_index_digest_in_the_layout(self, tmp_path):
+        class Client:
+            def get_manifest(self, ref):
+                return {"manifests": [{"digest": "sha256:z"}, {"digest": "sha256:y"}]}
+
+        with patch.object(oci, "_oras_client", return_value=Client()):
+            oci._oras_pull_to_layout("reg/x", "1", tmp_path)
+        recorded = (tmp_path / oci.LAYOUT_INDEX_DIGEST_FILE).read_text()
+        assert recorded == oci.index_digest(
+            [{"digest": "sha256:y"}, {"digest": "sha256:z"}]
+        )
+
+    def test_a_recipe_nobody_installed_is_not_a_change(self, recipes_dir):
+        first = {"manifests": [{"digest": "sha256:a"}]}
+        second = {"manifests": [{"digest": "sha256:a"}, {"digest": "sha256:new"}]}
+        with (
+            patch.object(oci, "_fetch_oci_index", return_value=first),
+            patch.object(
+                oci, "_pull_oci_to_layout", side_effect=self._puller(ALPHA_V1)
+            ),
+            patch.object(oci, "get_registry", return_value=REG),
+            patch.object(oci, "list_collections", return_value=[_collection("1.0.0")]),
+            patch.object(
+                oci, "list_collection_recipes", return_value=[_listed("alpha-one")]
+            ),
+        ):
+            oci.apply_collection_recipes(
+                "spark-recipes", ["alpha-one"], version="1.0.0", registry_name="ghcr"
+            )
+        # The collection grew a recipe; the installed one is byte-identical.
+        with (
+            patch.object(oci, "_fetch_oci_index", return_value=second),
+            patch.object(
+                oci, "_pull_oci_to_layout", side_effect=self._puller(ALPHA_V1)
+            ),
+            patch.object(oci, "get_registry", return_value=REG),
+            patch.object(oci, "list_collections", return_value=[_collection("1.0.0")]),
+            patch.object(
+                oci, "list_collection_recipes", return_value=[_listed("alpha-one")]
+            ),
+        ):
+            state = oci.collection_state("spark-recipes")
+        assert state["latest_digest"] != state["installed_digest"]
+        assert state["digest_changes"] is False

@@ -13,9 +13,18 @@ interface UseSSEConnectionOptions {
   /** The tab is visible again and the stream is being reopened. Frames sent
    *  while it was hidden are not replayed, so read again what they drive. */
   onResume?: () => void;
+  /** Further named `event:` frames to deliver, beyond the ones every stream
+   *  here uses. A frame named `error` is the server's own, never the
+   *  connection failing. Give a stable array (a module constant). */
+  events?: readonly string[];
 }
 
-const DEFAULT_OPTIONS: Required<Omit<UseSSEConnectionOptions, "onResume">> = {
+/** What the server sends when this subscriber fell behind and events were
+ *  dropped. It is not an event: the hook answers it with `onResume`, as for a
+ *  stream that was down, because the page has to read again what it missed. */
+const RESYNC_TYPE = "stream.resync";
+
+const DEFAULT_OPTIONS: Required<Omit<UseSSEConnectionOptions, "onResume" | "events">> = {
   maxRetries: 5,
   retryDelayMs: 1000,
   heartbeatIntervalMs: 15000,
@@ -73,16 +82,21 @@ export function useSSEConnection(
   /** Set while a capped retry after giving up is under way, so the indicator
    *  keeps saying disconnected instead of flickering to "connecting". */
   const slowRetryRef = useRef(false);
+  /** An error broke the stream since it last opened, so frames may have been
+   *  lost: the next open reads again, not only a tab coming back to view. */
+  const resyncOnOpenRef = useRef(false);
 
   const connectionStatus = useSSEStore((s) => s.getConnection(url));
   const updateConnection = useSSEStore((s) => s.updateConnection);
 
   const stableOnMessage = useRef(onMessage);
   const stableOnResume = useRef(options.onResume);
+  const extraEvents = useRef(options.events);
   useEffect(() => {
     stableOnMessage.current = onMessage;
     stableOnResume.current = options.onResume;
-  }, [onMessage, options.onResume]);
+    extraEvents.current = options.events;
+  }, [onMessage, options.onResume, options.events]);
 
   const visible = usePageVisible();
   /** Whether this hook has had a stream open, so a tab that starts in the
@@ -138,7 +152,12 @@ export function useSSEConnection(
 
   const scheduleReconnect = useCallback(
     (attempt: number) => {
-      if (!isMountedRef.current) return;
+      // One pending retry at a time, and a pending one is left alone. The
+      // browser raises `error` again every few seconds for attempts of its
+      // own; re-arming the timer on each pushed the retry back every time, so
+      // the budget never ran out and the stream never said it was lost. Only
+      // `connect()` cancels the timer, because that is the retry itself.
+      if (!isMountedRef.current || reconnectTimerRef.current) return;
 
       const delay = Math.min(
         mergedOptions.retryDelayMs * Math.pow(2, attempt - 1),
@@ -162,6 +181,12 @@ export function useSSEConnection(
 
   const connect = useCallback(() => {
     if (!isMountedRef.current) return;
+
+    // Whatever opens now is the retry; one still waiting would open a second.
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
 
     // A reconnect leaves the previous connection's heartbeat with nothing to
     // watch; `onopen` below starts a fresh one once this attempt succeeds.
@@ -199,48 +224,43 @@ export function useSSEConnection(
       });
       retryCountRef.current = 0;
       startHeartbeat();
+      if (resyncOnOpenRef.current) {
+        resyncOnOpenRef.current = false;
+        stableOnResume.current?.();
+      }
+    };
+
+    /** Parse a frame and hand it on; a resync marker is answered here. */
+    const deliver = (name: string, raw: string) => {
+      let data: unknown = raw;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        // Not JSON: handed on as text.
+      }
+      if ((data as { type?: unknown } | null)?.type === RESYNC_TYPE) {
+        stableOnResume.current?.();
+        return;
+      }
+      stableOnMessage.current(name, data);
     };
 
     es.onmessage = (event: MessageEvent) => {
       if (!isMountedRef.current) return;
-      try {
-        const data = JSON.parse(event.data);
-        stableOnMessage.current("message", data);
-      } catch {
-        stableOnMessage.current("message", event.data);
-      }
+      deliver("message", event.data);
     };
 
     // Listen for specific event types
-    es.addEventListener("health", (e: MessageEvent) => {
-      if (!isMountedRef.current) return;
-      try {
-        const data = JSON.parse(e.data);
-        stableOnMessage.current("health", data);
-      } catch {
-        stableOnMessage.current("health", e.data);
-      }
-    });
-
-    es.addEventListener("event", (e: MessageEvent) => {
-      if (!isMountedRef.current) return;
-      try {
-        const data = JSON.parse(e.data);
-        stableOnMessage.current("event", data);
-      } catch {
-        stableOnMessage.current("event", e.data);
-      }
-    });
-
-    es.addEventListener("log", (e: MessageEvent) => {
-      if (!isMountedRef.current) return;
-      try {
-        const data = JSON.parse(e.data);
-        stableOnMessage.current("log", data);
-      } catch {
-        stableOnMessage.current("log", e.data);
-      }
-    });
+    const named = new Set(["health", "event", "log", ...(extraEvents.current ?? [])]);
+    for (const name of named) {
+      es.addEventListener(name, (e: MessageEvent) => {
+        if (!isMountedRef.current) return;
+        // `error` is also what the browser raises for a failed connection,
+        // which carries no data: only the server's own frame is a message.
+        if (name === "error" && typeof e.data !== "string") return;
+        deliver(name, e.data);
+      });
+    }
 
     es.onerror = () => {
       if (!isMountedRef.current) return;
@@ -249,6 +269,7 @@ export function useSSEConnection(
       // left for the wake heartbeat to watch until a future `onopen` starts
       // it again.
       clearHeartbeat();
+      resyncOnOpenRef.current = true;
 
       if (es.readyState === EventSource.CLOSED) {
         if (intentionalCloseRef.current) return;
@@ -304,6 +325,7 @@ export function useSSEConnection(
     // the connection that was closed.
     retryCountRef.current = 0;
     slowRetryRef.current = false;
+    resyncOnOpenRef.current = false;
     connect();
     if (openedRef.current) stableOnResume.current?.();
     openedRef.current = true;
