@@ -15,14 +15,18 @@
 use crate::proto::{ProcessTermination, TerminateProcess};
 
 pub fn terminate(request: &TerminateProcess) -> ProcessTermination {
-    if request.pid == 0 {
-        // Signalling pid 0 means "every process in my process group", which
-        // on this node is the agent and everything it started. Never that.
-        return ProcessTermination {
-            terminated: false,
-            detail: "pid 0 is not a process".to_string(),
-        };
-    }
+    // `kill` reads 0 and every negative number as a group, -1 as everything
+    // this user may signal, and the wire's u32 wraps into those. 1 is init, and
+    // this agent does not end itself.
+    let pid = match libc::pid_t::try_from(request.pid) {
+        Ok(pid) if pid > 1 && request.pid != std::process::id() => pid,
+        _ => {
+            return ProcessTermination {
+                terminated: false,
+                detail: format!("pid {} is not a process to end", request.pid),
+            }
+        }
+    };
 
     let signal = if request.force {
         libc::SIGKILL
@@ -30,7 +34,7 @@ pub fn terminate(request: &TerminateProcess) -> ProcessTermination {
         libc::SIGTERM
     };
     // Safety: `kill` takes two integers and touches nothing of ours.
-    let sent = unsafe { libc::kill(request.pid as libc::pid_t, signal) };
+    let sent = unsafe { libc::kill(pid, signal) };
     if sent == 0 {
         return ProcessTermination {
             terminated: true,
@@ -57,10 +61,9 @@ mod tests {
 
     #[test]
     fn a_process_that_is_not_there_says_so_rather_than_failing() {
-        // A pid this high is not in use; and if it somehow were, the test
-        // would signal it, which is why `force` stays false.
+        // Above every kernel's pid limit, so no process has it.
         let result = terminate(&TerminateProcess {
-            pid: 4_000_000_000,
+            pid: i32::MAX as u32,
             force: false,
         });
 
@@ -69,14 +72,13 @@ mod tests {
     }
 
     #[test]
-    fn pid_zero_is_refused_because_it_means_the_whole_group() {
-        let result = terminate(&TerminateProcess {
-            pid: 0,
-            force: false,
-        });
+    fn a_number_that_means_a_group_init_or_this_agent_is_refused() {
+        for pid in [0, 1, u32::MAX, i32::MAX as u32 + 1, std::process::id()] {
+            let result = terminate(&TerminateProcess { pid, force: false });
 
-        assert!(!result.terminated);
-        assert!(result.detail.contains("not a process"));
+            assert!(!result.terminated, "{pid}");
+            assert!(result.detail.contains("not a process to end"), "{pid}");
+        }
     }
 
     #[test]

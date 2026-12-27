@@ -178,12 +178,19 @@ def test_the_sudoers_rule_is_one_literal_command_per_line_and_no_wildcard():
         "spark ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now bluetooth.service",
         "spark ALL=(root) NOPASSWD: /usr/bin/systemctl set-default multi-user.target",
         "spark ALL=(root) NOPASSWD: /usr/bin/systemctl set-default graphical.target",
-        "spark ALL=(root) NOPASSWD: /usr/bin/tee /etc/sysctl.d/90-watermark-boost.conf",
         "spark ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.watermark_boost_factor=0",
         "spark ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.watermark_boost_factor=15000",
         "spark ALL=(root) NOPASSWD: /usr/bin/rm -f /etc/sysctl.d/90-watermark-boost.conf",
     ):
         assert line in grants
+
+
+def test_no_tee_is_granted_because_sudoers_cannot_pin_what_it_writes():
+    rule = _tuning_rule()
+    assert "/usr/bin/tee" not in rule
+    assert not any(
+        c.startswith(node_tuning.TEE) for c in node_tuning.sudoers_commands()
+    )
 
 
 def test_every_command_the_doctor_can_run_is_in_the_rule():
@@ -193,7 +200,8 @@ def test_every_command_the_doctor_can_run_is_in_the_rule():
             *node_tuning.apply_commands(tuning),
             *node_tuning.restore_commands(tuning),
         ):
-            assert command in allowed
+            # A tee cannot be pinned to its content, so it is never granted.
+            assert (command in allowed) == (node_tuning.tee_input(command) is None)
     # And nothing a unit name could widen: no bare verb with a free argument.
     assert not any(c.endswith(("systemctl", "disable", "enable")) for c in allowed)
 
@@ -733,26 +741,30 @@ async def test_the_rule_the_installer_writes_makes_every_command_passwordless(
     )
     prompts = node.sudo_prompts
 
+    # The sysctl tunings write a drop-in with `tee`, which sudoers cannot pin
+    # to its content, so the rule leaves them to the helper or a password.
+    sysctls = {t.id for t in node_tuning.TUNINGS if t.sysctl}
+    plain = [i for i in ALL if i not in sysctls]
+
     treated = await treat(
         agent_server,
         node_id,
         access=access(),
         connector=agent_fleet,
         tunings=ALL,
-        apply=ALL,
+        apply=plain,
     )
 
     by_check = {r.check: r for r in treated.repairs}
     assert all(
-        by_check[node_tuning.check_name(i)].applied for i in ALL if i != "splash"
+        by_check[node_tuning.check_name(i)].applied for i in plain if i != "splash"
     ), [(r.check, r.detail) for r in treated.repairs]
     assert not by_check["tuning-splash"].applied
     assert node.sudo_prompts == prompts, "a password was asked for"
-    assert all(
-        treated.get(node_tuning.check_name(i)).tuning["applied"]
-        for i in ALL
-        if i != "splash"
-    )
+    assert sysctls
+    assert not any(
+        node_tuning.check_name(i) in by_check for i in sysctls
+    ), "a tee was run without a grant"
 
 
 async def test_a_node_whose_systemctl_does_not_answer_is_unknown_not_clean(

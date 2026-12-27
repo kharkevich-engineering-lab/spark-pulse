@@ -10,7 +10,7 @@ including this one — so the page does not depend on which machine the control
 plane happens to be installed on.
 """
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Path, Query
 
 from spark_pulse import tools
 
@@ -46,7 +46,7 @@ def get_usage_history(
 
 @router.delete("/processes/{pid}")
 def kill_gpu_process(
-    pid: int,
+    pid: int = Path(ge=2, le=2**31 - 1),
     node: str = Query("", description="Address of the node the process is on"),
     force: bool = Query(False, description="SIGKILL rather than SIGTERM"),
 ):
@@ -59,7 +59,7 @@ def kill_gpu_process(
     one.
     """
     result = tools.node_stats.terminate(pid, node, force)
-    if not result.get("killed"):
+    if not result.get("killed") and not result.get("unread"):
         error = str(result.get("error") or "")
         if "no such process" in error.lower():
             raise HTTPException(status_code=404, detail=f"Process {pid} not found")
