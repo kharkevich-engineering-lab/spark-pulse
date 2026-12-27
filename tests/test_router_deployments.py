@@ -401,21 +401,83 @@ class TestLifecycleEndpoints:
 
         Stopping a live deployment ends the containers; the record stays,
         because a finished run is history an operator reads. Clearing that
-        record is a second, separate decision.
+        record is a second, separate decision, and it is asked for by name.
         """
         created = self._create(client)
         client.delete(f"/api/deployments/{created['id']}")
         tools.reconciler.Reconciler().sweep()
         assert client.get("/api/deployments").json() != []
 
-        second = client.delete(f"/api/deployments/{created['id']}")
+        second = client.delete(f"/api/deployments/{created['id']}?remove=true")
 
         assert second.json()["sync"] == "deleting"
         assert second.json()["intent"] == "delete"
         tools.reconciler.Reconciler().sweep()
         assert client.get("/api/deployments").json() == []
 
-    def test_deleting_twice_is_not_an_error(self, client):
+    def test_a_repeated_stop_changes_nothing_and_deletes_no_history(self, client, env):
+        """A retry of a stop that landed must not clear what it left behind."""
+        created = self._create(client)
+        client.delete(f"/api/deployments/{created['id']}")
+        tools.reconciler.Reconciler().sweep()
+        before = client.get(f"/api/deployments/{created['id']}").json()
+        assert before["status"] == "stopped"
+
+        for _ in range(3):
+            again = client.delete(f"/api/deployments/{created['id']}")
+            assert again.status_code == 200
+            assert again.json()["noop"] is True
+            assert again.json()["intent"] == "stop"
+            tools.reconciler.Reconciler().sweep()
+
+        after = client.get(f"/api/deployments/{created['id']}").json()
+        assert after["status"] == "stopped"
+        assert after["sync"] == "in_sync"
+        assert after["stopped_at"] == before["stopped_at"]
+
+    def test_a_stop_of_a_run_that_failed_leaves_the_failure_to_read(self, client, env):
+        created = self._create(client)
+        tools.deployment_records.update(
+            created["id"], status="error", error_message="the engine exited"
+        )
+
+        again = client.delete(f"/api/deployments/{created['id']}")
+
+        assert again.json()["noop"] is True
+        kept = client.get(f"/api/deployments/{created['id']}").json()
+        assert kept["error_message"] == "the engine exited"
+
+    def test_a_stop_does_not_turn_a_removal_under_way_into_a_stop(self, client, env):
+        created = self._create(client)
+        client.delete(f"/api/deployments/{created['id']}?remove=true")
+
+        again = client.delete(f"/api/deployments/{created['id']}")
+
+        assert again.json()["noop"] is True
+        assert again.json()["sync"] == "deleting"
+
+    def test_a_removal_of_a_live_run_stops_it_and_clears_the_record(self, client, env):
+        created = self._create(client)
+
+        client.delete(f"/api/deployments/{created['id']}?remove=true")
+        tools.reconciler.Reconciler().sweep()
+
+        assert client.get("/api/deployments").json() == []
+        assert created["container_name"] not in [
+            c.name for c in env["docker"].list_managed_containers()
+        ]
+
+    def test_removing_a_run_that_is_gone_is_a_404(self, client, env):
+        created = self._create(client)
+        client.delete(f"/api/deployments/{created['id']}?remove=true")
+        tools.reconciler.Reconciler().sweep()
+
+        assert (
+            client.delete(f"/api/deployments/{created['id']}?remove=true").status_code
+            == 404
+        )
+
+    def test_stopping_twice_is_not_an_error(self, client):
         """An operator clicking again, or a retry, must not 500."""
         created = self._create(client)
         client.delete(f"/api/deployments/{created['id']}")

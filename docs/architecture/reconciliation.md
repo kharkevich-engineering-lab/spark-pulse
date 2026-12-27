@@ -34,12 +34,12 @@ stateDiagram-v2
 
 ## Stop is not remove
 
-`DELETE /api/deployments/{id}` carries two intents, and `sync_intent` is what keeps them apart now that the work happens later:
+`DELETE /api/deployments/{id}` carries two intents, asked for by name, and `sync_intent` is what keeps them apart now that the work happens later:
 
-- On a **live** deployment it is a *stop* — `in_progress` with intent `stop`. The containers go; the record stays, because a finished run is history somebody reads.
-- On one that has **already ended** it is a *removal* — `deleting`. The record itself is what is being cleared.
+- Plain, it is a *stop* — `in_progress` with intent `stop`. The containers go; the record stays, because a finished run is history somebody reads. Asked of a run that has already ended it changes nothing (`noop`), so a retry of a stop that landed cannot clear what it left.
+- With `?remove=true` it is a *removal* — `deleting`, on a run in any state. The record itself is what is being cleared, once every rank is confirmed gone.
 
-Collapsing those would delete the thing the operator asked to stop.
+It used to choose by the run's state, so repeating a stop deleted the history it had just made.
 
 ## The loop
 

@@ -90,6 +90,13 @@ const CASES: Case[] = [
     method: "DELETE",
   },
   {
+    // A stop of a run that has ended clears nothing; clearing is its own request.
+    name: "removeDeployment",
+    call: () => api.removeDeployment("abc123"),
+    path: "/api/deployments/abc123?remove=true",
+    method: "DELETE",
+  },
+  {
     name: "fetchScheduledDeploys",
     call: () => api.fetchScheduledDeploys(),
     path: "/api/scheduled-deploys",

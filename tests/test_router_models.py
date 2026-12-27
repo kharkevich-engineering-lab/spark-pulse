@@ -250,11 +250,9 @@ class TestDelete:
         assert client.delete("/api/models/nope/nope").status_code == 404
 
     def test_delete_in_use_conflicts(self, client, monkeypatch):
-        monkeypatch.setattr(
-            mock_models,
-            "models_in_use",
-            lambda: {"openai/gpt-oss-120b": ["dep1"]},
-        )
+        from spark_pulse.tools import repo_locks
+
+        monkeypatch.setattr(repo_locks, "runs_reading", lambda _model: ["dep1"])
         response = client.delete("/api/models/openai/gpt-oss-120b")
         assert response.status_code == 409
         assert "in use" in response.json()["detail"]

@@ -15,6 +15,7 @@ import pytest
 # init, so the submodule is already in sys.modules and never rebound). Resolve
 # the real module explicitly — that is what this file tests.
 models_tool = importlib.import_module("spark_pulse.tools.models")
+repo_locks = importlib.import_module("spark_pulse.tools.repo_locks")
 
 from spark_pulse.tools.ssh import (  # noqa: E402
     OpenSSHClient,
@@ -869,7 +870,7 @@ class _EmptyService:
 class TestDelete:
     def test_delete_removes_repo_dir(self, hf_home):
         service = _RemovingService()
-        with patch.object(models_tool, "models_in_use", return_value={}):
+        with patch.object(repo_locks, "runs_reading", return_value=[]):
             result = models_tool.delete_model(
                 "acme/plain-7b", services=lambda _node: service
             )
@@ -892,7 +893,7 @@ class TestDelete:
             asked.append(node.label)
             return _RemovingService() if node.is_self else _EmptyService()
 
-        with patch.object(models_tool, "models_in_use", return_value={}):
+        with patch.object(repo_locks, "runs_reading", return_value=[]):
             result = models_tool.delete_model(
                 "acme/plain-7b", nodes=["10.0.0.11", "10.0.0.12"], services=_resolve
             )
@@ -912,7 +913,7 @@ class TestDelete:
                 return _RemovingService()
             raise RuntimeError("10.0.0.11 has no enrolled agent")
 
-        with patch.object(models_tool, "models_in_use", return_value={}):
+        with patch.object(repo_locks, "runs_reading", return_value=[]):
             result = models_tool.delete_model(
                 "acme/plain-7b", nodes=["10.0.0.11"], services=_resolve
             )
@@ -930,7 +931,7 @@ class TestDelete:
             asked.append(node.label)
             return _RemovingService()
 
-        with patch.object(models_tool, "models_in_use", return_value={}):
+        with patch.object(repo_locks, "runs_reading", return_value=[]):
             models_tool.delete_model(
                 "acme/plain-7b", nodes=["localhost"], services=_resolve
             )
@@ -938,49 +939,52 @@ class TestDelete:
         assert asked == ["control"]
 
     def test_delete_unknown_model(self, hf_home):
-        with patch.object(models_tool, "models_in_use", return_value={}):
+        with patch.object(repo_locks, "runs_reading", return_value=[]):
             with pytest.raises(ValueError, match="not in local cache"):
                 models_tool.delete_model("acme/missing")
 
     def test_delete_refuses_when_deployment_running(self, hf_home):
-        with patch.object(
-            models_tool, "models_in_use", return_value={"acme/plain-7b": ["dep123"]}
-        ):
-            with pytest.raises(ValueError, match="in use by running deployment"):
+        with patch.object(repo_locks, "runs_reading", return_value=["dep123"]):
+            with pytest.raises(ValueError, match="in use by deployment"):
                 models_tool.delete_model("acme/plain-7b")
         assert models_tool.get_model("acme/plain-7b") is not None
 
-    def test_models_in_use_from_running_deployments(self):
-        deployments = [
-            {"id": "d1", "status": "running", "recipe_id": "r1", "params": {}},
-            {"id": "d2", "status": "stopped", "recipe_id": "r2", "params": {}},
+    def test_every_run_that_is_not_finished_counts_as_reading(self):
+        """A run that is still starting, or pulling, reads the model; one that
+        was started from a recipe since edited reads what its record says."""
+        from spark_pulse import tools
+
+        records = [
+            {"id": "d1", "status": "running", "model": "org/m", "params": {}},
+            {"id": "d2", "status": "stopped", "model": "org/m", "params": {}},
+            {"id": "d3", "status": "starting", "model": "org/m", "params": {}},
+            {"id": "d4", "status": "pulling", "model": "org/M", "params": {}},
+            {"id": "d5", "status": "error", "model": "org/m", "orphans": []},
             {
-                "id": "d3",
-                "status": "pending",
-                "recipe_id": "r9",
-                "params": {"model": "org/override"},
+                "id": "d6",
+                "status": "stopped",
+                "model": "org/m",
+                "orphans": [{"rank": 1}],
             },
+            {"id": "d7", "status": "running", "model": "org/other"},
         ]
-        recipes = [
-            {"id": "r1", "model": "org/from-recipe"},
-            {"id": "r2", "model": "org/stopped"},
-        ]
+        with patch.object(tools.deployment_records, "load", return_value=records):
+            assert repo_locks.runs_reading("org/m") == ["d1", "d3", "d4", "d6"]
 
-        class _Tools:
-            class deployment_records:  # noqa: N801
-                @staticmethod
-                def load():
-                    return deployments
+    def test_records_that_cannot_be_read_refuse_the_deletion(self, hf_home):
+        from spark_pulse import tools
 
-            class recipes:  # noqa: N801
-                @staticmethod
-                def list_recipes():
-                    return recipes
+        with patch.object(
+            tools.deployment_records, "load", side_effect=OSError("state is corrupt")
+        ):
+            with pytest.raises(ValueError, match="Cannot tell whether a run uses"):
+                models_tool.delete_model("acme/plain-7b")
+        assert models_tool.get_model("acme/plain-7b") is not None
 
-        with patch.dict("sys.modules"):
-            import spark_pulse
-
-            with patch.object(spark_pulse, "tools", _Tools, create=True):
-                in_use = models_tool.models_in_use()
-
-        assert in_use == {"org/from-recipe": ["d1"], "org/override": ["d3"]}
+    def test_delete_while_the_repo_is_being_copied_refuses(self, hf_home):
+        lock = repo_locks.repo_lock("acme/plain-7b")
+        with lock:
+            with patch.object(repo_locks, "runs_reading", return_value=[]):
+                with pytest.raises(ValueError, match="being copied or narrowed"):
+                    models_tool.delete_model("acme/plain-7b")
+        assert models_tool.get_model("acme/plain-7b") is not None

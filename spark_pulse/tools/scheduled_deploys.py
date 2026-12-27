@@ -442,6 +442,42 @@ def on_download_finished(job: dict[str, Any]) -> None:
             )
 
 
+def _lost(job_id: str) -> bool:
+    """A job this process has no record of: it ran before a restart."""
+    from spark_pulse import tools
+
+    try:
+        return tools.models.get_download(job_id) is None
+    except Exception:  # pragma: no cover
+        return True
+
+
+def _present(model: str) -> bool:
+    """Whether the model is here *and complete*.
+
+    A cache entry that exists is not a model that arrived: a download cut off
+    by a restart leaves half of one, and deploying on it fails in the engine
+    minutes later with a message about a missing shard. A copy from the hub
+    cache counts only when its snapshot verifies; a model from a local path
+    has no manifest to verify against and counts as it always did. A copy that
+    could not be verified is not present: unknown is not complete.
+    """
+    from spark_pulse import tools
+    from spark_pulse.tools import hub_cache
+
+    entry = tools.models.get_model(model)
+    if entry is None:
+        return False
+    if entry.get("source") != "hf":
+        return True
+    try:
+        report = tools.models.verify_local(model)
+    except Exception as exc:  # noqa: BLE001 — a verdict that could not be had
+        logger.debug("could not verify %s: %s", model, exc)
+        return False
+    return report.get("state") == hub_cache.STATE_VERIFIED
+
+
 def _terminal(job_id: str) -> str:
     """A job's terminal status from the job table, or ``""`` if it is not one."""
     from spark_pulse import tools
@@ -503,20 +539,25 @@ def reconcile() -> int:
             elif any(states.get(j) in ("failed", "cancelled") for j in jobs) or any(
                 j not in states and tools.models.get_download(j) is None for j in jobs
             ):
+                lost = [j for j in jobs if j not in states and _lost(j)]
                 _finish(
                     entry["id"],
                     STATUS_FAILED,
                     error=(
-                        "a download this was waiting on is no longer running"
-                        if extras
-                        else "a node's download this was waiting on is no "
-                        "longer running"
+                        (
+                            "the control plane restarted while a download this "
+                            "was waiting on was running, and did not see it "
+                            "finish; it may still be running on its node. Once "
+                            "the files are on every node of the run, deploy again"
+                        )
+                        if lost
+                        else "a download this was waiting on failed or was " "cancelled"
                     ),
                 )
                 settled += 1
             continue
         try:
-            present = tools.models.get_model(entry["model"]) is not None
+            present = _present(entry["model"])
         except Exception:  # pragma: no cover - catalogue is best effort
             continue
         if present or (jobs and states.get(jobs[0]) == "completed"):
@@ -529,7 +570,23 @@ def reconcile() -> int:
                 job = tools.models.get_download(entry["download_job_id"])
             except Exception:  # pragma: no cover
                 job = None
-        if job is None or job.get("status") in ("failed", "cancelled"):
+        if job is None:
+            # The job table is this process's memory: a restart took it, and
+            # with it any way to hear how the download ended. What is on disk
+            # is not a complete copy (checked above), so say that rather than
+            # that the download stopped, which nobody here knows.
+            _finish(
+                entry["id"],
+                STATUS_FAILED,
+                error=(
+                    "the control plane restarted while this was waiting, and the "
+                    f"download of {entry['model']} was not followed to its end; "
+                    "what is on disk does not verify as a complete copy. If it is "
+                    "still running, wait for it and deploy again"
+                ),
+            )
+            settled += 1
+        elif job.get("status") in ("failed", "cancelled"):
             _finish(
                 entry["id"],
                 STATUS_FAILED,

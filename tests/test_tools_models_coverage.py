@@ -35,6 +35,7 @@ from hub_cache_fixtures import SAMPLE_COMMIT, SAMPLE_FILES, SAMPLE_MODEL, sample
 # switch survives untouched.  (Contrast ``tests/test_tools_cache_scan.py``,
 # whose module has no such importer and must save and restore the attribute.)
 models_tool = importlib.import_module("spark_pulse.tools.models")
+repo_locks = importlib.import_module("spark_pulse.tools.repo_locks")
 hub_cache = importlib.import_module("spark_pulse.tools.hub_cache")
 
 from spark_pulse import tools as tools_pkg  # noqa: E402
@@ -1151,46 +1152,75 @@ class _StubRecords:
         return self._records
 
 
-class TestModelsInUse:
-    def _install(self, monkeypatch, deployments, recipes=()):
-        monkeypatch.setattr(tools_pkg, "deployment_records", _StubRecords(deployments))
-        monkeypatch.setattr(tools_pkg, "recipes", _StubRecipes(list(recipes)))
+class TestWhoReadsAModel:
+    """Deletion asks the question narrowing asks, of the same records."""
 
-    def test_a_deployment_whose_model_is_unknown_holds_nothing_open(self, monkeypatch):
-        """A recipe with no model resolves to the literal "unknown"; deleting
-        a model must not be blocked by it."""
+    def _install(self, monkeypatch, deployments):
+        monkeypatch.setattr(tools_pkg, "deployment_records", _StubRecords(deployments))
+
+    def test_a_run_that_names_no_model_may_be_reading_any(self, monkeypatch):
+        """Unknown is not "another model": an adopted container or a recipe
+        with no model holds every model's deletion until it is finished."""
         self._install(
             monkeypatch,
             [
                 {"id": "d1", "status": "running", "recipe_id": "r1", "params": {}},
-                {"id": "d2", "status": "running", "recipe_id": "r2", "params": {}},
-                {"id": "d3", "status": "running", "recipe_id": "r3", "params": {}},
-            ],
-            recipes=[
-                {"id": "r1", "model": "unknown"},
-                {"id": "r2", "model": ""},
-                {"id": "r3", "model": "acme/real"},
+                {"id": "d3", "status": "running", "model": "acme/real"},
             ],
         )
 
-        assert models_tool.models_in_use() == {"acme/real": ["d3"]}
+        assert repo_locks.runs_reading("acme/real") == ["d1", "d3"]
+        assert repo_locks.runs_reading("acme/else") == ["d1"]
 
-    def test_deployment_records_that_cannot_be_read_block_no_deletion(
-        self, monkeypatch
+    def test_deployment_records_that_cannot_be_read_refuse_the_deletion(
+        self, monkeypatch, hub
     ):
+        (hub / models_tool.repo_dir_name("acme/plain-7b")).mkdir()
         self._install(monkeypatch, OSError("deployments.json is corrupt"))
 
-        assert models_tool.models_in_use() == {}
+        with pytest.raises(ValueError, match="Cannot tell whether a run uses"):
+            models_tool.delete_model("acme/plain-7b")
+        assert (hub / models_tool.repo_dir_name("acme/plain-7b")).is_dir()
 
     def test_a_model_in_use_is_what_makes_delete_refuse(self, hub, monkeypatch):
         (hub / models_tool.repo_dir_name("acme/plain-7b")).mkdir()
         self._install(
             monkeypatch,
-            [{"id": "d1", "status": "running", "params": {"model": "Acme/Plain-7B"}}],
+            [{"id": "d1", "status": "starting", "model": "Acme/Plain-7B"}],
         )
 
-        with pytest.raises(ValueError, match="in use by running deployment"):
+        with pytest.raises(ValueError, match="in use by deployment"):
             models_tool.delete_model("acme/plain-7b")
+
+
+class TestTwoSyncsOfOneModel:
+    """Two copies of one model to one node publish over each other."""
+
+    def test_a_second_sync_is_refused_while_the_first_runs(self, hub):
+        sample_entry(hub)
+        with repo_locks.repo_lock(SAMPLE_MODEL):
+            with pytest.raises(ValueError, match="being copied or narrowed"):
+                models_tool.replicate_to_nodes(SAMPLE_MODEL, ["n1"])
+
+    def test_a_caller_that_holds_the_lock_is_not_refused_by_itself(self, hub):
+        """The deploy's copy step holds the lock and says so."""
+        sample_entry(hub)
+        staging = f"{hub}/{models_tool.STAGING_DIRNAME}/{models_tool.repo_dir_name(SAMPLE_MODEL)}"
+        ssh = _VerifyThenFailPublishSSH(staging, "mv: Read-only file system")
+        with repo_locks.repo_lock(SAMPLE_MODEL):
+            result = models_tool.replicate_to_nodes(
+                SAMPLE_MODEL, ["n1"], client=ssh, lock_held=True
+            )
+        assert result["results"][0]["error"] == "mv: Read-only file system"
+
+    def test_the_lock_is_released_when_the_sync_ends(self, hub):
+        sample_entry(hub)
+        ssh = _VerifyThenFailPublishSSH("x", "boom")
+        try:
+            models_tool.replicate_to_nodes(SAMPLE_MODEL, ["n1"], client=ssh)
+        except Exception:
+            pass
+        assert not repo_locks.repo_lock(SAMPLE_MODEL).locked()
 
 
 class TestOneDownloadPerModel:

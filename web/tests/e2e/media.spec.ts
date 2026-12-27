@@ -75,7 +75,7 @@ async function purgeRuns(request: APIRequestContext): Promise<void> {
     }[];
     const mine = all.filter((d) => ours.has(d.recipe_id));
     if (mine.length === 0) return;
-    for (const run of mine) await request.delete(`/api/deployments/${run.id}`);
+    for (const run of mine) await request.delete(`/api/deployments/${run.id}?remove=true`);
   }
 }
 

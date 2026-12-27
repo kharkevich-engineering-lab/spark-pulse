@@ -151,15 +151,12 @@ class TestTheDeployGate:
         # find it in use. Simulation state outlives the test that made it, so
         # a create here has to be undone here.
         #
-        # Twice, with a sweep after each: a delete records the intent and the
-        # reconciler makes it true, and this client never runs the app's
-        # lifespan, so there is no reconciler thread to do it. The first pass
-        # stops the containers, the second clears the record.
+        # A removal records the intent and the reconciler makes it true, and
+        # this client never runs the app's lifespan, so there is no reconciler
+        # thread to do it: a sweep follows.
         for dep in client.get("/api/deployments").json():
             if dep["id"] not in before:
-                client.delete(f"/api/deployments/{dep['id']}")
-                tools.reconciler.Reconciler().sweep()
-                client.delete(f"/api/deployments/{dep['id']}")
+                client.delete(f"/api/deployments/{dep['id']}?remove=true")
                 tools.reconciler.Reconciler().sweep()
 
     def test_a_create_goes_ahead_when_nothing_blocks(self, client):

@@ -73,6 +73,7 @@ from spark_pulse.tools import recipe_fit as recipe_fit
 from spark_pulse.tools import recipe_schema as recipe_schema
 from spark_pulse.tools import recipe_sources as recipe_sources
 from spark_pulse.tools import redaction as redaction
+from spark_pulse.tools import repo_locks as repo_locks
 from spark_pulse.tools import run_state as run_state
 from spark_pulse.tools import usage_history as usage_history
 from spark_pulse.tools import runtime_errors as runtime_errors

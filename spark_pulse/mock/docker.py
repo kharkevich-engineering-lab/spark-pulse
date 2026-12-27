@@ -2037,7 +2037,7 @@ class MockDockerService(DockerService):
         )
 
 
-# ── Module-level convenience functions (mirrors spark_pulse.tools.docker) ────
+# ── The shared simulated service ─────────────────────────────────────────────
 
 _service: MockDockerService | None = None
 
@@ -2048,55 +2048,3 @@ def _get_service() -> MockDockerService:
     if _service is None:
         _service = MockDockerService()
     return _service
-
-
-def run_container(**kwargs: Any) -> ContainerInfo:
-    """Convenience function to run a container."""
-    return _get_service().run_container(**kwargs)
-
-
-def stop_container(name: str, timeout: int = 30) -> bool:
-    """Convenience function to stop a container."""
-    return _get_service().stop_container(name, timeout=timeout)
-
-
-def get_container_status(name: str) -> dict[str, Any]:
-    """Convenience function to get container status."""
-    return _get_service().get_container_status(name)
-
-
-def list_managed_containers(
-    labels: dict[str, str] | None = None,
-) -> list[ContainerInfo]:
-    """Convenience function to list all managed containers."""
-    return _get_service().list_managed_containers(labels)
-
-
-def get_container_by_deployment(deployment: str) -> ContainerInfo | None:
-    """Convenience function to find container by deployment name."""
-    return _get_service().get_container_by_deployment(deployment)
-
-
-def image_exists(ref: str) -> bool:
-    """Convenience function: is the image present on the simulated host?"""
-    return _get_service().image_exists(ref)
-
-
-def pull_image(ref: str, progress: Any | None = None) -> dict[str, Any]:
-    """Convenience function to simulate an image pull."""
-    return _get_service().pull_image(ref, progress)
-
-
-def image_info(ref: str) -> dict[str, Any] | None:
-    """Convenience function to inspect a simulated image."""
-    return _get_service().image_info(ref)
-
-
-def list_images() -> list[dict[str, Any]]:
-    """Convenience function to list simulated images."""
-    return _get_service().list_images()
-
-
-def remove_image(ref: str, force: bool = False) -> bool:
-    """Convenience function to remove a simulated image."""
-    return _get_service().remove_image(ref, force=force)

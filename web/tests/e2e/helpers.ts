@@ -62,8 +62,8 @@ export async function listDeployments(request: APIRequestContext): Promise<Deplo
 
 /** Remove every deployment for a recipe, so a spec starts from a known state.
  *
- * DELETE stops an active deployment and removes a terminal one, so it takes
- * two passes to clear a running job out of the history.
+ * `?remove=true` stops a live deployment and clears its record in one request;
+ * a plain DELETE only stops, and leaves the record as history.
  */
 export async function purgeDeployments(
   request: APIRequestContext,
@@ -73,7 +73,7 @@ export async function purgeDeployments(
     const mine = (await listDeployments(request)).filter((d) => d.recipe_id === recipeId);
     if (mine.length === 0) return;
     for (const deployment of mine) {
-      await request.delete(`/api/deployments/${deployment.id}`);
+      await request.delete(`/api/deployments/${deployment.id}?remove=true`);
     }
   }
 }

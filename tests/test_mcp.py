@@ -164,6 +164,26 @@ class TestRequests:
         _m, _p, _q, body = TOOLS_BY_NAME["stop_deployment"].request({"id": "x"})
         assert body is None
 
+    def test_stopping_and_removing_a_run_are_two_tools(self):
+        """A retried stop must not be able to delete a run's history."""
+        stop = TOOLS_BY_NAME["stop_deployment"]
+        remove = TOOLS_BY_NAME["remove_deployment"]
+        assert stop.idempotent and not remove.idempotent
+        assert stop.request({"id": "x"})[:3] == ("DELETE", "/deployments/x", {})
+        assert remove.request({"id": "x", "remove": True})[:3] == (
+            "DELETE",
+            "/deployments/x",
+            {"remove": "true"},
+        )
+
+    def test_a_removal_has_to_say_so(self):
+        from spark_pulse.mcp_tools import validate_arguments
+
+        remove = TOOLS_BY_NAME["remove_deployment"]
+        assert validate_arguments(remove, {"id": "x"})
+        assert validate_arguments(remove, {"id": "x", "remove": False})
+        assert validate_arguments(remove, {"id": "x", "remove": True}) is None
+
     def test_an_optional_argument_chooses_the_route(self):
         tool = TOOLS_BY_NAME["model_download_status"]
         assert tool.request({})[1] == "/models/downloads"

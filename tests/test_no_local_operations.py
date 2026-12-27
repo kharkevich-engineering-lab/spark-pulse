@@ -170,6 +170,78 @@ def test_no_tool_reaches_the_container_service_without_a_node(module: Path):
     )
 
 
+#: The module-level conveniences ``tools.docker`` used to carry: each ran this
+#: process's own Docker with no node in the call. They are gone, and this keeps
+#: them gone — `images_in_use` listed the control plane's own containers
+#: through one while claiming to ask the cluster.
+DOCKER_CONVENIENCES = {
+    "run_container",
+    "stop_container",
+    "get_container_status",
+    "list_managed_containers",
+    "get_container_by_deployment",
+    "image_exists",
+    "pull_image",
+    "image_info",
+    "list_images",
+    "remove_image",
+}
+
+
+def _docker_convenience_uses(tree: ast.AST) -> list[str]:
+    """Calls of the module's own container functions, in either spelling:
+    through the package (``tools.docker.<fn>``) or imported by name."""
+    uses = []
+    for call in _calls(tree):
+        parts = _dotted(call.func).split(".")
+        if (
+            len(parts) >= 3
+            and parts[0] in {"tools", "docker_tool"}
+            and parts[-2] == "docker"
+            and parts[-1] in DOCKER_CONVENIENCES
+        ):
+            uses.append(".".join(parts))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module in {
+            "spark_pulse.tools.docker",
+            "spark_pulse.mock.docker",
+        }:
+            uses += [
+                f"from {node.module} import {a.name}"
+                for a in node.names
+                if a.name in DOCKER_CONVENIENCES
+            ]
+    return sorted(uses)
+
+
+@pytest.mark.parametrize("module", _tool_modules(), ids=_key)
+def test_no_tool_calls_a_container_function_of_the_docker_module(module: Path):
+    """``tools.docker.list_managed_containers()`` names no node."""
+    if _key(module) in MAY_TOUCH_DOCKER_DIRECTLY:
+        pytest.skip(f"{_key(module)} is the seam itself")
+
+    offenders = _docker_convenience_uses(ast.parse(module.read_text(encoding="utf-8")))
+
+    assert offenders == [], (
+        f"{_key(module)} calls a container function with no node in it "
+        f"({', '.join(offenders)}). Reach the node's service through "
+        "`node_service`, which routes even this machine through its own agent."
+    )
+
+
+def test_the_ratchet_catches_both_forms_it_exists_for():
+    old = (
+        "from spark_pulse import tools\n"
+        "from spark_pulse.tools.docker import image_info\n"
+        "tools.docker.list_managed_containers()\n"
+        "service.list_managed_containers()\n"
+    )
+    assert _docker_convenience_uses(ast.parse(old)) == [
+        "from spark_pulse.tools.docker import image_info",
+        "tools.docker.list_managed_containers",
+    ]
+
+
 @pytest.mark.parametrize("module", _tool_modules(), ids=_key)
 def test_no_tool_constructs_the_container_service_directly(module: Path):
     """Naming the node is not enough if the service is built without one.

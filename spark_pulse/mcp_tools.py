@@ -891,10 +891,12 @@ TOOLS: list[Tool] = [
     ),
     Tool(
         "stop_deployment",
-        "Stop or remove a run",
-        "Stop a live run (its record stays as history), or remove a finished "
-        "one. Returns as soon as the intent is recorded; the reconciler "
-        "converges the nodes and `phase` says when it has",
+        "Stop a run",
+        "Stop a live run; its record stays as history. A run that has already "
+        "ended is left as it is (`noop: true`), so asking again is safe. "
+        "Returns as soon as the intent is recorded; the reconciler converges "
+        "the nodes and `phase` says when it has. To clear a run's record, "
+        "use remove_deployment",
         "DELETE",
         "/deployments/{id}",
         properties={"id": RUN_ID},
@@ -902,6 +904,28 @@ TOOLS: list[Tool] = [
         body=None,
         destructive=True,
         idempotent=True,
+    ),
+    Tool(
+        "remove_deployment",
+        "Remove a run",
+        "Delete a run's record and history, stopping its containers first when "
+        "it is still live. Cannot be undone, and asking twice answers that the "
+        "run is not found. Returns as soon as the intent is recorded; the "
+        "record goes once every rank is confirmed gone",
+        "DELETE",
+        "/deployments/{id}",
+        properties={
+            "id": RUN_ID,
+            "remove": {
+                "type": "boolean",
+                "enum": [True],
+                "description": "Must be true: confirms the record is deleted",
+            },
+        },
+        required=("id", "remove"),
+        query=("remove",),
+        body=None,
+        destructive=True,
     ),
     Tool(
         "get_deployment_logs",
