@@ -49,12 +49,22 @@ from sqlalchemy import Float, Index, Integer, String, Text, delete, func, select
 from sqlalchemy.orm import Mapped, mapped_column
 
 from spark_pulse.db import Base, session_scope
-from spark_pulse.tools.events import HOST_KIND_OF_TYPE, DeploymentEvent
+from spark_pulse.tools.events import HOST_KIND_OF_TYPE, DeploymentEvent, EventType
 
 logger = logging.getLogger(__name__)
 
 #: How many events are kept for one run. The oldest go first.
 MAX_PER_RESOURCE = 1000
+
+#: Events a run can emit by the hundred, and that say nothing the next one of
+#: the same kind does not: they are the first dropped when a run is over its
+#: count, so they cannot trim the lifecycle off its timeline.
+HIGH_VOLUME_TYPES = (
+    "host_stall",
+    EventType.IMAGE_PULL_PROGRESS.value,
+    EventType.MODEL_DOWNLOAD_PROGRESS.value,
+    EventType.MODEL_REPLICATION_PROGRESS.value,
+)
 
 #: How long an event is kept, whatever the count.
 RETENTION_DAYS = 30
@@ -204,16 +214,17 @@ def trim(resource: str) -> int:
         excess = held - MAX_PER_RESOURCE
         if excess <= 0:
             return 0
-        # Stall summaries go first, oldest first: a run that sat in reclaim for
-        # an hour must not push its own lifecycle, or the kill that ended it, off
-        # the timeline. Kills and registration failures are kept until the
-        # ordinary oldest-first pass reaches them.
+        # Stall summaries and pull or copy progress go first, oldest first: a
+        # run that sat in reclaim for an hour, or pulled a 26 GB image, must not
+        # push its own lifecycle, or the kill that ended it, off the timeline.
+        # Kills and registration failures are kept until the ordinary
+        # oldest-first pass reaches them.
         doomed = list(
             db.execute(
                 select(DeploymentEventRow.seq)
                 .where(
                     DeploymentEventRow.resource == resource,
-                    DeploymentEventRow.event_type == "host_stall",
+                    DeploymentEventRow.event_type.in_(HIGH_VOLUME_TYPES),
                 )
                 .order_by(DeploymentEventRow.seq.asc())
                 .limit(excess)
@@ -227,7 +238,7 @@ def trim(resource: str) -> int:
                     select(DeploymentEventRow.seq)
                     .where(
                         DeploymentEventRow.resource == resource,
-                        DeploymentEventRow.event_type != "host_stall",
+                        DeploymentEventRow.event_type.not_in(HIGH_VOLUME_TYPES),
                     )
                     .order_by(DeploymentEventRow.seq.asc())
                     .limit(excess - len(doomed))

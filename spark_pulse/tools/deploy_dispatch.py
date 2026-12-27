@@ -21,7 +21,7 @@ LEGACY_BACKEND = "docker"
 
 
 def _with_serves(record: dict[str, Any]) -> dict[str, Any]:
-    """The record as served, with ``serves``, ``backend`` and ``phase`` always said.
+    """The record as served, with ``serves``, ``backend``, ``sync`` and ``phase`` always said.
 
     A record written before ``serves`` existed — or adopted from a container
     nobody recorded — was started as chat, since nothing else could be; one
@@ -37,6 +37,14 @@ def _with_serves(record: dict[str, Any]) -> dict[str, Any]:
         filled["backend"] = LEGACY_BACKEND
     filled.setdefault("intent", None)
     filled.setdefault("intent_hash", None)
+    # A healthy run was written without a `sync`, so it read null: "nothing in
+    # flight" is a value, and a page should not have to know that absent means
+    # settled. `liveness_checked_at` is when the liveness loop last looked at
+    # the run, so a loop that has stalled is visible as a stale time.
+    filled["sync"] = tools.reconciler.sync_state(record)
+    filled["liveness_checked_at"] = tools.reconciler.liveness_checked_at(
+        str(record.get("id") or "")
+    )
     # The one state a page renders (#205), derived from the fields the record
     # keeps apart. Always recomputed: a stored `phase` would be a second copy
     # of `status`/`sync` that could disagree with them.

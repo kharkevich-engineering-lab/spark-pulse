@@ -10,6 +10,7 @@ from starlette.responses import StreamingResponse
 # Use factory to get correct tools (real or mock) based on SIMULATION_MODE
 from spark_pulse.tools.events import EventBroadcaster
 from spark_pulse import tools
+from spark_pulse.tools import run_state
 from starlette.concurrency import run_in_threadpool
 
 router = APIRouter(prefix="/sse", tags=["sse"])
@@ -80,7 +81,7 @@ async def _native_log_generator(deployment_id: str) -> AsyncGenerator[str, None]
         if status != last_status:
             last_status = status
             yield f"event: status\ndata: {json.dumps({'status': status})}\n\n"
-        if status in ("stopped", "error"):
+        if status in run_state.FINISHED:
             break
         await asyncio.sleep(2)
 

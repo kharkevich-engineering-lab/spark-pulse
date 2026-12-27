@@ -51,6 +51,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from spark_pulse import tools
 from spark_pulse.db import Base, session_scope
+from spark_pulse.tools import run_state
 
 logger = logging.getLogger(__name__)
 
@@ -279,7 +280,7 @@ def _starting_keys(now: float | None = None) -> set[str]:
     now = time.time() if now is None else now
     held: set[str] = set()
     for record in placement._load_records():
-        if record.get("status") not in ("starting", "pulling"):
+        if not run_state.is_in_flight(record):
             continue
         if not _recent(record, now):
             continue
