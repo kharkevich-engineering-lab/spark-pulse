@@ -17,8 +17,20 @@ from spark_pulse.engines.registry import (
 
 @pytest.mark.parametrize(
     "mount",
-    ["/", "/etc", "~", "~/", "~/../etc", "~/.cache/../.ssh", "~/.ssh", "~/.ssh/keys",
-     "~/.config/spark-pulse", "~/.docker", "~/.cache/spark-pulse/engine-home", "cache"],
+    [
+        "/",
+        "/etc",
+        "~",
+        "~/",
+        "~/../etc",
+        "~/.cache/../.ssh",
+        "~/.ssh",
+        "~/.ssh/keys",
+        "~/.config/spark-pulse",
+        "~/.docker",
+        "~/.cache/spark-pulse/engine-home",
+        "cache",
+    ],
 )
 def test_cache_mounts_outside_a_cache_are_refused(mount):
     assert cache_mount_refusal(mount)

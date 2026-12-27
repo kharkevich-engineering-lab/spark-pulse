@@ -50,6 +50,8 @@ def index_digest(manifests: list[dict]) -> str:
     """
     digests = sorted(str(m.get("digest", "")) for m in manifests or [])
     return "sha256:" + hashlib.sha256(json.dumps(digests).encode()).hexdigest()
+
+
 OCI_META_CACHE_DIR = OCI_CACHE_DIR / "meta_cache"
 #: Where an installed OCI recipe lands. ``recipe_sources`` lists this directory
 #: directly, under ``oci-<stem>`` ids.

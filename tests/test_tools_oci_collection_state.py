@@ -425,7 +425,9 @@ class TestCollectionDigest:
         second = {"manifests": [{"digest": "sha256:b"}]}
         with (
             patch.object(oci, "_fetch_oci_index", return_value=first),
-            patch.object(oci, "_pull_oci_to_layout", side_effect=self._puller(ALPHA_V1)),
+            patch.object(
+                oci, "_pull_oci_to_layout", side_effect=self._puller(ALPHA_V1)
+            ),
             patch.object(oci, "get_registry", return_value=REG),
         ):
             oci.apply_collection_recipes(
@@ -443,7 +445,9 @@ class TestCollectionDigest:
             ),
             patch.object(oci, "get_registry", return_value=REG),
             patch.object(oci, "_fetch_oci_index", return_value=second),
-            patch.object(oci, "_pull_oci_to_layout", side_effect=self._puller(ALPHA_V2)),
+            patch.object(
+                oci, "_pull_oci_to_layout", side_effect=self._puller(ALPHA_V2)
+            ),
         ):
             state = oci.collection_state("spark-recipes")
         assert state["installed_digest"] == meta.collection_digest
@@ -454,7 +458,9 @@ class TestCollectionDigest:
         index = {"manifests": [{"digest": "sha256:a"}]}
         with (
             patch.object(oci, "_fetch_oci_index", return_value=index),
-            patch.object(oci, "_pull_oci_to_layout", side_effect=self._puller(ALPHA_V1)),
+            patch.object(
+                oci, "_pull_oci_to_layout", side_effect=self._puller(ALPHA_V1)
+            ),
             patch.object(oci, "get_registry", return_value=REG),
             patch.object(oci, "list_collections", return_value=[_collection("1.0.0")]),
             patch.object(
@@ -475,4 +481,6 @@ class TestCollectionDigest:
         with patch.object(oci, "_oras_client", return_value=Client()):
             oci._oras_pull_to_layout("reg/x", "1", tmp_path)
         recorded = (tmp_path / oci.LAYOUT_INDEX_DIGEST_FILE).read_text()
-        assert recorded == oci.index_digest([{"digest": "sha256:y"}, {"digest": "sha256:z"}])
+        assert recorded == oci.index_digest(
+            [{"digest": "sha256:y"}, {"digest": "sha256:z"}]
+        )

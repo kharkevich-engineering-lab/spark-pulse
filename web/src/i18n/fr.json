@@ -826,6 +826,8 @@
       "one": "{count} nœud, rangs 0-{last}",
       "other": "{count} nœuds, rangs 0-{last}"
     },
+    "environment": "Environnement",
+    "mounts": "Montages",
     "fromCommand": "(depuis la commande)",
     "privileged": "privilégié",
     "unprivileged": "non privilégié",

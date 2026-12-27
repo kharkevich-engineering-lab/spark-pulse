@@ -412,9 +412,7 @@ class TestPullToLayout:
         oci._oras_pull_to_layout("ghcr.io/x/y", "1.0.0", layout)
 
         assert [
-            p.name
-            for p in layout.iterdir()
-            if p.name != oci.LAYOUT_INDEX_DIGEST_FILE
+            p.name for p in layout.iterdir() if p.name != oci.LAYOUT_INDEX_DIGEST_FILE
         ] == ["pwned.yaml"]
         assert not (tmp_path / "pwned.yaml").exists()
 
