@@ -25,7 +25,9 @@ In HA mode (PostgreSQL plus a cluster key) settings and secrets are shared state
 | `thread_pool_size` | `40` | Worker threads for synchronous request handlers. |
 | `default_port_range_start` / `_end` | `9000` / `9100` | Port range a run takes when its recipe names no port, or when a node already holds the one it names. |
 | `database_url` | *(empty)* | Empty means SQLite under `~/.config/spark-pulse`. A SQLAlchemy URL otherwise. |
-| `cors_allowed_origins` | `[]` | Browser origins allowed to call this API. Empty means this port on `localhost`/`127.0.0.1` and the Vite dev server. **Never `*`** — see the [browser boundary](../architecture/overview.md). |
+| `cors_allowed_origins` | `[]` | Browser origins allowed to call this API. Empty means this port on `localhost`/`127.0.0.1` (and the Vite dev ports in simulation only). **Never `*`** — see the [browser boundary](../architecture/overview.md). |
+| `allowed_hosts` | `[]` | Extra `Host` names accepted while sign-in is off; see [Authentication](../authentication.md). File or `SPARK_PULSE_ALLOWED_HOSTS` only. |
+| `auth_allow` | *(unset)* | `{subjects, emails, groups}`: who may sign in. Unset admits anyone the provider authenticates. `auth_group_claim` names the group claim. |
 | `external_url` | *(empty)* | The address browsers reach this control plane at. Empty works it out from the request; set it behind a proxy so the OIDC `redirect_uri` does not come from the `Host` header. |
 | `agent_auto_update` | `true` | Keeps every connected peer's agent on the shipped binary. Env `SPARK_PULSE_AGENT_AUTO_UPDATE`. |
 
@@ -59,6 +61,8 @@ model_sources:
     endpoint: https://huggingface.co
     token_secret: hf_token
 ```
+
+A source's `token_secret` is `hf_token`, or the name of a key in `secrets.json` that ends in `token`. An environment variable is not read for it. `hf_token` is only sent to `https://huggingface.co`, or to the `HF_ENDPOINT` the server was started with; give a mirror a token of its own.
 
 `download_on` says where a download runs. `control` (the default) downloads on the control node. `auto` picks the control node when it has an agent and room, else a node that lacks the model downloads for itself. `node:<id>` pins one node, and a node of the run that lacks the model still downloads for itself. A value that is none of them reads as `control`. Anything but `control` makes the agents check, every ten minutes, that they can reach the Hub.
 

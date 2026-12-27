@@ -927,7 +927,6 @@ const EXEMPT = new Set([
   "ApiError",
   "initCsrfToken",
   "connectLogStream",
-  "connectMetricsStream",
   "uploadCustomRecipe",
 ]);
 
@@ -1207,7 +1206,7 @@ describe("SSE streams", () => {
 
     const source = created[0];
     expect(source.url).toBe("/sse/logs/abc123");
-    expect(Object.keys(source._listeners).sort()).toEqual(["end", "error", "log", "status"]);
+    expect(Object.keys(source._listeners).sort()).toEqual(["end", "error", "gap", "log", "status"]);
 
     emit(source, "log", JSON.stringify({ text: "starting engine" }));
     emit(source, "status", JSON.stringify({ status: "running" }));
@@ -1252,25 +1251,14 @@ describe("SSE streams", () => {
     expect(seen).toEqual([]);
   });
 
-  it("subscribes the metrics stream to metrics and errors only", () => {
+  it("passes on that lines were skipped", () => {
     const seen: Array<[string, unknown]> = [];
-    const close = api.connectMetricsStream((event, data) => seen.push([event, data]));
+    api.connectLogStream("abc123", (event, data) => seen.push([event, data]));
 
-    const source = created[0];
-    expect(source.url).toBe("/sse/metrics");
-    expect(Object.keys(source._listeners).sort()).toEqual(["error", "metrics"]);
+    emit(created[0], "gap", "{}");
+    expect(seen).toEqual([["gap", {}]]);
 
-    emit(source, "metrics", JSON.stringify({ cpu: { usage_percent: 12 } }));
-    emit(source, "error", JSON.stringify({ message: "gone" }));
-    emit(source, "metrics", "}{");
-    emit(source, "error", "}{");
-
-    expect(seen).toEqual([
-      ["metrics", { cpu: { usage_percent: 12 } }],
-      ["error", { message: "gone" }],
-    ]);
-
-    close();
-    expect(source.readyState).toBe(2);
+    emit(created[0], "gap", JSON.stringify({ reason: "repeated" }));
+    expect(seen[1]).toEqual(["gap", { reason: "repeated" }]);
   });
 });

@@ -125,6 +125,14 @@ class LedgerEntry:
     #: sha256 of the SPKI in the certificate we issued. A different key for
     #: this uuid is a reimage or a theft, never a routine event.
     public_key_fingerprint: str = ""
+    #: The key this node held before its last renewal, kept until a session
+    #: presents the new one. A renewal reply that never arrived leaves the agent
+    #: on that key, and it must still be able to try again; once the new
+    #: certificate has been seen on a session the old key is refused for good.
+    #: Stored in the entry's JSON, so an older record simply lacks it.
+    previous_public_key_fingerprint: str = ""
+    #: When that previous key's certificate expires: it is accepted no longer.
+    previous_not_after: float = 0.0
     #: Diagnostic only — Sparks ship duplicate machine-ids, so this may never
     #: be identity. It exists so duplicates can be *reported*.
     machine_id: str = ""
@@ -622,6 +630,16 @@ class EnrollmentLedger:
                 entry.state = NodeState.ACCEPTED.value
             if summary:
                 entry.summary = dict(summary)
+            if (
+                entry.public_key_fingerprint
+                and entry.public_key_fingerprint != public_key_fingerprint
+                and not entry.previous_public_key_fingerprint
+            ):
+                # The oldest key not yet confirmed stays: a second renewal
+                # before any session must not strand an agent that never
+                # received either reply.
+                entry.previous_public_key_fingerprint = entry.public_key_fingerprint
+                entry.previous_not_after = entry.cert_not_after
             entry.public_key_fingerprint = public_key_fingerprint
             entry.cert_not_after = not_after
             # A counter is the one field a narrow write can silently roll
@@ -786,11 +804,17 @@ class EnrollmentLedger:
         *,
         public_key_fingerprint: str = "",
         facts: dict[str, str] | None = None,
+        renewal: bool = False,
     ) -> IdentityVerdict:
         """Whether a connecting node may hold the identity it presents.
 
         Called on every connection, not only the first, because that is what
         makes revocation work without a CRL.
+
+        The key presented is the one recorded, or the one before the last
+        renewal until a session has shown the new one (a lost renewal reply).
+        With ``renewal`` a wrong key is refused and nothing is written: a
+        renewal never denies a node by itself.
         """
         facts = facts or {}
         with self._lock:
@@ -813,12 +837,27 @@ class EnrollmentLedger:
                 public_key_fingerprint
                 and entry.public_key_fingerprint
                 and public_key_fingerprint != entry.public_key_fingerprint
+                and not (
+                    public_key_fingerprint == entry.previous_public_key_fingerprint
+                    and time.time() < entry.previous_not_after
+                )
             ):
                 reason = "a different key was presented for this node id"
+                if renewal:
+                    return IdentityVerdict(False, reason)
                 entry.state = NodeState.DENIED.value
                 entry.denied_reason = reason
                 self._write(nodes=(entry,))
                 return IdentityVerdict(False, reason, "denied")
+            if (
+                not renewal
+                and entry.previous_public_key_fingerprint
+                and public_key_fingerprint == entry.public_key_fingerprint
+            ):
+                # The new certificate has been seen on a session.
+                entry.previous_public_key_fingerprint = ""
+                entry.previous_not_after = 0.0
+                self._write(nodes=(entry,))
             # The stable print when the agent sends one, and then only that:
             # the legacy one moves when the kernel reports a page more memory
             # after a reboot, and comparing it as well would keep the bug.
@@ -835,7 +874,11 @@ class EnrollmentLedger:
                 if not entry.fingerprint_v2:
                     key_held = bool(
                         public_key_fingerprint
-                        and public_key_fingerprint == entry.public_key_fingerprint
+                        and public_key_fingerprint
+                        in (
+                            entry.public_key_fingerprint,
+                            entry.previous_public_key_fingerprint,
+                        )
                     )
                     if key_held:
                         logger.info("node %s: recording its v2 fingerprint", node_id)

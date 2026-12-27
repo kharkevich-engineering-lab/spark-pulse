@@ -12,8 +12,8 @@ import errno
 import json
 import logging
 import os
-import re
 import posixpath
+import re
 import shlex
 import shutil
 import socket
@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from spark_pulse.agent.leadership import LeadershipError
-from spark_pulse.config import config
+from spark_pulse.config import config, source_token_problem
 from spark_pulse.tools import hub_cache
 from spark_pulse.tools.events import DeploymentEvent, EventType
 from spark_pulse.tools.ssh import (
@@ -147,7 +147,11 @@ def save_sources(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
             entry["endpoint"] = (
                 str(raw.get("endpoint", "")).strip() or "https://huggingface.co"
             )
-            entry["token_secret"] = str(raw.get("token_secret", "") or "").strip()
+            secret = str(raw.get("token_secret", "") or "").strip()
+            problem = source_token_problem(secret, entry["endpoint"])
+            if problem:
+                raise ValueError(f"Source '{name}': {problem}")
+            entry["token_secret"] = secret
         else:
             path = str(raw.get("path", "")).strip()
             if not path:
@@ -175,9 +179,14 @@ def _source_token(source: dict[str, Any]) -> str:
     key = source.get("token_secret") or ""
     if not key:
         return ""
-    if key == "hf_token":
-        return config.hf_token
-    return config.get_secret(key)
+    problem = source_token_problem(key, str(source.get("endpoint") or ""))
+    if problem:
+        # A list saved before the check, or edited by hand.
+        logger.warning(
+            "model source %r is asked without a token: %s", source.get("name"), problem
+        )
+        return ""
+    return config.hf_token if key == "hf_token" else config.stored_secret(key)
 
 
 # ── Catalogue ────────────────────────────────────────────────────────────────

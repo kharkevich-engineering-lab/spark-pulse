@@ -17,6 +17,25 @@ pub fn read_timeout() -> Duration {
     crate::catalogue::longest_timeout() + MARGIN
 }
 
+/// How long to wait for the reply to this encoded request: its own action's
+/// declared timeout plus the margin, so a short action is not waited for as
+/// long as the slowest. A request that does not decode, or names no registered
+/// action (`Hello`, `Ping`: answered at once), waits the longest.
+pub fn read_timeout_for(request: &[u8]) -> Duration {
+    use prost::Message;
+    let own = HelperRequest::decode(request)
+        .ok()
+        .and_then(|r| r.action)
+        .map(|a| crate::catalogue::action_name(&a))
+        .and_then(|name| {
+            crate::catalogue::registry()
+                .into_iter()
+                .find(|r| r.name == name)
+        })
+        .map(|r| r.timeout + MARGIN);
+    own.unwrap_or_else(read_timeout)
+}
+
 /// Send one request and read the one reply. `Ok(None)` means the server closed
 /// the connection without answering.
 pub fn call(socket: &Path, request: &HelperRequest) -> std::io::Result<Option<HelperReply>> {

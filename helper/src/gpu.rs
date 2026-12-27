@@ -9,7 +9,7 @@
 use crate::catalogue::{Action, Env};
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure};
 use crate::services::failed;
-use crate::tunings::{run_bounded, unit_missing};
+use crate::tunings::{run_bounded, run_bounded_do, unit_missing};
 use std::time::{Duration, Instant};
 
 const UNIT: &str = "nvidia-persistenced.service";
@@ -103,11 +103,11 @@ fn run_within(env: &Env, budget: Duration) -> Result<proto::GpuPersistenceSet, F
     SetGpuPersistence::available(env).map_err(failed)?;
     let deadline = Instant::now() + budget;
     let flag = |deadline| -> Result<(), String> {
-        run_bounded(&env.nvidia_smi, &["-pm", "1"], left(deadline)?).map(|_| ())
+        run_bounded_do(&env.nvidia_smi, &["-pm", "1"], left(deadline)?)
     };
     let state = unit_state(env, left(deadline).map_err(failed)?);
     if matches!(state, UnitState::Present) {
-        run_bounded(
+        run_bounded_do(
             &env.systemctl,
             &["enable", "--now", UNIT],
             left(deadline).map_err(failed)?,
@@ -131,7 +131,7 @@ fn run_within(env: &Env, budget: Duration) -> Result<proto::GpuPersistenceSet, F
                 Err(_) => "unknown",
                 Ok(limit) => {
                     flag_run = true;
-                    if let Err(why) = run_bounded(&env.nvidia_smi, &["-pm", "1"], limit) {
+                    if let Err(why) = run_bounded_do(&env.nvidia_smi, &["-pm", "1"], limit) {
                         return Err(failed(format!(
                             "partial: {UNIT} was enabled, then the flag failed: {why}"
                         )));

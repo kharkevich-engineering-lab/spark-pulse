@@ -296,7 +296,8 @@ def _write(path: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(tmp, 0o644)
+        # registries.yaml holds registry credentials: owner only.
+        os.chmod(tmp, 0o600 if path.name == "registries.yaml" else 0o644)
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)

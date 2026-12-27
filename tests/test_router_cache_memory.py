@@ -232,6 +232,27 @@ class TestKillGpuProcess:
             mock_node_service.peer_node("10.0.0.11")
         ).terminated
 
+    def test_a_number_that_is_no_pid_is_refused(self, client):
+        """On the node 2**32-1 would read as -1: every process of that user."""
+        for pid in (0, 1, -1, 2**31, 2**32 - 1):
+            assert client.delete(f"/api/memory/processes/{pid}").status_code == 422
+
+    def test_an_unreadable_list_is_not_called_a_refused_signal(
+        self, client, monkeypatch
+    ):
+        monkeypatch.setattr(
+            tools.node_stats,
+            "terminate",
+            lambda *a, **k: {
+                "killed": False,
+                "unread": True,
+                "error": "the node's GPU processes could not be read: permission denied",
+            },
+        )
+        response = client.delete("/api/memory/processes/4242")
+        assert response.status_code == 200
+        assert "could not be read" in response.json()["error"]
+
     def test_a_process_that_is_gone_is_a_404(self, client):
         response = client.delete("/api/memory/processes/999999")
 

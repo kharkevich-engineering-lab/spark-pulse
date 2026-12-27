@@ -265,6 +265,12 @@ export default function RunDetailPage() {
   const visible = usePageVisible();
   /** The run whose log is complete, so there is nothing to reopen. */
   const endedRef = useRef<string | null>(null);
+  /** The marker for skipped lines, kept in a ref so a language change does not
+   *  reopen the stream. */
+  const gapNote = useRef("");
+  gapNote.current = t("streams.logGap");
+  const repeatNote = useRef("");
+  repeatNote.current = t("streams.logRepeated");
   useEffect(() => {
     endedRef.current = null;
     setLogs([]);
@@ -281,6 +287,11 @@ export default function RunDetailPage() {
         const fresh = first;
         first = false;
         setLogs((prev) => fresh ? [(data as { text: string }).text] : [...prev.slice(-(LOG_LINES - 1)), (data as { text: string }).text]);
+      } else if (event === "gap") {
+        // Lines went by between two polls of the log, or a window of one
+        // repeating line hides whether new ones arrived; mark where.
+        const note = (data as { reason?: string }).reason === "repeated" ? repeatNote.current : gapNote.current;
+        setLogs((prev) => [...prev.slice(-(LOG_LINES - 1)), `… ${note}`]);
       } else if (event === "status") {
         refetch();
         loadDetail(id);

@@ -27,7 +27,7 @@ Base URL: `http://<host>:8100`.
 |---|---|
 | `GET /api/nodes` · `GET /api/nodes/{id}` | The registry, with each node's agent facts, currency and `outbound` reading. |
 | `POST /api/nodes` | Add one. The id is minted server-side and is never sent by the client. |
-| `PATCH /api/nodes/{id}` · `DELETE /api/nodes/{id}` | Rename, forget, or set `schedulable` (a boolean; `false` keeps new runs off a node, the taint of a dedicated control node; runs already there are untouched, and 409 when it would leave no schedulable node). |
+| `PATCH /api/nodes/{id}` · `DELETE /api/nodes/{id}` | Rename, forget (the node's identity ends with its row: its certificate no longer opens a session or renews, and a live session is closed), or set `schedulable` (a boolean; `false` keeps new runs off a node, the taint of a dedicated control node; runs already there are untouched, and 409 when it would leave no schedulable node). |
 | `POST /api/nodes/join-tokens` | `{name, ttl_seconds?, preapproved?, sudoers?, helper?}`: a single-use join token and the command that spends it on the node, returned once. `preapproved` needs sign-in on. |
 | `DELETE /api/nodes/join-tokens/{token_id}` | Revoke a token nobody has used. |
 | `POST /api/nodes/{id}/admit` · `POST /api/nodes/{id}/deny` | Approve or refuse a node that joined with a token and is awaiting approval. |

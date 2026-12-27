@@ -540,7 +540,7 @@
     "forget": "Oublier ce nœud",
     "forgetTitle": "Oublier le nœud",
     "forgetConfirm": "Oublier",
-    "forgetBody": "Oublier « {name} » ? Cela abandonne ce que nous savons du nœud. Cela ne touche pas le nœud lui-même — désinstaller un agent et effacer l'identité d'un nœud sont deux actions distinctes.",
+    "forgetBody": "Oublier « {name} » ? Cela abandonne ce que nous savons du nœud et met fin à son identité : son certificat n'ouvre plus de session et ne se renouvelle plus, il doit rejoindre à nouveau pour revenir. L'agent du nœud n'est pas désinstallé.",
     "controlPlane": "Plan de contrôle",
     "none": "Aucun nœud enregistré pour l'instant.",
     "addNote": "L'ajout enregistre le nœud. Y installer l'agent est l'étape suivante, et elle démarre dès que celui-ci est ajouté.",
@@ -2045,5 +2045,14 @@
   "nodeEventSources": {
     "notWatching": "Les erreurs GPU ne sont pas surveillées sur ce nœud.",
     "unknown": "On ne sait pas encore si les erreurs GPU sont surveillées."
+  },
+  "streams": {
+    "logGap": "Des lignes n'ont pas été lues : il en a été écrit plus qu'une lecture n'en contient.",
+    "readingsStale": "Les mesures en direct se sont arrêtées. Ce sont les dernières reçues.",
+    "logRepeated": "Les dernières lignes se répètent : de nouvelles peuvent s'y cacher.",
+    "serverError": "Le flux a signalé : {message}",
+    "lost": "La connexion en direct a été perdue. Dernière mise à jour : {time}.",
+    "reconnecting": "Reconnexion au flux en direct.",
+    "refused": "Le serveur a refusé la connexion en direct."
   }
 }
