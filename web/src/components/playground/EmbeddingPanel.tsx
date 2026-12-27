@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
 import { useI18n } from "@/lib/i18n";
 import { Button, ErrorLine, Field, Textarea } from "@/ui";
 import { formatNumber } from "@/lib/benchmarks";
@@ -11,17 +12,21 @@ export default function EmbeddingPanel({ run }: { run: PlaygroundRun }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [answer, setAnswer] = useState<EmbeddingAnswer | null>(null);
+  const begin = usePlaygroundCalls();
 
   const go = async () => {
+    if (busy) return;
+    const call = begin();
     setBusy(true);
     setError(null);
     try {
-      setAnswer(await embedTexts(run.id, [first.trim(), ...(second.trim() ? [second.trim()] : [])]));
+      setAnswer(await embedTexts(run.id, [first.trim(), ...(second.trim() ? [second.trim()] : [])], call.signal));
     } catch (e) {
+      if (wasAborted(e)) return;
       setAnswer(null);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (!call.signal.aborted) setBusy(false);
     }
   };
 

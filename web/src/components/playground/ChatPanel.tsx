@@ -6,6 +6,8 @@
  */
 
 import { useRef, useState } from "react";
+import AnswerText from "./AnswerText";
+import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
 import { ImagePlus, Send, Square, Trash2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { Button, ErrorLine, Field, Input, Select, Textarea } from "@/ui";
@@ -29,6 +31,7 @@ interface Message {
   thinking?: string;
   figures?: AnswerFigures;
   stopped?: boolean;
+  cutShort?: boolean;
   error?: string;
 }
 
@@ -43,15 +46,30 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
   const [picture, setPicture] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const abort = useRef<AbortController | null>(null);
+  const sending = useRef(false);
+  const begin = usePlaygroundCalls();
+  const [pictureError, setPictureError] = useState(false);
   const pictureInput = useRef<HTMLInputElement>(null);
 
   const patchLast = (change: (m: Message) => Message) =>
     setMessages((all) => all.map((m, i) => (i === all.length - 1 ? change(m) : m)));
 
+  const changed = [system.trim() !== "", maxTokens !== "1024", temperature !== "", thinking !== "default"].filter(Boolean).length;
+
   const send = async () => {
     const text = input.trim();
-    if ((!text && !picture) || busy) return;
-    const attached = picture ? await readDataUrl(picture) : undefined;
+    // A second Enter before the first has started must not send twice.
+    if ((!text && !picture) || busy || sending.current) return;
+    sending.current = true;
+    let attached: string | undefined;
+    try {
+      attached = picture ? await readDataUrl(picture) : undefined;
+    } catch {
+      setPictureError(true);
+      sending.current = false;
+      return;
+    }
+    setPictureError(false);
     const history = [...messages, { role: "user" as const, text, picture: attached }];
     const turns: ChatTurn[] = [
       ...(system.trim() ? [{ role: "system" as const, content: system.trim() }] : []),
@@ -66,14 +84,15 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
     setPicture(null);
     if (pictureInput.current) pictureInput.current.value = "";
     setBusy(true);
-    const controller = new AbortController();
+    const controller = begin();
     abort.current = controller;
     const started = performance.now();
     let first: number | null = null;
     let usage: ChatUsage | null = null;
     let stopped = false;
+    let complete = false;
     try {
-      await streamChat(
+      ({ complete } = await streamChat(
         run.id,
         turns,
         {
@@ -91,50 +110,71 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
           }));
         },
         controller.signal,
-      );
+      ));
     } catch (e) {
-      if ((e as { name?: string }).name === "AbortError") stopped = true;
+      if (wasAborted(e)) stopped = true;
       else patchLast((m) => ({ ...m, error: e instanceof Error ? e.message : String(e) }));
     }
-    patchLast((m) => ({ ...m, stopped, figures: m.error ? undefined : answerFigures(started, first, performance.now(), usage) }));
+    // The page is gone, or the conversation was cleared: nothing to finish.
+    if (abort.current !== controller) return;
+    patchLast((m) => ({
+      ...m,
+      stopped,
+      cutShort: !stopped && !m.error && !complete,
+      figures: m.error ? undefined : answerFigures(started, first, performance.now(), usage),
+    }));
     setBusy(false);
+    sending.current = false;
     abort.current = null;
   };
 
   const clear = () => {
     abort.current?.abort();
+    abort.current = null;
+    sending.current = false;
+    setBusy(false);
     setMessages([]);
   };
 
   return (
     <div className="space-y-4" data-testid="chat-panel">
+      <details className="rounded-md border border-line" data-testid="chat-options">
+        <summary className="cursor-pointer px-3 py-2 text-[13px]">
+          {t("playground.chat.options")}
+          {changed > 0 && <span className="ml-2 text-muted">{t("playground.chat.optionsChanged", { count: changed })}</span>}
+        </summary>
+        <div className="border-t border-line p-3">
       <div className="grid gap-3 min-[600px]:grid-cols-[2fr_1fr_1fr_1fr]">
-        <Field label={t("playground.chat.system")}>
-          {(p) => <Input {...p} value={system} onChange={(e) => setSystem(e.target.value)} />}
-        </Field>
-        <Field label={t("playground.chat.maxTokens")}>
-          {(p) => <Input {...p} type="number" min={1} max={8192} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />}
-        </Field>
-        <Field label={t("playground.chat.temperature")}>
-          {(p) => (
-            <Input {...p} type="number" min={0} max={2} step={0.1} placeholder={t("playground.chat.modelDefault")} value={temperature} onChange={(e) => setTemperature(e.target.value)} />
-          )}
-        </Field>
-        <Field label={t("playground.chat.thinking")} hint={t("playground.chat.thinkingHint")}>
-          {(p) => (
-            <Select {...p} className="py-0!" value={thinking} onChange={(e) => setThinking(e.target.value)}>
-              <option value="default">{t("playground.chat.modelDefault")}</option>
-              <option value="off">{t("playground.chat.thinkingOff")}</option>
-            </Select>
-          )}
-        </Field>
-      </div>
+          <Field label={t("playground.chat.system")}>
+            {(p) => <Input {...p} value={system} onChange={(e) => setSystem(e.target.value)} />}
+          </Field>
+          <Field label={t("playground.chat.maxTokens")}>
+            {(p) => <Input {...p} type="number" min={1} max={8192} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />}
+          </Field>
+          <Field label={t("playground.chat.temperature")}>
+            {(p) => (
+              <Input {...p} type="number" min={0} max={2} step={0.1} placeholder={t("playground.chat.modelDefault")} value={temperature} onChange={(e) => setTemperature(e.target.value)} />
+            )}
+          </Field>
+          <Field label={t("playground.chat.thinking")} hint={t("playground.chat.thinkingHint")}>
+            {(p) => (
+              <Select {...p} className="py-0!" value={thinking} onChange={(e) => setThinking(e.target.value)}>
+                <option value="default">{t("playground.chat.modelDefault")}</option>
+                <option value="off">{t("playground.chat.thinkingOff")}</option>
+              </Select>
+            )}
+          </Field>
+        </div>
 
-      <ol className="space-y-3" aria-label={t("playground.chat.conversation")} data-testid="chat-log">
+        </div>
+      </details>
+
+      <ol className="space-y-3" aria-label={t("playground.chat.conversation")} aria-busy={busy} data-testid="chat-log">
         {messages.map((m, i) => (
           <li
             key={i}
             data-role={m.role}
+            aria-live={m.role === "assistant" && i === messages.length - 1 && !busy ? "polite" : "off"}
             className={cn("max-w-[46rem] rounded-md border border-line p-3 text-[14px]", m.role === "user" ? "ml-auto bg-bg2" : "bg-surface")}
           >
             {m.picture && <p className="mb-1 text-[12.5px] text-muted">{t("playground.chat.pictureSent")}</p>}
@@ -144,9 +184,10 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
                 <p className="mt-1 whitespace-pre-wrap break-words">{m.thinking}</p>
               </details>
             )}
-            <p className="whitespace-pre-wrap break-words">{m.text}</p>
+            {m.role === "assistant" ? <AnswerText text={m.text} /> : <p className="whitespace-pre-wrap break-words">{m.text}</p>}
             {m.error && <ErrorLine>{m.error}</ErrorLine>}
             {m.stopped && <p className="mt-1 text-[12.5px] text-muted">{t("playground.chat.stopped")}</p>}
+            {m.cutShort && <p className="mt-1 text-[12.5px] text-warn">{t("playground.chat.cutShort")}</p>}
             {m.figures && <Figures figures={m.figures} />}
           </li>
         ))}
@@ -190,6 +231,7 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
             onChange={(e) => setPicture(e.target.files?.[0] ?? null)}
           />
         </div>
+        {pictureError && <ErrorLine>{t("playground.fileUnreadable")}</ErrorLine>}
         <p className="text-[12.5px] text-muted">{t("playground.chat.keys")}</p>
       </div>
     </div>

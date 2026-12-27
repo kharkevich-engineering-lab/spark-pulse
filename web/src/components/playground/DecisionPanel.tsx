@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
 import { Plus, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { Button, ErrorLine, Field, IconButton, Input, Select, Textarea } from "@/ui";
@@ -23,10 +24,13 @@ export default function DecisionPanel({ run }: { run: PlaygroundRun }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [answer, setAnswer] = useState<DecisionAnswer | null>(null);
+  const begin = usePlaygroundCalls();
 
   const patch = (i: number, change: Partial<Row>) => setRows((all) => all.map((r, k) => (k === i ? { ...r, ...change } : r)));
 
   const go = async () => {
+    if (busy) return;
+    const call = begin();
     setBusy(true);
     setError(null);
     try {
@@ -37,18 +41,19 @@ export default function DecisionPanel({ run }: { run: PlaygroundRun }) {
           text: r.text.trim(),
           options: r.type === "yes_no" ? [] : r.options.split(",").map((o) => o.trim()).filter(Boolean),
         }));
-      setAnswer(await askDecision(run.id, state.trim(), questions));
+      setAnswer(await askDecision(run.id, state.trim(), questions, call.signal));
     } catch (e) {
+      if (wasAborted(e)) return;
       setAnswer(null);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (!call.signal.aborted) setBusy(false);
     }
   };
 
   return (
     <div className="space-y-4" data-testid="decision-panel">
-      <Field label={t("playground.decision.state")}>
+      <Field label={t("playground.decision.state")} hint={t("playground.decision.stateHint")}>
         {(p) => <Textarea {...p} rows={3} value={state} onChange={(e) => setState(e.target.value)} />}
       </Field>
       <div className="space-y-2">

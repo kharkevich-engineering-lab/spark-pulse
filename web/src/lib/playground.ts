@@ -28,6 +28,10 @@ export interface CheckResult {
   verdict: Verdict;
   /** Which way an answer looked wrong (`empty_text`, `zero_vector`, …). */
   reason: string | null;
+  /** A thing worth saying about a good answer: `only_thought`, `cut_short`, `cloned_sample`. */
+  note: string | null;
+  /** What came back, to say beside the time: dimensions, width and height, seconds of sound, … */
+  came_back: { characters?: number; dimensions?: number; width?: number; height?: number; audio_seconds?: number; answers?: number; words?: number };
   /** The engine's own words when it failed. */
   error: string | null;
   first_token_seconds: number | null;
@@ -63,6 +67,10 @@ export interface ChatDelta {
   thinking?: string;
   content?: string;
   usage?: ChatUsage;
+  /** An error event inside the stream: the engine's words. */
+  error?: string;
+  /** The stream said it was finished (a finish reason, or the end marker). */
+  finished?: boolean;
 }
 
 export interface EmbeddingAnswer {
@@ -111,39 +119,56 @@ export interface TranscriptionAnswer {
   seconds: number;
 }
 
+export interface SseParser {
+  push(chunk: string): ChatDelta[];
+  /** The last frame, when the stream ended without a newline after it. */
+  flush(): ChatDelta[];
+}
+
 /** Parse the server-sent events of a chat stream into steps. Tolerates a
  *  chunk that ends mid-line, a comment line and a line that is not JSON. */
-export function createSseParser(): (chunk: string) => ChatDelta[] {
+export function createSseParser(): SseParser {
   let buffer = "";
-  return (chunk) => {
-    buffer += chunk;
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
-    const out: ChatDelta[] = [];
-    for (const raw of lines) {
-      const line = raw.trim();
-      if (!line.startsWith("data:")) continue;
-      const data = line.slice(5).trim();
-      if (!data || data === "[DONE]") continue;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(data);
-      } catch {
-        continue;
-      }
-      const event = parsed as {
-        choices?: { delta?: { content?: string; reasoning_content?: string; reasoning?: string } }[];
-        usage?: ChatUsage;
-      };
-      const delta = event.choices?.[0]?.delta;
-      const step: ChatDelta = {};
-      const thinking = delta?.reasoning_content || delta?.reasoning;
-      if (thinking) step.thinking = thinking;
-      if (delta?.content) step.content = delta.content;
-      if (event.usage) step.usage = event.usage;
-      if (step.thinking || step.content || step.usage) out.push(step);
+  const line = (raw: string): ChatDelta | null => {
+    const text = raw.trim();
+    if (!text.startsWith("data:")) return null;
+    const data = text.slice(5).trim();
+    if (!data) return null;
+    if (data === "[DONE]") return { finished: true };
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(data);
+    } catch {
+      return null;
     }
-    return out;
+    const event = parsed as {
+      choices?: { delta?: { content?: string; reasoning_content?: string; reasoning?: string }; finish_reason?: string | null }[];
+      usage?: ChatUsage;
+      error?: { message?: string } | string;
+    };
+    const step: ChatDelta = {};
+    if (event.error) step.error = typeof event.error === "string" ? event.error : (event.error.message ?? "error");
+    const delta = event.choices?.[0]?.delta;
+    const thinking = delta?.reasoning_content || delta?.reasoning;
+    if (thinking) step.thinking = thinking;
+    if (delta?.content) step.content = delta.content;
+    if (event.usage) step.usage = event.usage;
+    if (event.choices?.[0]?.finish_reason) step.finished = true;
+    return Object.keys(step).length ? step : null;
+  };
+  return {
+    push(chunk) {
+      buffer += chunk;
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      return lines.map(line).filter((d): d is ChatDelta => d !== null);
+    },
+    flush() {
+      const rest = buffer;
+      buffer = "";
+      const step = rest ? line(rest) : null;
+      return step ? [step] : [];
+    },
   };
 }
 
@@ -192,41 +217,54 @@ export const fetchPlaygroundRuns = async (signal?: AbortSignal): Promise<Playgro
 
 export const checkModel = (id: string, signal?: AbortSignal) => post<CheckResult>(`${base(id)}/check`, {}, signal);
 
-export const embedTexts = (id: string, texts: string[]) => post<EmbeddingAnswer>(`${base(id)}/embeddings`, { texts });
+export const embedTexts = (id: string, texts: string[], signal?: AbortSignal) => post<EmbeddingAnswer>(`${base(id)}/embeddings`, { texts }, signal);
 
-export const askDecision = (id: string, state: string, questions: DecisionQuestion[]) =>
-  post<DecisionAnswer>(`${base(id)}/decision`, { state, questions });
+export const askDecision = (id: string, state: string, questions: DecisionQuestion[], signal?: AbortSignal) =>
+  post<DecisionAnswer>(`${base(id)}/decision`, { state, questions }, signal);
 
-export const makeImage = (id: string, body: { prompt: string; size?: string; steps?: number; seed?: number }) =>
-  post<ImageAnswer>(`${base(id)}/image`, body);
+export const makeImage = (id: string, body: { prompt: string; size?: string; steps?: number; seed?: number }, signal?: AbortSignal) =>
+  post<ImageAnswer>(`${base(id)}/image`, body, signal);
 
-export const fetchVoices = async (id: string): Promise<string[]> => {
-  const res = await fetch(`${base(id)}/voices`, { credentials: "include" });
+export const fetchVoices = async (id: string, signal?: AbortSignal): Promise<string[]> => {
+  const res = await fetch(`${base(id)}/voices`, { credentials: "include", signal });
   if (!res.ok) throw await failure(res);
   return ((await res.json()) as { voices: string[] }).voices;
 };
 
-export const speak = (id: string, text: string, voice?: string) =>
-  post<SpeechAnswer>(`${base(id)}/speech`, { text, voice: voice || null });
+/** What a model that only copies a voice needs: a recording and what is said in
+ *  it, or the recording the server ships. */
+export interface VoiceToCopy {
+  ref_audio?: string;
+  ref_text?: string;
+  sample?: boolean;
+}
 
-export async function transcribe(id: string, file: Blob, name: string, language?: string): Promise<TranscriptionAnswer> {
+export const speak = (id: string, text: string, voice?: string, copy?: VoiceToCopy, signal?: AbortSignal) =>
+  post<SpeechAnswer>(`${base(id)}/speech`, { text, voice: voice || null, ...copy }, signal);
+
+/** Whether a refusal is a speech model asking for a voice to copy. */
+export const asksForAVoiceToCopy = (message: string): boolean => /task_type|ref_audio/.test(message);
+
+export async function transcribe(id: string, file: Blob, name: string, language?: string, signal?: AbortSignal): Promise<TranscriptionAnswer> {
   const form = new FormData();
   form.append("file", file, name);
   if (language) form.append("language", language);
-  const res = await fetch(`${base(id)}/transcription`, { method: "POST", credentials: "include", body: form });
+  const res = await fetch(`${base(id)}/transcription`, { method: "POST", credentials: "include", body: form, signal });
   if (!res.ok) throw await failure(res);
   return (await res.json()) as TranscriptionAnswer;
 }
 
 /** Stream a chat answer. `onDelta` is called as it arrives; aborting `signal`
- *  closes the connection, and the server closes the engine's, which stops it. */
+ *  closes the connection, and the server closes the engine's, which stops it.
+ *  Resolves with whether the stream said it was finished: one that just ends is
+ *  cut short. An error event inside the stream throws with the engine's words. */
 export async function streamChat(
   id: string,
   turns: ChatTurn[],
   settings: ChatSettings,
   onDelta: (delta: ChatDelta) => void,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<{ complete: boolean }> {
   const res = await fetch(`${base(id)}/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -241,12 +279,23 @@ export async function streamChat(
   if (!res.ok || !res.body) throw await failure(res);
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
-  const parse = createSseParser();
+  const parser = createSseParser();
+  let complete = false;
+  const hand = (steps: ChatDelta[]) => {
+    for (const step of steps) {
+      if (step.error) throw new Error(step.error);
+      if (step.finished) complete = true;
+      onDelta(step);
+    }
+  };
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
-    for (const step of parse(decoder.decode(value, { stream: true }))) onDelta(step);
+    hand(parser.push(decoder.decode(value, { stream: true })));
   }
+  hand(parser.push(decoder.decode()));
+  hand(parser.flush());
+  return { complete };
 }
 
 /** The figures under an answer, from what the page itself saw. A figure it did

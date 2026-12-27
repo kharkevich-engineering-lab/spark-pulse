@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
 import { Copy, Mic, Square } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { duration } from "@/lib/playground";
@@ -16,28 +17,50 @@ export default function TranscriptionPanel({ run }: { run: PlaygroundRun }) {
   const [copied, setCopied] = useState(false);
   const recorder = useRef<MediaRecorder | null>(null);
   const blocker = microphoneBlocker();
+  const begin = usePlaygroundCalls();
+  const tracks = useRef<MediaStreamTrack[]>([]);
+
+  // Leaving the page, or choosing another run, lets go of the microphone.
+  useEffect(
+    () => () => {
+      const rec = recorder.current;
+      if (rec) {
+        rec.ondataavailable = null;
+        rec.onstop = null;
+        if (rec.state !== "inactive") rec.stop();
+      }
+      tracks.current.forEach((track) => track.stop());
+      tracks.current = [];
+    },
+    [],
+  );
 
   const send = async (blob: Blob, name: string) => {
+    if (busy) return;
+    const call = begin();
     setBusy(true);
     setError(null);
     try {
-      setAnswer(await transcribe(run.id, blob, name, language.trim() || undefined));
+      setAnswer(await transcribe(run.id, blob, name, language.trim() || undefined, call.signal));
     } catch (e) {
+      if (wasAborted(e)) return;
       setAnswer(null);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (!call.signal.aborted) setBusy(false);
     }
   };
 
   const record = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      tracks.current = stream.getTracks();
       const chunks: Blob[] = [];
       const rec = new MediaRecorder(stream);
       rec.ondataavailable = (e) => chunks.push(e.data);
       rec.onstop = () => {
         stream.getTracks().forEach((track) => track.stop());
+        tracks.current = [];
         setRecording(false);
         void send(new Blob(chunks, { type: rec.mimeType || "audio/webm" }), "recording.webm");
       };

@@ -46,6 +46,8 @@ const verdict = (over: Partial<CheckResult> = {}): CheckResult => ({
   kind: "chat",
   verdict: "works",
   reason: null,
+  note: null,
+  came_back: {},
   error: null,
   first_token_seconds: 0.25,
   total_seconds: 1.5,
@@ -155,6 +157,7 @@ describe("chat", () => {
       onDelta({ content: "Hel" });
       onDelta({ content: "lo" });
       onDelta({ usage: { prompt_tokens: 3, completion_tokens: 9 } });
+      return { complete: true };
     });
     const box = await chat();
     await userEvent.type(box, "hi{Shift>}{Enter}{/Shift}there");
@@ -171,7 +174,7 @@ describe("chat", () => {
   });
 
   it("sends the system prompt, the limits and thinking off", async () => {
-    vi.mocked(api.streamChat).mockResolvedValue(undefined);
+    vi.mocked(api.streamChat).mockResolvedValue({ complete: true });
     const box = await chat();
     await userEvent.type(screen.getByLabelText("System prompt"), "Be brief");
     fireEvent.change(screen.getByLabelText("Max tokens"), { target: { value: "99999" } });
@@ -187,6 +190,7 @@ describe("chat", () => {
   it("draws a model's markup as text, never as elements", async () => {
     vi.mocked(api.streamChat).mockImplementation(async (_i, _t, _s, onDelta) => {
       onDelta({ content: '<img src="http://evil.example/x.png" onerror="alert(1)"><b>bold</b>' });
+      return { complete: true };
     });
     const box = await chat();
     await userEvent.type(box, "x{Enter}");
@@ -220,7 +224,7 @@ describe("chat", () => {
   });
 
   it("attaches a picture as a data URL and says one was sent", async () => {
-    vi.mocked(api.streamChat).mockResolvedValue(undefined);
+    vi.mocked(api.streamChat).mockResolvedValue({ complete: true });
     await chat();
     const file = new File(["x"], "cat.png", { type: "image/png" });
     await userEvent.upload(screen.getByTestId("chat-picture"), file);
@@ -233,6 +237,127 @@ describe("chat", () => {
   });
 });
 
+describe("leaving, and what the screen says", () => {
+  it("ends a check still on its way when another run is chosen, and drops its late verdict", async () => {
+    let signal: AbortSignal | undefined;
+    vi.mocked(api.checkModel).mockImplementation(
+      (_id, s) =>
+        new Promise((_, reject) => {
+          signal = s;
+          s?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
+        }),
+    );
+    show([run(), run({ id: "r2", model: "org/emb", kind: "embedding" })]);
+    await userEvent.click(await screen.findByRole("button", { name: "Check this model" }));
+    await userEvent.selectOptions(screen.getByTestId("playground-run"), "r2");
+    expect(signal?.aborted).toBe(true);
+    expect(screen.queryByTestId("check-verdict")).toBeNull();
+    expect(screen.queryByText(/aborted/)).toBeNull();
+  });
+
+  it("ends a panel's call when the page is left", async () => {
+    let signal: AbortSignal | undefined;
+    vi.mocked(api.embedTexts).mockImplementation((_i, _t, s) => {
+      signal = s;
+      return new Promise(() => {});
+    });
+    const { unmount } = show([run({ kind: "embedding" })]);
+    await userEvent.type(await screen.findByLabelText("Text"), "a");
+    await userEvent.click(screen.getByRole("button", { name: "Embed" }));
+    unmount();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it("keeps the options behind one fold and says how many differ", async () => {
+    show([run()]);
+    const fold = (await screen.findByTestId("chat-options")) as HTMLDetailsElement;
+    expect(fold.open).toBe(false);
+    expect(fold).not.toHaveTextContent("changed");
+    fireEvent.change(screen.getByLabelText("Temperature"), { target: { value: "0.3" } });
+    await userEvent.type(screen.getByLabelText("System prompt"), "x");
+    expect(fold).toHaveTextContent("2 changed");
+  });
+
+  it("says Situation on the decision form", async () => {
+    show([run({ kind: "decision" })]);
+    expect(await screen.findByLabelText("Situation")).toBeInTheDocument();
+  });
+
+  it("tells what came back beside the time, and the note on a good answer", async () => {
+    vi.mocked(api.checkModel).mockResolvedValue(
+      verdict({ kind: "image", note: "only_thought", came_back: { width: 512, height: 512 } }),
+    );
+    show([run()]);
+    await userEvent.click(await screen.findByRole("button", { name: "Check this model" }));
+    const box = await screen.findByTestId("check-verdict");
+    expect(box).toHaveTextContent("512×512 picture");
+    expect(box).toHaveTextContent("It only thought");
+  });
+
+  it("draws fenced code in a block with Copy and keeps line breaks", async () => {
+    const write = vi.fn(() => Promise.resolve());
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: write } });
+    vi.mocked(api.streamChat).mockImplementation(async (_i, _t, _s, onDelta) => {
+      onDelta({ content: "one\ntwo\n```js\nlet a = 1;\n```" });
+      return { complete: true };
+    });
+    show([run()]);
+    await userEvent.type(await screen.findByLabelText("Message"), "x{Enter}");
+    const code = await screen.findByTestId("answer-code");
+    expect(code.querySelector("pre")).toHaveTextContent("let a = 1;");
+    await userEvent.click(code.querySelector("button") as HTMLElement);
+    await waitFor(() => expect(write).toHaveBeenCalledWith("let a = 1;"));
+    vi.unstubAllGlobals();
+  });
+
+  it("shows a stream that ended without its marker as cut short, and an error event as an error", async () => {
+    vi.mocked(api.streamChat).mockResolvedValueOnce({ complete: false });
+    show([run()]);
+    const box = await screen.findByLabelText("Message");
+    await userEvent.type(box, "x{Enter}");
+    expect(await screen.findByText(/Cut short/)).toBeInTheDocument();
+    vi.mocked(api.streamChat).mockRejectedValueOnce(new Error("CUDA error"));
+    await userEvent.type(box, "y{Enter}");
+    expect(await screen.findByText("CUDA error")).toBeInTheDocument();
+  });
+
+  it("does not send twice on a double Enter, and says a picture that cannot be read", async () => {
+    let release: (v: { complete: boolean }) => void = () => {};
+    vi.mocked(api.streamChat).mockImplementation(() => new Promise((r) => (release = r)));
+    show([run()]);
+    const box = await screen.findByLabelText("Message");
+    await userEvent.type(box, "x");
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(api.streamChat).toHaveBeenCalledTimes(1));
+    release({ complete: true });
+    const reader = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (this: FileReader) {
+      this.onerror?.(new ProgressEvent("error") as ProgressEvent<FileReader>);
+    });
+    await userEvent.upload(screen.getByTestId("chat-picture"), new File(["x"], "c.png", { type: "image/png" }));
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText("That file could not be read.")).toBeInTheDocument();
+    reader.mockRestore();
+  });
+
+  it("speech: a model that only copies a voice is offered a recording or the sample", async () => {
+    vi.mocked(api.fetchVoices).mockResolvedValue([]);
+    vi.mocked(api.speak)
+      .mockRejectedValueOnce(new Error("400 Base checkpoint needs task_type"))
+      .mockResolvedValue({ seconds: 0.4, bytes: 9, decodable: false, audio_seconds: null, sample_rate: null, silent: false, audio_base64: "" });
+    show([run({ kind: "speech" })]);
+    await userEvent.type(await screen.findByLabelText("Text to speak"), "hello");
+    await userEvent.click(screen.getByRole("button", { name: "Speak" }));
+    const box = await screen.findByTestId("speech-clone");
+    await userEvent.click(screen.getByRole("button", { name: "Use the bundled sample" }));
+    await waitFor(() => expect(vi.mocked(api.speak).mock.calls[1][3]).toEqual({ sample: true }));
+    await userEvent.upload(screen.getByLabelText("Recording"), new File(["x"], "v.wav", { type: "audio/wav" }));
+    await userEvent.type(screen.getByLabelText("What the recording says"), "hi there");
+    await userEvent.click(box.querySelectorAll("button")[0] as HTMLElement);
+    await waitFor(() => expect(vi.mocked(api.speak).mock.calls[2][3]).toMatchObject({ ref_text: "hi there" }));
+  });
+});
+
 describe("the other kinds", () => {
   it("embedding: dimensions, and how alike two texts are", async () => {
     vi.mocked(api.embedTexts).mockResolvedValue({ dimensions: 384, tokens: 7, norms: [1, 1], preview: [[0.1, 0.2]], similarity: 0.8312, seconds: 0.004 });
@@ -241,7 +366,7 @@ describe("the other kinds", () => {
     await userEvent.type(screen.getByLabelText("Second text"), "a kitten");
     await userEvent.click(screen.getByRole("button", { name: "Embed" }));
     expect(await screen.findByTestId("embedding-similarity")).toHaveTextContent("0.83");
-    expect(api.embedTexts).toHaveBeenCalledWith("r1", ["a cat", "a kitten"]);
+    expect(api.embedTexts).toHaveBeenCalledWith("r1", ["a cat", "a kitten"], expect.any(AbortSignal));
     expect(screen.getByTestId("embedding-answer")).toHaveTextContent("4 ms");
   });
 
@@ -323,7 +448,7 @@ describe("the other kinds", () => {
     const answer = await screen.findByTestId("speech-answer");
     expect(answer.querySelector("audio")).not.toBeNull();
     expect(answer).toHaveTextContent("1.5 s of sound");
-    expect(api.speak).toHaveBeenCalledWith("r1", "hello", "ember");
+    expect(api.speak).toHaveBeenCalledWith("r1", "hello", "ember", undefined, expect.any(AbortSignal));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(api.saveBlob).toHaveBeenCalled();
     vi.unstubAllGlobals();

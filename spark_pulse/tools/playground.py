@@ -16,6 +16,7 @@ simulated engine (`mock/playground_engine.py`) that answers like the real ones.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import math
@@ -58,10 +59,12 @@ MAX_IN_FLIGHT = 8
 class PlaygroundError(Exception):
     """A refusal with the status to answer and the words for it."""
 
-    def __init__(self, status: int, detail: str) -> None:
+    def __init__(self, status: int, detail: str, upstream: int | None = None) -> None:
         super().__init__(detail)
         self.status = status
         self.detail = detail
+        #: The status the engine itself answered, when it did.
+        self.upstream = upstream
 
 
 @dataclass(frozen=True)
@@ -117,20 +120,6 @@ def list_runs() -> list[dict[str, Any]]:
     return out
 
 
-def _engine_key(record: dict) -> str:
-    """The key the engine asks for, when the run's own settings carry one.
-
-    Read from the run's environment on the server, added to the request here and
-    never sent to the browser.
-    """
-    env = record.get("env") or (record.get("params") or {}).get("env") or {}
-    if isinstance(env, dict):
-        for name in ("VLLM_API_KEY", "OPENAI_API_KEY", "API_KEY"):
-            if env.get(name):
-                return str(env[name])
-    return ""
-
-
 def resolve(run_id: str, *, kind: str | None = None) -> Target:
     """The run to talk to, or the refusal that says why not.
 
@@ -159,22 +148,38 @@ def resolve(run_id: str, *, kind: str | None = None) -> Target:
         raise PlaygroundError(
             409, f"run {run_id} is not ready yet: wait until it is running"
         )
-    port = int(record.get("port") or 8000)
+    try:
+        port = int(record.get("port") or 8000)
+    except (TypeError, ValueError):
+        port = 0
+    if not 1 <= port <= 65535:
+        raise PlaygroundError(409, f"run {run_id} has no usable port to talk to")
     host = tools.readiness.api_host_of(record)
-    key = _engine_key(record)
     model = str(record.get("served_model") or record.get("model") or "").strip()
     return Target(
         run_id=run_id,
         kind=served,
         base_url=f"http://{host}:{port}/v1",
         model=model,
-        headers={"Authorization": f"Bearer {key}"} if key else {},
+        headers={},
         engine=str(record.get("engine") or ""),
         name=str(record.get("name") or ""),
     )
 
 
 # ── Transport ────────────────────────────────────────────────────────────────
+
+#: Most bytes read from an engine's answer, by what it is. Applied while reading,
+#: before anything is decoded.
+CAPS = {
+    "json": 8 * 1024 * 1024,
+    "small": 1024 * 1024,
+    "media": MAX_ANSWER_BYTES,
+    "error": 64 * 1024,
+}
+
+#: A chat stream ends, with an error event, past this many bytes or seconds.
+MAX_STREAM_BYTES = 16 * 1024 * 1024
 
 
 def _client(timeout: float) -> httpx.AsyncClient:
@@ -192,9 +197,22 @@ def _client(timeout: float) -> httpx.AsyncClient:
     )
 
 
+def _scrub(text: str) -> str:
+    """An engine's words with any credential-looking flag or value hidden."""
+    from spark_pulse.tools import redaction  # noqa: PLC0415
+
+    return redaction.redact_flags(text)
+
+
 def _engine_words(response: httpx.Response, body: bytes) -> str:
-    """What the engine said was wrong, in its own words, kept short."""
-    text = body.decode("utf-8", "replace").strip()
+    """What the engine said was wrong, in its own words, kept short and scrubbed."""
+    code = response.status_code
+    if code in (401, 403):
+        return (
+            f"{code} this run asks for an API key, which the Playground does not "
+            "hold: it sends none"
+        )
+    text = body[: CAPS["error"]].decode("utf-8", "replace").strip()
     try:
         parsed = json.loads(text)
         found = parsed.get("error", parsed) if isinstance(parsed, dict) else parsed
@@ -203,12 +221,51 @@ def _engine_words(response: httpx.Response, body: bytes) -> str:
         text = found if isinstance(found, str) else json.dumps(found)
     except ValueError:
         pass
-    return f"{response.status_code} {text[:600]}".strip()
+    return _scrub(f"{code} {text[:600]}".strip())
+
+
+def _identity(response: httpx.Response) -> None:
+    """Refuse an answer that is encoded: it was not asked for, and could grow
+    past any cap once decoded."""
+    encoding = response.headers.get("content-encoding", "").strip().lower()
+    if encoding and encoding != "identity":
+        raise PlaygroundError(
+            502, f"the engine answered with an encoded body ({encoding[:40]})"
+        )
+
+
+async def _read_capped(response: httpx.Response, cap: int) -> bytes:
+    """The body, read raw and stopped at ``cap`` bytes."""
+    _identity(response)
+    declared = response.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > cap:
+        raise PlaygroundError(
+            502, "the engine's answer is larger than the page will take"
+        )
+    out = bytearray()
+    try:
+        async for chunk in response.aiter_raw():
+            out += chunk
+            if len(out) > cap:
+                raise PlaygroundError(
+                    502, "the engine's answer is larger than the page will take"
+                )
+    except httpx.StreamConsumed:
+        # A response already held whole (a transport that answers from memory).
+        out = bytearray(response.content)
+        if len(out) > cap:
+            raise PlaygroundError(
+                502, "the engine's answer is larger than the page will take"
+            ) from None
+    return bytes(out)
 
 
 class Upstream:
     """An open streamed answer. Closing it closes the engine's connection, which
-    is what makes the engine stop generating."""
+    is what makes the engine stop generating.
+
+    The stream is bounded: past ``MAX_STREAM_BYTES`` or ``TIMEOUTS["chat"]``
+    seconds in all it ends with an error event the page shows as such."""
 
     def __init__(self, client: httpx.AsyncClient, response: httpx.Response) -> None:
         self._client = client
@@ -216,9 +273,22 @@ class Upstream:
         self.closed = False
 
     async def chunks(self) -> AsyncIterator[bytes]:
+        started = time.monotonic()
+        total = 0
         try:
             async for chunk in self._response.aiter_raw():
+                total += len(chunk)
+                if total > MAX_STREAM_BYTES or (
+                    time.monotonic() - started > TIMEOUTS["chat"]
+                ):
+                    yield _error_event("the answer was cut off: it ran past its limit")
+                    return
                 yield chunk
+        except httpx.StreamConsumed:
+            # An answer already held whole (a transport that answers from memory).
+            yield self._response.content[:MAX_STREAM_BYTES]
+        except httpx.HTTPError as exc:
+            yield _error_event(f"the engine's stream broke: {type(exc).__name__}")
         finally:
             await self.aclose()
 
@@ -232,6 +302,10 @@ class Upstream:
             await self._client.aclose()
 
 
+def _error_event(message: str) -> bytes:
+    return b"data: " + json.dumps({"error": {"message": message}}).encode() + b"\n\n"
+
+
 async def _send(
     target: Target,
     method: str,
@@ -241,44 +315,84 @@ async def _send(
     stream: bool = False,
     **kwargs: Any,
 ) -> tuple[httpx.AsyncClient, httpx.Response]:
+    """Send one request. Whatever happens (an engine's refusal, a cancel because
+    the browser left), the connection is closed; a refusal is a PlaygroundError
+    that carries the engine's status."""
     client = _client(timeout)
+    response = None
     try:
         request = client.build_request(
             method,
             f"{target.base_url}{path}",
-            headers=target.headers,
+            headers={"Accept-Encoding": "identity", **target.headers},
             **kwargs,
         )
-        response = await client.send(request, stream=stream)
-    except httpx.HTTPError as exc:
-        await client.aclose()
-        raise PlaygroundError(
-            502, f"the engine did not answer: {type(exc).__name__}: {exc}"[:400]
-        ) from exc
-    if response.status_code >= 300:
         try:
-            body = await response.aread()
+            response = await client.send(request, stream=True)
+        except httpx.HTTPError as exc:
+            raise PlaygroundError(
+                502, f"the engine did not answer: {type(exc).__name__}"[:400]
+            ) from exc
+        if response.status_code >= 300:
+            try:
+                body = await _read_capped(response, CAPS["error"])
+            except PlaygroundError:
+                body = b""
+            raise PlaygroundError(
+                502, _engine_words(response, body), upstream=response.status_code
+            )
+        return client, response
+    except BaseException:
+        if response is not None:
+            await response.aclose()
+        await client.aclose()
+        raise
+
+
+async def _body(
+    target: Target,
+    method: str,
+    path: str,
+    *,
+    timeout: float,
+    cap: int,
+    **kwargs: Any,
+) -> bytes:
+    """One non-streamed exchange: the whole answer, bounded in bytes and time."""
+
+    async def go() -> bytes:
+        client, response = await _send(target, method, path, timeout=timeout, **kwargs)
+        try:
+            return await _read_capped(response, cap)
         finally:
             await response.aclose()
             await client.aclose()
-        raise PlaygroundError(502, _engine_words(response, body))
-    return client, response
 
-
-async def _json(target: Target, path: str, body: dict, timeout: float) -> Any:
-    client, response = await _send(target, "POST", path, timeout=timeout, json=body)
     try:
-        return response.json()
+        return await asyncio.wait_for(go(), timeout)
+    except asyncio.TimeoutError as exc:
+        raise PlaygroundError(
+            502, f"the engine did not answer within {int(timeout)} seconds"
+        ) from exc
+
+
+async def _json(
+    target: Target, path: str, body: dict, timeout: float, cap: int = CAPS["json"]
+) -> Any:
+    raw = await _body(target, "POST", path, timeout=timeout, cap=cap, json=body)
+    try:
+        return await asyncio.to_thread(json.loads, raw)
     except ValueError as exc:
         raise PlaygroundError(
             502, "the engine answered something that is not JSON"
         ) from exc
-    finally:
-        await response.aclose()
-        await client.aclose()
 
 
 # ── Chat ─────────────────────────────────────────────────────────────────────
+
+#: Fields an engine may refuse as unknown on a streamed chat (SGLang is known
+#: to). A 400 with them present is retried once without.
+OPTIONAL_CHAT_FIELDS = ("stream_options", "chat_template_kwargs")
 
 
 def chat_body(
@@ -303,8 +417,7 @@ def chat_body(
     return body
 
 
-async def open_chat(target: Target, body: dict) -> Upstream:
-    """Start a chat answer; the stream goes to the caller untouched."""
+async def _open_chat(target: Target, body: dict) -> Upstream:
     client, response = await _send(
         target,
         "POST",
@@ -313,24 +426,84 @@ async def open_chat(target: Target, body: dict) -> Upstream:
         stream=True,
         json=body,
     )
+    try:
+        _identity(response)
+    except BaseException:
+        await response.aclose()
+        await client.aclose()
+        raise
     return Upstream(client, response)
 
 
-def _sse_events(text: str) -> list[dict]:
-    events = []
-    for line in text.splitlines():
-        if not line.startswith("data:"):
-            continue
-        data = line[5:].strip()
-        if not data or data == "[DONE]":
-            continue
+async def open_chat(target: Target, body: dict) -> Upstream:
+    """Start a chat answer; the stream goes to the caller as it arrives.
+
+    An engine that answers 400 to the optional streaming fields is asked once
+    more without them; what the second answer says is what is reported.
+    """
+    try:
+        return await _open_chat(target, body)
+    except PlaygroundError as exc:
+        if exc.upstream == 400 and any(k in body for k in OPTIONAL_CHAT_FIELDS):
+            plain = {k: v for k, v in body.items() if k not in OPTIONAL_CHAT_FIELDS}
+            return await _open_chat(target, plain)
+        raise
+
+
+class SseReader:
+    """Reads server-sent events from bytes as they arrive, one line at a time.
+
+    Nothing is parsed twice: a complete line is read once and dropped. A line
+    that never ends is refused at 1 MB.
+    """
+
+    MAX_LINE = 1024 * 1024
+
+    def __init__(self) -> None:
+        self._buffer = b""
+        self.done = False
+
+    def _line(self, raw: bytes) -> dict | None:
+        text = raw.decode("utf-8", "replace").strip()
+        if not text.startswith("data:"):
+            return None
+        data = text[5:].strip()
+        if data == "[DONE]":
+            self.done = True
+            return None
         try:
             parsed = json.loads(data)
         except ValueError:
-            continue
-        if isinstance(parsed, dict):
-            events.append(parsed)
-    return events
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    def feed(self, chunk: bytes) -> list[dict]:
+        self._buffer += chunk
+        events: list[dict] = []
+        while b"\n" in self._buffer:
+            raw, self._buffer = self._buffer.split(b"\n", 1)
+            event = self._line(raw)
+            if event is not None:
+                events.append(event)
+        if len(self._buffer) > self.MAX_LINE:
+            raise PlaygroundError(502, "the engine's stream has a line that never ends")
+        return events
+
+    def flush(self) -> list[dict]:
+        """The last frame, when the stream ended without a newline after it."""
+        rest, self._buffer = self._buffer, b""
+        event = self._line(rest) if rest else None
+        return [event] if event is not None else []
+
+
+def event_error(event: dict) -> str | None:
+    """The words of an error event inside a stream, scrubbed, or ``None``."""
+    found = event.get("error")
+    if not found:
+        return None
+    if isinstance(found, dict):
+        found = found.get("message") or json.dumps(found)
+    return _scrub(str(found))[:600]
 
 
 # ── Embedding ────────────────────────────────────────────────────────────────
@@ -347,20 +520,16 @@ def cosine(a: list[float], b: list[float]) -> float | None:
     return sum(x * y for x, y in zip(a, b)) / (na * nb)
 
 
-async def embed(target: Target, texts: list[str]) -> dict[str, Any]:
-    started = time.monotonic()
-    answer = await _json(
-        target,
-        "/embeddings",
-        {"model": target.model, "input": texts},
-        TIMEOUTS["embedding"],
-    )
+def _embedding_answer(answer: Any, texts: list[str]) -> dict[str, Any]:
     data = answer.get("data") if isinstance(answer, dict) else None
     if not isinstance(data, list) or len(data) != len(texts):
         raise PlaygroundError(
             502, f"the engine answered {len(data or [])} vectors for {len(texts)} texts"
         )
-    vectors = [list(map(float, (d or {}).get("embedding") or [])) for d in data]
+    try:
+        vectors = [list(map(float, (d or {}).get("embedding") or [])) for d in data]
+    except (TypeError, ValueError) as exc:
+        raise PlaygroundError(502, "a vector is not made of numbers") from exc
     usage = answer.get("usage") or {}
     tokens = usage.get("prompt_tokens") or usage.get("total_tokens")
     norms = [math.sqrt(sum(x * x for x in v)) for v in vectors]
@@ -370,8 +539,20 @@ async def embed(target: Target, texts: list[str]) -> dict[str, Any]:
         "norms": [None if math.isnan(n) else round(n, 6) for n in norms],
         "preview": [[round(x, 5) for x in v[:8]] for v in vectors],
         "similarity": cosine(vectors[0], vectors[1]) if len(vectors) == 2 else None,
-        "seconds": round(time.monotonic() - started, 4),
     }
+
+
+async def embed(target: Target, texts: list[str]) -> dict[str, Any]:
+    started = time.monotonic()
+    answer = await _json(
+        target,
+        "/embeddings",
+        {"model": target.model, "input": texts},
+        TIMEOUTS["embedding"],
+    )
+    got = await asyncio.to_thread(_embedding_answer, answer, texts)
+    got["seconds"] = round(time.monotonic() - started, 4)
+    return got
 
 
 # ── Decision ─────────────────────────────────────────────────────────────────
@@ -452,6 +633,7 @@ async def decide(target: Target, state: str, questions: list[dict]) -> dict[str,
         "/systemone",
         {"model": target.model, "state": state, "questions": asked},
         TIMEOUTS["decision"],
+        CAPS["small"],
     )
     answers = answer.get("answers", answer) if isinstance(answer, dict) else None
     if not isinstance(answers, dict):
@@ -471,28 +653,69 @@ async def decide(target: Target, state: str, questions: list[dict]) -> dict[str,
 
 # ── Image ────────────────────────────────────────────────────────────────────
 
+#: A picture side past this is not a picture this will say is fine.
+MAX_SIDE = 32768
+
+_PNG_END = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+
+
+def _sane(width: int | None, height: int | None) -> bool:
+    return bool(width and height and 0 < width <= MAX_SIDE and 0 < height <= MAX_SIDE)
+
 
 def image_facts(data: bytes) -> dict[str, Any] | None:
-    """Width, height and type of a PNG, JPEG or WebP, or ``None`` when the bytes
-    are not a picture this can read."""
-    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
+    """Width, height and type of a whole PNG, JPEG or WebP, or ``None`` when the
+    bytes are not a complete picture with sane, non-zero dimensions."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        if len(data) < 45 or data[12:16] != b"IHDR" or data[8:12] != b"\x00\x00\x00\r":
+            return None
         w, h = struct.unpack(">II", data[16:24])
+        if not _sane(w, h) or not data.endswith(_PNG_END) or b"IDAT" not in data:
+            return None
         return {"mime": "image/png", "width": w, "height": h}
     if data[:3] == b"\xff\xd8\xff":
+        if not data.endswith(b"\xff\xd9"):
+            return None
         pos = 2
         while pos + 9 < len(data):
             if data[pos] != 0xFF:
                 pos += 1
                 continue
             marker = data[pos + 1]
+            if marker == 0xFF:
+                pos += 1
+                continue
             if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
                 h, w = struct.unpack(">HH", data[pos + 5 : pos + 9])
+                if not _sane(w, h):
+                    return None
                 return {"mime": "image/jpeg", "width": w, "height": h}
             pos += 2 + struct.unpack(">H", data[pos + 2 : pos + 4])[0]
         return None
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return {"mime": "image/webp", "width": None, "height": None}
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) >= 30:
+        if int.from_bytes(data[4:8], "little") + 8 != len(data):
+            return None
+        kind = data[12:16]
+        if kind == b"VP8X":
+            w = int.from_bytes(data[24:27], "little") + 1
+            h = int.from_bytes(data[27:30], "little") + 1
+        elif kind == b"VP8L" and data[20] == 0x2F:
+            bits = int.from_bytes(data[21:25], "little")
+            w, h = (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+        elif kind == b"VP8 " and data[23:26] == b"\x9d\x01\x2a":
+            w = int.from_bytes(data[26:28], "little") & 0x3FFF
+            h = int.from_bytes(data[28:30], "little") & 0x3FFF
+        else:
+            return None
+        if not _sane(w, h):
+            return None
+        return {"mime": "image/webp", "width": w, "height": h}
     return None
+
+
+def _decode_picture(encoded: str) -> tuple[bytes, dict[str, Any] | None]:
+    data = base64.b64decode(encoded, validate=False)
+    return data, image_facts(data)
 
 
 async def paint(
@@ -516,18 +739,19 @@ async def paint(
     if seed is not None:
         body["seed"] = seed
     started = time.monotonic()
-    answer = await _json(target, "/images/generations", body, TIMEOUTS["image"])
+    answer = await _json(
+        target, "/images/generations", body, TIMEOUTS["image"], CAPS["media"]
+    )
     items = answer.get("data") if isinstance(answer, dict) else None
     encoded = (items[0] or {}).get("b64_json") if items else None
-    if not encoded:
+    if not encoded or not isinstance(encoded, str):
         raise PlaygroundError(502, "the engine answered no picture")
     try:
-        data = base64.b64decode(encoded, validate=False)
+        data, facts = await asyncio.to_thread(_decode_picture, encoded)
     except ValueError as exc:
         raise PlaygroundError(502, "the picture is not valid base64") from exc
     if len(data) > MAX_ANSWER_BYTES:
         raise PlaygroundError(502, "the picture is larger than the page will take")
-    facts = image_facts(data)
     return {
         "seconds": round(time.monotonic() - started, 3),
         "seed": seed,
@@ -536,7 +760,7 @@ async def paint(
         "mime": facts["mime"] if facts else None,
         "width": facts["width"] if facts else None,
         "height": facts["height"] if facts else None,
-        "image_base64": base64.b64encode(data).decode("ascii"),
+        "image_base64": encoded if facts else "",
     }
 
 
@@ -578,16 +802,12 @@ def wav_facts(data: bytes) -> dict[str, Any] | None:
 async def voices(target: Target) -> list[str]:
     """The voices the engine lists; empty when it lists none."""
     try:
-        client, response = await _send(target, "GET", "/audio/voices", timeout=20.0)
-    except PlaygroundError:
+        raw = await _body(
+            target, "GET", "/audio/voices", timeout=20.0, cap=CAPS["small"]
+        )
+        listed = await asyncio.to_thread(json.loads, raw)
+    except (PlaygroundError, ValueError):
         return []
-    try:
-        listed = response.json()
-    except ValueError:
-        return []
-    finally:
-        await response.aclose()
-        await client.aclose()
     if isinstance(listed, dict):
         listed = listed.get("voices") or listed.get("data") or []
     names = []
@@ -600,7 +820,42 @@ async def voices(target: Target) -> list[str]:
     return names[:200]
 
 
-async def speak(target: Target, text: str, voice: str | None) -> dict[str, Any]:
+def _wants_a_voice_to_copy(exc: PlaygroundError) -> bool:
+    """Whether a refused phrase came from a model that only clones a voice:
+    the benchmark's own reading of the refusal."""
+    from spark_pulse.tools.benchmarking import (  # noqa: PLC0415
+        _wants_a_voice_to_copy as benchmark_reading,
+    )
+
+    return exc.upstream == 400 and benchmark_reading(exc)
+
+
+def _sample_voice(language: str | None) -> dict[str, Any]:
+    from spark_pulse.tools.benchmarking import _clone_settings  # noqa: PLC0415
+
+    return _clone_settings(language)[0]
+
+
+def _speech_facts(data: bytes) -> dict[str, Any]:
+    facts = wav_facts(data)
+    return {
+        "decodable": facts is not None,
+        "audio_seconds": round(facts["seconds"], 3) if facts else None,
+        "sample_rate": facts["sample_rate"] if facts else None,
+        "silent": bool(facts and facts["peak"] is not None and facts["peak"] < 0.001),
+        "audio_base64": base64.b64encode(data).decode("ascii"),
+    }
+
+
+async def speak(
+    target: Target,
+    text: str,
+    voice: str | None,
+    clone: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Speak ``text``. ``clone`` is what a model that only copies a voice needs:
+    ``{"ref_audio": data URL, "ref_text": str}`` or ``{"sample": language}`` for
+    the recording the benchmark ships."""
     body: dict[str, Any] = {
         "model": target.model,
         "input": text,
@@ -608,26 +863,30 @@ async def speak(target: Target, text: str, voice: str | None) -> dict[str, Any]:
     }
     if voice:
         body["voice"] = voice
+    if clone:
+        if clone.get("sample") is not None:
+            body.update(await asyncio.to_thread(_sample_voice, clone["sample"] or None))
+        else:
+            body.update(
+                task_type="Base",
+                ref_audio=clone["ref_audio"],
+                ref_text=clone.get("ref_text") or "",
+            )
+        body.pop("voice", None)
     started = time.monotonic()
-    client, response = await _send(
-        target, "POST", "/audio/speech", timeout=TIMEOUTS["speech"], json=body
+    data = await _body(
+        target,
+        "POST",
+        "/audio/speech",
+        timeout=TIMEOUTS["speech"],
+        cap=CAPS["media"],
+        json=body,
     )
-    try:
-        data = await response.aread()
-    finally:
-        await response.aclose()
-        await client.aclose()
-    if len(data) > MAX_ANSWER_BYTES:
-        raise PlaygroundError(502, "the recording is larger than the page will take")
-    facts = wav_facts(data)
+    facts = await asyncio.to_thread(_speech_facts, data)
     return {
         "seconds": round(time.monotonic() - started, 3),
         "bytes": len(data),
-        "decodable": facts is not None,
-        "audio_seconds": round(facts["seconds"], 3) if facts else None,
-        "sample_rate": facts["sample_rate"] if facts else None,
-        "silent": bool(facts and facts["peak"] is not None and facts["peak"] < 0.001),
-        "audio_base64": base64.b64encode(data).decode("ascii"),
+        **facts,
     }
 
 
@@ -643,21 +902,23 @@ async def transcribe(
     if language:
         fields["language"] = language
     started = time.monotonic()
-    client, response = await _send(
+    raw = await _body(
         target,
         "POST",
         "/audio/transcriptions",
         timeout=TIMEOUTS["transcription"],
+        cap=CAPS["small"],
         data=fields,
         files={"file": (filename or "audio", data, content_type or "audio/wav")},
     )
     try:
-        answer = response.json()
-    finally:
-        await response.aclose()
-        await client.aclose()
+        answer = await asyncio.to_thread(json.loads, raw)
+    except ValueError as exc:
+        raise PlaygroundError(
+            502, "the engine answered something that is not JSON"
+        ) from exc
     text = str(answer.get("text") or "") if isinstance(answer, dict) else ""
-    return {"text": text, "seconds": round(time.monotonic() - started, 3)}
+    return {"text": text[:200_000], "seconds": round(time.monotonic() - started, 3)}
 
 
 # ── Check this model ─────────────────────────────────────────────────────────
@@ -680,10 +941,12 @@ def _verdict(
     verdict: str,
     *,
     reason: str | None = None,
+    note: str | None = None,
     error: str | None = None,
     first: float | None = None,
     total: float | None = None,
     tokens: int | None = None,
+    came_back: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     rate = None
     if tokens and total and first is not None and total - first > 0:
@@ -692,65 +955,95 @@ def _verdict(
         "kind": kind,
         "verdict": verdict,
         "reason": reason,
+        "note": note,
         "error": error,
         "first_token_seconds": None if first is None else round(first, 3),
         "total_seconds": None if total is None else round(total, 3),
         "tokens": tokens,
         "tokens_per_second": rate,
+        "came_back": came_back or {},
     }
 
 
 async def _check_chat(target: Target) -> dict[str, Any]:
+    # A budget a thinking model that ignores the switch can usually finish in.
     body = chat_body(
         target,
         [{"role": "user", "content": "Reply with one short sentence: hello."}],
-        max_tokens=256,
+        max_tokens=1024,
         temperature=0,
         thinking=False,
     )
     started = time.monotonic()
     upstream = await open_chat(target, body)
-    text, first, tokens, raw = "", None, None, ""
+    reader = SseReader()
+    chars, reasoned, first, tokens, finished = 0, False, None, None, False
+
+    def read(events: list[dict]) -> str | None:
+        nonlocal chars, reasoned, first, tokens, finished
+        for event in events:
+            failed = event_error(event)
+            if failed:
+                return failed
+            choice = (event.get("choices") or [{}])[0] or {}
+            delta = choice.get("delta") or {}
+            said = delta.get("content") or ""
+            thought = delta.get("reasoning_content") or delta.get("reasoning") or ""
+            if (said or thought) and first is None:
+                first = time.monotonic() - started
+            chars += len(said)
+            reasoned = reasoned or bool(thought)
+            if choice.get("finish_reason"):
+                finished = True
+            usage = event.get("usage")
+            if isinstance(usage, dict) and usage.get("completion_tokens"):
+                tokens = int(usage["completion_tokens"])
+        return None
+
+    failed: str | None = None
     try:
         async for chunk in upstream.chunks():
-            raw += chunk.decode("utf-8", "replace")
-            if first is None:
-                for event in _sse_events(raw):
-                    delta = ((event.get("choices") or [{}])[0] or {}).get("delta") or {}
-                    spoken = (
-                        delta.get("content")
-                        or delta.get("reasoning_content")
-                        or delta.get("reasoning")
-                    )
-                    if spoken:
-                        first = time.monotonic() - started
-                        break
+            failed = read(reader.feed(chunk))
+            if failed:
+                break
+        failed = failed or read(reader.flush())
     finally:
         await upstream.aclose()
     total = time.monotonic() - started
-    for event in _sse_events(raw):
-        delta = ((event.get("choices") or [{}])[0] or {}).get("delta") or {}
-        text += delta.get("content") or ""
-        usage = event.get("usage")
-        if isinstance(usage, dict) and usage.get("completion_tokens"):
-            tokens = int(usage["completion_tokens"])
-    seen = text.strip()
-    if not seen and first is None:
-        return _verdict(
-            "chat", "looks_wrong", reason="empty_text", total=total, tokens=tokens
-        )
-    if not seen:
-        # Only thinking came back inside the small budget: it answered, with
-        # nothing to read yet. Say so rather than call it working.
+    if failed:
+        return _verdict("chat", "failed", error=failed, first=first, total=total)
+    ended = finished or reader.done
+    came = {"characters": chars}
+    if chars:
         return _verdict(
             "chat",
-            "looks_wrong",
-            reason="empty_text",
+            "works",
+            note=None if ended else "cut_short",
             first=first,
             total=total,
             tokens=tokens,
+            came_back=came,
         )
-    return _verdict("chat", "works", first=first, total=total, tokens=tokens)
+    if reasoned:
+        # It thought and produced no words inside the budget: it answers, and
+        # the page says it only thought.
+        return _verdict(
+            "chat",
+            "works",
+            note="only_thought",
+            first=first,
+            total=total,
+            tokens=tokens,
+            came_back=came,
+        )
+    return _verdict(
+        "chat",
+        "looks_wrong",
+        reason="empty_text",
+        first=first,
+        total=total,
+        tokens=tokens,
+    )
 
 
 async def _check_embedding(target: Target) -> dict[str, Any]:
@@ -758,11 +1051,12 @@ async def _check_embedding(target: Target) -> dict[str, Any]:
     got = await embed(target, ["A short sentence to embed."])
     total = time.monotonic() - started
     norm = (got["norms"] or [None])[0]
+    came = {"dimensions": got["dimensions"]}
     if not got["dimensions"] or norm is None:
         return _verdict("embedding", "looks_wrong", reason="bad_vector", total=total)
     if norm == 0:
         return _verdict("embedding", "looks_wrong", reason="zero_vector", total=total)
-    return _verdict("embedding", "works", total=total, tokens=None)
+    return _verdict("embedding", "works", total=total, came_back=came)
 
 
 async def _check_decision(target: Target) -> dict[str, Any]:
@@ -777,7 +1071,9 @@ async def _check_decision(target: Target) -> dict[str, Any]:
     known = [b["probability"] for b in bars if b["probability"] is not None]
     if not known or any(math.isnan(p) or p < 0 or p > 1 for p in known):
         return _verdict("decision", "looks_wrong", reason="no_answers", total=total)
-    return _verdict("decision", "works", total=total)
+    return _verdict(
+        "decision", "works", total=total, came_back={"answers": len(got["answers"])}
+    )
 
 
 async def _check_image(target: Target) -> dict[str, Any]:
@@ -788,12 +1084,25 @@ async def _check_image(target: Target) -> dict[str, Any]:
         return _verdict(
             "image", "looks_wrong", reason="bad_picture", total=got["seconds"]
         )
-    return _verdict("image", "works", total=got["seconds"])
+    return _verdict(
+        "image",
+        "works",
+        total=got["seconds"],
+        came_back={"width": got["width"], "height": got["height"]},
+    )
 
 
 async def _check_speech(target: Target) -> dict[str, Any]:
     names = await voices(target)
-    got = await speak(target, "Hello, this is a test.", names[0] if names else None)
+    note = None
+    try:
+        got = await speak(target, "Hello, this is a test.", names[0] if names else None)
+    except PlaygroundError as exc:
+        if not _wants_a_voice_to_copy(exc):
+            raise
+        # A model that only copies a voice: give it the benchmark's recording.
+        got = await speak(target, "Hello, this is a test.", None, {"sample": "en"})
+        note = "cloned_sample"
     if not got["decodable"]:
         return _verdict(
             "speech", "looks_wrong", reason="bad_audio", total=got["seconds"]
@@ -802,21 +1111,32 @@ async def _check_speech(target: Target) -> dict[str, Any]:
         return _verdict(
             "speech", "looks_wrong", reason="silent_audio", total=got["seconds"]
         )
-    return _verdict("speech", "works", total=got["seconds"])
+    return _verdict(
+        "speech",
+        "works",
+        note=note,
+        total=got["seconds"],
+        came_back={"audio_seconds": got["audio_seconds"]},
+    )
 
 
 async def _check_transcription(target: Target) -> dict[str, Any]:
-    clips = tools.benchmarking.bench_audio()
-    clip = clips.get("en") or next(iter(clips.values()))
     from pathlib import Path  # noqa: PLC0415
 
-    data = Path(clip["path"]).read_bytes()
+    clips = tools.benchmarking.bench_audio()
+    clip = clips.get("en") or next(iter(clips.values()))
+    data = await asyncio.to_thread(Path(clip["path"]).read_bytes)
     got = await transcribe(target, data, Path(clip["path"]).name, "audio/wav", "en")
     if not got["text"].strip():
         return _verdict(
             "transcription", "looks_wrong", reason="empty_text", total=got["seconds"]
         )
-    return _verdict("transcription", "works", total=got["seconds"])
+    return _verdict(
+        "transcription",
+        "works",
+        total=got["seconds"],
+        came_back={"words": len(got["text"].split())},
+    )
 
 
 async def check(target: Target) -> dict[str, Any]:
@@ -832,9 +1152,11 @@ async def check(target: Target) -> dict[str, Any]:
         if exc.status == 502:
             return _verdict(target.kind, "failed", error=exc.detail)
         raise
+    except asyncio.CancelledError:
+        raise
     except Exception as exc:  # noqa: BLE001 — a verdict, whatever went wrong
         return _verdict(
-            target.kind, "failed", error=f"{type(exc).__name__}: {exc}"[:400]
+            target.kind, "failed", error=_scrub(f"{type(exc).__name__}: {exc}")[:400]
         )
 
 

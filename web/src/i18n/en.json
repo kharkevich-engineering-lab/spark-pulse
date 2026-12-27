@@ -2436,6 +2436,19 @@
         "silent_audio": "the audio is silent",
         "bad_audio": "the audio cannot be decoded",
         "unknown": "the answer is not usable"
+      },
+      "note": {
+        "only_thought": "It only thought: no words came back inside the budget.",
+        "cut_short": "The answer was cut short.",
+        "cloned_sample": "It needs a voice to copy: it spoke with the bundled sample."
+      },
+      "back": {
+        "characters": "{value} characters",
+        "dimensions": "{value} numbers",
+        "picture": "{width}×{height} picture",
+        "seconds": "{value} of sound",
+        "words": "{value} words",
+        "answers": "{value} answers"
       }
     },
     "chat": {
@@ -2461,7 +2474,10 @@
       "rate": "{value} tokens a second",
       "tokensIn": "{value} tokens in",
       "tokensOut": "{value} tokens out",
-      "took": "took {value}"
+      "took": "took {value}",
+      "options": "Options",
+      "optionsChanged": "{count} changed",
+      "cutShort": "Cut short: the stream ended before the model finished."
     },
     "embedding": {
       "first": "Text",
@@ -2475,7 +2491,7 @@
       "took": "Took"
     },
     "decision": {
-      "state": "State",
+      "state": "Situation",
       "type": "Type",
       "choice": "Choice",
       "yesNo": "Yes or no",
@@ -2495,7 +2511,8 @@
         "refund": "The customer asks for a refund.",
         "urgent": "How urgent is it?",
         "levels": "low, normal, high, critical"
-      }
+      },
+      "stateHint": "What the model judges: a message, a record, a report."
     },
     "image": {
       "prompt": "Prompt",
@@ -2516,7 +2533,12 @@
       "speak": "Speak",
       "undecodable": "The engine answered, but the audio cannot be read.",
       "silent": "The audio is silent.",
-      "took": "took {value}, {length} of sound"
+      "took": "took {value}, {length} of sound",
+      "cloneTitle": "This model copies a voice",
+      "cloneExplain": "It has no voices of its own. Give it a recording and what is said in it, or use the bundled sample.",
+      "cloneFile": "Recording",
+      "cloneText": "What the recording says",
+      "cloneSample": "Use the bundled sample"
     },
     "transcription": {
       "file": "Recording",
@@ -2530,6 +2552,7 @@
       "nothingHeard": "Nothing was heard.",
       "took": "took {value}"
     },
-    "runLabelNoNode": "{model} ({kind})"
+    "runLabelNoNode": "{model} ({kind})",
+    "fileUnreadable": "That file could not be read."
   }
 }

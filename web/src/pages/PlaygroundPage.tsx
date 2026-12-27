@@ -6,7 +6,8 @@
  * this page and is gone when it closes.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { wasAborted } from "@/hooks/usePlaygroundCalls";
 import { Link, useSearchParams } from "react-router-dom";
 import { FlaskConical } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
@@ -37,23 +38,36 @@ export default function PlaygroundPage() {
   const wanted = params.get("run");
   const chosen = runs.find((r) => r.id === wanted) ?? runs.find((r) => r.supported) ?? runs[0] ?? null;
 
-  // A different run is a different conversation: the last verdict is not its.
+  const checkCall = useRef<AbortController | null>(null);
+
+  // A different run is a different conversation: the last verdict is not its,
+  // and a check still on its way is ended. Leaving the page ends it too.
   useEffect(() => {
     setResult(null);
     setCheckError(null);
+    setChecking(false);
+    return () => {
+      checkCall.current?.abort();
+      checkCall.current = null;
+    };
   }, [chosen?.id]);
 
   const check = async () => {
     if (!chosen) return;
+    checkCall.current?.abort();
+    const call = new AbortController();
+    checkCall.current = call;
     setChecking(true);
     setCheckError(null);
     try {
-      setResult(await checkModel(chosen.id));
+      const got = await checkModel(chosen.id, call.signal);
+      if (!call.signal.aborted) setResult(got);
     } catch (e) {
+      if (wasAborted(e) || call.signal.aborted) return;
       setResult(null);
       setCheckError(e instanceof Error ? e.message : String(e));
     } finally {
-      setChecking(false);
+      if (!call.signal.aborted) setChecking(false);
     }
   };
 

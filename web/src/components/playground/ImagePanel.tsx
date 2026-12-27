@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
 import { Download } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { Button, ErrorLine, Field, Input, Textarea } from "@/ui";
@@ -13,8 +14,11 @@ export default function ImagePanel({ run }: { run: PlaygroundRun }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [answer, setAnswer] = useState<ImageAnswer | null>(null);
+  const begin = usePlaygroundCalls();
 
   const go = async () => {
+    if (busy) return;
+    const call = begin();
     setBusy(true);
     setError(null);
     // The engines repeat the same picture when no seed is sent: a new one each time.
@@ -25,13 +29,14 @@ export default function ImagePanel({ run }: { run: PlaygroundRun }) {
         size: size.trim() || undefined,
         steps: steps.trim() ? Number(steps) : undefined,
         seed: used,
-      });
+      }, call.signal);
       setAnswer({ ...got, seed: used });
     } catch (e) {
+      if (wasAborted(e)) return;
       setAnswer(null);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (!call.signal.aborted) setBusy(false);
     }
   };
 

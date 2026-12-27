@@ -2436,6 +2436,19 @@
         "silent_audio": "le son est silencieux",
         "bad_audio": "le son ne peut pas être décodé",
         "unknown": "la réponse est inutilisable"
+      },
+      "note": {
+        "only_thought": "Il n'a fait que réfléchir : aucun mot n'est venu dans la limite donnée.",
+        "cut_short": "La réponse a été coupée.",
+        "cloned_sample": "Il faut une voix à copier : il a parlé avec l'échantillon fourni."
+      },
+      "back": {
+        "characters": "{value} caractères",
+        "dimensions": "{value} nombres",
+        "picture": "image de {width}×{height}",
+        "seconds": "{value} de son",
+        "words": "{value} mots",
+        "answers": "{value} réponses"
       }
     },
     "chat": {
@@ -2461,7 +2474,10 @@
       "rate": "{value} jetons par seconde",
       "tokensIn": "{value} jetons en entrée",
       "tokensOut": "{value} jetons en sortie",
-      "took": "durée {value}"
+      "took": "durée {value}",
+      "options": "Options",
+      "optionsChanged": "{count} modifiée(s)",
+      "cutShort": "Interrompue : le flux s'est arrêté avant la fin de la réponse."
     },
     "embedding": {
       "first": "Texte",
@@ -2475,7 +2491,7 @@
       "took": "Durée"
     },
     "decision": {
-      "state": "État",
+      "state": "Situation",
       "type": "Type",
       "choice": "Choix",
       "yesNo": "Oui ou non",
@@ -2495,7 +2511,8 @@
         "refund": "Le client demande un remboursement.",
         "urgent": "Quelle est l'urgence ?",
         "levels": "faible, normale, haute, critique"
-      }
+      },
+      "stateHint": "Ce que le modèle juge : un message, une fiche, un rapport."
     },
     "image": {
       "prompt": "Description",
@@ -2516,7 +2533,12 @@
       "speak": "Dire",
       "undecodable": "Le moteur a répondu, mais le son est illisible.",
       "silent": "Le son est silencieux.",
-      "took": "durée {value}, {length} de son"
+      "took": "durée {value}, {length} de son",
+      "cloneTitle": "Ce modèle copie une voix",
+      "cloneExplain": "Il n'a pas de voix propre. Donnez-lui un enregistrement et ce qu'on y dit, ou prenez l'échantillon fourni.",
+      "cloneFile": "Enregistrement",
+      "cloneText": "Ce que dit l'enregistrement",
+      "cloneSample": "Utiliser l'échantillon fourni"
     },
     "transcription": {
       "file": "Enregistrement",
@@ -2530,6 +2552,7 @@
       "nothingHeard": "Rien n'a été entendu.",
       "took": "durée {value}"
     },
-    "runLabelNoNode": "{model} ({kind})"
+    "runLabelNoNode": "{model} ({kind})",
+    "fileUnreadable": "Ce fichier n'a pas pu être lu."
   }
 }

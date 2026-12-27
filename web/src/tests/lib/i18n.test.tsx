@@ -165,6 +165,8 @@ describe("the dictionaries", () => {
     // a type, a question, options.
     "playground.runLabelNoNode",
     "playground.chat.conversation",
+    "playground.chat.options",
+    "playground.decision.state",
     "playground.chat.message",
     "playground.embedding.dimensions",
     "playground.decision.type",

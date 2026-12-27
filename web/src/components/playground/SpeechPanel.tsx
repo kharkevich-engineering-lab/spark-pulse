@@ -1,9 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
 import { Download } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { duration } from "@/lib/playground";
-import { Button, ErrorLine, Field, Select, Textarea } from "@/ui";
-import { blobOf, fetchVoices, saveBlob, speak, type PlaygroundRun, type SpeechAnswer } from "@/lib/playground";
+import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
+import { Button, ErrorLine, Field, Input, Select, Textarea } from "@/ui";
+import {
+  asksForAVoiceToCopy,
+  blobOf,
+  duration,
+  fetchVoices,
+  readDataUrl,
+  saveBlob,
+  speak,
+  type PlaygroundRun,
+  type SpeechAnswer,
+  type VoiceToCopy,
+} from "@/lib/playground";
 
 export default function SpeechPanel({ run }: { run: PlaygroundRun }) {
   const { t } = useI18n();
@@ -13,31 +24,56 @@ export default function SpeechPanel({ run }: { run: PlaygroundRun }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [answer, setAnswer] = useState<SpeechAnswer | null>(null);
+  const [needsVoice, setNeedsVoice] = useState(false);
+  const [recording, setRecording] = useState<File | null>(null);
+  const [said, setSaid] = useState("");
+  const begin = usePlaygroundCalls();
 
   useEffect(() => {
-    let live = true;
-    fetchVoices(run.id)
-      .then((v) => live && setVoices(v))
-      .catch(() => live && setVoices([]));
-    return () => {
-      live = false;
-    };
-  }, [run.id]);
+    const call = begin();
+    fetchVoices(run.id, call.signal)
+      .then((v) => setVoices(v))
+      .catch(() => undefined);
+  }, [run.id, begin]);
 
   const blob = useMemo(() => (answer?.decodable ? blobOf(answer.audio_base64, "audio/wav") : null), [answer]);
-  const url = useMemo(() => (blob ? URL.createObjectURL(blob) : null), [blob]);
-  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+  const [url, setUrl] = useState<string | null>(null);
+  // Created and revoked in one effect, so a StrictMode double run revokes only
+  // what it made and the player always holds a live address.
+  useEffect(() => {
+    if (!blob) {
+      setUrl(null);
+      return;
+    }
+    const made = URL.createObjectURL(blob);
+    setUrl(made);
+    return () => URL.revokeObjectURL(made);
+  }, [blob]);
 
-  const go = async () => {
+  const go = async (copy?: VoiceToCopy) => {
+    if (busy) return;
+    const call = begin();
     setBusy(true);
     setError(null);
     try {
-      setAnswer(await speak(run.id, text.trim(), voice));
+      setAnswer(await speak(run.id, text.trim(), voice, copy, call.signal));
     } catch (e) {
+      if (wasAborted(e)) return;
       setAnswer(null);
-      setError(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      setNeedsVoice(asksForAVoiceToCopy(message));
+      setError(message);
     } finally {
-      setBusy(false);
+      if (!call.signal.aborted) setBusy(false);
+    }
+  };
+
+  const withRecording = async () => {
+    if (!recording) return;
+    try {
+      await go({ ref_audio: await readDataUrl(recording), ref_text: said.trim() });
+    } catch {
+      setError(t("playground.fileUnreadable"));
     }
   };
 
@@ -64,6 +100,28 @@ export default function SpeechPanel({ run }: { run: PlaygroundRun }) {
         {t("playground.speech.speak")}
       </Button>
       {error && <ErrorLine>{error}</ErrorLine>}
+      {needsVoice && (
+        <div className="space-y-3 rounded-md border border-line bg-bg2 p-3" data-testid="speech-clone">
+          <p className="text-[14px] font-semibold">{t("playground.speech.cloneTitle")}</p>
+          <p className="text-[13px] text-muted">{t("playground.speech.cloneExplain")}</p>
+          <div className="grid gap-3 min-[600px]:grid-cols-2">
+            <Field label={t("playground.speech.cloneFile")}>
+              {(p) => <Input {...p} type="file" accept="audio/*" onChange={(e) => setRecording(e.target.files?.[0] ?? null)} />}
+            </Field>
+            <Field label={t("playground.speech.cloneText")}>
+              {(p) => <Input {...p} maxLength={1000} value={said} onChange={(e) => setSaid(e.target.value)} />}
+            </Field>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="primary" disabled={busy || !text.trim() || !recording || !said.trim()} onClick={() => void withRecording()}>
+              {t("playground.speech.speak")}
+            </Button>
+            <Button disabled={busy || !text.trim()} onClick={() => void go({ sample: true })}>
+              {t("playground.speech.cloneSample")}
+            </Button>
+          </div>
+        </div>
+      )}
       {answer && (
         <div className="space-y-2" data-testid="speech-answer">
           {url ? <audio controls src={url} className="w-full max-w-[32rem]"><track kind="captions" /></audio> : <ErrorLine>{t("playground.speech.undecodable")}</ErrorLine>}

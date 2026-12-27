@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+from spark_pulse.playground_limits import PlaygroundLimits
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.agent.control_state import TermCorrupt
 from spark_pulse.config import config, assert_safe_startup
@@ -789,6 +790,9 @@ def create_app() -> FastAPI:
     # Outermost: a request claiming to come from a standby must prove it
     # before anything else reads it.
     app.add_middleware(ProxySignature)
+
+    # Bounds a Playground body before anything reads it.
+    app.add_middleware(PlaygroundLimits)
 
     # API routes
     app.include_router(custom_files_router.router)

@@ -32,16 +32,32 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("the stream parser", () => {
   it("reads content, thinking and usage, across chunks that split a line", () => {
-    const parse = createSseParser();
-    const a = parse('data: {"choices":[{"delta":{"reasoning_content":"hm"}}]}\n\ndata: {"choices":[{"delta":{"con');
-    const b = parse('tent":"hi"}}]}\n\n: comment\ndata: nonsense\ndata: {"choices":[],"usage":{"completion_tokens":3}}\ndata: [DONE]\n');
+    const parser = createSseParser();
+    const a = parser.push('data: {"choices":[{"delta":{"reasoning_content":"hm"}}]}\n\ndata: {"choices":[{"delta":{"con');
+    const b = parser.push('tent":"hi"}}]}\n\n: comment\ndata: nonsense\ndata: {"choices":[],"usage":{"completion_tokens":3}}\ndata: [DONE]\n');
     expect(a).toEqual([{ thinking: "hm" }]);
-    expect(b).toEqual([{ content: "hi" }, { usage: { completion_tokens: 3 } }]);
+    expect(b).toEqual([{ content: "hi" }, { usage: { completion_tokens: 3 } }, { finished: true }]);
   });
 
   it("reads the other spelling of thinking and ignores an empty delta", () => {
-    const parse = createSseParser();
-    expect(parse('data: {"choices":[{"delta":{"reasoning":"x"}}]}\ndata: {"choices":[{"delta":{}}]}\n')).toEqual([{ thinking: "x" }]);
+    const parser = createSseParser();
+    expect(parser.push('data: {"choices":[{"delta":{"reasoning":"x"}}]}\ndata: {"choices":[{"delta":{}}]}\n')).toEqual([{ thinking: "x" }]);
+  });
+
+  it("flushes a last frame that has no newline after it", () => {
+    const parser = createSseParser();
+    expect(parser.push('data: {"choices":[{"delta":{"content":"end"}}]}')).toEqual([]);
+    expect(parser.flush()).toEqual([{ content: "end" }]);
+    expect(parser.flush()).toEqual([]);
+  });
+
+  it("reads an error event and a finish reason", () => {
+    const parser = createSseParser();
+    expect(parser.push('data: {"error":{"message":"CUDA error"}}\ndata: {"error":"plain"}\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n')).toEqual([
+      { error: "CUDA error" },
+      { error: "plain" },
+      { finished: true },
+    ]);
   });
 });
 
