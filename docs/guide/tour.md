@@ -37,7 +37,7 @@ A run's name opens its page with three tabs. **Overview** has the figures, the e
 
 ![The Playground, chat](../assets/screenshots/playground.png)
 
-Pick a run that is ready, press **Check this model** for a verdict in plain words, or try it in the panel for its kind. Nothing typed there is kept. [The Playground](playground.md).
+Turn it on in **Settings → General**. Pick a run that is ready, press **Check this model** for a verdict in plain words, or try it in the panel for its kind. Nothing typed there is kept. [The Playground](playground.md).
 
 ## Benchmarks
 

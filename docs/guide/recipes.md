@@ -23,9 +23,9 @@ A collection is a set of recipes published as an OCI artifact. Recipes in a coll
 2. If your registry is not there, press **Add source**. Give it a name and a URL such as `ghcr.io/owner/recipe-repo`. For a private registry, choose a token or a username and password. Press **Test** to see that it answers. An unreachable registry is the usual reason a collection's recipes are missing.
 3. Go back to **Catalogue** and press **Install** on a recipe.
 
-A recipe that is installed from a collection and has a newer version shows *Update*. **Update all** applies every update, and leaves recipes you edited alone. It says how many it skipped. A recipe you edited shows *Local*, and updating it asks first, because that replaces your edits. *Removed upstream* marks a recipe the newest version no longer ships. It keeps working. **Uninstall** removes one.
+A recipe that is installed from a collection and has a newer version shows *Update*. **Update all** applies every update, and leaves recipes with hand edits alone. It says how many it skipped. A recipe whose installed file you changed by hand shows *Local*, and updating it asks first, because that replaces your changes. A **Customize** change is kept apart from the file, so updates do not touch it. *Removed upstream* marks a recipe the newest version no longer ships. It keeps working. **Uninstall** removes one.
 
-The **Auto-update** switch on a source checks for new versions in the background and installs them. It never replaces a recipe you have edited.
+The **Auto-update** switch on a source checks for new versions in the background and installs them. It never replaces a recipe whose file you changed by hand.
 
 The same from the command line:
 

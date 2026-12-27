@@ -26,8 +26,9 @@ The rest are for the control plane:
 |---|---|
 | **Hugging Face token** | Lets runs download gated or private models. It is written to a file only you can read, and only its last four characters are ever shown. |
 | **Benchmarks page** | Turns the [Benchmarks](benchmarks.md) page and its API on or off. |
+| **Playground page** | Turns the [Playground](playground.md) page and its API on or off. |
 
-The Playground has no switch on this page yet. See [The Playground](playground.md#turn-it-on).
+Both apply as soon as they are saved. An environment variable that fixes one locks its switch.
 
 ## Runs
 

@@ -9,12 +9,11 @@ The Playground sends a request to a run you pick and shows the answer. Use it to
 
 The Playground is off by default. With it off, the page, its API and the **Try it** buttons do not exist.
 
-Turn it on in one of two ways:
+Open **Settings**, then **General**, switch on **Playground page** and save. It applies at once, with no restart.
 
-- Set `SPARK_PULSE_PLAYGROUND_ENABLED=true` in the environment of the control plane.
-- Add `"playground_enabled": true` to `~/.config/spark-pulse/settings.json` and restart it.
+If the control plane is started with `SPARK_PULSE_PLAYGROUND_ENABLED` in its environment, that decides instead and the switch is locked. Use it to switch the Playground on or off from outside.
 
-The environment wins over the file. With sign-in off, anyone who can reach the control plane can use the Playground to talk to your runs.
+With sign-in off, anyone who can reach the control plane can use the Playground to talk to your runs.
 
 ## Use it
 

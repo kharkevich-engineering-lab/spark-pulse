@@ -13,7 +13,7 @@ By the end of this page a model is running and has answered you. Start with [sim
 | Linux PC or workstation with an NVIDIA GPU (`linux/amd64`) | vLLM, SGLang and llama.cpp (their `default` builds) |
 | Apple silicon Mac (`darwin/arm64`) | llama.cpp, MLX, and Apple's own model on macOS 27 |
 
-- **Python 3.10 or newer** on the machine that runs the control plane. That is a Spark or a Linux PC, not a Mac. A Mac [joins as a node](joining.md) and runs its engines directly, with no containers.
+- **Python 3.10 or newer** on the machine that runs the control plane. `spark-pulse install` makes a systemd service, so it works on Linux only, and the control plane has been run only on Linux (a Spark or a PC). A Mac [joins as a node](joining.md) of that control plane and runs its engines directly, with no containers.
 - **On Linux, Docker or Podman with the NVIDIA Container Toolkit**, usable by the user Spark Pulse runs as. (Podman 6.2.0 cannot start a GPU engine when rootless; 6.2.1 can.)
 - **Network access** the first time, for the engine index, the engine image and the model.
 
@@ -37,7 +37,7 @@ The command is `~/spark-pulse/bin/spark-pulse`. To type just `spark-pulse`, run 
 Simulation runs the whole app against two simulated machines: a GB10 that reports `[N/A]` for GPU memory like the real one, an in-memory Docker, and a model catalogue. Nothing is downloaded and every run is a stand-in engine that gives made-up answers.
 
 ```bash
-SIMULATION_MODE=1 SPARK_PULSE_PLAYGROUND_ENABLED=true spark-pulse start
+SIMULATION_MODE=1 spark-pulse start
 ```
 
 Open <http://localhost:8100>. Then go to [Get a first answer](#get-a-first-answer).
@@ -63,12 +63,12 @@ For a model that needs a Hugging Face login, open **Settings**, then **General**
 
 ## Get a first answer
 
-The Playground is off until you turn it on. Start the control plane with `SPARK_PULSE_PLAYGROUND_ENABLED=true` in its environment, as the simulation command above does. For a service, add `"playground_enabled": true` to `~/.config/spark-pulse/settings.json` instead, and restart it.
+The Playground is off until you turn it on. Open **Settings**, then **General**, switch on **Playground page** and save. It applies at once, with no restart.
 
-1. Open **Recipes** and click **Qwen2.5-0.5B-Instruct**. It is small, loads in seconds and shares a node with other runs.
+1. Open **Recipes** and click **Qwen2.5-0.5B-Instruct**. It is small and shares a node with other runs.
 2. Press **Deploy** in the panel that opens. **Deploy options** sets the nodes, the port and the GPU memory, and **Preview** shows the engine, image, model, command and the pre-flight verdict before you start. The recipe's own defaults are fine for now.
-3. On real hardware the model and the engine image may be missing. The run then offers **Download and deploy**, or shows *Pulling* while the image moves. The engine image alone can be 20 GB or more, so the first deploy takes minutes. Later ones start at once.
-4. Open **Runs**. The run is under **Live**. It is ready when its phase says so.
+3. The panel closes and the recipe's row reads *Running*. On real hardware, if the model is not downloaded the deploy offers **Download and deploy** first. If the engine image is missing, the run reads *Pulling* while it moves. The engine image is large, so the first deploy takes a while, and later ones skip it.
+4. Open **Runs**. The run is under **Live**. It is ready when its phase reads *Running*.
 5. Open **Playground**, pick the run, write a message and press Enter. The answer streams in, with the first-token time and tokens a second under it.
 
 If the answer arrives, the engine, the model and the network path between them work. **Check this model** on the same page sends one small request and says whether it looks right.
