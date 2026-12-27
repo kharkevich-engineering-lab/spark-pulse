@@ -887,7 +887,11 @@ class NodeOperations:
     # ── Processes ────────────────────────────────────────────────────────
 
     async def install_bundle(
-        self, tarball: bytes, dir_name: str, version: str
+        self,
+        tarball: bytes,
+        dir_name: str,
+        version: str,
+        retry_failed: bool = False,
     ) -> pb.BundleInstalled:
         """Update this node's own agent over the stream, no SSH.
 
@@ -897,7 +901,10 @@ class NodeOperations:
         """
         command = self.hub.new_command(
             install_bundle=pb.InstallBundle(
-                tarball=tarball, dir_name=dir_name, version=version
+                tarball=tarball,
+                dir_name=dir_name,
+                version=version,
+                retry_failed=retry_failed,
             )
         )
         return await self._call(command, "bundle_installed")

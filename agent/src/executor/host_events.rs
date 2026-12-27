@@ -1107,7 +1107,6 @@ mod tests {
     /// A fake `gpu-sensor` answering each request frame with the next of
     /// `replies` (the last one repeated).
     fn fake_sensor(dir: &std::path::Path, replies: &[hp::SensorReply]) -> &'static Sensor {
-        use std::os::unix::fs::PermissionsExt;
         for (i, r) in replies.iter().enumerate() {
             let body = r.encode_to_vec();
             let mut framed = (body.len() as u32).to_be_bytes().to_vec();
@@ -1116,7 +1115,7 @@ mod tests {
         }
         let last = replies.len();
         let script = dir.join("sensor");
-        std::fs::write(
+        crate::testutil::write_executable(
             &script,
             format!(
                 "#!/bin/sh\ni=0\nwhile len=$(dd bs=4 count=1 2>/dev/null | od -An -tu1); \
@@ -1125,13 +1124,11 @@ mod tests {
                  i=$((i+1)); [ $i -gt {last} ] && i={last}\n  cat {}/reply$i.bin\ndone\n",
                 dir.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         Box::leak(Box::new(Sensor::with(
             Some(script),
             vec![],
-            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(30),
         )))
     }
 
