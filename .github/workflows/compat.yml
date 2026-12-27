@@ -26,10 +26,14 @@ jobs:
         with:
           python-version: "3.10"
           cache: pip
+      # Not ".[dev]": its oidc-provider-mock needs Python 3.12, so the dev extra
+      # cannot be installed on the oldest interpreter the package supports. The
+      # test tools are installed by name, and the subset avoids what needs the
+      # rest.
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          pip install -e . pytest pytest-asyncio pytest-env httpx jsonschema "authlib<1.10"
       # `requires-python` says 3.10 and nothing else exercises it. The subset
       # is the parts that are pure Python and fast: the state store, the tools,
       # the routers and the engine renderers. Anything needing the Rust agent
