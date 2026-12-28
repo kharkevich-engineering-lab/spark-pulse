@@ -440,7 +440,11 @@ def guard_stop_message(
         f"Its container {detail.get('container_name') or 'a container'} held "
         f"{_gib(held)}"
         + (" and was still loading." if detail.get("loading") == "true" else "."),
-        "The engine was asked to exit (SIGTERM).",
+        (
+            "The engine could not be asked to exit, so it was killed (SIGKILL)."
+            if detail.get("signal") == "SIGKILL"
+            else "The engine was asked to exit (SIGTERM)."
+        ),
     ]
     # What to change: the run's own memory setting when it has one, lowered by
     # what the node needed back, else the plain advice.
@@ -727,12 +731,22 @@ def _settle_guard_stop(node_id: str, row: NodeEventRow, detail: dict[str, str]) 
     run_id = row.run_id or detail.get("deployment", "")
     if not run_id:
         return
-    if killed:
-        message = guard_kill_message(detail)
-    else:
-        from spark_pulse import tools
+    from spark_pulse import tools
 
-        record = tools.deployment_records.get(run_id) or {}
+    record = tools.deployment_records.get(run_id) or {}
+    message = guard_kill_message(detail) if killed else ""
+    if killed and not (
+        record.get("status") == "error"
+        and "memory guard" in str(record.get("error_message") or "")
+    ):
+        # The SIGTERM was never delivered (the guard said it could not write
+        # it), so nothing settled the run, and the kill is the first word the
+        # control plane has: it settles the run, with the whole account.
+        message = (
+            f"{guard_stop_message(node_id, detail, record.get('params'))} {message}"
+        )
+        killed = False
+    elif not killed:
         message = guard_stop_message(node_id, detail, record.get("params"))
 
     def settle() -> None:

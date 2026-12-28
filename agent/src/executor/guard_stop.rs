@@ -620,6 +620,9 @@ pub struct View {
     pub drop: Option<u64>,
     /// How much the processes that are not ours grew by over the window.
     pub foreign_growth: u64,
+    /// A process that is not ours has GPU memory NVML would not size: what
+    /// else grew is unknown, and unknown is never zero.
+    pub foreign_gpu_unknown: bool,
     /// The biggest process that is not ours.
     pub top_foreign: Option<(u32, String, u64)>,
 }
@@ -644,6 +647,9 @@ pub enum NoTarget {
         drop: Option<u64>,
         needed: u64,
     },
+    /// Something that is not ours holds GPU memory NVML would not size, so
+    /// what else grew cannot be said.
+    ForeignUnknown,
 }
 
 impl NoTarget {
@@ -652,6 +658,7 @@ impl NoTarget {
             NoTarget::NoRuns => "no_run_to_stop",
             NoTarget::Foreign { .. } => "top_not_ours",
             NoTarget::Unexplained { .. } => "growth_unexplained",
+            NoTarget::ForeignUnknown => "foreign_gpu_unknown",
         }
     }
 }
@@ -665,7 +672,19 @@ pub struct Tracker {
     history: HashMap<String, VecDeque<Point>>,
     cgroups: HashMap<String, (u32, String)>,
     avail: VecDeque<(u64, u64)>,
-    foreign: VecDeque<(u64, u64)>,
+    /// Every process that is not ours: its readings over the window and when
+    /// it was first seen.
+    foreign: HashMap<u32, ForeignProc>,
+    /// When the first scan of other processes was made: what was there then is
+    /// the baseline; what appears later is new.
+    foreign_since: Option<u64>,
+}
+
+struct ForeignProc {
+    first_seen: u64,
+    /// Present at the first scan, so its earlier size is not known.
+    baseline: bool,
+    points: VecDeque<(u64, u64)>,
 }
 
 fn read_u64(path: &Path) -> Option<u64> {
@@ -673,16 +692,25 @@ fn read_u64(path: &Path) -> Option<u64> {
 }
 
 /// `anon + shmem + kernel` of a `memory.stat`: what is charged to the group
-/// and is not page cache the kernel can give back.
-fn charged_of(stat: &str) -> u64 {
-    stat.lines()
-        .filter_map(|l| {
-            let (k, v) = l.split_once(' ')?;
-            matches!(k, "anon" | "shmem" | "kernel")
-                .then(|| v.trim().parse::<u64>().ok())
-                .flatten()
-        })
-        .sum()
+/// and is not page cache the kernel can give back. Returned with `swapcached`,
+/// the pages that are both in memory and in swap.
+fn charged_of(stat: &str) -> (u64, u64) {
+    let mut charged = 0u64;
+    let mut swapcached = 0u64;
+    for l in stat.lines() {
+        let Some((k, v)) = l.split_once(' ') else {
+            continue;
+        };
+        let Ok(v) = v.trim().parse::<u64>() else {
+            continue;
+        };
+        match k {
+            "anon" | "shmem" | "kernel" => charged += v,
+            "swapcached" => swapcached = v,
+            _ => {}
+        }
+    }
+    (charged, swapcached)
 }
 
 fn mem_available(proc_root: &Path) -> Option<u64> {
@@ -709,7 +737,8 @@ impl Tracker {
             history: HashMap::new(),
             cgroups: HashMap::new(),
             avail: VecDeque::new(),
-            foreign: VecDeque::new(),
+            foreign: HashMap::new(),
+            foreign_since: None,
         }
     }
 
@@ -794,7 +823,17 @@ impl Tracker {
             ) else {
                 continue;
             };
-            let charged = charged_of(&stat);
+            // Memory that was swapped out and comes back is not growth: anon
+            // falls when it goes and rises when it returns. What the group
+            // holds is anon + shmem + kernel + what is in swap, less the pages
+            // that are in both. `memory.stat` has no `swap` line on every
+            // kernel, so the group's own file is read; a group whose swap
+            // cannot be read is unknown, and unknown is left out, never zero.
+            let Some(swap) = read_u64(&dir.join("memory.swap.current")) else {
+                continue;
+            };
+            let (resident, swapcached) = charged_of(&stat);
+            let charged = (resident + swap).saturating_sub(swapcached);
             let gpu = ctx.gpu.and_then(|map| {
                 let procs = std::fs::read_to_string(dir.join("cgroup.procs")).ok()?;
                 let mut sum = 0u64;
@@ -839,10 +878,20 @@ impl Tracker {
             });
         }
 
-        // Everything that is not one of ours, together: a parallel build is
-        // many small processes, and one of them is never the biggest.
-        let mut total = 0u64;
+        // Everything that is not one of ours (our own runs without this
+        // install's label and other installs' count as not ours): a parallel
+        // build is many small processes, and one of them is never the biggest.
+        // Each process's growth is counted where it is positive, and the
+        // growths are summed, so one that ends does not hide another that
+        // grows; a process that is new in the window counts in full. On a
+        // unified-memory GPU the CUDA allocations are in neither the cgroup nor
+        // the RSS, so a process's GPU memory (NVML, per pid) counts with its
+        // resident memory: a foreign load is seen the same way ours is.
+        let first_scan = self.foreign_since.is_none();
+        self.foreign_since.get_or_insert(now_ms);
+        let mut foreign_gpu_unknown = false;
         let mut top: Option<(u32, u64)> = None;
+        let mut seen: HashSet<u32> = HashSet::new();
         if let Ok(dir) = std::fs::read_dir(&self.proc_root) {
             for entry in dir.flatten() {
                 let Some(pid) = entry
@@ -864,18 +913,42 @@ impl Tracker {
                 let mut f = statm.split_whitespace().skip(1);
                 let resident: u64 = f.next().and_then(|w| w.parse().ok()).unwrap_or(0);
                 let shared: u64 = f.next().and_then(|w| w.parse().ok()).unwrap_or(0);
-                let bytes = resident.saturating_sub(shared) * PAGE;
-                total += bytes;
+                let mut bytes = resident.saturating_sub(shared) * PAGE;
+                match ctx.gpu.and_then(|m| m.get(&pid)) {
+                    Some(Some(n)) => bytes += n,
+                    Some(None) => foreign_gpu_unknown = true,
+                    None => {}
+                }
+                seen.insert(pid);
                 if top.is_none_or(|(_, b)| bytes > b) {
                     top = Some((pid, bytes));
                 }
+                let p = self.foreign.entry(pid).or_insert_with(|| ForeignProc {
+                    first_seen: now_ms,
+                    baseline: first_scan,
+                    points: VecDeque::new(),
+                });
+                p.points.push_back((now_ms, bytes));
+                while p.points.front().is_some_and(|(t, _)| window(*t)) {
+                    p.points.pop_front();
+                }
             }
         }
-        self.foreign.push_back((now_ms, total));
-        while self.foreign.front().is_some_and(|(t, _)| window(*t)) {
-            self.foreign.pop_front();
+        self.foreign.retain(|pid, _| seen.contains(pid));
+        let mut foreign_growth = 0u64;
+        for p in self.foreign.values() {
+            let Some((_, now)) = p.points.back() else {
+                continue;
+            };
+            // Its size at the start of the window; nothing, when it was not
+            // there (and the first scan could not tell what it was before).
+            let before = if p.baseline || now_ms.saturating_sub(p.first_seen) > GROWTH_WINDOW_MS {
+                p.points.front().map_or(*now, |(_, b)| *b)
+            } else {
+                0
+            };
+            foreign_growth += now.saturating_sub(before);
         }
-        let foreign_growth = total.saturating_sub(self.foreign.front().map_or(total, |(_, b)| *b));
         let top_foreign = top.map(|(pid, bytes)| {
             let comm = std::fs::read_to_string(self.proc_root.join(pid.to_string()).join("comm"))
                 .map(|c| c.trim().to_string())
@@ -887,6 +960,7 @@ impl Tracker {
             uncovered,
             drop,
             foreign_growth,
+            foreign_gpu_unknown,
             top_foreign,
         }
     }
@@ -910,6 +984,9 @@ impl Tracker {
             });
         };
         let chosen = &view.candidates[index];
+        if view.foreign_gpu_unknown {
+            return Err(NoTarget::ForeignUnknown);
+        }
         if let Some((pid, comm, rss)) = &view.top_foreign {
             if view.foreign_growth > chosen.explained {
                 return Err(NoTarget::Foreign {
@@ -1142,6 +1219,9 @@ pub struct Armed {
     pub loading: bool,
     pidfds: Vec<PidFd>,
     kill: Ready,
+    /// An engine process was seen in the container at some point: what
+    /// "the engine has exited" can be judged against.
+    had_engines: bool,
 }
 
 impl Armed {
@@ -1152,10 +1232,12 @@ impl Armed {
         proc_root: &Path,
         cgroup_root: &Path,
     ) -> std::io::Result<Armed> {
+        let pidfds = open_pidfds(proc_root, cgroup_root, &candidate);
         Ok(Armed {
             generation,
             loading: candidate.loading,
-            pidfds: open_pidfds(proc_root, cgroup_root, &candidate),
+            had_engines: pidfds.iter().any(|p| !p.main),
+            pidfds,
             kill: Ready::open(socket, &candidate.id, Signal::Kill)?,
             candidate,
         })
@@ -1172,7 +1254,25 @@ impl Armed {
     ) -> std::io::Result<()> {
         self.kill = Ready::open(socket, &self.candidate.id, Signal::Kill)?;
         self.pidfds = open_pidfds(proc_root, cgroup_root, &self.candidate);
+        self.had_engines |= self.pidfds.iter().any(|p| !p.main);
         Ok(())
+    }
+
+    /// The engine has exited though the container stays up (its process 1 is
+    /// a `sleep`, which a SIGTERM that worked leaves running): engine
+    /// processes were there, and the container's cgroup holds nothing but its
+    /// own process 1 now. Judged from the kernel, never from the runtime.
+    pub fn engines_gone(&self, cgroup_root: &Path) -> bool {
+        if !self.had_engines {
+            return false;
+        }
+        let path = cgroup_root
+            .join(self.candidate.cgroup.trim_start_matches('/'))
+            .join("cgroup.procs");
+        match std::fs::read_to_string(path) {
+            Ok(text) => cgroup_pids(&text).iter().all(|p| *p == self.candidate.pid),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        }
     }
 
     /// How many processes a SIGTERM would reach.
@@ -1790,6 +1890,11 @@ mod tests {
         /// A control group holding `anon` bytes of anonymous memory and the
         /// page cache that makes up the rest of `current`.
         fn group(&self, cgroup: &str, anon: u64, cache: u64, procs: &[u32]) {
+            self.group_swapped(cgroup, anon, cache, 0, procs);
+        }
+
+        /// The same, with `swap` bytes of the group's memory out in swap.
+        fn group_swapped(&self, cgroup: &str, anon: u64, cache: u64, swap: u64, procs: &[u32]) {
             let d = self.cg.path().join(cgroup.trim_start_matches('/'));
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join("memory.current"), format!("{}\n", anon + cache)).unwrap();
@@ -1800,6 +1905,7 @@ mod tests {
             .unwrap();
             let list: Vec<String> = procs.iter().map(|p| p.to_string()).collect();
             std::fs::write(d.join("cgroup.procs"), list.join("\n")).unwrap();
+            std::fs::write(d.join("memory.swap.current"), format!("{swap}\n")).unwrap();
         }
 
         fn tracker(&self) -> Tracker {
@@ -2047,6 +2153,115 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn memory_paged_back_in_is_not_growth_and_a_group_whose_swap_is_unknown_is_left_out() {
+        let n = node();
+        n.meminfo(100);
+        n.process(10, "/c/a", 1000, 0, "engine");
+        let mut tracker = n.tracker();
+        let l = [listed('a', 100)];
+        let none = HashSet::new();
+        // A serving engine with 2 GiB resident and 6 GiB in swap; 3 GiB come
+        // back in. anon rises by 3 GiB and swap falls by 3 GiB.
+        n.group_swapped("/c/a", 2 * GIB, 0, 6 * GIB, &[10]);
+        tracker.observe(0, 200, &l, &ctx(&none, None), |_| Some(10));
+        n.meminfo(97);
+        n.group_swapped("/c/a", 5 * GIB, 0, 3 * GIB, &[10]);
+        let v = tracker.observe(20_000, 200, &l, &ctx(&none, None), |_| Some(10));
+        assert_eq!(v.candidates[0].explained, 0);
+        assert!(tracker.target(&v, MIN).is_err());
+        // Pages in both memory and swap are not counted twice.
+        let stat = "anon 100\nswapcached 40\nfile 9\n";
+        assert_eq!(charged_of(stat), (100, 40));
+        // No `memory.swap.current`: unknown, so the group is left out.
+        let file = n.cg.path().join("c/a/memory.swap.current");
+        std::fs::remove_file(file).unwrap();
+        let v = tracker.observe(21_000, 200, &l, &ctx(&none, None), |_| Some(10));
+        assert!(v.candidates.is_empty());
+    }
+
+    #[test]
+    fn what_else_grew_is_summed_per_process_and_one_that_ends_hides_nothing() {
+        let n = node();
+        n.process(10, "/c/a", 1000, 0, "engine");
+        n.process(500, "/user.slice/a.scope", 1000, 0, "cuda-a");
+        n.process(501, "/user.slice/b.scope", 1000, 0, "cuda-b");
+        let mut tracker = n.tracker();
+        let l = [listed('a', 100)];
+        let none = HashSet::new();
+        n.meminfo(100);
+        n.group("/c/a", GIB, 0, &[10]);
+        let before: HashMap<u32, Option<u64>> =
+            [(10, Some(0)), (500, Some(0)), (501, Some(40 * GIB))].into();
+        tracker.observe(0, 200, &l, &ctx(&none, Some(&before)), |_| Some(10));
+        // Ours +20 GiB; one foreign program +60 GiB of GPU memory, another
+        // freed 40 GiB: the net is +20, but the growth is 60.
+        n.meminfo(20);
+        n.group("/c/a", 21 * GIB, 0, &[10]);
+        let after: HashMap<u32, Option<u64>> =
+            [(10, Some(0)), (500, Some(60 * GIB)), (501, Some(0))].into();
+        let v = tracker.observe(20_000, 200, &l, &ctx(&none, Some(&after)), |_| Some(10));
+        assert_eq!(v.foreign_growth, 60 * GIB);
+        assert!(matches!(
+            tracker.target(&v, MIN),
+            Err(NoTarget::Foreign { .. })
+        ));
+    }
+
+    #[test]
+    fn a_process_that_is_new_in_the_window_counts_in_full_and_the_first_scan_is_the_baseline() {
+        let n = node();
+        n.process(500, "/user.slice/a.scope", 100_000, 0, "old");
+        let mut tracker = n.tracker();
+        let none = HashSet::new();
+        n.meminfo(100);
+        let first = tracker.observe(0, 200, &[], &ctx(&none, None), |_| None);
+        assert_eq!(
+            first.foreign_growth, 0,
+            "what was there at the start is the baseline"
+        );
+        n.process(501, "/user.slice/b.scope", 250_000, 0, "new");
+        let v = tracker.observe(10_000, 200, &[], &ctx(&none, None), |_| None);
+        assert_eq!(v.foreign_growth, 250_000 * PAGE);
+    }
+
+    #[test]
+    fn a_foreign_load_that_lives_in_gpu_memory_counts_as_growth_of_that_process() {
+        let n = node();
+        n.process(10, "/c/a", 1000, 0, "engine");
+        n.process(500, "/user.slice/x.scope", 1000, 0, "python");
+        let mut tracker = n.tracker();
+        let l = [listed('a', 100)];
+        let none = HashSet::new();
+        // Our run grows 20 GB in its cgroup; a foreign process loads 60 GB
+        // into GPU memory, which is in neither its RSS nor any cgroup.
+        let before: HashMap<u32, Option<u64>> = [(10, Some(0)), (500, Some(GIB))].into();
+        let after: HashMap<u32, Option<u64>> = [(10, Some(0)), (500, Some(61 * GIB))].into();
+        n.meminfo(100);
+        n.group("/c/a", GIB, 0, &[10]);
+        tracker.observe(0, 200, &l, &ctx(&none, Some(&before)), |_| Some(10));
+        n.meminfo(10);
+        n.group("/c/a", 21 * GIB, 0, &[10]);
+        let v = tracker.observe(20_000, 200, &l, &ctx(&none, Some(&after)), |_| Some(10));
+        assert_eq!(v.foreign_growth, 60 * GIB);
+        match tracker.target(&v, MIN) {
+            Err(NoTarget::Foreign {
+                pid,
+                foreign_growth,
+                explained,
+                ..
+            }) => {
+                assert_eq!(pid, 500);
+                assert!(foreign_growth > explained);
+            }
+            other => panic!("{other:?}"),
+        }
+        // Without NVML's word on that process, what else grew is unknown.
+        let unknown: HashMap<u32, Option<u64>> = [(10, Some(0)), (500, None)].into();
+        let v = tracker.observe(21_000, 200, &l, &ctx(&none, Some(&unknown)), |_| Some(10));
+        assert_eq!(tracker.target(&v, MIN), Err(NoTarget::ForeignUnknown));
     }
 
     #[test]
@@ -2359,6 +2574,42 @@ mod tests {
         p.engine.wait().unwrap();
         p.keepalive.kill().unwrap();
         p.keepalive.wait().unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_container_whose_engine_exited_is_gone_though_its_process_one_stays() {
+        let p = pair();
+        let armed = Armed::arm(
+            &p.sock.path().join("s"),
+            1,
+            p.c.clone(),
+            p.proc_root.path(),
+            p.cg_root.path(),
+        )
+        .unwrap();
+        // The engine and process 1 are both in the group: not gone.
+        assert!(!armed.engines_gone(p.cg_root.path()));
+        // The engine exited; process 1 (a sleep) did not.
+        std::fs::write(
+            p.cg_root.path().join("c/a/cgroup.procs"),
+            format!("{}\n", p.keepalive.id()),
+        )
+        .unwrap();
+        assert!(armed.engines_gone(p.cg_root.path()));
+        // A container that never showed an engine is not judged this way.
+        let none = Armed::arm(
+            &p.sock.path().join("s"),
+            1,
+            cand("z", 1, false, 1, 0),
+            p.proc_root.path(),
+            p.cg_root.path(),
+        )
+        .unwrap();
+        assert!(!none.engines_gone(p.cg_root.path()));
+        let mut p = p;
+        let _ = (p.engine.kill(), p.keepalive.kill());
+        let _ = (p.engine.wait(), p.keepalive.wait());
     }
 
     #[test]

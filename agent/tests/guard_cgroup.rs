@@ -486,7 +486,41 @@ fn a_run_that_ignores_sigterm_is_killed_and_its_neighbour_survives() {
     let started = Instant::now();
     let mut events = Vec::new();
     let mut stalled = false;
+    // What the writer sees, printed once a second, so that a run that is not
+    // stopped says why.
+    let mut tracker = spark_pulse_agent::executor::guard_stop::Tracker::new();
+    let mut last_look = Instant::now();
     wait_for("the stop and the kill", Duration::from_secs(90), || {
+        if last_look.elapsed() >= Duration::from_secs(1) {
+            last_look = Instant::now();
+            let loading = std::collections::HashSet::new();
+            let listed = spark_pulse_agent::executor::guard_stop::list_ours(&socket).unwrap();
+            let view = tracker.observe(
+                started.elapsed().as_millis() as u64,
+                0,
+                &listed,
+                &spark_pulse_agent::executor::guard_stop::ObserveCtx {
+                    install: INSTALL,
+                    loading: &loading,
+                    gpu: None,
+                },
+                |id| spark_pulse_agent::executor::guard_stop::pid_of(&socket, id),
+            );
+            eprintln!(
+                "{:?} state={} cands={} explained={:?} drop={:?} foreign={} unknown={} target={:?}",
+                started.elapsed(),
+                guard.fact(None).state,
+                view.candidates.len(),
+                view.candidates
+                    .iter()
+                    .map(|c| c.explained)
+                    .collect::<Vec<_>>(),
+                view.drop,
+                view.foreign_growth,
+                view.foreign_gpu_unknown,
+                tracker.target(&view, 50 * 1024 * 1024),
+            );
+        }
         stalled |= guard.fact(None).state == "stalled";
         events.extend(guard.take_events().0);
         events.iter().any(|e| e.kind == KIND_KILL)
@@ -569,7 +603,7 @@ fn the_write_works_with_the_guards_own_cgroup_out_of_memory_and_a_foreign_user_i
     .unwrap();
 
     // Starve this cgroup, in the background.
-    std::thread::spawn(|| hog_forever(35));
+    std::thread::spawn(|| hog_forever(16));
     let started = Instant::now();
     let mut events = Vec::new();
     wait_for("the refusal", Duration::from_secs(90), || {
@@ -599,7 +633,7 @@ fn the_write_works_with_the_guards_own_cgroup_out_of_memory_and_a_foreign_user_i
         "nothing was stopped"
     );
 
-    // The one write, from a cgroup with 35 MB left.
+    // The one write, from a cgroup with 16 MB left.
     let fact = guard.fact(None);
     eprintln!("guard says: {} {}", fact.state, fact.reason);
     let t0 = Instant::now();

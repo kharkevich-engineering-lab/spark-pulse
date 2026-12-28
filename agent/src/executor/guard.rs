@@ -776,6 +776,14 @@ struct StopShared {
     gpu: Mutex<Option<(Instant, GpuByPid)>>,
     /// Our containers with no install label.
     uncovered: AtomicUsize,
+    /// NVML has not answered lately (see [`GPU_FRESH`]): who holds the GPU
+    /// memory cannot be told, which on a unified-memory node is most of it.
+    gpu_blind: AtomicBool,
+    /// NVML has answered at least once: this node has a GPU that can be read,
+    /// so a later silence is a blindness and not a node without one.
+    gpu_ever: AtomicBool,
+    /// What stop would have done, as event details, kept fresh in warn mode.
+    would: Mutex<Vec<(String, String)>>,
 }
 
 /// GPU memory by process id; `None` for a process NVML would not size.
@@ -1065,10 +1073,13 @@ impl Guard {
                      and are never stopped: redeploy them to be covered"
                 )
             });
-            match (note, cover) {
-                (Some(n), Some(c)) => Some(format!("{n}; {c}")),
-                (n, c) => n.or(c),
-            }
+            let blind = s.stop.gpu_blind.load(Ordering::Relaxed).then(|| {
+                "cannot tell who uses the GPU memory (NVML has not answered for 10 s), \
+                 so stop will not stop a run for a shortage it cannot attribute"
+                    .to_string()
+            });
+            let parts: Vec<String> = [note, cover, blind].into_iter().flatten().collect();
+            (!parts.is_empty()).then(|| parts.join("; "))
         } else {
             None
         };
@@ -1685,6 +1696,14 @@ fn handle_verdict(
                 return;
             }
             let mut event = warn_event(&reading, wall);
+            // In warn mode: which run stop would have chosen, and why (or why
+            // none). Evidence from real nodes, nothing is done with it.
+            if Mode::from_u8(shared.mode.load(Ordering::Relaxed)) == Mode::Warn {
+                let would = shared.stop.would.lock().unwrap_or_else(|e| e.into_inner());
+                for (k, v) in would.iter() {
+                    event.detail.insert(k.clone(), v.clone());
+                }
+            }
             if worse {
                 event.detail.insert(
                     "worse_than_reported_bytes".into(),
@@ -1739,6 +1758,8 @@ fn handle_verdict(
 
 /// How often the writer looks at the runtime's containers and re-arms.
 const STOP_REFRESH: Duration = Duration::from_secs(1);
+/// In warn mode the same look is taken, to say what stop would have done.
+const WOULD_REFRESH: Duration = Duration::from_secs(2);
 /// A connection is replaced at least this often: one the runtime closed for
 /// being idle must not be what the guard's write goes to.
 const REARM_EVERY: Duration = Duration::from_secs(2);
@@ -1776,17 +1797,28 @@ impl StopWriter {
             *shared.stop.pinned.lock().unwrap_or_else(|e| e.into_inner()) = None;
             self.pinned_at = None;
         }
-        if Mode::from_u8(shared.mode.load(Ordering::Relaxed)) != Mode::Stop {
+        let mode = Mode::from_u8(shared.mode.load(Ordering::Relaxed));
+        if mode != Mode::Stop {
             if self.armed_at.take().is_some() {
                 self.disarm(shared, None);
             }
             *shared.stop.pinned.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            return;
+            if mode == Mode::Off {
+                shared
+                    .stop
+                    .would
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                return;
+            }
         }
-        if self
-            .last_refresh
-            .is_some_and(|t| t.elapsed() < STOP_REFRESH)
-        {
+        let every = if mode == Mode::Stop {
+            STOP_REFRESH
+        } else {
+            WOULD_REFRESH
+        };
+        if self.last_refresh.is_some_and(|t| t.elapsed() < every) {
             return;
         }
         self.last_refresh = Some(Instant::now());
@@ -1796,8 +1828,10 @@ impl StopWriter {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(self.tracker.cgroup_root().to_path_buf());
         self.start_gpu_poller(shared);
-        self.hold_pinned(shared);
-        self.refresh(shared);
+        if mode == Mode::Stop {
+            self.hold_pinned(shared);
+        }
+        self.refresh(shared, mode == Mode::Stop);
     }
 
     /// NVML's view of the GPU's memory by process, on a thread of its own: the
@@ -1812,11 +1846,12 @@ impl StopWriter {
             .name("memory-guard-gpu".into())
             .spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(2));
-                if Mode::from_u8(shared.mode.load(Ordering::Relaxed)) != Mode::Stop {
+                if Mode::from_u8(shared.mode.load(Ordering::Relaxed)) == Mode::Off {
                     continue;
                 }
                 let answer = match super::gpu_sensor::global().sample() {
                     Ok(sample) => {
+                        shared.stop.gpu_ever.store(true, Ordering::Relaxed);
                         let mut by_pid: HashMap<u32, Option<u64>> = HashMap::new();
                         for p in sample.processes {
                             let entry = by_pid.entry(p.pid).or_insert(Some(0));
@@ -1844,7 +1879,9 @@ impl StopWriter {
         let Some(socket) = socket else { return };
         let mut slot = shared.stop.pinned.lock().unwrap_or_else(|e| e.into_inner());
         let Some(pinned) = slot.as_mut() else { return };
-        if guard_stop::gone(&socket, &pinned.candidate, self.tracker.cgroup_root()) {
+        if pinned.engines_gone(self.tracker.cgroup_root())
+            || guard_stop::gone(&socket, &pinned.candidate, self.tracker.cgroup_root())
+        {
             shared.stop.gone.store(pinned.generation, Ordering::Release);
             return;
         }
@@ -1858,6 +1895,16 @@ impl StopWriter {
         }
     }
 
+    /// What stop would have done, for the next warn event in warn mode.
+    fn say_would(&self, shared: &Shared, container: &str, why: &str, more: &[(&str, String)]) {
+        let mut v = vec![
+            ("would_stop".to_string(), container.to_string()),
+            ("would_stop_why".to_string(), why.to_string()),
+        ];
+        v.extend(more.iter().map(|(k, x)| (k.to_string(), x.clone())));
+        *shared.stop.would.lock().unwrap_or_else(|e| e.into_inner()) = v;
+    }
+
     /// Nothing is armed, and `why` (when there is one) is what the guard says
     /// about it.
     fn disarm(&mut self, shared: &Shared, why: Option<String>) {
@@ -1866,7 +1913,7 @@ impl StopWriter {
         *shared.stop.note.lock().unwrap_or_else(|e| e.into_inner()) = why;
     }
 
-    fn refresh(&mut self, shared: &Shared) {
+    fn refresh(&mut self, shared: &Shared, arm: bool) {
         let socket = shared
             .stop
             .socket
@@ -1875,6 +1922,7 @@ impl StopWriter {
             .clone();
         let Some(socket) = socket else {
             self.armed_at = None;
+            self.say_would(shared, "none", "no_runtime_socket", &[]);
             self.disarm(
                 shared,
                 Some(
@@ -1888,6 +1936,7 @@ impl StopWriter {
             Ok(listed) => listed,
             Err(e) => {
                 self.armed_at = None;
+                self.say_would(shared, "none", "runtime_did_not_answer", &[]);
                 self.disarm(
                     shared,
                     Some(format!(
@@ -1916,6 +1965,10 @@ impl StopWriter {
             .as_ref()
             .filter(|(at, _)| at.elapsed() < GPU_FRESH)
             .map(|(_, map)| map.clone());
+        shared.stop.gpu_blind.store(
+            gpu.is_none() && shared.stop.gpu_ever.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
         let install = super::labels::install();
         let view = self.tracker.observe(
             now_ms,
@@ -1939,6 +1992,53 @@ impl StopWriter {
             .no_target
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = target.as_ref().err().cloned();
+        if !arm {
+            // Warn mode: say what would have been chosen, arm nothing.
+            match &target {
+                Ok(i) => {
+                    let c = &view.candidates[*i];
+                    self.say_would(
+                        shared,
+                        &c.name,
+                        "run_explains_the_shortage",
+                        &[
+                            ("would_stop_deployment", c.deployment.clone()),
+                            ("would_stop_explained_bytes", c.explained.to_string()),
+                            ("would_stop_loading", c.loading.to_string()),
+                        ],
+                    );
+                }
+                Err(why) => {
+                    let mut more = Vec::new();
+                    match why {
+                        NoTarget::Foreign {
+                            comm,
+                            foreign_growth,
+                            explained,
+                            ..
+                        } => {
+                            more.push(("would_stop_foreign", comm.clone()));
+                            more.push((
+                                "would_stop_foreign_growth_bytes",
+                                foreign_growth.to_string(),
+                            ));
+                            more.push(("would_stop_explained_bytes", explained.to_string()));
+                        }
+                        NoTarget::Unexplained {
+                            explained, drop, ..
+                        } => {
+                            more.push(("would_stop_explained_bytes", explained.to_string()));
+                            if let Some(d) = drop {
+                                more.push(("would_stop_drop_bytes", d.to_string()));
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.say_would(shared, "none", why.reason(), &more);
+                }
+            }
+            return;
+        }
         let index = match target {
             Ok(index) => index,
             // Nothing of ours that explains the shortage, or what is not ours
@@ -2746,6 +2846,28 @@ mod tests {
         });
         assert_eq!(clears[0].kind, KIND_CLEAR);
         assert_eq!(clears[0].detail["reason"], "recovered");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn in_warn_mode_the_warn_event_says_what_stop_would_have_done() {
+        let proc = proc_dir(9_000_000, 0.0);
+        let dir = tempfile::tempdir().unwrap();
+        let guard = Guard::start_with(dir.path().join("g"), Scope::under(proc.path()), quick());
+        wait_until("watching", || guard.fact(None).state == "watching");
+        // The writer looks every few seconds; this node has no runtime socket,
+        // so what stop would have done is "nothing, and why".
+        wait_until("the writer's look", || {
+            !guard.shared.stop.would.lock().unwrap().is_empty()
+        });
+        set_proc(proc.path(), 500_000, 40.0);
+        let mut events = Vec::new();
+        wait_until("the warn event", || {
+            events.extend(guard.take_events().0);
+            !events.is_empty()
+        });
+        assert_eq!(events[0].detail["would_stop"], "none");
+        assert_eq!(events[0].detail["would_stop_why"], "no_runtime_socket");
     }
 
     #[test]

@@ -35,7 +35,7 @@ DETAIL = {
 C = "run-d1-rank0"
 
 
-def _run(status="running", ranks=2, params=None):
+def _run(status="running", ranks=2, params=None, error_message=None):
     record = {
         "id": "d1",
         "recipe_id": "r",
@@ -50,6 +50,8 @@ def _run(status="running", ranks=2, params=None):
         ],
         "orphans": [],
     }
+    if error_message:
+        record["error_message"] = error_message
     with tools.deployment_records.transaction():
         state._save_records([*state._load_records(), record])
     return record
@@ -203,7 +205,8 @@ def test_a_stop_event_for_a_run_settles_it(monkeypatch):
     assert spy.call_args.kwargs == {"killed": False, "container": "run-d1-rank0"}
 
 
-def test_a_kill_event_says_why_it_was_killed(monkeypatch):
+def test_a_kill_event_says_why_it_was_killed(monkeypatch, teardown):
+    _run(status="error", error_message="The memory guard on n stopped this run.")
     spy = _spy(monkeypatch)
     node_events._publish_for_runs(
         "n",
@@ -221,6 +224,48 @@ def test_a_kill_event_says_why_it_was_killed(monkeypatch):
     )
     assert spy.call_args.kwargs == {"killed": True, "container": "run-d1-rank0"}
     assert "less than 0.5 GiB" in spy.call_args.args[1]
+
+
+def test_a_kill_settles_a_run_whose_sigterm_could_not_be_written(monkeypatch, teardown):
+    # The SIGTERM event said write_failed, so nothing settled the run; the kill
+    # that follows is the first word the control plane has, and it settles it
+    # with the whole account.
+    _run()
+    spy = _spy(monkeypatch)
+    node_events._publish_for_runs(
+        "n",
+        [
+            _row(
+                "mem.guard_kill",
+                {
+                    **DETAIL,
+                    "signal": "SIGKILL",
+                    "why": "did_not_exit",
+                    "outcome": "exited",
+                },
+            )
+        ],
+    )
+    assert spy.call_args.kwargs == {"killed": False, "container": "run-d1-rank0"}
+    text = spy.call_args.args[1]
+    assert "could not be asked to exit" in text and "it exited" in text
+    assert "held 60.0 GiB" in text.replace("held\n", "held ")
+
+
+def test_a_run_without_the_install_label_is_not_drift_and_is_not_restarted():
+    # The label is written by the agent when it creates the container. The
+    # control plane reads a container's metadata without it, so a run started
+    # before the label existed reads exactly like one started after: no
+    # drift, nothing to restart.
+    from spark_pulse.tools.docker import ContainerMetadata
+
+    meta = ContainerMetadata(deployment="d1", recipe="r", image="i", generation=2)
+    labels = meta.to_labels()
+    with_label = {**labels, "spark-pulse.install": "some-install"}
+    assert "spark-pulse.install" not in labels
+    assert ContainerMetadata.from_labels(with_label) == ContainerMetadata.from_labels(
+        labels
+    )
 
 
 def test_an_event_without_a_container_name_is_an_event_and_nothing_more(monkeypatch):
