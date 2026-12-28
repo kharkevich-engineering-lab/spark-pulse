@@ -730,6 +730,24 @@ export interface MemorySettings {
   node_tuning?: NodeTuningId[];
 }
 
+/** The graphics clock limit a node's helper holds (`GET /nodes/{id}/gpu-clock-limit`). */
+export interface GpuClockLimit {
+  supported: boolean;
+  /** Why it cannot be read: `no_helper`, `helper_down`, `helper_old`, `not_linux`, `no_gpu`, `unreachable`, `failed`. */
+  reason: string;
+  detail: string;
+  /** 0 is none. The limit this app set: one set by hand cannot be seen. */
+  limit_mhz: number | null;
+  /** The GPU's own maximum; 0 when the driver did not say. */
+  max_mhz: number | null;
+  /** Null when systemd did not answer: unknown is not "no". */
+  persisted: boolean | null;
+  /** Applied since the node last started: a limit that is persisted and not active failed at boot. Null when unknown. */
+  active: boolean | null;
+  min_mhz: number;
+  recommended_mhz: number;
+}
+
 /** The node clean-ups, in the doctor's catalogue order
  *  (`spark_pulse/agent/node_tuning.py`). */
 export type NodeTuningId =
@@ -741,7 +759,9 @@ export type NodeTuningId =
   | "fwupd_refresh"
   | "watermark_boost"
   | "swappiness"
-  | "splash";
+  | "splash"
+  /** Not a clean-up to choose: a tip the doctor adds beside them. */
+  | "display_memory";
 
 export const NODE_TUNING_IDS: NodeTuningId[] = [
   "desktop",
@@ -1814,6 +1834,8 @@ export interface DoctorTuning {
   memory_bytes: number | null;
   /** Snaps installed, on the snapd item only. */
   snaps?: string[];
+  /** A tip, not a reading: where a setting is, with nothing to read back. */
+  tip?: boolean;
   /** What to type on that machine, for a node the doctor cannot treat. */
   apply_commands: string[];
   restore_commands: string[];

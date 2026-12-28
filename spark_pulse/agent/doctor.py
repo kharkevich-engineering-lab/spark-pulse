@@ -1889,6 +1889,58 @@ def _report_tunings(
         tuning = node_tuning.tuning_for(tuning_id)
         if tuning is not None:
             report.add(_read_tuning(read, tuning, "agent", repairable))
+    _display_memory_tip(report, reads)
+
+
+#: NVIDIA's own pages for the setting (read 2026-12-27). There is no command or
+#: EFI variable documented for it, so it is a menu a person opens on that
+#: machine, and nothing here writes firmware.
+DISPLAY_MEMORY_DOCS = "https://docs.nvidia.com/dgx/dgx-spark-uefi/advanced-tab.html"
+DISPLAY_MEMORY_STEPS = (
+    "restart the Spark and open its UEFI setup",
+    "Advanced > Advanced Menu > Platform Configuration > Display Reserved Memory",
+    "choose 0.5 GB (Auto came with the October 2026 release; 2 GB is the default)",
+    "save and restart; a value too small can break a connected display",
+    DISPLAY_MEMORY_DOCS,
+)
+
+
+def _display_memory_tip(report: DoctorReport, reads: dict[str, Reads]) -> None:
+    """A tip, not a reading: a GB10 with no desktop running reserves memory for
+    a screen nobody uses, and NVIDIA recommends 0.5 GB for a headless system.
+
+    Whether it is set already cannot be read without root, so this says where
+    the setting is and never how much is reserved now. Only where the node is
+    a GB10 and the desktop clean-up was read as applied (no desktop runs).
+    """
+    gpu = reads.get("gpu")
+    names = gpu.listing("gpu_names") if gpu is not None else ()
+    desktop = report.get(node_tuning.check_name("desktop"))
+    if not any("GB10" in name for name in names):
+        return
+    if desktop is None or not (desktop.tuning or {}).get("applied"):
+        return
+    report.add(
+        Finding(
+            node_tuning.check_name("display_memory"),
+            "ok",
+            "no desktop is running on this GB10, which is not the same as no screen "
+            "connected: if none is, NVIDIA recommends 0.5 GB of display memory",
+            channel="agent",
+            tuning={
+                "id": "display_memory",
+                "consequential": False,
+                "can_treat": False,
+                "present": True,
+                "applied": False,
+                "tip": True,
+                "memory_bytes": None,
+                "units": [],
+                "apply_commands": list(DISPLAY_MEMORY_STEPS),
+                "restore_commands": [],
+            },
+        )
+    )
 
 
 def _mib(count: int) -> str:

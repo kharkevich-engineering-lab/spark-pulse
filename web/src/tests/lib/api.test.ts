@@ -684,6 +684,19 @@ const CASES: Case[] = [
     body: { limit_mb: 12800 },
   },
   {
+    name: "fetchGpuClockLimit",
+    call: () => api.fetchGpuClockLimit("node/1"),
+    path: "/api/nodes/node%2F1/gpu-clock-limit",
+    method: "GET",
+  },
+  {
+    name: "setGpuClockLimit",
+    call: () => api.setGpuClockLimit("node/1", 2200),
+    path: "/api/nodes/node%2F1/gpu-clock-limit",
+    method: "POST",
+    body: { max_mhz: 2200 },
+  },
+  {
     name: "installNodeHelper",
     call: () =>
       api.installNodeHelper("node-1", {

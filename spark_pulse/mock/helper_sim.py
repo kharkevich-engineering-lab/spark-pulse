@@ -41,6 +41,7 @@ __all__ = [
     "capabilities_for",
     "current",
     "dispatch",
+    "gpu_clock_limit",
     "node_for",
     "registered",
     "unit_status",
@@ -64,6 +65,7 @@ class SimContext:
 
     unit: int
     profile: Any
+    address: str = ""
 
 
 _context: contextvars.ContextVar[SimContext | None] = contextvars.ContextVar(
@@ -104,6 +106,7 @@ def node_for(address: str) -> Any | None:
 
 def reset() -> None:
     _nodes.clear()
+    _gpu_clock_limits.clear()
 
 
 def _platform(profile: Any) -> str:
@@ -200,7 +203,13 @@ def binary_sha256() -> str:
     return hashlib.sha256(f"spark-pulse-helper {__version__}".encode()).hexdigest()
 
 
-def dispatch(unit: int, request: bytes, profile: Any, node: Any | None) -> bytes:
+def dispatch(
+    unit: int,
+    request: bytes,
+    profile: Any,
+    node: Any | None,
+    address: str = "",
+) -> bytes:
     """Answer one encoded ``HelperRequest`` as the helper in ``unit`` would.
 
     Returns the encoded ``HelperReply``. A request the unit does not host or
@@ -243,7 +252,7 @@ def dispatch(unit: int, request: bytes, profile: Any, node: Any | None) -> bytes
             )
         )
         return reply.SerializeToString()
-    token = _context.set(SimContext(unit, profile))
+    token = _context.set(SimContext(unit, profile, address))
     try:
         answer = handler(getattr(message, field), node)
     finally:
@@ -715,6 +724,63 @@ def _set_kernel_cmdline_snippet(request: Any, node: Any) -> Any:
         enabled=request.enabled,
         changed=changed,
         path=node_signals.KHO_SNIPPET_PATH,
+    )
+
+
+#: The graphics clock limit each simulated node holds, by address. The
+#: real helper keeps it in a unit file; a node's reading of its own clock is
+#: what shows it.
+_gpu_clock_limits: dict[str, int] = {}
+
+#: The same bounds the real action holds a request to.
+_MIN_CLOCK_MHZ = 1400
+
+
+def gpu_clock_limit(address: str) -> int:
+    """The limit the simulated node at ``address`` holds, 0 for none."""
+    return _gpu_clock_limits.get(address, 0)
+
+
+@simulated_action("GetGpuClockLimit")
+def _get_gpu_clock_limit(request: Any, node: Any) -> Any:
+    context = current()
+    limit = gpu_clock_limit(context.address)
+    return helper_pb2.GpuClockLimitRead(
+        limit_mhz=limit,
+        max_mhz=context.profile.gpu_graphics_clock_max_mhz or 0,
+        persisted=bool(limit),
+        active=bool(limit),
+    )
+
+
+@simulated_action("SetGpuClockLimit")
+def _set_gpu_clock_limit(request: Any, node: Any) -> Any:
+    context = current()
+    maximum = context.profile.gpu_graphics_clock_max_mhz or 0
+    wanted = request.max_mhz
+    if wanted:
+        if "GB10" not in (context.profile.gpu_name or ""):
+            return _failure(
+                helper_pb2.INVALID_ARGUMENT,
+                "this GPU is not a GB10: a limit is only offered there "
+                "(removing one is allowed anywhere)",
+            )
+        if not maximum:
+            return _failure(
+                helper_pb2.FAILED,
+                "the GPU's maximum clock could not be read, so no limit is set",
+            )
+        if wanted < _MIN_CLOCK_MHZ or wanted > maximum:
+            return _failure(
+                helper_pb2.INVALID_ARGUMENT,
+                f"{wanted} MHz is not a limit this helper sets: 0 for none, or "
+                f"{_MIN_CLOCK_MHZ} up to the GPU's maximum of {maximum} MHz",
+            )
+        _gpu_clock_limits[context.address] = wanted
+    else:
+        _gpu_clock_limits.pop(context.address, None)
+    return helper_pb2.GpuClockLimitSet(
+        limit_mhz=wanted, max_mhz=maximum, persisted=bool(wanted), active=bool(wanted)
     )
 
 

@@ -7,6 +7,7 @@
 //! `repairs::confine`): an action that must touch a file names it in a constant.
 
 use crate::gpu::SetGpuPersistence;
+use crate::gpu_clock::{GetGpuClockLimit, SetGpuClockLimit};
 use crate::kernel::SetKernelCmdlineSnippet;
 use crate::mac::{PurgeCaches, SamplePowermetrics, SetGpuWiredLimit, SetServingPower};
 use crate::proto::{
@@ -133,6 +134,9 @@ pub struct Env {
     /// The `nvidia-smi` the GPU persistence action runs when the node has no
     /// `nvidia-persistenced` unit (#406).
     pub nvidia_smi: PathBuf,
+    /// Where systemd units are written, and the oneshot `SetGpuClockLimit`
+    /// keeps its limit in.
+    pub systemd_dir: PathBuf,
     /// How long `SetGpuPersistence` waits for the persistence daemon to set
     /// the mode after starting it.
     pub persistence_settle: Duration,
@@ -185,6 +189,7 @@ impl Default for Env {
             update_grub: PathBuf::from("/usr/sbin/update-grub"),
             boot_grub: PathBuf::from("/boot/grub"),
             nvidia_smi: PathBuf::from("/usr/bin/nvidia-smi"),
+            systemd_dir: PathBuf::from("/etc/systemd/system"),
             persistence_settle: Duration::from_secs(8),
             infiniband_dir: PathBuf::from("/sys/class/infiniband"),
             nmcli: PathBuf::from("nmcli"),
@@ -367,6 +372,8 @@ registry![
     SetTuning,
     SetConsequentialTuning,
     SetGpuPersistence,
+    SetGpuClockLimit,
+    GetGpuClockLimit,
     SetTimeSync,
     SetKernelCmdlineSnippet,
     SetGpuWiredLimit,
@@ -1069,6 +1076,8 @@ pub fn action_name(action: &helper_request::Action) -> &'static str {
         helper_request::Action::SetTimeSync(_) => "SetTimeSync",
         helper_request::Action::SetKernelCmdlineSnippet(_) => "SetKernelCmdlineSnippet",
         helper_request::Action::SetGpuPersistence(_) => "SetGpuPersistence",
+        helper_request::Action::SetGpuClockLimit(_) => "SetGpuClockLimit",
+        helper_request::Action::GetGpuClockLimit(_) => "GetGpuClockLimit",
         helper_request::Action::ConfigureFabricPort(_) => "ConfigureFabricPort",
         helper_request::Action::UpdateHelper(_) => "UpdateHelper",
         helper_request::Action::SetGpuWiredLimit(_) => "SetGpuWiredLimit",
