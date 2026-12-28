@@ -1764,6 +1764,88 @@ TOOLS: list[Tool] = [
         idempotent=True,
     ),
     Tool(
+        "list_trial_runs",
+        "List the runs a setting can be measured on",
+        "The chat runs serving on a node, which a before-and-after measurement "
+        "can use, and how many minutes it takes",
+        "GET",
+        "/trials/runs",
+        properties={"node_id": NODE_ID},
+        required=("node_id",),
+        query=("node_id",),
+        body=None,
+        read_only=True,
+    ),
+    Tool(
+        "list_setting_trials",
+        "List before-and-after measurements",
+        "Measurements of a node setting, newest first, of one node when "
+        "node_id is given",
+        "GET",
+        "/trials",
+        properties={"node_id": _s("Only this node's, as list_nodes reports it")},
+        query=("node_id",),
+        body=None,
+        read_only=True,
+    ),
+    Tool(
+        "get_setting_trial",
+        "Read one before-and-after measurement",
+        "Its legs, which are benchmarks (compare them on the compare page), the "
+        "verdict in speed, temperature and power (or that none is measurable), "
+        "and whether the setting was put back",
+        "GET",
+        "/trials/{trial_id}",
+        properties={"trial_id": _s("Trial id")},
+        required=("trial_id",),
+        body=None,
+        read_only=True,
+    ),
+    Tool(
+        "start_setting_trial",
+        "Measure a node setting before and after",
+        "Benchmark a run that is ALREADY serving on the node four times while "
+        "the GPU clock limit alternates, then say what changed in speed, "
+        "temperature and power, or that nothing measurable did. Starts no run. "
+        "The run's real users will notice for about twelve minutes. The "
+        "setting is put back if it is cancelled, fails, or the control plane "
+        "restarts; when it completes the setting stays at the tried value until "
+        "undo_setting_trial",
+        "POST",
+        "/trials",
+        properties={
+            "node_id": NODE_ID,
+            "deployment_id": _s(
+                "The serving run to measure, as list_trial_runs gives it"
+            ),
+            "value": _i("The GPU clock limit to try, in MHz"),
+        },
+        required=("node_id", "deployment_id", "value"),
+    ),
+    Tool(
+        "cancel_setting_trial",
+        "Cancel a before-and-after measurement",
+        "Stop it now and put the setting back as it was",
+        "POST",
+        "/trials/{trial_id}/cancel",
+        properties={"trial_id": _s("Trial id")},
+        required=("trial_id",),
+        body=None,
+        idempotent=True,
+    ),
+    Tool(
+        "undo_setting_trial",
+        "Put a measured setting back",
+        "After a completed measurement: put the setting back as it was before "
+        "the trial (keeping the tried value needs no call)",
+        "POST",
+        "/trials/{trial_id}/undo",
+        properties={"trial_id": _s("Trial id")},
+        required=("trial_id",),
+        body=None,
+        idempotent=True,
+    ),
+    Tool(
         "probe_node_outbound",
         "Check a node's internet",
         "Check now whether a node reaches the Hugging Face Hub and the image "

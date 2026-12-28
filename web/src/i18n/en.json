@@ -2123,7 +2123,41 @@
     "notApplied": "Set to {mhz} MHz, but not applied since the last start",
     "applyAgain": "Apply again",
     "reset": "Reset the clocks",
-    "resetNote": "Clears any limit, one set by hand included."
+    "resetNote": "Clears any limit, one set by hand included.",
+    "trial": {
+      "noLimit": "no limit",
+      "running": "Measuring {run}: step {step} of {total}",
+      "realUsers": "Real users of this run will notice.",
+      "cancel": "Cancel and put it back",
+      "runLabel": "Run to measure",
+      "start": "Measure {mhz} MHz against now (about {minutes} min)",
+      "noRun": "Measuring needs a chat run already serving on this node. Nothing is started for you.",
+      "speed": {
+        "same": "speed unchanged",
+        "change": "{percent}% speed"
+      },
+      "temperature": {
+        "same": "temperature unchanged",
+        "change": "{delta} °C"
+      },
+      "power": {
+        "same": "power unchanged",
+        "change": "{percent}% power"
+      },
+      "verdict": "At {mhz} MHz: {parts}.",
+      "noDifference": "No measurable difference at {mhz} MHz.",
+      "keep": "Keep {mhz} MHz",
+      "undo": "Undo",
+      "undone": "Put back to: {before}.",
+      "compare": "Compare the four",
+      "ended": {
+        "cancelled": "Cancelled.",
+        "error": "It failed.",
+        "interrupted": "The control plane stopped while it measured."
+      },
+      "restored": "The setting was put back as it was.",
+      "notRestored": "The setting could not be put back: check this node."
+    }
   },
   "nodeGpu": {
     "heading": "GPU",

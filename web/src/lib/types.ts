@@ -732,6 +732,52 @@ export interface GpuClockLimit {
 
 /** The node clean-ups, in the doctor's catalogue order
  *  (`spark_pulse/agent/node_tuning.py`). */
+/** A run a before-and-after measurement can use: serving, chat, on the node. */
+export interface TrialRun {
+  deployment_id: string;
+  name: string;
+  recipe_id: string;
+}
+
+export interface TrialLeg {
+  label: "A" | "B";
+  value: number;
+  benchmark_id: string;
+  tokens_per_second: number | null;
+  temperature_c: number | null;
+  power_w: number | null;
+}
+
+/** One figure under A and under B: absent when it was not read. */
+export interface TrialMetric {
+  a: number;
+  b: number;
+  change: number;
+  percent: number | null;
+  spread: number;
+  measurable: boolean;
+}
+
+/** A node setting measured before and after (`/api/trials`). */
+export interface SettingTrial {
+  id: string;
+  status: "running" | "completed" | "cancelled" | "error" | "interrupted";
+  setting: string;
+  node_id: string;
+  deployment_id: string;
+  recipe_name: string;
+  /** The value it had before, and the one tried. */
+  original: number;
+  value: number;
+  step: number;
+  plan: string[];
+  legs: TrialLeg[];
+  verdict: { measurable: boolean; metrics: { speed?: TrialMetric; temperature?: TrialMetric; power?: TrialMetric } } | null;
+  message: string;
+  restored: boolean;
+  undone?: boolean;
+}
+
 export type NodeTuningId =
   | "desktop"
   | "bluetooth"

@@ -696,6 +696,17 @@ const CASES: Case[] = [
     method: "POST",
     body: { max_mhz: 2200 },
   },
+  { name: "fetchTrialRuns", call: () => api.fetchTrialRuns("n/1"), path: "/api/trials/runs?node_id=n%2F1", method: "GET" },
+  { name: "fetchTrials", call: () => api.fetchTrials("n/1"), path: "/api/trials?node_id=n%2F1", method: "GET" },
+  {
+    name: "startSettingTrial",
+    call: () => api.startSettingTrial("n1", "d1", 2200),
+    path: "/api/trials",
+    method: "POST",
+    body: { node_id: "n1", deployment_id: "d1", value: 2200 },
+  },
+  { name: "cancelSettingTrial", call: () => api.cancelSettingTrial("t/1"), path: "/api/trials/t%2F1/cancel", method: "POST" },
+  { name: "undoSettingTrial", call: () => api.undoSettingTrial("t/1"), path: "/api/trials/t%2F1/undo", method: "POST" },
   {
     name: "installNodeHelper",
     call: () =>

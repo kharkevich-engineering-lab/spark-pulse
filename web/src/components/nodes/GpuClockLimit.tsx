@@ -10,6 +10,7 @@ import { clockEffect } from "@/lib/gpuClock";
 import { fetchGpuClockLimit, setGpuClockLimit } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { GpuClockLimit as GpuClockLimitRead, NodeStats } from "@/lib/types";
+import SettingTrial from "@/components/nodes/SettingTrial";
 import { Button, ErrorLine, InfoTip, Input, Section, Spinner } from "@/ui";
 
 /** The reasons the server names, as literal keys so each is visible to the i18n lint. */
@@ -212,6 +213,17 @@ export default function GpuClockLimit({
           </p>
         )}
         {limit === 0 && <p className="text-[12.5px] text-muted">{t("gpuClock.resetNote")}</p>}
+        {!idle && (
+          <SettingTrial
+            nodeId={nodeId}
+            limit={limit}
+            tryMhz={data.recommended_mhz}
+            onChanged={() => {
+              void refetch();
+              onChanged?.();
+            }}
+          />
+        )}
         <ErrorLine>{error}</ErrorLine>
       </div>
     </Section>

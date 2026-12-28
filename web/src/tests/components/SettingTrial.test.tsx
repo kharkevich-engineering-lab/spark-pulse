@@ -1,0 +1,189 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import SettingTrial from "@/components/nodes/SettingTrial";
+import { cancelSettingTrial, fetchTrialRuns, fetchTrials, startSettingTrial, undoSettingTrial } from "@/lib/api";
+import type { SettingTrial as Trial } from "@/lib/types";
+
+vi.mock("@/lib/api", async (original) => ({
+  ...(await original<object>()),
+  fetchTrialRuns: vi.fn(),
+  fetchTrials: vi.fn(),
+  startSettingTrial: vi.fn(),
+  cancelSettingTrial: vi.fn(),
+  undoSettingTrial: vi.fn(),
+}));
+
+const metric = (a: number, b: number, measurable: boolean, percent: number | null = null) => ({
+  a,
+  b,
+  change: b - a,
+  percent,
+  spread: 1,
+  measurable,
+});
+
+const trial = (over: Partial<Trial> = {}): Trial => ({
+  id: "t1",
+  status: "completed",
+  setting: "gpu_clock_limit",
+  node_id: "n",
+  deployment_id: "d1",
+  recipe_name: "Qwen",
+  original: 0,
+  value: 2200,
+  step: 4,
+  plan: ["A", "B", "A", "B"],
+  legs: ["b0", "b1", "b2", "b3"].map((id, i) => ({
+    label: i % 2 ? "B" : "A",
+    value: i % 2 ? 2200 : 0,
+    benchmark_id: id,
+    tokens_per_second: 30,
+    temperature_c: 50,
+    power_w: 60,
+  })),
+  verdict: null,
+  message: "",
+  restored: true,
+  ...over,
+});
+
+const runs = (list = [{ deployment_id: "d1", name: "Qwen", recipe_id: "q" }]) =>
+  vi.mocked(fetchTrialRuns).mockResolvedValue({ runs: list, minutes: 12 });
+const seen = (...list: Trial[]) => vi.mocked(fetchTrials).mockResolvedValue({ trials: list, minutes: 12 });
+
+function show(props: Partial<React.ComponentProps<typeof SettingTrial>> = {}) {
+  return render(
+    <MemoryRouter>
+      <SettingTrial nodeId="n" limit={0} tryMhz={2200} {...props} />
+    </MemoryRouter>,
+  );
+}
+
+describe("SettingTrial", () => {
+  beforeEach(() => {
+    vi.mocked(startSettingTrial).mockReset();
+    vi.mocked(cancelSettingTrial).mockReset();
+    vi.mocked(undoSettingTrial).mockReset();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("says how long it takes and that real users will notice, and starts only on a click", async () => {
+    runs();
+    seen();
+    vi.mocked(startSettingTrial).mockResolvedValue(trial({ status: "running", step: 0 }));
+    show();
+    const button = await screen.findByRole("button", { name: "Measure 2,200 MHz against now (about 12 min)" });
+    expect(screen.getByText("Real users of this run will notice.")).toBeInTheDocument();
+    expect(startSettingTrial).not.toHaveBeenCalled();
+    await userEvent.click(button);
+    expect(startSettingTrial).toHaveBeenCalledWith("n", "d1", 2200);
+  });
+
+  it("measures nothing when no run is serving, and starts none", async () => {
+    runs([]);
+    seen();
+    show();
+    expect(await screen.findByText(/needs a chat run already serving/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Measure/ })).toBeNull();
+  });
+
+  it("lets the person pick the run when several serve", async () => {
+    runs([
+      { deployment_id: "d1", name: "Qwen", recipe_id: "q" },
+      { deployment_id: "d2", name: "Gemma", recipe_id: "g" },
+    ]);
+    seen();
+    vi.mocked(startSettingTrial).mockResolvedValue(trial({ status: "running" }));
+    show();
+    await userEvent.selectOptions(await screen.findByLabelText("Run to measure"), "d2");
+    await userEvent.click(screen.getByRole("button", { name: /Measure 2,200 MHz/ }));
+    expect(startSettingTrial).toHaveBeenCalledWith("n", "d2", 2200);
+  });
+
+  it("shows the step while it runs, polls, and cancels", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    runs();
+    seen(trial({ status: "running", step: 1, verdict: null }));
+    vi.mocked(cancelSettingTrial).mockResolvedValue(trial({ status: "cancelled" }));
+    show();
+    expect(await screen.findByRole("status")).toHaveTextContent("Measuring Qwen: step 2 of 4");
+    const before = vi.mocked(fetchTrials).mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5200);
+    });
+    expect(vi.mocked(fetchTrials).mock.calls.length).toBeGreaterThan(before);
+    seen(trial({ status: "cancelled", restored: true }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel and put it back" }));
+    expect(cancelSettingTrial).toHaveBeenCalledWith("t1");
+    expect(await screen.findByText(/Cancelled\. The setting was put back as it was\./)).toBeInTheDocument();
+  });
+
+  it("says in one sentence what changed, offers keep or undo, and links the four benchmarks", async () => {
+    runs();
+    seen(
+      trial({
+        verdict: {
+          measurable: true,
+          metrics: { speed: metric(30, 29.8, false), temperature: metric(60, 48, true), power: metric(80, 51, true, -36.3) },
+        },
+      }),
+    );
+    vi.mocked(undoSettingTrial).mockResolvedValue(trial({ undone: true }));
+    const changed = vi.fn();
+    show({ onChanged: changed });
+    const answer = await screen.findByTestId("setting-trial-answer");
+    expect(answer).toHaveTextContent("At 2,200 MHz: speed unchanged, \u221212.0 °C, \u221236.3% power.");
+    expect(screen.getByRole("link", { name: "Compare the four" })).toHaveAttribute(
+      "href",
+      "/benchmarking/compare?ids=b0,b1,b2,b3&base=b0",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(undoSettingTrial).toHaveBeenCalledWith("t1");
+    expect(changed).toHaveBeenCalled();
+  });
+
+  it("says no measurable difference when everything is inside the spread, and keep dismisses it", async () => {
+    runs();
+    seen(trial({ verdict: { measurable: false, metrics: { speed: metric(30, 29.9, false) } } }));
+    show();
+    expect(await screen.findByText("No measurable difference at 2,200 MHz.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Keep 2,200 MHz" }));
+    expect(screen.queryByTestId("setting-trial-answer")).toBeNull();
+  });
+
+  it("says a failed or interrupted trial put the setting back, or that it could not", async () => {
+    runs();
+    seen(trial({ status: "error", message: "leg B failed: the engine refused", restored: true }));
+    const first = show();
+    expect(await screen.findByTestId("setting-trial-answer")).toHaveTextContent(
+      "It failed. leg B failed: the engine refused. The setting was put back as it was.",
+    );
+    first.unmount();
+    seen(trial({ status: "interrupted", restored: false }));
+    show();
+    await waitFor(() =>
+      expect(screen.getByTestId("setting-trial-answer")).toHaveTextContent(
+        "The control plane stopped while it measured. The setting could not be put back: check this node.",
+      ),
+    );
+  });
+
+  it("shows what the page can say when a trial was undone, and an error from a call", async () => {
+    runs();
+    seen(trial({ undone: true, verdict: { measurable: false, metrics: {} } }));
+    vi.mocked(startSettingTrial).mockRejectedValue(new Error("another trial is running"));
+    show({ limit: 2000 });
+    expect(await screen.findByText("Put back to: Limited to 2,000 MHz.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Measure/ }));
+    expect(await screen.findByText("another trial is running")).toBeInTheDocument();
+  });
+
+  it("is quiet, not broken, when the node cannot be asked", async () => {
+    vi.mocked(fetchTrialRuns).mockRejectedValue(new Error("down"));
+    vi.mocked(fetchTrials).mockRejectedValue(new Error("down"));
+    show();
+    expect(await screen.findByText(/needs a chat run already serving/)).toBeInTheDocument();
+  });
+});

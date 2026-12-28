@@ -2123,7 +2123,41 @@
     "notApplied": "Fixée à {mhz} MHz, mais pas appliquée depuis le dernier démarrage",
     "applyAgain": "Appliquer de nouveau",
     "reset": "Réinitialiser les horloges",
-    "resetNote": "Efface toute limite, y compris celle posée à la main."
+    "resetNote": "Efface toute limite, y compris celle posée à la main.",
+    "trial": {
+      "noLimit": "aucune limite",
+      "running": "Mesure de {run} : étape {step} sur {total}",
+      "realUsers": "Les vrais utilisateurs de ce run le remarqueront.",
+      "cancel": "Annuler et remettre",
+      "runLabel": "Run à mesurer",
+      "start": "Mesurer {mhz} MHz contre l'état actuel (environ {minutes} min)",
+      "noRun": "Mesurer demande un run de chat déjà en service sur ce nœud. Rien n'est démarré pour vous.",
+      "speed": {
+        "same": "vitesse inchangée",
+        "change": "{percent} % de vitesse"
+      },
+      "temperature": {
+        "same": "température inchangée",
+        "change": "{delta} °C"
+      },
+      "power": {
+        "same": "consommation inchangée",
+        "change": "{percent} % de consommation"
+      },
+      "verdict": "À {mhz} MHz : {parts}.",
+      "noDifference": "Aucune différence mesurable à {mhz} MHz.",
+      "keep": "Garder {mhz} MHz",
+      "undo": "Annuler",
+      "undone": "Remis à : {before}.",
+      "compare": "Comparer les quatre",
+      "ended": {
+        "cancelled": "Annulée.",
+        "error": "Elle a échoué.",
+        "interrupted": "Le plan de contrôle s'est arrêté pendant la mesure."
+      },
+      "restored": "Le réglage a été remis comme il était.",
+      "notRestored": "Le réglage n'a pas pu être remis : vérifiez ce nœud."
+    }
   },
   "nodeGpu": {
     "heading": "GPU",

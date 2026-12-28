@@ -1,4 +1,4 @@
-import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, BenchmarkComparison, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy, GpuClockLimit } from "@/lib/types";
+import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, BenchmarkComparison, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy, GpuClockLimit, SettingTrial, TrialRun } from "@/lib/types";
 
 import type { DeploymentEventPage } from "@/lib/operations";
 
@@ -688,6 +688,33 @@ export async function fetchGpuClockLimit(id: string, signal?: AbortSignal): Prom
 /** Limit a GB10's graphics clock in MHz, or take the limit away with 0. */
 export async function setGpuClockLimit(id: string, maxMhz: number): Promise<GpuClockLimit> {
   return json<GpuClockLimit>(`/nodes/${encodeURIComponent(id)}/gpu-clock-limit`, { method: "POST", body: JSON.stringify({ max_mhz: maxMhz }) });
+}
+
+// ── Measuring a node setting before and after ───────────────────────────────
+
+/** The chat runs serving on a node that a measurement can use, and its minutes. */
+export async function fetchTrialRuns(nodeId: string, signal?: AbortSignal): Promise<{ runs: TrialRun[]; minutes: number }> {
+  return json(`/trials/runs?node_id=${encodeURIComponent(nodeId)}`, { signal });
+}
+
+/** A node's measurements, newest first. */
+export async function fetchTrials(nodeId: string, signal?: AbortSignal): Promise<{ trials: SettingTrial[]; minutes: number }> {
+  return json(`/trials?node_id=${encodeURIComponent(nodeId)}`, { signal });
+}
+
+/** Measure a GPU clock limit of `value` MHz on a run that already serves. */
+export async function startSettingTrial(nodeId: string, deploymentId: string, value: number): Promise<SettingTrial> {
+  return json<SettingTrial>("/trials", { method: "POST", body: JSON.stringify({ node_id: nodeId, deployment_id: deploymentId, value }) });
+}
+
+/** Stop it now and put the setting back. */
+export async function cancelSettingTrial(id: string): Promise<SettingTrial> {
+  return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+}
+
+/** After it finished: put the setting back as it was. */
+export async function undoSettingTrial(id: string): Promise<SettingTrial> {
+  return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/undo`, { method: "POST" });
 }
 
 // ── The ConnectX fabric ─────────────────────────────────────────────────────

@@ -241,6 +241,12 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 | `set_gpu_wired_limit` | write | `POST /api/nodes/{node_id}/gpu-wired-limit` | How much of a Mac's memory its GPU may keep, in MB; 0 lets macOS choose. |
 | `get_gpu_clock_limit` | read | `GET /api/nodes/{node_id}/gpu-clock-limit` | The graphics clock limit this app set on a node (0 for none), the GPU's own maximum, whether it is kept across a reboot (persisted) and whether it has been applied since the node last started (active). |
 | `set_gpu_clock_limit` | write | `POST /api/nodes/{node_id}/gpu-clock-limit` | Keep a GB10's graphics clock at or below a limit in MHz (1400 up to the GPU's maximum; 2200 is the suggested value), or 0 to take away any limit and reset the clocks. |
+| `list_trial_runs` | read | `GET /api/trials/runs` | The chat runs serving on a node, which a before-and-after measurement can use, and how many minutes it takes |
+| `list_setting_trials` | read | `GET /api/trials` | Measurements of a node setting, newest first, of one node when node_id is given |
+| `get_setting_trial` | read | `GET /api/trials/{trial_id}` | Its legs, which are benchmarks (compare them on the compare page), the verdict in speed, temperature and power (or that none is measurable), and whether the setting was put back |
+| `start_setting_trial` | write | `POST /api/trials` | Benchmark a run that is ALREADY serving on the node four times while the GPU clock limit alternates, then say what changed in speed, temperature and power, or that nothing measurable did. |
+| `cancel_setting_trial` | write | `POST /api/trials/{trial_id}/cancel` | Stop it now and put the setting back as it was |
+| `undo_setting_trial` | write | `POST /api/trials/{trial_id}/undo` | After a completed measurement: put the setting back as it was before the trial (keeping the tried value needs no call) |
 | `probe_node_outbound` | write | `POST /api/nodes/{node_id}/outbound-probe` | Check now whether a node reaches the Hugging Face Hub and the image registries (one HEAD and one GET /v2/ each, no credential). |
 | `diagnose_node` | read | `GET /api/nodes/{node_id}/doctor` | Run the doctor on a node (read-only): docker, GPU runtime, sudoers, cache ownership, memory tuning. |
 | `treat_node` | destructive | `POST /api/nodes/{node_id}/doctor` | Repair the doctor's fixable-here findings and check again, each by the way the node allows: its privileged helper, SSH with sudo, or the line to run on that machine (repairs[].via says which). |

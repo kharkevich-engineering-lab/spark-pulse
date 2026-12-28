@@ -100,6 +100,17 @@ test("limits a GB10's GPU clock only on a click, reads it back and removes it", 
   }
 });
 
+test("offers a before-and-after measurement only on a run that already serves", async ({ page, request }) => {
+  const id = await peerId(request);
+  await gotoPage(page, `/cluster/${id}`);
+  const trial = page.getByTestId(`gpu-clock-${id}`).getByTestId("setting-trial");
+  // The simulation starts no run for it: nothing is offered to measure.
+  await expect(trial).toContainText("needs a chat run already serving on this node");
+  await expect(trial.getByRole("button")).toHaveCount(0);
+  expect((await request.post("/api/trials", { data: { node_id: id, deployment_id: "none", value: 2200 } })).status()).toBe(400);
+  await expectNoCrash(page);
+});
+
 test("refuses a limit outside the bounds, with the bounds", async ({ page, request }) => {
   const id = await peerId(request);
   await gotoPage(page, `/cluster/${id}`);

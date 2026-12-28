@@ -168,6 +168,22 @@ def _family_speed(recipe_id: str, recipe_name: str) -> tuple[float, float]:
     return _FAMILY_SPEED["qwen"]
 
 
+def _clock_speed(deployment_id: str) -> float:
+    """What a graphics clock limit on the run's node does to its speed: about
+    1% at 2200 of 3003 MHz, and nothing without one."""
+    from spark_pulse.mock import helper_sim, profiles  # noqa: PLC0415
+
+    deployment = _deployment(deployment_id)
+    nodes = deployment.get("nodes") or []
+    if not nodes:
+        return 1.0
+    address = str(nodes[0])
+    held = helper_sim.clock_reduction(
+        address, profiles.profile_for(address).gpu_graphics_clock_max_mhz
+    )
+    return 1.0 - 0.04 * held
+
+
 def _levels(params: dict, key: str) -> list[int]:
     value = params.get(key, BENCHY_DEFAULTS[key])
     return [int(v) for v in (value if isinstance(value, (list, tuple)) else [value])]
@@ -177,14 +193,16 @@ def _stat(mean: float) -> dict[str, Any]:
     return {"mean": mean, "std": round(mean * 0.02, 3), "values": [mean]}
 
 
-def _benchy_report(params: dict, recipe_id: str, recipe_name: str) -> dict:
+def _benchy_report(
+    params: dict, recipe_id: str, recipe_name: str, deployment_id: str = ""
+) -> dict:
     """A llama-benchy 0.4 report for the grid ``params`` asks for.
 
     Decode speed falls a little with context and total speed grows with users
     by `_SCALING`; the first token waits for the whole prompt to be read.
     """
     decode, prompt_speed = _family_speed(recipe_id, recipe_name)
-    noise = 0.97 + random.random() * 0.06
+    noise = (0.97 + random.random() * 0.06) * _clock_speed(deployment_id)
     entries = []
     for depth in _levels(params, "depth"):
         for pp in _levels(params, "pp"):
@@ -221,10 +239,14 @@ def _benchy_report(params: dict, recipe_id: str, recipe_name: str) -> dict:
     }
 
 
-def _chat_results(params: dict, recipe_id: str, recipe_name: str) -> dict:
+def _chat_results(
+    params: dict, recipe_id: str, recipe_name: str, deployment_id: str = ""
+) -> dict:
     """The stored shape of a chat benchmark: the real summary of a simulated report."""
     return {
-        **_summarize_benchy(_benchy_report(params, recipe_id, recipe_name)),
+        **_summarize_benchy(
+            _benchy_report(params, recipe_id, recipe_name, deployment_id)
+        ),
         "kind": "chat",
         "token_counting": "token_ids",
         **_host_results("chat", 120.0),
@@ -670,7 +692,10 @@ def execute_benchmark(benchmark_id: str) -> None:
                 results = _media_results(canned, params)
             else:
                 results = _chat_results(
-                    params, b.get("recipe_id", ""), b.get("recipe_name", "")
+                    params,
+                    b.get("recipe_id", ""),
+                    b.get("recipe_name", ""),
+                    deployment_id,
                 )
             b["results"] = _name_engine(results, deployment_id)
             return

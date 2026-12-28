@@ -45,6 +45,16 @@ A GB10's graphics clock can be held at or below a limit you choose. The node pag
 
 The idea comes from [local-ai-system-optimiser](https://github.com/0xWhiteMage/local-ai-system-optimiser) (MIT licence); no code is taken from it.
 
+### Measuring a setting before and after
+
+Under the clock-limit card, **Measure 2,200 MHz against now** benchmarks a chat run that is **already serving** on that node four times, A B A B (A is the node as it was, B the limit tried), and says in one sentence what changed in speed, temperature and power, or **No measurable difference**. It starts no run: with none serving there it offers nothing.
+
+- **The button says what it costs.** It takes about 12 minutes, and the run's real users will notice: the benchmark's requests share its engine, and the clock changes underneath it.
+- **A difference inside the spread is no difference.** Each of A and B has two readings; the means must differ by more than the wider of the two ranges (and by more than 1% of the reading) to count. Speed is the benchmark's decode speed; temperature and power are the GPU's own readings during each leg, through the node's agent. A reading the node did not give is left out, not shown as 0.
+- **The setting goes back.** The value it had is written before anything changes. **Cancel** puts it back at once; a failed leg puts it back; and if the control plane restarts midway, the next control plane puts it back within a minute and the record reads *interrupted*. A limit set by hand cannot be read, so "as it was" is the limit this app held: a hand-set one is cleared by the first A leg.
+- **When it finishes** the setting stays at the tried value, and you choose **Keep** or **Undo**. The four legs are ordinary benchmarks, so **Compare the four** opens them on the compare page.
+- **API and MCP.** `GET /api/trials/runs?node_id=`, `GET /api/trials`, `POST /api/trials`, `POST /api/trials/{id}/cancel` and `/undo` (MCP: `list_trial_runs`, `list_setting_trials`, `start_setting_trial`, `cancel_setting_trial`, `undo_setting_trial`, `get_setting_trial`). Only a chat run and the GPU clock limit are measured today.
+
 ### The shape of free memory
 
 Free memory has a shape as well as a size. On unified memory, the GPU maps weights with large pages, and a large page needs a physically contiguous block. **Contiguous free** on a node's page is how much of the free memory is in blocks of 2 MiB or more, and the largest block. A card with memory of its own shows nothing there.

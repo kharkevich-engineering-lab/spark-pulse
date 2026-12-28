@@ -244,6 +244,12 @@ Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The 
 | `GET` | `/api/nodes/{node_id}/doctor/history` | What the doctor found and did on a node, kept, newest first. | `get_node_doctor_history` |
 | `POST` | `/api/nodes/{node_id}/admit` | Admit a node that joined with a token and is awaiting approval. |  |
 | `POST` | `/api/nodes/{node_id}/deny` | Refuse a node that joined with a token. |  |
+| `GET` | `/api/trials` | Trials, newest first, of one node when `node_id` is given. | `list_setting_trials` |
+| `POST` | `/api/trials` | Measure `setting` at `value` against what the node has, on a serving run. | `start_setting_trial` |
+| `GET` | `/api/trials/runs` | The runs on a node that a trial can measure: serving, chat, on that node. | `list_trial_runs` |
+| `GET` | `/api/trials/{trial_id}` | One trial: its legs (each an ordinary benchmark), the verdict in speed, temperature and power, and whether the setting was put back. | `get_setting_trial` |
+| `POST` | `/api/trials/{trial_id}/cancel` | Stop a trial now and put the setting back as it was. | `cancel_setting_trial` |
+| `POST` | `/api/trials/{trial_id}/undo` | After a finished trial: put the setting back as it was (keeping it needs no call). | `undo_setting_trial` |
 
 ### Fabric
 
