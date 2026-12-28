@@ -403,38 +403,28 @@ fn carrier(socket: c_int, name: &CStr) -> Option<bool> {
 /// ports with nothing plugged in, so the medium is asked first.
 pub fn links() -> BTreeMap<String, Link> {
     let mut found = BTreeMap::new();
-    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: the list is freed below, and every pointer is null-checked before
-    // it is read. The socket is only a handle for the ioctl.
-    unsafe {
-        if libc::getifaddrs(&mut head) != 0 {
-            return found;
-        }
-        let socket = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
-        let mut cursor = head;
-        while !cursor.is_null() {
-            let entry = &*cursor;
-            cursor = entry.ifa_next;
-            if entry.ifa_name.is_null() || entry.ifa_addr.is_null() {
-                continue;
-            }
-            if i32::from((*entry.ifa_addr).sa_family) != libc::AF_LINK {
-                continue;
-            }
-            let name = CStr::from_ptr(entry.ifa_name);
-            let mtu = match entry.ifa_data.is_null() {
-                true => 0,
-                false => (*entry.ifa_data.cast::<libc::if_data>()).ifi_mtu,
-            };
-            let flags = entry.ifa_flags as c_int;
-            let running = flags & libc::IFF_UP != 0 && flags & libc::IFF_RUNNING != 0;
-            let is_up = running && carrier(socket, name).unwrap_or(true);
-            found.insert(name.to_string_lossy().into_owned(), Link { mtu, is_up });
-        }
-        if socket >= 0 {
-            libc::close(socket);
-        }
-        libc::freeifaddrs(head);
+    let entries = crate::netaddrs::entries();
+    if entries.is_empty() {
+        return found;
+    }
+    // SAFETY: the socket is only a handle for the ioctl, closed below.
+    let socket = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
+    for entry in entries {
+        let crate::netaddrs::Address::Link { mtu } = entry.address else {
+            continue;
+        };
+        let flags = entry.flags as c_int;
+        let running = flags & libc::IFF_UP != 0 && flags & libc::IFF_RUNNING != 0;
+        let is_up = running
+            && CString::new(entry.name.as_str())
+                .ok()
+                .and_then(|name| carrier(socket, &name))
+                .unwrap_or(true);
+        found.insert(entry.name, Link { mtu, is_up });
+    }
+    if socket >= 0 {
+        // SAFETY: opened above and closed once.
+        unsafe { libc::close(socket) };
     }
     found
 }

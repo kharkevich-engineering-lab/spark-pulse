@@ -306,27 +306,10 @@ fn sysfs_link(name: &str) -> (u32, bool) {
 
 /// Every interface name this machine has, once each.
 fn interface_names() -> Vec<String> {
-    use std::ffi::CStr;
-
-    let mut names: BTreeSet<String> = BTreeSet::new();
-    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: getifaddrs allocates a list freed below; each pointer is
-    // null-checked before it is read and none is retained.
-    if unsafe { libc::getifaddrs(&mut head) } == 0 {
-        let mut cursor = head;
-        while !cursor.is_null() {
-            let entry = unsafe { &*cursor };
-            cursor = entry.ifa_next;
-            if !entry.ifa_name.is_null() {
-                names.insert(
-                    unsafe { CStr::from_ptr(entry.ifa_name) }
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            }
-        }
-        unsafe { libc::freeifaddrs(head) };
-    }
+    let mut names: BTreeSet<String> = crate::netaddrs::entries()
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
     // `/sys` can list an interface `getifaddrs` does not — one that is down
     // and has no address at all — and those still describe the hardware.
     if let Ok(entries) = fs::read_dir("/sys/class/net") {
@@ -346,88 +329,32 @@ fn ipv4_for(name: &str) -> Option<(String, u32)> {
 }
 
 fn ipv4_via_getifaddrs(want: &str) -> Option<(String, u32)> {
-    use std::ffi::CStr;
-    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: getifaddrs allocates a list we free below; we only read fields
-    // after null-checking each pointer, and never retain any of them.
-    if unsafe { libc::getifaddrs(&mut head) } != 0 {
-        return None;
-    }
-    let mut answer = None;
-    let mut cursor = head;
-    while !cursor.is_null() {
-        let entry = unsafe { &*cursor };
-        cursor = entry.ifa_next;
-        if entry.ifa_name.is_null() || entry.ifa_addr.is_null() {
-            continue;
-        }
-        let name = unsafe { CStr::from_ptr(entry.ifa_name) }.to_string_lossy();
-        if name != want {
-            continue;
-        }
-        let addr = unsafe { &*entry.ifa_addr };
-        if addr.sa_family as i32 != libc::AF_INET {
-            continue;
-        }
-        let sin = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
-        let octets = u32::from_be(sin.sin_addr.s_addr).to_be_bytes();
-        let text = format!("{}.{}.{}.{}", octets[0], octets[1], octets[2], octets[3]);
-        if text != "127.0.0.1" {
-            let prefix = if entry.ifa_netmask.is_null() {
-                0
-            } else {
-                // SAFETY: for an AF_INET address the netmask is a sockaddr_in
-                // of the same family, and it was null-checked above.
-                let mask = unsafe { &*(entry.ifa_netmask as *const libc::sockaddr_in) };
-                u32::from_be(mask.sin_addr.s_addr).count_ones()
-            };
-            answer = Some((text, prefix));
-            break;
-        }
-    }
-    // SAFETY: `head` came from getifaddrs and is freed exactly once.
-    unsafe { libc::freeifaddrs(head) };
-    answer
+    crate::netaddrs::entries()
+        .into_iter()
+        .find_map(|entry| match entry.address {
+            crate::netaddrs::Address::Ipv4 { address, prefix }
+                if entry.name == want && address != std::net::Ipv4Addr::LOCALHOST =>
+            {
+                Some((address.to_string(), prefix))
+            }
+            _ => None,
+        })
 }
 
 /// Every IPv4 address a netdev holds as `address/prefix`, in the order the
 /// kernel lists them (a link-local one may come first). Unlike [`interfaces`],
 /// nothing is filtered: the doctor wants what is really there.
 pub fn ipv4_cidrs(want: &str) -> Vec<String> {
-    use std::ffi::CStr;
-    let mut found = Vec::new();
-    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: as in `ipv4_via_getifaddrs`: the list is freed below and every
-    // pointer is null-checked before it is read.
-    if unsafe { libc::getifaddrs(&mut head) } != 0 {
-        return found;
-    }
-    let mut cursor = head;
-    while !cursor.is_null() {
-        let entry = unsafe { &*cursor };
-        cursor = entry.ifa_next;
-        if entry.ifa_name.is_null() || entry.ifa_addr.is_null() {
-            continue;
-        }
-        if unsafe { CStr::from_ptr(entry.ifa_name) }.to_string_lossy() != want {
-            continue;
-        }
-        if unsafe { &*entry.ifa_addr }.sa_family as i32 != libc::AF_INET {
-            continue;
-        }
-        let sin = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
-        let o = u32::from_be(sin.sin_addr.s_addr).to_be_bytes();
-        let prefix = if entry.ifa_netmask.is_null() {
-            0
-        } else {
-            let mask = unsafe { &*(entry.ifa_netmask as *const libc::sockaddr_in) };
-            u32::from_be(mask.sin_addr.s_addr).count_ones()
-        };
-        found.push(format!("{}.{}.{}.{}/{}", o[0], o[1], o[2], o[3], prefix));
-    }
-    // SAFETY: `head` came from getifaddrs and is freed exactly once.
-    unsafe { libc::freeifaddrs(head) };
-    found
+    crate::netaddrs::entries()
+        .into_iter()
+        .filter(|entry| entry.name == want)
+        .filter_map(|entry| match entry.address {
+            crate::netaddrs::Address::Ipv4 { address, prefix } => {
+                Some(format!("{address}/{prefix}"))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn board_serial() -> String {
