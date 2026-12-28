@@ -383,6 +383,8 @@ class DeployPlan:
         data["ranks"] = [_redact_rank(rank) for rank in self.ranks]
         if not data["mod_errors"]:
             del data["mod_errors"]  # present only when there is something to say
+        if data.get("placement") is None:
+            del data["placement"]  # present only for a run the server placed
         return data
 
     @property
