@@ -515,7 +515,7 @@
     "replace": "Replace",
     "error": {
       "no_file": "No ZIP was sent.",
-      "bad_name": "{name} is not a name a mod can have: no slashes, and not . or ..",
+      "bad_name": "{name} is not a name a mod can have: no slashes, no leading dot, no control characters, at most 100 characters.",
       "zip_too_large": "The ZIP is over {limit_mb} MB.",
       "not_a_zip": "This is not a readable ZIP archive.",
       "no_run_sh": "The ZIP has no run.sh at its top.",
@@ -525,7 +525,10 @@
       "special_file": "{path} is not a plain file.",
       "too_many_files": "The ZIP holds {count} files; a mod holds at most {limit}.",
       "too_large_unpacked": "The files are over {limit_mb} MB once unpacked.",
-      "zip_bomb": "The files unpack to {ratio} times the ZIP's size, which is refused.",
+      "bad_path": "{path} is not a path a mod can hold: no control characters, and no name over 100 characters.",
+      "hidden_file": "{path} is a hidden file, which a mod cannot hold. Remove it and try again.",
+      "path_conflict": "{path} is both a file and a folder in the ZIP.",
+      "save_failed": "The mod could not be saved: {reason}",
       "duplicate": "{path} is in the ZIP twice.",
       "mod_refused": "The mod is refused: {reasons}"
     }

@@ -6,6 +6,8 @@ in ~/.config/spark-pulse/. They are read straight from there — by
 live immediately, with nothing to sync and nowhere else to look.
 """
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException, UploadFile, File, Form
 
 from spark_pulse.tools import recipe_schema
@@ -193,13 +195,15 @@ async def upload_custom_mod_endpoint(
     mod_name = name or (zip_file.filename or "").removesuffix(".zip") or ""
     data = await zip_file.read(MAX_MOD_ZIP_BYTES + 1)
     try:
-        return upload_custom_mod(data, mod_name, replace=replace)
+        return await asyncio.to_thread(
+            upload_custom_mod, data, mod_name, replace=replace
+        )
     except ModUploadError as e:
         raise _refusal(e) from e
 
 
 def _refusal(e: ModUploadError) -> HTTPException:
-    status = 409 if e.code == "mod_exists" else 400
+    status = {"mod_exists": 409, "save_failed": 500}.get(e.code, 400)
     return HTTPException(
         status_code=status,
         detail={"code": e.code, "message": str(e), "params": e.params},

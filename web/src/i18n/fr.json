@@ -515,7 +515,7 @@
     "replace": "Remplacer",
     "error": {
       "no_file": "Aucun ZIP n'a été envoyé.",
-      "bad_name": "{name} n'est pas un nom de mod valide : pas de barre oblique, ni . ni ..",
+      "bad_name": "{name} n'est pas un nom de mod valide : ni barre oblique, ni point au début, ni caractère de contrôle, 100 caractères au plus.",
       "zip_too_large": "Le ZIP dépasse {limit_mb} Mo.",
       "not_a_zip": "Ce fichier n'est pas une archive ZIP lisible.",
       "no_run_sh": "Le ZIP n'a pas de run.sh à sa racine.",
@@ -525,7 +525,10 @@
       "special_file": "{path} n'est pas un fichier ordinaire.",
       "too_many_files": "Le ZIP contient {count} fichiers ; un mod en contient {limit} au plus.",
       "too_large_unpacked": "Les fichiers dépassent {limit_mb} Mo une fois décompressés.",
-      "zip_bomb": "Les fichiers se décompressent à {ratio} fois la taille du ZIP, ce qui est refusé.",
+      "bad_path": "{path} n'est pas un chemin que peut contenir un mod : pas de caractère de contrôle, ni de nom de plus de 100 caractères.",
+      "hidden_file": "{path} est un fichier caché, qu'un mod ne peut pas contenir. Retirez-le et réessayez.",
+      "path_conflict": "{path} est à la fois un fichier et un dossier dans le ZIP.",
+      "save_failed": "Le mod n'a pas pu être enregistré : {reason}",
       "duplicate": "{path} figure deux fois dans le ZIP.",
       "mod_refused": "Le mod est refusé : {reasons}"
     }

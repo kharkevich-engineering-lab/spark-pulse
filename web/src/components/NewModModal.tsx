@@ -8,8 +8,8 @@ import { AlertModal, Button, ConfirmModal, Field, IconButton, Input, Modal, Text
 /** The refusals the upload answers with a code for; each has a `newMod.error.<code>` line. */
 const UPLOAD_ERRORS = [
   "no_file", "bad_name", "zip_too_large", "not_a_zip", "no_run_sh", "unsafe_path", "encrypted",
-  "link", "special_file", "too_many_files", "too_large_unpacked", "zip_bomb", "duplicate",
-  "mod_refused",
+  "link", "special_file", "too_many_files", "too_large_unpacked", "duplicate",
+  "bad_path", "hidden_file", "path_conflict", "save_failed", "mod_refused",
 ];
 
 interface ModFile {

@@ -9,6 +9,8 @@ Usage:
 from __future__ import annotations
 
 
+from pathlib import Path
+
 import pytest
 
 from spark_pulse.app import create_app
@@ -335,8 +337,8 @@ class TestUploadMod:
 
     @pytest.mark.parametrize(
         "name",
-        ["..", "a/b", "a\\b", "."],
-        ids=["dots", "slash", "backslash", "dot"],
+        ["..", "a/b", "a\\b", ".", ".hidden", "a\x00b", "n" * 300],
+        ids=["dots", "slash", "backslash", "dot", "leading-dot", "nul", "long"],
     )
     def test_a_name_other_mods_could_not_have_is_refused(self, app_client, name):
         resp = self._post(app_client, _zip({"run.sh": "echo\n"}), name=name)
@@ -431,9 +433,109 @@ class TestUploadMod:
         self._refused(self._post(app_client, bytes(data)), "not_a_zip")
         assert list((tmp_path / "cm").iterdir()) == []
 
-    def test_a_zip_bomb_is_refused(self, app_client):
-        data = _zip({"run.sh": "echo\n", "zeros": "0" * (3 * 1024 * 1024)})
-        self._refused(self._post(app_client, data), "zip_bomb")
+    def test_a_large_file_that_compresses_well_is_accepted(self, app_client):
+        # A 2 MB JSON squeezes far past ten to one and is not a bomb: the
+        # packed size, the unpacked bytes and the file count are the bounds.
+        data = _zip(
+            {"run.sh": "echo\n", "data.json": "[" + "0," * (1024 * 1024) + "0]"}
+        )
+        assert self._post(app_client, data).status_code == 200
+
+    def test_a_file_and_a_folder_of_one_name_are_refused_in_either_order(
+        self, app_client, tmp_path
+    ):
+        for entries in (
+            {"run.sh": "echo\n", "a": "x", "a/b": "y"},
+            {"run.sh": "echo\n", "a/b": "y", "a": "x"},
+        ):
+            self._refused(self._post(app_client, _zip(entries)), "path_conflict")
+        assert list((tmp_path / "cm").iterdir()) == []
+
+    def test_a_hidden_file_is_refused_by_name_and_noise_is_skipped(self, app_client):
+        resp = self._post(app_client, _zip({"run.sh": "echo\n", "lib/.env": "x"}))
+        assert self._refused(resp, "hidden_file")["params"]["path"] == "lib/.env"
+        data = _zip({"run.sh": "echo\n", "__MACOSX/._run.sh": "x", "d/.DS_Store": "x"})
+        assert self._post(app_client, data, name="ok").status_code == 200
+
+    @pytest.mark.parametrize("path", ["a\x01", "x" * 101], ids=["control", "long"])
+    def test_a_path_a_filesystem_cannot_hold_is_refused_not_a_500(
+        self, app_client, path
+    ):
+        resp = self._post(app_client, _zip({"run.sh": "echo\n", path: "x"}))
+        self._refused(resp, "bad_path")
+
+    def test_a_failure_to_save_is_not_reported_as_an_existing_mod(
+        self, app_client, tmp_path, monkeypatch
+    ):
+        import spark_pulse.tools.custom_files as cf
+
+        def no_space(*_a, **_k):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(cf, "_unpack", no_space)
+        resp = self._post(app_client, _zip({"run.sh": "echo\n"}))
+        self._refused(resp, "save_failed", 500)
+        assert list((tmp_path / "cm").iterdir()) == []
+
+    def test_a_replace_that_cannot_finish_keeps_the_old_mod(
+        self, app_client, tmp_path, monkeypatch
+    ):
+        self._post(app_client, _zip({"run.sh": "echo one\n"}))
+        real = Path.rename
+
+        def fail_the_second(self_, to):
+            if self_.name.startswith(".upload-"):
+                raise OSError(13, "Permission denied")
+            return real(self_, to)
+
+        with monkeypatch.context() as m:
+            m.setattr(Path, "rename", fail_the_second)
+            resp = self._post(
+                app_client, _zip({"run.sh": "echo two\n"}), replace="true"
+            )
+        self._refused(resp, "save_failed", 500)
+        assert (tmp_path / "cm" / "bundle" / "run.sh").read_text() == "echo one\n"
+        assert [p.name for p in (tmp_path / "cm").iterdir()] == ["bundle"]
+
+    def test_a_failed_rollback_never_deletes_the_old_mod(
+        self, app_client, tmp_path, monkeypatch
+    ):
+        """If the old mod cannot be put back it stays in .replaced-*, and the
+        next upload restores it."""
+        self._post(app_client, _zip({"run.sh": "echo one\n"}))
+        real = Path.rename
+
+        def fail_after_retiring(self_, to):
+            if self_.name.startswith(".upload-") or self_.parent.name.startswith(
+                ".replaced-"
+            ):
+                raise OSError(13, "Permission denied")
+            return real(self_, to)
+
+        with monkeypatch.context() as m:
+            m.setattr(Path, "rename", fail_after_retiring)
+            resp = self._post(
+                app_client, _zip({"run.sh": "echo two\n"}), replace="true"
+            )
+        self._refused(resp, "save_failed", 500)
+        cm = tmp_path / "cm"
+        assert not (cm / "bundle").exists()
+        held = [p for p in cm.iterdir() if p.name.startswith(".replaced-")]
+        assert (held[0] / "bundle" / "run.sh").read_text() == "echo one\n"
+        # The next upload, of another mod, puts it back first.
+        assert (
+            self._post(app_client, _zip({"run.sh": "echo\n"}), name="b").status_code
+            == 200
+        )
+        assert (cm / "bundle" / "run.sh").read_text() == "echo one\n"
+        assert sorted(p.name for p in cm.iterdir()) == ["b", "bundle"]
+
+    def test_a_stale_unpack_is_cleared_by_the_next_upload(self, app_client, tmp_path):
+        stale = tmp_path / "cm" / ".upload-abc"
+        stale.mkdir(parents=True)
+        (stale / "run.sh").write_text("x")
+        assert self._post(app_client, _zip({"run.sh": "echo\n"})).status_code == 200
+        assert not stale.exists()
 
     def test_a_dangerous_run_sh_is_refused_as_a_deploy_would(
         self, app_client, tmp_path
