@@ -885,7 +885,8 @@ TOOLS: list[Tool] = [
         "Pre-flight check",
         "Check every node a deploy would touch: image, GPU, memory budget, "
         "ports, fabric, disk. Verdict ready · slow (bytes must move first) · "
-        "blocked, with each check's reason",
+        "blocked, with each check's reason. With no nodes named it checks the "
+        "node the plan and the create would choose (the one with room)",
         "POST",
         "/preflight/run",
         properties={

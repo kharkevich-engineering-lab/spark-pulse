@@ -85,9 +85,7 @@ class Candidate:
         return asdict(self)
 
 
-def harmonise_claims(
-    candidates: list[Candidate], size_of: Any
-) -> list[Candidate]:
+def harmonise_claims(candidates: list[Candidate], size_of: Any) -> list[Candidate]:
     """Judge every candidate of one node size on the same claim.
 
     ``size_of`` maps a node's total memory to the size it is filed under. When
