@@ -1661,6 +1661,34 @@ def test_an_agent_running_as_root_needs_no_drop_ins():
     assert other.status != "ok"
 
 
+def test_the_old_wide_nmcli_rules_read_as_out_of_date():
+    from spark_pulse.agent.doctor_checks import CheckContext, Reads
+    from spark_pulse.agent.doctor_checks.node import evaluate_agent_privilege
+
+    found = evaluate_agent_privilege(
+        Reads(values={"missing": ["nmcli"], "outdated": ["nmcli"]}),
+        CheckContext(now=0.0),
+    )
+    assert found.status == "warn"
+    assert "out of date" in found.detail and "write the drop-ins again" in found.detail
+
+
+def test_a_sudo_that_cannot_pin_values_gets_no_nmcli_rule_and_the_finding_says_so():
+    from spark_pulse.agent.doctor_checks import CheckContext, Reads
+    from spark_pulse.agent.doctor_checks.node import evaluate_agent_privilege
+
+    found = evaluate_agent_privilege(
+        Reads(values={"missing": [], "unsupported": ["nmcli"]}),
+        CheckContext(now=0.0),
+    )
+    assert found.status == "warn" and "older than 1.9.10" in found.detail
+    served = evaluate_agent_privilege(
+        Reads(values={"missing": [], "unsupported": ["nmcli"]}),
+        CheckContext(now=0.0, helper_capabilities=("action.configure_fabric_port",)),
+    )
+    assert served.status == "ok"
+
+
 @pytest.mark.asyncio
 async def test_progress_on_some_directories_is_a_repair_with_the_rest_listed():
     reply = helper_pb2.CachesChowned(entries_changed=2, chowned=["~/.cache/a"])

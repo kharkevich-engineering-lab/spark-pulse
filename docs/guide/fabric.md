@@ -32,7 +32,7 @@ A node whose fabric is already valid (an address on the lowercase twin, the twin
 
 ### What does the root work
 
-Where the node's helper offers it, the `actions` unit configures each port and checks every port before it changes any. The report says `via: helper`. Without a helper, the agent runs `nmcli connection` through five sudoers rules that the agent installer wrote (`/etc/sudoers.d/spark-pulse-agent-nmcli`); the report says `via: sudo`. A node with neither needs one of them first. [The doctor](doctor.md) says which.
+Where the node's helper offers it, the `actions` unit configures each port and checks every port before it changes any. The report says `via: helper`. Without a helper, the agent runs `nmcli connection` through five sudoers rules that the agent installer wrote (`/etc/sudoers.d/spark-pulse-agent-nmcli`); the report says `via: sudo`. Each rule allows exactly the command the setup runs, on a profile named `spark-pulse-<interface>`. The rules need sudo 1.9.10 or later (Ubuntu 24.04 and DGX OS 7, Debian 12 and Fedora have it; Ubuntu 22.04 and Debian 11 do not). On an older sudo no rule is written: use the helper, or run the five `nmcli` commands yourself. A node with none of these needs one first. [The doctor](doctor.md) says which. [The doctor](doctor.md) says which.
 
 ### What a deploy then uses
 

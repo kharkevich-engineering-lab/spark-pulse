@@ -59,7 +59,7 @@ A token made with `--preapproved` skips the wait. It is allowed only when sign-i
 ### Sudo on the node
 
 - `--helper` (**Install the helper**) installs the privileged helper. It needs sudo on the node; the command stops before enrolling if sudo is unusable, except on a Mac, which joins without it and says so.
-- `--sudoers` (**Allow node tuning**, on by default) installs the doctor's sudo rules. Where sudo is unusable it warns and skips them. A Mac has no sudoers rules to install.
+- `--sudoers` (**Allow node tuning**, on by default) installs the doctor's sudo rules. Where sudo is unusable it warns and skips them; the fabric rule is also skipped where sudo is older than 1.9.10 (see [Fabric](fabric.md)). A Mac has no sudoers rules to install.
 
 Sudo asks for its password on the terminal. Where no terminal is attached, add `--sudo-password-stdin` to the `spark-pulse-agent install` line and pipe the password in. The token then has to come from `--token-file` or `SPARK_PULSE_JOIN_TOKEN`, because stdin carries the password.
 

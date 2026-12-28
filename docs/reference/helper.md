@@ -103,7 +103,7 @@ What a node goes without when a unit is not running:
 | Unit | Without it |
 |---|---|
 | `serve` | No eBPF events: OOM kills, reclaim stalls and RDMA registration failures are not recorded. The node page's stall times read *unavailable: the helper's serve unit is …*, not zero. GPU Xid events still come from the sensor. |
-| `actions` | Memory compaction falls back to the agent's sudoers rule (`MemoryCompaction.via: sudo`), or nothing (`none`). The fabric apply uses `sudo -n nmcli`. Doctor repairs go over SSH with sudo, or as a line to run. Helper updates cannot be installed. |
+| `actions` | Memory compaction falls back to the agent's sudoers rule (`MemoryCompaction.via: sudo`), or nothing (`none`). The fabric apply uses `sudo -n nmcli`, through the agent's pinned nmcli rules (sudo 1.9.10 or later; on an older sudo it has no rule and needs the helper). Doctor repairs go over SSH with sudo, or as a line to run. Helper updates cannot be installed. |
 | `caches` | The engine-cache ownership repair goes over SSH (`chown -R`) on a peer, or as a `sudo chown -R` line on the control node. |
 
 The sensor is separate from the units. If `spark-pulse-helper` is not beside the agent, or NVML does not start, GPU stats come from `nvidia-smi` (`gpu_source: nvidia-smi`), and the Events list says GPU errors are not being watched.

@@ -308,8 +308,27 @@ def evaluate_agent_privilege(reads: Reads, ctx: CheckContext) -> Finding:
             ),
         )
     dropins = reads.listing("dropins") or tuple(d.name for d in SUDOERS_DROPINS)
+    # A sudo older than 1.9.10 cannot pin an nmcli command's values, so the agent
+    # writes no nmcli rule for it: it is neither missing nor repairable by
+    # writing it again. The helper does the job; without it, a person does.
+    unsupported = list(reads.listing("unsupported"))
+    if unsupported and not reads.flag("all"):
+        if all(HELPER_SERVES.get(n) in ctx.helper_capabilities for n in unsupported):
+            unsupported = []
     # ``NOPASSWD: ALL`` (a login with unrestricted sudo) grants every command.
     missing = [] if reads.flag("all") else list(reads.listing("missing"))
+    if unsupported:
+        return Finding(
+            "agent-privilege",
+            "warn",
+            f"this machine's sudo is older than 1.9.10, so no {', '.join(unsupported)} "
+            "sudoers rule is written for it (an older sudo cannot limit the values "
+            "of an nmcli command); without one the fabric is configured through "
+            "the helper, or by hand",
+            verdict=NEEDS_HUMAN,
+            remedy="install the helper, or upgrade sudo to 1.9.10 or later and write "
+            "the drop-ins again",
+        )
     if not missing:
         return Finding(
             "agent-privilege",
@@ -333,10 +352,18 @@ def evaluate_agent_privilege(reads: Reads, ctx: CheckContext) -> Finding:
     lost = ", ".join(features[name] for name in missing)
     # The state is the drop-ins' own; the helper only changes what is lost.
     state = "partial" if len(originally_missing) < len(dropins) else "absent"
+    outdated = [name for name in reads.listing("outdated") if name in missing]
+    if outdated:
+        state = "out of date" if len(outdated) == len(missing) else state
     detail = (
         f"the agent's sudoers drop-ins are {state}: missing "
         f"{', '.join(missing)}; without them it cannot do without a password: {lost}"
     )
+    if outdated:
+        detail += (
+            f". {', '.join(outdated)} holds the wide rules an older release wrote, "
+            "which this release no longer accepts: write the drop-ins again"
+        )
     if served:
         detail = (
             f"the agent's sudoers drop-ins are {state}; the helper serves "
