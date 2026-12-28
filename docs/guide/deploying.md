@@ -50,7 +50,7 @@ A recipe's port is a preference. If a node already has something on it, the plan
 
 A port you type is a pin. It is kept as given, and the pre-flight blocks the deploy if the port is taken. Leave the field empty to take the recipe's.
 
-A node that cannot be asked is not assumed free. The plan says so, and the pre-flight asks again before anything starts.
+A node whose free memory is in pieces too small for the GPU driver gets a **Memory shape** warning saying the engine may not start at all; see [Troubleshooting](troubleshooting.md). A node that cannot be asked is not assumed free. The plan says so, and the pre-flight asks again before anything starts.
 
 ## Sharing a node
 
