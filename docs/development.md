@@ -121,6 +121,7 @@ npm test               # the old #/ links reach their pages (needs a build)
 - `docs/design/`, `docs/research/` and `docs/reference/internals.md` are not published, so links to them go to GitHub.
 - Mermaid diagrams are drawn at build time.
 - The tables in `docs/reference/` (CLI, API, MCP, settings, helper actions) are written by `python scripts/generate-reference.py` from the code. Run it after changing one of them; `--check` fails on a stale page.
+- The build also writes the site for programs, from the same files (`site/lib/agents.mjs`): each page as Markdown at its address with `.md` (`/docs/guide/tour.md`), `/llms.txt` with a list of them, `/llms-full.txt` with all of them, and `/robots.txt`. A new page is in them once it is in the sidebar. `site/lib/structured.mjs` holds the JSON-LD of the landing page and of each docs page: say there only what the page says.
 - Astro caches rendered Markdown in `site/node_modules/.astro`. Delete it after changing a plugin in `site/lib/`.
 - `SITE_URL` and `SITE_BASE` override the address in `site/site.config.mjs`.
 - A UI change updates its screenshots: build the UI, run `./scripts/run-backend.sh --port 8123 --no-reload`, then `node web/scripts/capture-screenshots.mjs --base http://127.0.0.1:8123`.
