@@ -4956,8 +4956,10 @@ class TestTheErrorCarriesItsRootCause:
 
         lines = excerpt.splitlines()
         assert lines[0] == "Root cause:"
-        assert "no unbroken block of memory" in lines[1]
-        assert "though memory is free" in lines[1]
+        assert "could not get memory for its context" in lines[1]
+        assert "pieces too small" in lines[1]
+        # What the engine said stays beneath the named cause.
+        assert "cuDevicePrimaryCtxRetain failed" in "\n".join(lines[2:4])
         # The harmless import message does not stand in for it.
         assert "torchcodec" not in excerpt
 
@@ -4984,7 +4986,36 @@ class TestTheErrorCarriesItsRootCause:
 
     def test_the_named_cause_is_given_for_a_short_log_too(self):
         log = "cuDevicePrimaryCtxRetain: CUDA_ERROR_OUT_OF_MEMORY"
-        assert "no unbroken block" in docker_lifecycle.error_excerpt(log)
+        assert "could not get memory for its context" in docker_lifecycle.error_excerpt(
+            log
+        )
+
+    def test_two_unrelated_lines_far_apart_name_nothing(self):
+        log = "\n".join(
+            ["note: cuDevicePrimaryCtxRetain is slow on this driver"]
+            + [f"INFO {i}" for i in range(40)]
+            + ["a stray CUDA_ERROR_OUT_OF_MEMORY from another tool"]
+            + ["ValueError: the real one"]
+            + [f"INFO {i}" for i in range(25)]
+        )
+        excerpt = docker_lifecycle.error_excerpt(log)
+        assert "could not get memory" not in excerpt
+        assert "ValueError: the real one" in excerpt
+
+    def test_the_last_exception_is_kept_even_when_it_is_a_missing_module(self):
+        log = "\n".join(
+            [
+                "requests.exceptions.ConnectionError: HTTPSConnectionPool "
+                "(retrying offline)",
+                "Traceback (most recent call last):",
+                "ModuleNotFoundError: No module named 'flashinfer'",
+            ]
+            + [f"INFO {i}" for i in range(30)]
+        )
+        excerpt = docker_lifecycle.error_excerpt(log)
+        assert "No module named 'flashinfer'" in excerpt
+        assert "ConnectionError" in excerpt
+        assert excerpt.index("ConnectionError") < excerpt.index("flashinfer")
 
     def test_a_tail_that_holds_the_exception_comes_back_unchanged(self):
         log = "\n".join(

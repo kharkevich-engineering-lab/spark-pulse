@@ -902,16 +902,13 @@ pub(crate) fn buddy_blocks(text: &str) -> Vec<u64> {
     sums
 }
 
-/// Free blocks per order in one named zone (`Normal`, `DMA32`, …), summed over
-/// the NUMA nodes that have it. Empty when the node has no such zone.
-///
-/// The sum over every zone ([`buddy_blocks`]) lets a zone with large blocks
-/// hide one with none: the DMA zone keeps large blocks for itself, and the GPU
-/// driver's allocations come out of Normal.
-pub(crate) fn buddy_zone_blocks(text: &str, zone: &str) -> Vec<u64> {
-    let mut sums: Vec<u64> = Vec::new();
+/// One named zone's free blocks per order, one list per NUMA node in the order
+/// they appear. Each node is its own pool: the GPU driver takes from the node's
+/// zone, so a node with nothing large is not helped by another one's blocks.
+pub(crate) fn buddy_zone_nodes(text: &str, zone: &str) -> Vec<Vec<u64>> {
+    let mut nodes: Vec<(String, Vec<u64>)> = Vec::new();
     for line in text.lines() {
-        let Some((_, rest)) = line.split_once("zone") else {
+        let Some((head, rest)) = line.split_once("zone") else {
             continue;
         };
         let mut fields = rest.split_whitespace();
@@ -920,14 +917,20 @@ pub(crate) fn buddy_zone_blocks(text: &str, zone: &str) -> Vec<u64> {
         }
         let counts: Option<Vec<u64>> = fields.map(|field| field.parse().ok()).collect();
         let Some(counts) = counts else { continue };
-        if sums.len() < counts.len() {
-            sums.resize(counts.len(), 0);
-        }
-        for (order, count) in counts.into_iter().enumerate() {
-            sums[order] += count;
+        let node = head.trim().trim_end_matches(',').to_string();
+        match nodes.iter_mut().find(|(name, _)| *name == node) {
+            Some((_, sums)) => {
+                if sums.len() < counts.len() {
+                    sums.resize(counts.len(), 0);
+                }
+                for (order, count) in counts.into_iter().enumerate() {
+                    sums[order] += count;
+                }
+            }
+            None => nodes.push((node, counts)),
         }
     }
-    sums
+    nodes.into_iter().map(|(_, counts)| counts).collect()
 }
 
 /// The base page size, which order zero means. 4 KiB on a DGX Spark (whose
@@ -1228,9 +1231,12 @@ mod tests {
     #[test]
     fn a_zone_is_read_on_its_own() {
         let text = "Node 0, zone      DMA 1 1 1 1\nNode 0, zone   Normal 5 4 3\nNode 1, zone   Normal 1 1 1\n";
-        assert_eq!(buddy_zone_blocks(text, "Normal"), vec![6, 5, 4]);
-        assert_eq!(buddy_zone_blocks(text, "DMA"), vec![1, 1, 1, 1]);
-        assert!(buddy_zone_blocks(text, "Movable").is_empty());
+        assert_eq!(
+            buddy_zone_nodes(text, "Normal"),
+            vec![vec![5, 4, 3], vec![1, 1, 1]]
+        );
+        assert_eq!(buddy_zone_nodes(text, "DMA"), vec![vec![1, 1, 1, 1]]);
+        assert!(buddy_zone_nodes(text, "Movable").is_empty());
     }
 
     #[test]

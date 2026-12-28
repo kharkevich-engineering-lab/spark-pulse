@@ -102,8 +102,8 @@ NO_UNBROKEN = (
 
 
 def test_a_zone_is_read_on_its_own():
-    assert memory_shape.parse_zone(NO_UNBROKEN, "Normal")[8] == 1
-    assert memory_shape.parse_zone(NO_UNBROKEN, "DMA")[10] == 40
+    assert memory_shape.parse_zone(NO_UNBROKEN, "Normal")[0][8] == 1
+    assert memory_shape.parse_zone(NO_UNBROKEN, "DMA")[0][10] == 40
     assert memory_shape.parse_zone(NO_UNBROKEN, "Movable") == []
 
 
@@ -124,3 +124,22 @@ def test_the_spark_as_read_has_unbroken_blocks_in_zone_normal():
     normal = memory_shape.summarize_zone(4096, memory_shape.parse_zone(SPARK, "Normal"))
     assert normal["no_unbroken_block"] is False
     assert normal["normal_unbroken_percent"] > 10
+
+
+def test_each_numa_node_is_judged_by_itself():
+    # One node healthy, one with nothing but 4 KiB pages: summed they look fine.
+    text = (
+        "Node 0, zone   Normal 0 0 0 0 0 0 0 0 0 0 0 0 0 4096\n"
+        "Node 1, zone   Normal 400000 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+    )
+    assert len(memory_shape.parse_zone(text, "Normal")) == 2
+    normal = memory_shape.summarize_zone(4096, memory_shape.parse_zone(text, "Normal"))
+    assert normal["no_unbroken_block"] is True
+
+
+def test_the_minimum_free_memory_is_the_one_the_caller_sent():
+    nodes = memory_shape.parse_zone(NO_UNBROKEN, "Normal")
+    assert (
+        memory_shape.summarize_zone(4096, nodes, 64 * 1024**3)["no_unbroken_block"]
+        is False
+    )

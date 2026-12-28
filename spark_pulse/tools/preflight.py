@@ -2452,7 +2452,7 @@ def _check_memory_shape(target: NodeTarget, ctx: _Context) -> list[Check]:
     )
     if reclaimable:
         observed += f"; {_gib(reclaimable)} more is cache the kernel can drop"
-    detail = {
+    detail: dict[str, Any] = {
         "page_size_bytes": int(finding.get("page_size_bytes") or 0),
         "free_bytes": free,
         "contiguous_bytes": contiguous,

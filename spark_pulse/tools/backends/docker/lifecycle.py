@@ -240,31 +240,37 @@ _EXCEPTION_LINE = re.compile(
 )
 
 #: An import that failed. Engines print these while they probe for optional
-#: packages and carry on, so one is a cause only when nothing else is.
+#: packages and carry on, so an earlier one is not a cause. The last exception
+#: above the tail is kept whatever its kind: it may be the one that ended the
+#: engine.
 _IMPORT_FAILURE = re.compile(
     r"^\s*(?:\([\w ]+pid=\d+\)\s*)?(?:ERROR\b.*?\]\s*)?"
     r"(?:[A-Za-z_]\w*\.)*(?:ModuleNotFoundError|ImportError)\b"
 )
 
 #: What the GPU driver says when it cannot build a context: the engine dies in
-#: ``cuDevicePrimaryCtxRetain`` before loading anything, with memory free.
-_CONTEXT_OOM = re.compile(
-    r"cuDevicePrimaryCtxRetain.*CUDA_ERROR_OUT_OF_MEMORY|"
-    r"CUDA_ERROR_OUT_OF_MEMORY.*cuDevicePrimaryCtxRetain",
-    re.S,
-)
+#: ``cuDevicePrimaryCtxRetain``. Both strings must be in one exception, that is
+#: on one line or within :data:`_CONTEXT_OOM_WINDOW` lines of each other.
+_CONTEXT_OOM_CALL = "cuDevicePrimaryCtxRetain"
+_CONTEXT_OOM_CODE = "CUDA_ERROR_OUT_OF_MEMORY"
+_CONTEXT_OOM_WINDOW = 3
 
 CONTEXT_OOM_CAUSE = (
-    "the GPU driver found no unbroken block of memory to build its context "
-    "in, though memory is free (CUDA_ERROR_OUT_OF_MEMORY from "
-    "cuDevicePrimaryCtxRetain); the free memory is in small pieces. Stop what "
-    "else runs on the node and compact memory, or reboot it, or run elsewhere"
+    "the GPU driver could not get memory for its context "
+    "(CUDA_ERROR_OUT_OF_MEMORY from cuDevicePrimaryCtxRetain). When the node "
+    "has free memory, it is most likely in pieces too small for the driver; "
+    "check the pre-flight's Memory shape line, stop what else runs on the node "
+    "and compact memory, or reboot it, or run elsewhere"
 )
 
 
 def _named_cause(log: str) -> str:
     """A cause this module can name from the log, or ``""``."""
-    return CONTEXT_OOM_CAUSE if _CONTEXT_OOM.search(log) else ""
+    lines = log.splitlines()
+    calls = [i for i, line in enumerate(lines) if _CONTEXT_OOM_CALL in line]
+    codes = [i for i, line in enumerate(lines) if _CONTEXT_OOM_CODE in line]
+    near = any(abs(i - j) <= _CONTEXT_OOM_WINDOW for i in calls for j in codes)
+    return CONTEXT_OOM_CAUSE if near else ""
 
 
 serve_program = state.serve_program
@@ -831,20 +837,22 @@ def error_excerpt(log: str) -> str:
         return f"Root cause:\n{named}\n…\n{log}" if named else log
     head, tail = lines[:-ERROR_LOG_LINES], lines[-ERROR_LOG_LINES:]
     seen = {line.strip() for line in tail}
-    # A real exception that ended the engine beats an import failure printed
-    # earlier and carried on from: those come only when nothing else does.
-    real: list[str] = []
-    imports: list[str] = []
+    # Newest first, each distinct. The last one above the tail is kept whatever
+    # its kind; of the earlier ones, an import failure that was carried on from
+    # is left out, and the rest fill what is left of ROOT_CAUSE_LINES.
+    found: list[tuple[str, bool]] = []
     for line in reversed(head):
         text = line.strip()
         if text in seen or not _EXCEPTION_LINE.match(line):
             continue
         seen.add(text)
-        bucket = imports if _IMPORT_FAILURE.match(line) else real
-        bucket.insert(0, text)
-        if len(real) == ROOT_CAUSE_LINES:
+        found.append((text, bool(_IMPORT_FAILURE.match(line))))
+        if len(found) > ROOT_CAUSE_LINES * 4:
             break
-    causes = (real or imports)[-ROOT_CAUSE_LINES:]
+    causes: list[str] = []
+    if found:
+        earlier = [text for text, is_import in found[1:] if not is_import]
+        causes = [*earlier[: ROOT_CAUSE_LINES - 1][::-1], found[0][0]]
     if named:
         causes = [named, *causes[-(ROOT_CAUSE_LINES - 1) :]]
     body = "\n".join(tail)
