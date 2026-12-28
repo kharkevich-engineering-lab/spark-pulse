@@ -197,6 +197,7 @@ def _gate(monkeypatch, *levels, free=10 * GIB, claim=0):
         rank_plans=[SimpleNamespace(node=MAC)],
         gpu_memory_utilization=None,
         intent_hash="",
+        footprint_key="",
         memory_budget=[
             {
                 "key": gate.placement._node_key(MAC),

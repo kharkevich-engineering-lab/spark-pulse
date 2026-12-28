@@ -628,6 +628,24 @@ export async function fetchNodeDiagnostics(): Promise<{ findings: NodeFinding[] 
   return json<{ findings: NodeFinding[] }>("/nodes/diagnostics");
 }
 
+/** One thing that is wrong with the control plane itself. */
+export interface ControlPlaneProblem {
+  kind: "database" | "loop" | "agent";
+  name: string;
+  why: string;
+}
+
+/** The detailed health answer: `/health` stays liveness, this says what works. */
+export interface ControlPlaneHealth {
+  status: "ok" | "degraded";
+  role: string;
+  problems: ControlPlaneProblem[];
+}
+
+export async function fetchControlPlaneHealth(signal?: AbortSignal): Promise<ControlPlaneHealth> {
+  return json<ControlPlaneHealth>("/health", { signal });
+}
+
 /** Update a node's agent over its own stream — no SSH. The agent unpacks the
  * bundle, repoints current, replies, and restarts onto it. */
 export async function updateNodeAgent(id: string): Promise<AgentUpdateResult> {

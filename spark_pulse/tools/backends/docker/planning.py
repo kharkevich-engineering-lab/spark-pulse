@@ -725,6 +725,7 @@ def realise(
         services,
         intent.intent_hash(),
         claim_bytes=claim_bytes,
+        footprint_key=intent.footprint_key(),
     )
     planned = state.DeployPlan(
         deployment_id=dep_id,
@@ -782,6 +783,7 @@ def realise(
         backend=state.BACKEND_NAME,
         intent=intent.to_dict(),
         intent_hash=intent.intent_hash(),
+        footprint_key=intent.footprint_key(),
     )
     if intent.artifact:
         native_launch().adapt(

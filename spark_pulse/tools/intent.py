@@ -58,6 +58,11 @@ from spark_pulse.tools.runtime_errors import (
 #: in the recipe. They would change a run's hash without changing the run.
 RECIPE_ANNOTATIONS = frozenset({"engine_support", "fit"})
 
+#: Settings that name where a run listens, not what it is.
+PORT_SETTINGS = frozenset({"port", "rendezvous_port", "rpc_port"})
+#: Parallel degrees whose value 1 is the same as not saying it.
+ABSENT_WHEN_ONE = frozenset({"tensor_parallel", "pipeline_parallel", "data_parallel"})
+
 #: Keys of a per-engine block that describe a run's cost rather than the run.
 BLOCK_ANNOTATIONS = frozenset({"memory_gib"})
 
@@ -194,6 +199,46 @@ class RunIntent:
             sort_keys=True,
             separators=(",", ":"),
             default=str,
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def footprint_key(self) -> str:
+        """What a measurement of this run is filed under: what the run *is* for
+        its memory, not where it runs or how it was asked for.
+
+        The model, the engine and its image, the recipe, the mods, the engine's
+        resolved settings (the recipe's defaults under the caller's, so a
+        default written out is the run without it; a parallel degree of 1 is
+        the engine's own absent value) and the number of ranks. Not the nodes
+        asked for, the ports, the name or the id: the same run planned for two
+        nodes of one size is one run here. Separate from :meth:`intent_hash`,
+        which is the run's identity and must not move; the footprints recorded
+        under that hash are still found (:func:`footprints.lookup`).
+        """
+        payload = self._payload(is_secret_env_legacy, shown=False)
+        settings = {**self.defaults, **self.overrides}
+        for key in PORT_SETTINGS:
+            settings.pop(key, None)
+        for key in ABSENT_WHEN_ONE:
+            if settings.get(key) in (1, "1", None):
+                settings.pop(key, None)
+        keyed = {
+            name: payload[name]
+            for name in (
+                "recipe",
+                "engine",
+                "variant",
+                "image_ref",
+                "model",
+                "mods",
+                "extra_args",
+                "serves",
+            )
+        }
+        keyed["settings"] = _redacted(settings, is_secret_env_legacy)
+        keyed["ranks"] = len(self.topology.nodes)
+        canonical = json.dumps(
+            keyed, sort_keys=True, separators=(",", ":"), default=str
         )
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

@@ -131,6 +131,7 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 | Tool | Kind | REST route | What it does |
 |---|---|---|---|
 | `get_config` | read | `GET /api/config` | Which features this control plane has on (benchmarking, MCP, auth) and its version |
+| `get_control_plane_health` | read | `GET /api/health` | Whether this control plane is working: the database, each background loop (when it last passed, its last error), the control node's own agent and the scheduler. |
 | `get_settings` | read | `GET /api/settings` | Every setting: the editable ones, the environment block (reported, not editable) and the derived cluster block |
 | `update_settings` | write | `PUT /api/settings` | Change editable settings. `changes` is a partial settings object with the keys get_settings reports as editable, e.g. {"benchmarking_enabled": true} or {"memory": {"compact_before_launch": true}}. A nested block (docker, memory, mod, doctor, models, image_registry) is merged onto what is stored: only the keys you give are written, the rest stay. |
 | `get_secrets` | read | `GET /api/settings/secrets` | Which secrets are set. Values come back masked, never in clear. |

@@ -57,6 +57,7 @@ HELP = {
         "failed. A pull is retried up to three times. 0 turns the check off."
     ),
     "thread_pool_size": "Worker threads for synchronous request handlers.",
+    "log_level": "How much the process writes to its log: `debug`, `info`, `warning` or `error`. Read from the settings file and `SPARK_PULSE_LOG_LEVEL`, never from the API.",
     "default_port_range_start": "First port a run takes when its recipe names none, or the node holds the one it names.",
     "default_port_range_end": "Last port of that range.",
     "database_url": "A SQLAlchemy URL. Empty means SQLite under `~/.config/spark-pulse`.",

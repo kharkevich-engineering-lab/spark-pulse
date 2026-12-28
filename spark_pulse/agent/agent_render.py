@@ -24,6 +24,15 @@ logger = logging.getLogger(__name__)
 #: that hangs, not for work.
 RENDER_TIMEOUT = 10.0
 
+#: The agent's exit status for a drop-in the target's sudo cannot take.
+NOT_WRITABLE_STATUS = 3
+
+
+class NotWritable(RuntimeError):
+    """The agent binary rendered nothing because the target's sudo cannot take
+    this drop-in (``sudo -V`` older than 1.9.10, sudo-rs, or unreadable). Not a
+    broken render: the caller warns and writes the other drop-ins."""
+
 
 class RenderFailed(RuntimeError):
     """The agent binary exists and could not render: the reason is the message
@@ -54,6 +63,8 @@ def _render(args: list[str], what: str) -> str | None:
         raise RenderFailed(
             f"{binary} could not be run to render {what}: {exc}"
         ) from exc
+    if done.returncode == NOT_WRITABLE_STATUS:
+        raise NotWritable(done.stderr.strip().removeprefix("spark-pulse-agent: "))
     if done.returncode != 0:
         logger.warning("the agent could not render %s: %s", what, done.stderr.strip())
         raise RenderFailed(
@@ -63,11 +74,21 @@ def _render(args: list[str], what: str) -> str | None:
     return done.stdout
 
 
-def sudoers(kind: str, user: str) -> str | None:
+def sudoers(kind: str, user: str, *, sudo_version: str | None = None) -> str | None:
     """The drop-in ``kind`` for ``user`` as the shipped agent renders it, or
     ``None`` when this machine has no agent it can run. Raises
-    :class:`RenderFailed` when it has one and the render failed."""
-    return _render(["sudoers", kind, "--user", user], f"the {kind} sudoers drop-in")
+    :class:`RenderFailed` when it has one and the render failed, and
+    :class:`NotWritable` when the sudo it is written for cannot take it.
+
+    ``sudo_version`` is the first line of ``sudo -V`` **on the machine the
+    drop-in is for** (an empty string: it could not be read). Without it the
+    agent writes for the sudo of the machine this runs on, which is right only
+    for a drop-in that stays here; whoever renders for another machine must say
+    that machine's."""
+    args = ["sudoers", kind, "--user", user]
+    if sudo_version is not None:
+        args += ["--sudo-version", sudo_version]
+    return _render(args, f"the {kind} sudoers drop-in")
 
 
 def unit(user: str, home: str, control: str, name: str = "") -> str | None:

@@ -18,6 +18,7 @@ import { useI18n, useT } from "@/lib/i18n";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
 import { useQuery } from "@/hooks/useQuery";
+import ControlPlaneProblem from "@/components/overview/ControlPlaneProblem";
 import { useDeployments, isLiveRun } from "@/hooks/useDeployments";
 import { useNodeStats } from "@/hooks/useNodeStats";
 import StatsStreamNote from "@/components/StatsStreamNote";
@@ -356,6 +357,7 @@ export default function OverviewPage() {
         }
       />
 
+      <ControlPlaneProblem />
       <FleetFindings findings={diagnostics?.findings ?? []} />
       {diagnosticsError && (
         <ErrorLine>{t("readErrors.failed", { what: t("readErrors.findings"), error: diagnosticsError })}</ErrorLine>

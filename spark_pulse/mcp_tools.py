@@ -248,6 +248,17 @@ TOOLS: list[Tool] = [
         read_only=True,
     ),
     Tool(
+        "get_control_plane_health",
+        "Control plane health",
+        "Whether this control plane is working: the database, each background "
+        "loop (when it last passed, its last error), the control node's own "
+        "agent and the scheduler. `status` is ok or degraded and `problems` "
+        "names what is wrong",
+        "GET",
+        "/health",
+        read_only=True,
+    ),
+    Tool(
         "get_settings",
         "Read settings",
         "Every setting: the editable ones, the environment block (reported, "
@@ -874,7 +885,8 @@ TOOLS: list[Tool] = [
         "Pre-flight check",
         "Check every node a deploy would touch: image, GPU, memory budget, "
         "ports, fabric, disk. Verdict ready · slow (bytes must move first) · "
-        "blocked, with each check's reason",
+        "blocked, with each check's reason. With no nodes named it checks the "
+        "node the plan and the create would choose (the one with room)",
         "POST",
         "/preflight/run",
         properties={

@@ -10,6 +10,7 @@ and the finding reads the one that is active.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 from spark_pulse.agent.bootstrap import SUDOERS_DROPINS, UNIT_NAME, paths_for
 from spark_pulse.agent.bootstrap_probe import NodeCapabilities
@@ -248,9 +249,11 @@ HELPER_SERVES = {
 }
 
 
-def dropins_line() -> str:
-    """The command that writes the three drop-ins again on this machine, and
+def dropins_line(kinds: Iterable[str] | None = None) -> str:
+    """The command that writes the drop-ins again on this machine, and
     nothing else: the shipped agent's ``install --sudoers-only``, by full path.
+    ``kinds`` names the ones to write (the default is all three): a drop-in this
+    machine's sudo cannot take is left out.
 
     ``sudo spark-pulse install`` reinstalls the service; it binds loopback
     unless told otherwise, and an install in its own Python environment has no
@@ -259,7 +262,7 @@ def dropins_line() -> str:
     """
     from spark_pulse.agent import bundle
 
-    kinds = ",".join(d.name for d in SUDOERS_DROPINS)
+    kinds = ",".join(kinds if kinds is not None else (d.name for d in SUDOERS_DROPINS))
     target = bundle.host_target()
     try:
         binary = str(bundle.agent_binary(target))
@@ -309,55 +312,137 @@ def evaluate_agent_privilege(reads: Reads, ctx: CheckContext) -> Finding:
         )
     dropins = reads.listing("dropins") or tuple(d.name for d in SUDOERS_DROPINS)
     # ``NOPASSWD: ALL`` (a login with unrestricted sudo) grants every command.
-    missing = [] if reads.flag("all") else list(reads.listing("missing"))
-    if not missing:
-        return Finding(
-            "agent-privilege",
-            "ok",
-            "the agent can use all three sudoers drop-ins (" + ", ".join(dropins) + ")",
-        )
+    everything = reads.flag("all")
+    missing = [] if everything else list(reads.listing("missing"))
+    # A sudo that cannot read the nmcli rule (older than 1.9.10, or sudo-rs) gets
+    # none written, and a sudo that could not be asked is not judged: neither is
+    # missing, because writing the file again would not help. Neither hides what
+    # else is missing.
+    unsupported = [] if everything else list(reads.listing("unsupported"))
+    undetermined = [] if everything else list(reads.listing("undetermined"))
+    wide = [n for n in reads.listing("wide") if n in unsupported]
+
+    def helper_has(name: str) -> bool:
+        return HELPER_SERVES.get(name) in ctx.helper_capabilities
+
     # A job the running, current helper already serves is not a gap.
-    served = [
-        name for name in missing if HELPER_SERVES.get(name) in ctx.helper_capabilities
-    ]
+    served = [name for name in missing if helper_has(name)]
     originally_missing = missing
     missing = [name for name in missing if name not in served]
-    if not missing:
-        return Finding(
-            "agent-privilege",
-            "ok",
-            f"the sudoers drop-ins {', '.join(served)} are absent, and the helper "
-            "serves their jobs (the drop-ins are only a fallback)",
-        )
+    unsupported_gap = [name for name in unsupported if not helper_has(name)]
+    undetermined_gap = [name for name in undetermined if not helper_has(name)]
+    if not (missing or unsupported_gap or undetermined_gap):
+        if not originally_missing:
+            detail = (
+                "the agent can use all three sudoers drop-ins ("
+                + ", ".join(dropins)
+                + ")"
+            )
+            if unsupported or undetermined:
+                detail = "the agent can use the sudoers drop-ins this machine's sudo can take"
+        else:
+            detail = (
+                f"the sudoers drop-ins {', '.join(served)} are absent, and the helper "
+                "serves their jobs (the drop-ins are only a fallback)"
+            )
+        if unsupported:
+            detail += f"; the helper serves {', '.join(unsupported)}, which this sudo cannot read"
+        if wide:
+            detail += "; " + _wide_note(wide)
+        return Finding("agent-privilege", "ok", detail)
     features = {d.name: d.feature for d in SUDOERS_DROPINS}
-    lost = ", ".join(features[name] for name in missing)
-    # The state is the drop-ins' own; the helper only changes what is lost.
-    state = "partial" if len(originally_missing) < len(dropins) else "absent"
-    detail = (
-        f"the agent's sudoers drop-ins are {state}: missing "
-        f"{', '.join(missing)}; without them it cannot do without a password: {lost}"
-    )
-    if served:
-        detail = (
-            f"the agent's sudoers drop-ins are {state}; the helper serves "
-            f"{', '.join(served)}; missing: {', '.join(missing)}; without them it "
-            f"cannot do without a password: {lost}"
+    parts: list[str] = []
+    if missing:
+        # The state is the drop-ins' own; the helper only changes what is lost.
+        lost = ", ".join(features[name] for name in missing)
+        state = "partial" if len(originally_missing) < len(dropins) else "absent"
+        outdated = [name for name in reads.listing("outdated") if name in missing]
+        if outdated and len(outdated) == len(missing):
+            state = "out of date"
+        text = (
+            f"the agent's sudoers drop-ins are {state}: missing "
+            f"{', '.join(missing)}; without them it cannot do without a password: {lost}"
         )
-    if ctx.control_node:
+        if served:
+            text = (
+                f"the agent's sudoers drop-ins are {state}; the helper serves "
+                f"{', '.join(served)}; missing: {', '.join(missing)}; without them it "
+                f"cannot do without a password: {lost}"
+            )
+        if outdated:
+            text += (
+                f". {', '.join(outdated)} holds the wide rules an older release wrote, "
+                "which this release no longer accepts: write the drop-ins again"
+            )
+        parts.append(text)
+    if unsupported_gap:
+        which = "sudo-rs" if reads.flag("sudo_rs") else "older than 1.9.10"
+        text = (
+            f"this machine's sudo ({which}) cannot read the narrow "
+            f"{', '.join(unsupported_gap)} rule, so none is written; without the "
+            "helper the fabric is configured by hand"
+        )
+        if wide:
+            text += ". " + _wide_note(wide)
+        parts.append(text)
+    if undetermined_gap:
+        parts.append(
+            "could not tell which sudo this machine has (sudo -V gave nothing "
+            f"readable), so the {', '.join(undetermined_gap)} rule is not judged and "
+            "nothing is offered for it"
+        )
+    detail = ". ".join(parts)
+    # What a repair writes: the drop-ins again, but never one this sudo cannot
+    # take or that could not be judged; none at all when nothing is missing.
+    kinds = (
+        tuple(
+            name
+            for name in dropins
+            if name not in unsupported and name not in undetermined
+        )
+        if missing
+        else ()
+    )
+    if kinds and ctx.control_node:
         return Finding(
             "agent-privilege",
             "warn",
             detail,
             verdict=NEEDS_HUMAN,
-            remedy=DROPINS_REMEDY + dropins_line(),
+            remedy=DROPINS_REMEDY + dropins_line(kinds),
+            dropins=kinds,
         )
+    if kinds:
+        return Finding(
+            "agent-privilege",
+            "warn",
+            detail,
+            verdict=FIXABLE,
+            remedy="write the drop-ins again: treat this finding over SSH with sudo, "
+            "or reinstall the agent from the Cluster page",
+            dropins=kinds,
+        )
+    remedy = (
+        "install the helper, or upgrade to sudo 1.9.10 or later (not sudo-rs) and "
+        "write the drop-ins again"
+        if unsupported_gap
+        else "run `sudo -V` on that machine: until it answers there is nothing to repair"
+    )
     return Finding(
-        "agent-privilege",
-        "warn",
-        detail,
-        verdict=FIXABLE,
-        remedy="write the drop-ins again: treat this finding over SSH with sudo, "
-        "or reinstall the agent from the Cluster page",
+        "agent-privilege", "warn", detail, verdict=NEEDS_HUMAN, remedy=remedy
+    )
+
+
+def _wide_note(names: list[str]) -> str:
+    """The wide rules an older release wrote are still in place on a sudo that
+    cannot read their replacement: say that, and why, and how to remove them."""
+    files = {d.name: d.filename for d in SUDOERS_DROPINS}
+    paths = " ".join(f"/etc/sudoers.d/{files[name]}" for name in names)
+    return (
+        f"the older wide {', '.join(names)} rule is still there and still works: it "
+        "stays because this sudo cannot read the narrower one, and the helper "
+        f"replaces the need for it; once the helper runs, remove it by hand with "
+        f"`sudo rm {paths}`"
     )
 
 

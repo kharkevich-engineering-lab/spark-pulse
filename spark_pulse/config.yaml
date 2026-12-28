@@ -17,6 +17,8 @@ deploy_ready_timeout_seconds: 900
 docker_pull_stall_timeout_seconds: 600
 # Worker threads for sync request handlers (anyio's default limiter).
 thread_pool_size: 40
+# debug, info, warning or error. Env SPARK_PULSE_LOG_LEVEL wins.
+log_level: info
 default_port_range_end: 9100
 default_port_range_start: 9000
 model_sources:

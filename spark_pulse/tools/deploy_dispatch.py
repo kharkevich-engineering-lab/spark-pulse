@@ -268,6 +268,10 @@ def _candidate_for(
         str(h.get("name") or h.get("id")) for h in entry.get("holders") or []
     ]
     candidate.claim_bytes = int(claim or 0)
+    candidate.claim_source = str(entry.get("claim_source") or "")
+    candidate.total_bytes = entry.get("total_bytes")
+    if left is not None:
+        candidate.room_bytes = int(left)
     if left is not None:
         candidate.left_bytes = int(left) - int(claim or 0)
     for check in report.get("checks") or []:
@@ -508,6 +512,10 @@ def _resolve(
         # The recipe runs nowhere here: the plain planner says why.
         _plan_named(nodes=None, **ask)
         return None
+    # Nodes of one size are judged on one claim: a measurement only some of
+    # them found (it was filed under a name one candidate shares) counts for
+    # all of that size, before anything is chosen.
+    candidates = node_choice.harmonise_claims(candidates, tools.footprints.size_key)
     by_id = {n.id: n for n in pool}
     prefer = [n.id for n in pool if n.address in shown]
     try:

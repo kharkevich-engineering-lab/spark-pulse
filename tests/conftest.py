@@ -170,6 +170,17 @@ def fresh_rate_limits():
 
 
 @pytest.fixture(autouse=True)
+def fresh_adopted_footprints():
+    """Measurements adopted for a footprint key live in the process; each test
+    starts with none."""
+    from spark_pulse.tools import footprints
+
+    footprints._adopted.clear()
+    yield
+    footprints._adopted.clear()
+
+
+@pytest.fixture(autouse=True)
 def fresh_placements():
     """No shared placement preview or claim outlives the test that made it."""
     import importlib
@@ -368,6 +379,52 @@ def reset_simulated_node_registry():
     mock_node_registry.reset()
     mock_discovery.reset_mock_discovery()
     mock_node_service.reset()
+
+
+RUN_THREAD_PREFIXES = ("native-deploy-", "native-ready-", "native-ask-")
+
+
+def _run_threads():
+    import threading
+
+    return [
+        t
+        for t in threading.enumerate()
+        if t.name.startswith(RUN_THREAD_PREFIXES) and t.is_alive()
+    ]
+
+
+@pytest.fixture(autouse=True)
+def end_the_runs_a_test_left_going(
+    isolate_the_database, reset_simulated_registry, reset_simulated_node_registry
+):
+    """End what a test left running before the state it ran in is reset.
+
+    A run placed on the simulated peer pulls its image on a thread of its own.
+    Left alone it would create its container, or publish events, in the next
+    test's fresh state. It depends on the fixtures that reset that state, so it
+    is torn down before them. A test that started no run pays one thread scan.
+    """
+    yield
+    if not _run_threads():
+        return
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from spark_pulse.app import create_app
+
+    try:
+        client = TestClient(create_app())
+        for run in client.get("/api/deployments").json():
+            client.delete(f"/api/deployments/{run['id']}")
+    except Exception:  # noqa: BLE001 - the join below names what stayed
+        pass
+    deadline = time.monotonic() + 20
+    for thread in _run_threads():
+        thread.join(timeout=max(0.1, deadline - time.monotonic()))
+    left = [t.name for t in _run_threads()]
+    assert not left, f"the test left run threads going: {left}"
 
 
 @pytest.fixture(autouse=True)
@@ -610,14 +667,42 @@ def agent_rendering_from_goldens(monkeypatch):
 
     real = agent_render.sudoers
     fixtures = Path(__file__).resolve().parent.parent / "agent" / "tests" / "fixtures"
+    #: A render that names no sudo is for the machine the test runs on, whose sudo
+    #: is whatever it is (a CI runner may have sudo-rs). No test depends on that:
+    #: it is rendered for a current sudo unless the test says another.
+    current = "Sudo version 1.9.15p5"
 
-    def sudoers(kind: str, user: str):
-        rendered = real(kind, user)
+    def reads_regex(line: str) -> bool:
+        match = re.match(r"(?i)sudo version (\d+)\.(\d+)(?:\.(\d+))?", line.strip())
+        if not match:
+            return False
+        major, minor, patch = (int(g or 0) for g in match.groups())
+        return (major, minor, patch) >= (1, 9, 10)
+
+    def sudoers(kind: str, user: str, *, sudo_version: str | None = None):
+        version = current if sudo_version is None else sudo_version
+        rendered = real(kind, user, sudo_version=version)
         if rendered is not None:
             return rendered
         golden = fixtures / f"sudoers-{kind}"
         if not golden.is_file():
             return None
+        if kind == "nmcli" and not reads_regex(version):
+            # The reason in the agent's words (render.rs, nmcli_sudoers), so a
+            # machine with no agent binary runs the same assertions.
+            line = version.strip().lower()
+            why = (
+                "the sudo is sudo-rs"
+                if line.startswith("sudo-rs")
+                else (
+                    "the sudo is older than 1.9.10"
+                    if line.startswith("sudo version")
+                    else "could not tell the sudo version (sudo -V)"
+                )
+            )
+            raise agent_render.NotWritable(
+                f"{why}, so no nmcli sudoers rule is written"
+            )
         return re.sub(r"(?m)^spark ", f"{user} ", golden.read_text())
 
     monkeypatch.setattr(agent_render, "sudoers", sudoers)

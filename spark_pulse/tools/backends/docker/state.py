@@ -374,6 +374,8 @@ class DeployPlan:
     backend: str = BACKEND_NAME
     intent: dict[str, Any] = field(default_factory=dict)
     intent_hash: str = ""
+    #: What a measurement of this run is filed under (``RunIntent.footprint_key``).
+    footprint_key: str = ""
     created_at: str = field(default_factory=_now)
 
     def to_dict(self) -> dict[str, Any]:
@@ -758,6 +760,7 @@ def _record_from_plan(plan_obj: DeployPlan, status: str) -> dict[str, Any]:
         "backend": plan_obj.backend,
         "intent": plan_obj.intent,
         "intent_hash": plan_obj.intent_hash,
+        "footprint_key": plan_obj.footprint_key,
         "engine": plan_obj.engine,
         "variant": plan_obj.variant,
         "image_ref": plan_obj.image_ref,

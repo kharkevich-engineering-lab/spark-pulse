@@ -244,20 +244,22 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   );
 }
 
+/** What a component gets outside a provider, one rendered in isolation by a
+ *  test, say. Translating in English beats throwing: a missing provider must
+ *  not be the reason a page fails to render. One value, not one per call: an
+ *  effect that depends on `t` would otherwise run again on every render. */
+const OUTSIDE: I18nValue = {
+  language: "en",
+  setLanguage: async () => true,
+  t: (key, vars) => translate("en", key, vars),
+  plural: (key, count, vars) => translatePlural("en", key, count, vars),
+};
+
 /** The translator, the current language, and the way to change it. */
 export function useI18n(): I18nValue {
   const value = useContext(I18nContext);
   if (value) return value;
-  // Outside a provider — a component rendered in isolation by a test, say.
-  // Translating in English beats throwing: a missing provider must not be the
-  // reason a page fails to render.
-  return {
-    language: "en",
-    setLanguage: async () => true,
-    t: (key: string, vars?: Vars) => translate("en", key, vars),
-    plural: (key: string, count: number, vars?: Vars) =>
-      translatePlural("en", key, count, vars),
-  };
+  return OUTSIDE;
 }
 
 /** Shorthand for the common case: `const t = useT()`. */

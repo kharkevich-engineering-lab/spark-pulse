@@ -94,11 +94,11 @@ The agent installer can write three drop-ins in `/etc/sudoers.d/`, each for the 
 
 | File | Allows |
 |---|---|
-| `spark-pulse-agent-nmcli` | five `nmcli connection` commands (`add`, `modify`, `up`, `down`) for fabric ports, with the fixed words pinned |
+| `spark-pulse-agent-nmcli` | the five `nmcli connection` commands the fabric setup runs (`modify`, `down`, `add`, `up`), each with every property named and every value (profile `spark-pulse-<interface>`, interface, address, MTU, uuid) held to one word by a sudoers regular expression. Written only where sudo is 1.9.10 or later; an older sudo, and sudo-rs, get no such rule |
 | `spark-pulse-agent-memory` | `tee` on exactly `/proc/sys/vm/drop_caches` and `/proc/sys/vm/compact_memory` |
 | `spark-pulse-agent-tuning` | one literal command per node clean-up the doctor can apply or undo |
 
-They are the fallback when there is no helper. `--no-sudoers` on a join command, or leaving them out of `install --sudoers`, skips them. A Mac needs none.
+They are the fallback when there is no helper. A node that holds the wider rules an earlier release wrote is reported by the doctor as out of date; its repair writes the drop-ins again. Where sudo cannot read the narrower nmcli rule (older than 1.9.10, or sudo-rs), the repair writes the other two and says so, and a wide nmcli rule left by an earlier release stays: it still works, the helper replaces the need for it, and once the helper runs you remove it by hand with `sudo rm /etc/sudoers.d/spark-pulse-agent-nmcli`. If the node's sudo cannot be asked its version, the doctor says it cannot tell and offers no repair for that rule. `--no-sudoers` on a join command, or leaving them out of `install --sudoers`, skips them. A Mac needs none.
 
 ## What the control plane never does
 

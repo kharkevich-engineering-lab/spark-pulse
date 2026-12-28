@@ -203,6 +203,8 @@ export interface Deployment {
   warnings?: string[];
   /** What the run is, as resolved when it was made; `intent_hash` is its hash. */
   intent?: Record<string, unknown>;
+  /** What a measurement of this run is filed under: what it is for its memory, wherever it runs. */
+  footprint_key?: string;
   ready?: boolean;
   /** Monotonic attempt counter; carried in every container name and label. */
   generation?: number;
@@ -1354,6 +1356,12 @@ export interface PlacementCandidate {
   memory_ok: boolean;
   /** What this run claims on the node (bytes); null when it claims none. */
   claim_bytes: number | null;
+  /** Where the claim came from: `fraction`, `recipe` or `observed` (a measurement). */
+  claim_source: string;
+  /** The node's total memory (bytes); null when it was not read. */
+  total_bytes: number | null;
+  /** The room the node had before this run's claim (bytes); null when unknown. */
+  room_bytes: number | null;
 }
 
 /** What a run's record keeps of how its node was chosen. */
@@ -1451,6 +1459,8 @@ export interface DeployRankPlan {
 export interface DeployPlan {
   /** Set when the run named no node and the control plane chose one. */
   placement?: Placement | null;
+  /** What a measurement of this run is filed under; the same wherever it is planned. */
+  footprint_key?: string;
   deployment_id: string;
   recipe_id: string;
   recipe_name: string;
@@ -2012,6 +2022,8 @@ export interface DoctorFinding {
    *  `kernel` or `identity`. Empty on a check the catalogue does not hold. */
   category?: string;
   tier?: string;
+  /** The sudoers drop-ins the repair of this finding would write. */
+  dropins?: string[];
 }
 
 /** What one node clean-up reads as on one node. */

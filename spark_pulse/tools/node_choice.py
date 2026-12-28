@@ -74,9 +74,60 @@ class Candidate:
     holders: list[str] = field(default_factory=list)
     #: What this run claims on the node, so a claim made since can be taken off.
     claim_bytes: int | None = None
+    #: Where that claim came from (``fraction``, ``recipe`` or ``observed``), the
+    #: node's total memory, and the room it had before this run's claim: what
+    #: :func:`harmonise_claims` needs to judge candidates on one basis.
+    claim_source: str = ""
+    total_bytes: int | None = None
+    room_bytes: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def harmonise_claims(candidates: list[Candidate], size_of: Any) -> list[Candidate]:
+    """Judge every candidate of one node size on the same claim.
+
+    ``size_of`` maps a node's total memory to the size it is filed under. When
+    some candidates of a size were judged by a measurement (``observed``) and
+    others by arithmetic, because the measurement was filed under a name only
+    one of them found, the others are judged again with the largest
+    measurement of their size: claim, room left and whether it fits. A claim
+    is only ever raised. Candidates of another size, and any that could not be
+    read, are left as they are.
+    """
+    best: dict[int, int] = {}
+    for c in candidates:
+        size = size_of(c.total_bytes) if c.readable else None
+        if size is not None and c.claim_source == "observed" and c.claim_bytes:
+            best[size] = max(best.get(size, 0), int(c.claim_bytes))
+    out = []
+    for c in candidates:
+        size = size_of(c.total_bytes) if c.readable else None
+        measured = best.get(size) if size is not None else None
+        if (
+            measured
+            and c.claim_source != "observed"
+            and measured > int(c.claim_bytes or 0)
+            and c.room_bytes is not None
+        ):
+            left = c.room_bytes - measured
+            c = replace(
+                c,
+                claim_bytes=measured,
+                claim_source="observed",
+                left_bytes=left,
+                fits=c.fits and left >= 0,
+                memory_ok=c.memory_ok and left >= 0,
+                why_not=c.why_not
+                or (
+                    ""
+                    if left >= 0
+                    else f"a run of this was seen holding {_gb(measured)}"
+                ),
+            )
+        out.append(c)
+    return out
 
 
 def _step(value: int | None) -> int:
