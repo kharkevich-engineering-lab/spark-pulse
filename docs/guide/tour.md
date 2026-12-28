@@ -9,7 +9,7 @@ The pictures here come from simulation mode, captured by `web/scripts/capture-sc
 
 A sidebar on the left in three sections: **Operate** (Overview, Runs, Benchmarks, Playground, Nodes), **Library** (Recipes, Models, Engines, Mods) and **System** (Settings). Benchmarks appears only when it is turned on, and the Playground when it has not been turned off. A page keeps its sidebar entry marked for every address it covers.
 
-The page header is the top bar: the title, a short description, the search box and the page's own actions. The search box is the command palette (⌘K on a Mac, Ctrl K elsewhere). It opens a recipe, finds a run, a node or a model, and jumps to a page. Theme and language are in **Settings → General**.
+The page header is the top bar: the title, a short description, the search box and the page's own actions. The search box, an icon on a narrow window, is the command palette (⌘K on a Mac, Ctrl K elsewhere). It opens a recipe, finds a run, a node or a model, and jumps to a page. **Ask**, beside it, opens [the assistant](assistant.md) next to the page (⌘I or Ctrl I). Theme and language are in **Settings → General**.
 
 **Fold the sidebar**, at its foot, shrinks it to a rail of icons, each with its name as a tooltip. The choice is kept in this browser. From 900 to 1199 px it is that rail by itself. Under 900 px it folds into a menu button that opens beneath the bar.
 
@@ -40,6 +40,12 @@ A run's name opens its page with three tabs. **Overview** has the figures, the e
 ![The Playground, chat](../assets/screenshots/playground.png)
 
 It is on by default. Pick a run that is ready, press **Check this model** for a verdict in plain words, or try it in the panel for its kind. Nothing typed there is kept. [The Playground](playground.md).
+
+## The assistant
+
+![The assistant beside the Overview](../assets/screenshots/assistant.png)
+
+One of your running models, beside any page. It answers about this installation and does what you ask, and it asks first before a change that matters. It keeps your conversations and what you tell it to remember. [The assistant](assistant.md).
 
 ## Benchmarks
 

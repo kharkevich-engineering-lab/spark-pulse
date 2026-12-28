@@ -102,6 +102,24 @@ const SHOTS = [
       await page.waitForTimeout(3_500);
     },
   },
+  // The assistant beside the Overview, with an answer and a question it waits
+  // on. Needs exactly one run that can use tools (`bundled/qwen3.5-35b-a3b-fp8`)
+  // and another to stop.
+  {
+    name: "assistant",
+    path: "/",
+    settle: "[data-testid^=node-card-]",
+    act: async (page) => {
+      await page.getByRole("button", { name: "Ask", exact: true }).click();
+      const box = page.getByRole("textbox", { name: "Message to the assistant" });
+      await box.fill("How much memory is free?");
+      await box.press("Enter");
+      await page.getByText("has the most room").waitFor({ timeout: 20_000 });
+      await box.fill("Stop Qwen2.5");
+      await box.press("Enter");
+      await page.waitForSelector("[data-testid=assistant-approval]", { timeout: 20_000 });
+    },
+  },
   // Where a run goes: the automatic choice with its one-line reason, and each
   // node with its free memory and what runs there. The figures are simulated.
   {
@@ -252,6 +270,9 @@ for (const shot of wanted) {
       throw new Error("the page shows this computer's own name; nothing was saved");
     }
     const file = path.join(OUT, `${shot.name}${theme === "light" ? "-light" : ""}.png`);
+    // Nothing is drawn as pointed at.
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(250);
     if (shot.locator) await shot.locator(page).screenshot({ path: file, scale: shot.scale ?? "device" });
     else await page.screenshot({ path: file, fullPage: Boolean(shot.fullPage), scale: shot.scale ?? "device" });
     console.log(`captured ${shot.name.padEnd(12)} ${theme.padEnd(5)} ${url}`);

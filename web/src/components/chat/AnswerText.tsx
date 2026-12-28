@@ -55,12 +55,17 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   );
 }
 
+/** A page of this app. A model makes up others, and they lead nowhere. */
+const PAGE = /^\/(recipes\/[^?#]+|(jobs|cluster|benchmarking)\/[^/?#]+|recipes|mods|jobs|cluster|playground|benchmarking|models|engines|settings)?\/?([?#].*)?$/;
+
 const COMPONENTS: Components = {
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
   code: ({ children }) => <code className="rounded-sm bg-bg2 px-1 py-px font-mono text-[0.92em]">{children}</code>,
   a: ({ href, children }) =>
-    href && /^\/(?![/\\]|%5C)/i.test(href) ? (
+    href && PAGE.test(href) ? (
       <Link to={href}>{children}</Link>
+    ) : href && /^\/(?![/\\]|%5C)/i.test(href) ? (
+      <span>{children}</span>
     ) : (
       <a href={href} target="_blank" rel="noreferrer noopener" title={href}>
         {children}

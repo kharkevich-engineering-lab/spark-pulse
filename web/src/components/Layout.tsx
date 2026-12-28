@@ -50,8 +50,9 @@ import {
 } from "lucide-react";
 import CommandPalette, { openCommandPalette, paletteShortcut } from "@/components/CommandPalette";
 import { PulseIcon } from "@/components/BrandIcons";
-import { useCallback, useEffect, useRef, useState, useMemo } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { useAssistant } from "@/lib/assistant";
 
 /** One sidebar entry: where it takes you, and which routes it speaks for.
  *
@@ -122,6 +123,9 @@ const ICON_BUTTON = cn(
 
 const FOLDED_KEY = "spark-pulse-sidebar-folded";
 
+/** Read only when it is opened: it brings the Markdown renderer with it. */
+const AssistantPanel = lazy(() => import("@/components/assistant/AssistantPanel"));
+
 /** Who is signed in, and the way out. Renders nothing when auth is off. */
 function UserChip({ className, rail = false }: { className?: string; rail?: boolean }) {
   const { isAuthenticated, user, logout } = useAuth();
@@ -167,6 +171,10 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     localStorage.setItem(FOLDED_KEY, folded ? "0" : "1");
     setFolded(!folded);
   };
+  const assistantOn = Boolean(config?.assistant_enabled);
+  const asking = useAssistant((s) => s.open) && assistantOn;
+  const askWide = useAssistant((s) => s.wide);
+  const setAsking = useAssistant((s) => s.setOpen);
   const [headers, setHeaders] = useState(0);
   const register = useCallback(() => {
     setHeaders((n) => n + 1);
@@ -200,6 +208,19 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [open]);
+
+  // ⌘I or Ctrl+I opens the assistant and puts it away.
+  useEffect(() => {
+    if (!assistantOn) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "i") {
+        e.preventDefault();
+        setAsking(!useAssistant.getState().open);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [assistantOn, setAsking]);
 
   // The page behind an open menu must not scroll under it.
   useEffect(() => {
@@ -278,6 +299,28 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     </Link>
   );
 
+  const askButton = useMemo(
+    () =>
+      assistantOn ? (
+        <button
+          type="button"
+          onClick={() => setAsking(!useAssistant.getState().open)}
+          aria-expanded={asking}
+          title={t("assistant.open")}
+          aria-keyshortcuts="Meta+I Control+I"
+          className={cn(
+            "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-sm border border-line px-2.5 text-[13px] font-medium transition-colors",
+            asking ? "bg-surface text-text" : cn("text-muted hover:text-text", HOVER),
+          )}
+        >
+          <PulseIcon size={16} className="shrink-0 text-blue2" />
+          {t("assistant.ask")}
+          {wide && <kbd aria-hidden="true" className="ml-1 hidden rounded border border-line px-1 font-mono text-[10px] min-[1200px]:inline">{paletteShortcut().replace("K", "I")}</kbd>}
+        </button>
+      ) : null,
+    [assistantOn, asking, setAsking, t, wide],
+  );
+
   // The wide search box, for the end of a page's header row or the shell's own bar.
   const searchButton = useMemo(
     () => (
@@ -286,30 +329,31 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         onClick={openCommandPalette}
         aria-label={t("palette.open")}
         className={cn(
-          "inline-flex shrink-0 items-center gap-2 h-9 w-[220px] min-[1280px]:w-[280px] rounded-sm border border-line",
+          // Under 1200px an icon: a page's own title and buttons need the room.
+          "inline-flex shrink-0 items-center justify-center gap-2 h-9 w-9 min-[1200px]:w-[220px] min-[1280px]:w-[280px] rounded-sm border border-line",
           "bg-[color-mix(in_srgb,var(--text)_3%,transparent)] px-2.5 text-[13px] text-muted transition-colors",
           HOVER,
           "hover:text-text",
         )}
       >
         <Search size={15} aria-hidden="true" className="shrink-0" />
-        <span className="truncate">{t("palette.trigger")}</span>
-        <kbd className="ml-auto rounded border border-line px-1 font-mono text-[10px]">{paletteShortcut()}</kbd>
+        <span className="hidden truncate min-[1200px]:inline">{t("palette.trigger")}</span>
+        <kbd className="ml-auto hidden rounded border border-line px-1 font-mono text-[10px] min-[1200px]:inline">{paletteShortcut()}</kbd>
       </button>
     ),
     [t],
   );
 
   const slot = useMemo<ShellHeaderSlot | null>(
-    () => (wide ? { search: searchButton, register } : null),
-    [wide, register, searchButton],
+    () => (wide ? { search: <>{searchButton}{askButton}</>, register } : null),
+    [wide, register, searchButton, askButton],
   );
   const showBar = !wide || headers === 0;
 
   return (
     // On the 64px rail each link keeps its name for a screen reader and as a
     // tooltip, and the page gets 156px back.
-    <div className={cn("min-h-screen bg-bg text-text min-[900px]:grid", rail ? "min-[900px]:grid-cols-[64px_minmax(0,1fr)]" : "min-[900px]:grid-cols-[220px_minmax(0,1fr)]")}>
+    <div className={cn("min-h-screen bg-bg text-text min-[900px]:grid", rail ? "min-[900px]:grid-cols-[64px_minmax(0,1fr)]" : "min-[900px]:grid-cols-[220px_minmax(0,1fr)]", asking && !askWide && "min-[1700px]:pr-[420px]")}>
       <aside className={cn("hidden min-[900px]:flex sticky top-0 h-screen flex-col gap-6 overflow-y-auto border-r border-line bg-bg2 py-4", rail ? "px-2" : "px-3")}>
         {/* The height of the page's header row, with its rule: one line across the top. */}
         <div className={cn("-mt-4 flex h-14 shrink-0 items-center border-b border-line", rail ? "-mx-2 justify-center" : "-mx-3 px-[18px]")}>
@@ -347,7 +391,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             )}
           >
             <div className="min-[900px]:hidden">{brand}</div>
-            {wide ? <div className="ml-auto">{searchButton}</div> : (
+            {wide ? <div className="ml-auto flex items-center gap-3">{searchButton}{askButton}</div> : (
               <button
                 type="button"
                 onClick={openCommandPalette}
@@ -357,6 +401,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                 <Search size={18} aria-hidden="true" />
               </button>
             )}
+            {!wide && askButton}
             <button
               ref={menuButtonRef}
               type="button"
@@ -410,6 +455,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         </main>
       </div>
 
+      {asking && (
+        <Suspense fallback={null}>
+          <AssistantPanel />
+        </Suspense>
+      )}
       <CommandPalette />
     </div>
   );

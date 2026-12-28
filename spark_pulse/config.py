@@ -32,6 +32,9 @@ STALL_EVENT_MS_MAX = 60_000
 MEMORY_GUARD_MODES = ("off", "warn", "stop")
 MEMORY_GUARD_DEFAULT = "warn"
 
+#: ``assistant_approval``: when the assistant asks before a change.
+ASSISTANT_APPROVALS = ("risky", "every")
+
 #: The health sweep's interval (#271): seconds, 0 is off. A sweep is one probe
 #: per node, so under a minute is never useful and over a day is not a sweep.
 SWEEP_INTERVAL_DEFAULT = 600
@@ -51,6 +54,7 @@ _ENV_FIELD_VARS: dict[str, str] = {
     "agent_auto_update": "SPARK_PULSE_AGENT_AUTO_UPDATE",
     "benchmarking_enabled": "SPARK_PULSE_BENCHMARKING_ENABLED",
     "playground_enabled": "SPARK_PULSE_PLAYGROUND_ENABLED",
+    "assistant_enabled": "SPARK_PULSE_ASSISTANT_ENABLED",
 }
 
 
@@ -609,6 +613,32 @@ class _Config:
             ).lower()
             == "true"
         )
+
+    @property
+    def assistant_enabled(self) -> bool:
+        return (
+            os.environ.get(
+                "SPARK_PULSE_ASSISTANT_ENABLED",
+                str(self._data.get("assistant_enabled", True)),
+            ).lower()
+            == "true"
+        )
+
+    @property
+    def assistant_model(self) -> str:
+        """The model that answers in the assistant; empty chooses by itself."""
+        return str(self._data.get("assistant_model") or "").strip()
+
+    @property
+    def assistant_approval(self) -> str:
+        """``risky`` asks before what can lose, add or set something; ``every``
+        asks before each change. Anything else reads as the stricter one."""
+        value = str(self._data.get("assistant_approval") or "risky").strip().lower()
+        return "risky" if value == "risky" else "every"
+
+    @property
+    def assistant_memory(self) -> bool:
+        return bool(self._data.get("assistant_memory", True))
 
     @property
     def oidc_provider_url(self) -> str:

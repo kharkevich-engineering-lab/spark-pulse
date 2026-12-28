@@ -36,6 +36,13 @@ describe("AnswerText", () => {
     expect(screen.getByText("go").getAttribute("href") ?? "").not.toContain("javascript");
   });
 
+  it("links only to pages that exist", () => {
+    show("[a](/models/Qwen/x) [b](/recipes/bundled/x) [c](/cluster/1?tab=storage) [d](/)");
+    expect(screen.queryByRole("link", { name: "a" })).toBeNull();
+    expect(screen.getByText("a")).toBeInTheDocument();
+    for (const name of ["b", "c", "d"]) expect(screen.getByRole("link", { name })).not.toHaveAttribute("target");
+  });
+
   it("moves within the app for its own pages, and opens a tab for the rest", () => {
     show("[run](/jobs/1) [out](https://example.com) [sly](//example.com) [slyer](/\\\\example.com)");
     expect(screen.getByRole("link", { name: "run" })).not.toHaveAttribute("target");

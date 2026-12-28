@@ -55,11 +55,19 @@ SPARK_PULSE_ALLOWED_HOSTS=spark.example.com,spark-gw.example.com
 - **What it changes elsewhere.** Pre-approved join tokens become available, the host-name check turns off, and the helper carries disruptive repairs (see below).
 - **MCP.** `/mcp` then accepts only OAuth access tokens issued for it. Minting join tokens, admitting nodes and managing OAuth grants are never MCP tools.
 
+## The assistant
+
+[The assistant](assistant.md) is one of your running models, using the same requests as the pages, as the person who is signed in. It can do nothing that person cannot.
+
+- **What it reads can try to steer it.** A log, a model card or a node's name is text from elsewhere. So the control plane, not the model, holds the rules: a change that can lose, add or set something waits for your **Approve**, and it is carried out as it was shown.
+- **No credentials.** The tools that read or write a secret, install an agent or repair a node are not offered to it.
+- **Who sees it.** Conversations and memory belong to the person signed in. With sign-in off, everyone who can open the app shares them.
+
 ## Join tokens, secrets and settings
 
 - **A join token** is single use, lasts 15 minutes unless you say otherwise (60 seconds to an hour), and is shown once. The control plane stores only its hash. It is never in the printed command, on a command line, in a URL, or on the web port; it is spent over TLS, after the agent has checked the cluster CA against a pin.
 - **`secrets.json`** (`~/.config/spark-pulse/`, mode 0600) holds the OIDC client secret and the Hugging Face token. The API returns `hf_token` masked and never returns the others. A saved plan hides any variable with a credential-like name.
-- **The database** holds sign-in sessions keyed by a hash of the cookie, and the provider's access token. The SQLite file is mode 0600. Treat a backup as sensitive.
+- **The database** holds sign-in sessions keyed by a hash of the cookie, and the provider's access token. It also holds the assistant's conversations and memory, as text. The SQLite file is mode 0600. Treat a backup as sensitive.
 - **In HA**, the CA, the secrets and the SSH key sit in the database sealed under the [cluster key](ha-runbook.md#the-cluster-key). A dump alone opens none of them. Keep the key apart from the dump.
 - **Settings the API may write** are an allowlist. `auth_enabled`, the OIDC settings, `allowed_hosts` and `auth_allow` are not on it; you change them in the file or the environment.
 - **SSH passwords and keys** you type to install a node are used for that call and kept nowhere. The node keeps the control plane's public key. The host key you confirmed is recorded in the control plane's own `known_hosts`.

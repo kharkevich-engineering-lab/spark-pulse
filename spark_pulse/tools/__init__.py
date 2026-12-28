@@ -22,6 +22,7 @@ import os
 # switch must not see them); ``event_log``, which is a database table written
 # on the way to the broadcaster and read back by the run's own history — the
 # same code and the same table in both modes, only a different database file;
+# ``assistant_store``, the assistant's conversations and memory, likewise;
 # ``footprints``, the peak each run was seen holding, a table and a sampler
 # that reaches every node through the switch, for the same reason;
 # ``host_signals``, the pressure sampler, and ``usage_history``, the GPU and
@@ -50,6 +51,7 @@ import os
 # block; ``backends``, which simulation does not mock either — it swaps at
 # the agent transport underneath, so the backend that runs is the real one.  Everything else must exist in both packages.
 from spark_pulse.tools import agent_update as agent_update
+from spark_pulse.tools import assistant_store as assistant_store
 from spark_pulse.tools import atomic_json as atomic_json
 from spark_pulse.tools import backends as backends
 from spark_pulse.tools import custom_files as custom_files

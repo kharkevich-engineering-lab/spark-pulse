@@ -70,6 +70,10 @@ HELP = {
     "agent_auto_update": "Keeps every connected node's agent on the shipped binary.",
     "benchmarking_enabled": "Shows the Benchmarks page and the Benchmark action on a live run.",
     "playground_enabled": "Shows the Playground page and the Try it action on a live run.",
+    "assistant_enabled": "Shows the assistant: a running model that answers about this installation and works it through the MCP tools, asking before a change that matters.",
+    "assistant_model": "The model that answers in the assistant, by the name its run serves. Empty means the only running model that can use tools.",
+    "assistant_approval": "When the assistant asks first. `risky`: before a change that can lose, add or set something; a check or a memory tidy runs unasked. `every`: before each change.",
+    "assistant_memory": "Lets the assistant keep facts and preferences you tell it for later conversations.",
     # Sign-in and MCP
     "auth_enabled": "Turns on sign-in with OpenID Connect. Read from the settings file and the environment only, never from the API.",
     "auth_allow": "Who may sign in: `subjects`, `emails`, `groups`. Unset admits anyone the provider authenticates.",

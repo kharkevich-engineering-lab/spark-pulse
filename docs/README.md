@@ -19,6 +19,7 @@ Not affiliated with NVIDIA. NVIDIA, DGX and related marks belong to their owners
 |---|---|
 | **Run a model** | Pick a [recipe](guide/recipes.md): a model, an engine and its arguments in one file. A pre-flight check says whether the run is ready, slow or blocked before anything starts. [Deploying](guide/deploying.md) |
 | **Try it** | Chat with the run, embed text, draw a picture or transcribe a recording, and check that the model answers. [Playground](guide/playground.md) |
+| **Ask for it** | One of your own running models answers about this installation and does what you ask, asking first before a change that matters. [The assistant](guide/assistant.md) |
 | **Measure it** | Speed, first-word time, scaling with users, and what the node did meanwhile, compared across runs. [Benchmarks](guide/benchmarks.md) |
 | **Keep the models** | Download from Hugging Face, see which node holds a verified copy, copy to other nodes, delete. [Models](guide/models.md) |
 | **Choose engines** | See which engine images each node holds, pull and remove them. [Engines](guide/engines.md) |

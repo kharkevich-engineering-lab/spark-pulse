@@ -15,10 +15,13 @@ import json
 import math
 import re
 import struct
+import uuid
 import zlib
 from typing import AsyncIterator
 
 import httpx
+
+from spark_pulse.mock import assistant_model
 
 THINKING = "The person greets me. A short, friendly answer is enough."
 ANSWER = (
@@ -55,6 +58,42 @@ class _Stream(httpx.AsyncByteStream):
 
 def _event(payload: dict) -> bytes:
     return b"data: " + json.dumps(payload).encode() + b"\n\n"
+
+
+async def _tool_parts(body: dict) -> AsyncIterator[bytes]:
+    """A turn of the assistant: the reply in pieces, a tool call's arguments in
+    two, the way a tool-calling engine streams them."""
+    reply = assistant_model.reply(body.get("messages") or [])
+    for word in re.findall(r"\S+\s*", reply.think):
+        await asyncio.sleep(0.02)
+        yield _event({"choices": [{"delta": {"reasoning_content": word}}]})
+    for piece in re.findall(r"\s*\S+\s*", reply.text):
+        await asyncio.sleep(0.02)
+        yield _event({"choices": [{"delta": {"content": piece}}]})
+    for index, (name, args) in enumerate(reply.calls):
+        await asyncio.sleep(0.15)
+        text = json.dumps(args)
+        half = len(text) // 2
+        first = {
+            "index": index,
+            "id": f"call_{uuid.uuid4().hex[:12]}",
+            "type": "function",
+            "function": {"name": name, "arguments": text[:half]},
+        }
+        rest = {"index": index, "function": {"arguments": text[half:]}}
+        yield _event({"choices": [{"delta": {"tool_calls": [first]}}]})
+        yield _event({"choices": [{"delta": {"tool_calls": [rest]}}]})
+    finish = "tool_calls" if reply.calls else "stop"
+    yield _event({"choices": [{"delta": {}, "finish_reason": finish}]})
+    prompt = sum(len(str(m.get("content"))) for m in body.get("messages") or []) // 4
+    words = len(reply.text.split()) + len(reply.think.split())
+    yield _event(
+        {
+            "choices": [],
+            "usage": {"prompt_tokens": max(prompt, 1), "completion_tokens": words},
+        }
+    )
+    yield b"data: [DONE]\n\n"
 
 
 async def _chat_parts(body: dict) -> AsyncIterator[bytes]:
@@ -172,7 +211,9 @@ async def _handle(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
             headers={"content-type": "text/event-stream"},
-            stream=_Stream(_chat_parts(body)),
+            stream=_Stream(
+                _tool_parts(body) if body.get("tools") else _chat_parts(body)
+            ),
         )
     if path.endswith("/embeddings"):
         body = json.loads(request.content or b"{}")
