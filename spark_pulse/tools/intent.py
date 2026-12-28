@@ -650,17 +650,21 @@ def _present(
         warnings.append(_partial_message(repo, lacking, nodes, held, subject))
         _note_pin(warnings, lacking)
         return False, lacking
-    warnings.append(
-        f"{subject} is not in the local catalogue and would have "
-        "to be downloaded before this can run"
-    )
+    warnings.append(_absent_message(subject))
     _note_pin(warnings, list(nodes))
     return False, list(nodes)
 
 
+def _absent_message(subject: str) -> str:
+    return (
+        f"{subject} is not in the local catalogue and would have "
+        "to be downloaded before this can run"
+    )
+
+
 def _extra_subject(repo: str) -> str:
-    """How a finding names a repository the recipe's ``downloads`` lists."""
-    return f"repository '{repo}', which the recipe's downloads names,"
+    """How a finding names a repository the recipe wants beside its model."""
+    return f"repository '{repo}', which the recipe names,"
 
 
 def _resolve_downloads(
@@ -674,8 +678,11 @@ def _resolve_downloads(
     Only those: a draft model or a projector the arguments name is sized for
     the listing (``recipe_fit.download_plan``) and not held to presence. The
     rule is the model's (:func:`_present`), and like it this never raises.
+    Repositories that are nowhere yet are one finding, not one each: a recipe
+    can name a dozen LoRAs.
     """
     found: list[dict[str, Any]] = []
+    absent: list[str] = []
     for part in recipe_fit.download_plan(recipe):
         repo = str(part.get("repo") or "")
         if part.get("role") != "extra" or not repo or repo == model:
@@ -687,9 +694,13 @@ def _resolve_downloads(
             # Unknown, not absent: the same reading the model gets.
             present, lacking = True, []
         else:
-            present, lacking = _present(
-                repo, entry, warnings, nodes, _extra_subject(repo)
-            )
+            said: list[str] = []
+            subject = _extra_subject(repo)
+            present, lacking = _present(repo, entry, said, nodes, subject)
+            if _absent_message(subject) in said:
+                said.remove(_absent_message(subject))
+                absent.append(repo)
+            warnings.extend(note for note in said if note not in warnings)
         found.append(
             {
                 "repo": repo,
@@ -697,6 +708,14 @@ def _resolve_downloads(
                 "present": present,
                 "lacking": lacking,
             }
+        )
+    if len(absent) == 1:
+        warnings.append(_absent_message(_extra_subject(absent[0])))
+    elif absent:
+        warnings.append(
+            f"{len(absent)} repositories the recipe names are not in the local "
+            "catalogue and would have to be downloaded before this can run: "
+            + ", ".join(absent)
         )
     return found
 

@@ -19,8 +19,6 @@ export interface RecipeSummary {
   id: string;
   name: string;
   model: string;
-  /** The LoRAs a run of it can apply; absent for a recipe that names none. */
-  loras?: RecipeLora[];
   container: string;
   description: string;
   solo_only: boolean;
@@ -98,6 +96,8 @@ export interface RecipeEngineSpec {
 }
 
 export interface RecipeDetail extends RecipeSummary {
+  /** The LoRAs a run of it can apply; absent for a recipe that names none. */
+  loras?: RecipeLora[];
   command: string;
   env: Record<string, string>;
   build_args: string[];

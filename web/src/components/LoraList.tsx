@@ -2,39 +2,47 @@
  *
  * One row each: the path a request's `lora` field names, the phrase the
  * prompt has to carry, and the strength its authors made it for. The same
- * list on the recipe, before a run, and on the run, where the paths exist.
+ * section on the recipe, before a run, and on the run, where the paths exist.
+ * Nothing is drawn for a recipe or a run without any.
  */
 
-import { useT } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n";
 import type { RecipeLora } from "@/lib/types";
+import { InfoTip, Section, Table, Td, Th, THead, Tr } from "@/ui";
 
-export function LoraList({ loras }: { loras: RecipeLora[] }) {
-  const t = useT();
+export default function LoraList({ loras, "data-testid": testId }: { loras?: RecipeLora[]; "data-testid"?: string }) {
+  const { t } = useI18n();
+  if (!loras?.length) return null;
   return (
-    <div data-testid="lora-list">
-      <p className="px-4 pt-3 text-[12.5px] text-muted">{t("loras.how")}</p>
-      <table className="mt-2 w-full text-left text-[12.5px]">
-        <thead className="text-muted">
-          <tr>
-            <th className="px-4 py-1.5 font-medium">{t("loras.path")}</th>
-            <th className="px-4 py-1.5 font-medium">{t("loras.trigger")}</th>
-            <th className="px-4 py-1.5 font-medium">{t("loras.scale")}</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-line">
+    <Section
+      flush
+      title={t("loras.title")}
+      meta={
+        <span className="inline-flex items-center gap-1">
+          {loras.length}
+          <InfoTip label={t("loras.about")}>{t("loras.how")}</InfoTip>
+        </span>
+      }
+      data-testid={testId}
+    >
+      <Table>
+        <THead>
+          <Th>{t("loras.path")}</Th>
+          <Th>{t("loras.trigger")}</Th>
+          <Th numeric>{t("loras.scale")}</Th>
+        </THead>
+        <tbody>
           {loras.map((lora) => (
-            <tr key={lora.name}>
-              <td className="px-4 py-1.5 font-mono break-all" title={`${lora.repo}/${lora.file}`}>
+            <Tr key={lora.name}>
+              <Td mono className="whitespace-nowrap" title={`${lora.repo}/${lora.file}`}>
                 {lora.path}
-              </td>
-              <td className="px-4 py-1.5">{lora.trigger || <span className="text-muted">{t("loras.noTrigger")}</span>}</td>
-              <td className="px-4 py-1.5 font-mono tabular-nums">{lora.scale}</td>
-            </tr>
+              </Td>
+              <Td muted={!lora.trigger}>{lora.trigger || t("loras.noTrigger")}</Td>
+              <Td numeric>{lora.scale}</Td>
+            </Tr>
           ))}
         </tbody>
-      </table>
-    </div>
+      </Table>
+    </Section>
   );
 }
-
-export default LoraList;

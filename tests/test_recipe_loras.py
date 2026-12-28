@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import jsonschema
 import pytest
 
-from spark_pulse.tools import recipe_schema
+from spark_pulse.tools import intent, recipe_schema
 from spark_pulse.tools.backends.docker import lifecycle, lora_adapters, state
 from spark_pulse.tools.recipe_schema import RecipeValidationError, parse_recipe
 from spark_pulse.tools.recipe_sources import to_payload
@@ -204,6 +204,33 @@ def test_a_lora_becomes_a_link_to_its_file_and_a_config_read_from_it(tmp_path, c
     assert os.path.realpath(out / "x" / "adapter_model.safetensors") == str(file)
 
 
+def test_the_revision_main_names_is_the_one_linked(tmp_path):
+    hub, old = _cache(tmp_path, RANK8)
+    repo = hub / "models--org--style"
+    new = repo / "snapshots" / "def" / "sub" / "x.safetensors"
+    _lora_file(new, RANK8)
+    os.utime(old, (1, 1))
+    find = lambda: lora_adapters.locate(str(repo), "sub/x.safetensors")  # noqa: E731
+    # No ref: the newest. A ref: what it names, however old.
+    assert find() == str(new)
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("abc\n")
+    assert find() == str(old)
+    # A ref to a revision without the file falls back to one that has it.
+    (repo / "refs" / "main").write_text("gone")
+    assert find() == str(new)
+
+
+@pytest.mark.parametrize("content", [b"", b"\xff" * 4, struct.pack("<Q", 4) + b"nope"])
+def test_a_file_that_is_not_safetensors_is_named(tmp_path, content):
+    hub, file = _cache(tmp_path, RANK8)
+    file.write_bytes(content)
+    with pytest.raises(SystemExit, match="x.safetensors: not a readable safetensors"):
+        lora_adapters.build(
+            ["x=org/style:sub/x.safetensors"], str(hub), str(tmp_path / "loras")
+        )
+
+
 @pytest.mark.parametrize(
     ("entry", "tensors", "says"),
     [
@@ -306,3 +333,48 @@ def test_a_lora_that_cannot_be_made_ready_fails_the_start():
     payload = to_payload(parse_recipe(_recipe()), "turbo", "turbo")
     with pytest.raises(NativeRuntimeError, match="could not be made ready.*no lora_A"):
         lifecycle._prepare_loras(_Docker(ok=False), _plan(payload["loras"]), "rank-0")
+
+
+@pytest.mark.parametrize(
+    ("rpc_port", "is_head", "made"),
+    [
+        (None, True, True),
+        (None, False, True),
+        (50052, True, True),
+        (50052, False, False),
+    ],
+)
+def test_a_worker_that_loads_no_model_gets_no_loras(
+    monkeypatch, rpc_port, is_head, made
+):
+    asked = []
+    monkeypatch.setattr(
+        lifecycle, "_prepare_loras", lambda _d, _p, name: asked.append(name)
+    )
+    monkeypatch.setattr(lifecycle, "_apply_mods", lambda *_a: [])
+    docker = SimpleNamespace(run_container=lambda **_kw: SimpleNamespace(id="c"))
+    spec = state.ContainerSpec(name="r", image="i")
+    plan = SimpleNamespace(
+        artifact=None, deployment_id="d", mods=[], loras=[{}], rpc_port=rpc_port
+    )
+    rank = SimpleNamespace(container=spec, node="", rank=0, is_head=is_head)
+    lifecycle._create_rank(docker, plan, rank, [])
+    assert asked == (["r"] if made else [])
+
+
+@pytest.mark.parametrize(
+    ("count", "says"),
+    [
+        (1, "repository 'krea/Krea-2-LoRA-retroanime', which the recipe names, is"),
+        (2, "2 repositories the recipe names are not in the local catalogue"),
+    ],
+)
+def test_loras_that_are_nowhere_yet_are_one_finding(monkeypatch, count, says):
+    monkeypatch.setattr(intent.tools.models, "get_model", lambda _repo: None)
+    payload = to_payload(parse_recipe(_recipe(loras=LORAS[:count])), "turbo", "turbo")
+    warnings: list[str] = []
+    found = intent._resolve_downloads(payload, payload["model"], warnings, [])
+    assert [f["present"] for f in found] == [False] * count
+    (warning,) = warnings
+    assert warning.startswith(says)
+    assert all(lora["repo"] in warning for lora in LORAS[:count])

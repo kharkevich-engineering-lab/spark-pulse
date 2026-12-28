@@ -91,7 +91,8 @@
   },
   "loras": {
     "title": "LoRAs",
-    "how": "One per request: name the path in the request's lora field, with a name and a scale, and put the trigger in the prompt.",
+    "about": "About LoRAs",
+    "how": "A request can use one of these. Put its path, a name and a scale in the request's lora field, and the trigger in the prompt.",
     "path": "Path",
     "trigger": "Trigger",
     "scale": "Scale",

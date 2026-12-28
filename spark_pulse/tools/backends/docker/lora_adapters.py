@@ -22,8 +22,11 @@ import sys
 
 def describe(path):
     """Rank and target module names, from the safetensors header."""
-    with open(path, "rb") as f:
-        header = json.loads(f.read(struct.unpack("<Q", f.read(8))[0]))
+    try:
+        with open(path, "rb") as f:
+            header = json.loads(f.read(struct.unpack("<Q", f.read(8))[0]))
+    except (OSError, ValueError, struct.error) as exc:
+        raise SystemExit(f"{path}: not a readable safetensors file ({exc})") from exc
     header.pop("__metadata__", None)
     down = {k: v["shape"] for k, v in header.items() if ".lora_A." in k}
     if not down:
@@ -38,6 +41,19 @@ def describe(path):
     return ranks.pop(), sorted({k.split(".lora_A.")[0].split(".")[-1] for k in down})
 
 
+def locate(repo, filename):
+    """``filename`` in the revision ``refs/main`` names, else in the newest that has it."""
+    try:
+        with open(os.path.join(repo, "refs", "main"), encoding="utf-8") as f:
+            current = os.path.join(repo, "snapshots", f.read().strip(), filename)
+        if os.path.exists(current):
+            return current
+    except OSError:
+        pass
+    copies = glob.glob(os.path.join(repo, "snapshots", "*", filename))
+    return max(filter(os.path.exists, copies), key=os.path.getmtime, default=None)
+
+
 def build(entries, hub, out):
     """Make ``out/<name>`` for every ``name=owner/repo:file`` in ``entries``."""
     for entry in entries:
@@ -45,22 +61,20 @@ def build(entries, hub, out):
         repo, _, filename = rest.partition(":")
         if not (name and repo and filename):
             raise SystemExit(f"{entry!r} is not name=owner/repo:file")
-        found = glob.glob(
-            os.path.join(
-                hub, "models--" + repo.replace("/", "--"), "snapshots", "*", filename
-            )
+        found = locate(
+            os.path.join(hub, "models--" + repo.replace("/", "--")), filename
         )
         if not found:
             raise SystemExit(
                 f"{repo}: {filename} is not in the Hugging Face cache on this node"
             )
-        rank, modules = describe(found[0])
+        rank, modules = describe(found)
         target = os.path.join(out, name)
         os.makedirs(target, exist_ok=True)
         link = os.path.join(target, "adapter_model.safetensors")
         if os.path.lexists(link):
             os.remove(link)
-        os.symlink(found[0], link)
+        os.symlink(found, link)
         with open(os.path.join(target, "adapter_config.json"), "w") as f:
             # alpha = rank: strength 1.0, which is what a LoRA file with no alpha of its own means.
             json.dump(

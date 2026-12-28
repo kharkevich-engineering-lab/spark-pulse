@@ -252,7 +252,7 @@ describe("RecipePage", () => {
       expect(screen.getByTestId("serves-chip")).toHaveTextContent("Chat");
     });
 
-    it("lists the LoRAs a run of the recipe can apply, and no list for a recipe with none", async () => {
+    it("has no list of LoRAs for a recipe that names none", async () => {
       await opened();
       expect(screen.queryByTestId("recipe-loras")).not.toBeInTheDocument();
     });

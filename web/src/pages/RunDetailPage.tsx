@@ -39,7 +39,7 @@ import type { DeploymentEvent } from "@/lib/operations";
 import { benchmarkKind, cn, formatSize } from "@/lib/utils";
 import { usePageVisible } from "@/hooks/usePageVisible";
 import { useQuery } from "@/hooks/useQuery";
-import { LoraList } from "@/components/LoraList";
+import LoraList from "@/components/LoraList";
 import ReadError from "@/components/ReadError";
 import { useDeployments, isLiveRun } from "@/hooks/useDeployments";
 import {
@@ -556,6 +556,7 @@ export default function RunDetailPage() {
               </ul>
             )}
           </Section>
+          <LoraList loras={run.loras} data-testid="run-loras" />
           {hasRanksToShow(ranks?.ranks ?? run.ranks, ranks?.orphans ?? run.orphans) && (
             <Section>
               <RankList ranks={ranks?.ranks ?? run.ranks} orphans={ranks?.orphans ?? run.orphans} />
@@ -563,11 +564,6 @@ export default function RunDetailPage() {
           )}
             </div>
             <div className="min-w-0 space-y-3">
-        {run.loras && run.loras.length > 0 && (
-          <Section flush title={t("loras.title")} data-testid="run-loras">
-            <LoraList loras={run.loras} />
-          </Section>
-        )}
         <Section
           flush
           title={t("runs.recentEvents")}

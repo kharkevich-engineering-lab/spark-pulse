@@ -727,6 +727,16 @@ def realise(
         claim_bytes=claim_bytes,
         footprint_key=intent.footprint_key(),
     )
+    # Trained for the recipe's own model, like ``keep_after_start`` below.
+    loras = (
+        [dict(lora) for lora in recipe.get("loras") or []]
+        if intent.model == str(recipe.get("model") or "")
+        else []
+    )
+    if loras and intent.artifact:
+        # They are made ready inside a container, and a Mac's engine has none.
+        loras = []
+        warnings.append("this recipe's LoRAs are not available on a Mac")
     planned = state.DeployPlan(
         deployment_id=dep_id,
         recipe_id=str(recipe.get("id") or recipe_id),
@@ -773,12 +783,7 @@ def realise(
             if intent.model == str(recipe.get("model") or "")
             else []
         ),
-        # Trained for the recipe's own model, like the patterns above.
-        loras=(
-            [dict(lora) for lora in recipe.get("loras") or []]
-            if intent.model == str(recipe.get("model") or "")
-            else []
-        ),
+        loras=loras,
         served_model=served_model,
         gpu_memory_utilization=fraction,
         compact_before_launch=config.memory_compact_before_launch,

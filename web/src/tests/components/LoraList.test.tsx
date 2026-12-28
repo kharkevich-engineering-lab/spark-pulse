@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import LoraList from "@/components/LoraList";
 import type { RecipeLora } from "@/lib/types";
 
@@ -16,10 +16,16 @@ const LORAS: RecipeLora[] = [
 ];
 
 describe("LoraList", () => {
+  it("draws nothing for a recipe or a run without any", () => {
+    const { container } = render(<LoraList loras={[]} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
   it("gives each LoRA the path a request names, its trigger and its strength", () => {
     render(<LoraList loras={LORAS} />);
 
-    expect(screen.getByText(/name the path in the request's lora field/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "About LoRAs" }));
+    expect(screen.getByText(/in the request's lora field/)).toBeInTheDocument();
     const [, first, second] = screen.getAllByRole("row");
     expect(within(first).getByText("/loras/retroanime")).toHaveAttribute("title", "krea/Krea-2-LoRA-retroanime/retroanime.safetensors");
     expect(within(first).getByText("Purple retro anime style")).toBeInTheDocument();

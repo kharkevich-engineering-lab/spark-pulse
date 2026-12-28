@@ -190,7 +190,8 @@ def _prepare_loras(
     config read from the file. It runs with the container's own Python, as
     root like a mod because it writes outside the operator's home, and is
     handed argv, never a shell line. A LoRA that cannot be made ready fails
-    the start: a run that lists a style it cannot apply would lie.
+    the start: a run that lists a style it cannot apply would lie. The caller
+    skips a rank that loads no model: nothing was copied to its node.
     """
     if not plan_obj.loras:
         return []
@@ -214,7 +215,7 @@ def _prepare_loras(
     if not result.ok:
         raise NativeRuntimeError(
             f"the recipe's LoRAs could not be made ready (exit {result.returncode}): "
-            f"{(result.stderr or result.stdout).strip()[:500]}"
+            f"{(result.stderr or result.stdout).strip()[-500:]}"
         )
     return [lora["name"] for lora in plan_obj.loras]
 
@@ -1494,7 +1495,9 @@ def _create_rank(
     )
 
     applied = _apply_mods(docker, plan_obj, spec.name, warnings)
-    _prepare_loras(docker, plan_obj, spec.name)
+    # Over RPC only rank zero loads, so only its node was sent the files.
+    if rank_plan.is_head or not plan_obj.rpc_port:
+        _prepare_loras(docker, plan_obj, spec.name)
     if plan_obj.mods:
         state.publish_event(
             EventType.DEPLOYMENT_MODS_APPLIED,

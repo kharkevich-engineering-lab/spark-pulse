@@ -193,7 +193,7 @@ describe("RunDetailPage overview and logs", () => {
     expect(within(panel).getByText("No logs yet…")).toBeInTheDocument();
   });
 
-  it("lists the LoRAs the run can apply, and has no such section without any", async () => {
+  it("has no list of LoRAs for a run without any", async () => {
     show();
     await expand("native job");
     expect(screen.queryByTestId("run-loras")).not.toBeInTheDocument();

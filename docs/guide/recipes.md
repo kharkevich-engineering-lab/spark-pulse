@@ -74,6 +74,14 @@ Under the **Custom** filter, **Your recipe files** lists the files in that direc
 spark-pulse recipes validate my-qwen.yaml
 ```
 
+## LoRAs
+
+A LoRA is a small file that changes how a model draws or writes, a picture style for example. A recipe can list several under `loras:`, each with its repository and file. They download with the model, and a run has them all ready.
+
+The recipe's page and the run's **Overview** list them. A request uses one at a time: put its **Path**, a name and a scale in the request's `lora` field, and the **Trigger**, if it has one, in the prompt. The [recipe format](../reference/recipe-format.md#loras) has the fields and an example request.
+
+LoRAs work on nodes that run the engine in a container, so not on a Mac. Whether an engine can apply a LoRA to the model depends on the engine. vLLM-Omni has been tried.
+
 ## Mods
 
 A mod is a `run.sh` plus any files it needs, applied inside the container before the engine starts. Use one to patch an engine, add a package or change a config file. **Mods**, under Library, lists them.

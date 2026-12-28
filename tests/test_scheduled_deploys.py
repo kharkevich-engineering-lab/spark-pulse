@@ -376,7 +376,7 @@ class TestARecipeThatNamesAnotherRepository:
         assert detail["missing_model"]["model"] == EXTRA
         assert detail["missing_model"]["recipe_id"] == RECIPE
         assert EXTRA in detail["message"]
-        assert "the recipe's downloads names" in detail["message"]
+        assert "which the recipe names" in detail["message"]
 
     def test_a_create_names_the_model_first_when_both_are_missing(self, client):
         response = client.post(

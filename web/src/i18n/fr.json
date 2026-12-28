@@ -91,7 +91,8 @@
   },
   "loras": {
     "title": "LoRA",
-    "how": "Un par requête : indiquez le chemin dans le champ lora de la requête, avec un nom et une force, et mettez le déclencheur dans le prompt.",
+    "about": "À propos des LoRA",
+    "how": "Une requête peut en utiliser un. Mettez son chemin, un nom et une force dans le champ lora de la requête, et le déclencheur dans le prompt.",
     "path": "Chemin",
     "trigger": "Déclencheur",
     "scale": "Force",

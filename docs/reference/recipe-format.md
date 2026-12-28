@@ -215,9 +215,9 @@ loras:
     scale: 1.0
 ```
 
-Each is said once. The control plane downloads `file` of `repo` with the model, as it does a repository `downloads` names, and copies it to the run's nodes. Before the engine starts, every rank's container gets `/loras/<name>`: a link to the file in the Hugging Face cache and an `adapter_config.json` read from the file's own header, which is the directory vLLM and vLLM-Omni take a LoRA as. Nothing is written into the cache, and no mod is involved. A LoRA whose file is missing, or is not a LoRA, fails the start and says which.
+Each is said once. The control plane downloads `file` of `repo` with the model, as it does a repository `downloads` names, and copies it to the run's nodes. Before the engine starts, every rank's container gets `/loras/<name>`: a link to the file in the Hugging Face cache and an `adapter_config.json` read from the file's own header, which is the directory vLLM and vLLM-Omni take a LoRA as. Nothing is written into the cache, and no mod is involved. A LoRA whose file is missing, or is not a LoRA, fails the start and says which. A run on a Mac has no container, so it gets no LoRAs, and the Preview says so.
 
-The recipe's page and the run's page list them: the path a request names, the trigger its prompt has to carry, and the scale. The recipe and the run carry the same list over the API (`loras`, each with its `path`), so a client can offer them. A request to vLLM-Omni then looks like this:
+The recipe's page and the run's **Overview** list them, and the Preview names them before you deploy: the path a request names, the trigger its prompt has to carry, and the scale. A recipe and a run carry the same list over the API (`loras`, each with its `path`), so a client can offer them. A request to vLLM-Omni then looks like this:
 
 ```json
 {"model": "krea/Krea-2-Turbo", "prompt": "A deer in a forest. Purple retro anime style",
