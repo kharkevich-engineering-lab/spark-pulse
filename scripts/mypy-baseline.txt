@@ -17,7 +17,6 @@ spark_pulse/agent/doctor_checks/gpu.py: [assignment] Incompatible types in assig
 spark_pulse/agent/doctor_checks/gpu.py: [attr-defined] "int" has no attribute "isdigit"
 spark_pulse/agent/enrollment.py: [assignment] Incompatible types in assignment (expression has type "_LedgerTokenRow", variable has type "_LedgerNodeRow")
 spark_pulse/agent/enrollment.py: [attr-defined] "_LedgerNodeRow" has no attribute "token_hash"
-spark_pulse/agent/helper_pb2.pyi: [misc] ClassVar can only be used for assignments in class body
 spark_pulse/agent/identity.py: [assignment] Incompatible types in assignment (expression has type "Random | Module", variable has type "Random | None")
 spark_pulse/agent/identity.py: [union-attr] Item "None" of "Random | None" has no attribute "uniform"
 spark_pulse/agent/join.py: [union-attr] Item "IPv4Address" of "IPv4Address | IPv6Address" has no attribute "ipv4_mapped"
@@ -188,9 +187,6 @@ spark_pulse/tools/placement.py: [assignment] Incompatible types in assignment (e
 spark_pulse/tools/preflight.py: [arg-type] Argument 6 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "bool"
 spark_pulse/tools/preflight.py: [arg-type] Argument 6 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "int"
 spark_pulse/tools/preflight.py: [arg-type] Argument 6 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "str"
-spark_pulse/tools/preflight.py: [arg-type] Argument 6 to "_check" has incompatible type "**dict[str, float]"; expected "bool"
-spark_pulse/tools/preflight.py: [arg-type] Argument 6 to "_check" has incompatible type "**dict[str, float]"; expected "int"
-spark_pulse/tools/preflight.py: [arg-type] Argument 6 to "_check" has incompatible type "**dict[str, float]"; expected "str"
 spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "bool"
 spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "bool"
 spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "bool"
@@ -203,8 +199,6 @@ spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatib
 spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "int"
 spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "int"
 spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, dict[str, Any]]"; expected "int"
-spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, float]"; expected "bool"
-spark_pulse/tools/preflight.py: [arg-type] Argument 7 to "_check" has incompatible type "**dict[str, float]"; expected "int"
 spark_pulse/tools/preflight.py: [assignment] Incompatible types in assignment (expression has type "Any | None", variable has type "int")
 spark_pulse/tools/preflight.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "int | None", "int | None", "int"
 spark_pulse/tools/preflight.py: [operator] Unsupported operand types for / ("None" and "int")
