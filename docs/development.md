@@ -37,7 +37,7 @@ Both OIDC scripts overwrite `~/.config/spark-pulse/settings.json` and `secrets.j
 Every simulated node is a DGX Spark unless told otherwise.
 
 - `SPARK_PULSE_SIM_PROFILE=<name>` makes every node that profile. The names are the keys of `PROFILES` in `spark_pulse/mock/profiles.py`: `spark`, `spark-with-helper`, `spark-without-helper`, `workstation` (x86_64, an RTX 3060, rootless Podman), `offline`, `mac-mini-m6` and `mac-m4-pro`.
-- `SPARK_PULSE_SIM_FLEET=<name>` seeds a fleet (`FLEETS` in the same file). `mixed-mac` is a Spark and a Mac; `control-only` is a dedicated control node beside two GPU peers.
+- `SPARK_PULSE_SIM_FLEET=<name>` seeds a fleet (`FLEETS` in the same file). `mixed-mac` is a Spark and a Mac; `control-only` is a dedicated control node beside two GPU peers; `four-sparks` has room for a run over three or four nodes; `every-kind` is two Sparks, a PC and a Mac; `pc-only` and `mac-only` are one machine.
 - A test picks a profile per node with `spark_pulse.mock.profiles.use(address, profiles.WORKSTATION)`.
 - `duplicate-id` is a fleet whose two Sparks report one machine id, for the duplicate diagnostic.
 

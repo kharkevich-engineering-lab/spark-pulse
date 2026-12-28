@@ -107,7 +107,7 @@ The agent log and the node's page say `hardware fingerprint changed; the node ma
 
 The fingerprint is the permanent MAC addresses of the physical network cards plus the board serial where one is readable. A new network card, or a motherboard swap, changes it. Rebooting, installing Docker or Podman, and a kernel upgrade do not.
 
-If you meant the change, join the node again: mint a new command (**Join a node**) and run it on the node. The join takes over the old row and keeps its settings. If you did not mean it, a different machine is answering as that node, and you should find out which.
+If you meant the change, join the node again: mint a new command (**Join command**) and run it on the node. The join takes over the old row and keeps its settings. If you did not mean it, a different machine is answering as that node, and you should find out which.
 
 ## A port is already in use
 

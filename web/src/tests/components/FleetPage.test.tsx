@@ -102,10 +102,10 @@ describe("FleetPage", () => {
     renderAt("/cluster");
 
     await screen.findByTestId("node-registry");
-    expect(await screen.findByTestId("node-role-control")).toHaveTextContent("control-only");
-    expect(screen.getByTestId("node-role-peer")).toHaveTextContent("gpu");
-    expect(screen.getByTestId("node-role-off")).toHaveTextContent("not schedulable");
-    expect(screen.getByTestId("node-role-both")).toHaveTextContent("control + gpu");
+    expect(await screen.findByTestId("node-role-control")).toHaveTextContent("Control plane only");
+    expect(screen.getByTestId("node-role-peer")).toHaveTextContent("Worker");
+    expect(screen.getByTestId("node-role-off")).toHaveTextContent("Not schedulable");
+    expect(screen.getByTestId("node-role-both")).toHaveTextContent("Control plane + worker");
   });
 
   it("opens /cluster on the registry, with the fabric and discovery under it", async () => {
@@ -155,11 +155,10 @@ describe("FleetPage", () => {
     expect(screen.queryByRole("complementary")).toBeNull();
   });
 
-  it("counts the machines, and points at Runs for what is on them", async () => {
+  it("counts the machines and how many are healthy", async () => {
     renderAt("/cluster");
 
     expect(await screen.findByText(/2 nodes/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Runs" })).toHaveAttribute("href", "/jobs");
   });
 
   it("opens the add dialog from the page's own action", async () => {

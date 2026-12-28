@@ -7,7 +7,7 @@
  * the buttons that offer it; it reads recipes and runs only when opened.
  *
  * A deploy item does not deploy: it opens the recipe's drawer on Recipes
- * (`/recipes?recipe=<id>`), where the options and the pre-flight are. The
+ * (`/recipes/<id>`), where the options and the pre-flight are. The
  * palette is a way in, never a second deploy path to keep in step.
  */
 
@@ -18,6 +18,7 @@ import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { fetchDeployments, fetchNodes, fetchRecipes } from "@/lib/api";
 import { isLiveRun } from "@/hooks/useDeployments";
+import { recipePath } from "@/lib/recipePath";
 import type { ClusterNode, Deployment, RecipeSummary } from "@/lib/types";
 import ReadError from "@/components/ReadError";
 
@@ -79,7 +80,7 @@ export function buildItems(
       group: "deploy",
       label: r.name,
       hint: [r.engine || r.engines?.[0], r.model].filter(Boolean).join(" · "),
-      href: `/recipes?recipe=${encodeURIComponent(r.id)}`,
+      href: recipePath(r.id),
     });
   }
   for (const run of [...runs].sort((a, b) => Number(isLiveRun(b)) - Number(isLiveRun(a)))) {

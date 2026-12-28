@@ -88,7 +88,7 @@ sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compa
 
 With a run on the node, Tidy memory asks first. Dropping cached files means builds and model loads on the node read from disk again for a while, and the running model may pause briefly. How a serving model takes it under load is not measured. A tidy does not last: a build on the node used up the gain within a minute, so tidy directly before a start, not ahead of it.
 
-**Settings → Runs → Compact memory before a start** tidies each node of a run before the first rank starts, on nodes with no other run, and never fails a deploy: a node it cannot reach leaves an event and the run goes on. It is off by default.
+**Settings → Runs → Tidy memory before a start** tidies each node of a run before the first rank starts, on nodes with no other run, and never fails a deploy: a node it cannot reach leaves an event and the run goes on. It is off by default.
 
 **Tidy a busy node whose memory has no unbroken block** is off by default, because the effect of a tidy on an engine serving under load is not measured: the running model may pause. When it is on, a node another run is on is skipped by the setting above, except when its memory, read at that moment, has practically no block of 1 MiB or more (the case where the engine may not start at all). Then it is tidied once, directly before the first rank starts, and the event says why. A node that is merely fragmented, with a run on it, is never tidied, and an occupied node is tidied automatically at most once in 30 minutes, and not again for a restart of the same run. A start never waits more than about 40 seconds for any of this: a node still at it leaves an event and the run goes on. Nothing tidies on a schedule or in the background; restarting the control plane forgets the 30 minutes.
 
@@ -104,7 +104,7 @@ It warns when the available memory has been short (2.5% of the node, at least 3 
 
 The warning is a node event (**Memory running out**) with the numbers and the biggest process by memory, and it shows on the node's card on the Overview while it is open. Every warning leaves its series. One is an event per 30 minutes per node, unless a later one is clearly worse; the others are counted, and the node page says "N more since" with the time of the last. Around each warning the agent keeps the series in `memory-guard/records` beside its identity, written at the warning and appended every few seconds, so a node that freezes and is reset still leaves a file. The node page says whether the guard is watching, and for a node that cannot be asked, what it last said and how long ago.
 
-**Settings → Nodes → Memory guard** is `Warn`, `Stop (new)` or `Off`. Each node keeps the mode, so it holds when the control plane is gone. `Warn` is the default and stops nothing.
+**Settings → Nodes → Memory guard** is `Warn`, `Stop the run` or `Off`. Each node keeps the mode, so it holds when the control plane is gone. `Warn` is the default and stops nothing.
 
 **Stop is new and opt-in.** With it, if a warning is still open ten seconds after it was raised (or sooner for a run that is still loading and whose free memory is still falling so fast it would end within about three seconds), the guard may stop one of this product's runs on that node so the node does not freeze. **When in doubt it stops nothing, and the node page says why.** It stops a container only when all of these hold:
 
@@ -124,7 +124,7 @@ In `Warn` mode the agent looks at the node's containers and processes every 10 s
 
 ### Memory the system holds
 
-DGX OS ships a full desktop, and on unified memory every megabyte a background service holds is one the model cannot have. **Settings → Nodes → Node clean-up** chooses which of nine items each node's doctor checks. Applying one is a click on one node's doctor, with a **Restore** beside it. Nothing is applied from Settings.
+DGX OS ships a full desktop, and on unified memory every megabyte a background service holds is one the model cannot have. **Settings → Nodes → Clean-up checks** chooses which of nine items each node's doctor checks. Applying one is a click on one node's doctor, with a **Restore** beside it. Nothing is applied from Settings.
 
 | Item | What it frees | What you lose |
 |---|---|---|

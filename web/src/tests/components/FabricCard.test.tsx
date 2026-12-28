@@ -254,7 +254,9 @@ describe("FabricCard", () => {
     });
     render(<FabricCard />);
     expect(await screen.findByText(/Both cables between two nodes/)).toBeInTheDocument();
-    expect(screen.getByTestId("fabric-advice")).toHaveTextContent("either shape is planned");
+    // The advice sits behind the heading's info button, not in a list of its own.
+    await userEvent.setup().click(screen.getByRole("button", { name: "About the fabric" }));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("either shape is planned");
     expect(screen.getByRole("listitem", { name: /gx10-ced2/ })).toHaveTextContent("Pinned for deploys");
     expect(screen.getByRole("listitem", { name: /gx10-b90f/ })).toHaveTextContent("Not pinned for deploys");
   });

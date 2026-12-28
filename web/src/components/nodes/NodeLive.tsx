@@ -250,13 +250,16 @@ export function NodeStatStrip({
           </Stat>
         )}
         <Stat label={t("nodesPage.agent")}>
-          <p className={cn("text-[13px]", node.agent?.current === false && "text-warn")}>
-            {node.agent?.version
-              ? `${t("nodes.agentVersion", { version: node.agent.version })} · ${
-                  node.agent.current === false ? t("nodes.agentStale") : t("fleet.agentCurrent")
-                }`
-              : t("nodes.noAgent")}
-          </p>
+          {node.agent?.version ? (
+            <>
+              <p className={READING}>{node.agent.version}</p>
+              <p className={cn("text-[12px]", node.agent.current === false ? "text-warn" : "text-muted")}>
+                {node.agent.current === false ? t("nodes.agentStale") : t("fleet.agentCurrent")}
+              </p>
+            </>
+          ) : (
+            <p className="text-[13px]">{t("nodes.noAgent")}</p>
+          )}
           {runtime?.name && (
             <p className="truncate text-[12px] text-muted" data-testid={`node-runtime-${node.id}`}>
               {t("nodes.runtime", { name: runtime.name, version: runtime.version })}

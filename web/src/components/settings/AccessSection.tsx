@@ -26,13 +26,17 @@ export default function AccessSection() {
   // What this process reports, then the app config the rest of the SPA reads.
   const mcpEnabled = env?.mcp_enabled ?? config?.mcp_enabled ?? getConfig().mcp_enabled;
   const authEnabled = env?.auth_enabled ?? config?.auth_enabled ?? getConfig().auth_enabled;
-  const show = (id: string) => rowMatches(rowById(id), query, t);
+  const show = (id: string) => rowMatches(rowById(id), query, t, settings);
   const reach = ["sign_in", "external_url", "origins"].filter(show);
 
   return (
     <>
       {reach.length > 0 && (
-        <SettingsSection first title={t("settingsForm.reach")}>
+        <SettingsSection
+          first
+          title={t("settingsForm.reach")}
+          hint={t("settingsForm.reachHint", { path: env?.settings_path ?? "~/.config/spark-pulse/settings.json" })}
+        >
           {reach.includes("sign_in") && (
             <FactView
               id="sign_in"
@@ -52,7 +56,7 @@ export default function AccessSection() {
           )}
           {reach.includes("external_url") && (
             <FactView id="external_url">
-              <Code>{env?.external_url || t("settings.notPinned")}</Code>
+              {env?.external_url ? <Code>{env.external_url}</Code> : <span className="text-[13px] text-muted">{t("settings.notPinned")}</span>}
             </FactView>
           )}
           {reach.includes("origins") && (

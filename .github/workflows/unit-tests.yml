@@ -417,13 +417,13 @@ jobs:
         run: |
           run_profile() {
             profile=$1 port=$2 spec=$3 fleet=${4:-}
-            home=/tmp/$profile-home
+            home=/tmp/$profile-$port-home
             mkdir -p "$home"
             (cd .. && HOME=$home SIMULATION_MODE=1 SPARK_PULSE_SIM_PROFILE=$profile \
               SPARK_PULSE_SIM_FLEET=$fleet SPARK_PULSE_SIM_TIME_SCALE=0.05 \
               SPARK_PULSE_DATABASE_URL=sqlite:///$home/spark-pulse.db \
               uvicorn spark_pulse.app:app --host 127.0.0.1 --port "$port" --workers 1 \
-              > "/tmp/backend-$profile.log" 2>&1 &)
+              > "/tmp/backend-$profile-$port.log" 2>&1 &)
             healthy=no
             for i in $(seq 1 30); do
               if curl -sf "http://127.0.0.1:$port/health" >/dev/null; then healthy=yes; break; fi
@@ -431,7 +431,7 @@ jobs:
             done
             if [ "$healthy" != yes ]; then
               echo "::error::the $profile backend never became healthy"
-              cat "/tmp/backend-$profile.log"
+              cat "/tmp/backend-$profile-$port.log"
               return 1
             fi
             # E2E_SIM_PROFILE makes the spec fail, not skip, on a backend that
@@ -452,12 +452,14 @@ jobs:
           run_profile spark-without-helper 8179 helper-absent.spec.ts
           # A Spark and a Mac (#522): the fleet names the Mac's profile itself.
           run_profile spark 8180 mac-node.spec.ts mixed-mac
+          # Four Sparks: a run over three nodes, and the shape it needs.
+          run_profile spark 8181 four-nodes.spec.ts four-sparks
       - name: Backend log
         if: failure()
         run: |
           cat /tmp/backend.log
           cat /tmp/backend-control-only.log 2>/dev/null || true
-          cat /tmp/backend-spark-with-helper.log /tmp/backend-spark-without-helper.log /tmp/backend-spark.log 2>/dev/null || true
+          cat /tmp/backend-spark-*.log 2>/dev/null || true
       # A flake passes the job, so this runs on success too: the traces
       # Playwright keeps on a first retry are the only record of why it flaked.
       - name: Upload the Playwright report and traces

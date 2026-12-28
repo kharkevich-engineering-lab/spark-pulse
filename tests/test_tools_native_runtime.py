@@ -3620,6 +3620,7 @@ class TestGenerations:
         assert stops and creates
         assert max(stops) < min(creates)
 
+    @pytest.mark.usefixtures("runs_take_no_memory")
     def test_another_deployments_containers_are_never_touched(self, native, fleet):
         """Reaping is scoped by the deployment label, not by the name prefix."""
         self._running(native, fleet, dep_id="dep1")
@@ -4093,6 +4094,7 @@ class TestPortPreference:
         assert plan.port == 8000
         assert not [w for w in plan.warnings if "port" in w]
 
+    @pytest.mark.usefixtures("runs_take_no_memory")
     def test_a_preference_held_by_a_run_on_the_node_moves(self, native, docker):
         first = native.plan("qwen3-8b", name="first")
         native.start(first, docker=docker, wait=True)
@@ -6252,6 +6254,7 @@ class TestNarrowingInSimulation:
         # The recipe the copy was cut down for still starts on it.
         assert again["status"] == "running"
 
+    @pytest.mark.usefixtures("runs_take_no_memory")
     def test_a_second_run_of_the_recipe_that_cut_it_down_warns_of_nothing(
         self, native, fleet
     ):
@@ -6766,6 +6769,7 @@ class TestOrphanSweepAndRepeatedStops:
         assert record["orphans"], "the container was not confirmed gone"
         return plan
 
+    @pytest.mark.usefixtures("runs_take_no_memory")
     def test_the_sweep_does_not_write_back_a_run_deleted_while_it_asked(
         self, native, docker
     ):

@@ -31,7 +31,7 @@ import ServesChip from "./ServesChip";
 import { useCopy } from "@/hooks/useCopy";
 import { isLiveRun } from "@/hooks/useDeployments";
 import { Check, Flame, FlaskConical, Square, Terminal, Trash2, X } from "lucide-react";
-import type { BenchmarkResult, Deployment } from "@/lib/types";
+import type { BenchmarkResult, ClusterNode, Deployment } from "@/lib/types";
 import type { PullProgress } from "@/lib/operations";
 
 /** Seconds between two timestamps, floored at zero. */
@@ -62,12 +62,20 @@ export function firstWordReading(benchmark: BenchmarkResult | undefined): string
  * name when it is one machine. A record that names no node is on the machine
  * the control plane runs on, which is still a node — it just has not told us
  * which one. */
-export function placement(run: Deployment, thisNode: string): string {
+export function placement(run: Deployment, thisNode: string, registry?: ClusterNode[] | null): string {
+  // The registry's name for an address; an empty one is the control plane's own
+  // machine. A node the registry does not know keeps what the record says.
+  const named = (address: string | undefined, said: string | undefined) =>
+    (address
+      ? registry?.find((n) => n.address === address || n.id === address)?.name
+      : registry?.find((n) => n.is_control_plane)?.name) ||
+    said ||
+    address;
   // The machines by name where the record knows them (each rank's host), so a
   // solo run says "ark-desktop" rather than "this node", which reads as
   // whichever machine the browser happens to be on.
-  const hosts = (run.ranks ?? []).map((r) => r.host || r.node).filter(Boolean);
-  const nodes = hosts.length ? hosts.join(" + ") : run.nodes?.length ? run.nodes.join(" + ") : thisNode;
+  const hosts = (run.ranks ?? []).map((r) => named(r.node, r.host)).filter(Boolean);
+  const nodes = hosts.length ? hosts.join(" + ") : run.nodes?.length ? run.nodes.map((n) => named(n, undefined)).join(" + ") : named("", undefined) || thisNode;
   const tp = Number(run.params?.tensor_parallel);
   return Number.isFinite(tp) && tp > 1 ? `tp ${tp} · ${nodes}` : nodes;
 }
@@ -363,6 +371,8 @@ export function Endpoint({ url }: { url: string }) {
 
 export interface RunRowProps {
   run: Deployment;
+  /** The registry, which names the machines the run is on. */
+  nodes?: ClusterNode[] | null;
   /** The most recent benchmark for this run, if one was ever taken. */
   benchmark?: BenchmarkResult;
   /** Stop, cancel or remove — the row decides which word, the page confirms. */
@@ -410,6 +420,7 @@ function Figure({ label, value, tone }: { label: string; value: string; tone?: "
 
 export default function RunRow({
   run,
+  nodes,
   benchmark,
   onTeardown,
   onBenchmark,
@@ -479,7 +490,7 @@ export default function RunRow({
             {run.model && <Chip title={run.model}>{run.model}</Chip>}
             <ServesChip serves={run.serves} />
 
-            <Chip>{placement(run, t("runs.thisNode"))}</Chip>
+            <Chip>{placement(run, t("runs.thisNode"), nodes)}</Chip>
           </div>
           {/* Its own line, not one more chip: "Copied to clipboard" is shorter
               than the address, so in the wrapping chip row the chip jumped up

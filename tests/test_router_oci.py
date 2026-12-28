@@ -251,3 +251,17 @@ class TestOciAutoUpdate:
         response = client.post("/api/oci/auto-update/run")
         # May succeed or fail depending on mock state
         assert response.status_code in (200, 500)
+
+
+def test_a_registry_whose_name_holds_a_slash_is_reached_by_every_route(client):
+    name = "ghcr.io/team/recipes"
+    created = client.post(
+        "/api/oci/registries",
+        json={"name": name, "url": "oci://ghcr.io/team/recipes", "enabled": True},
+    )
+    assert created.status_code in (200, 201), created.text
+    path = "/api/oci/registries/ghcr.io%2Fteam%2Frecipes"
+    assert client.get(f"{path}/test-connection").status_code == 200
+    assert client.get(f"{path}/versions").status_code == 200
+    assert client.delete(path).status_code == 200
+    assert name not in [r["name"] for r in client.get("/api/oci/registries").json()]

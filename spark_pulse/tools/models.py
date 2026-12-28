@@ -368,10 +368,20 @@ def _config_summary(snapshot: Path) -> dict[str, Any] | None:
     if not isinstance(data, dict):
         return None
     quant = data.get("quantization_config")
+    # A model that reads pictures keeps its language half in ``text_config``.
+    text = data.get("text_config")
+    text = text if isinstance(text, dict) else {}
+
+    def shape(key: str) -> Any:
+        value = data.get(key)
+        return text.get(key) if value is None else value
+
     return {
         "architectures": data.get("architectures") or [],
         "model_type": data.get("model_type"),
-        "torch_dtype": data.get("torch_dtype"),
+        "torch_dtype": shape("torch_dtype"),
+        # Reads pictures as well as text: a chat model whose class does not say so.
+        "vision": isinstance(data.get("vision_config"), dict),
         "quantization": sorted(quant.keys()) if isinstance(quant, dict) else [],
         "quantization_method": (
             quant.get("quant_method") if isinstance(quant, dict) else None
@@ -382,15 +392,78 @@ def _config_summary(snapshot: Path) -> dict[str, Any] | None:
         # attention layout a model used would have to be edited every time a
         # new one appeared. Absent keys stay absent; the estimator reports an
         # unknown rather than defaulting.
-        "num_hidden_layers": data.get("num_hidden_layers"),
-        "num_attention_heads": data.get("num_attention_heads"),
-        "num_key_value_heads": data.get("num_key_value_heads"),
-        "hidden_size": data.get("hidden_size"),
-        "head_dim": data.get("head_dim"),
-        "kv_lora_rank": data.get("kv_lora_rank"),
-        "qk_rope_head_dim": data.get("qk_rope_head_dim"),
-        "max_position_embeddings": data.get("max_position_embeddings"),
+        "num_hidden_layers": shape("num_hidden_layers"),
+        "num_attention_heads": shape("num_attention_heads"),
+        "num_key_value_heads": shape("num_key_value_heads"),
+        "hidden_size": shape("hidden_size"),
+        "head_dim": shape("head_dim"),
+        "kv_lora_rank": shape("kv_lora_rank"),
+        "qk_rope_head_dim": shape("qk_rope_head_dim"),
+        "max_position_embeddings": shape("max_position_embeddings"),
     }
+
+
+def kind_from_files(
+    config: dict[str, Any] | None, pipeline: str = "", embeds: bool = False
+) -> str | None:
+    """What a model's own files say it serves, or ``None``. Pure.
+
+    ``pipeline`` is the class a diffusers ``model_index.json`` names, ``embeds``
+    whether the snapshot is laid out for sentence-transformers. An embedding
+    model is often the same ``…ForCausalLM`` as a chat model, so its layout is
+    read before its architecture. What none of this settles is ``None``: a
+    guess shown as a fact is worse than a dash.
+    """
+    if pipeline:
+        video = ("video", "wan", "ltx", "mochi")
+        return "video" if any(w in pipeline.lower() for w in video) else "image"
+    if embeds:
+        return "embedding"
+    for name in (config or {}).get("architectures") or []:
+        arch = str(name)
+        if "Whisper" in arch or "ASR" in arch:
+            return "transcription"
+        if "TTS" in arch:
+            return "speech"
+        if arch.endswith("ForCausalLM"):
+            return "chat"
+        if arch.endswith("ForConditionalGeneration") and (config or {}).get("vision"):
+            return "chat"
+    return None
+
+
+def _kind_of_snapshot(snapshot: Path, config: dict[str, Any] | None) -> str | None:
+    pipeline = ""
+    try:
+        with open(snapshot / "model_index.json") as f:
+            index = json.load(f)
+        if isinstance(index, dict):
+            pipeline = str(index.get("_class_name") or "")
+    except (OSError, ValueError):
+        pass
+    embeds = (snapshot / "config_sentence_transformers.json").is_file()
+    return kind_from_files(config, pipeline, embeds)
+
+
+def serves_by_model(recipes: list[dict[str, Any]] | None) -> dict[str, str]:
+    """Map model id -> what the first recipe that names it serves. Pure."""
+    from spark_pulse.tools.recipe_schema import serves_of
+
+    out: dict[str, str] = {}
+    for recipe in recipes or []:
+        model = str(recipe.get("model") or "").strip().lower()
+        if model and model != "unknown":
+            out.setdefault(model, serves_of(recipe))
+    return out
+
+
+def _recipe_serves() -> dict[str, str]:
+    try:
+        from spark_pulse import tools
+
+        return serves_by_model(tools.recipes.list_recipes())
+    except Exception:
+        return {}
 
 
 def _recipe_index() -> dict[str, list[str]]:
@@ -494,6 +567,7 @@ def _local_source_models(source: dict[str, Any]) -> list[dict[str, Any]]:
 def list_models() -> list[dict[str, Any]]:
     """Return the model catalogue: HF cache entries plus local_path sources."""
     index = _recipe_index()
+    serves = _recipe_serves()
     out: list[dict[str, Any]] = []
     hub = hub_dir()
     if hub.is_dir():
@@ -504,6 +578,9 @@ def list_models() -> list[dict[str, Any]]:
             revisions = _revisions(repo)
             size, mtime = _dir_stats(repo)
             primary = revisions[0] if revisions else None
+            kind = serves.get(model_id.lower())
+            if kind is None and primary:
+                kind = _kind_of_snapshot(Path(primary["path"]), primary["config"])
             out.append(
                 {
                     "id": model_id,
@@ -521,13 +598,19 @@ def list_models() -> list[dict[str, Any]]:
                     ),
                     "config": primary["config"] if primary else None,
                     "gguf": primary["gguf"] if primary else [],
+                    # What a recipe says it serves, else what its files say.
+                    "serves": kind,
                     "referenced_by": index.get(model_id.lower(), []),
                 }
             )
     for source in list_sources():
         if source.get("type") == "local_path":
             for entry in _local_source_models(source):
-                entry["referenced_by"] = index.get(str(entry["id"]).lower(), [])
+                key = str(entry["id"]).lower()
+                entry["referenced_by"] = index.get(key, [])
+                entry["serves"] = serves.get(key) or _kind_of_snapshot(
+                    Path(entry["path"]), entry["config"]
+                )
                 out.append(entry)
     out.sort(key=lambda m: str(m["id"]).lower())
     return out

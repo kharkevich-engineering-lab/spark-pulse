@@ -72,7 +72,9 @@ test("lists the nodes the backend holds, with interfaces, role and state", async
 
   await gotoPage(page, "/cluster");
   const registry = page.getByTestId("node-registry");
-  await expect(registry.getByRole("heading", { name: "Nodes" })).toBeVisible();
+  // The page's own title heads the table; the registry has none of its own.
+  await expect(page.getByRole("heading", { level: 1, name: "Nodes", exact: true })).toBeVisible();
+  await expect(registry).toBeVisible();
 
   // Assert against the nodes the backend held both before and after the page
   // rendered. Another file's spec enrols three nodes and forgets them again
@@ -102,7 +104,7 @@ test("lists the nodes the backend holds, with interfaces, role and state", async
   expect(control, "a control-plane node should exist").toBeTruthy();
   await expect(
     registry.getByRole("row", { name: control!.name }),
-  ).toContainText("control + gpu");
+  ).toContainText("Control plane + worker");
 
   // Three states, shown as three states — never a bare spinner.
   const peer = nodes.find((n) => !n.is_control_plane);
@@ -142,7 +144,7 @@ test("adds a node by address and keeps it across a reload", async ({ page, reque
   const row = registry.getByRole("row", { name: "spark-e2e" });
   await expect(row).toContainText(address);
   await row.getByRole("link", { name: "spark-e2e", exact: true }).click();
-  await expect(page.locator('[data-testid^="node-detail-"]')).toContainText("Peer");
+  await expect(page.locator('[data-testid^="node-detail-"]')).toContainText("Worker");
   await page.goBack();
 
   // It is persisted, not just in React state.
@@ -435,8 +437,9 @@ test("a node's page has the last minutes of its GPU and memory before anybody lo
 test("the fabric card draws the cable between two nodes with what it carries", async ({ page, request }) => {
   const nodes = (await (await request.get("/api/nodes")).json()) as { id: string; name: string }[];
   const [a, b] = nodes;
-  // The plan is given here (no apply has run); the traffic
-  // is the simulated ports' own.
+  // The plan is given here (no apply has run); the traffic is the simulated
+  // ports' own, so the lanes are the two ports a simulated Spark has: a cable
+  // whose lane no port reports has no rate, which is the unknown, not zero.
   const lane = (netdev: string, hca: string, subnet: string, host: number, peer: number, name: string) => ({
     port: { hca, netdev, is_up: true, cidr: `${subnet}.${host}/24`, mtu: 9000 },
     assignment: {
@@ -446,8 +449,8 @@ test("the fabric card draws the cable between two nodes with what it carries", a
   });
   const side = (node: { id: string; name: string }, host: number, peer: number, name: string) => {
     const lanes = [
-      lane("enp1s0f1np1", "rocep1s0f1", "192.168.177", host, peer, name),
-      lane("enP2p1s0f1np1", "roceP2p1s0f1", "192.168.178", host, peer, name),
+      lane("enp1s0f0np0", "rocep1s0f0", "192.168.177", host, peer, name),
+      lane("enp1s0f1np1", "rocep1s0f1", "192.168.178", host, peer, name),
     ];
     const common = { node_id: node.id, name: node.name, is_control_plane: false };
     return {

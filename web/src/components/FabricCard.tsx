@@ -357,7 +357,7 @@ export default function FabricCard() {
       title={
         <span className="inline-flex items-center gap-1">
           {t("fabric.heading")}
-          <InfoTip label={t("fabric.about")}>{t("fabric.subtitle")}</InfoTip>
+          <InfoTip label={t("fabric.about")}>{[t("fabric.subtitle"), ...(plan?.advice ?? [])].join(" ")}</InfoTip>
         </span>
       }
       meta={data?.transport ? modeText : undefined}
@@ -381,15 +381,6 @@ export default function FabricCard() {
 
       {data && data.transport && (
         <>
-          {plan && (plan.advice?.length ?? 0) > 0 && (
-            <ul className="space-y-1 border-b border-line px-4 py-2" data-testid="fabric-advice">
-              {plan.advice!.map((a, i) => (
-                <li key={i} role="note" className="text-[13px] text-muted">
-                  {a}
-                </li>
-              ))}
-            </ul>
-          )}
           {plan && plan.problems.length > 0 && (
             <ul className="space-y-1 border-b border-line px-4 py-2" data-testid="fabric-problems">
               {plan.problems.map((p, i) => (

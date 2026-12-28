@@ -65,6 +65,33 @@ test("lists the cached model catalogue", async ({ page, request }) => {
   await expectNoCrash(page);
 });
 
+test("names what each model serves, and narrows the list to one kind", async ({ page, request }) => {
+  const { models } = (await (await request.get("/api/models")).json()) as {
+    models: (ModelEntry & { serves?: string })[];
+  };
+  const embeddings = models.filter((m) => m.serves === "embedding");
+  const chats = models.filter((m) => m.serves === "chat");
+  expect(embeddings.length, "simulation should hold an embedding model").toBeGreaterThan(0);
+  expect(chats.length, "simulation should hold a chat model").toBeGreaterThan(0);
+
+  await gotoPage(page, "/models");
+  // A column in the table; under 900px the kind sits beside the standing.
+  if (!(await isNarrow(page))) {
+    await expect(page.getByTestId("models-table").getByRole("columnheader", { name: /^Serves/ })).toBeVisible();
+  }
+  await expect(page.getByTestId(`model-${embeddings[0].id}`)).toContainText("Embeddings");
+
+  const kind = page.getByRole("combobox", { name: "Kind" });
+  await expect(kind.locator("option", { hasText: /^All kinds \(\d+\)$/ })).toHaveCount(1);
+  await kind.selectOption("embedding");
+  for (const m of embeddings) await expect(page.getByTestId(`model-${m.id}`)).toBeVisible();
+  for (const m of chats) await expect(page.getByTestId(`model-${m.id}`)).toHaveCount(0);
+
+  await kind.selectOption("all");
+  await expect(page.getByTestId(`model-${chats[0].id}`)).toBeVisible();
+  await expectNoCrash(page);
+});
+
 test("starts a download and reports its progress to completion", async ({ page }) => {
   // A model id unique to this run, so the spec never collides with a re-run or
   // with another download already in the backend's job list.

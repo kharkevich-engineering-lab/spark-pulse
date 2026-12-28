@@ -12,15 +12,16 @@ import { Link, useSearchParams } from "react-router-dom";
 import { FlaskConical } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useQuery } from "@/hooks/useQuery";
+import { fetchNodes } from "@/lib/api";
 import { Button, EmptyState, ErrorLine, Field, PageHeader, Select, Skeleton } from "@/ui";
 import CheckVerdict from "@/components/playground/CheckVerdict";
 import { PLAYGROUND_KINDS } from "@/components/playground/kinds";
 import { checkModel, fetchPlaygroundRuns, type CheckResult, type PlaygroundRun } from "@/lib/playground";
 
-function runLabel(run: PlaygroundRun, t: (key: string, vars?: Record<string, string | number>) => string): string {
-  return t(run.node ? "playground.runLabel" : "playground.runLabelNoNode", {
-    model: run.model || run.name,
-    node: run.node,
+function runLabel(run: PlaygroundRun, node: string, t: (key: string, vars?: Record<string, string | number>) => string): string {
+  return t(node ? "playground.runLabel" : "playground.runLabelNoNode", {
+    name: run.name || run.model,
+    node,
     kind: t(`benchmarking.kind.${run.kind}`),
   });
 }
@@ -33,6 +34,13 @@ export default function PlaygroundPage() {
   const [result, setResult] = useState<CheckResult | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
+
+  const { data: nodes } = useQuery(fetchNodes); // silent-read: a run is then named by its node's address
+  // An empty address is the control plane's own machine.
+  const nodeOf = (run: PlaygroundRun) =>
+    run.node
+      ? run.node.split(", ").map((a) => nodes?.find((n) => n.address === a)?.name ?? a).join(" + ")
+      : nodes?.find((n) => n.is_control_plane)?.name ?? "";
 
   const runs = data ?? [];
   const wanted = params.get("run");
@@ -79,7 +87,7 @@ export default function PlaygroundPage() {
         title={t("playground.title")}
         description={t("playground.description")}
         actions={
-          <Button variant="primary" icon={FlaskConical} loading={checking} disabled={!Panel} onClick={() => void check()}>
+          <Button icon={FlaskConical} loading={checking} disabled={!Panel} onClick={() => void check()}>
             {t("playground.check.button")}
           </Button>
         }
@@ -100,12 +108,12 @@ export default function PlaygroundPage() {
       )}
       {chosen && (
         <>
-          <Field label={t("playground.run")}>
+          <Field label={t("playground.run")} hint={chosen.model} className="max-w-[560px]">
             {(p) => (
-              <Select {...p} className="py-0!" data-testid="playground-run" value={chosen.id} onChange={(e) => setParams({ run: e.target.value })}>
+              <Select {...p} data-testid="playground-run" value={chosen.id} onChange={(e) => setParams({ run: e.target.value })}>
                 {runs.map((r) => (
                   <option key={r.id} value={r.id} disabled={!r.supported}>
-                    {runLabel(r, t)}
+                    {runLabel(r, nodeOf(r), t)}
                     {r.later ? ` - ${t("playground.later")}` : ""}
                   </option>
                 ))}

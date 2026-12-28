@@ -312,7 +312,7 @@ describe("RecipesPage as a library", () => {
       expect(await screen.findByText("Fresh")).toBeInTheDocument();
     });
 
-    it("offers one action a row on a wide screen: Install, Update, or Deploy", async () => {
+    it("offers Install for what is not held, and Deploy beside Update for what is", async () => {
       Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 1400 });
       renderPage();
       await screen.findByText("Fresh");
@@ -323,6 +323,7 @@ describe("RecipesPage as a library", () => {
       expect(screen.getByRole("button", { name: "Update Edited" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Deploy Current" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Deploy Gone" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Deploy Behind" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Deploy Fresh" })).toBeNull();
       // The name of a recipe nothing holds is not a way in.
       expect(screen.queryByRole("button", { name: "Fresh" })).toBeNull();

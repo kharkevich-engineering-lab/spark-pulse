@@ -46,13 +46,16 @@ from spark_pulse.tools.models import (  # noqa: F401 — shared constants/helper
     _same_request,
     _same_target,
     add_finish_listener,
+    _recipe_serves,
     gguf_quant,
+    kind_from_files,
     manifest_store,
     node_repo_dir,
     publish_event,
     register_event_loop,
     remove_finish_listener,
     repo_dir_name,
+    serves_by_model,
     store_marker_repo,
     store_repo,
 )
@@ -256,6 +259,14 @@ _CATALOGUE: list[dict[str, Any]] = [
         quantization=["activation_scheme", "fmt", "quant_method"],
         quantization_method="fp8",
     ),
+    _entry(
+        "Qwen/Qwen3-Embedding-4B",
+        revision="f60718293a4b5c6d7e8f9012a3b4c5d6e7f80912",
+        size_bytes=int(8.1 * GB),
+        days_ago=7,
+        architectures=["Qwen3ForCausalLM"],
+        model_type="qwen3",
+    ),
     # The GGUF repository. llama.cpp is the one engine the control plane
     # resolves a *file* for rather than handing over a repository id, so
     # without a GGUF in the catalogue every simulated llama.cpp plan would
@@ -404,11 +415,15 @@ def _recipe_index() -> dict[str, list[str]]:
 
 def list_models() -> list[dict[str, Any]]:
     index = _recipe_index()
+    serves = _recipe_serves()
     out = []
     for entry in [*_CATALOGUE, *_downloaded]:
         if entry["id"] in _deleted:
             continue
         item = dict(entry)
+        item["serves"] = serves.get(str(item["id"]).lower()) or kind_from_files(
+            item["config"], embeds="embedding" in str(item["id"]).lower()
+        )
         item["referenced_by"] = index.get(str(item["id"]).lower(), [])
         out.append(item)
     out.sort(key=lambda m: str(m["id"]).lower())

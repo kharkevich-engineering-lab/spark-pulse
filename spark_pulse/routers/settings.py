@@ -277,7 +277,34 @@ def _environment_block() -> dict:
         # address needs the registry container rebuilt, which is not something
         # a form field should imply it did.
         "image_registry": _image_registry(),
+        "machines": _machines(),
     }
+
+
+def _machines() -> dict[str, int]:
+    """How many of each kind of machine the install has, so the page can leave
+    out an option none of them can use.
+
+    ``other`` is a Linux machine on ARM, which may be a DGX Spark, and any node
+    that never said what it is: unknown is not "cannot use it". A DGX Spark is
+    never x86, so ``pc`` is certain.
+    """
+    counts = {"mac": 0, "pc": 0, "other": 0}
+    try:
+        nodes = tools.node_registry.admitted_of(tools.node_registry.list_nodes())
+        for node in nodes:
+            platform = tools.node_facts.platform_of(node.id)
+            if platform.startswith("darwin/"):
+                counts["mac"] += 1
+            elif platform == "linux/amd64":
+                counts["pc"] += 1
+            else:
+                counts["other"] += 1
+    except Exception:
+        # As the cluster block: the report must not fail the page, and what
+        # could not be read hides nothing.
+        return {"mac": 0, "pc": 0, "other": 1}
+    return counts
 
 
 def _environment_decides() -> dict[str, str]:

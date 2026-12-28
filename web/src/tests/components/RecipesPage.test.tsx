@@ -1,30 +1,25 @@
-/** The recipes page: the deploy an operator starts, and the gate that stops it.
+/** The recipes page: the catalogue, and the way to a recipe's own page.
  *
- * This is the only page a deployment is started from, so the properties held
- * here are the ones that decide whether a deploy happens at all:
+ * Deploying, customising and uninstalling moved to the recipe's page
+ * (`RecipePage.test.tsx`). What is held here is what the list decides:
  *
- * * **A blocked pre-flight is a report, not an alert.** A 409 carries the
- *   same checks the preview showed plus a stop sign; reducing it to a
- *   one-line "Error" would take away the only thing that tells the operator
- *   which node to go and fix. Every other failure *is* a one-line alert.
- * * **"Deploy anyway" re-issues the same deploy.** Same name, same nodes,
- *   same engine — only `skip_preflight` differs. An override that quietly
- *   changed the deployment would be worse than no override.
  * * **A cluster-only recipe on a solo install is hidden, not broken.** It is
  *   collapsed behind a count rather than offered and then refused.
+ * * **A recipe that will not run here is last, dimmed, with the reason.**
+ * * **Choosing a recipe opens its page**, from a card, a table row or a custom
+ *   file that lists as one.
  */
 
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useNavigate } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import RecipesPage from "@/pages/RecipesPage";
 import type {
   CustomModInfo,
   CustomRecipeInfo,
   Deployment,
   ModSummary,
-  PreflightReport,
   RecipeDetail,
   RecipeSummary,
   Settings,
@@ -41,6 +36,8 @@ vi.mock("@/lib/api", async () => {
     fetchRecipe: vi.fn(),
     fetchDeployments: vi.fn(),
     createDeployment: vi.fn(),
+    memoryRefusal: () => null,
+    failureText: (e: unknown) => (e instanceof Error ? e.message : null),
     scheduleDeploy: vi.fn(),
     fetchScheduledDeploys: vi.fn(() => Promise.resolve([])),
     fetchModelDownloads: vi.fn(() => Promise.resolve([])),
@@ -93,10 +90,8 @@ vi.mock("@/components/LazyCodeEditor", () => ({
 }));
 
 import {
-  ApiError,
   createDeployment,
   fetchScheduledDeploys,
-  scheduleDeploy,
   deleteCustomMod,
   deleteCustomRecipe,
   deleteRecipeCustomization,
@@ -202,76 +197,23 @@ const CUSTOM_MOD: CustomModInfo = {
   has_run_sh: true,
 };
 
-const blockedReport = (): PreflightReport => ({
-  verdict: "blocked",
-  summary: "blocked: 1 check failed on spark-02",
-  can_proceed: false,
-  delays: false,
-  estimated_transfer_bytes: 0,
-  counts: { pass: 8, warn: 0, fail: 1 },
-  nodes: [
-    { id: "peer-1", label: "spark-02", address: "10.0.0.11", is_control_plane: false, ranks: [1] },
-  ],
-  checks: [],
-  blocking: [
-    {
-      id: "docker",
-      title: "Docker",
-      node: "spark-02",
-      node_id: "peer-1",
-      status: "fail",
-      observed: "docker is not installed on spark-02",
-      remedy: "Install Docker on spark-02 and add the spark user to the docker group.",
-      delay_bytes: 0,
-      costs_time: false,
-      detail: {},
-    },
-  ],
-  delaying: [],
-  advisories: [],
-  plan: {
-    recipe_id: "bundled/qwen3-8b",
-    engine: "vllm",
-    variant: "default",
-    image_ref: "ghcr.io/acme/vllm:0.1.0",
-    model: "Qwen/Qwen3-8B",
-    port: 9000,
-    rendezvous_port: 29501,
-    node_count: 2,
-  },
-  checked_at: "2026-01-01T00:00:00Z",
-});
+function Where() {
+  const location = useLocation();
+  return <p data-testid="where">{location.pathname}</p>;
+}
 
-/** The 409 the create endpoint returns when the pre-flight gate stops it. */
-const gateError = (report: PreflightReport) =>
-  new ApiError(409, "API 409: docker is missing on spark-02", {
-    detail: { message: "docker is missing on spark-02", preflight: report },
-  });
-
-/** The 400 a create returns when the model has not been downloaded. */
-const missingModelError = (model = "unsloth/Qwen3-27B-NVFP4") =>
-  new ApiError(400, `API 400: model '${model}' is not in the local catalogue`, {
-    detail: {
-      message: `model '${model}' is not in the local catalogue; download it first or deploy with allow_missing_model`,
-      missing_model: { model, recipe_id: "bundled/qwen3-8b", name: "qwen3-8b" },
-    },
-  });
-
-const memoryFitError = () =>
-  new ApiError(400, "API 400: recipe 'x' will not fit here by memory", {
-    detail: {
-      message: "recipe 'x' will not fit here by memory: needs ~62 GB, 18 GB on spark-01. To start it anyway, set skip_memory_fit",
-      memory_fit: { reason: "needs ~62 GB, 18 GB on spark-01" },
-    },
-  });
-
-/** The page needs a router: the cluster hint links to /cluster and /settings. */
-const renderPage = () => render(<MemoryRouter><RecipesPage /></MemoryRouter>);
-
-const openDeployDrawer = async (name = "Qwen3 8B") => {
-  await userEvent.click(await screen.findByText(name));
-  return screen.findByRole("heading", { name });
-};
+/** The list at /recipes; a recipe's page is somewhere else, so it is only
+ *  said where the router went. */
+const renderPage = () =>
+  render(
+    <MemoryRouter initialEntries={["/recipes"]}>
+      <Where />
+      <Routes>
+        <Route path="/recipes" element={<RecipesPage />} />
+        <Route path="/recipes/*" element={<p>a recipe</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
 
 describe("RecipesPage", () => {
   beforeEach(() => {
@@ -319,56 +261,50 @@ describe("RecipesPage", () => {
     });
   });
 
-  /** `?recipe=<id>` is how the command palette opens a recipe's drawer. */
-  it("opens the drawer of the recipe a link names", async () => {
-    render(
-      <MemoryRouter initialEntries={["/recipes?recipe=" + encodeURIComponent(SOLO.id)]}>
-        <RecipesPage />
-      </MemoryRouter>,
-    );
-    await waitFor(() => expect(fetchRecipe).toHaveBeenCalledWith(SOLO.id));
-    expect(await screen.findByTestId("drawer-footer")).toBeInTheDocument();
-  });
+  describe("opening a recipe", () => {
+    it("goes to the recipe's page when its card is chosen, id with its slash and all", async () => {
+      renderPage();
 
-  /** The drawer is one component for every recipe; its form state must not
-   *  outlive the recipe it was filled in for. */
-  it("does not carry one recipe's options into the next a link opens", async () => {
-    const OTHER = summary({ id: "bundled/other", name: "Other" });
-    vi.mocked(fetchRecipes).mockResolvedValue([SOLO, OTHER]);
-    vi.mocked(fetchRecipe).mockImplementation((id: string) =>
-      Promise.resolve(detail({ id, name: id === OTHER.id ? "Other" : "Qwen3 8B" })),
-    );
-    const Go = () => {
-      const navigate = useNavigate();
-      return <button onClick={() => navigate("/recipes?recipe=" + encodeURIComponent(OTHER.id))}>go</button>;
-    };
-    render(
-      <MemoryRouter initialEntries={["/recipes"]}>
-        <Go />
-        <RecipesPage />
-      </MemoryRouter>,
-    );
-    await openDeployDrawer();
-    await userEvent.click(screen.getByRole("button", { name: /deploy options/i }));
-    await userEvent.type(screen.getByLabelText("Extra args"), "--foo");
+      await userEvent.click(await screen.findByText("Qwen3 8B"));
 
-    await userEvent.click(screen.getByRole("button", { name: "go" }));
-    await screen.findByRole("heading", { name: "Other" });
-    await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
+      expect(screen.getByTestId("where")).toHaveTextContent("/recipes/bundled/qwen3-8b");
+      // The page reads the recipe itself: the list opens nothing.
+      expect(fetchRecipe).not.toHaveBeenCalled();
+    });
 
-    await waitFor(() => expect(createDeployment).toHaveBeenCalled());
-    expect(vi.mocked(createDeployment).mock.calls[0][0]).toMatchObject({ recipe_id: OTHER.id });
-    expect(vi.mocked(createDeployment).mock.calls[0][0].extra_args).toBeUndefined();
-  });
+    it("escapes what is not safe in an id, and keeps the slash", async () => {
+      vi.mocked(fetchRecipes).mockResolvedValue([summary({ id: "custom/my recipe#1", name: "Odd" })]);
+      renderPage();
 
-  it("ignores a link to a recipe it does not have", async () => {
-    render(
-      <MemoryRouter initialEntries={["/recipes?recipe=nope"]}>
-        <RecipesPage />
-      </MemoryRouter>,
-    );
-    await screen.findByText("Qwen3 8B");
-    expect(fetchRecipe).not.toHaveBeenCalled();
+      await userEvent.click(await screen.findByText("Odd"));
+
+      expect(screen.getByTestId("where")).toHaveTextContent("/recipes/custom/my%20recipe%231");
+    });
+
+    it("opens no panel beside the list", async () => {
+      renderPage();
+      await userEvent.click(await screen.findByText("Qwen3 8B"));
+
+      expect(screen.queryByTestId("drawer-footer")).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    /** `?recipe=<id>` used to open a drawer here; the palette links to the page. */
+    it("ignores a recipe named in the query, which is no longer an address", async () => {
+      render(
+        <MemoryRouter initialEntries={["/recipes?recipe=" + encodeURIComponent(SOLO.id)]}>
+          <Where />
+          <Routes>
+            <Route path="/recipes" element={<RecipesPage />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+      await screen.findByText("Qwen3 8B");
+
+      expect(fetchRecipe).not.toHaveBeenCalled();
+      expect(screen.getByTestId("where")).toHaveTextContent(/^\/recipes$/);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
   });
 
   describe("listing", () => {
@@ -410,7 +346,7 @@ describe("RecipesPage", () => {
 
     /** A console lists recipes as rows on a wide screen, the unavailable
      *  ones folded into a second table. */
-    it("lists recipes as a table on a wide screen, opening the drawer from a row", async () => {
+    it("lists recipes as a table on a wide screen, opening the recipe's page from a row", async () => {
       Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 1400 });
       vi.mocked(fetchRecipes).mockResolvedValue([SOLO, CLUSTER_ONLY]);
       renderPage();
@@ -424,8 +360,7 @@ describe("RecipesPage", () => {
       expect(within(folded).getByText("Cluster only")).toBeInTheDocument();
 
       await userEvent.click(within(table).getByRole("button", { name: "Qwen3 8B" }));
-      await waitFor(() => expect(fetchRecipe).toHaveBeenCalledWith(SOLO.id));
-      expect(await screen.findByTestId("drawer-footer")).toBeInTheDocument();
+      expect(screen.getByTestId("where")).toHaveTextContent("/recipes/bundled/qwen3-8b");
     });
 
     it("narrows the list by source and by search", async () => {
@@ -578,54 +513,13 @@ describe("RecipesPage", () => {
     });
   });
 
-  /** The gap this whole feature closes: an OCI-installed recipe used to be
-   *  removable only from the separate OCI Registry page. */
-  describe("uninstalling an OCI recipe", () => {
-    it("offers an uninstall action and calls the API with the installed filename", async () => {
+  describe("an OCI recipe", () => {
+    it("is uninstalled from its own page, not from the list", async () => {
       vi.mocked(fetchRecipes).mockResolvedValue([SOLO, OCI_RECIPE]);
       renderPage();
       await screen.findByText("Qwen3 8B");
 
-      // From the recipe's details, at the bottom — the card has no trash icon.
-      expect(screen.queryByRole("button", { name: "Uninstall Qwen3 32B" })).toBeNull();
-      vi.mocked(fetchRecipe).mockResolvedValue(detail({ id: OCI_RECIPE.id, name: "Qwen3 32B", source: "oci" }));
-      await openDeployDrawer("Qwen3 32B");
-      await userEvent.click(within(screen.getByTestId("drawer-footer")).getByRole("button", { name: "Uninstall" }));
-      await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Uninstall" }));
-
-      await waitFor(() => expect(uninstallOciRecipe).toHaveBeenCalledWith("Qwen3-32B"));
-      // The recipe is gone from the list the moment the backend confirms it,
-      // not just from whatever the card happened to be showing.
-      await waitFor(() => expect(fetchRecipes).toHaveBeenCalledTimes(2));
-    });
-
-    it("asks before uninstalling, and does nothing on cancel", async () => {
-      vi.mocked(fetchRecipes).mockResolvedValue([SOLO, OCI_RECIPE]);
-      renderPage();
-      await screen.findByText("Qwen3 8B");
-
-      vi.mocked(fetchRecipe).mockResolvedValue(detail({ id: OCI_RECIPE.id, name: "Qwen3 32B", source: "oci" }));
-      await openDeployDrawer("Qwen3 32B");
-      await userEvent.click(within(screen.getByTestId("drawer-footer")).getByRole("button", { name: "Uninstall" }));
-      expect(screen.getByText(/Qwen3 32B is removed from disk/)).toBeInTheDocument();
-      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-      expect(uninstallOciRecipe).not.toHaveBeenCalled();
-    });
-
-    it("reports a failed uninstall without removing the card", async () => {
-      vi.mocked(fetchRecipes).mockResolvedValue([SOLO, OCI_RECIPE]);
-      vi.mocked(uninstallOciRecipe).mockRejectedValue(new Error("recipe is in use"));
-      renderPage();
-      await screen.findByText("Qwen3 8B");
-
-      vi.mocked(fetchRecipe).mockResolvedValue(detail({ id: OCI_RECIPE.id, name: "Qwen3 32B", source: "oci" }));
-      await openDeployDrawer("Qwen3 32B");
-      await userEvent.click(within(screen.getByTestId("drawer-footer")).getByRole("button", { name: "Uninstall" }));
-      await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Uninstall" }));
-
-      expect(await screen.findByText("recipe is in use")).toBeInTheDocument();
-      expect(screen.getByText("Qwen3 32B")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Uninstall/ })).toBeNull();
     });
 
     it("offers no uninstall for a bundled recipe, only the managed hint", async () => {
@@ -637,435 +531,7 @@ describe("RecipesPage", () => {
     });
   });
 
-  describe("deploying", () => {
-    it("creates the deployment the drawer describes and closes it", async () => {
-      renderPage();
-      await openDeployDrawer();
-
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-
-      await waitFor(() => expect(createDeployment).toHaveBeenCalled());
-      expect(vi.mocked(createDeployment).mock.calls[0][0]).toMatchObject({
-        recipe_id: "bundled/qwen3-8b",
-        name: "Qwen3 8B",
-      });
-      await waitFor(() =>
-        expect(screen.queryByRole("button", { name: "Deploy" })).not.toBeInTheDocument(),
-      );
-    });
-
-    /** The create body used to carry `params: {}`, so a two-node deploy went
-     *  out at the recipe's `tensor_parallel: 1` and the server refused it —
-     *  with no control anywhere in the UI that could have raised it. */
-    it("carries the parallelism and the nodes the deploy form is showing", async () => {
-      vi.mocked(fetchNodes).mockResolvedValue([
-        {
-          id: "control-1",
-          name: "spark-01",
-          address: "192.168.1.100",
-          is_control_plane: true,
-        },
-        { id: "peer-1", name: "spark-02", address: "10.0.0.11", is_control_plane: false },
-      ] as never);
-      vi.mocked(fetchRecipe).mockResolvedValue(
-        detail({ solo_only: false, params: { tensor_parallel: 2, pipeline_parallel: 1 } }),
-      );
-      renderPage();
-      await openDeployDrawer();
-
-      await userEvent.click(screen.getByRole("button", { name: /deploy options/i }));
-      await userEvent.click(await screen.findByLabelText(/spark-02/));
-      await userEvent.click(screen.getByLabelText(/spark-01/));
-      // Picking both proposed the shape that fits, so this is a deploy the
-      // operator can actually make without editing a recipe file.
-      await waitFor(() => expect(screen.getByLabelText("Tensor parallel")).toHaveValue(2));
-
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-
-      await waitFor(() => expect(createDeployment).toHaveBeenCalled());
-      expect(vi.mocked(createDeployment).mock.calls[0][0]).toMatchObject({
-        recipe_id: "bundled/qwen3-8b",
-        nodes: ["192.168.1.100", "10.0.0.11"],
-        params: { tensor_parallel: 2, pipeline_parallel: 1 },
-      });
-    });
-
-    it("reduces an ordinary failure to one line the operator can read", async () => {
-      vi.mocked(createDeployment).mockRejectedValue(
-        new ApiError(400, "API 400: port 9000 is already bound", { detail: "port 9000" }),
-      );
-      renderPage();
-      await openDeployDrawer();
-
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-
-      expect(await screen.findByText("API 400: port 9000 is already bound")).toBeInTheDocument();
-      expect(screen.queryByTestId("preflight-block-modal")).not.toBeInTheDocument();
-      // The drawer stays: closing it would lose the options typed into it.
-      expect(screen.getByRole("button", { name: "Deploy" })).toBeInTheDocument();
-    });
-
-    it("shows the pre-flight report, not an alert, when the gate refuses", async () => {
-      vi.mocked(createDeployment).mockRejectedValue(gateError(blockedReport()));
-      renderPage();
-      await openDeployDrawer();
-
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-
-      const modal = await screen.findByTestId("preflight-block-modal");
-      expect(
-        within(modal).getByRole("heading", { name: "Pre-flight blocked this deploy" }),
-      ).toBeInTheDocument();
-      // The report names the node and what to do about it — the whole point
-      // of showing the report rather than the message.
-      expect(within(modal).getByText("spark-02")).toBeInTheDocument();
-      expect(within(modal).getByText(/Install Docker on spark-02/)).toBeInTheDocument();
-      expect(within(modal).getByTestId("preflight-verdict")).toHaveTextContent("Blocked");
-    });
-
-    /** The override has to survive the drawer closing under it. The drawer
-     *  calls `onClose()` the moment `onDeploy` resolves, and a gated create
-     *  *resolves* — the page handles the 409 itself rather than rethrowing —
-     *  so by the time the report is on screen the drawer is gone. The blocked
-     *  deploy therefore has to carry its own recipe; reading it back off the
-     *  page's selection left this button doing nothing at all. */
-    it("re-issues the identical deploy with the gate skipped", async () => {
-      vi.mocked(createDeployment)
-        .mockRejectedValueOnce(gateError(blockedReport()))
-        .mockResolvedValueOnce({ id: "d-1" } as unknown as Deployment);
-      renderPage();
-      await openDeployDrawer();
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-      await screen.findByTestId("preflight-block-modal");
-
-      // The drawer stays under the dialog until the deploy goes through.
-      expect(screen.getByRole("button", { name: "Deploy options" })).toBeInTheDocument();
-
-      await userEvent.click(screen.getByRole("button", { name: "Deploy anyway" }));
-
-      await waitFor(() => expect(createDeployment).toHaveBeenCalledTimes(2));
-      const [first, second] = vi.mocked(createDeployment).mock.calls.map(([body]) => body);
-      // Same deploy, one flag different. An override that quietly changed the
-      // recipe, the name or the nodes would be worse than no override.
-      expect(second).toEqual({ ...first, skip_preflight: true });
-      await waitFor(() =>
-        expect(screen.queryByTestId("preflight-block-modal")).not.toBeInTheDocument(),
-      );
-      expect(screen.queryByRole("button", { name: "Deploy options" })).not.toBeInTheDocument();
-    });
-
-    it("falls back to a plain alert when even the override is refused", async () => {
-      vi.mocked(createDeployment)
-        .mockRejectedValueOnce(gateError(blockedReport()))
-        .mockRejectedValueOnce(new Error("API 500: docker daemon is gone"));
-      renderPage();
-      await openDeployDrawer();
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-      await screen.findByTestId("preflight-block-modal");
-
-      await userEvent.click(screen.getByRole("button", { name: "Deploy anyway" }));
-
-      expect(await screen.findByText(/docker daemon is gone/)).toBeInTheDocument();
-      // The report goes: it is no longer what is standing in the way.
-      expect(screen.queryByTestId("preflight-block-modal")).not.toBeInTheDocument();
-    });
-
-    it("lets the operator back out of a blocked deploy", async () => {
-      vi.mocked(createDeployment).mockRejectedValue(gateError(blockedReport()));
-      renderPage();
-      await openDeployDrawer();
-      await userEvent.click(screen.getByRole("button", { name: /deploy options/i }));
-      await userEvent.type(screen.getByLabelText("Extra args"), "--foo");
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-      await screen.findByTestId("preflight-block-modal");
-
-      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-      expect(screen.queryByTestId("preflight-block-modal")).not.toBeInTheDocument();
-      expect(createDeployment).toHaveBeenCalledTimes(1);
-      // The drawer is still there, with what was typed into it.
-      expect(screen.getByLabelText("Extra args")).toHaveValue("--foo");
-    });
-
-    /** A 409 whose body is not a report is still just an error; treating it
-     *  as a gate would render an empty modal with an override button. */
-    it("treats a 409 without a report as an ordinary failure", async () => {
-      vi.mocked(createDeployment).mockRejectedValue(
-        new ApiError(409, "API 409: conflict", { detail: "conflict" }),
-      );
-      renderPage();
-      await openDeployDrawer();
-
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-
-      expect(await screen.findByText("API 409: conflict")).toBeInTheDocument();
-      expect(screen.queryByTestId("preflight-block-modal")).not.toBeInTheDocument();
-    });
-
-    /** The failure this whole path exists for. An operator who is told
-     *  "download it first" has to leave the page, find the Models page, and
-     *  retype an id they can only read off an error message — and then come
-     *  back later and remember what they were doing. */
-    it("offers to download the model instead of reporting the 400", async () => {
-      vi.mocked(createDeployment).mockRejectedValue(missingModelError());
-      renderPage();
-      await openDeployDrawer();
-
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-
-      const modal = await screen.findByTestId("missing-model-modal");
-      expect(within(modal).getByText(/unsloth\/Qwen3-27B-NVFP4/)).toBeInTheDocument();
-      // The raw error is not what they see.
-      expect(screen.queryByText(/allow_missing_model/)).not.toBeInTheDocument();
-    });
-
-    it("offers Deploy anyway for a memory refusal, in words and without the API field", async () => {
-      vi.mocked(createDeployment).mockRejectedValue(memoryFitError());
-      renderPage();
-      await openDeployDrawer();
-
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-
-      const modal = await screen.findByTestId("memory-fit-modal");
-      expect(within(modal).getByText(/needs ~62 GB, 18 GB on spark-01/)).toBeInTheDocument();
-      expect(within(modal).getByText(/choose Deploy anyway/)).toBeInTheDocument();
-      expect(within(modal).getByText(/may fail while loading/)).toBeInTheDocument();
-      expect(screen.queryByText(/skip_memory_fit/)).not.toBeInTheDocument();
-      expect(screen.queryByTestId("preflight-block-modal")).not.toBeInTheDocument();
-    });
-
-    it("re-issues the identical deploy with skip_memory_fit, and nothing else skipped", async () => {
-      vi.mocked(createDeployment)
-        .mockRejectedValueOnce(memoryFitError())
-        .mockResolvedValueOnce({ id: "d-1" } as unknown as Deployment);
-      renderPage();
-      await openDeployDrawer();
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-      const modal = await screen.findByTestId("memory-fit-modal");
-
-      await userEvent.click(within(modal).getByRole("button", { name: "Deploy anyway" }));
-
-      await waitFor(() => expect(createDeployment).toHaveBeenCalledTimes(2));
-      const first = vi.mocked(createDeployment).mock.calls[0][0];
-      const second = vi.mocked(createDeployment).mock.calls[1][0];
-      expect(second).toEqual({ ...first, skip_memory_fit: true });
-      expect(second.skip_preflight).toBeUndefined();
-      await waitFor(() => expect(screen.queryByTestId("memory-fit-modal")).not.toBeInTheDocument());
-    });
-
-    it("opens the pre-flight dialog, not an alert, when the forced deploy is then blocked", async () => {
-      vi.mocked(createDeployment)
-        .mockRejectedValueOnce(memoryFitError())
-        .mockRejectedValueOnce(gateError(blockedReport()))
-        .mockResolvedValueOnce({ id: "d-1" } as unknown as Deployment);
-      renderPage();
-      await openDeployDrawer();
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-      const memory = await screen.findByTestId("memory-fit-modal");
-
-      await userEvent.click(within(memory).getByRole("button", { name: "Deploy anyway" }));
-
-      const block = await screen.findByTestId("preflight-block-modal");
-      expect(within(block).getByText(/Install Docker on spark-02/)).toBeInTheDocument();
-      expect(screen.queryByText(/API 409/)).not.toBeInTheDocument();
-
-      // Going past that too keeps the first choice: both are skipped, once.
-      await userEvent.click(within(block).getByRole("button", { name: "Deploy anyway" }));
-      await waitFor(() => expect(createDeployment).toHaveBeenCalledTimes(3));
-      expect(vi.mocked(createDeployment).mock.calls[2][0]).toMatchObject({
-        skip_preflight: true,
-        skip_memory_fit: true,
-      });
-    });
-
-    it("keeps the choice when the forced deploy then needs the model downloaded", async () => {
-      vi.mocked(createDeployment)
-        .mockRejectedValueOnce(memoryFitError())
-        .mockRejectedValueOnce(missingModelError());
-      vi.mocked(scheduleDeploy).mockResolvedValue({ id: "s-1", model: "m", status: "waiting" } as never);
-      renderPage();
-      await openDeployDrawer();
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-      const memory = await screen.findByTestId("memory-fit-modal");
-      await userEvent.click(within(memory).getByRole("button", { name: "Deploy anyway" }));
-      await screen.findByTestId("missing-model-modal");
-
-      await userEvent.click(screen.getByRole("button", { name: /Download and deploy/ }));
-
-      await waitFor(() => expect(scheduleDeploy).toHaveBeenCalled());
-      expect(vi.mocked(scheduleDeploy).mock.calls[0][0]).toMatchObject({ skip_memory_fit: true });
-    });
-
-    it("leaves the memory dialog with the deploy not made when Cancel is chosen", async () => {
-      vi.mocked(createDeployment).mockRejectedValue(memoryFitError());
-      renderPage();
-      await openDeployDrawer();
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-      const modal = await screen.findByTestId("memory-fit-modal");
-
-      await userEvent.click(within(modal).getByRole("button", { name: "Cancel" }));
-
-      expect(screen.queryByTestId("memory-fit-modal")).not.toBeInTheDocument();
-      expect(createDeployment).toHaveBeenCalledTimes(1);
-    });
-
-    it("reports a failure of the forced deploy as an error", async () => {
-      vi.mocked(createDeployment)
-        .mockRejectedValueOnce(memoryFitError())
-        .mockRejectedValueOnce(new Error("port 9000 is already bound"));
-      renderPage();
-      await openDeployDrawer();
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-      const modal = await screen.findByTestId("memory-fit-modal");
-
-      await userEvent.click(within(modal).getByRole("button", { name: "Deploy anyway" }));
-
-      expect(await screen.findByText("port 9000 is already bound")).toBeInTheDocument();
-    });
-
-    it("schedules the identical deploy behind the download", async () => {
-      vi.mocked(createDeployment).mockRejectedValue(missingModelError());
-      vi.mocked(scheduleDeploy).mockResolvedValue({
-        id: "s-1",
-        model: "unsloth/Qwen3-27B-NVFP4",
-        status: "waiting",
-      } as never);
-      renderPage();
-      await openDeployDrawer();
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-      await screen.findByTestId("missing-model-modal");
-
-      await userEvent.click(screen.getByRole("button", { name: /Download and deploy/ }));
-
-      await waitFor(() => expect(scheduleDeploy).toHaveBeenCalled());
-      const create = vi.mocked(createDeployment).mock.calls[0][0];
-      const scheduled = vi.mocked(scheduleDeploy).mock.calls[0][0];
-      // The deploy that eventually runs must be the one they asked for, and
-      // the model is filled in from the error when the form left it implicit.
-      expect(scheduled).toEqual({ ...create, model: "unsloth/Qwen3-27B-NVFP4" });
-    });
-
-    it("says the deploy will happen on its own", async () => {
-      vi.mocked(createDeployment).mockRejectedValue(missingModelError());
-      vi.mocked(scheduleDeploy).mockResolvedValue({ id: "s-1" } as never);
-      renderPage();
-      await openDeployDrawer();
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-      await screen.findByTestId("missing-model-modal");
-
-      await userEvent.click(screen.getByRole("button", { name: /Download and deploy/ }));
-
-      expect(await screen.findByText(/will deploy on its own/)).toBeInTheDocument();
-      // News, not a failure: it must not wear the error mark.
-      expect(document.querySelector("[data-tone]")).toHaveAttribute("data-tone", "info");
-    });
-
-    it("lets the operator decline the download", async () => {
-      vi.mocked(createDeployment).mockRejectedValue(missingModelError());
-      renderPage();
-      await openDeployDrawer();
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-      await screen.findByTestId("missing-model-modal");
-
-      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-      expect(screen.queryByTestId("missing-model-modal")).not.toBeInTheDocument();
-      expect(scheduleDeploy).not.toHaveBeenCalled();
-      expect(screen.getByRole("button", { name: "Deploy" })).toBeInTheDocument();
-    });
-
-    it("reports a download that could not even be started", async () => {
-      vi.mocked(createDeployment).mockRejectedValue(missingModelError());
-      vi.mocked(scheduleDeploy).mockRejectedValue(new Error("API 502: hub unreachable"));
-      renderPage();
-      await openDeployDrawer();
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-      await screen.findByTestId("missing-model-modal");
-
-      await userEvent.click(screen.getByRole("button", { name: /Download and deploy/ }));
-
-      expect(await screen.findByText(/hub unreachable/)).toBeInTheDocument();
-      expect(screen.queryByTestId("missing-model-modal")).not.toBeInTheDocument();
-    });
-
-    /** A 400 that is not about a model is still just an error; treating it as
-     *  the offer would prompt to download nothing at all. */
-    it("treats a 400 without a model as an ordinary failure", async () => {
-      vi.mocked(createDeployment).mockRejectedValue(
-        new ApiError(400, "API 400: port 9000 is already bound", { detail: { message: "port taken" } }),
-      );
-      renderPage();
-      await openDeployDrawer();
-
-      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
-
-      expect(await screen.findByText("API 400: port 9000 is already bound")).toBeInTheDocument();
-      expect(screen.queryByTestId("missing-model-modal")).not.toBeInTheDocument();
-    });
-
-    it("says so when the recipe itself could not be opened", async () => {
-      vi.mocked(fetchRecipe).mockRejectedValue(new Error("recipe file is malformed"));
-      renderPage();
-
-      await userEvent.click(await screen.findByText("Qwen3 8B"));
-
-      expect(await screen.findByText("recipe file is malformed")).toBeInTheDocument();
-    });
-  });
-
   describe("customization", () => {
-    it("saves the edited fields and reopens the recipe as customized", async () => {
-      renderPage();
-      await openDeployDrawer();
-
-      await userEvent.click(screen.getByRole("button", { name: "Customize" }));
-      const model = screen.getByDisplayValue("Qwen/Qwen3-8B");
-      await userEvent.clear(model);
-      await userEvent.type(model, "Qwen/Qwen3-32B");
-      await userEvent.click(screen.getByRole("button", { name: "Save" }));
-
-      await waitFor(() =>
-        expect(saveRecipeCustomization).toHaveBeenCalledWith("bundled/qwen3-8b", {
-          model: "Qwen/Qwen3-32B",
-        }),
-      );
-    });
-
-    it("reports a customization the backend would not store", async () => {
-      vi.mocked(saveRecipeCustomization).mockRejectedValue(new Error("config dir is read-only"));
-      renderPage();
-      await openDeployDrawer();
-
-      await userEvent.click(screen.getByRole("button", { name: "Customize" }));
-      await userEvent.click(screen.getByRole("button", { name: "Save" }));
-
-      expect(await screen.findByText("config dir is read-only")).toBeInTheDocument();
-    });
-
-    /** Resetting from inside the drawer leaves the drawer open, so the page
-     *  re-reads the recipe: what the drawer names afterwards is the
-     *  *original* recipe, and the edit session is over. */
-    it("reopens the original recipe after a reset from inside the drawer", async () => {
-      vi.mocked(fetchRecipe)
-        .mockResolvedValueOnce(detail({ model: "Qwen/Qwen3-32B", is_customized: true }))
-        .mockResolvedValue(detail());
-      vi.mocked(fetchRecipeCustomization).mockResolvedValue({ model: "Qwen/Qwen3-32B" });
-      renderPage();
-      await openDeployDrawer();
-      expect(screen.getByText("Qwen/Qwen3-32B")).toBeInTheDocument();
-
-      await userEvent.click(screen.getByRole("button", { name: "Edit custom" }));
-      await userEvent.click(screen.getByRole("button", { name: "Reset" }));
-      // The confirmation's own button, not the footer's Reset beside it.
-    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Reset" }));
-
-      await waitFor(() =>
-        expect(deleteRecipeCustomization).toHaveBeenCalledWith("bundled/qwen3-8b"),
-      );
-      expect(await screen.findByText("Qwen/Qwen3-8B")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Deploy" })).toBeInTheDocument();
-    });
-
     /** Reset deletes work the operator did by hand, so the card's reset
      *  affordance asks before it calls the API. */
     it("asks before resetting a customized recipe from its card", async () => {
@@ -1115,15 +581,53 @@ describe("RecipesPage", () => {
       expect(screen.queryByText("Qwen3 8B")).not.toBeInTheDocument();
     });
 
-    it("deploys a custom file through the recipe it lists as", async () => {
+    it("quick-deploys a custom file as the recipe it lists as, with its defaults", async () => {
+      vi.mocked(fetchRecipes).mockResolvedValue([SOLO, summary({ id: "custom-mine", name: "Mine", source: "custom" })]);
+      vi.mocked(fetchRecipe).mockResolvedValue({ ...detail(), id: "custom-mine", name: "Mine" });
+      vi.mocked(createDeployment).mockResolvedValue({ id: "d9" } as Deployment);
+      renderPage();
+      await screen.findByText("Qwen3 8B");
+      await enterCustomMode();
+
+      const files = within(await screen.findByTestId("custom-recipe-files"));
+      await userEvent.click(await files.findByRole("button", { name: "Quick deploy Mine" }));
+
+      await waitFor(() => expect(createDeployment).toHaveBeenCalledWith(expect.objectContaining({ recipe_id: "custom-mine" })));
+      expect(await screen.findByTestId("where")).toHaveTextContent("/jobs/d9");
+    });
+
+    it("asks before it starts a second copy of a running recipe", async () => {
+      vi.mocked(fetchDeployments).mockResolvedValue([{ id: "d1", recipe_id: SOLO.id, status: "running" } as Deployment]);
+      vi.mocked(createDeployment).mockRejectedValue(new Error("no node answers"));
+      renderPage();
+      await screen.findByText("Running");
+
+      await userEvent.click(screen.getByRole("button", { name: "Quick deploy Qwen3 8B" }));
+      const ask = within(await screen.findByRole("dialog"));
+      expect(createDeployment).not.toHaveBeenCalled();
+      await userEvent.click(ask.getByRole("button", { name: "Deploy" }));
+
+      expect(await screen.findByText("no node answers")).toBeInTheDocument();
+      expect(createDeployment).toHaveBeenCalledTimes(1);
+    });
+
+    it("opens the page of the recipe a custom file lists as", async () => {
+      vi.mocked(fetchRecipes).mockResolvedValue([SOLO, summary({ id: "custom-mine", name: "Mine", source: "custom" })]);
+      renderPage();
+      await screen.findByText("Qwen3 8B");
+      await enterCustomMode();
+      const files = within(await screen.findByTestId("custom-recipe-files"));
+      await userEvent.click(await files.findByRole("button", { name: "Deploy Mine" }));
+      expect(screen.getByTestId("where")).toHaveTextContent("/recipes/custom-mine");
+    });
+
+    it("edits a custom file in its own editor", async () => {
       vi.mocked(fetchRecipes).mockResolvedValue([SOLO, summary({ id: "custom-mine", name: "Mine", source: "custom" })]);
       renderPage();
       await screen.findByText("Qwen3 8B");
       await enterCustomMode();
 
-      await userEvent.click(await screen.findByRole("button", { name: "Deploy Mine" }));
-      await waitFor(() => expect(fetchRecipe).toHaveBeenCalledWith("custom-mine"));
-      await userEvent.click(screen.getByRole("button", { name: "Edit Mine" }));
+      await userEvent.click(await screen.findByRole("button", { name: "Edit Mine" }));
       expect(await screen.findByLabelText("Recipe YAML")).toBeInTheDocument();
     });
 

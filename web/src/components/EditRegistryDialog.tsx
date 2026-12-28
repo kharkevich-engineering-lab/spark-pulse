@@ -13,7 +13,7 @@
 
 import { useEffect, useState } from "react";
 import { useI18n } from "@/lib/i18n";
-import { Button, Modal } from "@/ui";
+import { Button, Modal, Select } from "@/ui";
 import type { OciRegistry, OciRegistryAuthUpdate, OciRegistryUpdate } from "@/lib/types";
 
 type AuthType = "none" | "token" | "username_password";
@@ -143,16 +143,15 @@ export default function EditRegistryDialog({
           <label className="block text-sm text-text-muted mb-1" htmlFor="edit-registry-auth-type">
             {t("oci.authType")}
           </label>
-          <select
+          <Select
             id="edit-registry-auth-type"
             value={authType}
             onChange={(e) => setAuthType(e.target.value as AuthType)}
-            className="w-full px-3 py-2 rounded-md border border-border bg-surface text-sm"
           >
             <option value="none">{t("oci.authNone")}</option>
             <option value="token">{t("oci.authToken")}</option>
             <option value="username_password">{t("oci.authUsernamePassword")}</option>
-          </select>
+          </Select>
         </div>
 
         {authType === "username_password" && (

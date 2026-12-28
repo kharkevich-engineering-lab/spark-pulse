@@ -6,7 +6,7 @@
  */
 
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-import { escapeRegExp, expectNoCrash, gotoPage, listDeployments, purgeDeployments } from "./helpers";
+import { deployFromRecipe, expectNoCrash, listDeployments, openRecipe, purgeDeployments } from "./helpers";
 
 test.describe.configure({ mode: "serial" });
 
@@ -18,10 +18,7 @@ const CONTROL = "192.168.1.100";
 const PEER = "10.0.0.11";
 
 async function openDeployOptions(page: Page): Promise<void> {
-  await gotoPage(page, "/recipes");
-  await page.getByRole("button", { name: new RegExp(escapeRegExp(RECIPE_NAME)) }).first().click();
-  await expect(page.getByRole("heading", { name: RECIPE_NAME, exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Deploy options" }).click();
+  await openRecipe(page, RECIPE_ID, RECIPE_NAME);
   await expect(page.getByTestId("deploy-node-selector")).toBeVisible();
 }
 
@@ -51,10 +48,11 @@ test("the second node can be picked alone", async ({ page, request }) => {
     .getByRole("checkbox")
     .check();
   await expect(auto).not.toBeChecked();
-  await expect(page.getByTestId("deploy-world-size")).toHaveText("1 node");
+  // One node needs no world size; the button names where it goes.
+  await expect(page.getByTestId("deploy-world-size")).toHaveCount(0);
+  await expect(page.getByTestId("deploy-start")).toHaveText("Deploy on spark-02");
 
-  await page.getByRole("button", { name: "Deploy", exact: true }).click();
-  await expect(page.getByRole("heading", { name: RECIPE_NAME, exact: true })).toHaveCount(0);
+  await deployFromRecipe(page);
   expect(await deployedOn(request)).toEqual([PEER]);
   await expectNoCrash(page);
 });
@@ -80,10 +78,8 @@ test("automatic shows where it goes and why, and goes to the node with room", as
   await expect(figures.first()).toContainText("free");
 
   // What was shown is what is sent.
-  await page.getByRole("button", { name: "Preview" }).click();
   await expect(page.getByTestId("deploy-plan")).toBeVisible();
-  await page.getByRole("button", { name: "Deploy", exact: true }).click();
-  await expect(page.getByRole("heading", { name: RECIPE_NAME, exact: true })).toHaveCount(0);
+  await deployFromRecipe(page);
 
   const runs = (await listDeployments(request)).filter((d) => d.recipe_id === RECIPE_ID);
   expect(runs).toHaveLength(1);

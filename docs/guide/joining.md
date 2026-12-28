@@ -35,7 +35,7 @@ The API is `GET /api/nodes/{id}/host-key`, then `POST /api/nodes/{id}/install`.
 
 ## With the join command
 
-On the control plane, choose **Join a node** on Nodes, or run:
+On the control plane, choose **Join command** on Nodes, or run:
 
 ```bash
 spark-pulse node join-token --name spark-02

@@ -8,7 +8,7 @@
  * and untouched fields stay out of it.
  */
 
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -56,41 +56,21 @@ const RECIPE = {
   engine_specs: {},
 } as unknown as RecipeDetail;
 
-/** `RecipeForm` exposes save/cancel/getDeployName through a ref, the way
- *  `RecipeDrawer` drives it; this harness is that parent, minus the drawer. */
+/** `RecipeForm` exposes save and cancel through a ref, the way the recipe's
+ *  page drives it; this harness is that parent, minus the page. */
 function Harness({
   recipe = RECIPE,
-  customization = {},
   onSaveCustomization,
-  startEditing = true,
 }: {
   recipe?: RecipeDetail;
-  customization?: RecipeCustomization;
   onSaveCustomization?: (fields: Partial<RecipeCustomization>) => void;
-  startEditing?: boolean;
 }) {
   const ref = useRef<RecipeFormRef>(null);
-  const [isEditing, setIsEditing] = useState(startEditing);
-  const [deployName, setDeployName] = useState("");
   return (
     <div>
       <button onClick={() => ref.current?.save()}>harness-save</button>
       <button onClick={() => ref.current?.cancel()}>harness-cancel</button>
-      <button onClick={() => setDeployName(ref.current?.getDeployName() ?? "")}>
-        harness-deploy-name
-      </button>
-      <button onClick={() => setIsEditing((v) => !v)}>harness-toggle-edit</button>
-      <output>{deployName}</output>
-      <RecipeForm
-        ref={ref}
-        recipe={recipe}
-        customization={customization}
-        onDeploy={async () => {}}
-        onSaveCustomization={onSaveCustomization}
-        isRunning={false}
-        clusterBlocked={false}
-        isEditing={isEditing}
-      />
+      <RecipeForm ref={ref} recipe={recipe} onSaveCustomization={onSaveCustomization} />
     </div>
   );
 }
@@ -99,9 +79,8 @@ const save = () => userEvent.click(screen.getByRole("button", { name: "harness-s
 
 describe("RecipeForm fields", () => {
   it("shows the recipe's model, container, defaults, env, build args and mods", () => {
-    render(<Harness startEditing={false} />);
+    render(<Harness />);
 
-    expect(screen.getByDisplayValue("Qwen3 8B")).toBeInTheDocument();
     expect(screen.getByDisplayValue("Qwen/Qwen3-8B")).toBeInTheDocument();
     expect(screen.getByDisplayValue("vllm-node")).toBeInTheDocument();
     expect(screen.getByText("tensor_parallel")).toBeInTheDocument();
@@ -110,15 +89,26 @@ describe("RecipeForm fields", () => {
     expect(screen.getByText("flash-attn")).toBeInTheDocument();
   });
 
-  it("locks every field until the operator asks to edit", () => {
-    render(<Harness startEditing={false} />);
-    expect(screen.getByDisplayValue("Qwen/Qwen3-8B")).toBeDisabled();
-    expect(screen.queryByRole("button", { name: "Edit as YAML" })).not.toBeInTheDocument();
+  /** The form is only there while a recipe is being edited, so there is no
+   *  locked view of it: the page shows the recipe for reading. */
+  it("is editable from the start, with nothing locked", () => {
+    render(<Harness />);
+    expect(screen.getByDisplayValue("Qwen/Qwen3-8B")).toBeEnabled();
+    expect(screen.getByDisplayValue("vllm-node")).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Edit as YAML" })).toBeInTheDocument();
+  });
+
+  /** The name is what a run is called and what the recipe is found by: a
+   *  customization does not rename it, and Deploy does not ask for one here. */
+  it("has no field for the name", () => {
+    render(<Harness />);
+    expect(screen.queryByDisplayValue("Qwen3 8B")).not.toBeInTheDocument();
+    expect(screen.queryByText("Recipe name")).not.toBeInTheDocument();
   });
 
   it("says so rather than showing an empty box when a recipe declares nothing", () => {
     const bare = { ...RECIPE, env: {}, build_args: [], mods: [], defaults: {} } as RecipeDetail;
-    render(<Harness recipe={bare} startEditing={false} />);
+    render(<Harness recipe={bare} />);
 
     expect(screen.getByText("No environment variables")).toBeInTheDocument();
     expect(screen.getByText("No build args")).toBeInTheDocument();
@@ -126,11 +116,13 @@ describe("RecipeForm fields", () => {
   });
 
   it("offers the command template only for a recipe that carries one", () => {
-    render(<Harness startEditing={false} />);
-    expect(screen.queryByText("Command Template")).not.toBeInTheDocument();
+    const { unmount } = render(<Harness />);
+    expect(screen.queryByText("Command template")).not.toBeInTheDocument();
+    unmount();
 
     const v1 = { ...RECIPE, command: "vllm serve {model}" } as RecipeDetail;
-    render(<Harness recipe={v1} startEditing={false} />);
+    render(<Harness recipe={v1} />);
+    expect(screen.getByText("Command template")).toBeInTheDocument();
     expect(screen.getByDisplayValue("vllm serve {model}")).toBeInTheDocument();
   });
 });
@@ -240,11 +232,11 @@ describe("RecipeForm saving", () => {
     render(<Harness onSaveCustomization={undefined} />);
     await save();
     // The point is only that a form without a sink does not throw on Save.
-    expect(screen.getByDisplayValue("Qwen3 8B")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Qwen/Qwen3-8B")).toBeInTheDocument();
   });
 });
 
-describe("RecipeForm cancel and deploy name", () => {
+describe("RecipeForm cancel", () => {
   it("puts every edited field back the way the recipe declared it", async () => {
     render(<Harness />);
 
@@ -258,20 +250,6 @@ describe("RecipeForm cancel and deploy name", () => {
     expect(screen.getByDisplayValue("Qwen/Qwen3-8B")).toBeInTheDocument();
     expect(screen.queryByDisplayValue("something-else")).not.toBeInTheDocument();
   });
-
-  it("deploys under the name the operator typed, falling back to the recipe's", async () => {
-    render(<Harness />);
-    const nameField = screen.getByDisplayValue("Qwen3 8B");
-
-    await userEvent.clear(nameField);
-    await userEvent.type(nameField, "overnight eval");
-    await userEvent.click(screen.getByRole("button", { name: "harness-deploy-name" }));
-    expect(screen.getByRole("status")).toHaveTextContent("overnight eval");
-
-    await userEvent.clear(nameField);
-    await userEvent.click(screen.getByRole("button", { name: "harness-deploy-name" }));
-    expect(screen.getByRole("status")).toHaveTextContent("Qwen3 8B");
-  });
 });
 
 describe("RecipeForm YAML mode", () => {
@@ -284,6 +262,23 @@ describe("RecipeForm YAML mode", () => {
     expect(editor.value).toContain("model:");
     expect(editor.value).toContain("Qwen/Qwen3-8B");
     expect(editor.value).toContain("vllm-node");
+    // The name is in the document for reading; it has no field and is not saved.
+    expect(editor.value).toMatch(/name:\s+Qwen3 8B/);
+  });
+
+  it("does not send the name from the YAML, whatever it says", async () => {
+    const onSave = vi.fn();
+    render(<Harness onSaveCustomization={onSave} />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Edit as YAML" }));
+    const editor = screen.getByLabelText("Recipe YAML");
+    await userEvent.clear(editor);
+    await userEvent.type(editor, "name: renamed{Enter}model: Qwen/Qwen3-32B");
+    await save();
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0][0]).not.toHaveProperty("name");
+    expect(onSave.mock.calls[0][0]).toMatchObject({ model: "Qwen/Qwen3-32B" });
   });
 
   it("saves what the YAML says rather than what the form fields hold", async () => {

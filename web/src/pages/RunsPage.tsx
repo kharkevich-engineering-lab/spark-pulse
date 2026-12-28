@@ -17,7 +17,7 @@ import { Navigate, useSearchParams } from "react-router-dom";
 import { useI18n } from "@/lib/i18n";
 import { useConfig } from "@/lib/config";
 import { latestMeasured } from "@/lib/benchmarks";
-import { fetchBenchmarks, removeDeployment, stopDeployment, cancelScheduledDeploy } from "@/lib/api";
+import { fetchBenchmarks, fetchNodes, removeDeployment, stopDeployment, cancelScheduledDeploy } from "@/lib/api";
 import { latestPullProgress } from "@/lib/operations";
 import { useQuery } from "@/hooks/useQuery";
 import ReadError from "@/components/ReadError";
@@ -53,6 +53,7 @@ export default function RunsPage() {
   const benchmarkingEnabled = config?.benchmarking_enabled ?? false;
 
   const { deployments, loading, error, refetch, events } = useDeployments();
+  const { data: nodes } = useQuery(fetchNodes); // silent-read: a run is then placed by its node's address
 
   // Only asked for when the feature is on: with it off there is no launcher,
   // no tab and nothing on a row to fill, so the request would be for nothing.
@@ -139,7 +140,7 @@ export default function RunsPage() {
     if (runs.length === 0) return empty;
     if (wide) {
       return (
-        <RunsTable runs={runs} onTeardown={setTeardownTarget} benchmarks={latestBenchmark} pulls={pulls} />
+        <RunsTable runs={runs} nodes={nodes} onTeardown={setTeardownTarget} benchmarks={latestBenchmark} pulls={pulls} />
       );
     }
     return (
@@ -148,6 +149,7 @@ export default function RunsPage() {
           <RunRow
             key={run.id}
             run={run}
+            nodes={nodes}
             benchmark={latestBenchmark.get(run.id)}
             pull={run.status === "pulling" ? pulls.get(run.id) : undefined}
             onTeardown={() => setTeardownTarget(run)}

@@ -226,7 +226,10 @@ function EventList({ nodeId }: { nodeId: string }) {
           />
         </Toolbar>
       )}
-      {(events.length > 0 || q || (win.reachable !== false && !notRead)) && (
+      {events.length === 0 && !q && !failed && win.reachable !== false && !notRead && (
+        <p className="text-[12.5px] text-muted">{t("nodeEvents.none")}</p>
+      )}
+      {(events.length > 0 || q) && (
           <Table>
             <THead>
               <Th>{t("nodeEvents.time")}</Th>
@@ -235,9 +238,9 @@ function EventList({ nodeId }: { nodeId: string }) {
               <Th>{t("nodeEvents.detail")}</Th>
             </THead>
             <tbody>
-              {events.length === 0 && (q || !failed) && (
+              {events.length === 0 && (
                 <EmptyRow colSpan={COLUMNS}>
-                  {q ? t("nodeEvents.noMatch") : t("nodeEvents.none")}
+                  {t("nodeEvents.noMatch")}
                 </EmptyRow>
               )}
               {events.map((e) =>

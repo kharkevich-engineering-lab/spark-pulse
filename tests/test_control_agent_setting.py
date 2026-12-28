@@ -676,7 +676,7 @@ class TestControlOnlySeventhReview:
     def test_with_an_agent_the_registry_advice_stays(self, monkeypatch):
         monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "auto")
         check = self._check({})
-        assert "/api/images/sync" in check.remedy
+        assert "Engines page" in check.remedy
         assert "will transfer" in check.observed
 
     def test_stop_is_allowed_and_status_inspects_the_container(self, off_client):

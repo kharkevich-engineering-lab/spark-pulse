@@ -353,6 +353,8 @@ export function Sparkline({ series, tall = false, compact = false }: SparklinePr
  *  the odd one out takes the width that remains. Static classes, because
  *  Tailwind reads them out of the source. */
 function columnsFor(count: number): string {
+  if (count >= 6 && count <= 8)
+    return "@[300px]:grid-cols-2 @[300px]:[&>*:last-child:nth-child(odd)]:col-span-2 @[900px]:grid-cols-4 @[900px]:[&>*:last-child:nth-child(odd)]:col-span-1";
   if (count >= 5)
     return "@[300px]:grid-cols-2 @[300px]:[&>*:last-child:nth-child(odd)]:col-span-2 @[900px]:grid-cols-5 @[900px]:[&>*:last-child:nth-child(odd)]:col-span-1";
   if (count === 4) return "@[300px]:grid-cols-2 @[820px]:grid-cols-4";

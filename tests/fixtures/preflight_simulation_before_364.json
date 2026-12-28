@@ -11,7 +11,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "the plan pins rocep1s0f1 on spark-01 but not its twin roceP2p1s0f1, which shares the same QSFP port",
-    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Configure fabric on the Nodes page records both.",
     "status": "warn",
     "title": "RoCE twins"
    },
@@ -25,7 +25,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "the plan pins rocep1s0f1 on spark-02 but not its twin roceP2p1s0f1, which shares the same QSFP port",
-    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Configure fabric on the Nodes page records both.",
     "status": "warn",
     "title": "RoCE twins"
    }
@@ -41,7 +41,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "the plan pins ib9 but spark-02 has no such device in /sys/class/infiniband (it has docker0, enp1s0f0np0, enp1s0f1np1, eth0, ib0, ib1, lo, roceP2p1s0f0, roceP2p1s0f1, rocep1s0f0, rocep1s0f1)",
-    "remedy": "A socket interface NCCL cannot find aborts the collective on spark-02 rather than picking another link, and a RoCE device it cannot find is worse: NCCL disables its IB plugin and drops to TCP sockets without an error, so the deployment serves at a fraction of the bandwidth and nothing says why. Correct the name on the node's registry record (PATCH /api/nodes/{id}) \u2014 ip -brief link and ls /sys/class/infiniband on the node list the real ones, and the two RoCE devices of one QSFP port sit on different subnets.",
+    "remedy": "A socket interface NCCL cannot find aborts the collective on spark-02 rather than picking another link, and a RoCE device it cannot find is worse: NCCL disables its IB plugin and drops to TCP sockets without an error, so the deployment serves at a fraction of the bandwidth and nothing says why. Configure fabric on the Nodes page records the right names; ip -brief link and ls /sys/class/infiniband on the node list the real ones, and the two RoCE devices of one QSFP port sit on different subnets.",
     "status": "fail",
     "title": "Interface ib9"
    }
@@ -132,7 +132,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-01 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    },
@@ -219,7 +219,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "the plan pins rocep1s0f1 on spark-01 but not its twin roceP2p1s0f1, which shares the same QSFP port",
-    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Configure fabric on the Nodes page records both.",
     "status": "warn",
     "title": "RoCE twins"
    },
@@ -367,7 +367,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-02; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-02 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-02 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    },
@@ -382,7 +382,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "org/model-8b is not on spark-02; the deploy copies 14.9 GB from the control node before any rank starts",
-    "remedy": "Not a failure \u2014 a wait, and for a large model an hour-scale one. Nothing to do first: the deploy copies it over the fast link and verifies it on arrival, so the hub token never leaves the control plane, and the run reads as pulling until it has landed. To pay for it ahead of time, POST /api/models/org/model-8b/sync makes the same copy now.",
+    "remedy": "Not a failure \u2014 a wait, and for a large model an hour-scale one. Nothing to do first: the deploy copies it over the fast link and verifies it on arrival, so the hub token never leaves the control plane, and the run reads as pulling until it has landed. To pay for it ahead of time, use Replicate on the Models page.",
     "status": "warn",
     "title": "Model"
    },
@@ -440,7 +440,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "the plan pins ib9 but spark-02 has no such device in /sys/class/infiniband (it has docker0, enp1s0f0np0, enp1s0f1np1, eth0, ib0, ib1, lo, roceP2p1s0f0, roceP2p1s0f1, rocep1s0f0, rocep1s0f1)",
-    "remedy": "A socket interface NCCL cannot find aborts the collective on spark-02 rather than picking another link, and a RoCE device it cannot find is worse: NCCL disables its IB plugin and drops to TCP sockets without an error, so the deployment serves at a fraction of the bandwidth and nothing says why. Correct the name on the node's registry record (PATCH /api/nodes/{id}) \u2014 ip -brief link and ls /sys/class/infiniband on the node list the real ones, and the two RoCE devices of one QSFP port sit on different subnets.",
+    "remedy": "A socket interface NCCL cannot find aborts the collective on spark-02 rather than picking another link, and a RoCE device it cannot find is worse: NCCL disables its IB plugin and drops to TCP sockets without an error, so the deployment serves at a fraction of the bandwidth and nothing says why. Configure fabric on the Nodes page records the right names; ip -brief link and ls /sys/class/infiniband on the node list the real ones, and the two RoCE devices of one QSFP port sit on different subnets.",
     "status": "fail",
     "title": "Interface ib9"
    },
@@ -468,7 +468,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "the plan pins rocep1s0f1 on spark-02 but not its twin roceP2p1s0f1, which shares the same QSFP port",
-    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Configure fabric on the Nodes page records both.",
     "status": "warn",
     "title": "RoCE twins"
    },
@@ -550,7 +550,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-01 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    },
@@ -565,7 +565,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-02; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-02 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-02 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    },
@@ -580,7 +580,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "org/model-8b is not on spark-02; the deploy copies 14.9 GB from the control node before any rank starts",
-    "remedy": "Not a failure \u2014 a wait, and for a large model an hour-scale one. Nothing to do first: the deploy copies it over the fast link and verifies it on arrival, so the hub token never leaves the control plane, and the run reads as pulling until it has landed. To pay for it ahead of time, POST /api/models/org/model-8b/sync makes the same copy now.",
+    "remedy": "Not a failure \u2014 a wait, and for a large model an hour-scale one. Nothing to do first: the deploy copies it over the fast link and verifies it on arrival, so the hub token never leaves the control plane, and the run reads as pulling until it has landed. To pay for it ahead of time, use Replicate on the Models page.",
     "status": "warn",
     "title": "Model"
    }
@@ -720,7 +720,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-01 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    },
@@ -847,7 +847,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-01 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    }
@@ -988,7 +988,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-01 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    },
@@ -1115,7 +1115,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-01 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    }
@@ -1163,7 +1163,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "the plan pins rocep1s0f1 on spark-01 but not its twin roceP2p1s0f1, which shares the same QSFP port",
-    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Configure fabric on the Nodes page records both.",
     "status": "warn",
     "title": "RoCE twins"
    },
@@ -1177,7 +1177,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "the plan pins rocep1s0f1 on spark-02 but not its twin roceP2p1s0f1, which shares the same QSFP port",
-    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Configure fabric on the Nodes page records both.",
     "status": "warn",
     "title": "RoCE twins"
    }
@@ -1193,7 +1193,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "the plan pins ib9 but spark-02 has no such device in /sys/class/infiniband (it has docker0, enp1s0f0np0, enp1s0f1np1, eth0, ib0, ib1, lo, roceP2p1s0f0, roceP2p1s0f1, rocep1s0f0, rocep1s0f1)",
-    "remedy": "A socket interface NCCL cannot find aborts the collective on spark-02 rather than picking another link, and a RoCE device it cannot find is worse: NCCL disables its IB plugin and drops to TCP sockets without an error, so the deployment serves at a fraction of the bandwidth and nothing says why. Correct the name on the node's registry record (PATCH /api/nodes/{id}) \u2014 ip -brief link and ls /sys/class/infiniband on the node list the real ones, and the two RoCE devices of one QSFP port sit on different subnets.",
+    "remedy": "A socket interface NCCL cannot find aborts the collective on spark-02 rather than picking another link, and a RoCE device it cannot find is worse: NCCL disables its IB plugin and drops to TCP sockets without an error, so the deployment serves at a fraction of the bandwidth and nothing says why. Configure fabric on the Nodes page records the right names; ip -brief link and ls /sys/class/infiniband on the node list the real ones, and the two RoCE devices of one QSFP port sit on different subnets.",
     "status": "fail",
     "title": "Interface ib9"
    }
@@ -1312,7 +1312,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-01 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    },
@@ -1399,7 +1399,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "the plan pins rocep1s0f1 on spark-01 but not its twin roceP2p1s0f1, which shares the same QSFP port",
-    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Configure fabric on the Nodes page records both.",
     "status": "warn",
     "title": "RoCE twins"
    },
@@ -1556,7 +1556,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-02; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-02 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-02 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    },
@@ -1571,7 +1571,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "org/model-8b is not on spark-02; the deploy copies 14.9 GB from the control node before any rank starts",
-    "remedy": "Not a failure \u2014 a wait, and for a large model an hour-scale one. Nothing to do first: the deploy copies it over the fast link and verifies it on arrival, so the hub token never leaves the control plane, and the run reads as pulling until it has landed. To pay for it ahead of time, POST /api/models/org/model-8b/sync makes the same copy now.",
+    "remedy": "Not a failure \u2014 a wait, and for a large model an hour-scale one. Nothing to do first: the deploy copies it over the fast link and verifies it on arrival, so the hub token never leaves the control plane, and the run reads as pulling until it has landed. To pay for it ahead of time, use Replicate on the Models page.",
     "status": "warn",
     "title": "Model"
    },
@@ -1629,7 +1629,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "the plan pins ib9 but spark-02 has no such device in /sys/class/infiniband (it has docker0, enp1s0f0np0, enp1s0f1np1, eth0, ib0, ib1, lo, roceP2p1s0f0, roceP2p1s0f1, rocep1s0f0, rocep1s0f1)",
-    "remedy": "A socket interface NCCL cannot find aborts the collective on spark-02 rather than picking another link, and a RoCE device it cannot find is worse: NCCL disables its IB plugin and drops to TCP sockets without an error, so the deployment serves at a fraction of the bandwidth and nothing says why. Correct the name on the node's registry record (PATCH /api/nodes/{id}) \u2014 ip -brief link and ls /sys/class/infiniband on the node list the real ones, and the two RoCE devices of one QSFP port sit on different subnets.",
+    "remedy": "A socket interface NCCL cannot find aborts the collective on spark-02 rather than picking another link, and a RoCE device it cannot find is worse: NCCL disables its IB plugin and drops to TCP sockets without an error, so the deployment serves at a fraction of the bandwidth and nothing says why. Configure fabric on the Nodes page records the right names; ip -brief link and ls /sys/class/infiniband on the node list the real ones, and the two RoCE devices of one QSFP port sit on different subnets.",
     "status": "fail",
     "title": "Interface ib9"
    },
@@ -1657,7 +1657,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "the plan pins rocep1s0f1 on spark-02 but not its twin roceP2p1s0f1, which shares the same QSFP port",
-    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Configure fabric on the Nodes page records both.",
     "status": "warn",
     "title": "RoCE twins"
    },
@@ -1720,7 +1720,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-01 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    },
@@ -1735,7 +1735,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-02; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-02 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-02 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    },
@@ -1750,7 +1750,7 @@
     "node": "spark-02",
     "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
     "observed": "org/model-8b is not on spark-02; the deploy copies 14.9 GB from the control node before any rank starts",
-    "remedy": "Not a failure \u2014 a wait, and for a large model an hour-scale one. Nothing to do first: the deploy copies it over the fast link and verifies it on arrival, so the hub token never leaves the control plane, and the run reads as pulling until it has landed. To pay for it ahead of time, POST /api/models/org/model-8b/sync makes the same copy now.",
+    "remedy": "Not a failure \u2014 a wait, and for a large model an hour-scale one. Nothing to do first: the deploy copies it over the fast link and verifies it on arrival, so the hub token never leaves the control plane, and the run reads as pulling until it has landed. To pay for it ahead of time, use Replicate on the Models page.",
     "status": "warn",
     "title": "Model"
    }
@@ -1918,7 +1918,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-01 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    },
@@ -2026,7 +2026,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-01 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    }
@@ -2195,7 +2195,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-01 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    },
@@ -2303,7 +2303,7 @@
     "node": "spark-01",
     "node_id": "c0ntr01plane00000000000000000001",
     "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
-    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "remedy": "Not a failure, a wait. To do it ahead of time, copy the image to spark-01 on the Engines page.",
     "status": "warn",
     "title": "Engine image"
    }

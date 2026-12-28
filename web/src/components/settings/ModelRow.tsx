@@ -5,17 +5,15 @@
 
 import { useI18n } from "@/lib/i18n";
 import { getAt, rowById, valueOf, type RowDef } from "@/lib/settingsModel";
-import { Select, Toggle } from "@/ui";
+import { Segmented, Toggle } from "@/ui";
 import { LinesField, NumberField } from "./fields";
 import { SettingRowView, useSettingsForm } from "./form";
 
-export default function ModelRow({ id, hidden }: { id: string; hidden?: boolean }) {
-  const row = rowById(id);
-  if (hidden) return null;
-  return <ModelRowBody row={row} />;
+export default function ModelRow({ id, untagged }: { id: string; untagged?: boolean }) {
+  return <ModelRowBody row={rowById(id)} untagged={untagged} />;
 }
 
-function ModelRowBody({ row }: { row: RowDef }) {
+function ModelRowBody({ row, untagged }: { row: RowDef; untagged?: boolean }) {
   const { t } = useI18n();
   const { form, set } = useSettingsForm();
   const path = row.paths[0];
@@ -24,7 +22,7 @@ function ModelRowBody({ row }: { row: RowDef }) {
 
   if (row.kind === "toggle") {
     return (
-      <SettingRowView row={row} end>
+      <SettingRowView row={row} untagged={untagged} end>
         {(wiring) => (
           <div className="min-[760px]:flex min-[760px]:justify-end">
             <Toggle id={wiring.id} on={Boolean(value)} onChange={(next) => set(path, next)} label={name} disabled={wiring.disabled} />
@@ -35,7 +33,7 @@ function ModelRowBody({ row }: { row: RowDef }) {
   }
   if (row.kind === "number") {
     return (
-      <SettingRowView row={row}>
+      <SettingRowView row={row} untagged={untagged}>
         {(wiring) => (
           <NumberField
             row={row}
@@ -50,22 +48,23 @@ function ModelRowBody({ row }: { row: RowDef }) {
   }
   if (row.kind === "choice") {
     return (
-      <SettingRowView row={row}>
+      <SettingRowView row={row} untagged={untagged}>
         {(wiring) => (
-          <Select {...wiring} className="!py-0" aria-label={name} value={String(value)} onChange={(e) => set(path, e.target.value)}>
-            {row.options.map((o) => (
-              <option key={o} value={o}>
-                {t(`settingsForm.options.${row.id}.${o}`)}
-              </option>
-            ))}
-          </Select>
+          <Segmented
+            aria-describedby={wiring["aria-describedby"]}
+            disabled={wiring.disabled}
+            label={name}
+            value={String(value)}
+            onChange={(next) => set(path, next)}
+            options={row.options.map((o) => ({ id: o, label: t(`settingsForm.options.${row.id}.${o}`) }))}
+          />
         )}
       </SettingRowView>
     );
   }
   if (row.kind === "lines") {
     return (
-      <SettingRowView row={row}>
+      <SettingRowView row={row} untagged={untagged}>
         {(wiring) => (
           <LinesField
             wiring={wiring}

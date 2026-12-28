@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import en from "@/i18n/en.json";
 import fr from "@/i18n/fr.json";
+import type { Settings } from "@/lib/types";
 import {
   ROWS,
   changeCount,
@@ -16,7 +17,10 @@ import {
   resetRow,
   rowById,
   rowRefused,
+  rowApplies,
   rowsOf,
+  someMachineCannot,
+  someMachineUses,
   setAt,
   toUnit,
   valueOf,
@@ -47,15 +51,14 @@ describe("the settings table", () => {
     expect(new Set(paths).size).toBe(paths.length);
   });
 
-  it("keeps the container limits and the two timeouts that are tuned per model under Advanced", () => {
-    expect(rowsOf("runs", true).map((r) => r.id)).toEqual([
-      "privileged", "memory_limit", "swap_limit", "shm", "pids", "nofile", "cache_dirs", "pull_stall", "lazy_nccl",
-    ]);
+  it("keeps the finer container limits and the two timeouts that are tuned per model under Advanced", () => {
+    expect(rowsOf("runs", true).map((r) => r.id)).toEqual(["pids", "nofile", "cache_dirs", "pull_stall", "lazy_nccl"]);
+    expect(rowsOf("runs", false).map((r) => r.id)).toContain("privileged");
     expect(rowsOf("nodes", true).map((r) => r.id)).toEqual(["stall_event"]);
   });
 
   it("looks a row up, and refuses one that is not there", () => {
-    expect(rowById("retention").section).toBe("runs");
+    expect(rowById("retention").section).toBe("general");
     expect(() => rowById("nothing")).toThrow("no settings row nothing");
   });
 });
@@ -91,8 +94,9 @@ describe("defaults", () => {
   it("knows a row from its default, treating null and absent alike", () => {
     expect(differsFromDefault({ job_retention_days: 7 }, rowById("retention"), defaults)).toBe(false);
     expect(differsFromDefault({ job_retention_days: 30 }, rowById("retention"), defaults)).toBe(true);
-    expect(differsFromDefault({ docker: { memory_swap_limit_gb: null } }, rowById("swap_limit"), defaults)).toBe(false);
-    expect(differsFromDefault({ docker: { memory_swap_limit_gb: 8 } }, rowById("swap_limit"), defaults)).toBe(true);
+    expect(differsFromDefault({ docker: { memory_limit_gb: null } }, rowById("memory_limit"), { docker: { memory_limit_gb: null } })).toBe(false);
+    expect(differsFromDefault({ docker: {} }, rowById("memory_limit"), { docker: { memory_limit_gb: null } })).toBe(false);
+    expect(differsFromDefault({ docker: { memory_limit_gb: 8 } }, rowById("memory_limit"), defaults)).toBe(true);
   });
 
   it("never calls a row changed when it has nothing the server keeps, or no defaults came", () => {
@@ -130,7 +134,7 @@ describe("a refused field", () => {
   it("finds the row the server named by its dotted path", () => {
     expect(rowRefused("memory.launch_wait_seconds must be whole seconds")?.id).toBe("launch_wait");
     expect(rowRefused("doctor.sweep_interval_seconds must be 0 (off)")?.id).toBe("sweep");
-    expect(rowRefused("image_registry.host names 'x'")?.id).toBe("registry_host");
+    expect(rowRefused("memory.guard must be one of off, warn, stop")?.id).toBe("memory_guard");
   });
 
   it("does not take one field's name for another that contains it", () => {
@@ -139,7 +143,9 @@ describe("a refused field", () => {
   });
 
   it("prefers the longest path when two could match", () => {
-    expect(rowRefused("docker.memory_swap_limit_gb is too small")?.id).toBe("swap_limit");
+    // "docker.memory_limit_gb" is a path of its own, not a part of a longer one.
+    expect(rowRefused("docker.memory_limit_gb is too small")?.id).toBe("memory_limit");
+    expect(rowRefused("docker.memory_swap_limit_gb is too small")).toBeNull();
   });
 });
 
@@ -178,5 +184,39 @@ describe("what a number may be", () => {
     expect(clampTo(sweep, -5)).toBe(0);
     expect(clampTo(sweep, 999999)).toBe(86400);
     expect(clampTo(retention, 1000)).toBe(365);
+  });
+});
+
+describe("which machines an option is for", () => {
+  const count = (mac: number, pc: number, other: number) => ({ mac, pc, other });
+
+  it("hides nothing for an option every machine has, or when the machines are not known", () => {
+    expect(someMachineUses(undefined, count(2, 0, 0))).toBe(true);
+    expect(someMachineUses("linux", undefined)).toBe(true);
+    expect(someMachineUses("linux", count(0, 0, 0))).toBe(true);
+  });
+
+  it("is used by a PC for a Linux option, but only by a Spark for a Spark option", () => {
+    expect(someMachineUses("linux", count(0, 1, 0))).toBe(true);
+    expect(someMachineUses("spark", count(0, 1, 0))).toBe(false);
+    expect(someMachineUses("spark", count(0, 0, 1))).toBe(true);
+    expect(someMachineUses("linux", count(3, 0, 0))).toBe(false);
+  });
+
+  it("says who cannot use an option only when some machine of the install cannot", () => {
+    expect(someMachineCannot(undefined, count(1, 0, 0))).toBe(false);
+    expect(someMachineCannot("linux", undefined)).toBe(false);
+    expect(someMachineCannot("linux", count(1, 0, 1))).toBe(true);
+    expect(someMachineCannot("linux", count(0, 1, 1))).toBe(false);
+    expect(someMachineCannot("spark", count(0, 1, 1))).toBe(true);
+  });
+
+  it("keeps a row on the page when it holds something other than its default", () => {
+    const row = rowById("privileged");
+    const onlyMacs = { environment: { machines: count(2, 0, 0) }, docker: { privileged: true }, defaults: { docker: { privileged: true } } };
+    expect(rowApplies(row, onlyMacs as unknown as Settings)).toBe(false);
+    const changed = { ...onlyMacs, docker: { privileged: false } };
+    expect(rowApplies(row, changed as unknown as Settings)).toBe(true);
+    expect(rowApplies(row, { environment: { machines: count(0, 0, 1) } } as unknown as Settings)).toBe(true);
   });
 });

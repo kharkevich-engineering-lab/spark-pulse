@@ -55,8 +55,6 @@ describe("the dictionaries", () => {
     // Protocol names, written the same in French.
     "doctorHistory.vias.ssh",
     "doctorHistory.triggers.mcp",
-    // The accelerator, written the same in French.
-    "nodeRole.gpu",
     // A product's name.
     // The Library's two sections and a held item's state: Catalogue, Sources
     // and Local are the same words in French.
@@ -112,8 +110,11 @@ describe("the dictionaries", () => {
     "fleet.peerSparkPulse",
     "nodes.doctor.category.agent",
     "nodes.doctor.category.gpu",
-    "nodes.agentVersion",
     "nodes.runtime",
+    // A feature and two machine kinds, named the same in French.
+    "settingsForm.rows.benchmarking.name",
+    "settingsForm.machines.linux",
+    "settingsForm.machines.spark",
     // Placeholders that are literal examples — an address, a key path, an
     // image reference — not prose. Translating them would make them wrong.
     "engines.refPlaceholder",

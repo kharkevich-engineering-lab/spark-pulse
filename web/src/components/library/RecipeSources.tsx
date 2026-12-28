@@ -370,14 +370,24 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
         )}
       </Section>
 
-      <SettingsSection first title={t("oci.autoUpdate")} hint={t("settingsPage.autoUpdateHint")}>
+      <SettingsSection
+        first
+        title={t("oci.autoUpdate")} hint={t("settingsPage.autoUpdateHint")}
+        actions={
+          auto && (
+            <Button size="sm" loading={autoRunning} onClick={runNow}>
+              {t("settingsPage.runNow")}
+            </Button>
+          )
+        }
+      >
         {autoLoading ? (
           <div className="flex justify-center py-8">
             <Spinner label={t("common.loading")} />
           </div>
         ) : auto ? (
           <>
-            <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center justify-between gap-4">
               <div className="min-w-0">
                 <p className="text-[13.5px] font-medium">{t("oci.enableAutoUpdate")}</p>
                 <p className="mt-0.5 text-[12.5px] leading-snug text-muted">
@@ -385,11 +395,6 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
                 </p>
               </div>
               <Toggle on={auto.enabled} onChange={toggleAuto} label={t("oci.enableAutoUpdate")} />
-            </div>
-            <div className="flex justify-end">
-              <Button loading={autoRunning} onClick={runNow}>
-                {t("settingsPage.runNow")}
-              </Button>
             </div>
             {autoResult && <p className="text-[13px] text-good">{autoResult}</p>}
             <ErrorLine>{autoError}</ErrorLine>

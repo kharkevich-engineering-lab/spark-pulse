@@ -82,10 +82,10 @@ For a model that needs a Hugging Face login, open **Settings**, then **General**
 
 ## Get a first answer
 
-1. Open **Recipes** and click **Qwen2.5-0.5B-Instruct**. It is small and shares a node with other runs.
-2. Press **Deploy** in the panel that opens. **Deploy options** sets the nodes, the port and the GPU memory, and **Preview** shows the engine, image, model, command and the pre-flight verdict before you start. The recipe's own defaults are fine for now.
-3. The panel closes and the recipe's row reads *Running*. On real hardware, if the model is not downloaded the deploy offers **Download and deploy** first. If the engine image is missing, the run reads *Pulling* while it moves. The engine image is large, so the first deploy takes a while, and later ones skip it.
-4. Open **Runs**. The run is under **Live**. It is ready when its phase reads *Running*.
+1. Open **Recipes** and click the name **Qwen2.5-0.5B-Instruct**. It is small and shares a node with other runs.
+2. Press **Deploy** on the page that opens. The button names the node it will use, and the preview under it shows the pre-flight verdict, the engine, image, model and command. The recipe's own defaults are fine for now.
+3. The run's page opens. On real hardware, if the model is not downloaded the deploy offers **Download and deploy** first. If the engine image is missing, the run reads *Pulling* while it moves. The engine image is large, so the first deploy takes a while, and later ones skip it.
+4. The run is ready when its phase reads *Running*. It is also listed on **Runs**, under **Live**.
 5. Open **Playground**, pick the run, write a message and press Enter. The answer streams in, with the first-token time and tokens a second under it.
 
 If the answer arrives, the engine, the model and the network path between them work. **Check this model** on the same page sends one small request and says whether it looks right.

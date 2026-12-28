@@ -1138,8 +1138,8 @@ export default function NodeRegistry({
 
       <Section
         flush
-        title={t("nodes.heading")}
-        meta={nodes ? String(listed.length) : undefined}
+        title={controlled ? undefined : t("nodes.heading")}
+        meta={!controlled && nodes ? String(listed.length) : undefined}
         actions={
           !controlled && (
             <>

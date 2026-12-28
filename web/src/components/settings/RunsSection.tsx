@@ -1,16 +1,17 @@
-/** Runs: what happens between pressing Deploy and a run answering.
+/** Runs: what happens between pressing Deploy and a run answering, as three
+ *  cards: starting one, the memory it needs, and the container it runs in.
  *
- * The few things most installs set sit in the open; the container limits, the
- * cache directories and the two timeouts that are only ever tuned for one
- * model are behind Advanced, counted when one is not at its default.
+ *  What is only ever tuned for one model is behind Advanced, counted when it is
+ *  not at its default. On an install of Macs alone the containers card is gone:
+ *  a Mac runs its engines without one.
  */
 
 import SettingsSection from "@/components/SettingsSection";
 import { useI18n } from "@/lib/i18n";
-import { rowById, rowsOf, valueOf, type NumberRow } from "@/lib/settingsModel";
+import { rowById, valueOf, type NumberRow } from "@/lib/settingsModel";
 import { NumberField } from "./fields";
 import ModelRow from "./ModelRow";
-import { AdvancedFold, SettingRowView, rowMatches, useSettingsForm, useVisibleRows } from "./form";
+import { AdvancedFold, MachineTag, SettingRowView, useSettingsForm, useVisibleRows } from "./form";
 
 const START: NumberRow = { id: "port_range", section: "runs", kind: "number", paths: [["default_port_range_start"]], unit: "count", min: 1, max: 65535 };
 const END: NumberRow = { ...START, paths: [["default_port_range_end"]] };
@@ -46,30 +47,39 @@ function PortRangeRow() {
 
 export default function RunsSection() {
   const { t } = useI18n();
-  const { form, query } = useSettingsForm();
-  const open = useVisibleRows("runs", false);
-  const has = (id: string) => open.some((r) => r.id === id);
+  const { form } = useSettingsForm();
   const checkOn = Boolean(valueOf(form, rowById("memory_check")));
-  const advanced = rowsOf("runs", true).filter((r) => rowMatches(r, query, t));
+  const open = useVisibleRows("runs", false);
+  const advanced = useVisibleRows("runs", true);
+  const cards = (["starting", "memory", "containers"] as const)
+    .map((card) => ({
+      card,
+      // The wait is how long the check waits, so it is shown only while the check is on.
+      rows: open.filter((r) => r.card === card && (r.id !== "launch_wait" || checkOn)),
+      folded: advanced.filter((r) => r.card === card),
+    }))
+    .filter(({ rows, folded }) => rows.length + folded.length > 0);
 
   return (
-    <SettingsSection first title={t("settingsForm.cards.runs")} hint={t("settingsForm.runsHint")}>
-      {has("port_range") && <PortRangeRow />}
-      {has("ready_timeout") && <ModelRow id="ready_timeout" />}
-      {has("retention") && <ModelRow id="retention" />}
-      {has("memory_check") && <ModelRow id="memory_check" />}
-      {/* The wait is how long the check waits, so it is shown only while the check is on. */}
-      {has("launch_wait") && checkOn && <ModelRow id="launch_wait" />}
-      {has("compact") && <ModelRow id="compact" />}
-      {has("compact_beside") && <ModelRow id="compact_beside" />}
-      {has("mod_policy") && <ModelRow id="mod_policy" />}
-      {advanced.length > 0 && (
-        <AdvancedFold section="runs">
-          {advanced.map((r) => (
-            <ModelRow key={r.id} id={r.id} />
-          ))}
-        </AdvancedFold>
-      )}
-    </SettingsSection>
+    <>
+      {cards.map(({ card, rows, folded }, i) => (
+        <SettingsSection
+          key={card}
+          first={i === 0}
+          title={t(`settingsForm.cards.${card}`)}
+          tag={card === "containers" && <MachineTag need="linux" />}
+          hint={t(`settingsForm.cardHints.${card}`)}
+        >
+          {rows.map((r) => (r.id === "port_range" ? <PortRangeRow key={r.id} /> : <ModelRow key={r.id} id={r.id} untagged={card === "containers"} />))}
+          {folded.length > 0 && (
+            <AdvancedFold section="runs">
+              {folded.map((r) => (
+                <ModelRow key={r.id} id={r.id} untagged={card === "containers"} />
+              ))}
+            </AdvancedFold>
+          )}
+        </SettingsSection>
+      ))}
+    </>
   );
 }

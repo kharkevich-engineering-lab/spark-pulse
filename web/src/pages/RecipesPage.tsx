@@ -1,16 +1,18 @@
-import { useState, useEffect, useMemo } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useState, useMemo } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { useI18n } from "@/lib/i18n";
-import { fetchRecipes, fetchRecipe, createDeployment, scheduleDeploy, fetchSettings, fetchRecipeCustomization, saveRecipeCustomization, deleteRecipeCustomization, listCustomRecipes, saveCustomRecipe, deleteCustomRecipe, uninstallOciRecipe, fetchOciRegistries, ApiError } from "@/lib/api";
+import { fetchRecipes, fetchSettings, deleteRecipeCustomization, listCustomRecipes, saveCustomRecipe, deleteCustomRecipe, fetchOciRegistries } from "@/lib/api";
 import { tightHere, wontRunHere } from "@/lib/types";
-import type { Deployment, OciCollectionApplyResult, OciCollectionState, OciRecipeState, RecipeDetail, RecipeCustomization, RecipeSummary, CustomRecipeInfo, PreflightReport } from "@/lib/types";
+import { recipePath } from "@/lib/recipePath";
+import { countKinds, kindLabel } from "@/lib/serves";
+import type { Deployment, OciCollectionApplyResult, OciCollectionState, OciRecipeState, RecipeSummary, CustomRecipeInfo } from "@/lib/types";
 import { useQuery } from "@/hooks/useQuery";
 import { servesChat } from "@/lib/utils";
 import { useDeployments } from "@/hooks/useDeployments";
-import { AlertModal, Button, ConfirmModal, EmptyRow, ErrorLine, IconButton, Modal, SearchInput, Section, Select, Spinner, Table, Tabs, Td, Th, THead, Toolbar, Tr, matchesQuery, Skeleton } from "@/ui";
+import { useRecipeDeploy } from "@/hooks/useRecipeDeploy";
+import { AlertModal, Button, ConfirmModal, EmptyRow, ErrorLine, IconButton, SearchInput, Section, Select, Spinner, Table, Tabs, Td, Th, THead, Toolbar, Tr, matchesQuery, Skeleton } from "@/ui";
 import type { AlertTone } from "@/ui";
-import PreflightPanel from "@/components/PreflightPanel";
-import { ChevronDown, Download, Pencil, Plus, RefreshCw, Rocket, Trash2 } from "lucide-react";
+import { ChevronDown, Pencil, Plus, RefreshCw, Rocket, Trash2, Zap } from "lucide-react";
 import RecipeCard from "@/components/RecipeCard";
 import RecipesTable, { type RecipeLibrary } from "@/components/RecipesTable";
 import LibraryKindPage from "@/components/library/LibraryKindPage";
@@ -27,93 +29,9 @@ import {
 } from "@/components/library/recipeCollections";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useWaitingDeploys } from "@/hooks/useWaitingDeploys";
-import RecipeDrawer from "@/components/RecipeDrawer";
 import CustomRecipeDrawer from "@/components/CustomRecipeDrawer";
 import NewRecipeModal from "@/components/NewRecipeModal";
-import { requestAutomatic, requestNodes, type DeployOptionsValue } from "@/components/DeployOptions";
 import ReadError from "@/components/ReadError";
-
-/** What a blocked create is waiting on: the deploy the operator asked for,
- *  and the pre-flight report that stopped it — kept together so "Deploy
- *  anyway" can re-issue the exact same create with `skip_preflight`. */
-interface BlockedDeploy {
-  /** The recipe the create was for. Held here rather than read back off
-   *  `selected`, so the stashed deploy does not depend on the drawer being
-   *  open. The drawer stays open under the dialog, with its options, until
-   *  the deploy goes through. */
-  recipeId: string;
-  name: string;
-  params: Record<string, unknown>;
-  options?: DeployOptionsValue;
-  preflight: PreflightReport;
-  /** The memory refusal was already gone past, so the forced deploy keeps it. */
-  skipMemoryFit?: boolean;
-}
-
-/** A deploy the model has to arrive for first: what the operator asked for,
- *  plus the model that is not here yet. Kept together so accepting the offer
- *  re-issues the very same deploy rather than an approximation of it. */
-interface MissingModelDeploy {
-  recipeId: string;
-  name: string;
-  params: Record<string, unknown>;
-  options?: DeployOptionsValue;
-  model: string;
-  /** The memory refusal was already gone past; the scheduled run keeps it. */
-  skipMemoryFit?: boolean;
-}
-
-/** The missing model from a 400's `detail.missing_model`, or null when the
- *  create failed for one of the many other reasons. */
-function missingModel(payload: unknown): string | null {
-  if (!payload || typeof payload !== "object") return null;
-  const detail = (payload as { detail?: unknown }).detail;
-  if (!detail || typeof detail !== "object") return null;
-  const missing = (detail as { missing_model?: unknown }).missing_model;
-  if (!missing || typeof missing !== "object") return null;
-  const model = (missing as { model?: unknown }).model;
-  return typeof model === "string" && model ? model : null;
-}
-
-/** The deploy the nodes' memory refused: what the operator asked for and the
- *  figures, kept together so "Deploy anyway" re-issues the same create. */
-interface MemoryFitDeploy {
-  recipeId: string;
-  name: string;
-  params: Record<string, unknown>;
-  options?: DeployOptionsValue;
-  reason: string;
-}
-
-/** The figures from a 400's `detail.memory_fit`, or null for any other failure. */
-function memoryFit(payload: unknown): string | null {
-  if (!payload || typeof payload !== "object") return null;
-  const detail = (payload as { detail?: unknown }).detail;
-  if (!detail || typeof detail !== "object") return null;
-  const fit = (detail as { memory_fit?: unknown }).memory_fit;
-  if (!fit || typeof fit !== "object") return null;
-  const reason = (fit as { reason?: unknown }).reason;
-  return typeof reason === "string" && reason ? reason : null;
-}
-
-/** The pre-flight report from a 409's `detail.preflight`, or null when the
- *  failure was something else entirely (not every create failure is a gate). */
-function blockingPreflight(payload: unknown): PreflightReport | null {
-  if (!payload || typeof payload !== "object") return null;
-  const detail = (payload as { detail?: unknown }).detail;
-  if (!detail || typeof detail !== "object") return null;
-  const preflight = (detail as { preflight?: unknown }).preflight;
-  return preflight && typeof preflight === "object" ? (preflight as PreflightReport) : null;
-}
-
-/** ``oci-`` is the id prefix ``recipe_sources.py`` mints for a recipe an OCI
- *  collection installed — the stem after it is the filename ``uninstall_oci_
- *  recipe`` (and the OCI Registry page) expect, with or without ``.yaml``. */
-const OCI_ID_PREFIX = "oci-";
-
-function ociRecipeName(recipeId: string): string {
-  return recipeId.startsWith(OCI_ID_PREFIX) ? recipeId.slice(OCI_ID_PREFIX.length) : recipeId;
-}
 
 /** Where a recipe came from, as the source filter names it. */
 type RecipeSource = "all" | "bundled" | "oci" | "custom";
@@ -129,20 +47,6 @@ function inSource(r: RecipeSummary, source: RecipeSource): boolean {
 function kindOf(r: RecipeSummary): string {
   return servesChat(r.serves) ? "chat" : (r.serves as string);
 }
-
-/** The order the kind filter lists kinds in; one this build does not know
- *  comes after them, by name. */
-const SERVES_LABEL: Record<string, string> = {
-  chat: "serves.chat",
-  embedding: "serves.embedding",
-  image: "serves.image",
-  video: "serves.video",
-  speech: "serves.speech",
-  transcription: "serves.transcription",
-  music: "serves.music",
-  decision: "serves.decision",
-};
-const KIND_ORDER = ["chat", "embedding", "decision", "image", "video", "speech", "transcription", "music"];
 
 /** One line of the catalogue: a recipe held here, or one a collection offers.
  *  `oci` is what the collection says of it — absent for a bundled or custom
@@ -191,6 +95,7 @@ export function catalogueRows(recipes: RecipeSummary[], collections: OciCollecti
 
 export default function RecipesPage() {
   const { t, plural } = useI18n();
+  const navigate = useNavigate();
   const { data: recipes, loading: recipesLoading, error: recipesError, refetch } = useQuery(fetchRecipes);
   // The same read Runs makes, through the same hook: this page only needs to
   // know which recipes are already serving, and a second fetch of its own is
@@ -211,12 +116,7 @@ export default function RecipesPage() {
   const [customLoaded, setCustomLoaded] = useState(false);
   const [customLoading, setCustomLoading] = useState(false);
   const [customError, setCustomError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<{ recipe: RecipeDetail; customization: RecipeCustomization } | null>(null);
   const [alertModal, setAlertModal] = useState<{ title: string; message: string; tone?: AlertTone } | null>(null);
-  const [blockedDeploy, setBlockedDeploy] = useState<BlockedDeploy | null>(null);
-  const [memoryFitDeploy, setMemoryFitDeploy] = useState<MemoryFitDeploy | null>(null);
-  const [missingModelDeploy, setMissingModelDeploy] = useState<MissingModelDeploy | null>(null);
-  const [scheduling, setScheduling] = useState(false);
   const [showUnavailable, setShowUnavailable] = useState(false);
 
   // Custom recipe editor state
@@ -226,7 +126,7 @@ export default function RecipesPage() {
   // Confirmation modal state for reset
   const [resetConfirm, setResetConfirm] = useState<{ recipeId: string; recipeName: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<
-    { kind: "recipe" | "oci"; id: string; name: string } | null
+    { id: string; name: string } | null
   >(null);
 
   const [showNewRecipe, setShowNewRecipe] = useState(false);
@@ -240,7 +140,7 @@ export default function RecipesPage() {
 
   // Deploys waiting on their model download: the card says "queued" from the
   // moment "Download and deploy" is accepted, rather than looking untouched.
-  const { waiting, refetch: refetchWaiting } = useWaitingDeploys();
+  const { waiting } = useWaitingDeploys();
   const queuedIds = useMemo(() => new Set(waiting.map((w) => w.entry.recipe_id)), [waiting]);
 
   const runningIds = useMemo(() => {
@@ -291,13 +191,7 @@ export default function RecipesPage() {
   );
   // Only the kinds the catalogue holds, counted over all of it like the
   // source filter; the chosen one stays listed even when a refresh empties it.
-  const kindCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const row of rows) counts.set(kindOf(row.summary), (counts.get(kindOf(row.summary)) ?? 0) + 1);
-    if (kind !== "all" && !counts.has(kind)) counts.set(kind, 0);
-    const rank = (k: string) => (KIND_ORDER.includes(k) ? KIND_ORDER.indexOf(k) : KIND_ORDER.length);
-    return [...counts].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
-  }, [rows, kind]);
+  const kindCounts = useMemo(() => countKinds(rows.map((row) => kindOf(row.summary)), kind), [rows, kind]);
   const filterTabs = useMemo(
     () => libraryFilterTabs(t, narrowed.map((row) => row.library), undefined, "installed"),
     [narrowed, t],
@@ -365,31 +259,17 @@ export default function RecipesPage() {
    * two clicks and a scroll away from the card, so the list looked as though
    * what it created could not be removed.
    */
-  const confirmDelete = (kind: "recipe" | "oci", id: string, name: string) =>
-    setDeleteTarget({ kind, id, name });
-
-  /** OCI recipes are not read from `~/.config/spark-pulse/custom-recipes`, so
-   *  removing one is not a delete on the custom-recipe list — it never
-   *  appears there, and `refetch()` (the bundled/upstream/OCI listing) is
-   *  what makes it disappear from the card the operator just clicked. */
-  const handleUninstallOciRecipe = async (recipeId: string) => {
-    await uninstallOciRecipe(ociRecipeName(recipeId));
-    await refetch();
-  };
+  const confirmDelete = (id: string, name: string) => setDeleteTarget({ id, name });
 
   const runDelete = async () => {
     if (!deleteTarget) return;
-    const { kind, id, name } = deleteTarget;
+    const { id, name } = deleteTarget;
     setDeleteTarget(null);
     try {
-      if (kind === "recipe") await handleDeleteCustomRecipe(id);
-      else await handleUninstallOciRecipe(id);
+      await handleDeleteCustomRecipe(id);
     } catch (e) {
       setAlertModal({
-        title:
-          kind === "oci"
-            ? t("recipes.uninstallFailed", { name })
-            : t("recipes.deleteFailed", { name }),
+        title: t("recipes.deleteFailed", { name }),
         message: e instanceof Error ? e.message : t("common.unknownError"),
       });
     }
@@ -464,199 +344,33 @@ export default function RecipesPage() {
     };
   };
 
-  const handleSelect = async (recipe: RecipeSummary) => {
-    try {
-      const [detail, customization] = await Promise.all([
-        fetchRecipe(recipe.id),
-        fetchRecipeCustomization(recipe.id),
-      ]);
-      setSelected({ recipe: detail, customization });
-    } catch (e) {
-      setAlertModal({ title: t("common.error"), message: e instanceof Error ? e.message : t("recipes.loadRecipeFailed") });
-    }
+  // Quick deploy on a row: the recipe's defaults, without opening its page.
+  const [deployingId, setDeployingId] = useState<string | null>(null);
+  const [againTarget, setAgainTarget] = useState<RecipeSummary | null>(null);
+  const quick = useRecipeDeploy({
+    onStarted: (run) => void navigate(`/jobs/${encodeURIComponent(run.id)}`),
+    onScheduled: (model, name) =>
+      setAlertModal({ title: t("recipes.downloadStarted"), message: t("recipes.downloadStartedBody", { model, name }), tone: "info" }),
+    onError: (message) => setAlertModal({ title: t("recipes.deployFailed"), message }),
+  });
+  const startDefaults = async (recipe: RecipeSummary) => {
+    setDeployingId(recipe.id);
+    await quick.deployDefaults(recipe.id);
+    setDeployingId(null);
+  };
+  const quickDeploy = (recipe: RecipeSummary) => {
+    if (runningIds.has(recipe.id) || queuedIds.has(recipe.id)) setAgainTarget(recipe);
+    else void startDefaults(recipe);
   };
 
-  // `?recipe=<id>` — the command palette opens a recipe's drawer here. Read
-  // once the list has loaded, then dropped so closing the drawer stays closed.
+  const open = (recipe: RecipeSummary) => navigate(recipePath(recipe.id));
   // A console lists recipes as a table; under 1200px they stay cards.
   const wide = useMediaQuery("(min-width: 1200px)");
-  const [searchParams, setSearchParams] = useSearchParams();
-  const linkedRecipe = searchParams.get("recipe");
-  useEffect(() => {
-    if (!linkedRecipe || !recipes) return;
-    const recipe = recipes.find((r) => r.id === linkedRecipe);
-    if (recipe) void handleSelect(recipe);
-    setSearchParams((prev) => {
-      const next = new URLSearchParams(prev);
-      next.delete("recipe");
-      return next;
-    }, { replace: true });
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the link or the recipe list changes; handleSelect and setSearchParams are not triggers
-  }, [linkedRecipe, recipes]);
-
-  /** Resolves `false` when the deploy is parked behind a dialog, so the drawer
-   *  keeps the options the operator typed. */
-  const handleDeploy = async (name: string, params: Record<string, unknown>, options?: DeployOptionsValue) => {
-    if (!selected) return;
-    try {
-      await createDeployment({
-        recipe_id: selected.recipe.id,
-        name,
-        params,
-        nodes: options ? requestNodes(options) : undefined,
-        automatic: options ? requestAutomatic(options) : undefined,
-        engine: options?.engine,
-        model: options?.model,
-        extra_args: options?.extra_args?.length ? options.extra_args : undefined,
-      });
-      setSelected(null);
-    } catch (e) {
-      // A 409 from the pre-flight gate is not "an error" in the usual sense:
-      // it is the same report the preview already showed, now with a stop
-      // sign. Show the operator the checks and let them override rather than
-      // reducing it to a one-line alert.
-      const preflight = e instanceof ApiError && e.status === 409 ? blockingPreflight(e.payload) : null;
-      if (preflight) {
-        setBlockedDeploy({ recipeId: selected.recipe.id, name, params, options, preflight });
-        return false;
-      }
-      // "The model is not here" is the one deploy failure with an obvious
-      // next step, and telling the operator to go and download it themselves
-      // — on another page, matching the id by eye — is a worse answer than
-      // offering to do it.
-      const fitReason = e instanceof ApiError && e.status === 400 ? memoryFit(e.payload) : null;
-      if (fitReason) {
-        setMemoryFitDeploy({ recipeId: selected.recipe.id, name, params, options, reason: fitReason });
-        return false;
-      }
-      const model = e instanceof ApiError && e.status === 400 ? missingModel(e.payload) : null;
-      if (model) {
-        setMissingModelDeploy({ recipeId: selected.recipe.id, name, params, options, model });
-        return false;
-      }
-      // The drawer reports it and stays open: closing it would throw away
-      // the options the operator had typed.
-      throw e;
-    }
-  };
-
-  const handleDownloadAndDeploy = async () => {
-    if (!missingModelDeploy) return;
-    const { recipeId, name, params, options, model } = missingModelDeploy;
-    setScheduling(true);
-    try {
-      await scheduleDeploy({
-        recipe_id: recipeId,
-        name,
-        params,
-        nodes: options ? requestNodes(options) : undefined,
-        automatic: options ? requestAutomatic(options) : undefined,
-        engine: options?.engine,
-        model: options?.model || model,
-        extra_args: options?.extra_args?.length ? options.extra_args : undefined,
-        ...(missingModelDeploy.skipMemoryFit ? { skip_memory_fit: true } : {}),
-      });
-      setMissingModelDeploy(null);
-      setSelected(null);
-      void refetchWaiting();
-      setAlertModal({
-        title: t("recipes.downloadStarted"),
-        message: t("recipes.downloadStartedBody", { model, name }),
-        tone: "info",
-      });
-    } catch (e) {
-      setMissingModelDeploy(null);
-      setAlertModal({ title: t("common.error"), message: e instanceof Error ? e.message : t("recipes.downloadFailed") });
-    } finally {
-      setScheduling(false);
-    }
-  };
-
-  const handleDeployAnyway = async () => {
-    if (!blockedDeploy) return;
-    const { recipeId, name, params, options } = blockedDeploy;
-    try {
-      await createDeployment({
-        recipe_id: recipeId,
-        name,
-        params,
-        nodes: options ? requestNodes(options) : undefined,
-        automatic: options ? requestAutomatic(options) : undefined,
-        engine: options?.engine,
-        model: options?.model,
-        extra_args: options?.extra_args?.length ? options.extra_args : undefined,
-        skip_preflight: true,
-        ...(blockedDeploy.skipMemoryFit ? { skip_memory_fit: true } : {}),
-      });
-      setBlockedDeploy(null);
-      setSelected(null);
-    } catch (e) {
-      setBlockedDeploy(null);
-      setAlertModal({ title: t("common.error"), message: e instanceof Error ? e.message : t("recipes.deployFailed") });
-    }
-  };
-
-  const handleDeployDespiteMemory = async () => {
-    if (!memoryFitDeploy) return;
-    const { recipeId, name, params, options } = memoryFitDeploy;
-    try {
-      await createDeployment({
-        recipe_id: recipeId,
-        name,
-        params,
-        nodes: options ? requestNodes(options) : undefined,
-        automatic: options ? requestAutomatic(options) : undefined,
-        engine: options?.engine,
-        model: options?.model,
-        extra_args: options?.extra_args?.length ? options.extra_args : undefined,
-        skip_memory_fit: true,
-      });
-      setMemoryFitDeploy(null);
-      setSelected(null);
-    } catch (e) {
-      setMemoryFitDeploy(null);
-      // The same two stops as a plain deploy: a pre-flight that blocks is the
-      // report, not raw JSON, and a model that is not here is the download
-      // offer. Both keep the memory refusal that was already gone past.
-      const preflight = e instanceof ApiError && e.status === 409 ? blockingPreflight(e.payload) : null;
-      if (preflight) {
-        setBlockedDeploy({ recipeId, name, params, options, preflight, skipMemoryFit: true });
-        return;
-      }
-      const model = e instanceof ApiError && e.status === 400 ? missingModel(e.payload) : null;
-      if (model) {
-        setMissingModelDeploy({ recipeId, name, params, options, model, skipMemoryFit: true });
-        return;
-      }
-      setAlertModal({ title: t("common.error"), message: e instanceof Error ? e.message : t("recipes.deployFailed") });
-    }
-  };
-
-  const handleSaveCustomization = async (fields: Partial<RecipeCustomization>) => {
-    if (!selected) return;
-    try {
-      await saveRecipeCustomization(selected.recipe.id, fields);
-      // Refresh recipe list and selection
-      await refetch();
-      const [detail, customization] = await Promise.all([
-        fetchRecipe(selected.recipe.id),
-        fetchRecipeCustomization(selected.recipe.id),
-      ]);
-      setSelected({ recipe: detail, customization });
-    } catch (e) {
-      setAlertModal({ title: t("common.error"), message: e instanceof Error ? e.message : t("recipes.saveCustomizationFailed") });
-    }
-  };
 
   const handleReset = async (recipeId: string) => {
     try {
       await deleteRecipeCustomization(recipeId);
       await refetch();
-      if (selected?.recipe.id === recipeId) {
-        // Reopen with just the original recipe
-        const detail = await fetchRecipe(recipeId);
-        setSelected({ recipe: detail, customization: {} });
-      }
     } catch (e) {
       setAlertModal({ title: t("common.error"), message: e instanceof Error ? e.message : t("recipes.resetCustomizationFailed") });
     } finally {
@@ -720,7 +434,7 @@ export default function RecipesPage() {
           >
             <option value="all">{`${t("recipes.kindAll")} (${rows.length})`}</option>
             {kindCounts.map(([k, n]) => (
-              <option key={k} value={k}>{`${SERVES_LABEL[k] ? t(SERVES_LABEL[k]) : k} (${n})`}</option>
+              <option key={k} value={k}>{`${kindLabel(k, t)} (${n})`}</option>
             ))}
           </Select>
         )}
@@ -759,8 +473,10 @@ export default function RecipesPage() {
                     <RecipesTable
                       recipes={available}
                       stateOf={stateOf}
-                      onSelect={(r) => void handleSelect(r)}
+                      onSelect={(r) => open(r)}
                       onReset={openResetConfirm}
+                      onDeploy={quickDeploy}
+                      deployingId={deployingId}
                       libraryOf={libraryOf}
                       empty={nothingMatches}
                     />
@@ -778,8 +494,10 @@ export default function RecipesPage() {
                       isQueued={queuedIds.has(r.id)}
                       clusterBlocked={false}
                       tight={tightHere(r)}
-                      onSelect={() => handleSelect(r)}
+                      onSelect={() => open(r)}
                       onReset={() => openResetConfirm(r)}
+                      onDeploy={() => quickDeploy(r)}
+                      deployingId={deployingId}
                       library={libraryOf(r)}
                     />
                   ))}
@@ -809,8 +527,10 @@ export default function RecipesPage() {
                         testId="recipes-table-unavailable"
                         recipes={unavailable}
                         stateOf={unavailableStateOf}
-                        onSelect={(r) => void handleSelect(r)}
+                        onSelect={(r) => open(r)}
                         onReset={openResetConfirm}
+                        onDeploy={quickDeploy}
+                        deployingId={deployingId}
                         libraryOf={libraryOf}
                       />
                     </Section>
@@ -824,8 +544,10 @@ export default function RecipesPage() {
                           isRunning={false}
                           clusterBlocked={r.cluster_only && !clusterAvailable}
                           notHere={wontRunHere(r) ? r.fit?.reason : undefined}
-                          onSelect={() => handleSelect(r)}
+                          onSelect={() => open(r)}
                           onReset={() => openResetConfirm(r)}
+                          onDeploy={() => quickDeploy(r)}
+                          deployingId={deployingId}
                           library={libraryOf(r)}
                         />
                       ))}
@@ -895,17 +617,30 @@ export default function RecipesPage() {
                               size="sm"
                               icon={Trash2}
                               label={t("recipes.deleteRecipe", { name: file.name })}
-                              onClick={() => confirmDelete("recipe", file.id, file.name)}
+                              onClick={() => confirmDelete(file.id, file.name)}
                             />
                             {deployable && (
-                              <Button
-                                size="sm"
-                                icon={Rocket}
-                                aria-label={t("recipesTable.deployFor", { name: file.name })}
-                                onClick={() => void handleSelect(deployable)}
-                              >
-                                {t("recipes.deploy")}
-                              </Button>
+                              <>
+                                <Button
+                                  size="sm"
+                                  icon={Zap}
+                                  loading={deployingId === deployable.id}
+                                  disabled={Boolean(deployingId) || wontRunHere(deployable) || (deployable.cluster_only && !clusterAvailable)}
+                                  title={t("recipesTable.quickDeployHint")}
+                                  aria-label={t("recipesTable.quickDeployFor", { name: file.name })}
+                                  onClick={() => quickDeploy(deployable)}
+                                >
+                                  {t("recipesTable.quickDeploy")}
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  icon={Rocket}
+                                  aria-label={t("recipesTable.deployFor", { name: file.name })}
+                                  onClick={() => open(deployable)}
+                                >
+                                  {t("recipes.deploy")}
+                                </Button>
+                              </>
                             )}
                           </Td>
                         </Tr>
@@ -930,34 +665,6 @@ export default function RecipesPage() {
           />
         }
       />
-
-      {/* ── Drawers ─────────────────────────────────────────────────────── */}
-      {selected && (
-        <RecipeDrawer
-          key={selected.recipe.id}
-          recipe={selected.recipe}
-          customization={selected.customization}
-          isRunning={runningIds.has(selected.recipe.id)}
-          clusterAvailable={clusterAvailable}
-          onClose={() => setSelected(null)}
-          onError={(msg) => setAlertModal({ title: t("common.error"), message: msg })}
-          onDeploy={handleDeploy}
-          onSaveCustomization={handleSaveCustomization}
-          onReset={() => {
-            if (selected) {
-              return handleReset(selected.recipe.id);
-            }
-          }}
-          onUninstall={
-            selected.recipe.source === "oci"
-              ? () => {
-                  confirmDelete("oci", selected.recipe.id, selected.recipe.name);
-                  setSelected(null);
-                }
-              : undefined
-          }
-        />
-      )}
 
       {/* Custom recipe modal */}
       {showRecipeModal && selectedRecipe && (
@@ -988,108 +695,14 @@ export default function RecipesPage() {
         <AlertModal open={!!alertModal} onClose={() => setAlertModal(null)} title={alertModal.title} message={alertModal.message} tone={alertModal.tone} />
       )}
 
-      {blockedDeploy && (
-        <div data-testid="preflight-block-modal">
-          <Modal
-            open
-            size="md"
-            onClose={() => setBlockedDeploy(null)}
-            title={t("recipes.preflightBlocked")}
-            actions={
-              <>
-                <Button size="sm" onClick={() => setBlockedDeploy(null)}>
-                  {t("common.cancel")}
-                </Button>
-                <Button size="sm" variant="danger" onClick={handleDeployAnyway}>
-                  {t("recipes.deployAnyway")}
-                </Button>
-              </>
-            }
-          >
-            <PreflightPanel report={blockedDeploy.preflight} />
-          </Modal>
-        </div>
-      )}
-
-      {memoryFitDeploy && (
-        <div data-testid="memory-fit-modal">
-          <Modal
-            open
-            size="md"
-            onClose={() => setMemoryFitDeploy(null)}
-            title={t("recipes.memoryFitTitle")}
-            actions={
-              <>
-                <Button size="sm" onClick={() => setMemoryFitDeploy(null)}>
-                  {t("common.cancel")}
-                </Button>
-                <Button size="sm" variant="danger" onClick={handleDeployDespiteMemory}>
-                  {t("recipes.deployAnyway")}
-                </Button>
-              </>
-            }
-          >
-            <div className="space-y-3 text-[14px]">
-              <p>{t("recipes.memoryFitBody", { name: memoryFitDeploy.name, reason: memoryFitDeploy.reason })}</p>
-              <p className="text-muted">{t("recipes.memoryFitRisk")}</p>
-            </div>
-          </Modal>
-        </div>
-      )}
-
-      {missingModelDeploy && (
-        <div data-testid="missing-model-modal">
-          <Modal
-            open
-            size="md"
-            onClose={() => setMissingModelDeploy(null)}
-            title={t("recipes.missingModelTitle")}
-            actions={
-              <>
-                <Button size="sm" onClick={() => setMissingModelDeploy(null)}>
-                  {t("common.cancel")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  icon={Download}
-                  loading={scheduling}
-                  onClick={handleDownloadAndDeploy}
-                >
-                  {t("recipes.downloadAndDeploy")}
-                </Button>
-              </>
-            }
-          >
-            <div className="space-y-3 text-[14px]">
-              <p className="text-muted">
-                {t("recipes.missingModelBody", {
-                  model: missingModelDeploy.model,
-                  name: missingModelDeploy.name,
-                })}
-              </p>
-              <p className="text-muted">{t("recipes.missingModelWait")}</p>
-            </div>
-          </Modal>
-        </div>
-      )}
-
       {deleteTarget && (
         <ConfirmModal
           open={!!deleteTarget}
           onClose={() => setDeleteTarget(null)}
           onConfirm={runDelete}
-          title={
-            deleteTarget.kind === "recipe"
-              ? t("recipes.deleteRecipeTitle")
-              : t("recipes.uninstallRecipeTitle")
-          }
-          message={
-            deleteTarget.kind === "oci"
-              ? t("recipes.uninstallBody", { name: deleteTarget.name })
-              : t("recipes.deleteBody", { name: deleteTarget.name })
-          }
-          confirmLabel={deleteTarget.kind === "oci" ? t("common.uninstall") : t("common.delete")}
+          title={t("recipes.deleteRecipeTitle")}
+          message={t("recipes.deleteBody", { name: deleteTarget.name })}
+          confirmLabel={t("common.delete")}
           confirmVariant="danger"
         />
       )}
@@ -1107,6 +720,21 @@ export default function RecipesPage() {
           message={t("collection.overwriteConfirm", { name: overwriteTarget.summary.name })}
           confirmLabel={t("oci.update")}
           confirmVariant="danger"
+        />
+      )}
+
+      {quick.dialog}
+      {againTarget && (
+        <ConfirmModal
+          open
+          onClose={() => setAgainTarget(null)}
+          onConfirm={() => {
+            setAgainTarget(null);
+            void startDefaults(againTarget);
+          }}
+          title={t("recipes.deployAgainTitle")}
+          message={t("recipes.deployAgainBody", { name: againTarget.name })}
+          confirmLabel={t("recipes.deploy")}
         />
       )}
 

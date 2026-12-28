@@ -892,9 +892,8 @@ def _apply_schedulable(
         if record is not None and not record.schedulable:
             raise NativeRuntimeError(
                 f"node '{record.label}' is not schedulable, so no run is placed "
-                "on it. Set schedulable to true on the node "
-                '(PATCH /api/nodes/{id} with {"schedulable": true}, or the '
-                "update_node tool) or name another node"
+                "on it. Turn on Schedulable on the node's page "
+                "(or use the update_node tool), or name another node"
             )
     # Without an agent of its own (control-only) this machine runs nothing,
     # whether or not a stale control row is still in the registry.
@@ -989,7 +988,7 @@ def _resolve_topology(node_list: list[str], warnings: list[str]) -> Topology:
         raise NativeRuntimeError(
             f"{len(node_list)} nodes were requested but the registry holds "
             f"{len(records)} ({known}). Enroll the missing machines on the "
-            "Cluster page (POST /api/nodes) before deploying across them"
+            "Nodes page before deploying across them"
         )
     unknown = [address for address in node_list if address not in records]
     if unknown:
@@ -1045,8 +1044,8 @@ def _resolve_topology(node_list: list[str], warnings: list[str]) -> Topology:
             "A switchless mesh is a ring every node is part of, and it needs "
             "NCCL settings a single-cable fabric must not get, so the "
             "collective cannot be configured for both. Re-run discovery on "
-            "the nodes whose cabling changed, or correct fabric_mode on their "
-            "registry records (PATCH /api/nodes/{id})"
+            "the nodes whose cabling changed, or use Configure fabric on "
+            "the Nodes page"
         )
     if FABRIC_MESH in by_fabric and len(node_list) != MESH_RING_NODES:
         raise NativeRuntimeError(
@@ -1070,7 +1069,6 @@ def _resolve_topology(node_list: list[str], warnings: list[str]) -> Topology:
             f"no interface names are recorded for {', '.join(unpinned)}, "
             "so NCCL will choose a link itself — usually the management "
             "one, which is a performance bug rather than a failure. "
-            "Record them on the node's registry entry "
-            "(PATCH /api/nodes/{id})"
+            "Configure fabric on the Nodes page records them"
         )
     return Topology(nodes=nodes)

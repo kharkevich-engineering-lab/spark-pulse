@@ -880,6 +880,9 @@ describe("api request surface", () => {
 const EXEMPT = new Set([
   "ApiError",
   "connectLogStream",
+  // Words for a person out of a failure; tested below.
+  "failureText",
+  "memoryRefusal",
 ]);
 
 describe("json(): the things every call inherits", () => {
@@ -1113,5 +1116,61 @@ describe("an id in a path", () => {
     await expect(api.fetchDeployment("")).rejects.toThrow("not a valid id");
     await expect(api.getCustomModFiles("a//b")).rejects.toThrow("not a valid id");
     expect(fetchMock()).not.toHaveBeenCalled();
+  });
+});
+
+/** A failure in words for a person. The page that starts a deploy shows one
+ *  line, so it must be the server's own sentence, not the status code before it. */
+describe("failureText", () => {
+  it("is the server's sentence, without the status code", () => {
+    const e = new ApiError(400, "API 400: port 9000 is already bound", { detail: "port 9000 is already bound" });
+    expect(api.failureText(e)).toBe("port 9000 is already bound");
+  });
+
+  it("reads the message of a structured detail", () => {
+    const e = new ApiError(409, "API 409: conflict", { detail: { message: "the run is being stopped" } });
+    expect(api.failureText(e)).toBe("the run is being stopped");
+  });
+
+  it("falls back to the error's own message when the body says nothing readable", () => {
+    expect(api.failureText(new ApiError(502, "API 502: bad gateway", null))).toBe("API 502: bad gateway");
+    expect(api.failureText(new ApiError(500, "API 500", { detail: [{ loc: ["body"] }] }))).toBe("API 500");
+  });
+
+  it("gives a memory refusal as its reason, not as the API's field", () => {
+    const e = new ApiError(400, "API 400: will not fit", {
+      detail: { message: "will not fit; set skip_memory_fit", memory_fit: { reason: "needs ~62 GB, 18 GB on spark-01" } },
+    });
+    expect(api.failureText(e)).toBe("needs ~62 GB, 18 GB on spark-01");
+  });
+
+  it("is the message of any other error, and nothing for what is not one", () => {
+    expect(api.failureText(new Error("network down"))).toBe("network down");
+    expect(api.failureText("a string")).toBeNull();
+    expect(api.failureText(undefined)).toBeNull();
+  });
+});
+
+describe("memoryRefusal", () => {
+  const refusal = (status: number, payload: unknown) => new ApiError(status, `API ${status}`, payload);
+
+  it("is the reason no node has room", () => {
+    expect(api.memoryRefusal(refusal(400, { detail: { memory_fit: { reason: "18 GB on spark-01" } } }))).toBe(
+      "18 GB on spark-01",
+    );
+  });
+
+  it("is null for a 400 about anything else", () => {
+    expect(api.memoryRefusal(refusal(400, { detail: "port taken" }))).toBeNull();
+    expect(api.memoryRefusal(refusal(400, { detail: { memory_fit: {} } }))).toBeNull();
+    expect(api.memoryRefusal(refusal(400, { detail: { memory_fit: { reason: "" } } }))).toBeNull();
+    expect(api.memoryRefusal(refusal(400, { detail: { memory_fit: { reason: 3 } } }))).toBeNull();
+    expect(api.memoryRefusal(refusal(400, null))).toBeNull();
+  });
+
+  it("is null for any status but 400, and for what is not an API error", () => {
+    expect(api.memoryRefusal(refusal(409, { detail: { memory_fit: { reason: "x" } } }))).toBeNull();
+    expect(api.memoryRefusal(new Error("x"))).toBeNull();
+    expect(api.memoryRefusal(undefined)).toBeNull();
   });
 });

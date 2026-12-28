@@ -15,6 +15,8 @@ true when the pre-flight moved onto the agent.
 And one was rewritten in the fixture itself: a model the control node holds and
 a worker lacks used to read "must be copied first" with a ``POST …/sync`` to
 make before deploying. The deploy makes that copy now, and the check says so.
+The hints name the page to go to, never an API route, and were rewritten in the
+fixture with that change.
 """
 
 from __future__ import annotations

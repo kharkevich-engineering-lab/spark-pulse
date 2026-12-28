@@ -142,6 +142,7 @@ class TestDispatchRouting:
 
         assert native.call_args.kwargs["nodes"] == ["a", "b"]
 
+    @pytest.mark.usefixtures("runs_take_no_memory")
     def test_the_listing_is_oldest_first(self, env):
         first = dispatch.create_deployment("qwen3-8b", "one", {})
         second = dispatch.create_deployment("qwen3-8b", "two", {})

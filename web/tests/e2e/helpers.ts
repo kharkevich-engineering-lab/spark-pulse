@@ -213,3 +213,37 @@ export async function backToRuns(page: Page): Promise<void> {
   await page.getByRole("main").getByRole("link", { name: "Runs", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Runs", exact: true })).toBeVisible();
 }
+
+/** Open a recipe's page (`/recipes/<id>`) and wait for its name.
+ *
+ * A recipe has a page of its own: the node choice, the preview and the Deploy
+ * button are on it from the start, and the rarer options are under "More
+ * options" (`openMoreOptions`).
+ */
+export async function openRecipe(page: Page, id: string, name: string): Promise<void> {
+  await gotoPage(page, `/recipes/${id}`);
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  await expect(page.getByTestId("deploy-start")).toBeVisible();
+}
+
+/** Open the fold under the node choice: engine, model, port, extra args. */
+export async function openMoreOptions(page: Page): Promise<void> {
+  const fold = page.getByRole("button", { name: "More options" });
+  if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
+}
+
+/** Press Deploy and wait for the run's page, which is where a deploy goes. */
+export async function deployFromRecipe(page: Page): Promise<void> {
+  await expect(page.getByTestId("deploy-start")).toBeEnabled();
+  await page.getByTestId("deploy-start").click();
+  await expect(page).toHaveURL(/\/jobs\/[^/]+$/);
+}
+
+/** The plan's command and container, which sit under a fold of their own. */
+export async function openPlanCommand(page: Page): Promise<Locator> {
+  const plan = page.getByTestId("deploy-plan");
+  await expect(plan).toBeVisible();
+  const fold = plan.getByRole("button", { name: "Command and container" });
+  if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
+  return plan.locator("pre").first();
+}

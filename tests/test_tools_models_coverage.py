@@ -1395,3 +1395,26 @@ class TestTwoStartsAtOnce:
         assert (
             len([j for j in models.list_downloads() if j["model"] == "org/raced"]) == 1
         )
+
+
+def test_a_picture_models_shape_is_read_from_its_text_config(tmp_path):
+    (tmp_path / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "qwen3_vl",
+                "vision_config": {"num_attention_heads": 16},
+                "text_config": {
+                    "num_attention_heads": 64,
+                    "num_key_value_heads": 8,
+                    "num_hidden_layers": 60,
+                    "torch_dtype": "bfloat16",
+                },
+            }
+        )
+    )
+    summary = models_tool._config_summary(tmp_path)
+    assert summary["num_attention_heads"] == 64
+    assert summary["num_key_value_heads"] == 8
+    assert summary["num_hidden_layers"] == 60
+    assert summary["torch_dtype"] == "bfloat16"
+    assert summary["head_dim"] is None

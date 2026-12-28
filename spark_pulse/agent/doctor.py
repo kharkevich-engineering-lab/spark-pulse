@@ -987,8 +987,8 @@ def _explain_outdated(
             "reads, so most of this report is unknown",
             channel="agent",
             verdict=FIXABLE,
-            remedy=f"update the agent on {name} (Update agent on the node page, or "
-            f"POST /api/nodes/{node_id}/update); it keeps its identity",
+            remedy=f"update the agent on {name} (Update agent on the node's "
+            "page); it keeps its identity",
         ),
     )
 

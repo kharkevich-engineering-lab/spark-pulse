@@ -9,7 +9,7 @@
  */
 
 import { createContext, useContext, useState } from "react";
-import { ChevronDown, Lock, Undo2 } from "lucide-react";
+import { Lock } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import {
   differsFromDefault,
@@ -18,14 +18,17 @@ import {
   getAt,
   type NumberRow,
   type RowDef,
+  type MachineNeed,
   type SectionId,
+  rowApplies,
   rowsOf,
+  someMachineCannot,
   SECTION_APPLIES,
 } from "@/lib/settingsModel";
 import { NODE_TUNING_IDS, type ClusterNode, type Settings } from "@/lib/types";
-import { IconButton, matchesQuery } from "@/ui";
+import { matchesQuery } from "@/ui";
+import Fold from "@/ui/Fold";
 import { SettingRow } from "@/components/SettingsSection";
-import { cn } from "@/lib/utils";
 
 export interface SettingsFormValue {
   form: Record<string, unknown>;
@@ -63,6 +66,18 @@ export function envVarOf(settings: Settings, row: RowDef): string {
     if (found) return found;
   }
   return "";
+}
+
+/** Which machines an option is for, said only where some of them cannot use it. */
+export function MachineTag({ need }: { need: MachineNeed | undefined }) {
+  const { t } = useI18n();
+  const { settings } = useSettingsForm();
+  if (!need || !someMachineCannot(need, settings.environment?.machines)) return null;
+  return (
+    <span className="ml-2 inline-block rounded-full border border-line px-2 text-[12px] font-normal leading-[18px] text-muted">
+      {t(`settingsForm.machines.${need}`)}
+    </span>
+  );
 }
 
 /** A value as a person reads it, in its unit. */
@@ -103,9 +118,6 @@ function defaultText(row: RowDef, settings: Settings, format: (row: RowDef, valu
     const d = settings.defaults;
     return d ? `${d.default_port_range_start}–${d.default_port_range_end}` : null;
   }
-  if (row.id === "registry_host") {
-    return t("settingsForm.registryDefault", { host: settings.environment?.image_registry?.host_default ?? "control" });
-  }
   if (row.id === "node_cleanup") return t("common.none");
   if (row.paths.length === 0) return null;
   return format(row, getAt(settings.defaults, row.paths[0]));
@@ -119,9 +131,11 @@ export interface SettingRowViewProps {
   end?: boolean;
   /** Extra line under the help, for what only this row has to say. */
   note?: React.ReactNode;
+  /** The section's heading already says which machines it is for. */
+  untagged?: boolean;
 }
 
-export function SettingRowView({ row, children, end, note }: SettingRowViewProps) {
+export function SettingRowView({ row, children, end, note, untagged }: SettingRowViewProps) {
   const { t } = useI18n();
   const { form, settings, errors, reset, query } = useSettingsForm();
   const format = useFormatValue();
@@ -132,9 +146,10 @@ export function SettingRowView({ row, children, end, note }: SettingRowViewProps
 
   const meta = [
     defaultLabel !== null ? t("settingsForm.default", { value: defaultLabel }) : null,
+    // Applying at once is what a save is expected to do, so only a wait is said.
     // A section that says it once in its heading does not repeat it on every
     // row, unless the row is shown out of its section by a search.
-    row.applies && !envVar && (query || row.applies !== SECTION_APPLIES[row.section])
+    row.applies && row.applies !== "now" && !envVar && (query || row.applies !== SECTION_APPLIES[row.section])
       ? t(`settingsForm.applies.${row.applies}`)
       : null,
   ].filter(Boolean);
@@ -149,41 +164,53 @@ export function SettingRowView({ row, children, end, note }: SettingRowViewProps
           <span>{t("settingsForm.fixedBy", { variable: envVar })}</span>
         </span>
       )}
-      {meta.length > 0 && <span className="mt-1 block text-[12px]">{meta.join(" · ")}</span>}
+      {(meta.length > 0 || changed) && (
+        <span className="mt-1 block text-[12px]">
+          {meta.join(" · ")}
+          {changed && (
+            <>
+              {meta.length > 0 && " · "}
+              <button
+                type="button"
+                aria-label={t("settingsForm.resetRow", { name })}
+                onClick={() => reset(row)}
+                className="font-medium text-blue2 hover:underline"
+              >
+                {t("settingsForm.reset")}
+              </button>
+            </>
+          )}
+        </span>
+      )}
     </>
   );
 
   return (
     <div data-row={row.id}>
       <SettingRow
-        label={name}
+        label={
+          <>
+            {name}
+            {!untagged && <MachineTag need={row.machines} />}
+          </>
+        }
         hint={hint}
         error={errors[row.id]}
         end={end}
+        tall={row.kind === "lines"}
       >
-        {(control) => (
-          <div className={cn("flex items-start gap-2", end && "min-[760px]:justify-end")}>
-            <div className="min-w-0 flex-1">
-              {typeof children === "function" ? children({ ...control, disabled: Boolean(envVar) }) : children}
-            </div>
-            {changed && (
-              <IconButton
-                size="sm"
-                icon={Undo2}
-                label={t("settingsForm.resetRow", { name })}
-                onClick={() => reset(row)}
-                className="mt-0.5 shrink-0"
-              />
-            )}
-          </div>
-        )}
+        {(control) =>
+          typeof children === "function" ? children({ ...control, disabled: Boolean(envVar) }) : children
+        }
       </SettingRow>
     </div>
   );
 }
 
-/** Whether a row shows for the search: its name, its help or its keywords. */
-export function rowMatches(row: RowDef, query: string, t: (key: string) => string): boolean {
+/** Whether a row shows: some machine can use it, and the search finds it by its
+ *  name, its help or its keywords. */
+export function rowMatches(row: RowDef, query: string, t: (key: string) => string, settings: Settings): boolean {
+  if (!rowApplies(row, settings)) return false;
   if (!query) return true;
   // The clean-ups are found by their own names, which are not the group's.
   const items = row.id === "node_cleanup" ? NODE_TUNING_IDS.map((id) => `${t(`nodeCleanup.items.${id}.name`)} ${t(`nodeCleanup.items.${id}.help`)}`).join(" ") : "";
@@ -193,8 +220,8 @@ export function rowMatches(row: RowDef, query: string, t: (key: string) => strin
 /** The rows of a section's fold that the search keeps. */
 export function useVisibleRows(section: SectionId, advanced: boolean): RowDef[] {
   const { t } = useI18n();
-  const { query } = useSettingsForm();
-  return rowsOf(section, advanced).filter((r) => rowMatches(r, query, t));
+  const { query, settings } = useSettingsForm();
+  return rowsOf(section, advanced).filter((r) => rowMatches(r, query, t, settings));
 }
 
 /** The fold under a section: the settings most installs never touch. It opens
@@ -212,31 +239,16 @@ export function AdvancedFold({ section, children }: { section: SectionId; childr
   const shown = open || searching || refused;
   const changed = rowsOf(section, true).filter((r) => differsFromDefault(form, r, settings.defaults)).length;
   return (
-    <div>
-      <button
-        type="button"
-        aria-expanded={shown}
-        aria-controls={`advanced-${section}`}
-        onClick={() => setOpen((v) => !v)}
-        disabled={searching || refused}
-        className="flex w-full items-center justify-between gap-3 text-left text-[13.5px] font-medium text-muted transition-colors hover:text-text disabled:cursor-default disabled:hover:text-muted"
-      >
-        <span>
-          {t("settingsForm.advanced")}
-          {changed > 0 && (
-            <span className="ml-2 rounded-full bg-blue/15 px-2 py-0.5 text-[12px] font-normal text-text">
-              {plural("settingsForm.advancedChanged", changed)}
-            </span>
-          )}
-        </span>
-        <ChevronDown size={15} aria-hidden="true" className={cn("shrink-0 transition-transform", shown && "rotate-180")} />
-      </button>
-      {shown && (
-        <div id={`advanced-${section}`} className="mt-3 space-y-0 [&>*]:py-3.5 [&>*+*]:border-t [&>*+*]:border-line [&>*:first-child]:border-t [&>*:first-child]:border-line">
-          {children}
-        </div>
-      )}
-    </div>
+    <Fold
+      id={`advanced-${section}`}
+      open={shown}
+      onToggle={() => setOpen((v) => !v)}
+      disabled={searching || refused}
+      title={t("settingsForm.advanced")}
+      note={changed > 0 && plural("settingsForm.advancedChanged", changed)}
+    >
+      <div className="[&>*]:py-3.5 [&>*+*]:border-t [&>*+*]:border-line [&>*:last-child]:pb-0">{children}</div>
+    </Fold>
   );
 }
 
@@ -261,7 +273,7 @@ export function FactView({
   return (
     <div
       data-row={id}
-      className="grid grid-cols-1 gap-x-8 gap-y-1.5 min-[760px]:grid-cols-[minmax(0,45fr)_minmax(0,55fr)] min-[760px]:items-start"
+      className="grid grid-cols-1 gap-x-8 gap-y-1.5 min-[760px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] min-[760px]:items-start"
     >
       <div className="min-w-0">
         <p className="text-[13.5px] font-medium">{t(`settingsForm.rows.${id}.name`)}</p>

@@ -109,6 +109,7 @@ class ModelShape:
     weight_bytes: int | None = None
     num_layers: int | None = None
     num_kv_heads: int | None = None
+    num_heads: int | None = None
     head_dim: int | None = None
     #: The dtype the KV cache is held in. Absent means the weights' dtype.
     kv_dtype: str | None = None
@@ -151,9 +152,16 @@ class VramEstimate:
     #: What the node said it had free. None when nothing could say.
     available_bytes: int | None = None
     layout: str = KV_LAYOUT_UNKNOWN
+    #: How many ranks share the weights and the cache.
+    ranks: int = 1
     #: Why a figure is missing, in the operator's words. Never empty when
     #: something is None.
     unknowns: list[str] = field(default_factory=list)
+
+    @property
+    def kv_share_bytes(self) -> int | None:
+        """One rank's part of the cache: the figure ``total_bytes`` holds."""
+        return None if self.kv_bytes is None else self.kv_bytes // self.ranks
 
     @property
     def known(self) -> bool:
@@ -243,6 +251,7 @@ def shape_from_config(
         weight_bytes=weight_bytes,
         num_layers=layers,
         num_kv_heads=kv_heads,
+        num_heads=heads,
         head_dim=head_dim,
         kv_dtype=config.get("kv_dtype") or config.get("torch_dtype"),
         kv_lora_rank=kv_lora_rank,
@@ -327,8 +336,42 @@ def estimate(
         total_bytes=total,
         available_bytes=available_bytes,
         layout=shape.layout,
+        ranks=ranks,
         unknowns=unknowns,
     )
+
+
+def splits(shape: ModelShape, tensor_parallel: int) -> bool | None:
+    """Whether ``tensor_parallel`` ranks can share the model's attention.
+
+    vLLM and SGLang give every rank the same number of attention heads, and
+    each its own key/value heads (or whole groups of ranks one each); any other
+    split stops the engine while it loads. ``None`` when the config does not
+    say how many heads there are.
+    """
+    if tensor_parallel <= 1:
+        return True
+    if not shape.num_heads:
+        return None
+    if shape.num_heads % tensor_parallel:
+        return False
+    kv = shape.num_kv_heads
+    if shape.layout == KV_LAYOUT_MLA or not kv:
+        return True
+    larger, smaller = max(kv, tensor_parallel), min(kv, tensor_parallel)
+    return larger % smaller == 0
+
+
+def shape_for_nodes(shape: ModelShape, nodes: int) -> tuple[int, int] | None:
+    """``(tensor_parallel, pipeline_parallel)`` that fills ``nodes`` one-GPU
+    nodes and splits this model: the widest tensor split there is."""
+    for tensor in range(nodes, 0, -1):
+        if nodes % tensor or not splits(shape, tensor):
+            continue
+        pipeline = nodes // tensor
+        if shape.num_layers is None or pipeline <= shape.num_layers:
+            return tensor, pipeline
+    return None
 
 
 def min_fraction(need_bytes: int | None, total_bytes: int | None) -> float | None:

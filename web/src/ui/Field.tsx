@@ -14,13 +14,14 @@
  */
 
 import { useId } from "react";
+import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ErrorLine } from "./ErrorLine";
 
 /** Shared by input, select and textarea: `10px 12px`, 14px, on `--bg` so the
  *  control is darker than the surface it sits on. */
 const CONTROL =
-  "w-full px-3 py-2.5 text-[14px] rounded-sm bg-bg border border-line text-text " +
+  "w-full text-[14px] rounded-sm bg-bg border border-line text-text " +
   "placeholder:text-muted transition-colors duration-200 " +
   "focus:border-blue focus:outline-none " +
   "aria-[invalid]:border-bad disabled:opacity-[0.55] disabled:cursor-not-allowed";
@@ -35,18 +36,68 @@ export type InputProps = React.InputHTMLAttributes<HTMLInputElement> & {
  * their content, a native `<select>` came out 3px shorter than an input beside
  * it, and a button 2px taller — the row's labels and bottoms visibly stepped. */
 const SINGLE_LINE = "h-9";
+const PADDED = "px-3 py-2.5";
 
 export function Input({ className, mono, ...rest }: InputProps) {
-  return <input className={cn(CONTROL, SINGLE_LINE, mono && "font-mono text-[13px]", className)} {...rest} />;
+  return <input className={cn(CONTROL, PADDED, SINGLE_LINE, mono && "font-mono text-[13px]", className)} {...rest} />;
 }
 
 export type SelectProps = React.SelectHTMLAttributes<HTMLSelectElement>;
 
+/** The browser's own arrow is drawn differently by each one and sits against the
+ *  edge, so `chevron` (index.css) draws it: one arrow, in the theme's colour. */
 export function Select({ className, children, ...rest }: SelectProps) {
   return (
-    <select className={cn(CONTROL, SINGLE_LINE, className)} {...rest}>
+    <select className={cn(CONTROL, SINGLE_LINE, "chevron truncate py-0 pl-3 pr-9", className)} {...rest}>
       {children}
     </select>
+  );
+}
+
+export interface SegmentedProps<T extends string> {
+  options: readonly { id: T; label: string; icon?: LucideIcon }[];
+  value: T;
+  onChange: (next: T) => void;
+  /** Names the group. */
+  label: string;
+  disabled?: boolean;
+  "aria-describedby"?: string;
+}
+
+/** One of two to four short choices, all in sight. More of them, or longer
+ *  ones, are a `Select`. Real radio buttons, so the arrow keys work. */
+export function Segmented<T extends string>({ options, value, onChange, label, disabled, ...rest }: SegmentedProps<T>) {
+  const name = useId();
+  return (
+    <div
+      role="radiogroup"
+      aria-label={label}
+      className={cn("flex h-9 w-full items-stretch gap-0.5 rounded-sm border border-line bg-bg2 p-[3px]", disabled && "opacity-[0.55]")}
+      {...rest}
+    >
+      {options.map(({ id, label: text, icon: Icon }) => (
+        <label
+          key={id}
+          className={cn(
+            "relative flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-[4px] px-2 text-[13px] font-medium transition-colors duration-150",
+            "has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-blue",
+            disabled ? "cursor-not-allowed" : "cursor-pointer",
+            value === id ? "bg-blue/10 text-text shadow-[0_0_0_1px_var(--line-strong)]" : "text-muted hover:text-text",
+          )}
+        >
+          <input
+            type="radio"
+            name={name}
+            checked={value === id}
+            disabled={disabled}
+            onChange={() => onChange(id)}
+            className="absolute inset-0 cursor-[inherit] opacity-0"
+          />
+          {Icon && <Icon size={14} aria-hidden="true" className="shrink-0" />}
+          <span className="truncate">{text}</span>
+        </label>
+      ))}
+    </div>
   );
 }
 
@@ -57,7 +108,7 @@ export type TextareaProps = React.TextareaHTMLAttributes<HTMLTextAreaElement> & 
 export function Textarea({ className, mono, ...rest }: TextareaProps) {
   return (
     <textarea
-      className={cn(CONTROL, "resize-y", mono && "font-mono text-[13px]", className)}
+      className={cn(CONTROL, PADDED, "resize-y", mono && "font-mono text-[13px]", className)}
       {...rest}
     />
   );

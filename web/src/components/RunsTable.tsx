@@ -15,7 +15,7 @@ import { isLiveRun } from "@/hooks/useDeployments";
 import { Square, Trash2, X } from "lucide-react";
 import ServesChip from "./ServesChip";
 import { benchmarkReading, placement, secondsBetween } from "./RunRow";
-import type { BenchmarkResult, Deployment } from "@/lib/types";
+import type { BenchmarkResult, ClusterNode, Deployment } from "@/lib/types";
 import type { PullProgress } from "@/lib/operations";
 
 type T = ReturnType<typeof useT>;
@@ -55,12 +55,14 @@ export const runPath = (id: string) => `/jobs/${encodeURIComponent(id)}`;
 
 export interface RunsTableProps {
   runs: Deployment[];
+  /** The registry, which names the machines the runs are on. */
+  nodes?: ClusterNode[] | null;
   onTeardown: (run: Deployment) => void;
   benchmarks: Map<string, BenchmarkResult>;
   pulls: Map<string, PullProgress>;
 }
 
-export function RunsTable({ runs, onTeardown, benchmarks, pulls }: RunsTableProps) {
+export function RunsTable({ runs, nodes, onTeardown, benchmarks, pulls }: RunsTableProps) {
   const t = useT();
   const navigate = useNavigate();
   // A column no row has a value for is a column of dashes: finished runs were
@@ -73,7 +75,7 @@ export function RunsTable({ runs, onTeardown, benchmarks, pulls }: RunsTableProp
     phase: (run) => run.status,
     engine: (run) => run.engine ?? null,
     model: (run) => run.model || null,
-    nodes: (run) => placement(run, t("runs.thisNode")),
+    nodes: (run) => placement(run, t("runs.thisNode"), nodes),
     port: (run) => run.port ?? null,
     throughput: (run) => {
       const shown = parseFloat(throughputOf(benchmarks.get(run.id), t));
@@ -120,7 +122,7 @@ export function RunsTable({ runs, onTeardown, benchmarks, pulls }: RunsTableProp
                 onClick={() => navigate(runPath(run.id))}
                 className="cursor-pointer border-b border-line last:border-b-0 transition-colors hover:bg-[color-mix(in_srgb,var(--text)_4%,transparent)]"
               >
-                <td className="max-w-[260px] px-3 py-2">
+                <td className="max-w-[260px] py-2 pl-4 pr-3">
                   <Link
                     to={runPath(run.id)}
                     onClick={(e) => e.stopPropagation()}
@@ -147,7 +149,7 @@ export function RunsTable({ runs, onTeardown, benchmarks, pulls }: RunsTableProp
                 <td className="max-w-[240px] truncate px-3 py-2 text-muted" title={run.model || undefined}>
                   {run.model || "—"} <ServesChip serves={run.serves} />
                 </td>
-                <td className="whitespace-nowrap px-3 py-2 text-muted">{placement(run, t("runs.thisNode"))}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-muted">{placement(run, t("runs.thisNode"), nodes)}</td>
                 <td className="whitespace-nowrap px-3 py-2 font-mono tabular-nums">{run.port ? `:${run.port}` : "—"}</td>
                 {showThroughput && (
                   <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums">

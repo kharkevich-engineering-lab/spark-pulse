@@ -168,7 +168,7 @@ def test_it_refuses_when_every_readable_node_is_refused_and_another_is_unread():
         node_choice.choose(candidates)
     text = str(caught.value)
     assert "c (could not be read" in text
-    assert "a (" in text and "b (" in text
+    assert "a is " in text and "b is " in text and "short" in text
 
 
 def test_with_no_readable_node_the_first_by_the_rule_is_used_with_a_warning():
