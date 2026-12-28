@@ -331,10 +331,12 @@ class TestTheMemoryBlock:
     def test_it_is_off_by_default(self, client):
         body = client.get("/api/settings").json()
 
-        # Everything that changes a node is off; the launch's memory check,
+        # Everything that changes a node is off but the tidy of a busy node with
+        # no unbroken block; the launch's memory check,
         # which only reads (and drops the page cache when short), is on.
         assert body["memory"] == {
             "compact_before_launch": False,
+            "compact_beside_runs": True,
             "check_before_launch": True,
             "launch_wait_seconds": 90,
             "lazy_nccl_communicators": False,
@@ -393,6 +395,7 @@ class TestTheMemoryBlock:
 
         assert body["memory"] == {
             "compact_before_launch": True,
+            "compact_beside_runs": True,
             "check_before_launch": True,
             "launch_wait_seconds": 90,
             "lazy_nccl_communicators": True,

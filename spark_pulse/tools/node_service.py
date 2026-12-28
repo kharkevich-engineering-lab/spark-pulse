@@ -548,7 +548,12 @@ class NodeService(Protocol):
         """Empty the engine caches on the node."""
         ...
 
-    def compact_memory(self, drop_caches: bool = True, compact: bool = True) -> Any:
+    def compact_memory(
+        self,
+        drop_caches: bool = True,
+        compact: bool = True,
+        timeout: float | None = None,
+    ) -> Any:
         """Drop caches and (unless ``compact`` is false) compact free memory."""
         ...
 

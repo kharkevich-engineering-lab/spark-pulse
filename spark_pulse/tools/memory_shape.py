@@ -137,6 +137,50 @@ def summarize_zone(
     return max(readings, key=lambda r: (r["no_unbroken_block"], r["normal_free_bytes"]))
 
 
+def unbroken_of(page_size: int, free_blocks: Iterable[int]) -> dict[str, Any] | None:
+    """Free memory, and how much of it is in blocks of 1 MiB or more.
+
+    Summed over every zone, as the agent reports ``BuddyInfo``: the figure a
+    tidy's before and after are given in. ``None`` without a reading.
+    """
+    counts = [int(c) for c in free_blocks]
+    if page_size <= 0 or not counts:
+        return None
+    reading = _zone(page_size, counts, MIN_FREE_BYTES)
+    return {
+        "free_bytes": reading["normal_free_bytes"],
+        "unbroken_bytes": reading["normal_unbroken_bytes"],
+        "unbroken_percent": reading["normal_unbroken_percent"],
+        "largest_block_bytes": reading["normal_largest_block_bytes"],
+    }
+
+
+def fold(text: str, page_size: int) -> str:
+    """``/proc/buddyinfo`` as compaction leaves it: every block under 2 MiB
+    folded into the top order of its own zone. The simulated node's tidy."""
+    out = []
+    for line in text.splitlines():
+        head, sep, rest = line.partition("zone")
+        fields = rest.split()
+        if not sep or len(fields) < 2:
+            out.append(line)
+            continue
+        try:
+            counts = [int(f) for f in fields[1:]]
+        except ValueError:
+            out.append(line)
+            continue
+        small = 0
+        for order, count in enumerate(counts):
+            if (page_size << order) < HUGE_BLOCK_BYTES:
+                small += count * (page_size << order)
+                counts[order] = 0
+        top = len(counts) - 1
+        counts[top] += small // (page_size << top)
+        out.append(f"{head}zone {fields[0]:>8} " + " ".join(f"{c:>6}" for c in counts))
+    return "\n".join(out) + "\n"
+
+
 def summarize(page_size: int, free_blocks: Iterable[int]) -> dict[str, Any] | None:
     """The reading: free bytes, how much of it is contiguous, the largest block.
 
@@ -183,4 +227,6 @@ __all__ = [
     "parse_zone",
     "summarize",
     "summarize_zone",
+    "unbroken_of",
+    "fold",
 ]

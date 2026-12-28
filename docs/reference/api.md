@@ -237,6 +237,7 @@ Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The 
 | `POST` | `/api/nodes/{node_id}/gpu-wired-limit` | Set how much of a Mac's memory its GPU may keep (`iogpu.wired_limit_mb`). | `set_gpu_wired_limit` |
 | `GET` | `/api/nodes/{node_id}/gpu-clock-limit` | The graphics clock limit a node's helper holds, and what it can be set to. | `get_gpu_clock_limit` |
 | `POST` | `/api/nodes/{node_id}/gpu-clock-limit` | Limit a GB10's graphics clock, or take the limit away with 0. | `set_gpu_clock_limit` |
+| `POST` | `/api/nodes/{node_id}/memory/tidy` | Drop the page cache and compact free memory on one node, now. | `tidy_node_memory` |
 | `POST` | `/api/nodes/{node_id}/helper/install` | Install or reinstall the privileged helper on a node over SSH. |  |
 | `POST` | `/api/nodes/{node_id}/update` | Update a node's agent over its own stream — no SSH. | `update_node_agent` |
 | `POST` | `/api/nodes/{node_id}/outbound-probe` | Check now whether the node reaches the Hugging Face Hub and its registries. | `probe_node_outbound` |

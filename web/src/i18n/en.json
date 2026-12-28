@@ -2372,6 +2372,10 @@
         "name": "Longest wait for memory",
         "help": "How long a start waits for memory before it fails. 0 checks once."
       },
+      "compact_beside": {
+        "name": "Tidy a busy node whose memory has no unbroken block",
+        "help": "A node another run is on, whose free memory is practically all in pieces under 1 MiB, may not start an engine at all. Just before the first rank starts, its cache is dropped and its memory compacted once. The running model may pause briefly, and builds and model loads on the node read from disk again for a while. A node that is only fragmented is left alone."
+      },
       "compact": {
         "name": "Compact memory before a start",
         "help": "Drops caches and compacts memory on each idle node first. The helper does it when it is installed on the node; otherwise it needs the agent's sudo rule."

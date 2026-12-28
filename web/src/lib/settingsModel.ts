@@ -113,6 +113,7 @@ export const ROWS: readonly RowDef[] = [
   { id: "retention", section: "runs", kind: "number", paths: [at("job_retention_days")], unit: "days", min: 0, max: 365, applies: "nextCleanup", keywords: "history keep retention" },
   { id: "memory_check", section: "runs", kind: "toggle", paths: [at("memory", "check_before_launch")], fallback: true, applies: "nextRun" },
   { id: "launch_wait", section: "runs", kind: "number", paths: [at("memory", "launch_wait_seconds")], unit: "seconds", min: 0, max: 3600, applies: "nextRun" },
+  { id: "compact_beside", section: "runs", kind: "toggle", paths: [at("memory", "compact_beside_runs")], fallback: true, applies: "nextRun", keywords: "drop caches unbroken" },
   { id: "compact", section: "runs", kind: "toggle", paths: [at("memory", "compact_before_launch")], fallback: false, applies: "nextRun", keywords: "drop caches" },
   {
     id: "mod_policy",

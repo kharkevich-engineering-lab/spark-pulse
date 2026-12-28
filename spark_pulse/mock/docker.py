@@ -913,7 +913,12 @@ class MockDockerService(DockerService):
         )
         return processes
 
-    def compact_memory(self, drop_caches: bool = True, compact: bool = True) -> Any:
+    def compact_memory(
+        self,
+        drop_caches: bool = True,
+        compact: bool = True,
+        timeout: float | None = None,
+    ) -> Any:
         """Compact this simulated node's free memory.
 
         ``before`` is the profile's buddyinfo; ``after`` folds every block
@@ -952,17 +957,14 @@ class MockDockerService(DockerService):
         page = profile.page_size_bytes
         result.before.page_size_bytes = page
         result.before.free_blocks.extend(counts)
-        folded = list(counts)
-        top = len(folded) - 1
-        small_bytes = 0
-        for order, count in enumerate(folded):
-            if (page << order) < memory_shape.HUGE_BLOCK_BYTES:
-                small_bytes += count * (page << order)
-                folded[order] = 0
-        if top >= 0:
-            folded[top] += small_bytes // (page << top)
+        # What compaction leaves is what the node reads from now on: its
+        # shape, the pre-flight's finding and the node page all improve.
+        import dataclasses
+
+        tidied = memory_shape.fold(profile.buddyinfo, page)
+        profiles.use(self.address, dataclasses.replace(profile, buddyinfo=tidied))
         result.after.page_size_bytes = page
-        result.after.free_blocks.extend(folded)
+        result.after.free_blocks.extend(memory_shape.parse_buddyinfo(tidied))
         return result
 
     def _purge(self, drop_caches: bool) -> Any:

@@ -194,16 +194,27 @@ def compact_nodes(
     plan_obj: state.DeployPlan,
     busy: set[str],
     labels: Callable[[str], str],
+    before: bool = True,
+    beside: bool = False,
+    read_shape: Callable[[Any], dict[str, Any] | None] | None = None,
 ) -> list[dict[str, Any]]:
-    """Compact every distinct node of the run that nothing else is using.
+    """Compact every distinct node of the run that may be compacted.
 
     ``busy`` is the set of node keys (``placement._node_key``) other runs
-    occupy; ``labels`` names a node for the event. Returns one dict per node
-    (``node`` and a ``status`` of ``compacted``, ``failed`` or ``skipped``) so
-    a caller or a test can read what happened. Publishes an event per node and
+    occupy; ``labels`` names a node for the event. ``before`` is
+    ``memory.compact_before_launch``: a node nothing else is on is compacted.
+    ``beside`` is ``memory.compact_beside_runs``: a node another run is on is
+    compacted too, once, but only when its memory read *now* has practically no
+    unbroken block (``no_unbroken_block``), where an engine may not start at
+    all; a node that is merely fragmented, and one whose shape cannot be read,
+    is left alone. Returns one dict per node (``node`` and a ``status`` of
+    ``compacted``, ``failed`` or ``skipped``). Publishes an event per node and
     raises nothing from asking a node.
     """
+    from spark_pulse.tools import memory_tidy
+
     dep_id = plan_obj.deployment_id
+    read = read_shape or memory_tidy.read_shape
     addresses: list[str] = []
     for rank_plan in plan_obj.rank_plans:
         if rank_plan.node not in addresses:
@@ -211,9 +222,27 @@ def compact_nodes(
 
     outcomes: list[dict[str, Any]] = []
     ask: list[str] = []
+    reasons: dict[str, str] = {}
     for address in addresses:
-        if placement._node_key(address) in busy:
-            label = labels(address)
+        label = labels(address)
+        occupied = placement._node_key(address) in busy
+        if not occupied:
+            if before:
+                ask.append(address)
+            continue
+        if beside:
+            try:
+                shape = read(services(address))
+            except Exception:  # noqa: BLE001 - unread is not broken
+                shape = None
+            if shape and shape.get("no_unbroken_block"):
+                ask.append(address)
+                reasons[address] = (
+                    "another run is on this node and its free memory has no "
+                    "block of 1 MiB or more, so an engine may not start there"
+                )
+                continue
+        if before:
             state.publish_event(
                 EventType.DEPLOYMENT_MEMORY_COMPACTED,
                 dep_id,
@@ -221,8 +250,6 @@ def compact_nodes(
                 {"node": label, "compacted": False, "skipped": True},
             )
             outcomes.append({"node": address, "status": "skipped"})
-        else:
-            ask.append(address)
 
     def _one(address: str) -> tuple[str, Any, BaseException | None]:
         try:
@@ -236,6 +263,7 @@ def compact_nodes(
         answers = list(pool.map(_one, ask))
     for address, result, exc in answers:
         label = labels(address)
+        why = reasons.get(address)
         if exc is not None:
             logger.warning("could not compact memory on %s: %s", label, exc)
             reason = _failure_reason(exc)
@@ -248,6 +276,9 @@ def compact_nodes(
             outcomes.append({"node": address, "status": "failed"})
             continue
         message, meta = describe(label, result)
+        if why:
+            message = f"{message}; tidied beside another run because {why}"
+            meta = {**meta, "beside_runs": True, "reason": "no_unbroken_block"}
         state.publish_event(
             EventType.DEPLOYMENT_MEMORY_COMPACTED, dep_id, message, meta
         )
@@ -266,6 +297,8 @@ def run(services: Callable[[str], Any], plan_obj: state.DeployPlan) -> None:
     Wrapped whole so that nothing it does — reading the records, naming a node
     — can fail a launch.
     """
+    from spark_pulse.config import config
+
     try:
         busy = placement.occupied_by_others(plan_obj.deployment_id)
         names, control = placement._node_labels()
@@ -273,6 +306,13 @@ def run(services: Callable[[str], Any], plan_obj: state.DeployPlan) -> None:
         def label(address: str) -> str:
             return names.get(address) or address or control
 
-        compact_nodes(services, plan_obj, busy, label)
+        compact_nodes(
+            services,
+            plan_obj,
+            busy,
+            label,
+            before=config.memory_compact_before_launch,
+            beside=config.memory_compact_beside_runs,
+        )
     except Exception:  # noqa: BLE001
         logger.exception("memory compaction before %s failed", plan_obj.deployment_id)

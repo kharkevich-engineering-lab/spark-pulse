@@ -1107,6 +1107,29 @@ def set_gpu_clock_limit(
     return _gpu_clock_payload(reply, node_id)
 
 
+@router.post("/{node_id}/memory/tidy")
+def tidy_node_memory(node_id: str) -> dict[str, Any]:
+    """Drop the page cache and compact free memory on one node, now.
+
+    The agent's own ``CompactMemory``: the helper first, the sudo rule second.
+    ``{status, did, via, detail, seconds, before, after, runs}``: ``status`` is
+    ``tidied``, ``failed`` or ``not_confirmed`` (the helper took the request and
+    did not answer, so the write may have happened); ``before`` and ``after``
+    are ``{free_bytes, unbroken_bytes, unbroken_percent, largest_block_bytes}``
+    over blocks of 1 MiB or more, ``null`` when the agent gave no reading;
+    ``runs`` names the runs on the node, which feel the cache drop (builds and
+    model loads read from disk again for a while) and may pause briefly. One at
+    a time per node (409), 400 for a Mac. A failure is an answer, not an error.
+    """
+    node = _reachable_or_404(node_id)
+    try:
+        return tools.memory_tidy.tidy(node)
+    except tools.memory_tidy.TidyBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except tools.memory_tidy.TidyUnsupported as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/{node_id}/helper/install")
 async def install_node_helper(
     node_id: str, request: Request, body: dict[str, Any] = Body(...)

@@ -1775,6 +1775,24 @@ TOOLS: list[Tool] = [
         idempotent=True,
     ),
     Tool(
+        "tidy_node_memory",
+        "Tidy a node's memory",
+        "Drop the page cache and compact free memory on one node, so an "
+        "engine can get a block of memory the GPU driver can use. Takes about "
+        "two seconds through the helper. Answers what was done and by which "
+        "path, the memory before and after, and the runs on the node: builds "
+        "and model loads there read from disk again for a while, and a "
+        "serving engine may pause briefly (not measured under load). "
+        "`status` is `tidied`, `failed` or `not_confirmed` (the write may "
+        "have happened). Not offered for a Mac",
+        "POST",
+        "/nodes/{node_id}/memory/tidy",
+        properties={"node_id": NODE_ID},
+        required=("node_id",),
+        body=None,
+        timeout=60,
+    ),
+    Tool(
         "list_trial_runs",
         "List the runs a setting can be measured on",
         "The chat runs serving on a node, which a before-and-after measurement "

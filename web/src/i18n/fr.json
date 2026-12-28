@@ -2372,6 +2372,10 @@
         "name": "Attente maximale de mémoire",
         "help": "Combien de temps un démarrage attend de la mémoire avant d'échouer. 0 vérifie une seule fois."
       },
+      "compact_beside": {
+        "name": "Ranger un nœud occupé dont la mémoire n'a aucun bloc entier",
+        "help": "Un nœud où tourne une autre exécution et dont la mémoire libre est presque entièrement en morceaux de moins de 1 Mo peut ne pas démarrer du tout un moteur. Juste avant le démarrage du premier rang, son cache est vidé et sa mémoire compactée une fois. Le modèle en cours peut s'interrompre brièvement, et les compilations et chargements de modèles sur le nœud relisent le disque pendant un moment. Un nœud simplement fragmenté est laissé tranquille."
+      },
       "compact": {
         "name": "Compacter la mémoire avant un démarrage",
         "help": "Vide les caches et compacte la mémoire de chaque nœud inactif d'abord. Le helper s'en charge quand il est installé sur le nœud ; sinon il faut la règle sudo de l'agent."
