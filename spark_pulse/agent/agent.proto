@@ -992,7 +992,9 @@ message MemoryGuard {
   // `off`, `warn` or `stop`: what it was told to do.
   string mode = 1;
   // `watching`, `warning` (a warn is open now), `off`, `starting`, `stalled`
-  // (the guard's thread has not ticked lately) or `unsupported` (this node has
+  // (the guard's thread has not ticked lately, or its writer has not, so that
+  // events cannot be delivered), `not_running` (this agent started no guard) or
+  // `unsupported` (this node has
   // no PSI, is a Mac, a file it reads stopped answering, or it could not
   // start), with the reason in `reason`. A state is never read as watching
   // unless it says so.
@@ -1001,6 +1003,17 @@ message MemoryGuard {
   // Whether the guard's own memory is locked, so that it still runs when the
   // node has none left. False is a guard that may be slow at the worst moment.
   bool locked = 4;
+  // Warns since the last one that was sent as an event (the rest of a half
+  // hour's are counted, not sent), and the wall time of the last warn of any
+  // kind, in milliseconds; 0 when there has been none.
+  uint32 more_warns = 5;
+  int64 last_warn_unix_ms = 6;
+  // What the guard had to drop because a ring was full: samples for the
+  // record, verdicts, events for the control plane. A count that grows is a
+  // writer that cannot keep up, and is said.
+  uint64 dropped_samples = 7;
+  uint64 dropped_verdicts = 8;
+  uint64 dropped_events = 9;
 }
 
 message FabricStats {

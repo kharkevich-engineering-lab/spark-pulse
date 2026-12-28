@@ -1345,7 +1345,6 @@ fn not_on_a_mac(what: &str) -> String {
     format!("{what} needs Linux; this node runs macOS")
 }
 
-/// What `op` does that only Linux has. Pure.
 /// Take `mode` as the memory guard's, and say what the guard is doing.
 fn set_memory_guard(mode: &str) -> DockerResult<crate::proto::MemoryGuard> {
     let guard = guard::global()
@@ -1356,6 +1355,7 @@ fn set_memory_guard(mode: &str) -> DockerResult<crate::proto::MemoryGuard> {
     Ok(guard.fact(None))
 }
 
+/// What `op` does that only Linux has. Pure.
 fn linux_only(op: &command::Op) -> Option<&'static str> {
     use command::Op;
     match op {

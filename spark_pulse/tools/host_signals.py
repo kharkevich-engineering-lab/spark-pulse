@@ -588,17 +588,28 @@ class SignalSampler:
         g = stats.memory_guard
         fact = g
         wanted = config.memory_guard
+        refusal = None
         if g.mode != wanted:
             try:
                 fact = service.set_memory_guard(wanted)
             except Exception as exc:  # noqa: BLE001 — the next sample tries again
                 logger.debug("memory guard: %s not set: %s", node_id, exc)
+                # The node's own words, shown where the mode is shown.
+                refusal = f"The node did not take the mode '{wanted}': {exc}"
+        reason = refusal or fact.reason or None
         with self._lock:
             self._guards[node_id] = {
-                "mode": fact.mode,
+                "mode": fact.mode or None,
                 "state": fact.state,
-                "reason": fact.reason or None,
+                "reason": reason,
                 "locked": bool(fact.locked),
+                "more_warns": int(fact.more_warns),
+                "last_warn_ms": int(fact.last_warn_unix_ms) or None,
+                "dropped": {
+                    "samples": int(fact.dropped_samples),
+                    "verdicts": int(fact.dropped_verdicts),
+                    "events": int(fact.dropped_events),
+                },
                 "at": now,
             }
 

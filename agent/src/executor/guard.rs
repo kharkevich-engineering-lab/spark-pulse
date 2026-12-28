@@ -651,6 +651,13 @@ impl Ring {
         Some(record)
     }
 
+    /// Records waiting.
+    fn len(&self) -> usize {
+        self.head
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.tail.load(Ordering::Relaxed))
+    }
+
     fn lock(&self) -> bool {
         lock_range(self.slots.as_ptr().cast(), self.slots.len() * 8)
     }
@@ -661,6 +668,10 @@ impl Ring {
 const SAMPLE_RING: usize = 512;
 /// Verdicts are rare and must not be crowded out by samples: their own ring.
 const VERDICT_RING: usize = 32;
+/// Places in the verdict ring that only a warn may take: when a writer that is
+/// stuck leaves the ring nearly full, it is a clear that is dropped, never the
+/// warn.
+const VERDICT_RESERVE: usize = 8;
 
 // ---- what the guard is doing ------------------------------------------------
 
@@ -675,6 +686,8 @@ const UNSUPPORTED: u8 = 4;
 struct Outbox {
     queue: VecDeque<hp::HostEvent>,
     dropped: u64,
+    /// Everything ever dropped, for the fact.
+    dropped_total: u64,
 }
 
 const OUTBOX_CAPACITY: usize = 64;
@@ -684,6 +697,7 @@ impl Outbox {
         if self.queue.len() >= OUTBOX_CAPACITY {
             self.queue.pop_front();
             self.dropped += 1;
+            self.dropped_total += 1;
         }
         self.queue.push_back(event);
     }
@@ -720,6 +734,14 @@ struct Shared {
     locked: AtomicBool,
     /// Wall seconds of the guard's last tick: a thread that stopped says so.
     heartbeat_s: AtomicU64,
+    /// Wall seconds of the writer's last turn, and whether it could not start:
+    /// a writer that is dead or stuck means events cannot be delivered.
+    writer_beat_s: AtomicU64,
+    writer_failed: AtomicBool,
+    /// Warns counted since the last one that became an event, and the wall
+    /// time of the last warn of any kind.
+    more_warns: AtomicU64,
+    last_warn_ms: AtomicU64,
     /// Why the guard could not start, written once before it is read.
     unsupported: OnceLock<String>,
     samples: Ring,
@@ -820,20 +842,28 @@ impl Guard {
             fault: AtomicU8::new(0),
             locked: AtomicBool::new(false),
             heartbeat_s: AtomicU64::new(0),
+            writer_beat_s: AtomicU64::new((wall_ms() / 1000) as u64),
+            writer_failed: AtomicBool::new(false),
+            more_warns: AtomicU64::new(0),
+            last_warn_ms: AtomicU64::new(0),
             unsupported: OnceLock::new(),
             samples: Ring::new(SAMPLE_RING),
             verdicts: Ring::new(VERDICT_RING),
             outbox: Mutex::new(Outbox {
                 queue: VecDeque::with_capacity(OUTBOX_CAPACITY),
                 dropped: 0,
+                dropped_total: 0,
             }),
             dir,
             timing,
         });
         let writer = Arc::clone(&shared);
-        let _ = std::thread::Builder::new()
+        let spawned_writer = std::thread::Builder::new()
             .name("memory-guard-writer".into())
             .spawn(move || write_loop(writer));
+        if spawned_writer.is_err() {
+            shared.writer_failed.store(true, Ordering::Release);
+        }
         let theirs = Arc::clone(&shared);
         let spawned = std::thread::Builder::new()
             .name("memory-guard".into())
@@ -903,6 +933,22 @@ impl Guard {
                 ),
             ),
             STARTING => ("starting", String::new()),
+            _ if s.writer_failed.load(Ordering::Acquire) => (
+                "stalled",
+                "events cannot be delivered: the guard's writer thread did not start".to_string(),
+            ),
+            _ if now_s.saturating_sub(s.writer_beat_s.load(Ordering::Relaxed))
+                > STALLED_AFTER_S =>
+            {
+                (
+                    "stalled",
+                    format!(
+                    "events cannot be delivered: the guard's writer thread has not run for {} s \
+                     (a disk that does not answer, or a thread that died)",
+                    now_s.saturating_sub(s.writer_beat_s.load(Ordering::Relaxed))
+                ),
+                )
+            }
             _ if beat != 0 && now_s.saturating_sub(beat) > STALLED_AFTER_S => (
                 "stalled",
                 format!(
@@ -922,6 +968,15 @@ impl Guard {
             state: state.into(),
             reason,
             locked: s.locked.load(Ordering::Relaxed),
+            more_warns: s.more_warns.load(Ordering::Relaxed) as u32,
+            last_warn_unix_ms: s.last_warn_ms.load(Ordering::Relaxed) as i64,
+            dropped_samples: s.samples.dropped.load(Ordering::Relaxed),
+            dropped_verdicts: s.verdicts.dropped.load(Ordering::Relaxed),
+            dropped_events: s
+                .outbox
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .dropped_total,
         }
     }
 
@@ -981,7 +1036,10 @@ fn hot(shared: Arc<Shared>, scope: Scope) {
         set_state(&shared, UNSUPPORTED);
         return;
     }
-    // What this thread reads and writes, and nothing else.
+    // What this thread reads and writes, and nothing else. The soft limit on
+    // locked memory is raised to what the hard limit allows, never above what
+    // is needed and never lowering either.
+    raise_memlock_soft();
     let locked = reader.lock() & shared.samples.lock() & shared.verdicts.lock() & lock_stack();
     shared.locked.store(locked, Ordering::Relaxed);
     set_state(&shared, WATCHING);
@@ -1053,12 +1111,41 @@ fn hot(shared: Arc<Shared>, scope: Scope) {
                     ClearReason::Recovered => KIND_V_CLEAR_RECOVERED,
                     ClearReason::NoPressure => KIND_V_CLEAR_QUIET,
                 };
-                shared
-                    .verdicts
-                    .push(&verdict_record(kind, t_ms, wall_ms(), &r));
+                // A clear gives way to a warn when the ring is nearly full.
+                if shared.verdicts.len() + VERDICT_RESERVE >= VERDICT_RING {
+                    shared.verdicts.dropped.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    shared
+                        .verdicts
+                        .push(&verdict_record(kind, t_ms, wall_ms(), &r));
+                }
             }
         }
     }
+}
+
+/// What the guard needs locked: its buffers, rings and stack, a little over
+/// 200 KB. A soft limit under that is raised to it when the hard limit allows;
+/// nothing is lowered, and a hard limit that is too low stays (and `locked`
+/// says so).
+const MEMLOCK_NEEDED: u64 = 1 << 20;
+
+fn raise_memlock_soft() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid out-pointer for the call.
+    if unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) } != 0 {
+        return;
+    }
+    let wanted = (MEMLOCK_NEEDED as libc::rlim_t).min(limit.rlim_max);
+    if limit.rlim_cur >= wanted {
+        return;
+    }
+    limit.rlim_cur = wanted;
+    // SAFETY: `limit` is valid; only the soft limit changes, within the hard.
+    unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) };
 }
 
 // ---- the record around a warn -----------------------------------------------
@@ -1089,6 +1176,8 @@ pub fn csv_of(rows: impl Iterator<Item = Sample>) -> String {
 /// synced, and what comes after is appended and synced every few seconds, so a
 /// node that freezes and is reset still leaves a file.
 struct Recorder {
+    /// The number the next record file gets: one more than the highest kept.
+    next_seq: u64,
     before: VecDeque<Sample>,
     last_t: Option<u64>,
     active: Option<Active>,
@@ -1105,6 +1194,7 @@ struct Active {
 impl Recorder {
     fn new(dir: PathBuf) -> Self {
         Self {
+            next_seq: record_seqs(&dir).last().map_or(1, |(seq, _)| seq + 1),
             before: VecDeque::with_capacity((RECORD_SPAN_MS / RECORD_EVERY_MS) as usize + 1),
             last_t: None,
             active: None,
@@ -1132,11 +1222,12 @@ impl Recorder {
     }
 
     /// A warn at `latest_ms`: write what led to it now, and sync it.
-    fn warned(&mut self, latest_ms: u64, wall_s: u64) -> Option<String> {
+    fn warned(&mut self, latest_ms: u64) -> Option<String> {
         if self.active.is_some() {
             return None;
         }
-        let name = format!("warn-{wall_s}.csv");
+        let name = format!("warn-{:06}.csv", self.next_seq);
+        self.next_seq += 1;
         let body = csv_of(self.before.iter().copied());
         let opened = std::fs::create_dir_all(&self.dir).and_then(|_| {
             let mut file = std::fs::OpenOptions::new()
@@ -1184,20 +1275,33 @@ impl Recorder {
     }
 }
 
-fn prune_records(dir: &Path) {
+/// The record files in `dir` and their sequence numbers, oldest first. The
+/// number is the guard's own count, never a clock.
+fn record_seqs(dir: &Path) -> Vec<(u64, String)> {
     let Ok(read) = std::fs::read_dir(dir) else {
-        return;
+        return Vec::new();
     };
-    let mut names: Vec<String> = read
+    let mut files: Vec<(u64, String)> = read
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.starts_with("warn-") && n.ends_with(".csv"))
+        .filter_map(|n| {
+            let seq = n
+                .strip_prefix("warn-")?
+                .strip_suffix(".csv")?
+                .parse()
+                .ok()?;
+            Some((seq, n))
+        })
         .collect();
-    // The name carries the wall clock in seconds, so name order is time order
-    // for as long as seconds have the same number of digits.
-    names.sort_by_key(|n| (n.len(), n.clone()));
-    while names.len() > RECORDS_KEPT {
-        let _ = std::fs::remove_file(dir.join(names.remove(0)));
+    files.sort();
+    files
+}
+
+fn prune_records(dir: &Path) {
+    let mut files = record_seqs(dir);
+    while files.len() > RECORDS_KEPT {
+        let (_, name) = files.remove(0);
+        let _ = std::fs::remove_file(dir.join(name));
     }
 }
 
@@ -1239,7 +1343,10 @@ fn event_of_json(text: &str) -> Option<hp::HostEvent> {
 /// What the writer remembers about the warns it has reported.
 #[derive(Default)]
 struct Reported {
-    last_wall_ms: Option<i64>,
+    /// The guard's own clock (milliseconds) at the last warn that became an
+    /// event, and what was available then.
+    last_t_ms: Option<u64>,
+    last_avail: u64,
     suppressed: u32,
     /// A warn was reported and not yet cleared.
     open: bool,
@@ -1264,6 +1371,9 @@ fn write_loop(shared: Arc<Shared>) {
     }
     loop {
         std::thread::sleep(WRITER_TICK);
+        shared
+            .writer_beat_s
+            .store((wall_ms() / 1000) as u64, Ordering::Relaxed);
         while let Some(r) = shared.samples.pop() {
             let s = sample_of(&r);
             latest = latest.max(s.t_ms);
@@ -1287,27 +1397,47 @@ fn handle_verdict(
     let reading = reading_of(r);
     match r[0] {
         KIND_V_WARN => {
+            let t = r[1];
+            // The evidence is always kept: a worse shortage ten minutes after
+            // a first one must leave its series too.
+            let record = recorder.warned(latest);
+            shared.last_warn_ms.store(wall as u64, Ordering::Relaxed);
+            // One event per half hour by the guard's own clock, so a clock
+            // that steps back cannot silence it, unless this one is clearly
+            // worse than the one reported.
             let due = reported
-                .last_wall_ms
-                .is_none_or(|l| wall - l >= WARN_EVENT_EVERY_MS);
-            if !due {
-                // One warn an event per half hour: the rest are counted.
+                .last_t_ms
+                .is_none_or(|l| t.saturating_sub(l) >= WARN_EVENT_EVERY_MS as u64);
+            let worse =
+                !due && reading.avail.saturating_mul(10) <= reported.last_avail.saturating_mul(9);
+            if !due && !worse {
                 reported.suppressed += 1;
+                shared
+                    .more_warns
+                    .store(u64::from(reported.suppressed), Ordering::Relaxed);
                 return;
             }
             let mut event = warn_event(&reading, wall);
+            if worse {
+                event.detail.insert(
+                    "worse_than_reported_bytes".into(),
+                    reported.last_avail.to_string(),
+                );
+            }
             if reported.suppressed > 0 {
                 event
                     .detail
                     .insert("suppressed_warns".into(), reported.suppressed.to_string());
                 reported.suppressed = 0;
             }
-            if let Some(name) = recorder.warned(latest, (wall / 1000) as u64) {
+            shared.more_warns.store(0, Ordering::Relaxed);
+            if let Some(name) = record {
                 event.detail.insert("record".into(), name);
             }
             let _ = write_atomic(&shared.dir, PENDING_FILE, event_json(&event).as_bytes());
             tracing::info!("the memory guard warned: memory is running out");
-            reported.last_wall_ms = Some(wall);
+            reported.last_t_ms = Some(t);
+            reported.last_avail = reading.avail;
             reported.open = true;
             shared
                 .outbox
@@ -1843,23 +1973,7 @@ mod tests {
         // thread still ticks, decides and hands over; it never waits for it.
         let proc = proc_dir(500_000, 40.0);
         let dir = tempfile::tempdir().unwrap();
-        let shared = Arc::new(Shared {
-            mode: AtomicU8::new(Mode::Warn as u8),
-            mode_note: Mutex::new(None),
-            state: AtomicU8::new(STARTING),
-            fault: AtomicU8::new(0),
-            locked: AtomicBool::new(false),
-            heartbeat_s: AtomicU64::new(0),
-            unsupported: OnceLock::new(),
-            samples: Ring::new(8),
-            verdicts: Ring::new(2),
-            outbox: Mutex::new(Outbox {
-                queue: VecDeque::new(),
-                dropped: 0,
-            }),
-            dir: dir.path().to_path_buf(),
-            timing: quick(),
-        });
+        let shared = Arc::new(shared_for_test(dir.path(), 8, 2, quick()));
         let theirs = Arc::clone(&shared);
         let scope = Scope::under(proc.path());
         std::thread::spawn(move || hot(theirs, scope));
@@ -2002,7 +2116,7 @@ mod tests {
             rec.push(s(t, 5.0, 0.0, 0));
         }
         assert!(rec.before.len() <= (RECORD_SPAN_MS / RECORD_EVERY_MS) as usize);
-        let name = rec.warned(1_000_000, 1_000).unwrap();
+        let name = rec.warned(1_000_000).unwrap();
         // The rows before the warn are on disk already.
         let at_warn = std::fs::read_to_string(dir.path().join(&name)).unwrap();
         assert!(at_warn.starts_with("t_ms,"));
@@ -2017,15 +2131,18 @@ mod tests {
         assert!(rec.active.is_none());
         for n in 1..=(RECORDS_KEPT as u64 + 3) {
             rec.push(s(2000 + n, 5.0, 0.0, 0));
-            rec.warned(0, 2_000 + n).unwrap();
+            rec.warned(0).unwrap();
             rec.active = None;
         }
         let files = std::fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(files, RECORDS_KEPT);
-        assert!(dir
-            .path()
-            .join(format!("warn-{}.csv", 2_000 + RECORDS_KEPT as u64 + 3))
-            .exists());
+        // Pruned by sequence: the newest is the highest number, whatever the
+        // clock said, and a restart goes on from it.
+        let last = RECORDS_KEPT as u64 + 3 + 1;
+        assert!(dir.path().join(format!("warn-{last:06}.csv")).exists());
+        assert!(!dir.path().join("warn-000001.csv").exists());
+        let again = Recorder::new(dir.path().to_path_buf());
+        assert_eq!(again.next_seq, last + 1);
     }
 
     #[test]
@@ -2061,63 +2178,103 @@ mod tests {
         assert!(!dir.path().join(PENDING_FILE).exists());
     }
 
-    #[test]
-    fn one_warn_is_an_event_each_half_hour_and_the_rest_are_counted() {
-        let dir = tempfile::tempdir().unwrap();
-        let shared = Shared {
+    fn shared_for_test(dir: &Path, samples: usize, verdicts: usize, timing: Timing) -> Shared {
+        Shared {
             mode: AtomicU8::new(Mode::Warn as u8),
             mode_note: Mutex::new(None),
             state: AtomicU8::new(WATCHING),
             fault: AtomicU8::new(0),
             locked: AtomicBool::new(false),
             heartbeat_s: AtomicU64::new(0),
+            writer_beat_s: AtomicU64::new((wall_ms() / 1000) as u64),
+            writer_failed: AtomicBool::new(false),
+            more_warns: AtomicU64::new(0),
+            last_warn_ms: AtomicU64::new(0),
             unsupported: OnceLock::new(),
-            samples: Ring::new(4),
-            verdicts: Ring::new(4),
+            samples: Ring::new(samples),
+            verdicts: Ring::new(verdicts),
             outbox: Mutex::new(Outbox {
                 queue: VecDeque::new(),
                 dropped: 0,
+                dropped_total: 0,
             }),
-            dir: dir.path().to_path_buf(),
-            timing: Timing::default(),
-        };
-        let mut recorder = Recorder::new(dir.path().join("records"));
-        let mut reported = Reported::default();
-        let r = Reading {
-            avail: 1,
-            total: 2,
-            floor: 3,
+            dir: dir.to_path_buf(),
+            timing,
+        }
+    }
+
+    fn reading_with(avail: u64) -> Reading {
+        Reading {
+            avail,
+            total: 100,
+            floor: 30,
             psi_full_avg10: 9.0,
             swapin_per_s: None,
             low_for_ms: 20_000,
             gaps: 0,
-        };
-        let at = |wall: i64| verdict_record(KIND_V_WARN, 0, wall, &r);
-        let clear = |wall: i64| verdict_record(KIND_V_CLEAR_RECOVERED, 0, wall, &r);
-        let t0 = 1_700_000_000_000i64;
-        handle_verdict(&shared, &mut recorder, &mut reported, &at(t0), 0);
-        handle_verdict(&shared, &mut recorder, &mut reported, &clear(t0 + 10), 0);
-        handle_verdict(&shared, &mut recorder, &mut reported, &at(t0 + 60_000), 0);
-        // The suppressed warn has no matching clear event either.
-        handle_verdict(
-            &shared,
-            &mut recorder,
-            &mut reported,
-            &clear(t0 + 70_000),
-            0,
-        );
-        handle_verdict(
-            &shared,
-            &mut recorder,
-            &mut reported,
-            &at(t0 + WARN_EVENT_EVERY_MS),
-            0,
-        );
-        let kinds: Vec<_> = shared
+        }
+    }
+
+    fn events_of(shared: &Shared) -> Vec<hp::HostEvent> {
+        shared
             .outbox
             .lock()
             .unwrap()
             .queue
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn one_warn_is_an_event_each_half_hour_by_the_guards_own_clock_and_the_rest_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = shared_for_test(dir.path(), 4, 4, Timing::default());
+        let mut recorder = Recorder::new(dir.path().join("records"));
+        let mut reported = Reported::default();
+        let r = reading_with(20);
+        let warn = |t_ms: u64, wall: i64| verdict_record(KIND_V_WARN, t_ms, wall, &r);
+        let clear = |t_ms: u64, wall: i64| verdict_record(KIND_V_CLEAR_RECOVERED, t_ms, wall, &r);
+        let t0 = 1_700_000_000_000i64;
+        handle_verdict(&shared, &mut recorder, &mut reported, &warn(1_000, t0), 0);
+        handle_verdict(
+            &shared,
+            &mut recorder,
+            &mut reported,
+            &clear(2_000, t0 + 10),
+            0,
+        );
+        // Ten minutes later, and the wall clock stepped back an hour.
+        handle_verdict(
+            &shared,
+            &mut recorder,
+            &mut reported,
+            &warn(601_000, t0 - 3_600_000),
+            0,
+        );
+        // The page can say "1 more since", and when.
+        assert_eq!(shared.more_warns.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            shared.last_warn_ms.load(Ordering::Relaxed),
+            (t0 - 3_600_000) as u64
+        );
+        handle_verdict(
+            &shared,
+            &mut recorder,
+            &mut reported,
+            &clear(602_000, t0),
+            0,
+        );
+        // Half an hour after the first, by the guard's clock: an event again,
+        // with what was counted.
+        handle_verdict(
+            &shared,
+            &mut recorder,
+            &mut reported,
+            &warn(1_000 + WARN_EVENT_EVERY_MS as u64, t0 - 3_000_000),
+            0,
+        );
+        let kinds: Vec<_> = events_of(&shared)
             .iter()
             .map(|e| (e.kind.clone(), e.detail.get("suppressed_warns").cloned()))
             .collect();
@@ -2129,6 +2286,179 @@ mod tests {
                 (KIND_WARN.to_string(), Some("1".to_string())),
             ]
         );
+        assert_eq!(shared.more_warns.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn every_warn_leaves_its_series_even_when_it_sends_no_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = shared_for_test(dir.path(), 4, 4, Timing::default());
+        let mut recorder = Recorder::new(dir.path().join("records"));
+        let mut reported = Reported::default();
+        let r = reading_with(20);
+        for n in 0..3u64 {
+            recorder.active = None;
+            handle_verdict(
+                &shared,
+                &mut recorder,
+                &mut reported,
+                &verdict_record(KIND_V_WARN, 1_000 + n * 600_000, 0, &r),
+                0,
+            );
+        }
+        assert_eq!(events_of(&shared).len(), 1);
+        let files = record_seqs(&dir.path().join("records"));
+        assert_eq!(files.len(), 3, "{files:?}");
+    }
+
+    #[test]
+    fn a_clearly_worse_shortage_is_an_event_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = shared_for_test(dir.path(), 4, 4, Timing::default());
+        let mut recorder = Recorder::new(dir.path().join("records"));
+        let mut reported = Reported::default();
+        let warn =
+            |t_ms: u64, avail: u64| verdict_record(KIND_V_WARN, t_ms, 0, &reading_with(avail));
+        handle_verdict(
+            &shared,
+            &mut recorder,
+            &mut reported,
+            &warn(1_000, 2_000_000_000),
+            0,
+        );
+        // The same size again, ten minutes on: counted.
+        handle_verdict(
+            &shared,
+            &mut recorder,
+            &mut reported,
+            &warn(601_000, 1_950_000_000),
+            0,
+        );
+        assert_eq!(events_of(&shared).len(), 1);
+        // Clearly less memory: reported, and says what it is worse than.
+        handle_verdict(
+            &shared,
+            &mut recorder,
+            &mut reported,
+            &warn(1_201_000, 500_000_000),
+            0,
+        );
+        let events = events_of(&shared);
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[1]
+                .detail
+                .get("worse_than_reported_bytes")
+                .map(String::as_str),
+            Some("2000000000")
+        );
+        assert_eq!(
+            events[1].detail.get("suppressed_warns").map(String::as_str),
+            Some("1")
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_warn_is_not_the_verdict_that_is_lost_when_the_ring_is_nearly_full() {
+        // The reserve is what makes that so: a clear gives way first.
+        assert!(VERDICT_RESERVE >= 4 && VERDICT_RESERVE < VERDICT_RING);
+        let dir = tempfile::tempdir().unwrap();
+        let proc = proc_dir(500_000, 40.0);
+        let shared = Arc::new(shared_for_test(dir.path(), 8, VERDICT_RING, quick()));
+        for _ in 0..VERDICT_RING - VERDICT_RESERVE {
+            shared.verdicts.push(&[KIND_V_CLEAR_QUIET; WORDS]);
+        }
+        let theirs = Arc::clone(&shared);
+        let scope = Scope::under(proc.path());
+        std::thread::spawn(move || hot(theirs, scope));
+        wait_until("the warn", || {
+            shared.state.load(Ordering::Acquire) == WARNING
+        });
+        let mut kinds = Vec::new();
+        while let Some(r) = shared.verdicts.pop() {
+            kinds.push(r[0]);
+        }
+        assert_eq!(kinds.last(), Some(&KIND_V_WARN), "{kinds:?}");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_writer_that_never_ran_or_stopped_is_a_guard_that_cannot_deliver() {
+        let dir = tempfile::tempdir().unwrap();
+        let proc = proc_dir(9_000_000, 0.0);
+        let guard = Guard::start_with(dir.path().join("g"), Scope::under(proc.path()), quick());
+        wait_until("watching", || guard.fact(None).state == "watching");
+        // The writer's beat is old: its thread is dead or stuck.
+        guard
+            .shared
+            .writer_beat_s
+            .store((wall_ms() / 1000) as u64 - 60, Ordering::Relaxed);
+        let fact = guard.fact(None);
+        assert_eq!(fact.state, "stalled");
+        assert!(
+            fact.reason.starts_with("events cannot be delivered"),
+            "{}",
+            fact.reason
+        );
+        guard.shared.writer_failed.store(true, Ordering::Release);
+        assert!(guard.fact(None).reason.contains("did not start"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_fact_carries_what_was_dropped_and_what_was_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let proc = proc_dir(9_000_000, 0.0);
+        let guard = Guard::start_with(dir.path().join("g"), Scope::under(proc.path()), quick());
+        wait_until("watching", || guard.fact(None).state == "watching");
+        guard.shared.samples.dropped.store(3, Ordering::Relaxed);
+        guard.shared.verdicts.dropped.store(2, Ordering::Relaxed);
+        guard.shared.outbox.lock().unwrap().dropped_total = 5;
+        guard.shared.more_warns.store(4, Ordering::Relaxed);
+        guard
+            .shared
+            .last_warn_ms
+            .store(1_700_000_000_000, Ordering::Relaxed);
+        let fact = guard.fact(None);
+        assert_eq!(
+            (
+                fact.dropped_samples,
+                fact.dropped_verdicts,
+                fact.dropped_events
+            ),
+            (3, 2, 5)
+        );
+        assert_eq!(
+            (fact.more_warns, fact.last_warn_unix_ms),
+            (4, 1_700_000_000_000)
+        );
+    }
+
+    #[test]
+    fn the_memlock_soft_limit_is_raised_only_within_the_hard_limit() {
+        let mut before = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut before) };
+        raise_memlock_soft();
+        let mut after = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut after) };
+        assert_eq!(
+            after.rlim_max, before.rlim_max,
+            "the hard limit is never touched"
+        );
+        assert!(after.rlim_cur >= before.rlim_cur, "nothing is lowered");
+        assert!(
+            after.rlim_cur >= (MEMLOCK_NEEDED as libc::rlim_t).min(after.rlim_max),
+            "{} of {}",
+            after.rlim_cur,
+            after.rlim_max
+        );
     }
 
     #[test]
@@ -2136,6 +2466,7 @@ mod tests {
         let mut outbox = Outbox {
             queue: VecDeque::new(),
             dropped: 0,
+            dropped_total: 0,
         };
         for i in 0..(OUTBOX_CAPACITY as i64 + 5) {
             outbox.push(hp::HostEvent {

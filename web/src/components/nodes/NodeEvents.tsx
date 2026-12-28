@@ -35,16 +35,19 @@ const SEARCH_DELAY_MS = 250;
 const COLUMNS = 4;
 
 /** The process and any extra detail, as one short line. */
-export function eventDetail(e: NodeEvent): string {
+export function eventDetail(e: NodeEvent, t?: (key: string) => string): string {
   const who = e.comm
     ? `${e.comm}${e.pid ? ` (${e.pid})` : ""}`
     : e.pid
       ? String(e.pid)
       : "";
+  // An event the agent kept across a restart says so in words.
+  const after = e.detail?.reported_after_restart === "true" && t ? t("nodeEvents.afterRestart") : "";
   const extra = Object.entries(e.detail ?? {})
+    .filter(([k]) => !(after && k === "reported_after_restart"))
     .map(([k, v]) => `${k}=${v}`)
     .join(" ");
-  return [who, extra].filter(Boolean).join(" · ");
+  return [who, after, extra].filter(Boolean).join(" · ");
 }
 
 /** What a gap row says, by its reason; neutral for a reason this build does
@@ -274,9 +277,9 @@ function EventList({ nodeId }: { nodeId: string }) {
                     </Td>
                     <Td
                       className="max-w-[360px] truncate"
-                      title={eventDetail(e)}
+                      title={eventDetail(e, t)}
                     >
-                      {eventDetail(e)}
+                      {eventDetail(e, t)}
                     </Td>
                   </Tr>
                 ),

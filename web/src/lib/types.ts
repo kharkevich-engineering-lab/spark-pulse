@@ -281,10 +281,15 @@ export interface NodeSignalSample {
 export interface MemoryGuardState {
   /** `null` from an agent too old to have a guard. */
   mode: "off" | "warn" | "stop" | null;
-  state: "starting" | "watching" | "warning" | "off" | "stalled" | "unsupported" | "agent_old";
+  state: "starting" | "watching" | "warning" | "off" | "stalled" | "unsupported" | "not_running" | "agent_old";
   reason: string | null;
   /** Whether the guard's own memory is locked so it still runs when memory is gone. */
   locked: boolean;
+  /** Warns counted since the last one that was an event, and when the last of any kind was (ms). */
+  more_warns?: number;
+  last_warn_ms?: number | null;
+  /** What the guard had to drop because a ring was full. */
+  dropped?: { samples: number; verdicts: number; events: number };
   /** Seconds since the node said it. */
   age_seconds: number;
   /** The node cannot be asked now: this is the last thing it said. */

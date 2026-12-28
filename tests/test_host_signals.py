@@ -688,7 +688,11 @@ def test_a_refused_command_is_tried_again_at_the_next_sample(sampler, monkeypatc
     _sample(sampler, service, monkeypatch, at=0.0)
     _sample(sampler, service, monkeypatch, at=5.0)
     assert service.set_to == ["off", "off"]
-    assert sampler.snapshot("n1")["memory_guard"]["mode"] == "warn"
+    shown = sampler.snapshot("n1")["memory_guard"]
+    assert shown["mode"] == "warn"
+    # The page says why, in the node's words.
+    assert "did not take the mode 'off'" in shown["reason"]
+    assert "the node did not answer" in shown["reason"]
 
 
 def test_the_snapshot_says_what_the_nodes_guard_is_doing_and_how_old_that_is(
@@ -702,6 +706,9 @@ def test_the_snapshot_says_what_the_nodes_guard_is_doing_and_how_old_that_is(
         "state": "warning",
         "reason": None,
         "locked": True,
+        "more_warns": 0,
+        "last_warn_ms": None,
+        "dropped": {"samples": 0, "verdicts": 0, "events": 0},
         "age_seconds": 30.0,
         "last_known": False,
     }
@@ -727,6 +734,44 @@ def test_an_agent_with_no_guard_is_not_watched_and_is_never_called_off(
     assert shown["state"] == "agent_old"
     assert "update the agent" in shown["reason"]
     assert shown["mode"] is None
+
+
+def test_a_guard_that_is_not_running_is_not_an_agent_that_is_too_old(
+    sampler, monkeypatch
+):
+    why = "this agent's memory guard is not running"
+
+    class NoGuard(Guarded):
+        def set_memory_guard(self, mode):
+            raise RuntimeError(why)
+
+    _sample(
+        sampler,
+        NoGuard(
+            [_guarded("not_running", reason="started none", locked=False, mode="")]
+        ),
+        monkeypatch,
+        at=0.0,
+    )
+    shown = sampler.snapshot("n1")["memory_guard"]
+    assert shown["state"] == "not_running"
+    assert why in shown["reason"]
+    assert shown["mode"] is None
+
+
+def test_the_warns_counted_since_and_the_records_dropped_reach_the_page(
+    sampler, monkeypatch
+):
+    fact = _guarded("warning")
+    fact.memory_guard.more_warns = 4
+    fact.memory_guard.last_warn_unix_ms = 1_700_000_000_000
+    fact.memory_guard.dropped_samples = 7
+    fact.memory_guard.dropped_events = 2
+    _sample(sampler, Guarded([fact]), monkeypatch, at=0.0)
+    shown = sampler.snapshot("n1")["memory_guard"]
+    assert shown["more_warns"] == 4
+    assert shown["last_warn_ms"] == 1_700_000_000_000
+    assert shown["dropped"] == {"samples": 7, "verdicts": 0, "events": 2}
 
 
 def test_a_guard_that_cannot_watch_says_why(sampler, monkeypatch):

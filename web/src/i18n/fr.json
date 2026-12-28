@@ -438,7 +438,10 @@
       "no_data": "Le nœud a répondu sans données de pression."
     },
     "about": "À propos de ces chiffres",
-    "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre."
+    "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre.",
+    "guardNotRunning": "La garde mémoire ne tourne pas : {reason}",
+    "guardMore": "{count} de plus depuis, la dernière à {time}.",
+    "guardDropped": "La garde a abandonné {count} enregistrements car son écrivain ne suivait pas."
   },
   "nodeEvents": {
     "heading": "Événements",
@@ -468,7 +471,8 @@
     "noMatch": "Aucun événement enregistré ne correspond.",
     "storeFailed": "Le nœud a répondu mais ses événements n'ont pas pu être enregistrés. Ils sont redemandés à la prochaine interrogation.",
     "notRead": "Les événements de ce nœud n'ont pas encore été lus.",
-    "agentOld": "L'agent de ce nœud est trop ancien pour signaler les événements de l'hôte ; mettez-le à jour."
+    "agentOld": "L'agent de ce nœud est trop ancien pour signaler les événements de l'hôte ; mettez-le à jour.",
+    "afterRestart": "signalé après le redémarrage de l'agent"
   },
   "customFiles": {
     "files": "Fichiers",

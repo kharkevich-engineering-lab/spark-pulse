@@ -92,6 +92,8 @@ function GuardLine({ guard }: { guard: NonNullable<NodeSignalsWindow["memory_gua
   const text =
     guard.state === "agent_old"
       ? t("pressure.guardAgentOld")
+      : guard.state === "not_running"
+        ? t("pressure.guardNotRunning", { reason: why })
       : guard.state === "unsupported"
         ? t("pressure.guardUnsupported", { reason: why })
         : guard.state === "stalled"
@@ -103,9 +105,23 @@ function GuardLine({ guard }: { guard: NonNullable<NodeSignalsWindow["memory_gua
               : guard.locked
                 ? t("pressure.guardWatching")
                 : t("pressure.guardUnlocked");
+  // A reason the states above do not already carry (the node refused the mode).
+  const refused =
+    guard.reason && ["watching", "warning", "off"].includes(guard.state) ? ` ${guard.reason}` : "";
+  const more =
+    guard.more_warns && guard.last_warn_ms
+      ? ` ${t("pressure.guardMore", {
+          count: guard.more_warns,
+          time: new Date(guard.last_warn_ms).toLocaleTimeString(),
+        })}`
+      : "";
+  const d = guard.dropped;
+  const lost = d ? d.samples + d.verdicts + d.events : 0;
+  const dropped = lost > 0 ? ` ${t("pressure.guardDropped", { count: lost })}` : "";
+  const full = `${text}${refused}${more}${dropped}`;
   const shown = guard.last_known
-    ? t("pressure.guardLastKnown", { text, minutes: Math.max(1, Math.round(guard.age_seconds / 60)) })
-    : text;
+    ? t("pressure.guardLastKnown", { text: full, minutes: Math.max(1, Math.round(guard.age_seconds / 60)) })
+    : full;
   return (
     <p data-testid="node-memory-guard" className={`text-[12.5px] ${warning ? "text-warn" : "text-muted"}`}>
       {shown}

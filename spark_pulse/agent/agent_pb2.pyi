@@ -1149,16 +1149,26 @@ class SetMemoryGuard(_message.Message):
     def __init__(self, mode: _Optional[str] = ...) -> None: ...
 
 class MemoryGuard(_message.Message):
-    __slots__ = ("mode", "state", "reason", "locked")
+    __slots__ = ("mode", "state", "reason", "locked", "more_warns", "last_warn_unix_ms", "dropped_samples", "dropped_verdicts", "dropped_events")
     MODE_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
     REASON_FIELD_NUMBER: _ClassVar[int]
     LOCKED_FIELD_NUMBER: _ClassVar[int]
+    MORE_WARNS_FIELD_NUMBER: _ClassVar[int]
+    LAST_WARN_UNIX_MS_FIELD_NUMBER: _ClassVar[int]
+    DROPPED_SAMPLES_FIELD_NUMBER: _ClassVar[int]
+    DROPPED_VERDICTS_FIELD_NUMBER: _ClassVar[int]
+    DROPPED_EVENTS_FIELD_NUMBER: _ClassVar[int]
     mode: str
     state: str
     reason: str
     locked: bool
-    def __init__(self, mode: _Optional[str] = ..., state: _Optional[str] = ..., reason: _Optional[str] = ..., locked: _Optional[bool] = ...) -> None: ...
+    more_warns: int
+    last_warn_unix_ms: int
+    dropped_samples: int
+    dropped_verdicts: int
+    dropped_events: int
+    def __init__(self, mode: _Optional[str] = ..., state: _Optional[str] = ..., reason: _Optional[str] = ..., locked: _Optional[bool] = ..., more_warns: _Optional[int] = ..., last_warn_unix_ms: _Optional[int] = ..., dropped_samples: _Optional[int] = ..., dropped_verdicts: _Optional[int] = ..., dropped_events: _Optional[int] = ...) -> None: ...
 
 class FabricStats(_message.Message):
     __slots__ = ("ports", "uptime_ms")

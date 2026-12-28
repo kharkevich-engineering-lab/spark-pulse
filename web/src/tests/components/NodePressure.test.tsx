@@ -185,6 +185,26 @@ describe("NodePressure", () => {
     expect(screen.queryByTestId("node-memory-guard")).toBeNull();
     rerender(<NodePressure window={guard({ state: "agent_old", mode: null })} />);
     expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("too old to have it");
+    rerender(<NodePressure window={guard({ state: "not_running", reason: "started none" })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("is not running: started none");
+    expect(screen.getByTestId("node-memory-guard")).not.toHaveTextContent("too old");
+    // A refused mode is shown with the node's own words.
+    rerender(<NodePressure window={guard({ reason: "The node did not take the mode 'stop': no" })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("did not take the mode 'stop': no");
+    // Warns counted since, and records the guard had to drop.
+    rerender(
+      <NodePressure
+        window={guard({
+          more_warns: 3,
+          last_warn_ms: 1_700_000_000_000,
+          dropped: { samples: 1, verdicts: 2, events: 0 },
+        })}
+      />,
+    );
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("3 more since, the last at");
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("dropped 3 records");
+    rerender(<NodePressure window={guard({ more_warns: 0, dropped: { samples: 0, verdicts: 0, events: 0 } })} />);
+    expect(screen.getByTestId("node-memory-guard")).not.toHaveTextContent("more since");
     rerender(<NodePressure window={guard({ state: "stalled", reason: "the guard's thread has not run for 12 s" })} />);
     expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("stopped running: the guard's thread has not run for 12 s");
     // A node that cannot be asked shows its last word and its age, never a bare state.
