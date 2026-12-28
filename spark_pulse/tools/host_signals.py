@@ -65,7 +65,7 @@ RING_SIZE = 720
 
 #: The one section of ``GetNodeStats`` this sampler asks for. Asserted by the
 #: tests, because it is what keeps the agent from starting ``nvidia-smi``.
-INCLUDE = ("proc_pressure", "stalls")
+INCLUDE = ("proc_pressure", "stalls", "memory_guard")
 
 REASON_UNREACHABLE = "unreachable"
 REASON_NO_PSI = "no_psi"
@@ -362,6 +362,10 @@ class SignalSampler:
         #: Beside the summaries: why compaction is not measured, and whether the
         #: probe is degraded (each ``None`` when all is well).
         self._stall_notes: dict[str, dict[str, str | None]] = {}
+        #: What each node's memory guard said last. A node that did not answer
+        #: keeps what it said (and the reading's age tells), one that is too
+        #: old to have a guard has none: unknown, never "off".
+        self._guards: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -468,6 +472,7 @@ class SignalSampler:
             for gone in [k for k in self._stalls if k not in keep]:
                 del self._stalls[gone]
                 self._stall_notes.pop(gone, None)
+                self._guards.pop(gone, None)
             for gone in [k for k in self._backoff if k not in keep]:
                 del self._backoff[gone]
 
@@ -500,7 +505,8 @@ class SignalSampler:
         # reply that may have been slow: that is the t its rates difference by.
         issued = _now()
         try:
-            stats = resolve(node).get_node_stats(
+            service = resolve(node)
+            stats = service.get_node_stats(
                 include=list(INCLUDE), stall_event_ms=config.memory_stall_event_ms
             )
         except Exception as exc:  # noqa: BLE001 — a silent node contributes nothing
@@ -518,6 +524,7 @@ class SignalSampler:
             return None
         with self._lock:
             self._backoff.pop(node_id, None)
+        self._set_guard(node_id, stats, service)
         pressure = _psi_pair(stats)
         counters = {k: int(v) for k, v in stats.vm_counters.items()}
         self._set_stalls(node_id, stalls_unavailable(stats))
@@ -558,11 +565,67 @@ class SignalSampler:
             if reason is not None:
                 self._stall_notes.pop(node_id, None)
 
+    def _set_guard(self, node_id: str, stats: Any, service: Any) -> None:
+        """Keep what the node's guard said, and make it what the setting says.
+
+        The mode is compared with the one the node reports and a typed command
+        is sent only when they differ: the first answer after a node connects
+        does it, a change in Settings does it, and a node that already has the
+        mode is not written to. An agent that answers with no guard at all is
+        one that needs updating, which is not the same as a guard that is off.
+        """
+        now = _now()
+        if not stats.HasField("memory_guard"):
+            with self._lock:
+                self._guards[node_id] = {
+                    "mode": None,
+                    "state": GUARD_AGENT_OLD,
+                    "reason": GUARD_AGENT_OLD_REASON,
+                    "locked": False,
+                    "at": now,
+                }
+            return
+        g = stats.memory_guard
+        fact = g
+        wanted = config.memory_guard
+        refusal = None
+        if g.mode != wanted:
+            try:
+                fact = service.set_memory_guard(wanted)
+            except Exception as exc:  # noqa: BLE001 — the next sample tries again
+                logger.debug("memory guard: %s not set: %s", node_id, exc)
+                # The node's own words, shown where the mode is shown.
+                refusal = f"The node did not take the mode '{wanted}': {exc}"
+        reason = refusal or fact.reason or None
+        with self._lock:
+            self._guards[node_id] = {
+                "mode": fact.mode or None,
+                "state": fact.state,
+                "reason": reason,
+                "locked": bool(fact.locked),
+                "more_warns": int(fact.more_warns),
+                "last_warn_ms": int(fact.last_warn_unix_ms) or None,
+                "dropped": {
+                    "samples": int(fact.dropped_samples),
+                    "verdicts": int(fact.dropped_verdicts),
+                    "events": int(fact.dropped_events),
+                },
+                "at": now,
+            }
+
     def _set_status(self, node_id: str, status: tuple[str, str] | None) -> None:
         with self._lock:
             self._status[node_id] = status
 
     # -- reading --------------------------------------------------------------
+
+    def guard(self, node_id: str) -> dict[str, Any] | None:
+        """What the node's memory guard last said, with its age; ``None`` for a
+        node never asked."""
+        with self._lock:
+            guard = dict(self._guards.get(node_id) or {}) or None
+            status = self._status.get(node_id)
+        return _guard_view(guard, status)
 
     def snapshot(
         self, node_id: str, window: float | None = None, since: float | None = None
@@ -576,6 +639,7 @@ class SignalSampler:
             stalls_known = node_id in self._stalls
             stalls_reason = self._stalls.get(node_id)
             notes = dict(self._stall_notes.get(node_id) or {})
+            guard = dict(self._guards.get(node_id) or {}) or None
         readings = ring.readings() if ring is not None else []
         if window is not None and window > 0:
             floor = _now() - window
@@ -610,8 +674,28 @@ class SignalSampler:
                 "compaction": notes.get("compaction"),
                 "degraded": notes.get("degraded"),
             },
+            # The node's memory guard, or None from an agent that has none.
+            "memory_guard": _guard_view(guard, status),
             "series": [r.to_dict() for r in readings],
         }
+
+
+GUARD_AGENT_OLD = "agent_old"
+GUARD_AGENT_OLD_REASON = (
+    "This node's agent is too old to have the memory guard; update the agent."
+)
+
+
+def _guard_view(guard: dict[str, Any] | None, status: Any) -> dict[str, Any] | None:
+    """What the API says of a node's guard: its last state, how old that is and
+    whether the node is silent now, so a node that cannot be asked never shows
+    a bare ``watching``. ``None`` is a node never asked."""
+    if guard is None:
+        return None
+    shown = {k: v for k, v in guard.items() if k != "at"}
+    shown["age_seconds"] = max(0.0, round(_now() - guard["at"], 1))
+    shown["last_known"] = bool(status) and status[0] == REASON_UNREACHABLE
+    return shown
 
 
 # ── Module singleton ─────────────────────────────────────────────────────────

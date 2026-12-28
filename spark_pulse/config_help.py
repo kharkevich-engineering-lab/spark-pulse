@@ -110,6 +110,7 @@ HELP = {
     "memory.check_before_launch": "After the pull, ask each node again whether the memory the run claims is free; if not, drop the page cache and wait before failing with the numbers and the holders.",
     "memory.launch_wait_seconds": "How long that check waits, 0 to 3600.",
     "memory.lazy_nccl_communicators": "Experimental. Ranks of a multi-node run get `TORCH_DIST_USE_NCCL2=0`, so NCCL communicators are made lazily.",
+    "memory.guard": "What each node's agent does when its memory is about to run out: `warn` raises a node event (and keeps the series around it on the node), `off` turns the guard off. It stops nothing. Each node keeps the mode it was given.",
     "memory.stall_event_ms": "A reclaim or compaction stall at least this long, 100 to 60000 ms, is a node event of its own. Needs the helper's eBPF probe.",
     "memory.node_tuning": "Which node clean-ups the doctor checks. Checking changes nothing; a node changes only when an operator applies one.",
     "doctor.sweep_interval_seconds": "How often the health sweep reads every node's light checks. 0 is off, otherwise 60 to 86400.",

@@ -468,6 +468,12 @@ describe("helpers", () => {
     ).toBe("x · a=1 b=2");
   });
 
+  it("says in words that an event was kept across a restart", () => {
+    const e = event(1, { comm: "", pid: 0, detail: { reported_after_restart: "true", x: "1" } });
+    expect(eventDetail(e, (k) => `T:${k}`)).toBe("T:nodeEvents.afterRestart · x=1");
+    expect(eventDetail(e)).toBe("reported_after_restart=true x=1");
+  });
+
   it("formats the time from the event's own milliseconds", () => {
     expect(whenOf(event(0))).toBe(new Date(NOW).toLocaleString());
   });

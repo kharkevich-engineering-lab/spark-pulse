@@ -255,13 +255,16 @@ pub struct Hub {
 impl Hub {
     /// A ring fed by the helper's `serve` unit.
     pub fn new(paths: Paths) -> Self {
-        Self::with_sources(
-            Ring::new(RING_CAPACITY),
-            vec![
+        Self::with_sources(Ring::new(RING_CAPACITY), {
+            let mut sources: Vec<Box<dyn Source>> = vec![
                 Box::new(HelperSource::new(paths)),
                 Box::new(SensorSource::new(super::gpu_sensor::global())),
-            ],
-        )
+            ];
+            if let Some(guard) = super::guard::global() {
+                sources.push(Box::new(super::guard::GuardSource::new(guard)));
+            }
+            sources
+        })
     }
 
     pub fn with_sources(ring: Ring, sources: Vec<Box<dyn Source>>) -> Self {

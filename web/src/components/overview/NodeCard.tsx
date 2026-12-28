@@ -119,6 +119,12 @@ export default function NodeCard({ stats, node, layout, usage, now = 0 }: NodeCa
         <p className="text-[12px] text-muted">{stats.error || t("overview.memoryUnknown")}</p>
       )}
 
+      {stats.memory_guard?.state === "warning" && !stats.memory_guard.last_known && (
+        <p data-testid="node-memory-warning" className="text-[12.5px] text-warn">
+          {t("overview.memoryRunningOut")}
+        </p>
+      )}
+
       <div className={cn("grid gap-2", stats.cpu_percent != null ? "grid-cols-2 min-[520px]:grid-cols-4" : "grid-cols-3")}>
         <Stat label={t("overview.gpu")} value={gpu?.utilization != null ? `${gpu.utilization}%` : dash} />
         <Stat label={t("overview.temp")} value={gpu?.temperature != null ? `${gpu.temperature}°` : dash} />

@@ -137,6 +137,7 @@ export const ROWS: readonly RowDef[] = [
   // ── Nodes ──────────────────────────────────────────────────────────────
   { id: "agent_auto_update", section: "nodes", kind: "toggle", paths: [at("agent_auto_update")], fallback: true, applies: "now", keywords: "upgrade" },
   { id: "sweep", section: "nodes", kind: "number", paths: [at("doctor", "sweep_interval_seconds")], unit: "seconds", duration: true, min: 60, max: 86400, allowZero: true, applies: "nextCheck", keywords: "doctor health sweep" },
+  { id: "memory_guard", section: "nodes", kind: "choice", paths: [at("memory", "guard")], fallback: "warn", applies: "now", options: ["warn", "off"], keywords: "memory freeze out of memory pressure swap" },
   { id: "registry_host", section: "nodes", kind: "custom", paths: [at("image_registry", "host")], applies: "now", keywords: "images pull docker" },
   { id: "node_cleanup", section: "nodes", kind: "custom", paths: [at("memory", "node_tuning")], applies: "nextCheck" },
   { id: "stall_event", section: "nodes", advanced: true, kind: "number", paths: [at("memory", "stall_event_ms")], unit: "ms", min: 100, max: 60000, applies: "now", keywords: "reclaim compaction" },

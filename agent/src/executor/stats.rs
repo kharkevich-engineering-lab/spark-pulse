@@ -94,6 +94,18 @@ fn wants(include: &[String], section: &str) -> bool {
 /// control plane reads as unknown and never as a quiet node.
 pub fn collect_with_stalls(request: &GetNodeStats, paths: &super::helper::Paths) -> NodeStats {
     let mut stats = collect(&request.include);
+    if request.include.iter().any(|s| s == "memory_guard") {
+        // A guard that is not running is said so: an agent that sends nothing
+        // at all is the one the control plane calls too old.
+        stats.memory_guard = Some(match super::guard::global() {
+            Some(guard) => guard.fact(None),
+            None => crate::proto::MemoryGuard {
+                state: "not_running".into(),
+                reason: "this agent started no memory guard".into(),
+                ..Default::default()
+            },
+        });
+    }
     if request.include.iter().any(|s| s == "stalls") {
         apply_stalls(
             &mut stats,
@@ -286,6 +298,7 @@ pub fn collect(include: &[String]) -> NodeStats {
         } else {
             None
         },
+        memory_guard: None,
     }
 }
 

@@ -421,6 +421,14 @@
     "compactionStallMs": "Compactage (ms/min)",
     "stallsUnavailable": "Durées de blocage indisponibles : {reason}",
     "compactionUnavailable": "Le temps de compaction n'est pas mesuré : {reason}",
+    "guardWatching": "Garde mémoire : surveille ce nœud.",
+    "guardUnlocked": "Garde mémoire : surveille, mais sa propre mémoire n'est pas verrouillée ; elle peut être lente quand la mémoire manque.",
+    "guardAgentOld": "La garde mémoire ne surveille pas : l'agent de ce nœud est trop ancien pour l'avoir. Mettez l'agent à jour.",
+    "guardStalled": "La garde mémoire ne s'exécute plus : {reason}",
+    "guardLastKnown": "{text} Dernier état connu il y a {minutes} min ; le nœud ne répond pas.",
+    "guardWarning": "La mémoire de ce nœud est basse en ce moment.",
+    "guardOff": "La garde mémoire est désactivée sur ce nœud.",
+    "guardUnsupported": "La garde mémoire ne peut pas surveiller ce nœud : {reason}",
     "stallsDegraded": "Sonde de blocages dégradée : {reason}",
     "reasons": {
       "unreachable": "Le nœud n'a pas pu être interrogé.",
@@ -430,7 +438,10 @@
       "no_data": "Le nœud a répondu sans données de pression."
     },
     "about": "À propos de ces chiffres",
-    "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre."
+    "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre.",
+    "guardNotRunning": "La garde mémoire ne tourne pas : {reason}",
+    "guardMore": "{count} de plus depuis, la dernière à {time}.",
+    "guardDropped": "La garde a abandonné {count} enregistrements car son écrivain ne suivait pas."
   },
   "nodeEvents": {
     "heading": "Événements",
@@ -443,7 +454,9 @@
     "kindLabel": {
       "oomKill": "Arrêt par manque de mémoire",
       "reclaimStall": "Blocage de récupération",
-      "rdmaRegistration": "Échec d'enregistrement RDMA"
+      "rdmaRegistration": "Échec d'enregistrement RDMA",
+      "guardWarn": "Mémoire bientôt épuisée",
+      "guardClear": "Mémoire revenue"
     },
     "where": "Conteneur",
     "detail": "Détail",
@@ -458,7 +471,8 @@
     "noMatch": "Aucun événement enregistré ne correspond.",
     "storeFailed": "Le nœud a répondu mais ses événements n'ont pas pu être enregistrés. Ils sont redemandés à la prochaine interrogation.",
     "notRead": "Les événements de ce nœud n'ont pas encore été lus.",
-    "agentOld": "L'agent de ce nœud est trop ancien pour signaler les événements de l'hôte ; mettez-le à jour."
+    "agentOld": "L'agent de ce nœud est trop ancien pour signaler les événements de l'hôte ; mettez-le à jour.",
+    "afterRestart": "signalé après le redémarrage de l'agent"
   },
   "customFiles": {
     "files": "Fichiers",
@@ -1782,6 +1796,7 @@
     "freeOf": "libres sur {total}",
     "memSystem": "Système et autres processus",
     "memOther": "Processus GPU non lancés par Spark Pulse",
+    "memoryRunningOut": "La mémoire est bientôt épuisée",
     "memoryUnknown": "Mémoire non signalée",
     "agentOutdated": "Agent obsolète",
     "gpu": "GPU",
@@ -2354,6 +2369,10 @@
         "name": "Intervalle des contrôles de santé",
         "help": "À quelle fréquence les contrôles légers de chaque nœud sont lus. 0 les désactive ; sinon de une minute à un jour. Cela ne répare rien."
       },
+      "memory_guard": {
+        "name": "Garde mémoire",
+        "help": "L'agent de chaque nœud surveille sa mémoire et le signale quand le nœud va en manquer, avant qu'il se fige. Il n'arrête rien."
+      },
       "registry_host": {
         "name": "Registre d'images",
         "help": "Où les images de moteurs sont gardées pour que les nœuds ne les téléchargent pas chacun depuis Internet. Désactivé : chaque nœud télécharge depuis la source."
@@ -2408,6 +2427,10 @@
       }
     },
     "options": {
+      "memory_guard": {
+        "warn": "Signaler",
+        "off": "Désactivée"
+      },
       "mod_policy": {
         "allow": "Autoriser",
         "warn": "Signaler, et l'exécuter quand même",

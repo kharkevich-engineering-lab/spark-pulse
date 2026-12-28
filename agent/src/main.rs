@@ -449,6 +449,9 @@ async fn run(args: Args) -> Result<()> {
     let Some(control) = args.control.clone() else {
         return Err(ConfigError("--control is required to run the agent".into()).into());
     };
+    // The memory guard is a thread of its own, started before anything else
+    // that could be slow; it keeps its mode beside the identity.
+    executor::guard::start_global(directory.clone());
     let executor = Arc::new(
         executor::Executor::connect()
             .await

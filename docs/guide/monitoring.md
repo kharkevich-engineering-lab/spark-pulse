@@ -78,6 +78,16 @@ sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compa
 
 **Pressure** charts the last hour of memory pressure: how much time tasks stalled waiting for memory (`some` and `full`, ten-second averages) and reclaim stalls a minute. Where the helper runs, it adds the time spent in direct reclaim and compaction. A kernel without pressure information says so and draws nothing. It is held in memory only.
 
+### Memory guard
+
+On a Spark the CPU and the GPU share one pool of memory. A run that outgrows it does not fail: the node freezes, and only a power cycle brings it back. Each node's agent therefore watches its own memory and says so while it can still be heard.
+
+It warns when the available memory has been short (2.5% of the node, at least 3 GiB, never more than 10% of it) for 15 seconds **and** the kernel is stalling on memory or reading pages back from swap at a high rate. Swap that is merely large, or a low *free* figure that the page cache explains, does not warn. It says so again when memory has recovered, or when nothing has pressed for five minutes though memory is still low. A kernel without pressure information is not watched at all, and the node page says why. A Mac is not watched.
+
+The warning is a node event (**Memory running out**) with the numbers and the biggest process by memory, and it shows on the node's card on the Overview while it is open. Every warning leaves its series. One is an event per 30 minutes per node, unless a later one is clearly worse; the others are counted, and the node page says "N more since" with the time of the last. Around each warning the agent keeps the series in `memory-guard/records` beside its identity, written at the warning and appended every few seconds, so a node that freezes and is reset still leaves a file. The node page says whether the guard is watching, and for a node that cannot be asked, what it last said and how long ago.
+
+**Settings → Nodes → Memory guard** is `Warn` or `Off`. Each node keeps the mode, so it holds when the control plane is gone. Today the guard stops nothing.
+
 ### Memory the system holds
 
 DGX OS ships a full desktop, and on unified memory every megabyte a background service holds is one the model cannot have. **Settings → Nodes → Node clean-up** chooses which of nine items each node's doctor checks. Applying one is a click on one node's doctor, with a **Restore** beside it. Nothing is applied from Settings.
