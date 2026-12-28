@@ -1999,6 +1999,10 @@
       "splash": {
         "name": "Écran de démarrage",
         "help": "Lit la ligne de commande du noyau. Indicatif : une modification de GRUB et un redémarrage, à la main."
+      },
+      "display_memory": {
+        "name": "Mémoire d'affichage",
+        "help": "Un conseil : aucun bureau ne tourne, ce qui n'est pas la même chose qu'aucun écran connecté. Sans écran, le menu du firmware peut rendre la mémoire d'affichage. Un redémarrage est nécessaire."
       }
     },
     "doctor": {
@@ -2010,7 +2014,8 @@
         "applied": "Appliqué",
         "notApplied": "Non appliqué",
         "notPresent": "Absent de ce nœud",
-        "unknown": "Non lu"
+        "unknown": "Non lu",
+        "tip": "À régler dans le firmware"
       },
       "holds": "Occupe {size}",
       "apply": "Appliquer",
@@ -2108,6 +2113,42 @@
       "mcp": "MCP",
       "sweep": "balayage"
     }
+  },
+  "gpuClock": {
+    "title": "Limite d'horloge du GPU",
+    "subtitle": "Garde le GPU à cette horloge ou en dessous.",
+    "aboutLabel": "À propos de la limite d'horloge du GPU",
+    "about": "Plafonne la vitesse de l'horloge du GPU (nvidia-smi -lgc) et garde le plafond après un redémarrage. Un autre utilisateur a mesuré moins de chaleur et de consommation pour environ 1 % de vitesse ; rien ici ne l'a mesuré sur votre nœud. Une limite posée à la main ne peut pas être relue, et Réinitialiser les horloges efface toute limite, y compris celle posée à la main. Retirez-la avant de retirer l'assistant, qui la laisse en place : sudo systemctl disable --now spark-pulse-gpu-clock.service, puis sudo rm /etc/systemd/system/spark-pulse-gpu-clock.service et sudo nvidia-smi -rgc.",
+    "none": "Aucune limite posée par Spark Pulse",
+    "limited": "Limité à {mhz} MHz",
+    "kept": "Conservée après un redémarrage",
+    "applyRecommended": "Limiter à {mhz} MHz (suggéré)",
+    "other": "Autre valeur",
+    "remove": "Retirer la limite",
+    "apply": "Appliquer",
+    "mhz": "MHz",
+    "mhzLabel": "Limite en MHz",
+    "range": "De {min} à {max} MHz.",
+    "effect": {
+      "wait": "À vérifier à la prochaine charge.",
+      "in": "En vigueur : {mhz} MHz en charge.",
+      "not": "Pas en vigueur : {mhz} MHz en charge, au-dessus de la limite."
+    },
+    "reason": {
+      "no_helper": "Ce nœud n'a pas d'assistant, qui pose la limite.",
+      "helper_down": "L'assistant de ce nœud ne tourne pas.",
+      "helper_old": "L'assistant de ce nœud est trop ancien pour cela. Mettez-le à jour.",
+      "no_gpu": "Ce nœud n'a pas de pilote NVIDIA.",
+      "unreachable": "Le nœud n'a pas répondu.",
+      "failed": "La limite n'a pas pu être lue : {detail}"
+    },
+    "peerAt": "{name} est à {mhz} MHz",
+    "peerNone": "{name} n'a pas de limite",
+    "differ": "Un run sur plusieurs nœuds va à la vitesse du plus lent : {nodes}.",
+    "notApplied": "Fixée à {mhz} MHz, mais pas appliquée depuis le dernier démarrage",
+    "applyAgain": "Appliquer de nouveau",
+    "reset": "Réinitialiser les horloges",
+    "resetNote": "Efface toute limite, y compris celle posée à la main."
   },
   "nodeGpu": {
     "heading": "GPU",

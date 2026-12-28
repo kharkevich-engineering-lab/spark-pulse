@@ -1999,6 +1999,10 @@
       "splash": {
         "name": "Boot splash",
         "help": "Reads the kernel command line. Advisory: a GRUB edit and a reboot, done by hand."
+      },
+      "display_memory": {
+        "name": "Display memory",
+        "help": "A tip: no desktop is running, which is not the same as no screen connected. Without a screen, the firmware menu can give display memory back. A restart is needed."
       }
     },
     "doctor": {
@@ -2010,7 +2014,8 @@
         "applied": "Applied",
         "notApplied": "Not applied",
         "notPresent": "Not on this node",
-        "unknown": "Not read"
+        "unknown": "Not read",
+        "tip": "Check in firmware"
       },
       "holds": "Holds {size}",
       "apply": "Apply",
@@ -2108,6 +2113,42 @@
       "mcp": "MCP",
       "sweep": "sweep"
     }
+  },
+  "gpuClock": {
+    "title": "GPU clock limit",
+    "subtitle": "Keeps the GPU at or below this clock.",
+    "aboutLabel": "About the GPU clock limit",
+    "about": "Caps how fast the GPU clock may run (nvidia-smi -lgc) and keeps the cap after a restart. Another user measured less heat and power for about 1% speed; nothing here has measured it on your node. A limit set by hand cannot be read back, and Reset the clocks clears any limit, one set by hand included. Remove it before removing the helper, which leaves it in place: sudo systemctl disable --now spark-pulse-gpu-clock.service, then sudo rm /etc/systemd/system/spark-pulse-gpu-clock.service and sudo nvidia-smi -rgc.",
+    "none": "No limit set by Spark Pulse",
+    "limited": "Limited to {mhz} MHz",
+    "kept": "Kept across restarts",
+    "applyRecommended": "Limit to {mhz} MHz (suggested)",
+    "other": "Other value",
+    "remove": "Remove limit",
+    "apply": "Apply",
+    "mhz": "MHz",
+    "mhzLabel": "Limit in MHz",
+    "range": "From {min} to {max} MHz.",
+    "effect": {
+      "wait": "Check under the next load.",
+      "in": "In effect: {mhz} MHz under load.",
+      "not": "Not in effect: {mhz} MHz under load, above the limit."
+    },
+    "reason": {
+      "no_helper": "This node has no helper, which sets the limit.",
+      "helper_down": "This node's helper is not running.",
+      "helper_old": "This node's helper is too old for this. Update it.",
+      "no_gpu": "This node has no NVIDIA driver.",
+      "unreachable": "The node did not answer.",
+      "failed": "The limit could not be read: {detail}"
+    },
+    "peerAt": "{name} is at {mhz} MHz",
+    "peerNone": "{name} has no limit",
+    "differ": "A run over several nodes is only as fast as the slowest: {nodes}.",
+    "notApplied": "Set to {mhz} MHz, but not applied since the last start",
+    "applyAgain": "Apply again",
+    "reset": "Reset the clocks",
+    "resetNote": "Clears any limit, one set by hand included."
   },
   "nodeGpu": {
     "heading": "GPU",

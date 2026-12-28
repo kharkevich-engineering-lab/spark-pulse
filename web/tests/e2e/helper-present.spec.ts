@@ -75,3 +75,40 @@ test("the helper can be reinstalled from the page, and the host key is shown fir
   await expect(dialog.getByTestId("helper-install-result")).toContainText("Installed 9.9.9");
   await expectNoCrash(page);
 });
+
+test("limits a GB10's GPU clock only on a click, reads it back and removes it", async ({ page, request }) => {
+  const id = await peerId(request);
+  const limit = (mhz: number) => request.post(`/api/nodes/${id}/gpu-clock-limit`, { data: { max_mhz: mhz } });
+  try {
+    await gotoPage(page, `/cluster/${id}`);
+    const card = page.getByTestId(`gpu-clock-${id}`);
+    await expect(card).toBeVisible();
+    // Nothing is applied by looking at it.
+    await expect(card.getByTestId("gpu-clock-state")).toHaveText("No limit set by Spark Pulse");
+    expect((await (await request.get(`/api/nodes/${id}/gpu-clock-limit`)).json()).limit_mhz).toBe(0);
+
+    await card.getByRole("button", { name: "Limit to 2,200 MHz (suggested)" }).click();
+    await expect(card.getByTestId("gpu-clock-state")).toContainText("Limited to 2,200 MHz");
+    await expect(card.getByTestId("gpu-clock-state")).toContainText("Kept across restarts");
+    expect((await (await request.get(`/api/nodes/${id}/gpu-clock-limit`)).json()).limit_mhz).toBe(2200);
+
+    await card.getByRole("button", { name: "Remove limit" }).click();
+    await expect(card.getByTestId("gpu-clock-state")).toHaveText("No limit set by Spark Pulse");
+    await expectNoCrash(page);
+  } finally {
+    await limit(0);
+  }
+});
+
+test("refuses a limit outside the bounds, with the bounds", async ({ page, request }) => {
+  const id = await peerId(request);
+  await gotoPage(page, `/cluster/${id}`);
+  const card = page.getByTestId(`gpu-clock-${id}`);
+  await card.getByRole("button", { name: "Other value" }).click();
+  await card.getByLabel("Limit in MHz").fill("1000");
+  await expect(card.getByRole("button", { name: "Apply" })).toBeDisabled();
+  await expect(card).toContainText("From 1,400 to 3,003 MHz.");
+  const refused = await request.post(`/api/nodes/${id}/gpu-clock-limit`, { data: { max_mhz: 1000 } });
+  expect(refused.status()).toBe(400);
+  await expectNoCrash(page);
+});

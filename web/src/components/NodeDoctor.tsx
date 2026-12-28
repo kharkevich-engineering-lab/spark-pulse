@@ -229,7 +229,8 @@ function TuningSection({
 }) {
   const { t } = useI18n();
   const [asking, setAsking] = useState<DoctorFinding | null>(null);
-  const present = findings.filter((f) => f.tuning?.present);
+  // A tip has nothing to read back, so it is in neither count.
+  const present = findings.filter((f) => f.tuning?.present && !f.tuning.tip);
   const applied = present.filter((f) => f.tuning?.applied).length;
 
   const confirmBody = (f: DoctorFinding) => {
@@ -266,7 +267,9 @@ function TuningSection({
                   ? "unknown"
                   : !info.present
                     ? "notPresent"
-                    : info.applied
+                    : info.tip
+                      ? "tip"
+                      : info.applied
                       ? "applied"
                       : "notApplied";
               const commands = info.applied ? info.restore_commands : info.apply_commands;

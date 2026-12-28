@@ -67,6 +67,7 @@ export const GROUPS = [
       ["reference/api"],
       ["reference/mcp"],
       ["reference/recipe-format"],
+      ["reference/engine-spec"],
       ["reference/helper"],
       ["reference/host-telemetry"],
       ["engine-metrics"],

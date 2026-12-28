@@ -67,7 +67,7 @@ Stopping a run and removing it are separate ([Deploying](deploying.md#stopping-a
 
 ## The container runtime
 
-Each node's card names the runtime its agent found, such as `docker 29.2.1` or `podman 4.9.3 · rootless`, and lists the CDI devices (`nvidia.com/gpu=all`) that let a Podman container reach the GPU. A node whose agent is too old to say shows nothing, which means unknown, not Docker. [NVIDIA PCs](nvidia-pcs.md) covers Podman.
+Each node's card names the runtime its agent found, such as `docker 29.2.1` or `podman 4.9.3 · rootless`, and lists the CDI devices (`nvidia.com/gpu=all`) that let a Podman container reach the GPU. A node whose agent is too old to say shows nothing, which means unknown, not Docker. Rootless Podman 6.2.0 cannot start a GPU engine, so the pre-flight refuses it and asks for 6.2.1 or later. [NVIDIA PCs](nvidia-pcs.md) covers Podman.
 
 ## The agent's version
 

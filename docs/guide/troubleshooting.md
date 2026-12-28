@@ -38,7 +38,7 @@ Read the **pre-flight** first. A deploy runs it, and a `blocked` verdict (`Pre-f
 
 There are three places memory is checked, and each says something different.
 
-1. **At the plan, before anything is pulled.** The pre-flight's **Shared memory** line fails when the run does not fit beside the runs already on the node. Example:
+1. **At the plan, before anything is pulled.** The pre-flight's **Shared memory** line fails when the run does not fit beside the runs already on the node. The plan, the pre-flight and the deploy itself give the same numbers and refuse the same run. If you know better, **Deploy anyway** (`skip_memory_fit` in the API) starts it regardless. Example:
    `run inkling holds 85.6 GiB; 21.4 GiB is held outside any run; 11.2 GiB is free and this run asks 14.6 GiB`. The fix it prints is `lower gpu_memory_utilization to 0.09 or less`, or stop a run on the node. For an engine that takes no fraction it says to free memory or run a smaller or more tightly quantized build.
 2. **An estimate.** The **GPU memory** line warns, but does not block: `<model> looks too big for spark-01: about 58 GB needed (41 GB of it KV cache at 131,072 tokens) against 17 GB free`. Lower `max_model_len` or `max_num_seqs`, or raise the tensor parallel size so the weights spread over more nodes.
 3. **Just before the engine starts.** A pull can fill a Spark's shared memory with page cache, so the launch asks again, drops the cache, and waits up to 90 seconds. Then it fails with:

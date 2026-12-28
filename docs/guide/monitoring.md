@@ -29,6 +29,22 @@ Where the NVML sensor answers, the **GPU** section shows each GPU's clocks again
 
 A throttle fault shows as a chip in that section and as a line in **Findings**. Thermal slowdown, power brake and hardware slowdown are warnings. A power cap alone is information, because a GPU under inference load sits at its cap. Idle and clock-setting reasons are not faults. A fault goes away on the next reading that no longer reports it.
 
+### Limiting a GB10's GPU clock
+
+A GB10's graphics clock can be held at or below a limit you choose. The node page has a **GPU clock limit** card for a GB10 (no other GPU is offered it, and the helper and the API both refuse one elsewhere; taking a limit away is allowed anywhere). It is off until you click: **Limit to 2,200 MHz (suggested)**, **Other value** (1,400 MHz up to the GPU's own maximum, 3,003 on a GB10), or **Remove limit**. It is the node's helper that does it (`SetGpuClockLimit`: `nvidia-smi -lgc 1400,<limit>`), and it keeps the limit across a reboot with one small unit, `spark-pulse-gpu-clock.service`. The unit is retried up to five times if the driver is not ready at boot, gives up on each try after 30 seconds, and nothing waits for it. **Remove limit** disables and deletes that unit and runs `nvidia-smi -rgc`; with no limit of ours, **Reset the clocks** runs the same reset, which clears any limit, one set by hand included.
+
+- **Applied since the last start.** *Kept across restarts* and *applied* are read from the unit's own state (`systemctl is-enabled` and `is-active`). A limit whose unit failed at boot reads *Set to N MHz, but not applied since the last start*, with **Apply again**.
+- **What the card says is the limit this app set.** The driver reports no locked clock (`--query-supported-clocks=gr` answers `[N/A]` on a GB10), so a limit set by hand is not seen, and removing the limit resets the clock to the driver's default, a hand-set one included.
+- **Whether it holds is read from the clock under load.** With a limit set and the GPU at 30% or more, a graphics clock more than 50 MHz above the limit reads *Not in effect*. With no load it says to check under the next load.
+- **Two nodes, one limit.** A run over two nodes is only as fast as the slower one. The card is per node, so set the same value on both.
+- **Removing the helper leaves the limit.** Nothing uninstalls the helper's units today, so take the limit off first (**Remove limit**), or by hand: `sudo systemctl disable --now spark-pulse-gpu-clock.service`, `sudo rm /etc/systemd/system/spark-pulse-gpu-clock.service`, `sudo nvidia-smi -rgc`.
+- **The helper's unit must be able to write `/etc/systemd/system`.** It is declared with the action, so a helper installed with this release can; a unit installed long ago may not, and the card then says to reinstall the helper.
+- **A node whose helper is missing or too old** says so on the card; nothing is changed from outside the helper.
+
+`nvidia-smi -lgc` is not in NVIDIA's DGX Spark pages. The figures people quote for it, about 12 C cooler, 36% less power and 1% slower decode with two-node vLLM, are another user's measurements, not ours: it reads as less heat and power for about 1% speed until you measure your own run before and after.
+
+The idea comes from [local-ai-system-optimiser](https://github.com/0xWhiteMage/local-ai-system-optimiser) (MIT licence); no code is taken from it.
+
 ### The shape of free memory
 
 Free memory has a shape as well as a size. On unified memory, the GPU maps weights with large pages, and a large page needs a physically contiguous block. **Contiguous free** on a node's page is how much of the free memory is in blocks of 2 MiB or more, and the largest block. A card with memory of its own shows nothing there.
@@ -84,6 +100,7 @@ DGX OS ships a full desktop, and on unified memory every megabyte a background s
 | Watermark boost | up to 0.87 GiB the kernel holds back after fragmentation | nothing measurable on a node that serves models |
 | Swappiness | engine memory the kernel would swap out while it still holds file cache | file cache goes first, so a model may be read from disk again |
 | Boot splash | the boot splash | advice only: a GRUB edit and a reboot, done by hand |
+| Display memory | memory the firmware reserves for a screen | a tip, on a GB10 with no desktop: nothing is written. The setting is in the UEFI menu, Advanced > Advanced Menu > Platform Configuration > Display Reserved Memory (Auto, 0.5, 1, 2 (the default) or 4 GB), and needs a restart. NVIDIA recommends 0.5 GB when headless; a value too small can break a connected display. See [NVIDIA's UEFI settings](https://docs.nvidia.com/dgx/dgx-spark-uefi/advanced-tab.html) |
 
 The desktop and snapd ask first. The snapd confirmation lists every snap that would stop updating. Nothing is uninstalled. Read [the doctor](doctor.md) for how a repair picks its way in.
 
