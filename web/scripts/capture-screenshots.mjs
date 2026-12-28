@@ -95,7 +95,7 @@ const SHOTS = [
     // answer and a verdict rather than an empty form.
     act: async (page) => {
       const box = page.getByRole("textbox").last();
-      await box.fill("Explain in two sentences what a KV cache is.");
+      await box.fill("Show me what markdown looks like.");
       await box.press("Enter");
       await page.waitForTimeout(4_500);
       await page.getByRole("button", { name: "Check this model" }).click();
