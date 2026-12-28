@@ -85,7 +85,7 @@ test("the doctor groups findings, shows how a repair ran and offers the password
     }),
   );
 
-  await gotoPage(page, `/cluster/${id}`);
+  await gotoPage(page, `/cluster/${id}?tab=health`);
   await page.getByRole("button", { name: "Run checks" }).click();
 
   const findings = page.getByTestId("doctor-findings");
@@ -123,7 +123,7 @@ test("the sudo password is asked for when the plan has an SSH step that needs on
       },
     }),
   );
-  await gotoPage(page, `/cluster/${id}`);
+  await gotoPage(page, `/cluster/${id}?tab=health`);
   await page.getByRole("button", { name: "Run checks" }).click();
   await expect(page.getByLabel("sudo password")).toBeVisible();
   await expectNoCrash(page);
@@ -144,7 +144,7 @@ test("a node whose repairs all ride the helper is asked for no password", async 
       },
     }),
   );
-  await gotoPage(page, `/cluster/${id}`);
+  await gotoPage(page, `/cluster/${id}?tab=health`);
   await page.getByRole("button", { name: "Run checks" }).click();
   await expect(page.getByRole("button", { name: "Repair what is fixable" })).toBeVisible();
   await expect(page.getByLabel("sudo password")).toHaveCount(0);

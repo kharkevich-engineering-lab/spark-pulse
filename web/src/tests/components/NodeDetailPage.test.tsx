@@ -1,8 +1,8 @@
 /** A node's own page: what it is, how full it is, and what is wrong with it.
  *
  * It replaced a panel beside the node list that scrolled on its own inside a
- * scrolling page, then five tabs. What is pinned: it is one page, every
- * reading comes from the node's own agent, the doctor is asked only when
+ * scrolling page. What is pinned: the figures stay above the tabs, a tab is an
+ * address, every reading comes from the node's own agent, the doctor is asked only when
  * somebody runs it, a node that could not be asked says why, and forgetting
  * the node leaves its page for the list.
  */
@@ -26,6 +26,9 @@ vi.mock("@/lib/api", () => ({
   fetchNodeEvents: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchNodeDoctorHistory: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchFabric: vi.fn(),
+  fetchCache: vi.fn(() => Promise.reject(new Error("not asked"))),
+  cleanCache: vi.fn(),
+  cleanAllCache: vi.fn(),
   fetchMemory: vi.fn(),
   killGpuProcess: vi.fn(),
   fetchNodeDoctor: vi.fn(),
@@ -53,6 +56,7 @@ vi.mock("@/hooks/useSSEConnection", () => ({
 }));
 
 import {
+  fetchCache,
   fetchFabric,
   fetchMemory,
   fetchNodeDiagnostics,
@@ -161,15 +165,49 @@ describe("NodeDetailPage", () => {
 
     const page = await screen.findByTestId("node-detail-peer");
     expect(within(page).getByRole("heading", { level: 1 })).toHaveTextContent("spark-02");
-    // The header holds the address and the role; the agent's version is in the strip.
+    // The header holds the address and the role, and the agent's version.
     expect(page).toHaveTextContent("10.0.0.11Worker");
-    expect(page).toHaveTextContent("Agent1.2.3update available");
+    expect(page).toHaveTextContent("Agent 1.2.3 update available");
     expect(screen.getByRole("link", { name: "Nodes" })).toHaveAttribute("href", "/cluster");
-    // Derived, not guessed: the management link and both fabric links.
-    expect(page).toHaveTextContent("enp1s0, ib0, ib1");
     expect(screen.getByTestId("node-runtime-peer")).toHaveTextContent("podman 4.9.3 · rootless");
     // The stale agent's action is an update, as a labelled button here.
     expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();
+  });
+
+  it("opens the tab its address names, keeps the figures above it, and goes back to the list", async () => {
+    const user = userEvent.setup();
+    renderAt("/cluster/peer?tab=hardware");
+    expect(await screen.findByRole("tab", { name: "Hardware" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("64%")).toBeInTheDocument();
+    // Derived, not guessed: the management link and both fabric links.
+    expect(screen.getByTestId("node-detail-peer")).toHaveTextContent("enp1s0, ib0, ib1");
+    await user.click(screen.getByRole("tab", { name: "Events" }));
+    expect(screen.getByRole("heading", { name: "Events" })).toBeInTheDocument();
+    expect(screen.getByText("64%")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Overview" }));
+    expect(await screen.findByText("No findings.")).toBeInTheDocument();
+  });
+
+  it("opens on the overview for a tab it does not know", async () => {
+    renderAt("/cluster/peer?tab=nonsense");
+    expect(await screen.findByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("shows this node's caches and disks under Storage, and cleans them here", async () => {
+    const user = userEvent.setup();
+    const entry = { cache_type: "vllm", name: "vLLM Cache", path: "/c/vllm", exists: true, size_bytes: 1024 ** 3, size_human: "1.0 GB", file_count: 3 };
+    vi.mocked(fetchCache).mockResolvedValue({
+      nodes: [
+        { node_id: "peer", name: "spark-02", address: "10.0.0.11", is_control_plane: false, reachable: true, reason: null, total_bytes: 1024 ** 3, dirs: [entry] },
+        { node_id: "control", name: "spark-01", address: "10.0.0.10", is_control_plane: true, reachable: true, reason: null, total_bytes: 1024 ** 3, dirs: [{ ...entry, path: "/other/vllm" }] },
+      ],
+    } as never);
+    renderAt("/cluster/peer?tab=storage");
+    expect(await screen.findByText("/c/vllm")).toBeInTheDocument();
+    expect(screen.queryByText("/other/vllm")).toBeNull();
+    expect(screen.getByTestId("disk-peer-/")).toHaveTextContent("1024.0 GB free · 50% used");
+    await user.click(screen.getByRole("button", { name: "Clean all on this node" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
   it("lists a throttled GPU as a finding, and drops it on the poll that clears it", async () => {
@@ -182,14 +220,20 @@ describe("NodeDetailPage", () => {
 
     const finding = await screen.findByTestId("node-finding-peer");
     expect(finding).toHaveTextContent("GB10: Held at the power limit.");
-    expect(screen.getByTestId("gpu-throttle-chip")).toHaveTextContent("Held at the power limit");
 
     const idle = stats();
     idle.gpu = [{ ...idle.gpu[0], throttle_reasons: ["idle"], throttle_faults: [] }];
     act(() => push("metrics", { nodes: [idle] }));
     await waitFor(() => expect(screen.queryByTestId("node-finding-peer")).toBeNull());
-    expect(screen.queryByTestId("gpu-throttle-chip")).toBeNull();
     expect(screen.getByText("No findings.")).toBeInTheDocument();
+  });
+
+  it("marks a throttled GPU under Hardware too", async () => {
+    const throttled = stats();
+    throttled.gpu = [{ ...throttled.gpu[0], throttle_reasons: ["sw_power_cap"], throttle_faults: ["power_cap"] }];
+    vi.mocked(fetchMemory).mockResolvedValue({ nodes: [throttled] } as never);
+    renderAt("/cluster/peer?tab=hardware");
+    expect(await screen.findByTestId("gpu-throttle-chip")).toHaveTextContent("Held at the power limit");
   });
 
   it("shows what the health sweep found, beside the findings, and offers the doctor", async () => {
@@ -256,7 +300,7 @@ describe("NodeDetailPage", () => {
         }),
       ],
     } as never);
-    renderAt("/cluster/peer");
+    renderAt("/cluster/peer?tab=health");
     expect(await screen.findByText(/this Mac gives up the GPU memory limit/)).toBeInTheDocument();
     expect(await screen.findByTestId("mac-pressure-peer")).toHaveTextContent("Normal");
     expect(screen.getByRole("button", { name: "Install" })).toBeInTheDocument();
@@ -269,7 +313,7 @@ describe("NodeDetailPage", () => {
     vi.mocked(fetchNodeDoctorHistory).mockResolvedValue({
       node_id: "peer", events: [], total: 0, limit: 25, next_before_seq: null, max_per_node: 1000, retention_days: 30,
     });
-    renderAt("/cluster/peer");
+    renderAt("/cluster/peer?tab=health");
     await screen.findByRole("button", { name: "Show history" });
     expect(screen.queryByTestId("doctor-history")).toBeNull();
     expect(fetchNodeDoctorHistory).not.toHaveBeenCalled();
@@ -322,7 +366,7 @@ describe("NodeDetailPage", () => {
       capabilities: [], unavailable: [], detail: "",
     }));
     vi.mocked(fetchNodeHelper).mockResolvedValue({ units, reason: "" } as never);
-    renderAt("/cluster/peer");
+    renderAt("/cluster/peer?tab=health");
     const chip = await screen.findByTestId("node-helper-peer");
     expect(within(chip).getByTestId("helper-unit-serve")).toHaveAttribute("data-state", "RUNNING");
     expect(within(chip).getByTestId("helper-unit-actions")).toHaveAttribute("data-state", "STOPPED");
@@ -336,18 +380,22 @@ describe("NodeDetailPage", () => {
     vi.mocked(fetchNodeHelper)
       .mockResolvedValueOnce({ units: [unit("SERVE", "ABSENT"), unit("ACTIONS", "ABSENT")], reason: "" } as never)
       .mockResolvedValue({ units: [unit("SERVE", "RUNNING"), unit("ACTIONS", "RUNNING")], reason: "" } as never);
-    renderAt("/cluster/peer");
+    renderAt("/cluster/peer?tab=health");
     expect(await screen.findByTestId("helper-unit-serve")).toHaveAttribute("data-state", "ABSENT");
     await user.click(screen.getByRole("button", { name: "Run checks" }));
     await waitFor(() => expect(screen.getByTestId("helper-unit-serve")).toHaveAttribute("data-state", "RUNNING"));
   });
 
-  it("shows the fabric at once, and asks the doctor only when checks are run", async () => {
-    const user = userEvent.setup();
-    renderAt("/cluster/peer");
+  it("shows the fabric under Hardware", async () => {
+    renderAt("/cluster/peer?tab=hardware");
     expect(await screen.findByText("192.168.177.12/24")).toBeInTheDocument();
     expect(screen.getByText("enp1s0f1np1")).toBeInTheDocument();
-    expect(screen.queryByRole("tab")).toBeNull();
+  });
+
+  it("asks the doctor only when checks are run", async () => {
+    const user = userEvent.setup();
+    renderAt("/cluster/peer?tab=health");
+    await screen.findByRole("button", { name: "Run checks" });
     expect(fetchNodeDoctor).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "Run checks" }));
@@ -361,8 +409,9 @@ describe("NodeDetailPage", () => {
   it("says why when the fabric could not be read, and does not call unread findings 'none'", async () => {
     vi.mocked(fetchFabric).mockRejectedValue(new Error("fabric gone"));
     vi.mocked(fetchNodeDiagnostics).mockRejectedValue(new Error("no"));
-    renderAt("/cluster/peer");
+    renderAt("/cluster/peer?tab=hardware");
     expect(await screen.findByText("fabric gone")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: "Overview" }));
     expect(await screen.findByText("Could not read the node findings: no")).toBeInTheDocument();
     expect(screen.queryByText("No findings.")).toBeNull();
   });
@@ -380,24 +429,23 @@ describe("NodeDetailPage", () => {
       min_mhz: 1400,
       recommended_mhz: 2200,
     });
-    const first = renderAt("/cluster/peer");
+    const first = renderAt("/cluster/peer?tab=hardware");
     expect(await screen.findByRole("heading", { name: "GPU clock limit" })).toBeInTheDocument();
     first.unmount();
     vi.mocked(fetchMemory).mockResolvedValue({
       nodes: [stats({ gpu: [{ ...stats().gpu[0], name: "NVIDIA GeForce RTX 3060" }] })],
     } as never);
-    renderAt("/cluster/peer");
+    renderAt("/cluster/peer?tab=hardware");
     await screen.findByText("64%");
     expect(screen.queryByRole("heading", { name: "GPU clock limit" })).toBeNull();
   });
 
-  it("shows the memory, the GPU, the disks and what could not be read on one page", async () => {
+  it("shows the memory, the GPU, the findings and what could not be read first", async () => {
     renderAt("/cluster/peer");
     expect(await screen.findByText("64%")).toBeInTheDocument();
     expect(screen.getByText("82°C")).toHaveClass("text-bad");
     expect(screen.getByText("90 / 140 W")).toBeInTheDocument();
     expect(screen.getByText(/disk/, { selector: "li" })).toBeInTheDocument();
-    expect(screen.getByTestId("disk-peer-/")).toHaveTextContent("1024.0 GB free · 50% used");
     expect(screen.getByText("No findings.")).toBeInTheDocument();
   });
 
@@ -423,7 +471,8 @@ describe("NodeDetailPage", () => {
     renderAt("/cluster/peer");
     expect(await screen.findByTestId("node-live-unreachable-peer")).toHaveTextContent("agent unreachable");
     expect(screen.queryByText("Nothing is holding the GPU.")).toBeNull();
-    expect(screen.queryByText("Host memory and disk")).toBeNull();
+    await userEvent.click(screen.getByRole("tab", { name: "Storage" }));
+    expect(screen.queryByText("Disks")).toBeNull();
   });
 
   it("says nothing was reported for a node the stats do not name", async () => {
@@ -477,7 +526,7 @@ describe("NodeDetailPage", () => {
       registries: [{ host: "ghcr.io", state: "reachable" }],
       checked_unix: 1_700_000_000,
     });
-    renderAt("/cluster/peer");
+    renderAt("/cluster/peer?tab=health");
     const line = await screen.findByTestId("node-reach-peer");
     expect(line).toHaveTextContent("Not checked yet.");
     await user.click(screen.getByRole("button", { name: "Check now" }));
@@ -503,7 +552,7 @@ describe("NodeDetailPage", () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       vi.mocked(probeNodeOutbound).mockResolvedValue(FOUND);
       vi.mocked(updateNodeAgent).mockResolvedValue({ updated: true, needs_reinstall: false, detail: "" } as never);
-      renderAt("/cluster/peer");
+      renderAt("/cluster/peer?tab=health");
       const line = await screen.findByTestId("node-reach-peer");
       await user.click(screen.getByRole("button", { name: "Check now" }));
       await waitFor(() => expect(line).toHaveTextContent("Hugging Face: reachable"));
@@ -557,7 +606,7 @@ describe("NodeDetailPage", () => {
         },
       },
     ]);
-    renderAt("/cluster/peer");
+    renderAt("/cluster/peer?tab=health");
     const line = await screen.findByTestId("node-reach-peer");
     expect(line).toHaveTextContent("https://huggingface.co: reachable");
     expect(line).toHaveTextContent("https://hf.corp: reachable (certificate not trusted)");
@@ -568,7 +617,7 @@ describe("NodeDetailPage", () => {
       CONTROL,
       { ...PEER, outbound: { huggingface: "unknown", hubs: [{ host: "", state: "unknown" }], registries: [], checked_unix: 1_700_000_000 } },
     ]);
-    renderAt("/cluster/peer");
+    renderAt("/cluster/peer?tab=health");
     const line = await screen.findByTestId("node-reach-peer");
     expect(line).not.toHaveTextContent("Not checked yet.");
     expect(line).toHaveTextContent("Hugging Face: unknown");
@@ -582,7 +631,7 @@ describe("NodeDetailPage", () => {
     ]);
     // A manual check older than the agent's own periodic one does not win.
     vi.mocked(probeNodeOutbound).mockResolvedValue({ huggingface: "unreachable", registries: [], checked_unix: 1_000_000_000 });
-    renderAt("/cluster/peer");
+    renderAt("/cluster/peer?tab=health");
     const line = await screen.findByTestId("node-reach-peer");
     expect(line).toHaveTextContent("via proxy");
     await user.click(screen.getByRole("button", { name: "Check now" }));
@@ -597,7 +646,7 @@ describe("NodeDetailPage", () => {
       { ...PEER, outbound: { huggingface: "reachable", registries: [], checked_unix: 1_700_000_000 } },
     ]);
     vi.mocked(probeNodeOutbound).mockRejectedValue(new Error("agent too old"));
-    renderAt("/cluster/peer");
+    renderAt("/cluster/peer?tab=health");
     const line = await screen.findByTestId("node-reach-peer");
     expect(line).toHaveTextContent("Hugging Face: reachable");
     await user.click(screen.getByRole("button", { name: "Check now" }));

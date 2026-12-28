@@ -263,7 +263,6 @@
     "killHeld": "{mb} MB of GPU memory",
     "killUntracked": "Nothing on this page started it, so it belongs to something else on this node.",
     "killTracked": "It belongs to a run this page is tracking, which will stop.",
-    "ram": "RAM",
     "controlPlane": "Control plane",
     "unreachable": "Could not be asked",
     "couldNotRead": "Could not read: {what}",
@@ -1961,7 +1960,6 @@
     "thermalCritical": "Very hot",
     "gpuPower": "GPU power",
     "killFor": "Kill {name} (PID {pid})",
-    "hostAndDisk": "Host memory and disk",
     "diskFree": "{free} free · {percent}% used",
     "howToFix": "How to fix",
     "agent": "Agent",
@@ -1973,7 +1971,7 @@
     "backToNodes": "Back to nodes",
     "notFound": "No node with id {id}.",
     "noProcesses": "Nothing is holding the GPU.",
-    "noStorage": "This node reports no memory or disks.",
+    "noStorage": "This node reports no disks.",
     "usedOf": "used of {total}",
     "power": "Power",
     "findings": "Findings",
@@ -2022,7 +2020,17 @@
     "historyEmpty": "Nothing was read in this window.",
     "gpuMemory": "GPU memory",
     "historyAbout": "About the history",
-    "historyCaption": "Read from the node every ten seconds and held in the control plane's memory only. Restarting Spark Pulse empties it."
+    "historyCaption": "Read from the node every ten seconds and held in the control plane's memory only. Restarting Spark Pulse empties it.",
+    "tabs": {
+      "label": "Parts of this node",
+      "overview": "Overview",
+      "health": "Health",
+      "storage": "Storage",
+      "hardware": "Hardware",
+      "events": "Events"
+    },
+    "memoryShapeAbout": "About contiguous memory",
+    "disks": "Disks"
   },
   "memorySettings": {
     "enableAll": "Enable all",

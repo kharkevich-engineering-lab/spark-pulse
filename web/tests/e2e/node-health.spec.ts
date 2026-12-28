@@ -44,7 +44,10 @@ test("the node page shows a sweep finding and offers the doctor", async ({ page,
   await gotoPage(page, `/cluster/${id}`);
   const sweep = page.getByTestId(`node-sweep-${id}`);
   await expect(sweep).toContainText("the clock is not synchronised");
-  await expect(sweep.getByRole("button", { name: "Open the doctor" })).toBeVisible();
+  // It opens the tab the doctor is on.
+  await sweep.getByRole("button", { name: "Open the doctor" }).click();
+  await expect(page).toHaveURL(/tab=health$/);
+  await expect(page.getByRole("heading", { name: "Doctor" })).toBeVisible();
   await expectNoCrash(page);
 });
 

@@ -74,6 +74,10 @@ Under the catalogue is a section for each node with the directories an engine fi
 
 **Clean** on a cache empties it on that node and leaves the directory. **Clean all on this node** empties every cache on that node except the models. Deleting downloaded weights is a different request and belongs to the catalogue above.
 
+The **Storage** tab of a node's page has the same for that node alone, beside its disks.
+
+![The Storage tab of a node](../assets/screenshots/node-storage.png)
+
 ## Sources
 
 `/models#sources` holds:

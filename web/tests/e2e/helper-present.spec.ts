@@ -34,7 +34,7 @@ test.beforeEach(async ({ request }) => {
 
 test("every unit is running and nothing asks for an install", async ({ page, request }) => {
   const id = await peerId(request);
-  await gotoPage(page, `/cluster/${id}`);
+  await gotoPage(page, `/cluster/${id}?tab=health`);
   const helper = page.getByTestId(`node-helper-${id}`);
   await expect(helper).toBeVisible();
   for (const unit of ["serve", "actions", "caches"]) {
@@ -48,11 +48,12 @@ test("every unit is running and nothing asks for an install", async ({ page, req
 
 test("the probes' events and the stall times are on the page", async ({ page, request }) => {
   const id = await peerId(request);
-  await gotoPage(page, `/cluster/${id}`);
+  await gotoPage(page, `/cluster/${id}?tab=events`);
   const events = page.getByTestId("node-events");
   await expect(events).toContainText("OOM kill");
   await expect(events).toContainText("Reclaim stall");
   await expect(events).toContainText("RDMA registration failed");
+  await page.getByRole("tab", { name: "Health" }).click();
   await expect(page.getByTestId("node-pressure")).toBeVisible();
   await expect(page.getByTestId("node-stalls-unavailable")).toHaveCount(0);
   await expectNoCrash(page);
@@ -66,7 +67,7 @@ test("the helper can be reinstalled from the page, and the host key is shown fir
   await page.route(`**/api/nodes/${id}/helper/install`, (route) =>
     route.fulfill({ json: { status: "installed", reason: "", refused: "", version: "9.9.9", notes: [], concessions: [] } }),
   );
-  await gotoPage(page, `/cluster/${id}`);
+  await gotoPage(page, `/cluster/${id}?tab=health`);
   await page.getByRole("button", { name: "Reinstall", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: /^Install the helper on/ });
   await expect(dialog).toContainText("SHA256:shown-first");
@@ -80,7 +81,7 @@ test("limits a GB10's GPU clock only on a click, reads it back and removes it", 
   const id = await peerId(request);
   const limit = (mhz: number) => request.post(`/api/nodes/${id}/gpu-clock-limit`, { data: { max_mhz: mhz } });
   try {
-    await gotoPage(page, `/cluster/${id}`);
+    await gotoPage(page, `/cluster/${id}?tab=hardware`);
     const card = page.getByTestId(`gpu-clock-${id}`);
     await expect(card).toBeVisible();
     // Nothing is applied by looking at it.
@@ -102,7 +103,7 @@ test("limits a GB10's GPU clock only on a click, reads it back and removes it", 
 
 test("offers a before-and-after measurement only on a run that already serves", async ({ page, request }) => {
   const id = await peerId(request);
-  await gotoPage(page, `/cluster/${id}`);
+  await gotoPage(page, `/cluster/${id}?tab=hardware`);
   const trial = page.getByTestId(`gpu-clock-${id}`).getByTestId("setting-trial");
   // The simulation starts no run for it: nothing is offered to measure.
   await expect(trial).toContainText("needs a chat run already serving on this node");
@@ -130,7 +131,7 @@ test("measures a run on two nodes, says what it found, and Undo puts the limit b
       .poll(async () => ((await (await request.get(`/api/trials/runs?node_id=${peer!.id}`)).json()).runs as unknown[]).length, { timeout: 60_000 })
       .toBe(1);
 
-    await gotoPage(page, `/cluster/${peer!.id}`);
+    await gotoPage(page, `/cluster/${peer!.id}?tab=hardware`);
     const card = page.getByTestId(`gpu-clock-${peer!.id}`);
     // The run's own estimate is on the button, and its nodes are named.
     await card.getByRole("button", { name: /^Measure 2,200 MHz against now \(about \d+ min\)$/ }).click();
@@ -162,7 +163,7 @@ test("measures a run on two nodes, says what it found, and Undo puts the limit b
 
 test("refuses a limit outside the bounds, with the bounds", async ({ page, request }) => {
   const id = await peerId(request);
-  await gotoPage(page, `/cluster/${id}`);
+  await gotoPage(page, `/cluster/${id}?tab=hardware`);
   const card = page.getByTestId(`gpu-clock-${id}`);
   await card.getByRole("button", { name: "Other value" }).click();
   await card.getByLabel("Limit in MHz").fill("1000");

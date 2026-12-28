@@ -25,7 +25,7 @@ The control plane asks every registered node, the machine it runs on included, f
 
 ### Fabric traffic
 
-**Nodes** draws the cable between each pair of nodes, or from each node to a switch, with the Gbit/s each way: green when it is up and configured, dashed when it has no link or the plan was not applied. A node's **Fabric ports** adds each port's rate and 15 minutes of what the node sent and received. The rates include RDMA, which `ip -s link` and most network monitors do not show. They need this release's agent on the node.
+**Nodes** draws the cable between each pair of nodes, or from each node to a switch, with the Gbit/s each way: green when it is up and configured, dashed when it has no link or the plan was not applied. A node's **Fabric ports**, under **Hardware**, adds each port's rate and 15 minutes of what the node sent and received. The rates include RDMA, which `ip -s link` and most network monitors do not show. They need this release's agent on the node.
 
 ### Clocks, throttling and ECC
 
@@ -35,7 +35,7 @@ A throttle fault shows as a chip in that section and as a line in **Findings**. 
 
 ### Limiting a GB10's GPU clock
 
-A GB10's graphics clock can be held at or below a limit you choose. The node page has a **GPU clock limit** card for a GB10 (no other GPU is offered it, and the helper and the API both refuse one elsewhere; taking a limit away is allowed anywhere). It is off until you click: **Limit to 2,200 MHz (suggested)**, **Other value** (1,400 MHz up to the GPU's own maximum, 3,003 on a GB10), or **Remove limit**. It is the node's helper that does it (`SetGpuClockLimit`: `nvidia-smi -lgc 1400,<limit>`), and it keeps the limit across a reboot with one small unit, `spark-pulse-gpu-clock.service`. The unit is retried up to five times if the driver is not ready at boot, gives up on each try after 30 seconds, and nothing waits for it. **Remove limit** disables and deletes that unit and runs `nvidia-smi -rgc`; with no limit of ours, **Reset the clocks** runs the same reset, which clears any limit, one set by hand included.
+A GB10's graphics clock can be held at or below a limit you choose. The node's **Hardware** tab has a **GPU clock limit** card for a GB10 (no other GPU is offered it, and the helper and the API both refuse one elsewhere; taking a limit away is allowed anywhere). It is off until you click: **Limit to 2,200 MHz (suggested)**, **Other value** (1,400 MHz up to the GPU's own maximum, 3,003 on a GB10), or **Remove limit**. It is the node's helper that does it (`SetGpuClockLimit`: `nvidia-smi -lgc 1400,<limit>`), and it keeps the limit across a reboot with one small unit, `spark-pulse-gpu-clock.service`. The unit is retried up to five times if the driver is not ready at boot, gives up on each try after 30 seconds, and nothing waits for it. **Remove limit** disables and deletes that unit and runs `nvidia-smi -rgc`; with no limit of ours, **Reset the clocks** runs the same reset, which clears any limit, one set by hand included.
 
 - **Applied since the last start.** *Kept across restarts* and *applied* are read from the unit's own state (`systemctl is-enabled` and `is-active`). A limit whose unit failed at boot reads *Set to N MHz, but not applied since the last start*, with **Apply again**.
 - **What the card says is the limit this app set.** The driver reports no locked clock (`--query-supported-clocks=gr` answers `[N/A]` on a GB10), so a limit set by hand is not seen, and removing the limit resets the clock to the driver's default, a hand-set one included.
@@ -72,7 +72,7 @@ Under the clock-limit card, **Measure 2,200 MHz against now** benchmarks a chat 
 
 ### The shape of free memory
 
-Free memory has a shape as well as a size. On unified memory, the GPU maps weights with large pages, and a large page needs a physically contiguous block. **Contiguous free** on a node's page is how much of the free memory is in blocks of 2 MiB or more, and the largest block. A card with memory of its own shows nothing there.
+Free memory has a shape as well as a size. On unified memory, the GPU maps weights with large pages, and a large page needs a physically contiguous block. **Contiguous free** on a node's page is how much of the free memory is in blocks of 2 MiB or more. Its (i) has the amounts and the largest block. A card with memory of its own shows nothing there.
 
 The pre-flight's **Memory shape** line warns, and never blocks, when less than half of at least 1 GiB of free memory is in such blocks. It also reads the kernel's zone `Normal` on its own, where the GPU driver's allocations come from, so large blocks in another zone cannot hide it: when practically none of at least 1 GiB free there is in blocks of 1 MiB or more, it says the engine may not start at all (the driver fails with `CUDA_ERROR_OUT_OF_MEMORY` while building its context, though memory is free). That threshold is not measured beyond two failures, so it warns and does not block. The kernel's page cache is not counted as free here, so the figure is usually far below what `free` reports. Dropping the cache and compacting memory moves it.
 
@@ -143,7 +143,7 @@ The desktop and snapd ask first. The snapd confirmation lists every snap that wo
 
 ### Node events
 
-**Events** on a node's page is what the host itself reported: GPU Xid errors and throttling, OOM kills, reclaim stalls and RDMA registration failures. Each has the process and, where there is one, the container and the run. Counters tell you something happened. This says what, when and to which process. A kill at 03:00 is still there at 09:00.
+The **Events** tab of a node's page is what the host itself reported: GPU Xid errors and throttling, OOM kills, reclaim stalls and RDMA registration failures. Each has the process and, where there is one, the container and the run. Counters tell you something happened. This says what, when and to which process. A kill at 03:00 is still there at 09:00.
 
 The control plane reads each node's agent every five seconds and stores every event once, up to 1000 per node and 30 days. A restart of the agent, the helper or the control plane neither loses events nor repeats them. When events were lost before they were read, the list says *events were missed here* and why. A node that cannot be asked says **Not reachable**, which is different from having nothing to report.
 
@@ -165,7 +165,7 @@ The node's **Doctor history** keeps what the doctor found and did: each read tha
 
 ### Internet access
 
-A node's **Internet** line says whether its agent can reach the Hugging Face Hub and the image registry the control plane pulls from. **Check now** runs it at once. Any HTTP answer counts as reachable, a 401 included. A host whose certificate the node does not trust still counts as reachable, and the line says *certificate not trusted*.
+**Internet**, on a node's **Health** tab, says whether its agent can reach the Hugging Face Hub and the image registry the control plane pulls from. **Check now** runs it at once. Any HTTP answer counts as reachable, a 401 included. A host whose certificate the node does not trust still counts as reachable, and the line says *certificate not trusted*.
 
 A node makes this check on its own only while a setting needs the answer: **Download on** set to anything but the control plane, or the image registry turned off. Then it repeats every ten minutes. *Not checked yet* means unknown, never down. The agent follows `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from its own environment, and the line says when a proxy carried the request.
 

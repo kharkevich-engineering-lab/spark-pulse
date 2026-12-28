@@ -35,7 +35,7 @@ test.beforeEach(async ({ request }) => {
 
 test("every unit reads not installed, with what the node goes without", async ({ page, request }) => {
   const id = await peerId(request);
-  await gotoPage(page, `/cluster/${id}`);
+  await gotoPage(page, `/cluster/${id}?tab=health`);
   const helper = page.getByTestId(`node-helper-${id}`);
   await expect(helper).toBeVisible();
   for (const unit of ["serve", "actions", "caches"]) {
@@ -50,8 +50,9 @@ test("every unit reads not installed, with what the node goes without", async ({
 
 test("stall times are unavailable, not zero, and no probe event appears", async ({ page, request }) => {
   const id = await peerId(request);
-  await gotoPage(page, `/cluster/${id}`);
+  await gotoPage(page, `/cluster/${id}?tab=health`);
   await expect(page.getByTestId("node-stalls-unavailable")).toContainText("serve unit is absent");
+  await page.getByRole("tab", { name: "Events" }).click();
   const events = page.getByTestId("node-events");
   await expect(events).toBeVisible();
   await expect(events).not.toContainText("OOM kill");
@@ -61,7 +62,7 @@ test("stall times are unavailable, not zero, and no probe event appears", async 
 
 test("the GPU clock card says there is no helper to set a limit", async ({ page, request }) => {
   const id = await peerId(request);
-  await gotoPage(page, `/cluster/${id}`);
+  await gotoPage(page, `/cluster/${id}?tab=hardware`);
   const card = page.getByTestId(`gpu-clock-${id}`);
   await expect(card).toContainText("This node has no helper, which sets the limit.");
   await expect(card.getByRole("button")).toHaveCount(0);
