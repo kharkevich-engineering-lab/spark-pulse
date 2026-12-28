@@ -1605,6 +1605,50 @@
           "unique": false
         }
       ]
+    },
+    "setting_trial_keys": {
+      "columns": {
+        "key": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(160)"
+        },
+        "trial_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "trial_id"
+          ],
+          "name": "ix_setting_trial_keys_trial_id",
+          "unique": false
+        }
+      ]
+    },
+    "setting_trials": {
+      "columns": {
+        "id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        },
+        "record": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        }
+      },
+      "constraints": [],
+      "indexes": []
     }
   }
 }

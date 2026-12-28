@@ -35,6 +35,8 @@ import os
 # only through its node service, so the same code in both modes;
 # ``outbound``, whether each node reaches the Hub and the registries, asked of
 # every node's agent through the switch, for the same reason;
+# ``setting_trials``, a table and a thread that reach everything through the
+# switch, so the same code in both modes;
 # ``scheduled_deploys``, which is a database table and reaches everything it
 # acts on *through* the switch, so it is the same code in both modes; and
 # ``reconciler``, which is a thread over the records and reaches every node
@@ -78,6 +80,7 @@ from spark_pulse.tools import run_state as run_state
 from spark_pulse.tools import usage_history as usage_history
 from spark_pulse.tools import runtime_errors as runtime_errors
 from spark_pulse.tools import scheduled_deploys as scheduled_deploys
+from spark_pulse.tools import setting_trials as setting_trials
 from spark_pulse.tools import snapshot_ticket as snapshot_ticket
 
 _sim_mode = os.environ.get("SIMULATION_MODE", "0") == "1"

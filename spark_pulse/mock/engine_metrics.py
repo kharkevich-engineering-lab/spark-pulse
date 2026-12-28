@@ -16,8 +16,10 @@ without it does exactly this, and the simulator keeps that path exercised.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
+from spark_pulse.mock.benchmarking import running_requests
 from spark_pulse.tools.engine_metrics import (
     Labelled as Labelled,
     ALL_METRICS as ALL_METRICS,
@@ -84,14 +86,19 @@ vllm:e2e_request_latency_seconds_count{{model_name="{model}"}} 17
 """
 
 
-def render_vllm_body(tick: int, model: str = "sim/model") -> str:
+def render_vllm_body(
+    tick: int, model: str = "sim/model", running: int | None = None
+) -> str:
     """One simulated scrape, ``tick`` sweeps into the deployment's life.
 
     Deterministic on purpose: a simulated chart that wobbled at random would
     make a screenshot useless as evidence of anything.
     """
-    running = tick % 5
-    waiting = max(0, (tick % 11) - 7)
+    # A simulated benchmark in flight is one request running; given nothing to
+    # say, the gauge keeps its old pattern (a chart that is never flat).
+    running_given = running
+    running = tick % 5 if running is None else running
+    waiting = max(0, (tick % 11) - 7) if running_given is None else 0
     kv = round(0.20 + 0.05 * (tick % 7), 4)
     return _VLLM_BODY.format(
         model=model,
@@ -170,7 +177,11 @@ class MetricsSampler(_RealSampler):
         if engine in _REQUEST_COUNTING:
             body = render_vllm_omni_body(tick, model)
         else:
-            engine, body = "vllm", render_vllm_body(tick, model)
+            # Follows the simulated benchmark: one running while it runs, none
+            # otherwise, so a trial can tell its own request from another's.
+            engine, body = "vllm", render_vllm_body(
+                tick, model, running=running_requests(dep_id)
+            )
         reading = read_families(parse_prometheus_text(body), engine)
         self._set_status(dep_id, AVAILABLE)
         return self._ring(dep_id).append(reading)
@@ -199,7 +210,16 @@ def get_sampler() -> MetricsSampler:
     """The one simulated sampler."""
     global _sampler
     if _sampler is None:
-        _sampler = MetricsSampler()
+        # Under a simulation clock set to run fast, the gauge is read as fast.
+        try:
+            scale = float(os.environ.get("SPARK_PULSE_SIM_TIME_SCALE", "0") or 0)
+        except ValueError:
+            scale = 0.0
+        _sampler = (
+            MetricsSampler(interval=max(0.1, 5.0 * scale))
+            if scale > 0
+            else MetricsSampler()
+        )
     return _sampler
 
 

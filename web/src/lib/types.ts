@@ -760,6 +760,8 @@ export interface MemorySettings {
 /** The graphics clock limit a node's helper holds (`GET /nodes/{id}/gpu-clock-limit`). */
 export interface GpuClockLimit {
   supported: boolean;
+  /** A before-and-after measurement is running on a run that spans this node: the limit is not changed meanwhile. */
+  measuring: boolean;
   /** Why it cannot be read: `no_helper`, `helper_down`, `helper_old`, `not_linux`, `no_gpu`, `unreachable`, `failed`. */
   reason: string;
   detail: string;
@@ -777,6 +779,85 @@ export interface GpuClockLimit {
 
 /** The node clean-ups, in the doctor's catalogue order
  *  (`spark_pulse/agent/node_tuning.py`). */
+/** A run a before-and-after measurement can use: serving, chat, on the node. */
+export interface TrialRun {
+  deployment_id: string;
+  name: string;
+  recipe_id: string;
+  /** The nodes the run spans: the setting is changed on every one. */
+  nodes: string[];
+  /** From the run's own measured speed. */
+  minutes: number;
+}
+
+export interface TrialLeg {
+  /** W is the warm-up, thrown away. */
+  label: "W" | "A" | "B";
+  /** Other traffic spoiled it: it is kept, not counted. */
+  voided: boolean;
+  traffic: "quiet" | "busy" | "unchecked";
+  value: number | null;
+  benchmark_id: string;
+  tokens_per_second: number | null;
+  temperature_c: number | null;
+  power_w: number | null;
+}
+
+/** One figure under A and under B: absent when it was not read. */
+export interface TrialMetric {
+  a: number;
+  b: number;
+  change: number;
+  percent: number | null;
+  /** The noise between legs, and the range the change is in, at the metric's own level. */
+  spread: number;
+  interval: [number, number];
+  measurable: boolean;
+  /** The smallest change, in percent of the reading, this trial's noise could have found. */
+  detectable_percent: number | null;
+}
+
+/** What the legs say. Speed alone decides `call`; temperature and power sit beside it. */
+export interface TrialVerdict {
+  call: "faster" | "slower" | "none" | "unknown" | "traffic";
+  measurable: boolean;
+  metrics: { speed?: TrialMetric; temperature?: TrialMetric; power?: TrialMetric };
+  /** False when the engine's request counts could not tell whether others used it. */
+  traffic_checked: boolean;
+  /** The GPU needs longer than the settle to reach its temperature. */
+  temperature_indicative: boolean;
+}
+
+/** A node setting measured before and after (`/api/trials`). */
+export interface SettingTrial {
+  id: string;
+  status: "running" | "completed" | "cancelled" | "error" | "interrupted";
+  setting: string;
+  node_id: string;
+  deployment_id: string;
+  recipe_name: string;
+  /** Every node of the run, with the value it had and the one the trial last set. */
+  nodes: { node_id: string; name: string; original: number; applied: number | null }[];
+  /** The value tried. */
+  value: number;
+  step: number;
+  plan: string[];
+  legs: TrialLeg[];
+  verdict: TrialVerdict | null;
+  message: string;
+  restored: boolean;
+  /** Nodes still owed their setting back: tried again until it lands. */
+  restore_owed: string[];
+  /** Why each owed node has not been put back yet, by node id. */
+  restore_why: Record<string, string>;
+  /** What was left alone, and why. */
+  notes: string[];
+  kept: boolean;
+  /** Set on the person's say-so after a measurement that could not tell. */
+  applied_anyway: boolean;
+  undone: boolean;
+}
+
 export type NodeTuningId =
   | "desktop"
   | "bluetooth"

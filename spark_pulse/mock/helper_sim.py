@@ -42,6 +42,7 @@ __all__ = [
     "current",
     "dispatch",
     "gpu_clock_limit",
+    "clock_reduction",
     "node_for",
     "registered",
     "unit_status",
@@ -739,6 +740,19 @@ _MIN_CLOCK_MHZ = 1400
 def gpu_clock_limit(address: str) -> int:
     """The limit the simulated node at ``address`` holds, 0 for none."""
     return _gpu_clock_limits.get(address, 0)
+
+
+def clock_reduction(address: str, maximum: int | None) -> float:
+    """How far below its maximum the node's graphics clock is held, 0 to 1.
+
+    What a limit does to the figures the simulated node reads: about 36% less
+    power, 12 C cooler and 1% slower decode at 2200 of 3003 MHz, which is what
+    one user measured on a real GB10 and nothing more.
+    """
+    limit = gpu_clock_limit(address)
+    if not limit or not maximum or limit >= maximum:
+        return 0.0
+    return 1.0 - limit / maximum
 
 
 @simulated_action("GetGpuClockLimit")

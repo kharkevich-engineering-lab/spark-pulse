@@ -25,6 +25,7 @@ from spark_pulse.routers import (
     recipes,
     deployments,
     scheduled_deploys as scheduled_deploys_router,
+    setting_trials as setting_trials_router,
     memory,
     cache,
     models as models_router,
@@ -264,6 +265,12 @@ def _register_leader_loops() -> None:
         "benchmark-sweeper",
         lambda: tools.benchmarking.start_sweeper(),
         lambda: tools.benchmarking.stop_sweeper(),
+    )
+    # A setting a trial changed and a restart cut short is put back.
+    register(
+        "setting-trial-sweeper",
+        lambda: tools.setting_trials.start_sweeper(),
+        lambda: tools.setting_trials.stop_sweeper(),
     )
     # Last: the reconciler's first sweep sees a settled store.
     register(
@@ -927,6 +934,7 @@ def create_app() -> FastAPI:
     app.include_router(engines_router.router)
     app.include_router(preflight_router.router)
     app.include_router(scheduled_deploys_router.router)
+    app.include_router(setting_trials_router.router)
     app.include_router(auth_router)
     app.include_router(sse_router)
 

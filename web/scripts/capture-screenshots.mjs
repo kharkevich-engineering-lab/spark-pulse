@@ -120,6 +120,18 @@ const SHOTS = [
     fullPage: true,
     scale: "css",
   },
+  // The GPU clock limit card after a finished before/after measurement: the
+  // sentence, the figures and Keep and Undo. Needs a serving run on the control
+  // node and one finished measurement (Measure ... against now, about ten
+  // minutes in simulation) on it before the capture. The figures are simulated.
+  {
+    name: "clock-trial",
+    path: "/cluster",
+    settle: "[data-testid=node-registry]",
+    expand: '[data-testid=node-registry] a[href^="/cluster/"]',
+    ready: '[data-testid=setting-trial-answer]',
+    locator: (page) => page.locator("section", { has: page.getByRole("heading", { name: "GPU clock limit" }) }).last(),
+  },
   // The Library pages, each its own shot: a reader looking for "where are my
   // images" is looking for the page, not for the section that links to it.
   { name: "library", path: "/models", settle: "[data-testid=models-table]" },
@@ -186,7 +198,8 @@ for (const shot of wanted) {
       throw new Error("the page shows this computer's own name; nothing was saved");
     }
     const file = path.join(OUT, `${shot.name}${theme === "light" ? "-light" : ""}.png`);
-    await page.screenshot({ path: file, fullPage: Boolean(shot.fullPage), scale: shot.scale ?? "device" });
+    if (shot.locator) await shot.locator(page).screenshot({ path: file, scale: shot.scale ?? "device" });
+    else await page.screenshot({ path: file, fullPage: Boolean(shot.fullPage), scale: shot.scale ?? "device" });
     console.log(`captured ${shot.name.padEnd(12)} ${theme.padEnd(5)} ${url}`);
   } catch (error) {
     failures.push(`${shot.name} (${theme}): ${error.message.split("\n")[0]}`);

@@ -12,7 +12,7 @@
 //! So every external command runs through here, and three rules hold:
 //!
 //! * **Its own process group.** The child is placed in a fresh group
-//!   (`setpgid(0, 0)`) so a timeout can signal the *whole tree* — a shell and
+//!   (`process_group(0)`, which is `setpgid(0, 0)`) so a timeout can signal the *whole tree* — a shell and
 //!   every process in its pipeline — not just the leader we happened to spawn.
 //!   A pipeline whose leader is killed while its children keep the output pipe
 //!   open would otherwise never reach EOF, and the draining threads would
@@ -71,17 +71,18 @@ pub fn run(mut command: Command, timeout: Duration) -> io::Result<Output> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    // A fresh process group, set in the child before it execs, so a timeout can
-    // signal the entire tree with `kill(-pgid, ...)`. Safety: `setpgid` touches
-    // only the calling process's group membership and nothing of the parent's.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setpgid(0, 0) == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    // A fresh process group, so a timeout can signal the entire tree with
+    // `kill(-pgid, ...)`. It is asked of the standard library's `process_group`
+    // and not set by a `pre_exec` closure, on purpose: a closure makes Rust
+    // `fork` and run it in the child, and on macOS a `fork` in a process that
+    // has other threads can land in the child while another thread is inside
+    // libSystem's first-use setup (`libSystem_atfork_child` ->
+    // `_notify_fork_child` -> `_os_once_gate_corruption_abort`). The child is
+    // then killed before it execs, and the caller reads a command that died of
+    // `SIGKILL` with no output. Without a closure the standard library starts
+    // the child with `posix_spawn` and the group as a spawn attribute, which
+    // forks nothing.
+    command.process_group(0);
 
     let mut child = command.spawn()?;
     // The group id equals the child's pid, because `setpgid(0, 0)` made the
