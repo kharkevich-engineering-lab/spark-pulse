@@ -782,6 +782,13 @@ struct StopShared {
     /// NVML has answered at least once: this node has a GPU that can be read,
     /// so a later silence is a blindness and not a node without one.
     gpu_ever: AtomicBool,
+    /// The newest sample the writer has seen: available and total memory
+    /// (zero before the first). What decides how often the writer looks.
+    avail: AtomicU64,
+    total: AtomicU64,
+    /// Memory is short now (under the clear level, or a warning is open), or
+    /// stop is on: the writer looks every 1-2 s and the NVML poll every 2 s.
+    close: AtomicBool,
     /// What stop would have done, as event details, kept fresh in warn mode.
     would: Mutex<Vec<(String, String)>>,
 }
@@ -1650,6 +1657,8 @@ fn write_loop(shared: Arc<Shared>) {
             .store((wall_ms() / 1000) as u64, Ordering::Relaxed);
         while let Some(r) = shared.samples.pop() {
             let s = sample_of(&r);
+            shared.stop.avail.store(s.avail, Ordering::Relaxed);
+            shared.stop.total.store(s.total, Ordering::Relaxed);
             latest = latest.max(s.t_ms);
             recorder.push(s);
         }
@@ -1758,8 +1767,11 @@ fn handle_verdict(
 
 /// How often the writer looks at the runtime's containers and re-arms.
 const STOP_REFRESH: Duration = Duration::from_secs(1);
-/// In warn mode the same look is taken, to say what stop would have done.
+/// In warn mode the same look is taken, to say what stop would have done:
+/// every 2 s from the moment memory is short, and every 10 s otherwise (three
+/// points fill the growth window), so the default mode costs next to nothing.
 const WOULD_REFRESH: Duration = Duration::from_secs(2);
+const CALM_REFRESH: Duration = Duration::from_secs(10);
 /// A connection is replaced at least this often: one the runtime closed for
 /// being idle must not be what the guard's write goes to.
 const REARM_EVERY: Duration = Duration::from_secs(2);
@@ -1767,6 +1779,8 @@ const REARM_EVERY: Duration = Duration::from_secs(2);
 const KILL_OBSERVED_FOR: Duration = Duration::from_secs(10);
 /// How old NVML's last answer may be and still be used.
 const GPU_FRESH: Duration = Duration::from_secs(10);
+/// The same while memory is not short and the poll is slow.
+const GPU_FRESH_CALM: Duration = Duration::from_secs(25);
 
 struct StopWriter {
     tracker: Tracker,
@@ -1776,6 +1790,11 @@ struct StopWriter {
     pinned_at: Option<Instant>,
     started: Instant,
     gpu_started: bool,
+    /// A container that was asked or killed and had an NVIDIA device open: the
+    /// GPU is settled once its engine is gone.
+    watch: Option<(Armed, Instant)>,
+    /// A settle is running (one at a time).
+    settling: Arc<AtomicBool>,
 }
 
 impl StopWriter {
@@ -1788,14 +1807,26 @@ impl StopWriter {
             pinned_at: None,
             started: Instant::now(),
             gpu_started: false,
+            watch: None,
+            settling: Arc::new(AtomicBool::new(false)),
         }
     }
 
     fn tick(&mut self, shared: &Arc<Shared>) {
         // The guard's thread ended an episode: let go of what was pinned.
         if shared.stop.release.swap(false, Ordering::AcqRel) {
-            *shared.stop.pinned.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            let released = shared
+                .stop
+                .pinned
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
             self.pinned_at = None;
+            // Whatever ended the episode, an engine that had the GPU open is
+            // watched until it is gone, and the GPU settled then.
+            if let Some(a) = released.filter(|a| a.had_device) {
+                self.watch = Some((a, Instant::now()));
+            }
         }
         let mode = Mode::from_u8(shared.mode.load(Ordering::Relaxed));
         if mode != Mode::Stop {
@@ -1813,15 +1844,27 @@ impl StopWriter {
                 return;
             }
         }
+        // Short: a warning is open, or available memory is under the clear
+        // level. Before the first sample nothing is known, which is short.
+        let avail = shared.stop.avail.load(Ordering::Relaxed);
+        let total = shared.stop.total.load(Ordering::Relaxed);
+        let short = total == 0
+            || shared.state.load(Ordering::Acquire) == WARNING
+            || avail < guard_stop::clear_level(floor_of(total));
+        let close = mode == Mode::Stop || short;
+        shared.stop.close.store(close, Ordering::Relaxed);
         let every = if mode == Mode::Stop {
             STOP_REFRESH
-        } else {
+        } else if short {
             WOULD_REFRESH
+        } else {
+            CALM_REFRESH
         };
         if self.last_refresh.is_some_and(|t| t.elapsed() < every) {
             return;
         }
         self.last_refresh = Some(Instant::now());
+        self.settle_after_stop(shared, short);
         *shared
             .stop
             .cgroup_root
@@ -1845,7 +1888,10 @@ impl StopWriter {
         let _ = std::thread::Builder::new()
             .name("memory-guard-gpu".into())
             .spawn(move || loop {
-                std::thread::sleep(Duration::from_secs(2));
+                // Every 2 s while the guard looks closely, every 10 s while
+                // memory is not short.
+                let calm = !shared.stop.close.load(Ordering::Relaxed);
+                std::thread::sleep(Duration::from_secs(if calm { 10 } else { 2 }));
                 if Mode::from_u8(shared.mode.load(Ordering::Relaxed)) == Mode::Off {
                     continue;
                 }
@@ -1892,6 +1938,52 @@ impl StopWriter {
                 self.tracker.proc_root(),
                 self.tracker.cgroup_root(),
             );
+        }
+    }
+
+    /// After a guard stop whose engine had the GPU open: once its processes
+    /// are gone, and memory is no longer short (a CUDA context needs some),
+    /// settle the GPU, best effort, one at a time. The control plane's own
+    /// teardown comes after the engine is gone, finds no device open, and
+    /// would not.
+    fn settle_after_stop(&mut self, shared: &Shared, short: bool) {
+        let Some((armed, since)) = &self.watch else {
+            return;
+        };
+        let socket = shared
+            .stop
+            .socket
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let root = self.tracker.cgroup_root();
+        let gone = armed.engines_gone(root)
+            || socket
+                .as_deref()
+                .is_some_and(|s| guard_stop::gone(s, &armed.candidate, root));
+        match guard_stop::settle_due(
+            armed.had_device,
+            gone,
+            short,
+            since.elapsed(),
+            self.settling.load(Ordering::Acquire),
+        ) {
+            guard_stop::Settle::Wait => {}
+            guard_stop::Settle::Drop => self.watch = None,
+            guard_stop::Settle::Now => {
+                self.watch = None;
+                self.settling.store(true, Ordering::Release);
+                let flag = Arc::clone(&self.settling);
+                let spawned = std::thread::Builder::new()
+                    .name("memory-guard-settle".into())
+                    .spawn(move || {
+                        super::gpu_settle::settle_blocking();
+                        flag.store(false, Ordering::Release);
+                    });
+                if spawned.is_err() {
+                    self.settling.store(false, Ordering::Release);
+                }
+            }
         }
     }
 
@@ -1963,7 +2055,14 @@ impl StopWriter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .filter(|(at, _)| at.elapsed() < GPU_FRESH)
+            .filter(|(at, _)| {
+                at.elapsed()
+                    < if shared.stop.close.load(Ordering::Relaxed) {
+                        GPU_FRESH
+                    } else {
+                        GPU_FRESH_CALM
+                    }
+            })
             .map(|(_, map)| map.clone());
         shared.stop.gpu_blind.store(
             gpu.is_none() && shared.stop.gpu_ever.load(Ordering::Relaxed),
@@ -1978,6 +2077,7 @@ impl StopWriter {
                 install: &install,
                 loading: &loading,
                 gpu: gpu.as_ref(),
+                gpu_expected: shared.stop.gpu_ever.load(Ordering::Relaxed),
             },
             |id| guard_stop::pid_of(&socket, id),
         );
@@ -2171,10 +2271,6 @@ fn handle_stop(shared: &Arc<Shared>, r: &Record) {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(event);
-            // After an unclean stop the GPU may sit at full clock: let it go.
-            if exited {
-                super::gpu_settle::settle_blocking();
-            }
         });
 }
 

@@ -34,7 +34,7 @@ fn pids(titles: &[String], rows: &[Vec<String>]) -> Vec<u32> {
 /// Whether `pid` has an NVIDIA device open. One that may not be read (another
 /// user's) counts as if it had: settling for nothing costs 0.4 s, and not
 /// settling leaves the GPU at full clock.
-fn holds_gpu(proc_root: &Path, pid: u32) -> bool {
+pub(crate) fn holds_gpu(proc_root: &Path, pid: u32) -> bool {
     match std::fs::read_dir(proc_root.join(pid.to_string()).join("fd")) {
         Ok(entries) => entries.flatten().any(|entry| {
             std::fs::read_link(entry.path())

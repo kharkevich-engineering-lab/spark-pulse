@@ -503,6 +503,7 @@ fn a_run_that_ignores_sigterm_is_killed_and_its_neighbour_survives() {
                     install: INSTALL,
                     loading: &loading,
                     gpu: None,
+                    gpu_expected: false,
                 },
                 |id| spark_pulse_agent::executor::guard_stop::pid_of(&socket, id),
             );

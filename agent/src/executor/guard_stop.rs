@@ -606,6 +606,10 @@ pub struct ObserveCtx<'a> {
     /// GPU memory by pid; `None` for a pid NVML would not say. `None` for the
     /// whole map: NVML could not be read.
     pub gpu: Option<&'a HashMap<u32, Option<u64>>>,
+    /// NVML has answered on this node before: its silence now is a blindness
+    /// (what else uses the GPU memory cannot be seen), not a node without a
+    /// GPU.
+    pub gpu_expected: bool,
 }
 
 /// What one look at the node showed.
@@ -672,6 +676,8 @@ pub struct Tracker {
     history: HashMap<String, VecDeque<Point>>,
     cgroups: HashMap<String, (u32, String)>,
     avail: VecDeque<(u64, u64)>,
+    /// Whether each look in the window had GPU figures.
+    gpu_seen: VecDeque<(u64, bool)>,
     /// Every process that is not ours: its readings over the window and when
     /// it was first seen.
     foreign: HashMap<u32, ForeignProc>,
@@ -737,6 +743,7 @@ impl Tracker {
             history: HashMap::new(),
             cgroups: HashMap::new(),
             avail: VecDeque::new(),
+            gpu_seen: VecDeque::new(),
             foreign: HashMap::new(),
             foreign_since: None,
         }
@@ -889,7 +896,17 @@ impl Tracker {
         // resident memory: a foreign load is seen the same way ours is.
         let first_scan = self.foreign_since.is_none();
         self.foreign_since.get_or_insert(now_ms);
-        let mut foreign_gpu_unknown = false;
+        // Foreign GPU growth is read like with like. NVML silent on a node where
+        // it has answered, or a window whose first look had GPU figures and
+        // this one has none (or the other way round), would put the whole GPU
+        // memory in, or leave it out, of what else grew: that is unknown.
+        let gpu_now = ctx.gpu.is_some();
+        self.gpu_seen.push_back((now_ms, gpu_now));
+        while self.gpu_seen.front().is_some_and(|(t, _)| window(*t)) {
+            self.gpu_seen.pop_front();
+        }
+        let mut foreign_gpu_unknown = (ctx.gpu.is_none() && ctx.gpu_expected)
+            || self.gpu_seen.iter().any(|(_, seen)| *seen != gpu_now);
         let mut top: Option<(u32, u64)> = None;
         let mut seen: HashSet<u32> = HashSet::new();
         if let Ok(dir) = std::fs::read_dir(&self.proc_root) {
@@ -1192,6 +1209,7 @@ impl Ready {
 }
 
 struct PidFd {
+    pid: u32,
     fd: std::os::fd::OwnedFd,
     /// The container's own process 1.
     main: bool,
@@ -1222,6 +1240,11 @@ pub struct Armed {
     /// An engine process was seen in the container at some point: what
     /// "the engine has exited" can be judged against.
     had_engines: bool,
+    /// An engine process had an NVIDIA device open: a CUDA client that dies
+    /// mid-work can leave a GB10 at full clock, so the GPU is settled once
+    /// the engine is gone (the control plane's later teardown finds no device
+    /// open and would not).
+    pub had_device: bool,
 }
 
 impl Armed {
@@ -1237,6 +1260,7 @@ impl Armed {
             generation,
             loading: candidate.loading,
             had_engines: pidfds.iter().any(|p| !p.main),
+            had_device: engine_has_device(proc_root, &pidfds),
             pidfds,
             kill: Ready::open(socket, &candidate.id, Signal::Kill)?,
             candidate,
@@ -1255,6 +1279,7 @@ impl Armed {
         self.kill = Ready::open(socket, &self.candidate.id, Signal::Kill)?;
         self.pidfds = open_pidfds(proc_root, cgroup_root, &self.candidate);
         self.had_engines |= self.pidfds.iter().any(|p| !p.main);
+        self.had_device |= engine_has_device(proc_root, &self.pidfds);
         Ok(())
     }
 
@@ -1313,6 +1338,44 @@ impl Armed {
     }
 }
 
+fn engine_has_device(proc_root: &Path, pidfds: &[PidFd]) -> bool {
+    pidfds
+        .iter()
+        .filter(|p| !p.main)
+        .any(|p| super::gpu_settle::holds_gpu(proc_root, p.pid))
+}
+
+/// What to do about settling the GPU after a guard stop. Pure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settle {
+    /// Not yet: the engine is still there, memory is short (a CUDA context
+    /// needs some), or a settle is already running.
+    Wait,
+    /// Settle now.
+    Now,
+    /// Nothing to settle, or too long ago to matter.
+    Drop,
+}
+
+/// How long a stopped engine is waited for before the GPU is given up on.
+pub const SETTLE_WATCH: Duration = Duration::from_secs(600);
+
+pub fn settle_due(
+    had_device: bool,
+    gone: bool,
+    short: bool,
+    waited: Duration,
+    in_flight: bool,
+) -> Settle {
+    if !had_device || waited > SETTLE_WATCH {
+        return Settle::Drop;
+    }
+    if !gone || short || in_flight {
+        return Settle::Wait;
+    }
+    Settle::Now
+}
+
 /// The pids in a cgroup's `cgroup.procs`.
 pub fn cgroup_pids(procs: &str) -> Vec<u32> {
     procs
@@ -1348,6 +1411,7 @@ fn open_pidfds(proc_root: &Path, cgroup_root: &Path, c: &Candidate) -> Vec<PidFd
                 .ok()
                 .and_then(|t| cgroup_path(&t));
             (now.as_deref() == Some(c.cgroup.as_str())).then_some(PidFd {
+                pid,
                 fd,
                 main: pid == c.pid,
             })
@@ -1933,6 +1997,7 @@ mod tests {
             install: "mine",
             loading,
             gpu,
+            gpu_expected: false,
         }
     }
 
@@ -2265,6 +2330,73 @@ mod tests {
     }
 
     #[test]
+    fn nvml_silent_on_a_node_where_it_has_answered_means_what_else_grew_is_unknown() {
+        let n = node();
+        n.process(10, "/c/a", 1000, 0, "engine");
+        n.process(500, "/user.slice/x.scope", 1000, 0, "python");
+        let mut tracker = n.tracker();
+        let l = [listed('a', 100)];
+        let none = HashSet::new();
+        let expected = |gpu| ObserveCtx {
+            install: "mine",
+            loading: &none,
+            gpu,
+            gpu_expected: true,
+        };
+        // Ours +20 GiB in the cgroup; a foreign program +60 GiB on the GPU,
+        // which nobody can see now: ours explains the cgroup, but not this.
+        n.meminfo(100);
+        n.group("/c/a", GIB, 0, &[10]);
+        tracker.observe(0, 200, &l, &expected(None), |_| Some(10));
+        n.meminfo(10);
+        n.group("/c/a", 21 * GIB, 0, &[10]);
+        let v = tracker.observe(20_000, 200, &l, &expected(None), |_| Some(10));
+        assert_eq!(tracker.target(&v, MIN), Err(NoTarget::ForeignUnknown));
+        // A node that never had NVML is unchanged: ours is picked.
+        let mut plain = n.tracker();
+        n.group("/c/a", GIB, 0, &[10]);
+        n.meminfo(100);
+        plain.observe(0, 200, &l, &ctx(&none, None), |_| Some(10));
+        n.meminfo(60);
+        n.group("/c/a", 21 * GIB, 0, &[10]);
+        let v = plain.observe(20_000, 200, &l, &ctx(&none, None), |_| Some(10));
+        assert_eq!(plain.target(&v, MIN), Ok(0));
+    }
+
+    #[test]
+    fn a_window_that_mixes_looks_with_and_without_gpu_figures_is_unknown() {
+        let l = [listed('a', 100)];
+        let none = HashSet::new();
+        let figures: HashMap<u32, Option<u64>> = [(10, Some(0)), (500, Some(60 * GIB))].into();
+        for (first, second) in [(false, true), (true, false)] {
+            let n = node();
+            n.process(10, "/c/a", 1000, 0, "engine");
+            n.process(500, "/user.slice/x.scope", 1000, 0, "python");
+            let mut tracker = n.tracker();
+            n.meminfo(100);
+            n.group("/c/a", GIB, 0, &[10]);
+            let c = |has: bool| ObserveCtx {
+                install: "mine",
+                loading: &none,
+                gpu: has.then_some(&figures),
+                gpu_expected: false,
+            };
+            tracker.observe(0, 200, &l, &c(first), |_| Some(10));
+            n.meminfo(10);
+            n.group("/c/a", 21 * GIB, 0, &[10]);
+            let v = tracker.observe(20_000, 200, &l, &c(second), |_| Some(10));
+            assert_eq!(
+                tracker.target(&v, MIN),
+                Err(NoTarget::ForeignUnknown),
+                "{first} then {second}"
+            );
+            // Once the window holds only like looks, it is read again.
+            let v = tracker.observe(60_000, 200, &l, &c(second), |_| Some(10));
+            assert!(!v.foreign_gpu_unknown);
+        }
+    }
+
+    #[test]
     fn a_run_that_grew_more_than_everything_else_is_the_target_beside_a_busy_node() {
         let n = node();
         n.process(10, "/c/a", 1000, 0, "engine");
@@ -2311,6 +2443,7 @@ mod tests {
             install: "",
             loading: &none,
             gpu: None,
+            gpu_expected: false,
         };
         assert!(tracker
             .observe(1, 200, &l, &blank, pids)
@@ -2607,6 +2740,54 @@ mod tests {
         )
         .unwrap();
         assert!(!none.engines_gone(p.cg_root.path()));
+        let mut p = p;
+        let _ = (p.engine.kill(), p.keepalive.kill());
+        let _ = (p.engine.wait(), p.keepalive.wait());
+    }
+
+    #[test]
+    fn the_gpu_is_settled_once_the_engine_is_gone_and_memory_is_not_short() {
+        let secs = Duration::from_secs;
+        // Nothing had the device open: nothing to settle.
+        assert_eq!(settle_due(false, true, false, secs(1), false), Settle::Drop);
+        // Still there, memory short (a CUDA context needs some), or one running.
+        assert_eq!(settle_due(true, false, false, secs(1), false), Settle::Wait);
+        assert_eq!(settle_due(true, true, true, secs(1), false), Settle::Wait);
+        assert_eq!(settle_due(true, true, false, secs(1), true), Settle::Wait);
+        // Gone, calm, none running.
+        assert_eq!(settle_due(true, true, false, secs(1), false), Settle::Now);
+        // Too long ago.
+        assert_eq!(
+            settle_due(true, true, false, SETTLE_WATCH + secs(1), false),
+            Settle::Drop
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_engine_with_an_nvidia_device_open_is_remembered_and_one_without_is_not() {
+        let p = pair();
+        let arm = |p: &Pair| {
+            Armed::arm(
+                &p.sock.path().join("s"),
+                1,
+                p.c.clone(),
+                p.proc_root.path(),
+                p.cg_root.path(),
+            )
+            .unwrap()
+        };
+        // An engine holding no device.
+        let fds = p
+            .proc_root
+            .path()
+            .join(p.engine.id().to_string())
+            .join("fd");
+        std::fs::create_dir_all(&fds).unwrap();
+        assert!(!arm(&p).had_device);
+        // The same engine with the GPU open.
+        std::os::unix::fs::symlink("/dev/nvidia0", fds.join("3")).unwrap();
+        assert!(arm(&p).had_device);
         let mut p = p;
         let _ = (p.engine.kill(), p.keepalive.kill());
         let _ = (p.engine.wait(), p.keepalive.wait());
