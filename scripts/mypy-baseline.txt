@@ -17,6 +17,7 @@ spark_pulse/agent/doctor_checks/gpu.py: [assignment] Incompatible types in assig
 spark_pulse/agent/doctor_checks/gpu.py: [attr-defined] "int" has no attribute "isdigit"
 spark_pulse/agent/enrollment.py: [assignment] Incompatible types in assignment (expression has type "_LedgerTokenRow", variable has type "_LedgerNodeRow")
 spark_pulse/agent/enrollment.py: [attr-defined] "_LedgerNodeRow" has no attribute "token_hash"
+spark_pulse/agent/helper_pb2.pyi: [misc] ClassVar can only be used for assignments in class body
 spark_pulse/agent/identity.py: [assignment] Incompatible types in assignment (expression has type "Random | Module", variable has type "Random | None")
 spark_pulse/agent/identity.py: [union-attr] Item "None" of "Random | None" has no attribute "uniform"
 spark_pulse/agent/join.py: [union-attr] Item "IPv4Address" of "IPv4Address | IPv6Address" has no attribute "ipv4_mapped"
