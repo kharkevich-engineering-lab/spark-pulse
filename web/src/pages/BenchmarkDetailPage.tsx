@@ -92,7 +92,7 @@ export default function BenchmarkDetailPage() {
   const read = useCallback((signal?: AbortSignal) => fetchBenchmark(id, signal), [id]);
   const { data: bench, loading, error, refetch } = useQuery(read);
   const readAll = useCallback((signal?: AbortSignal) => fetchBenchmarks(signal), []);
-  const { data: all } = useQuery(readAll);
+  const { data: all } = useQuery(readAll); // silent-read: only the optional comparison list; the benchmark itself shows its failure
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);

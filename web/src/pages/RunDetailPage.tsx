@@ -38,6 +38,7 @@ import type { DeploymentEvent } from "@/lib/operations";
 import { benchmarkKind, cn, formatSize } from "@/lib/utils";
 import { usePageVisible } from "@/hooks/usePageVisible";
 import { useQuery } from "@/hooks/useQuery";
+import ReadError from "@/components/ReadError";
 import { useDeployments, isLiveRun } from "@/hooks/useDeployments";
 import {
   AlertModal,
@@ -147,7 +148,7 @@ export default function RunDetailPage() {
       benchmarkingEnabled ? fetchBenchmarks(signal) : Promise.resolve([]),
     [benchmarkingEnabled],
   );
-  const { data: benchmarks, refetch: refetchBenchmarks } = useQuery(readBenchmarks);
+  const { data: benchmarks, error: benchmarksError, refetch: refetchBenchmarks } = useQuery(readBenchmarks);
   const benchmark = useMemo(() => {
     let latest: BenchmarkResult | undefined;
     for (const bench of benchmarks ?? []) {
@@ -503,6 +504,7 @@ export default function RunDetailPage() {
             </Stat>
           </StatStrip>
           {/* A failed read is not "no metrics yet"; the last window stays. */}
+          <ReadError what={t("readErrors.benchmarks")} error={benchmarksError} onRetry={refetchBenchmarks} />
           {metricsError && <ErrorLine>{t("readErrors.failed", { what: t("readErrors.metrics"), error: metricsError })}</ErrorLine>}
           {(!metricsError || metrics) && <EngineMetricsPanel window={metrics} loading={metricsLoading} />}
           <div className="grid grid-cols-1 items-start gap-3 min-[1100px]:grid-cols-2">
