@@ -529,9 +529,10 @@ export interface NodeStats {
   gpu_source?: "nvml" | "nvidia-smi" | "iokit" | "none" | null;
   /** Why the sensor did not answer when `nvidia-smi` did. Not a warning. */
   gpu_source_detail?: string | null;
-  cpu: CPUStats;
-  /** Logical cores. 0 from an unreachable node. */
-  cpu_count?: number;
+  /** Host memory. Null when the node did not report it (unreachable, or not read). */
+  cpu: CPUStats | null;
+  /** Logical cores. Null when the node did not say; never 0. */
+  cpu_count?: number | null;
   /** The one-minute load average; null when the node did not say. */
   load_average_1m?: number | null;
   /** How busy the CPUs were since the last reading, in percent: all the cores

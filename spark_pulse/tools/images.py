@@ -387,8 +387,24 @@ def _set_job(job_id: str, **fields: Any) -> dict[str, Any] | None:
         return dict(job)
 
 
+def prune_finished_pulls(now: datetime | None = None) -> int:
+    """Forget the pull jobs that finished longer ago than ``job_retention_days``,
+    as a finished download is. Called wherever the table is read or grown, so a
+    control plane that runs for months does not keep every pull it ever made.
+    Returns how many went."""
+    from spark_pulse.tools.models import expired_job_ids
+
+    with _jobs_lock:
+        stale = expired_job_ids(_jobs, now)
+        for job_id in stale:
+            _jobs.pop(job_id, None)
+            _cancelled.discard(job_id)
+    return len(stale)
+
+
 def list_pulls() -> list[dict[str, Any]]:
     """Return all known pull jobs, newest first."""
+    prune_finished_pulls()
     with _jobs_lock:
         jobs = [dict(j) for j in _jobs.values()]
     jobs.sort(key=lambda j: j.get("created_at") or "", reverse=True)
@@ -408,9 +424,9 @@ def start_pull(ref: str) -> dict[str, Any]:
         raise ValueError("ref is required")
     repository, tag = split_ref(ref)
 
-    for job in list_pulls():
-        if job.get("ref") == ref and job.get("status") in ("queued", "running"):
-            return job
+    for known in list_pulls():
+        if known.get("ref") == ref and known.get("status") in ("queued", "running"):
+            return known
 
     job_id = uuid.uuid4().hex[:12]
     job: dict[str, Any] = {
