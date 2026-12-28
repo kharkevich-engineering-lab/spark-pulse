@@ -104,7 +104,7 @@ describe("Library — caches per node", () => {
   });
 
   it("gives every node its own sub-section, with its own total", async () => {
-    renderAt("/models");
+    renderAt("/models#caches");
 
     expect(await screen.findByRole("heading", { name: "spark-01" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "spark-02" })).toBeInTheDocument();
@@ -114,7 +114,7 @@ describe("Library — caches per node", () => {
   });
 
   it("lists each node's caches with the path that node resolved", async () => {
-    renderAt("/models");
+    renderAt("/models#caches");
 
     await screen.findByRole("heading", { name: "spark-01" });
     const control = screen.getByTestId("cache-control-1-huggingface");
@@ -125,27 +125,28 @@ describe("Library — caches per node", () => {
   });
 
   it("sums only the nodes that answered into the page header", async () => {
-    renderAt("/models");
+    renderAt("/models#caches");
 
     // 26.0 GB on one node and 2.0 GB on the other, and no models or images.
     expect(await screen.findByText(/28\.0 GB of it cache/)).toBeInTheDocument();
   });
 
-  /** `/cache` was a page. It is an address that still has to arrive
-   *  somewhere true, which is the Models tab with this section on screen. */
-  it("answers the old /cache address on the models tab", async () => {
-    const scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
-    renderAt("/cache");
+  it("is a tab of its own, not a table under the catalogue", async () => {
+    const user = userEvent.setup();
+    renderAt("/models");
 
-    expect(await screen.findByRole("heading", { name: "Caches" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1, name: "Models" })).toBeInTheDocument();
-    await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+    expect(await screen.findByText(/28\.0 GB of it cache/)).toBeInTheDocument();
+    expect(screen.queryByTestId("caches-table")).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "Caches" }));
+    expect(await screen.findByTestId("caches-table")).toBeInTheDocument();
+    // Downloading and adding a source belong to the other two tabs.
+    expect(screen.queryByRole("button", { name: "Download model" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add source" })).toBeNull();
   });
 
   it("names the cache and the node it is about to empty, and empties nothing until confirmed", async () => {
     const user = userEvent.setup();
-    renderAt("/models");
+    renderAt("/models#caches");
     await screen.findByRole("heading", { name: "spark-02" });
 
     await user.click(screen.getByLabelText("Clean the huggingface cache on spark-02"));
@@ -160,7 +161,7 @@ describe("Library — caches per node", () => {
 
   it("sweeps one node at a time, in different words, and says the models stay", async () => {
     const user = userEvent.setup();
-    renderAt("/models");
+    renderAt("/models#caches");
     await screen.findByRole("heading", { name: "spark-01" });
 
     const control = screen.getByTestId("cache-node-control-1");
@@ -178,7 +179,7 @@ describe("Library — caches per node", () => {
 
   it("backs out without deleting when the confirmation is dismissed", async () => {
     const user = userEvent.setup();
-    renderAt("/models");
+    renderAt("/models#caches");
     await screen.findByRole("heading", { name: "spark-01" });
 
     const control = screen.getByTestId("cache-node-control-1");
@@ -192,7 +193,7 @@ describe("Library — caches per node", () => {
   it("says why a clean failed rather than silently leaving the cache in place", async () => {
     const user = userEvent.setup();
     vi.mocked(cleanCache).mockRejectedValue(new Error("API 500: permission denied"));
-    renderAt("/models");
+    renderAt("/models#caches");
     await screen.findByRole("heading", { name: "spark-01" });
 
     await user.click(screen.getByLabelText("Clean the vllm cache on spark-01"));
@@ -211,7 +212,7 @@ describe("Library — caches per node", () => {
       reason: "no agent for 10.0.0.11",
       results: [],
     });
-    renderAt("/models");
+    renderAt("/models#caches");
     await screen.findByRole("heading", { name: "spark-02" });
 
     await user.click(screen.getByLabelText("Clean the huggingface cache on spark-02"));
@@ -236,7 +237,7 @@ describe("Library — caches per node", () => {
         },
       ],
     });
-    renderAt("/models");
+    renderAt("/models#caches");
     await screen.findByRole("heading", { name: "spark-02" });
 
     await user.click(screen.getByLabelText("Clean the huggingface cache on spark-02"));
@@ -260,7 +261,7 @@ describe("Library — caches per node", () => {
         },
       ],
     });
-    renderAt("/models");
+    renderAt("/models#caches");
 
     expect(await screen.findByRole("heading", { name: "spark-02" })).toBeInTheDocument();
     expect(
@@ -276,7 +277,7 @@ describe("Library — caches per node", () => {
     vi.mocked(fetchCache).mockResolvedValue({
       nodes: [CONTROL, { ...PEER, reachable: false, reason: "no agent", total_bytes: 0, dirs: [] }],
     });
-    renderAt("/models");
+    renderAt("/models#caches");
 
     expect(await screen.findByText(/26\.0 GB of it cache/)).toBeInTheDocument();
   });
@@ -290,7 +291,7 @@ describe("Library — caches per node", () => {
         },
       ],
     });
-    renderAt("/models");
+    renderAt("/models#caches");
 
     expect(await screen.findByText(/at least 25\.0 GB/)).toBeInTheDocument();
   });
@@ -307,7 +308,7 @@ describe("Library — caches per node", () => {
         },
       ],
     });
-    renderAt("/models");
+    renderAt("/models#caches");
 
     expect(
       await screen.findByText("/home/spark/.cache/huggingface: denied"),
@@ -317,14 +318,14 @@ describe("Library — caches per node", () => {
 
   it("says there is nothing to show rather than drawing an empty grid", async () => {
     vi.mocked(fetchCache).mockResolvedValue({ nodes: [] });
-    renderAt("/models");
+    renderAt("/models#caches");
 
     expect(await screen.findByText("No cache entries found.")).toBeInTheDocument();
   });
 
   it("surfaces a failed load instead of an empty section", async () => {
     vi.mocked(fetchCache).mockRejectedValue(new Error("API 503: cache unavailable"));
-    renderAt("/models");
+    renderAt("/models#caches");
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the caches: API 503: cache unavailable");
   });

@@ -71,6 +71,28 @@ describe("LibraryKindPage", () => {
     expect(sectionForHash("")).toBe("catalogue");
   });
 
+  it("shows a section only this kind has, under its own hash", () => {
+    render(
+      <MemoryRouter initialEntries={["/models"]}>
+        <LibraryKindPage
+          title="Models"
+          action={{ label: "Download model", onClick: vi.fn() }}
+          catalogue={<p>the catalogue</p>}
+          sources={<p>the sources</p>}
+          extra={{ id: "caches", label: "Caches", content: <p>the caches</p> }}
+        />
+        <Where />
+      </MemoryRouter>,
+    );
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Catalogue", "Caches", "Sources"]);
+    fireEvent.click(screen.getByRole("tab", { name: "Caches" }));
+    expect(screen.getByTestId("where")).toHaveTextContent("/models#caches");
+    expect(screen.getByText("the caches")).toBeInTheDocument();
+    expect(screen.queryByText("the catalogue")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(sectionForHash("#caches", "caches")).toBe("caches");
+  });
+
   it("renders no header action when the section has none", () => {
     render(
       <MemoryRouter initialEntries={["/mods#sources"]}>

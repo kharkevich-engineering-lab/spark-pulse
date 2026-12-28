@@ -206,6 +206,7 @@ const SHOTS = [
   // The Library pages, each its own shot: a reader looking for "where are my
   // images" is looking for the page, not for the section that links to it.
   { name: "library", path: "/models", settle: "[data-testid=models-table]" },
+  { name: "library-caches", path: "/models#caches", settle: "[data-testid=caches-table]" },
   { name: "library-engines", path: "/engines", settle: "[data-testid=engines-table]" },
   // There is no MCP shot: MCP is a section of Settings, and a page that is
   // one section of another page is documented by that page's screenshot.
