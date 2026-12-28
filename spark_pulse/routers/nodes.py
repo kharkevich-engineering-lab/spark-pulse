@@ -970,6 +970,14 @@ GPU_CLOCK_MIN_MHZ = 1400
 GPU_CLOCK_RECOMMENDED_MHZ = 2200
 
 
+def _optional(reply: Any, field: str) -> bool | None:
+    """A field that is only present when it was read, or ``None``."""
+    try:
+        return bool(getattr(reply, field)) if reply.HasField(field) else None
+    except ValueError:  # a reply whose fields are always present (the set)
+        return bool(getattr(reply, field))
+
+
 def _gpu_clock_payload(reply: Any) -> dict[str, Any]:
     return {
         "supported": True,
@@ -977,8 +985,9 @@ def _gpu_clock_payload(reply: Any) -> dict[str, Any]:
         "detail": "",
         "limit_mhz": int(reply.limit_mhz),
         "max_mhz": int(reply.max_mhz),
-        "persisted": bool(reply.persisted),
-        "active": bool(reply.active),
+        # Absent from the reply when systemd did not answer: null, not false.
+        "persisted": _optional(reply, "persisted"),
+        "active": _optional(reply, "active"),
         "min_mhz": GPU_CLOCK_MIN_MHZ,
         "recommended_mhz": GPU_CLOCK_RECOMMENDED_MHZ,
     }
@@ -991,8 +1000,8 @@ def _gpu_clock_unsupported(reason: str, detail: str = "") -> dict[str, Any]:
         "detail": detail,
         "limit_mhz": None,
         "max_mhz": None,
-        "persisted": False,
-        "active": False,
+        "persisted": None,
+        "active": None,
         "min_mhz": GPU_CLOCK_MIN_MHZ,
         "recommended_mhz": GPU_CLOCK_RECOMMENDED_MHZ,
     }

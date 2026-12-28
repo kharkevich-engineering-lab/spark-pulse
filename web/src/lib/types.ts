@@ -723,9 +723,10 @@ export interface GpuClockLimit {
   limit_mhz: number | null;
   /** The GPU's own maximum; 0 when the driver did not say. */
   max_mhz: number | null;
-  persisted: boolean;
-  /** Applied since the node last started: a limit that is persisted and not active failed at boot. */
-  active: boolean;
+  /** Null when systemd did not answer: unknown is not "no". */
+  persisted: boolean | null;
+  /** Applied since the node last started: a limit that is persisted and not active failed at boot. Null when unknown. */
+  active: boolean | null;
   min_mhz: number;
   recommended_mhz: number;
 }

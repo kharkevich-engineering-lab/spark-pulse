@@ -625,11 +625,13 @@ message GpuClockLimitRead {
   // 0 when no limit of ours is set.
   uint32 limit_mhz = 1;
   uint32 max_mhz = 2;
-  // From `systemctl is-enabled`: the limit is applied again at boot.
-  bool persisted = 3;
+  // From `systemctl is-enabled`: the limit is applied again at boot. Absent
+  // when systemd did not answer: unknown is not "not applied".
+  optional bool persisted = 3;
   // From `systemctl is-active`: it has been applied since the node last
-  // started. A limit that is persisted and not active failed at boot.
-  bool active = 4;
+  // started. A limit that is persisted and not active failed at boot. Absent
+  // when systemd did not answer.
+  optional bool active = 4;
 }
 
 // `timedatectl set-ntp true|false`, then a read of the answer back. Reversible;

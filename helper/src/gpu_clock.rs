@@ -16,7 +16,7 @@
 use crate::catalogue::{Action, Env};
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure};
 use crate::services::{failed, partial};
-use crate::tunings::{run_bounded, run_bounded_do};
+use crate::tunings::{run_bounded, run_bounded_do, run_captured};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -37,6 +37,10 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 const BUDGET: Duration = Duration::from_secs(48);
 /// What the forward steps leave for putting the node back.
 const ROLLBACK_RESERVE: Duration = Duration::from_secs(14);
+/// The reads that check a request on the node, together.
+const VALIDATE_BUDGET: Duration = Duration::from_secs(20);
+/// A read of the limit and its unit's state, together, inside its 15 s.
+const READ_BUDGET: Duration = Duration::from_secs(12);
 /// Only a GB10 is offered a limit; taking one away is allowed anywhere.
 const GB10: &str = "GB10";
 
@@ -218,9 +222,26 @@ fn take_away(env: &Env, deadline: Instant) -> Result<(), Undone> {
     run_bounded_do(&env.nvidia_smi, &["-rgc"], by).map_err(|w| stop(&ran, w))
 }
 
-/// Whether a systemd query answers yes: `is-enabled` and `is-active` exit 0 only then.
-fn unit_is(env: &Env, query: &str) -> bool {
-    run_bounded(&env.systemctl, &[query, UNIT], Duration::from_secs(5)).is_ok()
+/// What a systemd query answers: `is-enabled` and `is-active` exit 0 for yes
+/// and print a state word for no. A query that timed out, or answered
+/// something else, is `None`: unknown is not "no".
+fn unit_is(env: &Env, query: &str, deadline: Instant) -> Option<bool> {
+    const NO: [&str; 8] = [
+        "inactive",
+        "failed",
+        "deactivating",
+        "activating",
+        "disabled",
+        "not-found",
+        "masked",
+        "linked",
+    ];
+    let by = left(deadline).ok()?.min(Duration::from_secs(3));
+    let out = run_captured(&env.systemctl, &[query, UNIT], by, &[]).ok()?;
+    if out.success {
+        return Some(true);
+    }
+    NO.contains(&out.stdout.trim()).then_some(false)
 }
 
 /// The names of the GPUs the driver reports.
@@ -264,14 +285,16 @@ impl Action for SetGpuClockLimit {
         if req.max_mhz == 0 {
             return Ok(());
         }
-        let names = read_names(env, STEP_TIMEOUT);
+        // One deadline for both reads, inside the action's own.
+        let deadline = Instant::now() + VALIDATE_BUDGET;
+        let names = read_names(env, left(deadline)?.min(Duration::from_secs(8)));
         if !names.iter().any(|n| n.contains(GB10)) {
             return Err(
                 "this GPU is not a GB10: a limit is only offered there (removing one is allowed anywhere)"
                     .to_string(),
             );
         }
-        match read_max(env, STEP_TIMEOUT) {
+        match read_max(env, left(deadline)?.min(Duration::from_secs(8))) {
             Some(max) if req.max_mhz > max => Err(format!(
                 "{} MHz is above this GPU's maximum of {max} MHz",
                 req.max_mhz
@@ -298,12 +321,29 @@ impl Action for SetGpuClockLimit {
                 active: false,
             });
         }
+        // The driver's own answer first, directly: a unit that fails to start
+        // under Restart=on-failure would make `restart` wait out its timeout
+        // and hide nvidia-smi's message. Nothing is written if it refuses.
+        let range = format!("{MIN_MHZ},{}", req.max_mhz);
+        run_bounded_do(
+            &env.nvidia_smi,
+            &["-lgc", &range],
+            left(forward).map_err(failed)?,
+        )
+        .map_err(failed)?;
         let path = unit_path(env);
         let before = fs::read(&path).ok();
-        put(&path, unit_text(req.max_mhz).as_bytes()).map_err(failed)?;
+        if let Err(why) = put(&path, unit_text(req.max_mhz).as_bytes()) {
+            // The clocks are limited now, with no unit to keep it: say so.
+            return Err(partial(format!(
+                "{why}; the limit is set on the running clocks but not kept across a restart"
+            )));
+        }
         let applied = (|| -> Result<(), String> {
             run_bounded_do(&env.systemctl, &["daemon-reload"], left(forward)?)?;
             run_bounded_do(&env.systemctl, &["enable", UNIT], left(forward)?)?;
+            // Failed starts count against StartLimitBurst; only boot retries should.
+            let _ = run_bounded_do(&env.systemctl, &["reset-failed", UNIT], left(forward)?);
             run_bounded_do(&env.systemctl, &["restart", UNIT], left(forward)?)
         })();
         if let Err(why) = applied {
@@ -314,6 +354,11 @@ impl Action for SetGpuClockLimit {
                 Some(old) => put(&path, old)
                     .and_then(|()| {
                         run_bounded_do(&env.systemctl, &["daemon-reload"], left(deadline)?)?;
+                        let _ = run_bounded_do(
+                            &env.systemctl,
+                            &["reset-failed", UNIT],
+                            left(deadline)?,
+                        );
                         run_bounded_do(&env.systemctl, &["restart", UNIT], left(deadline)?)
                     })
                     .map_err(failed),
@@ -391,14 +436,28 @@ impl Action for GetGpuClockLimit {
 
     fn run(_req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
         available(env).map_err(failed)?;
+        let deadline = Instant::now() + READ_BUDGET;
         let limit = fs::read_to_string(unit_path(env))
             .map(|text| limit_in(&text))
             .unwrap_or(0);
+        let max = left(deadline)
+            .ok()
+            .and_then(|by| read_max(env, by.min(Duration::from_secs(5))))
+            .unwrap_or(0);
+        // No limit of ours: nothing to be kept or applied, which is known.
+        let (persisted, active) = if limit == 0 {
+            (Some(false), Some(false))
+        } else {
+            (
+                unit_is(env, "is-enabled", deadline),
+                unit_is(env, "is-active", deadline),
+            )
+        };
         Ok(proto::GpuClockLimitRead {
             limit_mhz: limit,
-            max_mhz: read_max(env, Duration::from_secs(10)).unwrap_or(0),
-            persisted: limit != 0 && unit_is(env, "is-enabled"),
-            active: limit != 0 && unit_is(env, "is-active"),
+            max_mhz: max,
+            persisted,
+            active,
         })
     }
 
@@ -518,7 +577,13 @@ mod tests {
         );
         assert_eq!(
             log(dir.path(), "systemctl"),
-            format!("daemon-reload\nenable {UNIT}\nrestart {UNIT}\n")
+            format!("daemon-reload\nenable {UNIT}\nreset-failed {UNIT}\nrestart {UNIT}\n")
+        );
+        // The driver was asked directly, first.
+        assert!(
+            log(dir.path(), "nvidia-smi").contains("-lgc 1400,2200"),
+            "{}",
+            log(dir.path(), "nvidia-smi")
         );
         // No temp file is left behind.
         assert_eq!(fs::read_dir(&env.systemd_dir).unwrap().count(), 2);
@@ -531,27 +596,27 @@ mod tests {
         let none = GetGpuClockLimit::run(&proto::GetGpuClockLimit {}, &env).unwrap();
         assert_eq!(
             (none.limit_mhz, none.max_mhz, none.persisted, none.active),
-            (0, 3003, false, false)
+            (0, 3003, Some(false), Some(false))
         );
         SetGpuClockLimit::run(&set(2200), &env).unwrap();
         let held = GetGpuClockLimit::run(&proto::GetGpuClockLimit {}, &env).unwrap();
         assert_eq!(
             (held.limit_mhz, held.persisted, held.active),
-            (2200, true, true)
+            (2200, Some(true), Some(true))
         );
         // A unit that failed at boot: enabled, not active.
         let failed_at_boot = Env {
             systemctl: recorder(
                 dir.path(),
                 "boot",
-                "[ \"$1\" = is-active ] && exit 3; exit 0",
+                "if [ \"$1\" = is-active ]; then echo inactive; exit 3; fi; exit 0",
             ),
             ..env_in(&dir, "exit 0")
         };
         let read = GetGpuClockLimit::run(&proto::GetGpuClockLimit {}, &failed_at_boot).unwrap();
         assert_eq!(
             (read.limit_mhz, read.persisted, read.active),
-            (2200, true, false)
+            (2200, Some(true), Some(false))
         );
     }
 
@@ -710,6 +775,55 @@ mod tests {
         // Whichever ran first, the unit on disk is the one that was reported set.
         let held = limit_in(&fs::read_to_string(env.systemd_dir.join(UNIT)).unwrap_or_default());
         assert_eq!(first.is_ok(), held == 2000, "{first:?} {held}");
+    }
+
+    #[test]
+    fn a_systemctl_that_does_not_answer_is_unknown_not_not_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_in(&dir, "exit 0");
+        SetGpuClockLimit::run(&set(2200), &env).unwrap();
+        let silent = Env {
+            systemctl: recorder(dir.path(), "silent", "exit 1"),
+            ..env_in(&dir, "exit 0")
+        };
+        let read = GetGpuClockLimit::run(&proto::GetGpuClockLimit {}, &silent).unwrap();
+        assert_eq!(
+            (read.limit_mhz, read.persisted, read.active),
+            (2200, None, None)
+        );
+    }
+
+    #[test]
+    fn the_driver_is_asked_first_and_its_own_refusal_is_the_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env {
+            nvidia_smi: recorder(
+                dir.path(),
+                "refuse",
+                "case \"$1\" in -lgc) echo 'not supported on this GPU' >&2; exit 4;; --query-gpu=clocks.max.gr) echo 3003;; esac",
+            ),
+            ..env_in(&dir, "exit 0")
+        };
+        let why = SetGpuClockLimit::run(&set(2200), &env).unwrap_err();
+        assert!(why.detail.contains("-lgc 1400,2200"), "{}", why.detail);
+        // Nothing was written or started.
+        assert!(!env.systemd_dir.join(UNIT).exists());
+        assert_eq!(log(dir.path(), "systemctl"), "");
+    }
+
+    #[test]
+    fn failed_starts_are_reset_before_the_restart_and_before_the_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = refusing(&dir, 2400);
+        SetGpuClockLimit::run(&set(2000), &env).unwrap();
+        SetGpuClockLimit::run(&set(2400), &env).unwrap_err();
+        let calls = log(dir.path(), "systemctl");
+        let lines: Vec<&str> = calls.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            if line.starts_with("restart") {
+                assert!(lines[i - 1].starts_with("reset-failed"), "{calls}");
+            }
+        }
     }
 
     #[test]
