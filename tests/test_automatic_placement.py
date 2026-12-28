@@ -287,3 +287,46 @@ class TestOneReadForManyAsks:
         assert len(reads) == 2  # one per node, once
         dispatch.resolve_placement(RECIPE)  # a create's read is its own
         assert len(reads) == 4
+
+
+class TestPlanPreflightAndCreateAgree:
+    """One body, three questions: the same node and the same answer."""
+
+    def _ask_all(self, client, **body):
+        plan = _plan(client, **body).json()
+        report = client.post(
+            "/api/preflight/run", json={"recipe_id": RECIPE, **body}
+        ).json()
+        return plan, report
+
+    @pytest.mark.parametrize("busy", [False, True])
+    def test_an_unnamed_run_is_checked_where_it_would_be_planned(self, client, busy):
+        if busy:
+            # With the control node taken, the room is on the peer.
+            assert _create(client, "first").status_code == 200
+        plan, report = self._ask_all(client)
+
+        label = plan["placement"]["labels"][0]
+        assert [n["label"] for n in report["nodes"]] == [label]
+        assert label == ("spark-02" if busy else "spark-01")
+
+        created = _create(client, "second", params={})
+        assert created.status_code == 200, created.text
+        assert created.json()["placement"]["nodes"] == [label]
+
+    @pytest.mark.parametrize("label", ["spark-01", "spark-02"])
+    def test_a_named_node_is_planned_and_checked_as_that_node(self, client, label):
+        plan, report = self._ask_all(client, nodes=[_address(label)])
+        assert plan.get("placement") is None
+        assert [n["label"] for n in report["nodes"]] == [label]
+
+    def test_the_page_naming_the_shown_node_gets_what_the_unnamed_call_gets(
+        self, client
+    ):
+        assert _create(client, "first").status_code == 200
+        unnamed_plan, unnamed_report = self._ask_all(client)
+        shown = unnamed_plan["placement"]["nodes"]
+        named_plan, named_report = self._ask_all(client, nodes=shown)
+        assert named_report["verdict"] == unnamed_report["verdict"]
+        assert named_report["counts"] == unnamed_report["counts"]
+        assert named_plan["launch_command"] == unnamed_plan["launch_command"]
