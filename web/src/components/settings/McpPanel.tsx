@@ -244,7 +244,7 @@ export default function McpPanel({ enabled, authEnabled = false, port }: McpPane
   const { origin, devPort } = backendOrigin(port);
   const endpoint = `${origin}/mcp`;
   const { state, copy } = useCopy();
-  const { data: tools } = useQuery(fetchMcpTools);
+  const { data: tools } = useQuery(fetchMcpTools); // silent-read: the same read as the tool list above, which shows its failure
 
   if (!enabled) {
     return (

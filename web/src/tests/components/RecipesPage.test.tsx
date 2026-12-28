@@ -574,7 +574,7 @@ describe("RecipesPage", () => {
       vi.mocked(fetchRecipes).mockRejectedValue(new Error("recipes dir unreadable"));
       renderPage();
 
-      expect(await screen.findByText("recipes dir unreadable")).toBeInTheDocument();
+      expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the recipes: recipes dir unreadable");
     });
   });
 

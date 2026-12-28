@@ -1549,7 +1549,7 @@ describe("SettingsPage loading", () => {
     vi.mocked(fetchSettings).mockRejectedValue(new Error("API 500: settings.json is corrupt"));
     renderPage();
 
-    expect(await screen.findByText("API 500: settings.json is corrupt")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the settings: API 500: settings.json is corrupt");
     expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
   });
 });

@@ -31,6 +31,7 @@ import RecipeDrawer from "@/components/RecipeDrawer";
 import CustomRecipeDrawer from "@/components/CustomRecipeDrawer";
 import NewRecipeModal from "@/components/NewRecipeModal";
 import { requestNodes, type DeployOptionsValue } from "@/components/DeployOptions";
+import ReadError from "@/components/ReadError";
 
 /** What a blocked create is waiting on: the deploy the operator asked for,
  *  and the pre-flight report that stopped it — kept together so "Deploy
@@ -195,8 +196,8 @@ export default function RecipesPage() {
   // know which recipes are already serving, and a second fetch of its own is
   // how the badge came to outlive the run it was marking.
   const { deployments } = useDeployments();
-  const { data: settings } = useQuery(fetchSettings);
-  const registriesQuery = useQuery(fetchOciRegistries);
+  const { data: settings, error: settingsError, refetch: refetchSettings } = useQuery(fetchSettings);
+  const registriesQuery = useQuery(fetchOciRegistries); // silent-read: the sources tab gets this query and shows its failure
   const { data: collectionStates, refetch: refetchCollections } = useCollectionStates();
   const [stateFilter, setStateFilter] = useState<LibraryFilter>("all");
   const [busy, setBusy] = useState<Set<string>>(new Set());
@@ -729,7 +730,8 @@ export default function RecipesPage() {
       {recipesLoading && (
         <Skeleton variant="cards" label={t("common.loading")} />
       )}
-      {isError && !recipesLoading && <ErrorLine>{recipesError}</ErrorLine>}
+      {isError && !recipesLoading && <ReadError what={t("readErrors.recipes")} error={recipesError} onRetry={refetch} />}
+      <ReadError what={t("readErrors.settings")} error={settingsError} onRetry={refetchSettings} />
 
       {!recipesLoading && recipes && (
         <div className="space-y-4">

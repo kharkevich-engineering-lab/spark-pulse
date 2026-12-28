@@ -156,6 +156,21 @@ describe("CommandPalette", () => {
     expect(screen.queryByText("Qwen3.8-27B")).toBeNull();
   });
 
+  it("says which sources could not be read, and asks again on Retry", async () => {
+    vi.mocked(fetchRecipes).mockRejectedValueOnce(new Error("recipes down"));
+    vi.mocked(fetchDeployments).mockResolvedValue(RUNS);
+    vi.mocked(fetchNodes).mockResolvedValue(NODES);
+    show();
+    act(() => openCommandPalette());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the recipes: recipes down");
+    expect(screen.getByText("live run")).toBeInTheDocument();
+
+    vi.mocked(fetchRecipes).mockResolvedValue(RECIPES);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Qwen3.8-27B")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("caps each group at six until the query narrows it", async () => {
     const many = Array.from({ length: 9 }, (_, i) => ({
       id: `r${i}`,

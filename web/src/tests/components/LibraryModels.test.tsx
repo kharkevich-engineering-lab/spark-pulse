@@ -310,7 +310,7 @@ describe("Library — models", () => {
   it("surfaces a failed catalogue read instead of an empty page", async () => {
     vi.mocked(fetchModels).mockRejectedValue(new Error("API 500: hub cache unreadable"));
     renderPage();
-    expect(await screen.findByText("API 500: hub cache unreadable")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the models: API 500: hub cache unreadable");
   });
 
   /** Every one of these ends in the same modal, and each carries a different

@@ -374,7 +374,17 @@ describe("NodeRegistry", () => {
   it("surfaces a failure to list nodes rather than showing an empty cluster", async () => {
     vi.mocked(fetchNodes).mockRejectedValue(new Error("API 500: unreadable state file"));
     render(<NodeRegistry />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("unreadable state file");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the nodes: API 500: unreadable state file");
+    expect(screen.queryByText(/no nodes/i)).toBeNull();
+  });
+
+  it("asks for the nodes again on Retry", async () => {
+    vi.mocked(fetchNodes).mockRejectedValueOnce(new Error("API 500: unreadable state file"));
+    render(<NodeRegistry />);
+    await screen.findByRole("alert");
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL, PEER]);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("row", { name: /spark-02/ })).toBeInTheDocument();
   });
 
   it("says when the findings could not be read, instead of showing none", async () => {

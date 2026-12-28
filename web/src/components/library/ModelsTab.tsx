@@ -71,6 +71,7 @@ import type {
 } from "@/lib/types";
 import CachesSection from "./CachesSection";
 import { LibraryStateChip, type LibraryState } from "./LibraryState";
+import ReadError from "@/components/ReadError";
 
 /** Shape of a DeploymentEvent frame as emitted by /sse/models. */
 interface ModelEventFrame {
@@ -230,8 +231,8 @@ export default function ModelsTab({
 }: ModelsTabProps) {
   const { t, plural } = useI18n();
   const { data: models, loading, error, refetch } = modelsQuery;
-  const { data: sources } = useQuery(fetchModelSources);
-  const { data: nodes } = useQuery(fetchNodes);
+  const { data: sources, error: sourcesError, refetch: refetchSources } = useQuery(fetchModelSources);
+  const { data: nodes, error: nodesError, refetch: refetchNodes } = useQuery(fetchNodes);
   const wide = useWideLayout();
 
   const [jobs, setJobs] = useState<ModelDownloadJob[]>([]);
@@ -723,7 +724,9 @@ export default function ModelsTab({
         {loading && (
           <Skeleton variant="table" label={t("common.loading")} />
         )}
-        <ErrorLine>{error}</ErrorLine>
+        <ReadError what={t("readErrors.models")} error={error} onRetry={refetch} />
+        <ReadError what={t("readErrors.sources")} error={sourcesError} onRetry={refetchSources} />
+        <ReadError what={t("readErrors.nodes")} error={nodesError} onRetry={refetchNodes} />
         {jobsError && <ErrorLine>{t("readErrors.failed", { what: t("readErrors.downloads"), error: jobsError })}</ErrorLine>}
         {scheduledError && (
           <ErrorLine>{t("readErrors.failed", { what: t("readErrors.scheduled"), error: scheduledError })}</ErrorLine>
