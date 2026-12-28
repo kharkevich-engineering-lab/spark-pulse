@@ -764,7 +764,7 @@ class MetricsSampler:
                 leadership.loop_failed("engine-metrics", exc)
                 warn_once(
                     logger,
-                    ("sweep", "engine-metrics", type(exc).__name__),
+                    ("sweep", "engine-metrics"),
                     "Engine metrics sweep failed: %s",
                     exc,
                 )

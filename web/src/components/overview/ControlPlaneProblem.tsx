@@ -11,7 +11,8 @@ const REFRESH_MS = 30000;
 function describe(problem: Problem, t: ReturnType<typeof useI18n>["t"]): string {
   if (problem.kind === "database") return t("overview.controlPlane.database");
   if (problem.kind === "agent") {
-    return t(problem.why === "dying" ? "overview.controlPlane.agentDying" : "overview.controlPlane.agentDown");
+    if (problem.why === "dying") return t("overview.controlPlane.agentDying");
+    return t(problem.why === "unreachable" ? "overview.controlPlane.agentUnreachable" : "overview.controlPlane.agentDown");
   }
   return t(problem.why === "failing" ? "overview.controlPlane.loopFailing" : "overview.controlPlane.loopLate", {
     name: problem.name,

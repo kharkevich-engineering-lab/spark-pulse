@@ -257,7 +257,7 @@ class Reconciler:
                 leadership.loop_failed("reconciler", exc)
                 warn_once(
                     logger,
-                    ("sweep", "reconciler", type(exc).__name__),
+                    ("sweep", "reconciler"),
                     "Reconciliation sweep failed: %s",
                     exc,
                 )
@@ -270,6 +270,9 @@ class Reconciler:
         """Advance every record that is not settled. Returns what it touched."""
         touched: list[dict[str, Any]] = []
         for record in tools.deployment_records.load() or []:
+            # One run converged, the next begins: a sweep over several runs that
+            # each take a while to stop is working, not stuck.
+            leadership.loop_progress("reconciler")
             state = sync_state(record)
             if state == SYNC_OK:
                 continue

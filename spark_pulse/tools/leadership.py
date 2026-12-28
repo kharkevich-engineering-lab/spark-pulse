@@ -1115,14 +1115,24 @@ class Leadership:
 # ── The loops ────────────────────────────────────────────────────────────────
 
 
+#: What one step of a loop may take when the loop does not say otherwise.
+DEFAULT_STEP_LIMIT_SECONDS = 60.0
+
+
 @dataclass(frozen=True)
 class Loop:
     name: str
     start: Callable[[], object]
     stop: Callable[[], object]
-    #: Seconds between passes, or ``None`` for a loop whose pace is not fixed
+    #: Seconds between passes, or a function that reads it now (a period an
+    #: operator can change), or ``None`` for a loop whose pace is not fixed
     #: (it is never judged late, only failing).
-    period: float | None = None
+    period: "float | Callable[[], float | None] | None" = None
+    #: The longest one step of a pass may take with no sign of progress: one
+    #: node asked, one run converged. A loop is stuck when it has said nothing
+    #: for its periods plus this, never because a long pass of healthy steps
+    #: is still going.
+    step_limit: float = DEFAULT_STEP_LIMIT_SECONDS
 
 
 _loops: dict[str, Loop] = {}
@@ -1133,15 +1143,19 @@ def register_loop(
     name: str,
     start: Callable[[], object],
     stop: Callable[[], object],
-    period: float | None = None,
+    period: "float | Callable[[], float | None] | None" = None,
+    step_limit: float = DEFAULT_STEP_LIMIT_SECONDS,
 ) -> None:
     """Register a leader-only loop. The lease holder starts it on acquiring and
     stops it on losing. Registering again under a name replaces it.
 
     ``period`` is how often the loop passes; with it, a loop that has not
-    passed in :data:`LATE_AFTER_PERIODS` of them is reported unhealthy."""
+    passed in :data:`LATE_AFTER_PERIODS` of them (plus ``step_limit``, the
+    longest a single step may take) is reported unhealthy. A loop with long
+    steps calls :func:`loop_progress` after each, so a long healthy pass is not
+    mistaken for a stuck one."""
     with _loops_lock:
-        _loops[name] = Loop(name, start, stop, period)
+        _loops[name] = Loop(name, start, stop, period, step_limit)
 
 
 def registered_loops() -> list[Loop]:
@@ -1160,15 +1174,16 @@ def registered_loop_names() -> list[str]:
 # (``loop_pass``) and when one fails (``loop_failed``); a loop with a period
 # that has said neither for several periods is late.
 
-#: A loop is late when this many of its periods (plus a grace) pass in silence.
+#: A loop is late when this many of its periods, plus its longest step, pass
+#: in silence.
 LATE_AFTER_PERIODS = 3
-LATE_GRACE_SECONDS = 10.0
 
 
 @dataclass
 class _LoopState:
     started_at: float
     last_pass: float | None = None
+    last_progress: float | None = None
     last_error: str = ""
     last_error_at: float | None = None
     errors: int = 0
@@ -1188,17 +1203,38 @@ def _loop_stopped(name: str) -> None:
         _health.pop(name, None)
 
 
+def loop_progress(name: str) -> None:
+    """Loop ``name`` finished a step of a pass that is still going (one node
+    asked, one run converged): it is working, not stuck."""
+    with _health_lock:
+        state = _health.get(name)
+        if state is not None:
+            state.last_progress = time.time()
+
+
 def loop_pass(name: str) -> None:
     """A pass of loop ``name`` finished (whether or not it had work)."""
+    from spark_pulse.logging_setup import resolved
+
     with _health_lock:
         state = _health.get(name)
         if state is not None:
             state.last_pass = time.time()
+    # What failed last pass is gone: the next failure says so again.
+    resolved(("sweep", name))
 
 
 def loop_failed(name: str, exc: BaseException | str) -> None:
     """A pass of loop ``name`` failed; the loop goes on."""
-    text = f"{type(exc).__name__}: {exc}" if isinstance(exc, BaseException) else exc
+    # Only the type and a first line, through the same redaction as the log: an
+    # error from a driver can carry a connection string or bound values.
+    from spark_pulse.tools.redaction import first_line
+
+    text = (
+        f"{type(exc).__name__}: {first_line(str(exc))}"
+        if isinstance(exc, BaseException)
+        else first_line(exc)
+    )
     with _health_lock:
         state = _health.get(name)
         if state is not None:
@@ -1210,6 +1246,17 @@ def loop_failed(name: str, exc: BaseException | str) -> None:
             state.last_pass = now
 
 
+def _period_of(loop: "Loop | None") -> float | None:
+    """The loop's period as it is now: read each time it is judged."""
+    period = loop.period if loop is not None else None
+    if callable(period):
+        try:
+            period = period()
+        except Exception:  # noqa: BLE001 — an unreadable period is not judged
+            return None
+    return float(period) if period is not None else None
+
+
 def loop_health(now: float | None = None) -> list[dict[str, object]]:
     """Each started loop: when it last passed, its last error and a verdict.
 
@@ -1218,15 +1265,17 @@ def loop_health(now: float | None = None) -> list[dict[str, object]]:
     replica that is not the leader: it runs none.
     """
     now = time.time() if now is None else now
-    periods = {loop.name: loop.period for loop in registered_loops()}
+    registered = {loop.name: loop for loop in registered_loops()}
     out: list[dict[str, object]] = []
     with _health_lock:
         for name, state in _health.items():
-            period = periods.get(name)
-            seen = state.last_pass or state.started_at
+            loop = registered.get(name)
+            period = _period_of(loop)
+            step = loop.step_limit if loop is not None else DEFAULT_STEP_LIMIT_SECONDS
+            seen = max(state.last_pass or 0.0, state.last_progress or 0.0)
+            seen = seen or state.started_at
             late = (
-                period is not None
-                and now - seen > LATE_AFTER_PERIODS * period + LATE_GRACE_SECONDS
+                period is not None and now - seen > LATE_AFTER_PERIODS * period + step
             )
             failing = bool(
                 state.last_error_at and state.last_error_at >= (state.last_pass or 0)

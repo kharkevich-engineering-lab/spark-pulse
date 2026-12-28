@@ -93,6 +93,58 @@ def redact_flags(text: str) -> str:
     return _FLAG_RE.sub(_one, text)
 
 
+# ── Free text: log lines and error messages ─────────────────────────────────
+#
+# A message is not a command line, so the credential can sit anywhere in it:
+# in a URL, a query string, a header, a SQL error. Each pattern keeps the name
+# and replaces the value, so the line still says *what* was involved.
+
+_URL_PASSWORD_RE = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+(@)", re.I)
+_NAMED_VALUE_RE = re.compile(
+    r"""(?P<name>[\w.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key
+        |credential|signature|authorization)[\w.-]*)
+        (?P<sep>["']?\s*[:=]\s*["']?)
+        (?P<value>(?!\[REDACTED\]|(?:bearer|basic)\s)[^\s"',;&)\]}]+)""",
+    re.I | re.X,
+)
+_BEARER_RE = re.compile(r"\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}", re.I)
+_TOKEN_SHAPES_RE = re.compile(
+    r"\b(?:hf_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}"
+    r"|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+)"
+)
+# SQLAlchemy appends "[parameters: (...)]" (the bound values) to a database error.
+_SQL_PARAMETERS_RE = re.compile(r"\[parameters:[^\n]*", re.I)
+
+
+def redact_text(text: str) -> str:
+    """``text`` with credentials replaced, wherever in a message they sit.
+
+    Covers a command-line flag's value (:func:`redact_flags`), ``user:password@``
+    in a URL, a value named like a credential (``?token=…``, ``password: …``,
+    ``api_key=…``), ``Bearer …``/``Basic …``, the shape of a Hugging Face, OpenAI,
+    GitHub, AWS or JWT token, and the bound values SQLAlchemy appends to an
+    error. It is a net, not a proof: a secret in a free sentence with no name
+    and no known shape passes, which is why nothing logs a secret on purpose.
+    """
+    text = redact_flags(text)
+    text = _URL_PASSWORD_RE.sub(rf"\1{REDACTED}\2", text)
+    text = _SQL_PARAMETERS_RE.sub(f"[parameters: {REDACTED}]", text)
+    text = _BEARER_RE.sub(rf"\1 {REDACTED}", text)
+    text = _NAMED_VALUE_RE.sub(
+        lambda m: f"{m.group('name')}{m.group('sep')}{REDACTED}", text
+    )
+    return _TOKEN_SHAPES_RE.sub(REDACTED, text)
+
+
+def first_line(text: str, limit: int = 300) -> str:
+    """The first non-empty line of ``text``, redacted and cut: all an answer
+    that anyone can read should carry of an error."""
+    for line in text.splitlines():
+        if line.strip():
+            return redact_text(line.strip())[:limit]
+    return ""
+
+
 def _redact_rank(rank: dict[str, Any]) -> dict[str, Any]:
     """One rendered rank (``LaunchScript.to_dict``) with credentials redacted."""
     out = dict(rank)

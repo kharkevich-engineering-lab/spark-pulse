@@ -8,8 +8,10 @@ their own handlers, reached the journal. This module sets it up once at start.
   settings, default ``info``. An unknown word falls back to ``info``.
 * Lines are plain (``LEVEL logger: message``), with no timestamp, because
   systemd and ``docker logs`` stamp them already.
-* Every line passes :func:`spark_pulse.tools.redaction.redact_flags` on its
-  way out, so a command line with ``--api-key X`` never reaches the journal.
+* Every line, a traceback included, passes
+  :func:`spark_pulse.tools.redaction.redact_text` on its way out (flag values,
+  URL passwords, named credentials, bearer tokens, token shapes, SQL
+  parameters).
 * uvicorn keeps its own handlers and does not propagate, so its lines are not
   written twice.
 * uvicorn's access log drops successful GET, HEAD and OPTIONS; failures and every change are kept.
@@ -54,9 +56,9 @@ class _RedactingFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         # Imported here: this module is imported by the tools it logs for, and
         # the tools package imports them all.
-        from spark_pulse.tools.redaction import redact_flags
+        from spark_pulse.tools.redaction import redact_text
 
-        return redact_flags(super().format(record))
+        return redact_text(super().format(record))
 
 
 #: Methods that only read. A successful one is noise; a successful change is

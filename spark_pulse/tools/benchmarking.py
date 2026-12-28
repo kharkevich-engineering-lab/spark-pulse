@@ -577,7 +577,7 @@ def _sweep_loop(stop: threading.Event) -> None:
             leadership.loop_failed("benchmark-sweeper", exc)
             warn_once(
                 logger,
-                ("sweep", "benchmark-sweeper", type(exc).__name__),
+                ("sweep", "benchmark-sweeper"),
                 "benchmark sweep failed: %s",
                 exc,
             )

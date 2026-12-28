@@ -418,7 +418,7 @@ class SignalSampler:
                 leadership.loop_failed(self.thread_name, exc)
                 warn_once(
                     logger,
-                    ("sweep", self.thread_name, type(exc).__name__),
+                    ("sweep", self.thread_name),
                     "%s sweep failed: %s",
                     self.thread_name,
                     exc,

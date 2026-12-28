@@ -217,7 +217,10 @@ def _create_engine(url: str, **engine_kwargs: Any) -> Engine:
     if _is_memory(url):
         # One shared connection, or every session gets its own empty database.
         return create_engine(
-            url, poolclass=StaticPool, connect_args={"check_same_thread": False}
+            url,
+            poolclass=StaticPool,
+            connect_args={"check_same_thread": False},
+            hide_parameters=True,
         )
     if _is_sqlite(url):
         path = Path(make_url(url).database or "")
@@ -235,7 +238,9 @@ def _create_engine(url: str, **engine_kwargs: Any) -> Engine:
             path.chmod(0o600)
         except OSError:  # pragma: no cover — a filesystem without modes
             pass
-        created = create_engine(url, connect_args={"check_same_thread": False})
+        created = create_engine(
+            url, connect_args={"check_same_thread": False}, hide_parameters=True
+        )
         _configure_sqlite(created)
         with created.connect():
             pass
@@ -249,7 +254,7 @@ def _create_engine(url: str, **engine_kwargs: Any) -> Engine:
             except OSError:  # pragma: no cover
                 pass
         return created
-    return create_engine(url, pool_pre_ping=True, **engine_kwargs)
+    return create_engine(url, pool_pre_ping=True, hide_parameters=True, **engine_kwargs)
 
 
 #: Every module that declares a table. Imported before ``create_all`` so the

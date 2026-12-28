@@ -232,6 +232,7 @@ describe("OverviewPage", () => {
     for (const [problem, text] of [
       [{ kind: "loop", name: "footprints", why: "failing" }, "the footprints task keeps failing"],
       [{ kind: "agent", name: "a", why: "down" }, "the agent on this machine is not running"],
+      [{ kind: "agent", name: "a", why: "unreachable" }, "running but not connected"],
       [{ kind: "database", name: "d", why: "x" }, "the database does not answer"],
     ] as const) {
       vi.mocked(fetchControlPlaneHealth).mockResolvedValue({ status: "degraded", role: "leader", problems: [problem] });

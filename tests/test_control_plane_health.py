@@ -183,13 +183,13 @@ def test_a_loop_several_periods_late_is_unhealthy(loop_state):
     leadership.loop_pass("demo")
     soon = time.time() + 2 * 10.0
     assert leadership.loop_health(soon)[0]["status"] == "ok"
-    late = time.time() + 3 * 10.0 + leadership.LATE_GRACE_SECONDS + 5
+    late = time.time() + 3 * 10.0 + leadership.DEFAULT_STEP_LIMIT_SECONDS + 5
     assert leadership.loop_health(late)[0]["status"] == "late"
 
 
 def test_a_loop_that_never_passed_is_judged_from_its_start(loop_state):
     _register("demo", 5.0)
-    late = time.time() + 3 * 5.0 + leadership.LATE_GRACE_SECONDS + 5
+    late = time.time() + 3 * 5.0 + leadership.DEFAULT_STEP_LIMIT_SECONDS + 5
     row = leadership.loop_health(late)[0]
     assert row["status"] == "late"
     assert row["last_pass_at"] is None
@@ -262,6 +262,82 @@ def test_the_loop_that_raises_is_recorded_by_name(loop_state):
     assert "no node answered" in row["last_error"]
 
 
+def test_a_period_is_read_when_the_loop_is_judged(loop_state):
+    period = [10.0]
+    leadership.register_loop(
+        "demo", lambda: None, lambda: None, period=lambda: period[0]
+    )
+    leadership._loop_started("demo")
+    later = time.time() + 100
+    assert leadership.loop_health(later)[0]["status"] == "late"
+    period[0] = 600.0  # an operator changed the interval
+    assert leadership.loop_health(later)[0]["status"] == "ok"
+    assert leadership.loop_health(later)[0]["period_seconds"] == 600.0
+
+
+def test_a_slow_but_healthy_two_rank_stop_is_not_late(loop_state, monkeypatch):
+    """A sweep (5 s period) whose stop takes 48 s a rank, one rank after the
+    other, never goes quiet for longer than a step, so it is never late."""
+    import types
+
+    from spark_pulse.tools import reconciler as rc
+
+    clock = [1_000_000.0]
+    monkeypatch.setattr(
+        leadership, "time", types.SimpleNamespace(time=lambda: clock[0])
+    )
+    leadership.register_loop(
+        "reconciler", lambda: None, lambda: None, period=5.0, step_limit=180.0
+    )
+    leadership._loop_started("reconciler")
+    seen = []
+
+    def converge(self, record, state):
+        clock[0] += 2 * 48  # two ranks, one after the other
+        seen.append(leadership.loop_health(clock[0])[0]["status"])
+        return None
+
+    monkeypatch.setattr(rc.Reconciler, "_converge", converge)
+    monkeypatch.setattr(rc, "sync_state", lambda record: "pending")
+    monkeypatch.setattr(
+        rc.tools.deployment_records, "load", lambda: [{"id": "a"}, {"id": "b"}]
+    )
+    rc.Reconciler(interval=5.0).sweep()
+    assert seen == ["ok", "ok"]  # 96 s into the pass, far past 3 x 5 s
+    leadership.loop_pass("reconciler")
+    # Stuck: nothing for longer than the longest step plus its periods.
+    assert leadership.loop_health(clock[0] + 3 * 5 + 180 + 1)[0]["status"] == "late"
+    assert leadership.loop_health(clock[0] + 3 * 5 + 179)[0]["status"] == "ok"
+
+
+def test_a_failure_warns_again_after_a_good_pass(loop_state, caplog):
+    from spark_pulse.tools import host_signals
+
+    calls = []
+
+    sampler = host_signals.SignalSampler(interval=0.01)
+
+    def sample():
+        calls.append(1)
+        if len(calls) in (1, 2, 4):
+            raise RuntimeError("node unreachable")
+
+    sampler.sample_once = sample  # type: ignore[method-assign]
+    logging_setup.resolved(("sweep", sampler.thread_name))
+    with caplog.at_level(logging.DEBUG, logger=host_signals.logger.name):
+        sampler.start()
+        try:
+            deadline = time.time() + 5
+            while len(calls) < 5 and time.time() < deadline:
+                time.sleep(0.01)
+        finally:
+            sampler.stop()
+    warned = [r for r in caplog.records if r.levelno == logging.WARNING]
+    # Fails twice (one warning), passes, fails again (a second warning).
+    assert len(warned) == 2
+    logging_setup.resolved(("sweep", sampler.thread_name))
+
+
 # ── The detailed answer ──────────────────────────────────────────────────────
 
 
@@ -281,14 +357,51 @@ def test_a_late_loop_makes_the_answer_degraded(loop_state):
     assert {"kind": "loop", "name": "demo", "why": "late"} in answer["problems"]
 
 
+@pytest.fixture(autouse=True)
+def _fresh_probe(monkeypatch):
+    monkeypatch.setattr(control_health, "_probe_done", None)
+    monkeypatch.setattr(control_health, "_probe_last", None)
+
+
+def test_a_hung_database_is_bounded_and_probed_once_at_a_time(monkeypatch):
+    import threading
+
+    from spark_pulse import db
+
+    release = threading.Event()
+    calls = []
+
+    class _Hung:
+        def __enter__(self):
+            calls.append(1)
+            release.wait(10)
+            raise RuntimeError("released")
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(db, "session_scope", lambda: _Hung())
+    monkeypatch.setattr(control_health, "DATABASE_TIMEOUT_SECONDS", 0.1)
+    began = time.monotonic()
+    first = control_health.detail()["database"]
+    assert time.monotonic() - began < 2
+    assert first["ok"] is False and "no answer" in first["error"]
+    again = control_health.detail()["database"]  # one probe is still running
+    assert again["ok"] is False and "age_seconds" in again
+    assert len(calls) == 1
+    release.set()
+
+
 def test_an_unreadable_database_makes_the_answer_degraded(monkeypatch):
     from spark_pulse import db
 
     def broken():
-        raise RuntimeError("disk full")
+        raise RuntimeError("disk full postgresql://app:hunter2@db/x\nsecond line")
 
     monkeypatch.setattr(db, "session_scope", broken)
     answer = control_health.detail()
+    assert "hunter2" not in str(answer)
+    assert "second line" not in str(answer)
     assert answer["status"] == "degraded"
     assert answer["database"]["ok"] is False
     assert answer["problems"][0]["kind"] == "database"
@@ -550,3 +663,151 @@ async def test_a_line_longer_than_the_cap_is_cut(monkeypatch, caplog):
         await agent.stop()
     [record] = [r for r in caplog.records if "[control agent]" in r.getMessage()]
     assert len(record.getMessage()) <= local.LOG_LINE_MAX + len(local.LOG_PREFIX) + 1
+
+
+async def test_a_running_agent_that_never_connects_is_unreachable(monkeypatch):
+    monkeypatch.setattr(local, "CONNECT_GRACE_SECONDS", 0.2)
+    state = {"up": False}
+    agent = local.LocalAgent(
+        await _spawn("import time; time.sleep(30)"),
+        "node-1",
+        respawn=lambda: _spawn("pass"),
+        connected=lambda: state["up"],
+    )
+    try:
+        assert agent.unreachable is False  # a start has its grace
+        await asyncio.sleep(0.3)
+        assert agent.unreachable is True
+        assert agent.health()["unreachable"] is True
+        state["up"] = True
+        assert agent.unreachable is False
+    finally:
+        await agent.stop()
+
+
+def test_an_unreachable_agent_is_a_problem(monkeypatch):
+    _with_agent(monkeypatch, _Agent(unreachable=True, connected=False))
+    assert {
+        "kind": "agent",
+        "name": "control-node-agent",
+        "why": "unreachable",
+    } in control_health.detail()["problems"]
+
+
+async def test_keeps_dying_clears_once_it_has_run_healthy_and_connected(monkeypatch):
+    monkeypatch.setattr(local, "HEALTHY_AFTER_SECONDS", 0.1)
+    monkeypatch.setattr(local, "OBSERVE_SECONDS", 0.02)
+    state = {"up": False}
+    agent = local.LocalAgent(
+        await _spawn("import time; time.sleep(30)"),
+        "node-1",
+        respawn=lambda: _spawn("pass"),
+        connected=lambda: state["up"],
+    )
+    agent.consecutive_exits = 5
+    agent.supervise()
+    try:
+        assert agent.keeps_dying
+        await asyncio.sleep(0.25)
+        assert agent.keeps_dying  # up long enough, but not on the stream
+        state["up"] = True
+        assert not agent.keeps_dying
+        await _until(lambda: agent.consecutive_exits == 0)
+        assert agent.health()["keeps_dying"] is False
+    finally:
+        await agent.stop()
+
+
+# ── What reaches the log and the health answer ───────────────────────────────
+
+SECRETS = [
+    "postgresql://app:s3cr3tpw@db.example:5432/spark",
+    "https://host/path?token=abc123secret&x=1",
+    "https://host/path?x=1&api_key=abc123secret",
+    "Authorization: Bearer abcdef0123456789xyz",
+    "bearer abcdef0123456789xyz",
+    "HF_TOKEN=hf_abcdefghijklmnop1234",
+    "token hf_abcdefghijklmnop1234 in text",
+    "password: hunter2value",
+    '{"password": "hunter2value"}',
+    "client_secret=hunter2value",
+    "key sk-abcdefghijklmnopqrstuvwx",
+    "ghp_abcdefghijklmnopqrstuv",
+    "[SQL: INSERT INTO t (a) VALUES (?)]\n[parameters: ('hunter2value', 7)]",
+    "--api-key hunter2value",
+    "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF123456",
+]
+LEAKS = (
+    "s3cr3tpw",
+    "abc123secret",
+    "abcdef0123456789xyz",
+    "hf_abcdefghijklmnop1234",
+    "hunter2value",
+    "sk-abcdefghijklmnopqrstuvwx",
+    "ghp_abcdefghijklmnopqrstuv",
+    "eyJhbGciOiJIUzI1NiJ9",
+)
+
+
+@pytest.mark.parametrize("text", SECRETS)
+def test_every_shape_of_credential_is_redacted(text):
+    from spark_pulse.tools.redaction import redact_text
+
+    out = redact_text(text)
+    assert not [leak for leak in LEAKS if leak in out], out
+    assert "[REDACTED]" in out
+
+
+def test_redaction_leaves_ordinary_text_alone():
+    from spark_pulse.tools.redaction import redact_text
+
+    for text in (
+        "the reconciler swept 3 runs in 0.4 s",
+        "token budget is 4096 tokens",
+        "connect to postgresql://db.example:5432/spark failed",
+        "GET /api/nodes 200",
+    ):
+        assert redact_text(text) == text
+
+
+def test_a_traceback_is_redacted_in_the_log(clean_root_logger, capsys):
+    logging_setup.configure_logging("info")
+    log = logging.getLogger("spark_pulse.demo")
+    try:
+        raise RuntimeError(
+            "could not connect postgresql://app:s3cr3tpw@db/x\n"
+            "[parameters: ('hunter2value',)]"
+        )
+    except RuntimeError:
+        log.exception("a pass failed with token=abc123secret")
+    err = capsys.readouterr().err
+    assert "Traceback" in err
+    assert not [leak for leak in LEAKS if leak in err], err
+
+
+def test_a_loop_error_in_the_health_answer_is_a_type_and_one_redacted_line(loop_state):
+    _register("demo", 10.0)
+    leadership.loop_failed(
+        "demo",
+        RuntimeError(
+            "connect postgresql://app:s3cr3tpw@db/x failed\nsecond hunter2value"
+        ),
+    )
+    error = leadership.loop_health()[0]["last_error"]
+    assert error.startswith("RuntimeError: connect postgresql://app:[REDACTED]@db/x")
+    assert "s3cr3tpw" not in error and "second" not in error
+
+
+def test_the_database_error_does_not_carry_the_bound_values():
+    from spark_pulse import db
+
+    engine = db._create_engine("sqlite://")
+    with pytest.raises(Exception) as caught:
+        with engine.begin() as conn:
+            from sqlalchemy import text
+
+            conn.execute(
+                text("INSERT INTO nope (a) VALUES (:a)"), {"a": "hunter2value"}
+            )
+    assert "hunter2value" not in str(caught.value)
+    engine.dispose()

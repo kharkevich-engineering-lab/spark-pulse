@@ -10,12 +10,14 @@ and one ``SELECT 1``; it asks no node anything.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from typing import Any
 
 from sqlalchemy import text
 
 from spark_pulse.tools import leadership
+from spark_pulse.tools.redaction import first_line
 
 logger = logging.getLogger(__name__)
 
@@ -24,16 +26,64 @@ logger = logging.getLogger(__name__)
 AGENT_DOWN_GRACE_SECONDS = 30.0
 
 
-def _database() -> dict[str, Any]:
+#: How long the database probe may take before the answer is "no answer".
+DATABASE_TIMEOUT_SECONDS = 3.0
+
+_probe_lock = threading.Lock()
+_probe_done: threading.Event | None = None
+_probe_last: tuple[dict[str, Any], float] | None = None
+
+
+def _probe(done: threading.Event) -> None:
+    """One ``SELECT 1``, on a thread of its own so a hung database cannot hold
+    the request; its answer is kept for whoever asks while it runs."""
+    global _probe_last
     from spark_pulse.db import session_scope
 
     began = time.monotonic()
     try:
         with session_scope() as db:
             db.execute(text("SELECT 1"))
+        answer: dict[str, Any] = {
+            "ok": True,
+            "ms": round((time.monotonic() - began) * 1000, 1),
+        }
     except Exception as exc:  # noqa: BLE001 — the answer is the failure
-        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]}
-    return {"ok": True, "ms": round((time.monotonic() - began) * 1000, 1)}
+        # The type and a first redacted line: a driver's message can carry a
+        # connection string.
+        answer = {"ok": False, "error": f"{type(exc).__name__}: {first_line(str(exc))}"}
+    with _probe_lock:
+        _probe_last = (answer, time.monotonic())
+    done.set()
+
+
+def _database() -> dict[str, Any]:
+    """The database's answer. At most one probe runs at a time and none waits
+    longer than :data:`DATABASE_TIMEOUT_SECONDS`; a caller that finds one still
+    running gets the last answer with its age, so polls never pile up."""
+    global _probe_done, _probe_last
+    with _probe_lock:
+        if _probe_done is not None and not _probe_done.is_set():
+            last = _probe_last
+            if last is None:
+                return {"ok": False, "error": "no answer yet", "age_seconds": 0.0}
+            return {**last[0], "age_seconds": round(time.monotonic() - last[1], 1)}
+        done = _probe_done = threading.Event()
+    threading.Thread(
+        target=_probe, args=(done,), name="health-probe", daemon=True
+    ).start()
+    if done.wait(DATABASE_TIMEOUT_SECONDS):
+        with _probe_lock:
+            assert _probe_last is not None
+            return dict(_probe_last[0])
+    answer = {
+        "ok": False,
+        "error": f"no answer in {DATABASE_TIMEOUT_SECONDS:.0f} s",
+    }
+    with _probe_lock:
+        if not done.is_set():
+            _probe_last = (answer, time.monotonic())
+    return {**answer, "age_seconds": 0.0}
 
 
 def _local_agent(now: float) -> tuple[dict[str, Any] | None, bool]:
@@ -47,8 +97,10 @@ def _local_agent(now: float) -> tuple[dict[str, Any] | None, bool]:
         return None, False  # none runs here (control-only, or simulation)
     info = report()
     down_for = now - info["last_exit_at"] if info["last_exit_at"] else 0.0
-    bad = bool(info["keeps_dying"]) or (
-        not info["running"] and down_for > AGENT_DOWN_GRACE_SECONDS
+    bad = (
+        bool(info["keeps_dying"])
+        or bool(info.get("unreachable"))
+        or (not info["running"] and down_for > AGENT_DOWN_GRACE_SECONDS)
     )
     return info, bad
 
@@ -82,7 +134,11 @@ def detail(now: float | None = None) -> dict[str, Any]:
             {
                 "kind": "agent",
                 "name": "control-node-agent",
-                "why": "dying" if agent["keeps_dying"] else "down",
+                "why": (
+                    "dying"
+                    if agent["keeps_dying"]
+                    else "unreachable" if agent.get("unreachable") else "down"
+                ),
             }
         )
 

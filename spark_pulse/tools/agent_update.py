@@ -1147,6 +1147,7 @@ def sweep_once() -> None:
     """
     pushed: set[str] = set()
     for node in stale_peers():
+        leadership.loop_progress("agent-update")  # one node done, the next begins
         try:
             report = update_node(node)
         except Exception as exc:  # one node never stops the sweep
@@ -1160,6 +1161,7 @@ def sweep_once() -> None:
                 "auto-update skipped %s: %s", report["name"], report.get("detail")
             )
     for node in _connected_nodes():
+        leadership.loop_progress("agent-update")
         try:
             if node.id in pushed:
                 note_bundle_pushed(node)
@@ -1181,7 +1183,7 @@ def _run() -> None:
             leadership.loop_failed("agent-update", exc)
             warn_once(
                 logger,
-                ("sweep", "agent-update", type(exc).__name__),
+                ("sweep", "agent-update"),
                 "agent auto-update sweep failed: %s",
                 exc,
             )

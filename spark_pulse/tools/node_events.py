@@ -1200,7 +1200,7 @@ class EventSampler:
                 leadership.loop_failed("node-events", exc)
                 warn_once(
                     logger,
-                    ("sweep", "node-events", type(exc).__name__),
+                    ("sweep", "node-events"),
                     "Node events sweep failed: %s",
                     exc,
                 )

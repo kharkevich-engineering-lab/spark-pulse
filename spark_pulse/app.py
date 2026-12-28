@@ -211,15 +211,22 @@ STARTUP_LEASE_WAIT_SECONDS = leadership.TTL_SECONDS + 2.0
 ENFORCE_LEASE_ENV = "SPARK_PULSE_ENFORCE_LEASE"
 
 
-def _period(read: Callable[[], float], real: bool = False) -> float | None:
-    """How often a loop passes, for its health. ``real`` marks a loop whose
-    simulation twin does not report passes: it is not judged there."""
-    if real and is_simulation():
-        return None
-    try:
-        return float(read())
-    except Exception:  # noqa: BLE001 — a loop without a known period is not judged
-        return None
+def _period(
+    read: Callable[[], float], real: bool = False
+) -> Callable[[], float | None]:
+    """How often a loop passes, read each time its health is judged (an
+    operator can change an interval). ``real`` marks a loop whose simulation
+    twin does not report passes: it is not judged there."""
+
+    def now() -> float | None:
+        if real and is_simulation():
+            return None
+        try:
+            return float(read())
+        except Exception:  # noqa: BLE001 — a loop without a known period is not judged
+            return None
+
+    return now
 
 
 def _register_leader_loops() -> None:
@@ -233,6 +240,7 @@ def _register_leader_loops() -> None:
         period=_period(
             lambda: tools.oci_registry._background_check_interval(), real=True
         ),
+        step_limit=600.0,
     )
     if not is_simulation():
         register(
@@ -240,6 +248,7 @@ def _register_leader_loops() -> None:
             lambda: tools.agent_update.start_updater(),
             lambda: tools.agent_update.stop_updater(),
             period=_period(lambda: tools.agent_update.CHECK_INTERVAL_SECONDS),
+            step_limit=600.0,
         )
     register(
         "engine-metrics",
@@ -306,6 +315,7 @@ def _register_leader_loops() -> None:
         lambda: tools.reconciler.start_reconciler(),
         lambda: tools.reconciler.stop_reconciler(),
         period=_period(lambda: tools.reconciler.SWEEP_INTERVAL_SECONDS),
+        step_limit=180.0,
     )
 
 

@@ -1797,7 +1797,8 @@
       "loopLate": "the {name} task has stopped running",
       "loopFailing": "the {name} task keeps failing",
       "agentDying": "the agent on this machine keeps stopping",
-      "agentDown": "the agent on this machine is not running"
+      "agentDown": "the agent on this machine is not running",
+      "agentUnreachable": "the agent on this machine is running but not connected"
     },
     "deploy": "Deploy",
     "runningCount": {

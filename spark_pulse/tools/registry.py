@@ -1613,7 +1613,7 @@ def start_keeper() -> None:
                 leadership.loop_failed("registry-keeper", exc)
                 warn_once(
                     logger,
-                    ("sweep", "registry-keeper", type(exc).__name__),
+                    ("sweep", "registry-keeper"),
                     "the registry keep-alive failed: %s",
                     exc,
                 )

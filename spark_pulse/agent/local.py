@@ -39,7 +39,7 @@ from typing import Any, Awaitable, Callable
 from spark_pulse.agent.bundle import host_binary
 from spark_pulse.agent.server import ControlPlaneServer
 from spark_pulse.agent.store import AgentIdentity
-from spark_pulse.tools.redaction import redact_flags
+from spark_pulse.tools.redaction import redact_text
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +65,14 @@ HEALTHY_AFTER_SECONDS = 60.0
 
 #: How long a hand-over (a clean exit) waits before the next agent starts.
 HANDOVER_PAUSE_SECONDS = 1.0
+
+#: A running agent that has not been on the control plane's stream for this
+#: long is reported as running but not connected. It covers a normal start and
+#: a control plane that restarted under it (the agent redials with a backoff).
+CONNECT_GRACE_SECONDS = 120.0
+
+#: How often the supervisor looks at whether the agent is connected.
+OBSERVE_SECONDS = 5.0
 
 #: This many deaths in a row, and the control plane says the agent keeps dying.
 KEEPS_DYING_AFTER = 3
@@ -112,6 +120,10 @@ class LocalAgent:
         self.last_exit_at: float | None = None
         self._pump_task: asyncio.Task | None = None
         self._watch_task: asyncio.Task | None = None
+        self._observe_task: asyncio.Task | None = None
+        #: Last time the agent was seen on the stream (a start counts as seen,
+        #: which is what gives a new process its grace).
+        self._last_connected = time.monotonic()
         self._pump_output()
 
     @property
@@ -132,10 +144,39 @@ class LocalAgent:
         process handed in by a test) this watches nothing."""
         if self._respawn is not None and self._watch_task is None:
             self._watch_task = asyncio.create_task(self._watch())
+            self._observe_task = asyncio.create_task(self._observe())
+
+    def _recovered(self) -> bool:
+        """Up for a healthy run and on the stream: whatever killed it is past."""
+        if self.process.returncode is not None:
+            return False
+        if time.monotonic() - self._spawned_at < HEALTHY_AFTER_SECONDS:
+            return False
+        return self._connected() if self._connected else True
 
     @property
     def keeps_dying(self) -> bool:
-        return self.consecutive_exits >= KEEPS_DYING_AFTER
+        """Dying in a row, and not yet up for a healthy run since."""
+        return self.consecutive_exits >= KEEPS_DYING_AFTER and not self._recovered()
+
+    @property
+    def unreachable(self) -> bool:
+        """Running, but off the stream for longer than the grace: an agent
+        that retries for ever inside its process (a refused certificate)."""
+        if self._connected is None or self.process.returncode is not None:
+            return False
+        if self._connected():
+            return False
+        since = max(self._last_connected, self._spawned_at)
+        return time.monotonic() - since > CONNECT_GRACE_SECONDS
+
+    async def _observe(self) -> None:
+        while not self._stopping:
+            await asyncio.sleep(OBSERVE_SECONDS)
+            if self._connected is not None and self._connected():
+                self._last_connected = time.monotonic()
+            if self.consecutive_exits and self._recovered():
+                self.consecutive_exits = 0
 
     def health(self) -> dict[str, Any]:
         """What the detailed health answer says about this agent."""
@@ -147,6 +188,7 @@ class LocalAgent:
             "last_exit_code": self.last_exit_code,
             "last_exit_at": self.last_exit_at,
             "keeps_dying": self.keeps_dying,
+            "unreachable": self.unreachable,
         }
 
     async def _watch(self) -> None:
@@ -211,6 +253,7 @@ class LocalAgent:
                 continue
             self.restarts += 1
             self._spawned_at = time.monotonic()
+            self._last_connected = self._spawned_at
             self._pump_output()
 
     async def stop(self) -> None:
@@ -221,8 +264,9 @@ class LocalAgent:
         systemd sends, exercised on every shutdown here.
         """
         self._stopping = True
-        if self._watch_task is not None:
-            self._watch_task.cancel()
+        for task in (self._watch_task, self._observe_task):
+            if task is not None:
+                task.cancel()
         try:
             await self._terminate()
         finally:
@@ -282,7 +326,7 @@ async def _pump(stream: asyncio.StreamReader) -> None:
                         dropped,
                     )
                 window, written, dropped = now, 0, 0
-            text = redact_flags(raw.decode(errors="replace").rstrip())[:LOG_LINE_MAX]
+            text = redact_text(raw.decode(errors="replace").rstrip())[:LOG_LINE_MAX]
             if not text:
                 continue
             if written < LOG_LINES_PER_MINUTE:
