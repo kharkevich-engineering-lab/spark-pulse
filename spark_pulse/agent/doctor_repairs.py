@@ -361,7 +361,8 @@ REPAIRS: tuple[RepairAction, ...] = (
         reversible="remove /etc/sudoers.d/spark-pulse-agent-{nmcli,memory,tuning}",
         verify="agent-privilege",
         # Rewriting the drop-ins cannot unblock sudo itself.
-        when=lambda finding: not finding.detail.startswith("sudo is blocked"),
+        when=lambda finding: bool(finding.dropins)
+        and not finding.detail.startswith("sudo is blocked"),
         # The control node's is the agent's `install --sudoers-only` by full
         # path; a peer's is the install, which writes the drop-ins with the rest
         # of the agent.

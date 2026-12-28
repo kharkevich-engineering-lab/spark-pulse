@@ -154,6 +154,7 @@ Other workflows run what the simulation cannot, each on its own so it can be rer
 
 | Workflow | What it proves | Run it yourself |
 |---|---|---|
+| `sudoers.yml` | The nmcli sudoers rules against a real sudo in Ubuntu, Debian and Fedora containers, only when the rules, their fixture or the test change. | Needs podman. `SPARK_PULSE_SUDO_CONTAINERS=1 pytest tests/test_sudoers_real_sudo.py`. |
 | `real-runtime.yml` | A run goes from create to ready to removal on the real control plane, the real agent and Docker, with a CPU stub engine (`tests/real_runtime/`). | Needs Docker and `cd agent && cargo build --release`. Build `tests/real_runtime/stub_engine` as `spark-pulse-ci/stub-engine:ci`, then `SPARK_PULSE_REAL_RUNTIME=1 pytest tests/real_runtime`. |
 | `wheel.yml` | The wheel installs in a clean virtualenv, boots in simulation and starts on the previous release's data (`scripts/check-wheel.py`, `scripts/check-upgrade.py`). | `python scripts/check-wheel.py dist/*.whl`; add `--require-agents` for a release. |
 | `upgrade.yml` | The previous release's agent enrols against this control plane and updates over the stream (`tests/test_previous_release_agent.py`). | Set `SPARK_PULSE_PREVIOUS_AGENT` to that release's x86_64 musl agent. |

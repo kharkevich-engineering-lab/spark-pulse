@@ -260,6 +260,11 @@ class SimulatedNode(FaultInjectors):
         #: The sudoers drop-ins the node holds, by name (``nmcli``, ``memory``,
         #: ``tuning``); ``None`` is all three.
         self.agent_dropins: set[str] | None = None
+        #: The first line of this machine's ``sudo -V``: what its installer
+        #: reads to decide whether the nmcli rule can be written for it. Never
+        #: the sudo of the machine the simulation runs on. Empty: it cannot
+        #: be read.
+        self.sudo_version = "Sudo version 1.9.15p5"
         #: Wrap ``sudo -l``'s command list at this many columns, as sudo does
         #: on a terminal or with a long list (0: one line).
         self.sudo_list_width = 0
@@ -2330,9 +2335,13 @@ class _SimulatedInstaller:
         return done
 
     def _dropin_text(self, kind: str) -> str:
+        """The drop-in as the agent renders it **for this node's sudo**. Raises
+        :class:`NotWritable` when that sudo cannot take it."""
         from spark_pulse.agent import agent_render
 
-        text = agent_render.sudoers(kind, self.user.name)
+        text = agent_render.sudoers(
+            kind, self.user.name, sudo_version=self.node.sudo_version
+        )
         return text or (
             f"# simulated {kind} drop-in\n"
             f"{self.user.name} ALL=(root) NOPASSWD: /usr/bin/true\n"
@@ -2340,11 +2349,26 @@ class _SimulatedInstaller:
 
     async def _dropins(self, kinds: list[str]) -> str | None:
         """Stage, check, install each; the failure's text, or ``None``."""
+        from spark_pulse.agent import agent_render
+
         work = "/tmp/spark-pulse-install.simulated"
-        for kind in kinds:
+        for kind in list(kinds):
             staged = self.node.path(f"{work}/sudoers-{kind}", self.user.name)
             staged.parent.mkdir(parents=True, exist_ok=True)
-            staged.write_text(self._dropin_text(kind))
+            try:
+                staged.write_text(self._dropin_text(kind))
+            except agent_render.NotWritable as exc:
+                # This node's sudo cannot take it: a warning of its own kind,
+                # and the others are still written, strict or not.
+                kinds.remove(kind)
+                self.warnings.append(
+                    {
+                        "capability": "sudoers-unsupported",
+                        "message": str(exc),
+                        "dropin": kind,
+                    }
+                )
+                continue
             staged.chmod(0o600)
             checked = await self._sudo("visudo", "-cf", f"{work}/sudoers-{kind}")
             if not checked.ok:
