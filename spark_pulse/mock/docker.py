@@ -759,7 +759,7 @@ class MockDockerService(DockerService):
             if "disks" not in include:
                 del stats.disks[:]
             if "load" not in include:
-                stats.cpu_count = 0
+                stats.ClearField("cpu_count")
                 stats.ClearField("load_average_1m")
                 stats.ClearField("cpu_percent")
                 stats.ClearField("cpu_busiest_core_percent")

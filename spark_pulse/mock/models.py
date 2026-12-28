@@ -19,6 +19,7 @@ from spark_pulse.tools.hub_cache import (
     STATE_VERIFIED as VERIFIED,
 )
 from spark_pulse.tools.models import (  # noqa: F401 — shared constants/helpers
+    expired_job_ids,
     DEFAULT_SOURCES,
     EVENT_CANCELLED,
     EVENT_COMPLETED,
@@ -456,7 +457,17 @@ def check_disk_space(estimated_bytes: int, target=None) -> None:
         )
 
 
+def prune_finished_downloads(now: datetime | None = None) -> int:
+    with _jobs_lock:
+        stale = expired_job_ids(_jobs, now)
+        for job_id in stale:
+            _jobs.pop(job_id, None)
+            _notified.discard(job_id)
+    return len(stale)
+
+
 def list_downloads() -> list[dict[str, Any]]:
+    prune_finished_downloads()
     with _jobs_lock:
         jobs = [dict(j) for j in _jobs.values()]
     jobs.sort(key=lambda j: j.get("created_at") or "", reverse=True)
@@ -742,6 +753,7 @@ def start_download(
         "started_at": None,
         "finished_at": None,
     }
+    prune_finished_downloads()
     with _jobs_lock:
         _jobs[job_id] = job
         snapshot = dict(job)

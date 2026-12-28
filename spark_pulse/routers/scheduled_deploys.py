@@ -214,6 +214,11 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
         download_job_id=str(job.get("id") or ""),
         download_job_ids=[str(j.get("id") or "") for j in jobs],
         extra_repos=[str(extra["repo"]) for extra in missing],
+        job_targets={
+            str(j["id"]): {"model": str(j.get("model") or ""), "node": str(j["node"])}
+            for j in jobs
+            if j.get("id") and j.get("node")
+        },
         request={
             "recipe_id": recipe_id,
             "name": req.get("name") or recipe_id,

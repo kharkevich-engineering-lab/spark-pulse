@@ -924,7 +924,9 @@ message NodeStats {
   MemoryStat memory = 2;
   repeated DiskStat disks = 3;
   repeated GpuProcess processes = 4;
-  uint32 cpu_count = 5;
+  // Logical cores. Absent when the node did not say (it was not asked for
+  // `load`, or the count could not be read), never 0.
+  optional uint32 cpu_count = 5;
   // The one-minute load average. Absent when the node could not read it, and
   // from an agent that left it at zero for "could not read" (an old agent's
   // zero is not sent at all, so it also reads as absent).

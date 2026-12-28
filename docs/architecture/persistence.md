@@ -54,7 +54,7 @@ Records are written **per row**, never as "the set is now this": a whole-set sav
 
 Every write is checked against the run state machine ([Reconciliation](reconciliation.md#one-phase-decided-on-the-server)). In HA each write also checks the lease row for this holder and term in the same transaction, so a deposed leader cannot commit one.
 
-Finished records are purged by `job_retention_days`, and the purge writes back only the rows it decided about, for the same reason.
+Finished records, finished download jobs and settled scheduled deploys are purged by `job_retention_days`, and the purge writes back only the rows it decided about, for the same reason.
 
 ## What is not persisted, deliberately
 

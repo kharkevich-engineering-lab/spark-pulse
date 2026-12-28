@@ -41,7 +41,7 @@ from typing import Any, Callable, Coroutine
 
 from spark_pulse.agent.errors import NodeOperationError
 from spark_pulse.agent.hub import DEFAULT_COMMAND_TIMEOUT, AgentHub
-from spark_pulse.agent.operations import NodeOperations
+from spark_pulse.agent.operations import NodeOperations, stop_deadline
 from spark_pulse.config import config
 from spark_pulse.tools.node_service import (
     LIST_PROBE_TIMEOUT,
@@ -278,7 +278,8 @@ class AgentNodeService:
 
     def stop_container(self, name: str, timeout: int = 30) -> bool:
         """Stop and remove a container by name."""
-        return self._run(self.ops.stop_container(name, timeout))
+        deadline = stop_deadline(timeout)
+        return self._run(self.ops.stop_container(name, timeout), timeout=deadline)
 
     def get_container_status(self, name: str) -> dict[str, Any]:
         """Return ``{status, running, id, state, error}`` for a container."""

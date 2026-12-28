@@ -289,7 +289,7 @@ def _ignored_the_mask(stats: Any) -> bool:
         stats.gpus
         or stats.disks
         or stats.processes
-        or stats.cpu_count
+        or stats.HasField("cpu_count")
         or stats.HasField("memory")
     )
 

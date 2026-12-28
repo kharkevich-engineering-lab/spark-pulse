@@ -50,7 +50,7 @@ DEFAULTS = {
 HELP = {
     # Core
     "webui_port": "Port the UI and API listen on.",
-    "job_retention_days": "How long finished run records are kept.",
+    "job_retention_days": "How long finished runs, downloads and scheduled deploys are kept.",
     "deploy_ready_timeout_seconds": "How long a run waits for its engine to report ready.",
     "docker_pull_stall_timeout_seconds": (
         "Seconds of silence from an image pull, no bytes at all, before it is "

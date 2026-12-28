@@ -2307,7 +2307,7 @@
       },
       "retention": {
         "name": "Keep finished runs",
-        "help": "Stopped and failed runs older than this are removed. 0 keeps them for ever."
+        "help": "Stopped and failed runs, finished downloads and finished scheduled deploys older than this are removed. 0 keeps them for ever."
       },
       "memory_check": {
         "name": "Check memory before a start",
