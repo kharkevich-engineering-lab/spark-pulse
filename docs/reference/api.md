@@ -16,7 +16,7 @@ Everything the app does, it does through this API: the browser has no privileged
 
 ## Example: run a model
 
-Tested against a simulation backend (`./scripts/run-backend.sh`). Turn the playground on first (Settings, or `SPARK_PULSE_PLAYGROUND_ENABLED=true`), or the ask step answers `409`. Replace the host and recipe with yours.
+Tested against a simulation backend (`./scripts/run-backend.sh`). The playground is on by default; with `playground_enabled` off the ask step answers `409`. Replace the host and recipe with yours.
 
 ```bash
 B=http://spark-01:8100

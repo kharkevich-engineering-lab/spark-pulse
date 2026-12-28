@@ -84,7 +84,7 @@ Enrolment records a fingerprint of the machine, and every later connection is co
 
 ## A Mac
 
-An Apple silicon Mac joins either way. Its agent runs as your own launchd job and needs no sudo. For the browser, turn on **Remote Login** in the Mac's Sharing settings first. [Macs](macs.md) covers the rest.
+An Apple silicon Mac joins either way. Its agent runs as your own launchd job and needs no sudo. For the browser, turn on **Remote Login** in the Mac's Sharing settings first. To have the agent start at boot with nobody logged in, add `--boot` to `spark-pulse node join-token`, so the printed command carries it to the Mac (it needs sudo there). [Macs](macs.md#start-at-boot) covers the rest.
 
 ## What the node needs afterwards
 
