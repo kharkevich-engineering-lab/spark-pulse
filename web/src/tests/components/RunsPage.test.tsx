@@ -1284,6 +1284,8 @@ describe("RunsPage polling", () => {
     vi.mocked(fetchDeployments).mockResolvedValue([SOLO]);
     show();
     await vi.waitFor(() => expect(screen.getByTestId("deployment-solo")).toBeInTheDocument());
+    // The row is drawn before the effect that starts the timer has run.
+    await act(async () => {});
     const before = vi.mocked(fetchDeployments).mock.calls.length;
 
     await act(async () => {
@@ -1299,6 +1301,8 @@ describe("RunsPage polling", () => {
     ]);
     show();
     await vi.waitFor(() => expect(screen.getByTestId("deployment-f1")).toBeInTheDocument());
+    // The row is drawn before the effect that starts the timer has run.
+    await act(async () => {});
     const before = vi.mocked(fetchDeployments).mock.calls.length;
 
     await act(async () => {
