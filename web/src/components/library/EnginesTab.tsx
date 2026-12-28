@@ -69,6 +69,7 @@ import {
 } from "@/ui";
 import type { AlertTone } from "@/ui";
 import type { EngineSummary, ImageEntry, ImagePresence, ImagePullJob } from "@/lib/types";
+import ReadError from "@/components/ReadError";
 import {
   LibraryStateChip,
   libraryFilterTabs,
@@ -204,9 +205,9 @@ export interface EnginesTabProps {
 export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPullOpenChange }: EnginesTabProps) {
   const { t } = useI18n();
   const { data: images, loading, error, refetch } = imagesQuery;
-  const { data: engineData, refetch: refetchEngines } = useQuery(fetchEngines);
-  const { data: nodes } = useQuery(fetchNodes);
-  const { data: settings, refetch: refetchSettings } = useQuery(fetchSettings);
+  const { data: engineData, error: engineError, refetch: refetchEngines } = useQuery(fetchEngines);
+  const { data: nodes, error: nodesError, refetch: refetchNodes } = useQuery(fetchNodes);
+  const { data: settings, error: settingsError, refetch: refetchSettings } = useQuery(fetchSettings);
   const wide = useWideLayout();
   // No registry (control-only): nothing to copy an image through, so no sync.
   // The config says so from the first render, before settings have loaded.
@@ -640,7 +641,10 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
         {loading && (
           <Skeleton variant="table" label={t("common.loading")} />
         )}
-        <ErrorLine>{error}</ErrorLine>
+        <ReadError what={t("readErrors.images")} error={error} onRetry={refetch} />
+        <ReadError what={t("readErrors.engines")} error={engineError} onRetry={refetchEngines} />
+        <ReadError what={t("readErrors.nodes")} error={nodesError} onRetry={refetchNodes} />
+        <ReadError what={t("readErrors.settings")} error={settingsError} onRetry={refetchSettings} />
         {jobsError && <ErrorLine>{t("readErrors.failed", { what: t("readErrors.pulls"), error: jobsError })}</ErrorLine>}
         {!syncAvailable && (
           <p className="mb-3 text-[13px] text-muted" data-testid="engines-registry-unavailable">

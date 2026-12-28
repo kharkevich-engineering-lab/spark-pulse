@@ -152,6 +152,7 @@ pub fn list(request: &ListSnapshot) -> Result<SnapshotListing, OpError> {
             files: Vec::new(),
             bytes_present: 0,
             marker_json: String::new(),
+            incomplete_bytes: Some(in_flight_bytes(&request.repo_path)),
         });
     };
 
@@ -162,6 +163,7 @@ pub fn list(request: &ListSnapshot) -> Result<SnapshotListing, OpError> {
             files: Vec::new(),
             bytes_present: 0,
             marker_json: String::new(),
+            incomplete_bytes: Some(in_flight_bytes(&request.repo_path)),
         });
     }
 
@@ -176,7 +178,24 @@ pub fn list(request: &ListSnapshot) -> Result<SnapshotListing, OpError> {
         files,
         bytes_present: bytes,
         marker_json: read_marker(&request.repo_path),
+        incomplete_bytes: Some(in_flight_bytes(&request.repo_path)),
     })
+}
+
+/// The bytes of the files being downloaded into a repository: what
+/// `blobs/*.incomplete` hold now. A download of one large file finishes none
+/// for hours, and this is what shows it moving. Anything unreadable counts 0.
+fn in_flight_bytes(repo_path: &str) -> u64 {
+    let Ok(entries) = fs::read_dir(Path::new(repo_path).join("blobs")) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".incomplete"))
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
 }
 
 /// The most of a completion marker that is read: it holds a handful of fields
@@ -755,6 +774,27 @@ mod tests {
         fs::create_dir_all(marker_path(tmp.path()).parent().unwrap()).unwrap();
         fs::write(marker_path(tmp.path()), [0xff, 0xfe, 0x00]).unwrap();
         assert_eq!(marker_of(tmp.path()), "");
+    }
+
+    #[test]
+    fn a_download_in_flight_is_counted_even_before_any_snapshot_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let request = ListSnapshot {
+            repo_path: tmp.path().to_string_lossy().to_string(),
+            revision: String::new(),
+            deep: false,
+        };
+        // No blobs directory: nothing in flight, and the agent says so (0, not
+        // absent: absent is what an agent that cannot say sends).
+        assert_eq!(list(&request).unwrap().incomplete_bytes, Some(0));
+
+        fs::create_dir_all(tmp.path().join("blobs")).unwrap();
+        fs::write(tmp.path().join("blobs/aa.incomplete"), vec![0u8; 40]).unwrap();
+        fs::write(tmp.path().join("blobs/bb.incomplete"), vec![0u8; 2]).unwrap();
+        fs::write(tmp.path().join("blobs/cc"), vec![0u8; 500]).unwrap();
+        let listing = list(&request).unwrap();
+        assert!(!listing.present);
+        assert_eq!(listing.incomplete_bytes, Some(42));
     }
 
     #[test]

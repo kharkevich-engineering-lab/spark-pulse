@@ -3,7 +3,14 @@
 import { useState, useCallback } from "react";
 import { useI18n } from "@/lib/i18n";
 import { Save, X } from "lucide-react";
-import { AlertModal, Button, Field, IconButton, Input, Modal, Textarea } from "@/ui";
+import { AlertModal, Button, ConfirmModal, Field, IconButton, Input, Modal, Textarea } from "@/ui";
+
+/** The refusals the upload answers with a code for; each has a `newMod.error.<code>` line. */
+const UPLOAD_ERRORS = [
+  "no_file", "bad_name", "zip_too_large", "not_a_zip", "no_run_sh", "unsafe_path", "encrypted",
+  "link", "special_file", "too_many_files", "too_large_unpacked", "duplicate",
+  "bad_path", "hidden_file", "path_conflict", "save_failed", "mod_refused",
+];
 
 interface ModFile {
   name: string;
@@ -27,33 +34,73 @@ export default function NewModModal({
   const [saving, setSaving] = useState(false);
   const [errorModal, setErrorModal] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  /** A dropped ZIP whose name is taken: waits for the answer to "replace it?". */
+  const [replacing, setReplacing] = useState<{ file: File; name: string } | null>(null);
 
-  const handleZipUpload = useCallback(async (file: File) => {
-    if (file.size > 10 * 1024 * 1024) { onError(t("newMod.zipTooLarge")); return; }
-    try {
-      const name = file.name.replace(/\.zip$/i, "") || "uploaded-mod";
-      const formData = new FormData();
-      formData.append("zip_file", file);
-      formData.append("name", name);
-
-      const resp = await fetch("/api/custom-files/mods/upload", {
-        method: "POST",
-        body: formData,
-        credentials: "include",
-      });
-
-      if (!resp.ok) {
-        const errData = await resp.json().catch(() => ({}));
-        throw new Error(errData.detail || t("newMod.uploadFailed"));
+  /** What the backend said about a refused ZIP, in the reader's language. */
+  const refusal = useCallback(
+    (detail: unknown): string => {
+      if (detail && typeof detail === "object") {
+        const { code, message, params } = detail as {
+          code?: string;
+          message?: string;
+          params?: Record<string, string | number>;
+        };
+        if (code && UPLOAD_ERRORS.includes(code)) return t(`newMod.error.${code}`, params);
+        if (message) return message;
       }
+      return typeof detail === "string" && detail ? detail : t("newMod.uploadFailed");
+    },
+    [t],
+  );
 
-      const data = await resp.json();
-      await onSave(data.id, data.name);
-      onClose();
-    } catch (e) {
-      onError(e instanceof Error ? e.message : t("newMod.saveFailed"));
-    }
-  }, [onSave, onError, onClose, t]);
+  const sendZip = useCallback(
+    async (file: File, replace: boolean) => {
+      try {
+        const typed = modName.trim().toLowerCase().replace(/\s+/g, "-");
+        const name = typed || file.name.replace(/\.zip$/i, "") || "uploaded-mod";
+        const formData = new FormData();
+        formData.append("zip_file", file);
+        formData.append("name", name);
+        if (replace) formData.append("replace", "true");
+
+        const resp = await fetch("/api/custom-files/mods/upload", {
+          method: "POST",
+          body: formData,
+          credentials: "include",
+        });
+
+        if (!resp.ok) {
+          const errData = await resp.json().catch(() => ({}));
+          const detail = errData.detail;
+          if (resp.status === 409 && detail?.code === "mod_exists") {
+            setReplacing({ file, name });
+            return;
+          }
+          setErrorModal(refusal(detail));
+          return;
+        }
+
+        const data = await resp.json();
+        await onSave(data.id, data.name);
+        onClose();
+      } catch (e) {
+        onError(e instanceof Error ? e.message : t("newMod.saveFailed"));
+      }
+    },
+    [modName, onSave, onError, onClose, refusal, t],
+  );
+
+  const handleZipUpload = useCallback(
+    async (file: File) => {
+      if (file.size > 10 * 1024 * 1024) {
+        setErrorModal(t("newMod.zipTooLarge"));
+        return;
+      }
+      await sendZip(file, false);
+    },
+    [sendZip, t],
+  );
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -243,6 +290,22 @@ export default function NewModModal({
           </div>
         </div>
       </Modal>
+
+      {replacing && (
+        <ConfirmModal
+          open
+          onClose={() => setReplacing(null)}
+          onConfirm={async () => {
+            const { file } = replacing;
+            setReplacing(null);
+            await sendZip(file, true);
+          }}
+          title={t("newMod.replaceTitle")}
+          message={t("newMod.replaceBody", { name: replacing.name })}
+          confirmLabel={t("newMod.replace")}
+          confirmVariant="danger"
+        />
+      )}
 
       {/* Error modal */}
       {errorModal && (

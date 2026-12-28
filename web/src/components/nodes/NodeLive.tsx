@@ -437,11 +437,11 @@ export function NodeStorage({ stats }: { stats: NodeStats }) {
   if (!stats.reachable) return null;
   return (
     <Section title={t("nodesPage.hostAndDisk")}>
-      {stats.cpu.total <= 0 && stats.disk.length === 0 ? (
+      {(stats.cpu?.total ?? 0) <= 0 && stats.disk.length === 0 ? (
         <p className="text-[12.5px] text-muted">{t("nodesPage.noStorage")}</p>
       ) : (
         <div className="space-y-3">
-          {stats.cpu.total > 0 && (
+          {stats.cpu && stats.cpu.total > 0 && (
             <Labelled
               label={t("monitoring.ram")}
               value={`${formatMb(stats.cpu.used)} / ${formatMb(stats.cpu.total)}`}

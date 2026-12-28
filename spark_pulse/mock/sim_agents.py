@@ -162,6 +162,10 @@ class SimulatedAgents:
         self.stubs: dict[str, agent_node.AgentStub] = {}
         self._facts: dict[str, pb.NodeFacts] = {}
         self._beats: list[asyncio.Task] = []
+        #: The helper units this set marked absent, as ``(service, unit)``. A
+        #: control node's service is one process-wide object, so what is set
+        #: on it outlives these agents unless :meth:`stop` takes it back.
+        self._marked_absent: list[tuple[Any, str]] = []
 
     # ── What a node answers ──────────────────────────────────────────────
 
@@ -209,7 +213,9 @@ class SimulatedAgents:
             # table reads as for the tests that want exactly that.
             for unit in ("SERVE", "ACTIONS", "CACHES"):
                 held: Any = getattr(service, "docker", service)
-                held.helper_overrides.setdefault(unit, "ABSENT")
+                if unit not in held.helper_overrides:
+                    held.helper_overrides[unit] = "ABSENT"
+                    self._marked_absent.append((held, unit))
         return service
 
     # ── Lifecycle ────────────────────────────────────────────────────────
@@ -267,6 +273,10 @@ class SimulatedAgents:
         for node_id in self.stubs:
             await asyncio.to_thread(ledger.remove, node_id)
         self.stubs.clear()
+        for held, unit in self._marked_absent:
+            if held.helper_overrides.get(unit) == "ABSENT":
+                del held.helper_overrides[unit]
+        self._marked_absent.clear()
         if isinstance(self.runtime.local, _SimulatedLocalAgent):
             self.runtime.local = None
 

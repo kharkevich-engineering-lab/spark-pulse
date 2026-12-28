@@ -153,6 +153,22 @@ def test_a_profile_without_the_helper_is_reported_as_the_profile_says(
         assert units and {u.state for u in units} == {pb.UnitStatus.ABSENT}
 
 
+def test_a_stopped_set_of_agents_leaves_the_control_nodes_helper_as_it_was(
+    agents_on,
+):
+    """The control node's service is one object for the whole process: the
+    absent units marked for a profile without a helper must not outlive the
+    app, or the next test's node answers as if it had no helper."""
+    from spark_pulse.mock import docker as mock_docker
+
+    service = mock_docker._get_service()
+    before = dict(service.helper_overrides)
+    with TestClient(create_app()) as client:
+        client.get("/api/nodes")
+        assert service.helper_overrides  # marked while the agents run
+    assert service.helper_overrides == before
+
+
 @pytest.mark.parametrize("fleet", ["control-only", "mixed-mac"])
 def test_the_other_fleets_keep_their_meaning(agents_on, monkeypatch, fleet):
     monkeypatch.setenv("SPARK_PULSE_SIM_FLEET", fleet)

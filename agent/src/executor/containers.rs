@@ -29,6 +29,23 @@ use super::labels;
 use super::{DockerResult, OpError};
 use crate::proto::{ContainerInfo, ContainerStatus, ExecOutcome, RunContainer, ServeProcessProbe};
 
+/// `OomScoreAdj` of an engine container on a node whose memory guard stops
+/// runs. A process may raise its own without a privilege (a rootless runtime
+/// accepts it), and 500 is well above what a login session or a service has.
+pub const ENGINE_OOM_SCORE_ADJ: i64 = 500;
+
+/// The OOM score a new container gets: [`ENGINE_OOM_SCORE_ADJ`] only for an
+/// engine (it belongs to a run) and only when this node's guard is in `stop`
+/// mode now. In `warn` or `off` the guard asks nothing of the kernel, and a
+/// container made then is the same as one made before the guard existed.
+pub fn oom_score_for(label_map: &BTreeMap<String, String>) -> Option<i64> {
+    let engine = label_map
+        .get(labels::DEPLOYMENT)
+        .is_some_and(|d| !d.is_empty());
+    let stopping = super::guard::global().is_some_and(|g| g.mode() == super::guard::Mode::Stop);
+    (engine && stopping).then_some(ENGINE_OOM_SCORE_ADJ)
+}
+
 /// Bytes in a gigabyte, as `DockerService._gb_to_bytes` computes it.
 fn gb_to_bytes(gb: f64) -> i64 {
     (gb * 1024.0 * 1024.0 * 1024.0) as i64
@@ -89,12 +106,13 @@ pub async fn run_container(
 ) -> DockerResult<ContainerInfo> {
     let mut metadata = req.metadata.clone().unwrap_or_default();
     let label_map = labels::prepare(&mut metadata, &req.name, &req.image);
+    let oom = oom_score_for(&label_map);
 
     let id = match via {
-        CreateVia::Docker => create_with_docker(docker, &req, &label_map).await?,
+        CreateVia::Docker => create_with_docker(docker, &req, &label_map, oom).await?,
         CreateVia::Libpod { socket, gpu } => {
             let user = req.user.as_deref().map(resolve_user);
-            let spec = super::libpod::create_spec(&req, &label_map, user, &gpu);
+            let spec = super::libpod::create_spec(&req, &label_map, user, &gpu, oom);
             super::libpod::create(socket, &spec).await?
         }
     };
@@ -118,8 +136,9 @@ async fn create_with_docker(
     docker: &Docker,
     req: &RunContainer,
     label_map: &BTreeMap<String, String>,
+    oom: Option<i64>,
 ) -> DockerResult<String> {
-    let config = create_config(req, label_map);
+    let config = create_config(req, label_map, oom);
     let created = docker
         .create_container(
             Some(
@@ -154,6 +173,7 @@ async fn create_with_docker(
 pub fn create_config(
     req: &RunContainer,
     label_map: &BTreeMap<String, String>,
+    oom: Option<i64>,
 ) -> ContainerCreateBody {
     let privileged = req.privileged.unwrap_or(true);
     let shm_size_gb = req.shm_size_gb.unwrap_or(64.0);
@@ -232,6 +252,11 @@ pub fn create_config(
             capabilities: Some(vec![vec!["gpu".to_string()]]),
             ..Default::default()
         }]),
+        // On a node whose guard stops runs, an engine is the first thing the
+        // kernel's OOM killer takes, ahead of the agent, the helper, sshd and
+        // everything else on the node. Only a container created now has it:
+        // nothing already running is touched.
+        oom_score_adj: oom,
         memory: req.memory_limit_gb.filter(|gb| *gb > 0.0).map(gb_to_bytes),
         memory_swap: req.memory_limit_gb.filter(|gb| *gb > 0.0).map(memory_swap),
         cap_add: (!privileged && !cap_add.is_empty()).then_some(cap_add),
@@ -742,11 +767,40 @@ mod tests {
     fn config_for(req: &RunContainer) -> (ContainerCreateBody, BTreeMap<String, String>) {
         let mut metadata = req.metadata.clone().unwrap_or_default();
         let label_map = labels::prepare(&mut metadata, &req.name, &req.image);
-        (create_config(req, &label_map), label_map)
+        (
+            create_config(req, &label_map, Some(ENGINE_OOM_SCORE_ADJ)),
+            label_map,
+        )
     }
 
     fn host(req: &RunContainer) -> HostConfig {
         config_for(req).0.host_config.unwrap()
+    }
+
+    #[test]
+    fn an_engine_container_is_the_first_the_kernel_kills_when_the_guard_stops_runs() {
+        let host = host(&RunContainer::default());
+        assert_eq!(host.oom_score_adj, Some(500));
+        let req = RunContainer::default();
+        let mut metadata = req.metadata.clone().unwrap_or_default();
+        let label_map = labels::prepare(&mut metadata, &req.name, &req.image);
+        assert_eq!(
+            create_config(&req, &label_map, None)
+                .host_config
+                .unwrap()
+                .oom_score_adj,
+            None
+        );
+    }
+
+    #[test]
+    fn only_an_engine_and_only_in_stop_mode_gets_the_score() {
+        let engine: BTreeMap<String, String> =
+            [(labels::DEPLOYMENT.to_string(), "d1".to_string())].into();
+        let plain = BTreeMap::new();
+        // No guard runs in a test: its mode is not `stop`, so nobody gets it.
+        assert_eq!(oom_score_for(&engine), None);
+        assert_eq!(oom_score_for(&plain), None);
     }
 
     fn row(pid: &str, cmd: &str) -> Vec<String> {

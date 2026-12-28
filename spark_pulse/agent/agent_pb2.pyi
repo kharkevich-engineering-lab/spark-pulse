@@ -1151,10 +1151,14 @@ class NodeStats(_message.Message):
     def __init__(self, gpus: _Optional[_Iterable[_Union[GpuStat, _Mapping]]] = ..., memory: _Optional[_Union[MemoryStat, _Mapping]] = ..., disks: _Optional[_Iterable[_Union[DiskStat, _Mapping]]] = ..., processes: _Optional[_Iterable[_Union[GpuProcess, _Mapping]]] = ..., cpu_count: _Optional[int] = ..., load_average_1m: _Optional[float] = ..., unavailable: _Optional[_Iterable[str]] = ..., buddy: _Optional[_Union[BuddyInfo, _Mapping]] = ..., pressure: _Optional[_Union[PressureStat, _Mapping]] = ..., vm_counters: _Optional[_Mapping[str, int]] = ..., hub: _Optional[_Union[HubSpace, _Mapping]] = ..., stalls: _Optional[_Iterable[_Union[StallSummary, _Mapping]]] = ..., stalls_window_seconds: _Optional[int] = ..., gpu_source: _Optional[str] = ..., gpu_source_detail: _Optional[str] = ..., mac_pressure: _Optional[_Union[MacPressure, _Mapping]] = ..., thermal_state: _Optional[int] = ..., fabric: _Optional[_Union[FabricStats, _Mapping]] = ..., cpu_percent: _Optional[float] = ..., cpu_busiest_core_percent: _Optional[float] = ..., hottest_sensor_celsius: _Optional[float] = ..., hottest_sensor_name: _Optional[str] = ..., memory_guard: _Optional[_Union[MemoryGuard, _Mapping]] = ...) -> None: ...
 
 class SetMemoryGuard(_message.Message):
-    __slots__ = ("mode",)
+    __slots__ = ("mode", "loading_deployments", "loading_known")
     MODE_FIELD_NUMBER: _ClassVar[int]
+    LOADING_DEPLOYMENTS_FIELD_NUMBER: _ClassVar[int]
+    LOADING_KNOWN_FIELD_NUMBER: _ClassVar[int]
     mode: str
-    def __init__(self, mode: _Optional[str] = ...) -> None: ...
+    loading_deployments: _containers.RepeatedScalarFieldContainer[str]
+    loading_known: bool
+    def __init__(self, mode: _Optional[str] = ..., loading_deployments: _Optional[_Iterable[str]] = ..., loading_known: _Optional[bool] = ...) -> None: ...
 
 class MemoryGuard(_message.Message):
     __slots__ = ("mode", "state", "reason", "locked", "more_warns", "last_warn_unix_ms", "dropped_samples", "dropped_verdicts", "dropped_events")
@@ -1607,18 +1611,20 @@ class SnapshotFile(_message.Message):
     def __init__(self, path: _Optional[str] = ..., size_bytes: _Optional[int] = ..., sha256: _Optional[str] = ..., is_symlink: _Optional[bool] = ..., resolved: _Optional[bool] = ...) -> None: ...
 
 class SnapshotListing(_message.Message):
-    __slots__ = ("revision", "present", "files", "bytes_present", "marker_json")
+    __slots__ = ("revision", "present", "files", "bytes_present", "marker_json", "incomplete_bytes")
     REVISION_FIELD_NUMBER: _ClassVar[int]
     PRESENT_FIELD_NUMBER: _ClassVar[int]
     FILES_FIELD_NUMBER: _ClassVar[int]
     BYTES_PRESENT_FIELD_NUMBER: _ClassVar[int]
     MARKER_JSON_FIELD_NUMBER: _ClassVar[int]
+    INCOMPLETE_BYTES_FIELD_NUMBER: _ClassVar[int]
     revision: str
     present: bool
     files: _containers.RepeatedCompositeFieldContainer[SnapshotFile]
     bytes_present: int
     marker_json: str
-    def __init__(self, revision: _Optional[str] = ..., present: _Optional[bool] = ..., files: _Optional[_Iterable[_Union[SnapshotFile, _Mapping]]] = ..., bytes_present: _Optional[int] = ..., marker_json: _Optional[str] = ...) -> None: ...
+    incomplete_bytes: int
+    def __init__(self, revision: _Optional[str] = ..., present: _Optional[bool] = ..., files: _Optional[_Iterable[_Union[SnapshotFile, _Mapping]]] = ..., bytes_present: _Optional[int] = ..., marker_json: _Optional[str] = ..., incomplete_bytes: _Optional[int] = ...) -> None: ...
 
 class SnapshotRemoval(_message.Message):
     __slots__ = ("removed", "freed_bytes", "paths", "left_behind")

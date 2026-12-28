@@ -103,7 +103,7 @@ function GuardLine({ guard }: { guard: NonNullable<NodeSignalsWindow["memory_gua
             : guard.state === "warning"
               ? t("pressure.guardWarning")
               : guard.locked
-                ? t("pressure.guardWatching")
+                ? t(guard.mode === "stop" ? "pressure.guardWatchingStop" : "pressure.guardWatching")
                 : t("pressure.guardUnlocked");
   // A reason the states above do not already carry (the node refused the mode).
   const refused =

@@ -12,6 +12,7 @@ import { RefreshCw, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { fetchEngines, fetchSettings, refreshEngines, updateSettings } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import ReadError from "@/components/ReadError";
 import { Button, ErrorLine, IconButton, Input, Select, Spinner } from "@/ui";
 import SettingsSection, { SettingRow } from "@/components/SettingsSection";
 import SourcesSaveBar from "./SourcesSaveBar";
@@ -31,8 +32,8 @@ export interface EngineSourcesProps {
 
 export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
   const { t } = useI18n();
-  const { data: registry, refetch: refetchEngines } = useQuery(fetchEngines);
-  const { data: settings, refetch: refetchSettings } = useQuery(fetchSettings);
+  const { data: registry, error: registryError, refetch: refetchEngines } = useQuery(fetchEngines);
+  const { data: settings, error: settingsError, refetch: refetchSettings } = useQuery(fetchSettings);
 
   const saved = useMemo<EngineSourcesForm | null>(
     () =>
@@ -122,6 +123,9 @@ export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
     }
   };
 
+  if (!form && settingsError) {
+    return <ReadError what={t("readErrors.settings")} error={settingsError} onRetry={refetchSettings} />;
+  }
   if (!form) {
     return (
       <div className="flex justify-center py-16">
@@ -137,6 +141,7 @@ export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
 
   return (
     <div data-testid="engine-sources">
+      <ReadError what={t("readErrors.engines")} error={registryError} onRetry={refetchEngines} />
       <SettingsSection
         first
         title={t("engines.indexes")}

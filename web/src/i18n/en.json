@@ -441,7 +441,8 @@
     "volatileCaption": "Read from the node's /proc and held in the control plane's memory only. Restarting Spark Pulse loses this window.",
     "guardNotRunning": "Memory guard is not running: {reason}",
     "guardMore": "{count} more since, the last at {time}.",
-    "guardDropped": "The guard dropped {count} records because its writer could not keep up."
+    "guardDropped": "The guard dropped {count} records because its writer could not keep up.",
+    "guardWatchingStop": "Memory guard: watching this node, and it will stop a run that is its own and is clearly the cause, to keep the node up."
   },
   "nodeEvents": {
     "heading": "Events",
@@ -456,7 +457,9 @@
       "reclaimStall": "Reclaim stall",
       "rdmaRegistration": "RDMA registration failed",
       "guardWarn": "Memory running out",
-      "guardClear": "Memory recovered"
+      "guardClear": "Memory recovered",
+      "guardStop": "Run stopped to save the node",
+      "guardKill": "Run killed to save the node"
     },
     "where": "Container",
     "detail": "Detail",
@@ -509,7 +512,29 @@
     "uploadFailed": "Failed to upload mod",
     "saveFailed": "Failed to save mod",
     "nameRequired": "Mod name is required",
-    "runShRequired": "run.sh is required and cannot be empty"
+    "runShRequired": "run.sh is required and cannot be empty",
+    "replaceTitle": "Replace this mod",
+    "replaceBody": "A mod named {name} already exists. Replace it with the contents of this ZIP? Its files are removed.",
+    "replace": "Replace",
+    "error": {
+      "no_file": "No ZIP was sent.",
+      "bad_name": "{name} is not a name a mod can have: no slashes, no leading dot, no control characters, at most 100 characters.",
+      "zip_too_large": "The ZIP is over {limit_mb} MB.",
+      "not_a_zip": "This is not a readable ZIP archive.",
+      "no_run_sh": "The ZIP has no run.sh at its top.",
+      "unsafe_path": "{path} would write outside the mod. Remove it and try again.",
+      "encrypted": "{path} is encrypted. A mod cannot be a password-protected ZIP.",
+      "link": "{path} is a link. A mod holds plain files only.",
+      "special_file": "{path} is not a plain file.",
+      "too_many_files": "The ZIP holds {count} files; a mod holds at most {limit}.",
+      "too_large_unpacked": "The files are over {limit_mb} MB once unpacked.",
+      "bad_path": "{path} is not a path a mod can hold: no control characters, and no name over 100 characters.",
+      "hidden_file": "{path} is a hidden file, which a mod cannot hold. Remove it and try again.",
+      "path_conflict": "{path} is both a file and a folder in the ZIP.",
+      "save_failed": "The mod could not be saved: {reason}",
+      "duplicate": "{path} is in the ZIP twice.",
+      "mod_refused": "The mod is refused: {reasons}"
+    }
   },
   "eventStream": {
     "title": "Event stream",
@@ -2273,6 +2298,19 @@
     "downloads": "the downloads",
     "scheduled": "the waiting deploys",
     "pulls": "the image pulls",
+    "settings": "the settings",
+    "sources": "the sources",
+    "images": "the engine images",
+    "cache": "the caches",
+    "registries": "the registries",
+    "collections": "the collections",
+    "installed": "what is installed",
+    "autoUpdate": "the update schedule",
+    "token": "the token's state",
+    "benchmarks": "the benchmarks",
+    "recipes": "the recipes",
+    "runs": "the runs",
+    "clockLimit": "the clock limit",
     "nodesHeld": "Deploy is off until they load.",
     "retry": "Retry"
   },
@@ -2320,7 +2358,7 @@
       },
       "retention": {
         "name": "Keep finished runs",
-        "help": "Stopped and failed runs older than this are removed. 0 keeps them for ever."
+        "help": "Stopped and failed runs, finished downloads and finished scheduled deploys older than this are removed. 0 keeps them for ever."
       },
       "memory_check": {
         "name": "Check memory before a start",
@@ -2384,7 +2422,7 @@
       },
       "memory_guard": {
         "name": "Memory guard",
-        "help": "Each node's agent watches its memory and says so when the node is about to run out, before it freezes. It stops nothing."
+        "help": "Each node's agent watches its memory and says so when the node is about to run out, before it freezes. Warn only says so. Stop (new) also stops one of this product's runs on that node, but only a run that is its own, that this node can tell was started by this install, and whose own growth over the last half minute accounts for the shortage. If it cannot tell whose memory it is, it stops nothing and says why on the node. That run goes to error and is not restarted. Runs started before you chose Stop are not covered until they are redeployed, and only runs created while Stop is set are made the kernel's first choice if memory does run out. It helps against memory that runs out over seconds, not memory taken all at once; the check before a run starts is what prevents that."
       },
       "registry_host": {
         "name": "Image registry",
@@ -2442,6 +2480,7 @@
     "options": {
       "memory_guard": {
         "warn": "Warn",
+        "stop": "Stop (new)",
         "off": "Off"
       },
       "mod_policy": {

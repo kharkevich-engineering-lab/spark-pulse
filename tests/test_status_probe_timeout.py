@@ -9,7 +9,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock
 
 from spark_pulse.agent import agent_pb2 as pb
-from spark_pulse.agent.operations import NodeOperations
+from spark_pulse.agent.operations import NodeOperations, stop_deadline
 from spark_pulse.agent.sync_service import AgentNodeService
 from spark_pulse.tools.node_service import LIST_PROBE_TIMEOUT, STATUS_PROBE_TIMEOUT
 
@@ -52,12 +52,13 @@ async def test_the_reads_that_walk_something_are_given_longer_than_a_status():
     assert call.await_args.kwargs["timeout"] == LIST_PROBE_TIMEOUT
 
 
-async def test_work_that_is_slow_by_nature_keeps_its_own_deadline():
+async def test_a_stop_waits_for_its_own_budget_and_not_the_probe_limit():
     ops, call = _ops(
         pb.CommandResult(command_id="c1", boolean=pb.BoolValue(value=True))
     )
-    await ops.stop_container("x")
-    assert call.await_args.kwargs["timeout"] is None
+    await ops.stop_container("x", 2)
+    assert call.await_args.kwargs["timeout"] == stop_deadline(2)
+    assert stop_deadline(2) > STATUS_PROBE_TIMEOUT
 
 
 def test_the_sync_bridge_waits_no_longer_than_the_probe_timeout(monkeypatch):

@@ -66,6 +66,7 @@ class TestTheDockerBackend:
             "model_location",
             "start",
             "status",
+            "guard_stopped",
             "stop",
             "delete",
             "logs",
@@ -128,6 +129,10 @@ class _Recorder:
     def check_liveness(self, run_id):
         self._note("check_liveness", run_id)
         return {"verdict": "alive", "reason": ""}
+
+    def guard_stopped(self, run_id, message, killed=False):
+        self._note("guard_stopped", run_id, message, killed)
+        return {"verdict": "dead", "reason": message}
 
     def stop(self, run_id):
         self._note("stop", run_id)
