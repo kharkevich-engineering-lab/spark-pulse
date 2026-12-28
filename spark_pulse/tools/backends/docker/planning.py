@@ -773,6 +773,12 @@ def realise(
             if intent.model == str(recipe.get("model") or "")
             else []
         ),
+        # Trained for the recipe's own model, like the patterns above.
+        loras=(
+            [dict(lora) for lora in recipe.get("loras") or []]
+            if intent.model == str(recipe.get("model") or "")
+            else []
+        ),
         served_model=served_model,
         gpu_memory_utilization=fraction,
         compact_before_launch=config.memory_compact_before_launch,

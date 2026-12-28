@@ -174,6 +174,51 @@ def _apply_mods(
     return applied
 
 
+#: The script :func:`_prepare_loras` runs, and where it lands in a container.
+_LORA_SCRIPT = Path(__file__).with_name("lora_adapters.py")
+_LORA_SCRIPT_IN_CONTAINER = "/tmp/spark-pulse-lora-adapters.py"
+
+
+def _prepare_loras(
+    docker: Any, plan_obj: state.DeployPlan, container_name: str
+) -> list[str]:
+    """Make each of the recipe's LoRAs ready in one rank's container.
+
+    The engine takes a LoRA as a directory with a config beside the weights,
+    and a repository ships one file: :mod:`lora_adapters` makes the directory,
+    ``LORA_DIR/<name>``, a link into the mounted Hugging Face cache and a
+    config read from the file. It runs with the container's own Python, as
+    root like a mod because it writes outside the operator's home, and is
+    handed argv, never a shell line. A LoRA that cannot be made ready fails
+    the start: a run that lists a style it cannot apply would lie.
+    """
+    if not plan_obj.loras:
+        return []
+    entries = [
+        f"{lora['name']}={lora['repo']}:{lora['file']}" for lora in plan_obj.loras
+    ]
+    docker.copy_to_container(
+        container_name, str(_LORA_SCRIPT), _LORA_SCRIPT_IN_CONTAINER
+    )
+    result = docker.exec_in_container(
+        container_name,
+        [
+            "python3",
+            _LORA_SCRIPT_IN_CONTAINER,
+            f"{state.HF_CACHE_IN_CONTAINER}/hub",
+            tools.recipe_schema.LORA_DIR,
+            *entries,
+        ],
+        user="root",
+    )
+    if not result.ok:
+        raise NativeRuntimeError(
+            f"the recipe's LoRAs could not be made ready (exit {result.returncode}): "
+            f"{(result.stderr or result.stdout).strip()[:500]}"
+        )
+    return [lora["name"] for lora in plan_obj.loras]
+
+
 def _deploy_script(docker: Any, rank_plan: state.RankPlan) -> None:
     """Copy this rank's rendered script in and exec it detached.
 
@@ -1449,6 +1494,7 @@ def _create_rank(
     )
 
     applied = _apply_mods(docker, plan_obj, spec.name, warnings)
+    _prepare_loras(docker, plan_obj, spec.name)
     if plan_obj.mods:
         state.publish_event(
             EventType.DEPLOYMENT_MODS_APPLIED,

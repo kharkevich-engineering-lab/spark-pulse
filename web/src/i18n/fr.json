@@ -87,6 +87,14 @@
     "github": "GitHub",
     "pypi": "PyPI"
   },
+  "loras": {
+    "title": "LoRA",
+    "how": "Un par requête : indiquez le chemin dans le champ lora de la requête, avec un nom et une force, et mettez le déclencheur dans le prompt.",
+    "path": "Chemin",
+    "trigger": "Déclencheur",
+    "scale": "Force",
+    "noTrigger": "aucun"
+  },
   "agentLayer": {
     "down": "La couche agent est arrêtée : {error}",
     "downNoReason": "La couche agent est arrêtée.",

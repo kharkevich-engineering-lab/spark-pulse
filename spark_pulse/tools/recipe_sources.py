@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from spark_pulse.tools import recipe_schema
-from spark_pulse.tools.recipe_schema import RecipeV1, RecipeV2
+from spark_pulse.tools.recipe_schema import LORA_DIR, RecipeV1, RecipeV2
 
 logger = logging.getLogger(__name__)
 
@@ -330,10 +330,33 @@ def to_payload(
             payload["memory_gib"] = spec.memory_gib
         # Only when the recipe names any: a payload without them is the
         # payload it always was, and so is the intent hashed from it.
-        if recipe.downloads:
-            payload["downloads"] = [
-                {"repo": d.repo, "patterns": list(d.patterns)} for d in recipe.downloads
+        downloads = [
+            {"repo": d.repo, "patterns": list(d.patterns)} for d in recipe.downloads
+        ]
+        if recipe.loras:
+            # Said once, in ``loras``: where a request finds each, and its
+            # file among what the run downloads. A repository ``downloads``
+            # already names keeps what the recipe wrote for it.
+            payload["loras"] = [
+                {
+                    "name": lora.name,
+                    "repo": lora.repo,
+                    "file": lora.file,
+                    "trigger": lora.trigger,
+                    "scale": lora.scale,
+                    "path": f"{LORA_DIR}/{lora.name}",
+                }
+                for lora in recipe.loras
             ]
+            named = {d["repo"] for d in downloads}
+            for lora in recipe.loras:
+                extra = next((d for d in downloads if d["repo"] == lora.repo), None)
+                if extra is None:
+                    downloads.append({"repo": lora.repo, "patterns": [lora.file]})
+                elif lora.repo not in named and lora.file not in extra["patterns"]:
+                    extra["patterns"].append(lora.file)
+        if downloads:
+            payload["downloads"] = downloads
         if recipe.keep_after_start:
             payload["keep_after_start"] = list(recipe.keep_after_start)
         payload["engine_support"] = engine_support(payload)

@@ -69,6 +69,13 @@ def _excuse(module: str, reason: str, *functions: str) -> dict[str, str]:
 #: said it was gone.
 MAY_TOUCH_THE_FILESYSTEM: dict[str, str] = {
     **_excuse(
+        "backends/docker/lora_adapters.py",
+        "not this machine: the file is copied into a run's container and run "
+        "there by the container's own Python, where it makes a directory "
+        "under /loras; the control plane only ever reads it (#691)",
+        "build",
+    ),
+    **_excuse(
         "atomic_json.py",
         "the temp file it renames into place, by definition",
         "write_text_atomic",
