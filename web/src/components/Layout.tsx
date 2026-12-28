@@ -12,6 +12,10 @@
  * bar only while no header is on screen — a page still loading — so the
  * search is never missing and never there twice.
  *
+ * From 900px to 1199px the sidebar is a rail of icons, so the page gets the
+ * width. From 1200px it has its words, and a button folds it to the same rail:
+ * the choice is kept in this browser.
+ *
  * Under 900px the sidebar folds into a menu button in that bar, always drawn
  * there, whose panel opens beneath it (Escape closes it, a route change closes
  * it, the body scroll locks, focus goes in and comes back).
@@ -22,7 +26,7 @@ import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useConfig } from "@/lib/config";
 import { BrandFooter } from "@/components/BrandFooter";
-import { useWideLayout } from "@/hooks/useMediaQuery";
+import { useMediaQuery, useWideLayout } from "@/hooks/useMediaQuery";
 import { ShellHeaderContext, type ShellHeaderSlot } from "@/ui";
 import {
   BookOpen,
@@ -33,6 +37,8 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Puzzle,
   Search,
   Server,
@@ -114,6 +120,8 @@ const ICON_BUTTON = cn(
 );
 
 
+const FOLDED_KEY = "spark-pulse-sidebar-folded";
+
 /** Who is signed in, and the way out. Renders nothing when auth is off. */
 function UserChip({ className, rail = false }: { className?: string; rail?: boolean }) {
   const { isAuthenticated, user, logout } = useAuth();
@@ -123,11 +131,11 @@ function UserChip({ className, rail = false }: { className?: string; rail?: bool
   if (!(config?.auth_enabled ?? false) || !isAuthenticated) return null;
 
   return (
-    <div className={cn("flex items-center gap-1", rail && "max-[1199px]:justify-center", className)}>
+    <div className={cn("flex items-center gap-1", rail && "justify-center", className)}>
       <span
         className={cn(
           "inline-flex items-center gap-1.5 px-2 py-1 rounded-sm text-[13px] text-muted",
-          rail && "max-[1199px]:hidden",
+          rail && "hidden",
         )}
       >
         <User size={14} />
@@ -152,6 +160,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const wide = useWideLayout();
+  const roomy = useMediaQuery("(min-width: 1200px)");
+  const [folded, setFolded] = useState(() => localStorage.getItem(FOLDED_KEY) === "1");
+  const rail = wide && (folded || !roomy);
+  const fold = () => {
+    localStorage.setItem(FOLDED_KEY, folded ? "0" : "1");
+    setFolded(!folded);
+  };
   const [headers, setHeaders] = useState(0);
   const register = useCallback(() => {
     setHeaders((n) => n + 1);
@@ -215,12 +230,10 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           if (items.length === 0) return null;
           return (
             <div key={section.id} className="flex flex-col gap-0.5">
-              <p className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-muted min-[900px]:max-[1199px]:sr-only">
+              <p className={cn("px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-muted", rail && "sr-only")}>
                 {t(section.labelKey)}
               </p>
-              {section.id !== SECTIONS[0].id && (
-                <div aria-hidden="true" className="mx-2 mb-1.5 hidden h-px bg-line min-[900px]:max-[1199px]:block" />
-              )}
+              {rail && section.id !== SECTIONS[0].id && <div aria-hidden="true" className="mx-2 mb-1.5 h-px bg-line" />}
               {items.map((group) => {
                 const active = current === group.href;
                 const Icon = group.icon;
@@ -232,12 +245,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                     aria-current={active ? "page" : undefined}
                     className={cn(
                       "flex items-center gap-2.5 rounded-sm px-2.5 py-1.5 text-[13.5px] font-medium no-underline hover:no-underline transition-colors",
-                      "min-[900px]:max-[1199px]:justify-center min-[900px]:max-[1199px]:px-0 min-[900px]:max-[1199px]:py-2",
+                      rail && "justify-center px-0 py-2",
                       active ? "bg-surface text-text shadow-[inset_2px_0_0_var(--blue)]" : cn("text-muted hover:text-text", HOVER),
                     )}
                   >
                     <Icon size={16} aria-hidden="true" className="shrink-0" />
-                    <span className="min-[900px]:max-[1199px]:sr-only">{t(group.labelKey)}</span>
+                    <span className={cn(rail && "sr-only")}>{t(group.labelKey)}</span>
                   </Link>
                 );
               })}
@@ -246,7 +259,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         })}
       </nav>
     ),
-    [current, groups, t],
+    [current, groups, rail, t],
   );
 
   const brand = (
@@ -256,7 +269,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       className="inline-flex items-center gap-2.5 text-text no-underline hover:no-underline"
     >
       <PulseIcon className="text-blue2 shrink-0" size={26} />
-      <span className="flex flex-col leading-[1.05] min-[900px]:max-[1199px]:hidden">
+      <span className={cn("flex flex-col leading-[1.05]", rail && "hidden")}>
         <strong className="text-[14.5px] font-bold tracking-[-0.01em] whitespace-nowrap">{t("brand.product")}</strong>
         {version && (
           <small className="mt-[3px] text-[9.5px] font-medium uppercase tracking-[0.2em] text-muted">{version}</small>
@@ -294,21 +307,34 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const showBar = !wide || headers === 0;
 
   return (
-    // From 900px to 1199px the sidebar is a 64px rail of icons — each link keeps
-    // its name for a screen reader and as a tooltip — and the page gets the
-    // 156px back; at 1200px and up it is the 220px sidebar with its words.
-    <div className="min-h-screen bg-bg text-text min-[900px]:grid min-[900px]:grid-cols-[64px_minmax(0,1fr)] min-[1200px]:grid-cols-[220px_minmax(0,1fr)]">
-      <aside className="hidden min-[900px]:flex sticky top-0 h-screen flex-col gap-6 overflow-y-auto border-r border-line bg-bg2 px-3 py-4 max-[1199px]:px-2">
+    // On the 64px rail each link keeps its name for a screen reader and as a
+    // tooltip, and the page gets 156px back.
+    <div className={cn("min-h-screen bg-bg text-text min-[900px]:grid", rail ? "min-[900px]:grid-cols-[64px_minmax(0,1fr)]" : "min-[900px]:grid-cols-[220px_minmax(0,1fr)]")}>
+      <aside className={cn("hidden min-[900px]:flex sticky top-0 h-screen flex-col gap-6 overflow-y-auto border-r border-line bg-bg2 py-4", rail ? "px-2" : "px-3")}>
         {/* The height of the page's header row, with its rule: one line across the top. */}
-        <div className="-mx-3 -mt-4 flex h-14 shrink-0 items-center border-b border-line px-[18px] max-[1199px]:-mx-2 max-[1199px]:justify-center max-[1199px]:px-0">
+        <div className={cn("-mt-4 flex h-14 shrink-0 items-center border-b border-line", rail ? "-mx-2 justify-center" : "-mx-3 px-[18px]")}>
           {brand}
         </div>
         {renderNav("primary-nav")}
-        <div className="mt-auto flex flex-col gap-3 px-1 max-[1199px]:px-0">
-          <UserChip rail />
-          <div className="max-[1199px]:hidden">
-            <BrandFooter compact />
-          </div>
+        <div className={cn("mt-auto flex flex-col gap-3", !rail && "px-1")}>
+          {roomy && (
+            <button
+              type="button"
+              onClick={fold}
+              aria-expanded={!folded}
+              title={t(folded ? "nav.unfold" : "nav.fold")}
+              className={cn(
+                "flex items-center gap-2.5 rounded-sm py-1.5 text-[13px] text-muted transition-colors hover:text-text",
+                HOVER,
+                rail ? "justify-center py-2" : "px-1.5",
+              )}
+            >
+              {folded ? <PanelLeftOpen size={16} aria-hidden="true" /> : <PanelLeftClose size={16} aria-hidden="true" />}
+              <span className={cn(rail && "sr-only")}>{t(folded ? "nav.unfold" : "nav.fold")}</span>
+            </button>
+          )}
+          <UserChip rail={rail} />
+          {!rail && <BrandFooter compact />}
         </div>
       </aside>
 

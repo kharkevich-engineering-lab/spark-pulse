@@ -11,7 +11,7 @@ A sidebar on the left in three sections: **Operate** (Overview, Runs, Benchmarks
 
 The page header is the top bar: the title, a short description, the search box and the page's own actions. The search box is the command palette (⌘K on a Mac, Ctrl K elsewhere). It opens a recipe, finds a run, a node or a model, and jumps to a page. Theme and language are in **Settings → General**.
 
-From 900 to 1199 px the sidebar is a rail of icons, each with its name as a tooltip. Under 900 px it folds into a menu button that opens beneath the bar.
+**Fold the sidebar**, at its foot, shrinks it to a rail of icons, each with its name as a tooltip. The choice is kept in this browser. From 900 to 1199 px it is that rail by itself. Under 900 px it folds into a menu button that opens beneath the bar.
 
 ![Runs at phone width](../assets/screenshots/mobile-runs.png)
 
