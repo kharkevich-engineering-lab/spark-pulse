@@ -3269,7 +3269,9 @@ class TestMemoryBeforeLaunch:
         for address, node in fleet.nodes.items():
             original = node.compact_memory
 
-            def compact(drop_caches=True, compact=True, _a=address, _o=original):
+            def compact(
+                drop_caches=True, compact=True, timeout=None, _a=address, _o=original
+            ):
                 fleet.journal.append(("compact_memory", _a, ""))
                 if raising and _a in raising:
                     raise raising[_a]

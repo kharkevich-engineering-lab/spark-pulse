@@ -962,10 +962,39 @@ class MockDockerService(DockerService):
         import dataclasses
 
         tidied = memory_shape.fold(profile.buddyinfo, page)
-        profiles.use(self.address, dataclasses.replace(profile, buddyinfo=tidied))
+        better = dataclasses.replace(profile, buddyinfo=tidied)
+        profiles.use(self.address, better)
+        self._fragment_again(profile, better)
         result.after.page_size_bytes = page
         result.after.free_blocks.extend(memory_shape.parse_buddyinfo(tidied))
+        if timeout is not None and profile.tidy_seconds > timeout:
+            # Written, and the answer came too late: the caller cannot know.
+            from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason
+
+            raise NodeUnreachable(
+                self.address,
+                UnreachableReason.TIMED_OUT,
+                f"no answer within {timeout:g}s",
+            )
         return result
+
+    def _fragment_again(self, before: Any, better: Any) -> None:
+        """Put the node's old shape back after a while, as a build on a real
+        node does, unless something else has set the node's profile since."""
+        import threading
+
+        from spark_pulse.mock import profiles
+
+        if before.refragment_seconds <= 0:
+            return
+
+        def back() -> None:
+            if profiles.profile_for(self.address) is better:
+                profiles.use(self.address, before)
+
+        timer = threading.Timer(before.refragment_seconds, back)
+        timer.daemon = True
+        timer.start()
 
     def _purge(self, drop_caches: bool) -> Any:
         """A Mac's answer: its helper drops the file cache, or nothing does."""

@@ -39,16 +39,28 @@ FRAGMENTED = (
 
 @pytest.fixture(autouse=True)
 def clean():
+    def forget():
+        tidy_module._running.clear()
+        tidy_module._writing_until.clear()
+        tidy_module._last_tidy.clear()
+        tidy_module._given.clear()
+
     mock_registry.reset()
-    tidy_module._running.clear()
+    forget()
     yield
     mock_registry.reset()
-    tidy_module._running.clear()
+    forget()
 
 
 @pytest.fixture
 def client():
     return TestClient(create_app())
+
+
+def NodeUnreachable_(reason):
+    from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason
+
+    return NodeUnreachable("n1", UnreachableReason[reason])
 
 
 def _node(label):
@@ -197,13 +209,56 @@ class TestWhenItDoesNotWork:
         assert "helper" in answer["detail"]
 
     def test_a_node_that_cannot_be_asked_is_an_answer_not_an_error(self):
+        from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason
+
         class Gone:
             def compact_memory(self, *a, **k):
-                raise TimeoutError("timed out")
+                raise NodeUnreachable("n1", UnreachableReason.NOT_CONNECTED)
 
         answer = self._tidy(Gone())
         assert answer["status"] == "failed"
         assert "could not be asked" in answer["detail"]
+        assert "nothing is known to have been written" in answer["detail"]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            TimeoutError("timed out"),
+            NodeUnreachable_("TIMED_OUT"),
+            NodeUnreachable_("DISCONNECTED"),
+            RuntimeError("the control plane's event loop did not answer within 36s"),
+        ],
+    )
+    def test_a_request_that_ran_into_the_deadline_is_not_confirmed(self, error):
+        class Slow:
+            def compact_memory(self, *a, **k):
+                raise error
+
+        answer = self._tidy(Slow())
+        assert answer["status"] == "not_confirmed"
+        assert "may have happened" in answer["detail"]
+
+    def test_the_node_stays_locked_while_it_may_still_be_writing(self):
+        class Slow:
+            def compact_memory(self, *a, **k):
+                raise TimeoutError("timed out")
+
+        node = SimpleNamespace(id="n1", name="spark-02", address="10.0.0.9")
+        with patch.object(tidy_module, "_service", return_value=Slow()):
+            assert tidy_module.tidy(node)["status"] == "not_confirmed"
+            with pytest.raises(tidy_module.TidyBusy) as busy:
+                tidy_module.tidy(node)
+        assert "not confirmed" in str(busy.value) and "still be writing" in str(
+            busy.value
+        )
+        # The window closes: a later ask goes through.
+        tidy_module._writing_until["n1"] = 0.0
+        with patch.object(tidy_module, "_service", return_value=Slow()):
+            assert tidy_module.tidy(node)["status"] == "not_confirmed"
+
+    def test_the_deadline_is_above_the_helpers_own(self):
+        assert tidy_module.DEADLINE_SECONDS == 35.0
+        assert tidy_module.WRITE_WINDOW_SECONDS >= 2 * 60.0
 
     def test_the_deadline_is_handed_to_the_agent_call(self):
         seen = {}
@@ -234,7 +289,7 @@ class TestBeforeARunStarts:
         events = []
 
         class Service:
-            def compact_memory(self, drop):
+            def compact_memory(self, drop, timeout=None):
                 asked.append(drop)
                 return pb.MemoryCompaction(
                     dropped_caches=True, compacted=True, via="helper"
@@ -251,7 +306,7 @@ class TestBeforeARunStarts:
                 lambda a: "spark-02",
                 before=before,
                 beside=beside,
-                read_shape=lambda service: shape,
+                read_shape=lambda service, timeout=None: shape,
             )
         return outcomes, asked, events
 
@@ -295,7 +350,7 @@ class TestBeforeARunStarts:
 
     def test_a_failing_tidy_never_fails_the_run(self):
         class Broken:
-            def compact_memory(self, drop):
+            def compact_memory(self, drop, timeout=None):
                 raise RuntimeError("down")
 
         key = compaction.placement._node_key("10.0.0.2")
@@ -307,7 +362,7 @@ class TestBeforeARunStarts:
                 lambda a: "spark-02",
                 before=False,
                 beside=True,
-                read_shape=lambda s: {"no_unbroken_block": True},
+                read_shape=lambda s, timeout=None: {"no_unbroken_block": True},
             )
         assert outcomes == [{"node": "10.0.0.2", "status": "failed"}]
 
@@ -327,3 +382,185 @@ def test_the_simulated_tidy_folds_small_blocks_and_keeps_free_memory():
     after = memory_shape.unbroken_of(4096, memory_shape.parse_buddyinfo(text))
     assert after["unbroken_percent"] > before["unbroken_percent"]
     assert abs(after["free_bytes"] - before["free_bytes"]) < 64 * 1024 * 1024
+
+
+class TestTheCoolDown:
+    def _beside(self, run_id, *, shape=None, key_busy=True):
+        asked = []
+        events = []
+
+        class Service:
+            def compact_memory(self, drop, timeout=None):
+                asked.append(timeout)
+                return pb.MemoryCompaction(
+                    dropped_caches=True, compacted=True, via="helper"
+                )
+
+        key = compaction.placement._node_key("10.0.0.2")
+        plan = _plan("10.0.0.2")
+        plan.deployment_id = run_id
+        with patch.object(
+            state, "publish_event", lambda t, d, m, meta=None: events.append(m)
+        ):
+            outcomes = compaction.compact_nodes(
+                lambda a: Service(),
+                plan,
+                {key},
+                lambda a: "spark-02",
+                before=False,
+                beside=True,
+                read_shape=lambda s, timeout=None: shape or {"no_unbroken_block": True},
+            )
+        return outcomes, asked, events
+
+    def test_a_second_run_within_half_an_hour_is_not_tidied_and_one_event_says_so(self):
+        first, asked, _ = self._beside("a")
+        assert first == [{"node": "10.0.0.2", "status": "compacted"}]
+        second, asked2, events = self._beside("b")
+        assert second == [{"node": "10.0.0.2", "status": "skipped"}] and asked2 == []
+        assert len(events) == 1 and "tidied" in events[0] and "min ago" in events[0]
+
+    def test_a_tidy_by_hand_counts_for_the_cool_down(self, client):
+        node = _node("spark-02")
+        client.post(f"/api/nodes/{node.id}/memory/tidy")
+        key = compaction.placement._node_key(node.address)
+        assert tidy_module.cool_down_reason(key, "any-run", "spark-02") is not None
+
+    def test_a_by_hand_tidy_is_never_limited_by_it(self, client):
+        node = _node("spark-02")
+        tidy_module.note_tidy(compaction.placement._node_key(node.address))
+        assert (
+            client.post(f"/api/nodes/{node.id}/memory/tidy").json()["status"]
+            == "tidied"
+        )
+
+    def test_a_restart_of_the_same_run_is_not_tidied_again_even_after_the_half_hour(
+        self,
+    ):
+        self._beside("a")
+        tidy_module._last_tidy.clear()  # the half hour has passed
+        outcomes, asked, events = self._beside("a")
+        assert outcomes == [{"node": "10.0.0.2", "status": "skipped"}] and asked == []
+        assert "restart" in events[0]
+
+    def test_after_the_half_hour_another_run_may_be(self):
+        self._beside("a")
+        key = compaction.placement._node_key("10.0.0.2")
+        tidy_module._last_tidy[key] -= tidy_module.COOL_DOWN_SECONDS + 1
+        outcomes, _, _ = self._beside("b")
+        assert outcomes == [{"node": "10.0.0.2", "status": "compacted"}]
+
+    def test_the_tidy_is_given_the_launch_deadline(self):
+        _, asked, _ = self._beside("a")
+        assert asked == [tidy_module.DEADLINE_SECONDS]
+
+
+class TestALateNodeNeverHoldsALaunch:
+    def test_a_node_still_at_it_is_an_event_and_the_launch_goes_on(self):
+        import time as _time
+
+        events = []
+
+        class Slow:
+            def compact_memory(self, drop, timeout=None):
+                _time.sleep(0.6)
+                return pb.MemoryCompaction(
+                    dropped_caches=True, compacted=True, via="helper"
+                )
+
+        with (
+            patch.object(tidy_module, "DEADLINE_SECONDS", -0.5),
+            patch.object(
+                state, "publish_event", lambda t, d, m, meta=None: events.append(m)
+            ),
+        ):
+            outcomes = compaction.compact_nodes(
+                lambda a: Slow(),
+                _plan("10.0.0.2"),
+                set(),
+                lambda a: "spark-02",
+                before=True,
+            )
+        assert outcomes == [{"node": "10.0.0.2", "status": "late"}]
+        assert "the launch goes on" in events[0]
+
+    def test_a_slow_shape_read_does_not_hold_the_launch(self):
+        import time as _time
+
+        def slow_read(service, timeout=None):
+            _time.sleep(0.6)
+            return {"no_unbroken_block": True}
+
+        key = compaction.placement._node_key("10.0.0.2")
+        with (
+            patch.object(tidy_module, "SHAPE_DEADLINE_SECONDS", -0.5),
+            patch.object(state, "publish_event"),
+        ):
+            outcomes = compaction.compact_nodes(
+                lambda a: None,
+                _plan("10.0.0.2"),
+                {key},
+                lambda a: "spark-02",
+                before=False,
+                beside=True,
+                read_shape=slow_read,
+            )
+        assert outcomes == []  # unread is not a reason
+
+    def test_compact_before_launch_is_bounded_too(self):
+        _calls = []
+
+        class Svc:
+            def compact_memory(self, drop, timeout=None):
+                _calls.append(timeout)
+                return pb.MemoryCompaction(
+                    dropped_caches=True, compacted=True, via="helper"
+                )
+
+        with patch.object(state, "publish_event"):
+            compaction.compact_nodes(
+                lambda a: Svc(), _plan("10.0.0.2"), set(), lambda a: "n", before=True
+            )
+        assert _calls == [tidy_module.DEADLINE_SECONDS]
+
+
+class TestOnTheSameBasisAsTheTrigger:
+    def test_before_and_after_are_zone_normal_and_labelled(self, client):
+        node = _node("spark-02")
+        _use(node.address, buddyinfo=BROKEN)
+        answer = client.post(f"/api/nodes/{node.id}/memory/tidy").json()
+        assert answer["before"]["basis"] == "zone_normal"
+        assert answer["after"]["basis"] == "zone_normal"
+        assert answer["before"]["unbroken_percent"] < 1
+        assert answer["after"]["unbroken_bytes"] > answer["before"]["unbroken_bytes"]
+
+    def test_the_summed_reply_is_the_fallback_and_says_so(self, client):
+        node = _node("spark-02")
+        with patch.object(tidy_module, "read_shape", return_value=None):
+            answer = client.post(f"/api/nodes/{node.id}/memory/tidy").json()
+        assert answer["before"]["basis"] == "all_zones"
+
+
+class TestTheSimulatedNode:
+    def test_it_fragments_again_after_a_while_so_the_warning_can_come_back(
+        self, client
+    ):
+        import time as _time
+
+        node = _node("spark-02")
+        _use(node.address, buddyinfo=BROKEN, refragment_seconds=0.2)
+        service = tools.node_service.NodeServices()(tools.helper._node_ref(node))
+        client.post(f"/api/nodes/{node.id}/memory/tidy")
+        assert tidy_module.read_shape(service)["no_unbroken_block"] is False
+        _time.sleep(0.5)
+        assert tidy_module.read_shape(service)["no_unbroken_block"] is True
+
+    def test_it_honours_the_timeout_so_not_confirmed_can_be_tested_in_simulation(
+        self, client
+    ):
+        node = _node("spark-02")
+        _use(node.address, buddyinfo=BROKEN, tidy_seconds=50.0)
+        answer = client.post(f"/api/nodes/{node.id}/memory/tidy").json()
+        assert answer["status"] == "not_confirmed"
+        # Written all the same, and the node is locked for the write window.
+        assert client.post(f"/api/nodes/{node.id}/memory/tidy").status_code == 409

@@ -2739,13 +2739,16 @@
     "cancel": "Cancel",
     "confirm": "This drops cached files on {node}, so builds and model loads there read from disk again for a while, and the running model ({runs}) may pause briefly.",
     "confirmUnknown": "This drops cached files on {node}, so builds and model loads there read from disk again for a while, and a running model may pause briefly. The runs there could not be read.",
-    "done": "Tidied: memory in blocks of 1 MiB or more went from {before} to {after} in {seconds} s, through {via}.",
-    "doneNoShape": "Tidied in {seconds} s, through {via}.",
-    "notConfirmed": "Not confirmed: {detail}",
+    "done": "Tidied: {before} to {after} ({basis})",
+    "doneNoShape": "Tidied.",
+    "notConfirmed": "Not confirmed: it may have happened",
     "failed": "Not tidied: {detail}",
     "fallback": "Run this on the node instead:",
     "viaHelper": "the helper",
     "viaSudo": "the sudo rule",
-    "viaUnknown": "the node's agent"
+    "viaUnknown": "the node's agent",
+    "detail": "Through {via}, in {seconds} s",
+    "basisZone": "zone Normal",
+    "basisAll": "all zones"
   }
 }

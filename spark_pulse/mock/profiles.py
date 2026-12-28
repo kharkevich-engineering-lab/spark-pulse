@@ -141,6 +141,13 @@ class NodeProfile:
     #: ``getconf PAGESIZE`` and ``/proc/buddyinfo``, for the memory shape.
     page_size_bytes: int = 4096
     buddyinfo: str = ""
+    #: What a tidy of this node's memory costs, in seconds of the node's time.
+    #: A tidy asked with a shorter deadline writes and then times out, so the
+    #: caller does not know it did (``not_confirmed``).
+    tidy_seconds: float = 0.0
+    #: How long a tidied node keeps its better shape before it reads as it did
+    #: (a build on a real node used up the gain within a minute); 0 keeps it.
+    refragment_seconds: float = 60.0
     #: What the OS runs besides the engine, for the doctor's node clean-ups:
     #: ``systemctl get-default``, the units present with the memory each holds
     #: (MiB), the snaps installed, and ``vm.watermark_boost_factor``. A bare

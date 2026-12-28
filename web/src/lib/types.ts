@@ -1308,6 +1308,9 @@ export interface DeployPlanRequest {
 
 /** What a tidy of a node's memory found, in blocks of 1 MiB or more. */
 export interface MemoryReading {
+  /** Zone Normal, where the GPU driver allocates and the warning is judged;
+   *  `all_zones` only when the node's reply had no zones. */
+  basis: "zone_normal" | "all_zones";
   free_bytes: number;
   unbroken_bytes: number;
   unbroken_percent: number;

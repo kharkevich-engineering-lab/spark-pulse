@@ -12,7 +12,7 @@
  * not measured, so the line says "may".
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Sparkles } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { fetchDeployments, tidyNodeMemory } from "@/lib/api";
@@ -24,16 +24,18 @@ import type { ClusterNode, Deployment, MemoryTidy } from "@/lib/types";
 export const TIDY_COMMAND =
   "sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory'";
 
-const LIVE = new Set(["queued", "pulling", "starting", "running"]);
+/** A run counts as on the node in every phase but a finished one: `starting`
+ *  and `stopping` are on it, and so is one whose phase is not known. */
+const FINISHED = new Set(["stopped", "error"]);
 
-/** The names of the runs on `node`: a live run with a rank there. The control
- *  node carries a run that names no address. */
+/** The names of the runs on `node`: an unfinished run with a rank there. The
+ *  control node carries a run that names no address. */
 export function runsOnNode(
   deployments: Deployment[],
   node: Pick<ClusterNode, "address" | "is_control_plane">,
 ): string[] {
   return deployments
-    .filter((d) => LIVE.has(String(d.phase ?? d.status)))
+    .filter((d) => !FINISHED.has(String(d.phase ?? d.status)))
     .filter((d) => {
       const at = d.nodes ?? [];
       return at.length === 0 ? node.is_control_plane : at.includes(node.address);
@@ -48,30 +50,96 @@ export function canTidy(node: Pick<ClusterNode, "platform">): boolean {
 
 type Phase = "idle" | "asking" | "busy";
 
+/** The result, in one short line: the figures with their basis. The path and
+ *  the seconds are in the title, for a pointer, not in the column. */
+export function TidyResult({ answer }: { answer: MemoryTidy }) {
+  const { t } = useI18n();
+  const via =
+    answer.via === "helper" ? t("tidy.viaHelper") : answer.via === "sudo" ? t("tidy.viaSudo") : t("tidy.viaUnknown");
+  const title = t("tidy.detail", { via, seconds: answer.seconds < 1 ? "< 1" : String(answer.seconds) });
+  if (answer.status === "tidied") {
+    return (
+      <p className="text-[12.5px] text-good" role="status" title={title} data-testid="tidy-memory-done">
+        {answer.before && answer.after
+          ? t("tidy.done", {
+              before: formatSize(answer.before.unbroken_bytes),
+              after: formatSize(answer.after.unbroken_bytes),
+              basis: t(answer.after.basis === "all_zones" ? "tidy.basisAll" : "tidy.basisZone"),
+            })
+          : t("tidy.doneNoShape")}
+      </p>
+    );
+  }
+  if (answer.status === "not_confirmed") {
+    return (
+      <p className="text-[12.5px] text-warn" role="status" title={answer.detail} data-testid="tidy-memory-unconfirmed">
+        {t("tidy.notConfirmed")}
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-1" role="status" data-testid="tidy-memory-failed">
+      <p className="text-[12.5px] text-bad" title={answer.detail}>
+        {t("tidy.failed", { detail: answer.detail })}
+      </p>
+      {answer.via === "none" && (
+        <p className="text-[12.5px] text-muted">
+          {t("tidy.fallback")}{" "}
+          <code className="font-mono break-all" data-testid="tidy-memory-command">
+            {TIDY_COMMAND}
+          </code>
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function TidyMemory({
   node,
   onTidied,
+  onResult,
+  showResult = true,
 }: {
   node: Pick<ClusterNode, "id" | "name" | "address" | "is_control_plane" | "platform">;
-  /** Called after a tidy that was done, so the caller reads the memory again. */
+  /** Called after a tidy that was done or not confirmed (the write may have
+   *  happened), so the caller reads the memory again. */
   onTidied?: () => void;
+  /** Hands the answer to a parent that draws it where it survives a re-read. */
+  onResult?: (answer: MemoryTidy) => void;
+  /** False when the parent draws the result itself. */
+  showResult?: boolean;
 }) {
   const { t } = useI18n();
   const [phase, setPhase] = useState<Phase>("idle");
   const [runs, setRuns] = useState<string[]>([]);
   const [answer, setAnswer] = useState<MemoryTidy | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const confirm = useRef<HTMLDivElement>(null);
+  // Focus follows the question: onto the confirmation when it opens, and back
+  // onto the button when it is cancelled or the tidy has finished.
+  const focusButton = useRef(false);
+
+  useEffect(() => {
+    if (phase === "asking") confirm.current?.focus();
+    else if (phase === "idle" && focusButton.current) {
+      focusButton.current = false;
+      button.current?.focus();
+    }
+  }, [phase]);
 
   if (!canTidy(node)) return null;
 
   const go = async () => {
+    focusButton.current = true;
     setPhase("busy");
     setAnswer(null);
     setError(null);
     try {
       const result = await tidyNodeMemory(node.id);
       setAnswer(result);
-      if (result.status === "tidied") onTidied?.();
+      onResult?.(result);
+      if (result.status !== "failed") onTidied?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : t("tidy.failed", { detail: "" }));
     } finally {
@@ -97,13 +165,15 @@ export default function TidyMemory({
     setPhase("asking");
   };
 
-  const took = (n: number) => (n < 1 ? "< 1" : String(n));
-  const via = (v: MemoryTidy["via"]) =>
-    v === "helper" ? t("tidy.viaHelper") : v === "sudo" ? t("tidy.viaSudo") : t("tidy.viaUnknown");
+  const cancel = () => {
+    focusButton.current = true;
+    setPhase("idle");
+  };
 
   return (
     <div className="space-y-1" data-testid={`tidy-memory-${node.id}`}>
       <Button
+        ref={button}
         size="sm"
         variant="ghost"
         icon={Sparkles}
@@ -116,7 +186,7 @@ export default function TidyMemory({
       </Button>
 
       {phase === "asking" && (
-        <div className="space-y-1" data-testid="tidy-memory-confirm" role="alert">
+        <div ref={confirm} tabIndex={-1} className="space-y-1 outline-none" data-testid="tidy-memory-confirm" role="alert">
           <p className="text-[12.5px] text-muted">
             {runs.length > 0
               ? t("tidy.confirm", { node: node.name, runs: runs.join(", ") })
@@ -126,7 +196,7 @@ export default function TidyMemory({
             <Button size="sm" onClick={() => void go()} data-testid="tidy-memory-go">
               {t("tidy.go")}
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setPhase("idle")}>
+            <Button size="sm" variant="ghost" onClick={cancel}>
               {t("tidy.cancel")}
             </Button>
           </div>
@@ -139,36 +209,7 @@ export default function TidyMemory({
         </p>
       )}
 
-      {answer?.status === "tidied" && (
-        <p className="text-[12.5px] text-good" role="status" data-testid="tidy-memory-done">
-          {answer.before && answer.after
-            ? t("tidy.done", {
-                before: formatSize(answer.before.unbroken_bytes),
-                after: formatSize(answer.after.unbroken_bytes),
-                seconds: took(answer.seconds),
-                via: via(answer.via),
-              })
-            : t("tidy.doneNoShape", { seconds: took(answer.seconds), via: via(answer.via) })}
-        </p>
-      )}
-      {answer?.status === "not_confirmed" && (
-        <p className="text-[12.5px] text-warn" role="status" data-testid="tidy-memory-unconfirmed">
-          {t("tidy.notConfirmed", { detail: answer.detail })}
-        </p>
-      )}
-      {answer?.status === "failed" && (
-        <div className="space-y-1" role="status" data-testid="tidy-memory-failed">
-          <p className="text-[12.5px] text-bad">{t("tidy.failed", { detail: answer.detail })}</p>
-          {answer.via === "none" && (
-            <p className="text-[12.5px] text-muted">
-              {t("tidy.fallback")}{" "}
-              <code className="font-mono break-all" data-testid="tidy-memory-command">
-                {TIDY_COMMAND}
-              </code>
-            </p>
-          )}
-        </div>
-      )}
+      {showResult && answer && <TidyResult answer={answer} />}
     </div>
   );
 }
