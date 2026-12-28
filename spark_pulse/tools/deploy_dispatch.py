@@ -514,8 +514,17 @@ def _resolve(
         picked, warnings = node_choice.choose(candidates, 1, prefer)
     except ValueError as exc:
         # Memory, and the caller may go past it: the same refusal a single node
-        # gives, with every node's figure.
-        raise runtime_errors.MemoryFitError(recipe_id, str(exc)) from exc
+        # gives, with every node's figure, unless the caller said to start
+        # anyway (``skip_memory_fit``): then the best node by the rule is used
+        # and the warning says it does not fit.
+        readable = [c for c in node_choice.rank(candidates, prefer) if c.readable]
+        if not (skip_memory_fit and readable):
+            raise runtime_errors.MemoryFitError(recipe_id, str(exc)) from exc
+        picked = readable[:1]
+        warnings = [
+            f"{picked[0].label} has no room for this run; it is used because "
+            "the memory fit was skipped"
+        ]
     ranked = node_choice.rank(candidates, prefer)
     chosen_nodes = [by_id[c.id] for c in picked]
     reason = node_choice.reason_for(picked[0], ranked)

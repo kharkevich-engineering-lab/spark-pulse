@@ -2112,6 +2112,8 @@ const PLACED: Placement = {
       free_bytes: 20 * GIB,
       left_bytes: 12 * GIB,
       why_not: "",
+      memory_ok: true,
+      claim_bytes: null,
       holders: ["qwen3-8b"],
     },
     {
@@ -2126,6 +2128,8 @@ const PLACED: Placement = {
       free_bytes: 100 * GIB,
       left_bytes: 61 * GIB,
       why_not: "",
+      memory_ok: true,
+      claim_bytes: null,
       holders: [],
     },
   ],

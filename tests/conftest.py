@@ -331,11 +331,17 @@ def reset_simulated_registry():
     seeded would still be there for the next, and "the node already has it"
     would pass for the wrong reason.
     """
+    from spark_pulse.mock import docker as mock_docker
     from spark_pulse.mock import registry as mock_registry
 
+    # The simulated Docker daemon of this machine is process-wide too: a run
+    # one test started (the contract test starts one) is a container a later
+    # test's listing would adopt, and a standby cannot write that record.
     mock_registry.reset()
+    mock_docker.reset_mock()
     yield
     mock_registry.reset()
+    mock_docker.reset_mock()
 
 
 @pytest.fixture(autouse=True)
@@ -349,12 +355,19 @@ def reset_simulated_node_registry():
     """
     from spark_pulse.mock import discovery as mock_discovery
     from spark_pulse.mock import node_registry as mock_node_registry
+    from spark_pulse.mock import node_service as mock_node_service
 
+    # The simulated peers and the containers on them go with the registry: an
+    # unnamed run is placed on the node with room, which is no longer always
+    # the control node, so a run one test started would otherwise be adopted
+    # from a peer by a later one.
     mock_node_registry.reset()
     mock_discovery.reset_mock_discovery()
+    mock_node_service.reset()
     yield
     mock_node_registry.reset()
     mock_discovery.reset_mock_discovery()
+    mock_node_service.reset()
 
 
 @pytest.fixture(autouse=True)

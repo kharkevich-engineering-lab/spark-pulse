@@ -178,6 +178,8 @@ export interface Deployment {
    *  `status`, `sync` and `sync_intent`. Absent only from a server older than
    *  the field, and then the pair is read as before. */
   phase?: RunPhase;
+  /** Set on a run the server placed: where it went and why. */
+  placement?: RunPlacement | null;
   /** False when a node could not be asked: the phase is the last reading. */
   phase_verified?: boolean;
   /** Why it is unverified, why it is changing, or why it failed. */
@@ -1319,11 +1321,26 @@ export interface PlacementCandidate {
   left_bytes: number | null;
   why_not: string;
   holders: string[];
+  /** False when what stops it is memory (the other reasons are run-wide or the node's own). */
+  memory_ok: boolean;
+  /** What this run claims on the node (bytes); null when it claims none. */
+  claim_bytes: number | null;
+}
+
+/** What a run's record keeps of how its node was chosen. */
+export interface RunPlacement {
+  automatic: boolean;
+  /** The node names, not addresses. */
+  nodes: string[];
+  reason: string;
+  warnings: string[];
 }
 
 /** Where a run that names no node goes, and why (`resolve_placement`). */
 export interface Placement {
   automatic: boolean;
+  /** Set when the run's own shape spans several nodes and the server spread it. */
+  spread?: boolean;
   /** What to send: a lone control node is its own address. */
   nodes: string[];
   labels: string[];
@@ -1331,6 +1348,8 @@ export interface Placement {
   reason: string;
   warnings: string[];
   candidates: PlacementCandidate[];
+  /** Epoch seconds of the choice; present on a run the server placed. */
+  resolved_at?: number;
 }
 
 /** How the HF cache reaches a pod in the Kubernetes preview (#164). */
