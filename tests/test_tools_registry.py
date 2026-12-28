@@ -261,7 +261,7 @@ class TestReference:
         worker = location.reference("10.0.0.1:5000")
 
         assert upstream != worker
-        assert upstream.startswith("ghcr.io/")
+        assert upstream.split("/")[0] == "ghcr.io"
         assert worker.startswith("10.0.0.1:5000/")
         assert upstream.endswith(f"@{DIGEST}")
         assert worker.endswith(f"@{DIGEST}")

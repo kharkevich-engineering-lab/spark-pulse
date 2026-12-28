@@ -167,17 +167,23 @@ def _get_ui_dir() -> Path:
     return _UI_DIR
 
 
+def _ui_file(filename: str) -> str | None:
+    """The built file ``filename`` names, or ``None``.
+
+    The path is normalised and must lie inside the UI directory; a name that
+    leaves it, or is no file, is ``None``.
+    """
+    root = str(_get_ui_dir()).rstrip(os.sep) + os.sep
+    candidate = os.path.normpath(os.path.join(root, filename))
+    if candidate.startswith(root) and os.path.isfile(candidate):
+        return candidate
+    return None
+
+
 def _serve_spa(filename: str | None = None) -> FileResponse:
     """Serve static file or fall back to index.html for SPA routing."""
-    ui_dir = _get_ui_dir()
-    if filename:
-        safe_root = str(ui_dir) + os.sep
-        candidate = os.path.normpath(os.path.join(str(ui_dir), filename))
-        if not candidate.startswith(safe_root):
-            return FileResponse(str(_INDEX_FILE))
-        if os.path.isfile(candidate):
-            return FileResponse(candidate)
-    return FileResponse(str(_INDEX_FILE))
+    found = _ui_file(filename) if filename else None
+    return FileResponse(found or str(_INDEX_FILE))
 
 
 # ── App factory ─────────────────────────────────────────────────────────────
@@ -1110,9 +1116,7 @@ def create_app() -> FastAPI:
         # type="module"> asking for a stale or misaddressed bundle — a tab left
         # open across an upgrade, whose hashes no longer exist — makes the
         # browser refuse it for its MIME type and render nothing at all.
-        if filename.startswith("assets/") and not os.path.isfile(
-            os.path.join(str(_get_ui_dir()), filename)
-        ):
+        if filename.startswith("assets/") and _ui_file(filename) is None:
             return JSONResponse({"detail": f"Not Found: /{filename}"}, status_code=404)
         return _serve_spa(filename)
 

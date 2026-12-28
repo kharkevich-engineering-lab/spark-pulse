@@ -33,6 +33,8 @@ from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason, agent_t
 from spark_pulse.tools import memory_shape, placement
 from spark_pulse.tools.backends.docker import compaction
 
+from spark_pulse.tools.redaction import failure_line
+
 logger = logging.getLogger(__name__)
 
 #: How long the node may take: above the helper's own 30 s, so the helper's
@@ -245,7 +247,7 @@ def _tidy(node: Any) -> dict[str, Any]:
         else:
             reason = (
                 f"{node.name} could not be asked "
-                f"({str(exc)[:200] or type(exc).__name__}); "
+                f"({failure_line(exc, 200)}); "
                 "nothing is known to have been written"
             )
     else:

@@ -53,3 +53,9 @@ export function benchmarkKind(serves?: string | null): BenchmarkKind | null {
   if (servesChat(serves)) return "chat";
   return MEASURED.includes(serves as string) ? (serves as BenchmarkKind) : null;
 }
+
+/** `text` as a regular expression that matches exactly that text: every
+ *  character with a meaning in a pattern is escaped, backslash included. */
+export function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}

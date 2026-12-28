@@ -545,7 +545,7 @@ class TestSync:
 
         assert result["pull_ref"] != VLLM_REF
         assert result["pull_ref"].startswith(f"{result['registry_base']}/")
-        assert not result["registry_base"].startswith("ghcr.io")
+        assert result["registry_base"].split("/")[0] != "ghcr.io"
         assert result["repository"] == VLLM_REPO.partition("/")[2]
         # Every peer pulls the same loopback name through its relay to the
         # registry: Docker trusts plain HTTP on loopback and nowhere else.

@@ -55,6 +55,7 @@ __all__ = [
     "DEFAULT_TARGET",
     "MissingAgentBinary",
     "ALL_TARGETS",
+    "known_target",
     "DARWIN_TARGETS",
     "TARGETS",
     "VERIFY_COMMAND",
@@ -119,13 +120,23 @@ HELPER_PROTOCOL_VERSION = 1
 HELPER_SIDECARS = (".version", ".sig", ".cert")
 
 
+def known_target(target: str) -> str:
+    """The table's own string for ``target``, or ``""`` when it is none of the
+    targets a release ships. Everything that names a file after a target takes
+    this, so no caller's text reaches a file name. Pure."""
+    for known in ALL_TARGETS:
+        if known == target:
+            return known
+    return ""
+
+
 def helper_target_for_agent_target(target: str) -> str:
     """The helper's triple for an agent bundle target, empty for an
     architecture the helper is not built for. Pure."""
     arch, _, rest = target.partition("-")
     # A Mac's helper is built for the agent's own triple (#532).
     if target in DARWIN_TARGETS.values():
-        return target
+        return known_target(target)
     return HELPER_TARGETS.get(arch, "") if "-linux-" in f"-{rest}" else ""
 
 
@@ -418,11 +429,14 @@ def is_helper_current(digest: str, platform: str = "") -> bool:
 
 def agent_binary(target: str = DEFAULT_TARGET) -> Path:
     """The built agent for ``target``, or a refusal naming how to build it."""
-    path = binary_dir() / f"spark-pulse-agent-{target}"
-    if path.is_file():
-        return path
+    known = known_target(target)
+    if known:
+        path = binary_dir() / f"spark-pulse-agent-{known}"
+        if path.is_file():
+            return path
     raise MissingAgentBinary(
-        f"no agent binary for {target} at {path}. Build one with "
+        f"no agent binary for {target} at "
+        f"{binary_dir() / ('spark-pulse-agent-' + target)}. Build one with "
         f"`TARGET={target} ./scripts/build-agent.sh`, or install a spark-pulse "
         "release, which ships one."
     )

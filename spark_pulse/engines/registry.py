@@ -61,6 +61,8 @@ from spark_pulse.engines.solo import (
 from spark_pulse.engines.tensorfold import TENSORFOLD_STYLE, TensorfoldEngine
 from spark_pulse.engines.vllm import VllmEngine
 
+from spark_pulse.tools.redaction import failure_line
+
 logger = logging.getLogger(__name__)
 
 #: Simulation's engine index: one ``engine.yaml`` per file. Read only in
@@ -425,7 +427,9 @@ class EngineRegistry:
             except Exception as exc:
                 logger.warning("Engine index %s refresh failed: %s", ref, exc)
                 self._errors[ref] = str(exc) or type(exc).__name__
-                results.append({"ref": ref, "status": "error", "error": str(exc)})
+                results.append(
+                    {"ref": ref, "status": "error", "error": failure_line(exc)}
+                )
                 continue
             if data is None:
                 self._errors[ref] = "no index.yaml"

@@ -76,18 +76,21 @@ def agent_bundle_for(
             detail="too many bundle downloads from this address; try again shortly",
             headers={"Retry-After": str(int(wait) + 1)},
         )
-    targets = sorted(agent_bundle.ALL_TARGETS)
-    if platform not in targets:
+    target = agent_bundle.known_target(platform)
+    if not target:
         raise HTTPException(
             status_code=400,
-            detail=f"unknown platform {platform!r}; one of {', '.join(targets)}",
+            detail=(
+                f"unknown platform {platform!r}; one of "
+                f"{', '.join(sorted(agent_bundle.ALL_TARGETS))}"
+            ),
         )
     try:
-        built = join.bundle_for(platform)
+        built = join.bundle_for(target)
     except agent_bundle.MissingAgentBinary as exc:
         raise HTTPException(
             status_code=404,
-            detail=f"this control plane packages no agent for {platform}",
+            detail=f"this control plane packages no agent for {target}",
         ) from exc
     _served(client)
     return Response(
@@ -117,18 +120,21 @@ def agent_binary_for(
             detail="too many downloads from this address; try again shortly",
             headers={"Retry-After": str(int(wait) + 1)},
         )
-    targets = sorted(agent_bundle.ALL_TARGETS)
-    if platform not in targets:
+    target = agent_bundle.known_target(platform)
+    if not target:
         raise HTTPException(
             status_code=400,
-            detail=f"unknown platform {platform!r}; one of {', '.join(targets)}",
+            detail=(
+                f"unknown platform {platform!r}; one of "
+                f"{', '.join(sorted(agent_bundle.ALL_TARGETS))}"
+            ),
         )
     try:
-        path, digest = join.binary_info(platform)
+        path, digest = join.binary_info(target)
     except agent_bundle.MissingAgentBinary as exc:
         raise HTTPException(
             status_code=404,
-            detail=f"this control plane packages no agent for {platform}",
+            detail=f"this control plane packages no agent for {target}",
         ) from exc
     _served(client)
     return FileResponse(

@@ -444,7 +444,11 @@ def _load_document(
 ) -> tuple[dict[str, Any], str | None]:
     """Normalise the accepted inputs to ``(mapping, source_label)``."""
     label: str | None = None
-    if isinstance(source, Path):
+    if isinstance(source, str):
+        data = _parse_yaml(source, None)
+    elif isinstance(source, dict):
+        data = source
+    elif isinstance(source, Path):
         label = str(source)
         try:
             text = source.read_text(encoding="utf-8")
@@ -453,10 +457,6 @@ def _load_document(
                 [RecipeError(path="", message=f"cannot read file: {exc}")], label
             ) from exc
         data = _parse_yaml(text, label)
-    elif isinstance(source, str):
-        data = _parse_yaml(source, None)
-    elif isinstance(source, dict):
-        data = source
     else:
         raise TypeError(f"unsupported recipe source type: {type(source).__name__}")
 

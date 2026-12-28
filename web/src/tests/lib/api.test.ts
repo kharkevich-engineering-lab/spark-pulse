@@ -288,20 +288,20 @@ const CASES: Case[] = [
   {
     name: "fetchRecipeCustomization escapes the recipe id",
     call: () => api.fetchRecipeCustomization("bundled/qwen3-8b"),
-    path: "/api/recipes/customize/bundled%2Fqwen3-8b",
+    path: "/api/recipes/customize/bundled/qwen3-8b",
     method: "GET",
   },
   {
     name: "saveRecipeCustomization",
     call: () => api.saveRecipeCustomization("bundled/qwen3-8b", { model: "Qwen/Qwen3-8B" }),
-    path: "/api/recipes/customize/bundled%2Fqwen3-8b",
+    path: "/api/recipes/customize/bundled/qwen3-8b",
     method: "PUT",
     body: { model: "Qwen/Qwen3-8B" },
   },
   {
     name: "deleteRecipeCustomization",
     call: () => api.deleteRecipeCustomization("bundled/qwen3-8b"),
-    path: "/api/recipes/customize/bundled%2Fqwen3-8b",
+    path: "/api/recipes/customize/bundled/qwen3-8b",
     method: "DELETE",
   },
   {
@@ -1088,5 +1088,30 @@ describe("SSE streams", () => {
 
     emit(created[0], "gap", JSON.stringify({ reason: "repeated" }));
     expect(seen[1]).toEqual(["gap", { reason: "repeated" }]);
+  });
+});
+
+describe("an id in a path", () => {
+  beforeEach(() => {
+    globalThis.fetch = vi.fn(() => ok({})) as unknown as typeof fetch;
+  });
+
+  it("is encoded part by part, and the / between the parts of a recipe id stays", async () => {
+    await api.fetchRecipe("bundled/my recipe#1?x=%41");
+    expect(fetchMock().mock.calls[0][0]).toBe("/api/recipes/bundled/my%20recipe%231%3Fx%3D%2541");
+  });
+
+  it("is encoded as one segment where the route takes one", async () => {
+    await api.fetchDeployment("a b/c#d?e%f");
+    expect(fetchMock().mock.calls[0][0]).toBe("/api/deployments/a%20b%2Fc%23d%3Fe%25f");
+  });
+
+  it("is refused when a part is . or .. or empty", async () => {
+    await expect(api.fetchRecipe("bundled/../x")).rejects.toThrow("not a valid id");
+    await expect(api.fetchRecipe("..")).rejects.toThrow("not a valid id");
+    await expect(api.fetchDeployment(".")).rejects.toThrow("not a valid id");
+    await expect(api.fetchDeployment("")).rejects.toThrow("not a valid id");
+    await expect(api.getCustomModFiles("a//b")).rejects.toThrow("not a valid id");
+    expect(fetchMock()).not.toHaveBeenCalled();
   });
 });

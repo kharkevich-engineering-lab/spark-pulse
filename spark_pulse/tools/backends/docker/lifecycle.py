@@ -109,6 +109,8 @@ from spark_pulse.tools.readiness import (
 from spark_pulse.agent.leadership import NotLeader
 from spark_pulse.tools.runtime_errors import NativeRuntimeError
 
+from spark_pulse.tools.redaction import failure_line
+
 logger = logging.getLogger(__name__)
 
 
@@ -2446,7 +2448,8 @@ def logs_for_container(docker: Any, name: str, lines: int) -> str:
     try:
         return docker.get_logs(name, tail=lines)
     except Exception as exc:  # pragma: no cover - defensive
-        return f"Failed to read container logs: {exc}"
+        logger.warning("could not read the logs of %s", name, exc_info=exc)
+        return f"Failed to read container logs: {failure_line(exc)}"
 
 
 def get_logs(
@@ -2521,7 +2524,7 @@ def _rank_status(
             "running": False,
             "id": None,
             "state": {},
-            "error": str(exc),
+            "error": failure_line(exc),
         }
     return {**entry, "container": container}
 

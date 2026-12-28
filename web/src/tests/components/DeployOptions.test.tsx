@@ -28,6 +28,7 @@ import DeployOptions, {
 } from "@/components/DeployOptions";
 import type { ClusterNode, EngineSummary, MemoryBudget, Placement, RecipeDetail } from "@/lib/types";
 import { translatorFor } from "@/tests/translator";
+import { escapeRegExp } from "@/lib/utils";
 
 /** The helpers below take a translator; the dictionary they read is the one
  *  these assertions quote. */
@@ -2290,10 +2291,10 @@ describe("DeployOptions automatic placement", () => {
     render(<ControlledDeployOptions recipe={{ ...V1_RECIPE, solo_only: true }} />);
     const user = await openIt();
     expect(screen.getAllByRole("radio")).toHaveLength(3);
-    await user.click(screen.getByLabelText(new RegExp(CONTROL_NODE.address.replace(/\./g, '\\.'))));
-    await user.click(screen.getByLabelText(new RegExp(PEER_NODE.address.replace(/\./g, '\\.'))));
-    expect(screen.getByLabelText(new RegExp(PEER_NODE.address.replace(/\./g, '\\.')))).toBeChecked();
-    expect(screen.getByLabelText(new RegExp(CONTROL_NODE.address.replace(/\./g, '\\.')))).not.toBeChecked();
+    await user.click(screen.getByLabelText(new RegExp(escapeRegExp(CONTROL_NODE.address))));
+    await user.click(screen.getByLabelText(new RegExp(escapeRegExp(PEER_NODE.address))));
+    expect(screen.getByLabelText(new RegExp(escapeRegExp(PEER_NODE.address)))).toBeChecked();
+    expect(screen.getByLabelText(new RegExp(escapeRegExp(CONTROL_NODE.address)))).not.toBeChecked();
     expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node");
   });
 

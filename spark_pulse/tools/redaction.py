@@ -218,6 +218,14 @@ def first_line(text: str, limit: int = 300) -> str:
     return ""
 
 
+def failure_line(exc: BaseException, limit: int = 300) -> str:
+    """The short, readable reason for a failure that is shown to a person: the
+    first line of the exception's text, redacted, or its type when it has no
+    text. The whole text belongs in the log (``exc_info``), never in an
+    answer."""
+    return first_line(str(exc), limit) or type(exc).__name__
+
+
 def _redact_rank(rank: dict[str, Any]) -> dict[str, Any]:
     """One rendered rank (``LaunchScript.to_dict``) with credentials redacted."""
     out = dict(rank)

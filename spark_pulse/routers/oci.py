@@ -37,6 +37,8 @@ from spark_pulse.tools.oci_registry import (
     _oras_list_tags,
 )
 
+from spark_pulse.tools.redaction import failure_line
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/oci", tags=["oci"])
@@ -170,7 +172,7 @@ def get_registry_versions(name: str):
         raise
     except Exception as exc:
         logger.error("Failed to get versions for registry %s: %s", name, exc)
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=failure_line(exc))
 
 
 # ── Collections (Browse) ─────────────────────────────────────────────────────
@@ -548,7 +550,7 @@ def run_auto_update_endpoint():
         return result
     except Exception as exc:
         logger.error("Auto-update run failed: %s", exc)
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=failure_line(exc))
 
 
 @router.post("/cache/clear")

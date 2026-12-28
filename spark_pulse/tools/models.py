@@ -243,7 +243,7 @@ def node_repo_dir(model_id: str, node: str | None = None) -> str:
     its users' layout has always sent. A node whose agent lacks the
     ``tilde_paths`` capability is given the absolute path.
     """
-    repo = hub_dir() / repo_dir_name(model_id)
+    repo = local_repo_path(model_id)
     # The agent refuses anything but `hub/models--*`; build nothing else.
     if repo.parent.name != "hub" or not repo.name.startswith("models--"):
         raise ValueError(f"{repo} is not a models--* entry directly inside a hub")
@@ -1357,7 +1357,7 @@ def _download_plan(
         snapshot = snapshot or _snapshot_root(local_file, rel_path)
     if job_id in _cancelled:
         raise _DownloadCancelled(job_id)
-    return snapshot or str(hub_dir() / repo_dir_name(job["model"]))
+    return snapshot or str(local_repo_path(job["model"]))
 
 
 def _keep_hub_manifest(
@@ -1395,7 +1395,7 @@ def _record_download(
     reads it back and expects what was asked for.
     """
     patterns = list(job.get("allow_patterns") or [])
-    repo = str(hub_dir() / repo_dir_name(job["model"]))
+    repo = str(local_repo_path(job["model"]))
     commit = os.path.basename(snapshot_path.rstrip("/"))
     if not hub_cache.is_commit_hash(commit):
         commit = hub_cache.resolve_commit(repo, job.get("revision") or None) or ""
@@ -1443,7 +1443,7 @@ def _run_download(
     if started:
         _publish_job(EVENT_STARTED, started)
 
-    repo_path = hub_dir() / repo_dir_name(job["model"])
+    repo_path = local_repo_path(job["model"])
     progress = _PlanProgress(plan) if plan else None
     stop = threading.Event()
     monitor = threading.Thread(
@@ -1568,7 +1568,9 @@ def store_repo(model: str, scope: str = "") -> Path:
     A copy is one place: the control plane's or one node's, so two nodes
     holding different revisions or different filters never share a file.
     """
-    return manifest_store() / (scope or CONTROL_SCOPE) / repo_dir_name(model)
+    return Path(
+        hub_cache.entry_dir(str(manifest_store() / (scope or CONTROL_SCOPE)), model)
+    )
 
 
 def store_marker_repo(model: str, scope: str, commit: str) -> Path:
@@ -1918,8 +1920,12 @@ def _q(value: str) -> str:
 
 
 def local_repo_path(model_id: str) -> Path:
-    """The local cache entry for ``model_id``."""
-    return hub_dir() / repo_dir_name(model_id)
+    """The local cache entry for ``model_id``.
+
+    The one place a model id becomes a path: its form is checked and the path
+    must be directly inside the hub (``hub_cache.entry_dir``).
+    """
+    return Path(hub_cache.entry_dir(str(hub_dir()), model_id))
 
 
 #: ``hf cache verify`` asks the hub for the revision's file list and compares
@@ -1968,6 +1974,12 @@ def _hf_cache_verify(model_id: str, revision: str | None) -> dict[str, Any]:
     """
     if shutil.which(HF_CLI) is None:
         return {"state": "unavailable", "reason": f"{HF_CLI} is not on PATH"}
+    # Both go to the command line: neither may read as an option or leave the
+    # form of a repository id and a revision.
+    if not hub_cache.is_model_id(model_id) or (
+        revision and not hub_cache.is_ref_name(revision)
+    ):
+        return {"state": "unavailable", "reason": "not a model id or revision"}
     argv = [
         HF_CLI,
         "cache",
@@ -3113,7 +3125,7 @@ def _stored_manifest_of(model: str, commit: str) -> dict[str, Any] | None:
     except OSError:
         return None
     for scope in scopes:
-        found = hub_cache.read_manifest(str(scope / repo_dir_name(model)), commit)
+        found = hub_cache.read_manifest(hub_cache.entry_dir(str(scope), model), commit)
         if found is not None:
             return found
     return None
@@ -3485,7 +3497,7 @@ def _delete_model(
 ) -> dict[str, Any]:
     from spark_pulse import tools
 
-    repo_path = hub_dir() / repo_dir_name(model_id)
+    repo_path = local_repo_path(model_id)
     local_present = repo_path.is_dir()
     if not local_present and not nodes:
         raise ValueError(f"Model not in local cache: {model_id}")

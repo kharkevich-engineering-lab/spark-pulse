@@ -37,6 +37,8 @@ from spark_pulse.agent.errors import agent_too_old
 from spark_pulse import tools
 from spark_pulse.config import config
 
+from spark_pulse.tools.redaction import failure_line
+
 logger = logging.getLogger(__name__)
 
 #: How many nodes are asked at once. A cluster is small and the walk is short.
@@ -124,10 +126,10 @@ def _reason(exc: BaseException) -> str:
     which is true and unhelpful; the remedy is to update the agent, so that is
     what it says. Everything else is reported as the transport said it.
     """
-    text = str(exc)[:500]
     if agent_too_old(exc):
         return "this node's agent is too old to measure caches; update it"
-    return text or exc.__class__.__name__
+    logger.warning("a node could not be asked about its caches", exc_info=exc)
+    return failure_line(exc, 500)
 
 
 # ── One node ─────────────────────────────────────────────────────────────────

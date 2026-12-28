@@ -23,6 +23,8 @@ from spark_pulse import cluster, library_store
 from spark_pulse.config import config
 from spark_pulse.tools.atomic_json import write_text_atomic
 
+from spark_pulse.tools.redaction import failure_line
+
 logger = logging.getLogger(__name__)
 
 # ── Paths ────────────────────────────────────────────────────────────────────
@@ -2370,7 +2372,8 @@ def _write_collection_recipes(
             )
             result.update(success=True, action=action)
         except Exception as exc:
-            result["error"] = str(exc)
+            logger.warning("collection update failed", exc_info=exc)
+            result["error"] = failure_line(exc)
         results.append(result)
     return results
 
@@ -2496,7 +2499,8 @@ def _run_auto_update(dry_run: bool) -> dict:
 
     except Exception as exc:
         log(f"Auto-update failed: {exc}")
-        return {"success": False, "error": str(exc), "log": log_lines}
+        logger.warning("auto-update failed", exc_info=exc)
+        return {"success": False, "error": failure_line(exc), "log": log_lines}
 
 
 def save_auto_update_log() -> None:
