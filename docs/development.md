@@ -37,7 +37,7 @@ Both OIDC scripts overwrite `~/.config/spark-pulse/settings.json` and `secrets.j
 Every simulated node is a DGX Spark unless told otherwise.
 
 - `SPARK_PULSE_SIM_PROFILE=<name>` makes every node that profile. The names are the keys of `PROFILES` in `spark_pulse/mock/profiles.py`: `spark`, `spark-with-helper`, `spark-without-helper`, `workstation` (x86_64, an RTX 3060, rootless Podman), `offline`, `mac-mini-m6` and `mac-m4-pro`.
-- `SPARK_PULSE_SIM_FLEET=<name>` seeds a fleet (`FLEETS` in the same file). `mixed-mac` is a Spark and a Mac; `control-only` is a dedicated control node beside two GPU peers.
+- `SPARK_PULSE_SIM_FLEET=<name>` seeds a fleet (`FLEETS` in the same file). `mixed-mac` is a Spark and a Mac; `control-only` is a dedicated control node beside two GPU peers; `four-sparks` has room for a run over three or four nodes; `every-kind` is two Sparks, a PC and a Mac; `pc-only` and `mac-only` are one machine.
 - A test picks a profile per node with `spark_pulse.mock.profiles.use(address, profiles.WORKSTATION)`.
 - `duplicate-id` is a fleet whose two Sparks report one machine id, for the duplicate diagnostic.
 
@@ -90,6 +90,7 @@ cd web && npx playwright install chromium         # first run only
 ./scripts/run-e2e-tests.sh --file tests/e2e/jobs.spec.ts --headed
 ./scripts/run-e2e-tests.sh --project mobile --port 8161
 ./scripts/run-e2e-tests.sh --profile spark-with-helper --file tests/e2e/helper-present.spec.ts
+./scripts/run-e2e-tests.sh --file tests/e2e/jobs.spec.ts --repeat 30   # a test that fails now and then
 ./scripts/run-e2e-tests.sh --fleet mixed-mac
 ./scripts/run-e2e-tests.sh --control-only          # SPARK_PULSE_CONTROL_AGENT=off
 ./scripts/run-e2e-tests.sh --help
@@ -99,6 +100,7 @@ cd web && npx playwright install chromium         # first run only
 - Two projects run every spec: `chromium` at 1280×900 and `mobile` at 390×844.
 - The backend log goes to `/tmp/spark-pulse-e2e-backend.log`.
 - `npm run test:e2e` in `web/` runs the suite against a backend you already started (`E2E_BASE_URL`, default `http://127.0.0.1:8100`).
+- A test is never retried: it passes or fails, and one that fails now and then has a cause. `--repeat N` runs every test N times, and a failed one keeps its trace (`web/test-results/`).
 - Specs run in any order. A spec that changes state cleans up after itself over the REST API.
 
 ## Documentation site
@@ -152,6 +154,7 @@ Other workflows run what the simulation cannot, each on its own so it can be rer
 
 | Workflow | What it proves | Run it yourself |
 |---|---|---|
+| `sudoers.yml` | The nmcli sudoers rules against a real sudo in Ubuntu, Debian and Fedora containers, only when the rules, their fixture or the test change. | Needs podman. `SPARK_PULSE_SUDO_CONTAINERS=1 pytest tests/test_sudoers_real_sudo.py`. |
 | `real-runtime.yml` | A run goes from create to ready to removal on the real control plane, the real agent and Docker, with a CPU stub engine (`tests/real_runtime/`). | Needs Docker and `cd agent && cargo build --release`. Build `tests/real_runtime/stub_engine` as `spark-pulse-ci/stub-engine:ci`, then `SPARK_PULSE_REAL_RUNTIME=1 pytest tests/real_runtime`. |
 | `wheel.yml` | The wheel installs in a clean virtualenv, boots in simulation and starts on the previous release's data (`scripts/check-wheel.py`, `scripts/check-upgrade.py`). | `python scripts/check-wheel.py dist/*.whl`; add `--require-agents` for a release. |
 | `upgrade.yml` | The previous release's agent enrols against this control plane and updates over the stream (`tests/test_previous_release_agent.py`). | Set `SPARK_PULSE_PREVIOUS_AGENT` to that release's x86_64 musl agent. |

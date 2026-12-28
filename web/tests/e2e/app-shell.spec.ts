@@ -6,6 +6,7 @@
  */
 
 import { expect, test } from "@playwright/test";
+import { escapeRegExp } from "../../src/lib/utils";
 import {
   NAV_GROUPS,
   expectNoCrash,
@@ -45,7 +46,7 @@ test("every group navigates to its page", async ({ page }) => {
   for (const group of NAV_GROUPS) {
     const nav = await openNav(page);
     await nav.getByRole("link", { name: group.label }).click();
-    await expect(page).toHaveURL(new RegExp(`${group.href.replace(/\//g, "\\/")}$`));
+    await expect(page).toHaveURL(new RegExp(`${escapeRegExp(group.href)}$`));
     await expect(page.getByRole("heading", { level: 1, name: group.heading, exact: true })).toBeVisible();
     await expectNoCrash(page);
   }
@@ -62,6 +63,12 @@ test("marks the group a route belongs to, not only the route itself", async ({ p
     ["/mcp", "Settings"],
   ] as const) {
     await gotoPage(page, path);
+    // `/mcp` is a redirect, and a route change puts the mobile menu away. The
+    // address changes a tick before the page re-renders for it, so the URL is
+    // no sign the page has landed: its heading is. Open the menu after that,
+    // or it closes under the click.
+    const group = NAV_GROUPS.find((g) => g.label === label)!;
+    await expect(page.getByRole("heading", { level: 1, name: group.heading, exact: true })).toBeVisible();
     const nav = await openNav(page);
     await expect(nav.getByRole("link", { name: label })).toHaveAttribute("aria-current", "page");
   }

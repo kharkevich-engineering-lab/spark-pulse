@@ -80,7 +80,9 @@ def _claim(
     source = ""
     if fraction is not None and total:
         best, source = int(fraction * total), "fraction"
-    observed = tools.footprints.lookup(plan_obj.intent_hash, total)
+    observed = tools.footprints.lookup(
+        plan_obj.footprint_key or plan_obj.intent_hash, total, plan_obj.intent_hash
+    )
     if observed and (best is None or observed > best):
         best, source = int(observed), "observed"
     planned = int(entry.get("claim_bytes") or 0)

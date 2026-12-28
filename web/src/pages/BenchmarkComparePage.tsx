@@ -168,7 +168,7 @@ export default function BenchmarkComparePage() {
                 <Th>{t("benchmarking.compare.figure")}</Th>
                 {data.run_ids.map((id) => (
                   <Th key={id} numeric>
-                    <Link to={`/benchmarking/${encodeURIComponent(id)}`} className="text-text">
+                    <Link to={`/benchmarking/${encodeURIComponent(id)}`} className="text-[12.5px] normal-case tracking-normal text-text">
                       {named(id)}
                     </Link>
                     {id === data.base && <span className="ml-1 text-muted">({t("benchmarking.compare.baseTag")})</span>}
@@ -180,7 +180,7 @@ export default function BenchmarkComparePage() {
               {rows.map((row) =>
                 "group" in row ? (
                   <tr key={`g-${row.group}`} className="bg-bg2">
-                    <td colSpan={data.run_ids.length + 1} className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+                    <td colSpan={data.run_ids.length + 1} className="px-4 py-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
                       {t(`benchmarking.group.${row.group}`)}
                     </td>
                   </tr>

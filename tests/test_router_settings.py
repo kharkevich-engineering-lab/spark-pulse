@@ -331,10 +331,12 @@ class TestTheMemoryBlock:
     def test_it_is_off_by_default(self, client):
         body = client.get("/api/settings").json()
 
-        # Everything that changes a node is off; the launch's memory check,
+        # Everything that changes a node is off but the tidy of a busy node with
+        # no unbroken block; the launch's memory check,
         # which only reads (and drops the page cache when short), is on.
         assert body["memory"] == {
             "compact_before_launch": False,
+            "compact_beside_runs": False,
             "check_before_launch": True,
             "launch_wait_seconds": 90,
             "lazy_nccl_communicators": False,
@@ -343,13 +345,17 @@ class TestTheMemoryBlock:
             "guard": "warn",
         }
 
-    def test_the_memory_guard_is_warn_or_off_and_nothing_else(self, client):
+    def test_the_memory_guard_is_off_warn_or_stop_and_nothing_else(self, client):
         ok = client.put("/api/settings", json={"memory": {"guard": "off"}})
         assert ok.status_code == 200
         assert client.get("/api/settings").json()["memory"]["guard"] == "off"
         assert config.memory_guard == "off"
-        # `stop` is not a mode of this build, and a typo is not another mode.
-        for bad in ("stop", "Warn", "", None, True, 1):
+        stop = client.put("/api/settings", json={"memory": {"guard": "stop"}})
+        assert stop.status_code == 200
+        assert config.memory_guard == "stop"
+        client.put("/api/settings", json={"memory": {"guard": "off"}})
+        # A typo is not another mode.
+        for bad in ("Stop", "freeze", "Warn", "", None, True, 1):
             response = client.put("/api/settings", json={"memory": {"guard": bad}})
             assert response.status_code == 400, bad
         assert client.get("/api/settings").json()["memory"]["guard"] == "off"
@@ -389,6 +395,7 @@ class TestTheMemoryBlock:
 
         assert body["memory"] == {
             "compact_before_launch": True,
+            "compact_beside_runs": False,
             "check_before_launch": True,
             "launch_wait_seconds": 90,
             "lazy_nccl_communicators": True,
@@ -1130,3 +1137,26 @@ class TestAnExplicitNullIsNoLimit:
             "/api/deployments/plan", json={"recipe_id": recipe, "params": {}}
         ).json()
         assert plan["container"]["memory_limit_gb"] == 110
+
+
+@pytest.mark.parametrize(
+    ("fleet", "counts"),
+    [
+        ("", {"mac": 0, "pc": 0, "other": 2}),
+        ("every-kind", {"mac": 1, "pc": 1, "other": 2}),
+        ("pc-only", {"mac": 0, "pc": 1, "other": 0}),
+        ("mac-only", {"mac": 1, "pc": 0, "other": 0}),
+    ],
+)
+def test_the_settings_say_which_kinds_of_machine_there_are(
+    client, monkeypatch, fleet, counts
+):
+    from spark_pulse.mock import node_registry
+
+    monkeypatch.setenv("SPARK_PULSE_SIM_FLEET", fleet)
+    node_registry.reset()
+    try:
+        assert client.get("/api/settings").json()["environment"]["machines"] == counts
+    finally:
+        monkeypatch.undo()
+        node_registry.reset()

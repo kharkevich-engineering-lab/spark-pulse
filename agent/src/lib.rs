@@ -13,6 +13,7 @@ pub mod identity;
 pub mod install;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod netaddrs;
 pub mod proto;
 pub mod render;
 pub mod session;

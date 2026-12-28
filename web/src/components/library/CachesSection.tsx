@@ -23,7 +23,6 @@ import {
   Button,
   ConfirmModal,
   EmptyState,
-  ErrorLine,
   IconButton,
   InfoTip,
   NodeState,
@@ -36,6 +35,7 @@ import {
   Tr,
 } from "@/ui";
 import type { CacheEntry, CacheNode, CacheResponse } from "@/lib/types";
+import ReadError from "@/components/ReadError";
 
 export interface CachesSectionProps {
   cache: UseQueryResult<CacheResponse>;
@@ -104,7 +104,7 @@ export default function CachesSection({ cache, scrollTo }: CachesSectionProps) {
             <Spinner size="lg" label={t("common.loading")} />
           </div>
         )}
-        <ErrorLine className="m-3">{error}</ErrorLine>
+        <ReadError className="m-3" what={t("readErrors.cache")} error={error} onRetry={refetch} />
 
         {nodes.length > 0 && (
           <Table data-testid="caches-table">
@@ -183,7 +183,7 @@ function NodeCaches({
   return (
     <tbody data-testid={`cache-node-${id}`}>
       <tr className="border-b border-line bg-bg2">
-        <td colSpan={5} className="px-3 py-1.5">
+        <td colSpan={5} className="px-4 py-1.5">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <h3 className="text-[13px]">{label}</h3>
             {node.reachable ? (
@@ -215,7 +215,7 @@ function NodeCaches({
         // Unknown, not empty: the node did not answer, and four zeroes would
         // say this machine is holding nothing.
         <tr className="border-b border-line">
-          <td colSpan={5} className="px-3 py-2 text-[12.5px] text-muted">{node.reason}</td>
+          <td colSpan={5} className="px-4 py-2 text-[12.5px] text-muted">{node.reason}</td>
         </tr>
       ) : (
         node.dirs.map((entry) => (

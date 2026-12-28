@@ -924,7 +924,9 @@ message NodeStats {
   MemoryStat memory = 2;
   repeated DiskStat disks = 3;
   repeated GpuProcess processes = 4;
-  uint32 cpu_count = 5;
+  // Logical cores. Absent when the node did not say (it was not asked for
+  // `load`, or the count could not be read), never 0.
+  optional uint32 cpu_count = 5;
   // The one-minute load average. Absent when the node could not read it, and
   // from an agent that left it at zero for "could not read" (an old agent's
   // zero is not sent at all, so it also reads as absent).
@@ -1003,6 +1005,12 @@ message NodeStats {
 message SetMemoryGuard {
   // `off` or `warn`. Anything else is refused and the answer says so.
   string mode = 1;
+  // The deployments the control plane says are still loading (they have not
+  // been observed ready), when `loading_known`. The guard's `stop` mode stops
+  // such a run first and sooner. A node the control plane did not tell, or
+  // told long ago, treats every run as serving: unknown is never loading.
+  repeated string loading_deployments = 2;
+  bool loading_known = 3;
 }
 
 // The memory guard (#warn-before-freeze): a thread of the agent that watches
@@ -1505,6 +1513,12 @@ message SnapshotListing {
   // filtered download was made with, which the node alone still knows when the
   // control plane's own manifest store is empty (an HA standby).
   string marker_json = 5;
+  // The bytes of the files still being downloaded into this repository
+  // (`blobs/*.incomplete`), 0 when none. Absent from an agent that does not
+  // report it, which the control plane reads as unknown, never as 0: a
+  // download of one large file has no finished file for hours and is moving
+  // all the while.
+  optional uint64 incomplete_bytes = 6;
 }
 
 message SnapshotRemoval {

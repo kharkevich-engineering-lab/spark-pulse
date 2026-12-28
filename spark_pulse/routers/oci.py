@@ -37,6 +37,8 @@ from spark_pulse.tools.oci_registry import (
     _oras_list_tags,
 )
 
+from spark_pulse.tools.redaction import failure_line
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/oci", tags=["oci"])
@@ -121,7 +123,7 @@ def create_registry(body: dict):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.put("/registries/{name}")
+@router.put("/registries/{name:path}")
 def update_registry_endpoint(name: str, body: dict):
     """Update an existing registry."""
     updater = _simulated().mock_update_registry if is_simulation() else update_registry
@@ -131,7 +133,7 @@ def update_registry_endpoint(name: str, body: dict):
     return _public_registry(result)
 
 
-@router.delete("/registries/{name}")
+@router.delete("/registries/{name:path}")
 def delete_registry(name: str):
     """Remove a registry."""
     remover = _simulated().mock_remove_registry if is_simulation() else remove_registry
@@ -140,7 +142,7 @@ def delete_registry(name: str):
     return {"deleted": True}
 
 
-@router.get("/registries/{name}/test-connection")
+@router.get("/registries/{name:path}/test-connection")
 def test_connection(name: str):
     """Test connectivity to a registry."""
     tester = (
@@ -151,7 +153,7 @@ def test_connection(name: str):
     return {"ok": tester(name), "registry": name}
 
 
-@router.get("/registries/{name}/versions")
+@router.get("/registries/{name:path}/versions")
 def get_registry_versions(name: str):
     """Get available version tags for a registry."""
     if is_simulation():
@@ -170,7 +172,7 @@ def get_registry_versions(name: str):
         raise
     except Exception as exc:
         logger.error("Failed to get versions for registry %s: %s", name, exc)
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=failure_line(exc))
 
 
 # ── Collections (Browse) ─────────────────────────────────────────────────────
@@ -548,7 +550,7 @@ def run_auto_update_endpoint():
         return result
     except Exception as exc:
         logger.error("Auto-update run failed: %s", exc)
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=failure_line(exc))
 
 
 @router.post("/cache/clear")

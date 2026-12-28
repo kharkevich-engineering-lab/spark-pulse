@@ -12,7 +12,7 @@ export default function AboutSection() {
   const { t } = useI18n();
   const { settings, query } = useSettingsForm();
   const env = settings.environment;
-  const show = (id: string) => rowMatches(rowById(id), query, t);
+  const show = (id: string) => rowMatches(rowById(id), query, t, settings);
   const ids = ROWS.filter((r) => r.section === "about" && show(r.id)).map((r) => r.id);
   const decided = Object.entries(env?.environment_decides ?? {});
   if (!env || ids.length === 0) return null;
@@ -41,22 +41,18 @@ export default function AboutSection() {
       )}
       {ids.includes("control_agent") && env.control_agent && (
         <FactView id="control_agent" decides="control_agent">
-          <span>{env.control_agent === "off" ? t("settingsForm.controlAgentOff") : t("settingsForm.controlAgentAuto")}</span>
+          <span className="inline-block text-[13px] font-medium first-letter:uppercase">{env.control_agent === "off" ? t("common.no") : t("common.yes")}</span>
         </FactView>
       )}
-      {ids.includes("environment") && (
+      {ids.includes("environment") && decided.length > 0 && (
         <FactView id="environment">
-          {decided.length === 0 ? (
-            <span className="text-[13px] text-muted">{t("settingsForm.nothingFixed")}</span>
-          ) : (
-            <div className="space-y-0.5">
-              {decided.map(([, variable]) => (
-                <div key={variable}>
-                  <Code>{variable}</Code>
-                </div>
-              ))}
-            </div>
-          )}
+          <div className="space-y-0.5">
+            {decided.map(([, variable]) => (
+              <div key={variable}>
+                <Code>{variable}</Code>
+              </div>
+            ))}
+          </div>
         </FactView>
       )}
     </SettingsSection>

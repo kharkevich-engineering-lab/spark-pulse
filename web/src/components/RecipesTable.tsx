@@ -4,20 +4,20 @@
  * serves, whether something is in its way — is a column, so twenty recipes can
  * be compared at a glance. The state column says only what is *not* ordinary:
  * a recipe that simply runs here leaves it blank rather than repeating "runs
- * here" down the whole table. The description lives in the drawer, where it
- * can be read whole instead of cut off mid-sentence. Under 1200px the page
+ * here" down the whole table. The description lives on the recipe's page,
+ * where it can be read whole instead of cut off mid-sentence. The row opens that
+ * page, as Deploy does; Quick deploy starts the recipe with its defaults. Under 1200px the page
  * keeps `RecipeCard`.
  */
 
-import { Download, RefreshCw, RotateCcw, Rocket } from "lucide-react";
+import { Download, RefreshCw, RotateCcw, Rocket, Zap } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { Button, IconButton, Table, THead, Th, Tr, Td, EmptyRow, useSort } from "@/ui";
 import { LibraryStateChip, type LibraryState } from "@/components/library/LibraryState";
 import ServesChip from "./ServesChip";
 import type { RecipeSummary } from "@/lib/types";
 
-/** Where a row stands in the library, and the one thing it offers besides
- *  being opened. A row a collection offers and nothing holds (`offered`)
+/** Where a row stands in the library, and the install or update it offers. A row a collection offers and nothing holds (`offered`)
  *  cannot be opened or deployed: it is installed first. */
 export interface RecipeLibrary {
   state: LibraryState;
@@ -56,6 +56,10 @@ export interface RecipesTableProps {
   stateOf: (r: RecipeSummary) => RecipeRowState;
   onSelect: (r: RecipeSummary) => void;
   onReset: (r: RecipeSummary) => void;
+  /** Starts the recipe with its defaults. */
+  onDeploy: (r: RecipeSummary) => void;
+  /** The recipe being started from this page; no other is started meanwhile. */
+  deployingId?: string | null;
   /** The library state and action of a row; absent, the table is a plain list. */
   libraryOf?: (r: RecipeSummary) => RecipeLibrary | undefined;
   /** Shown as a single row when the list (after search) is empty. */
@@ -89,7 +93,7 @@ function StateCell({ state }: { state: RecipeRowState }) {
   return null;
 }
 
-export default function RecipesTable({ recipes, stateOf, onSelect, onReset, libraryOf, empty, testId = "recipes-table" }: RecipesTableProps) {
+export default function RecipesTable({ recipes, stateOf, onSelect, onReset, onDeploy, deployingId, libraryOf, empty, testId = "recipes-table" }: RecipesTableProps) {
   const { t } = useI18n();
   const { sorted, sortable } = useSort(recipes, {
     recipe: (r) => r.name,
@@ -104,7 +108,7 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, libr
       <THead>
         <Th {...sortable("recipe")}>{t("recipesTable.colRecipe")}</Th>
         <Th {...sortable("engines")}>{t("recipesTable.colEngines")}</Th>
-        <Th {...sortable("nodes")}>{t("recipesTable.colNodes")}</Th>
+        <Th className="max-[1399px]:hidden" {...sortable("nodes")}>{t("recipesTable.colNodes")}</Th>
         <Th {...sortable("serves")}>{t("recipesTable.colServes")}</Th>
         <Th numeric title={t("recipesTable.colDiskHint")} {...sortable("disk")}>
           {t("recipesTable.colDisk")}
@@ -131,7 +135,7 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, libr
               muted={blocked || Boolean(state.notHere)}
               onClick={open}
             >
-              <Td className="max-w-[420px]">
+              <Td className="max-w-[420px] max-[1399px]:max-w-[210px]">
                 <div className="flex min-w-0 items-center gap-2">
                   {offered ? (
                     <span className="truncate font-semibold">{r.name}</span>
@@ -157,7 +161,7 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, libr
               <Td mono muted className="whitespace-nowrap">
                 {engines.length ? engines.join(" · ") : "—"}
               </Td>
-              <Td muted className="whitespace-nowrap">
+              <Td muted className="whitespace-nowrap max-[1399px]:hidden">
                 {solo && cluster
                   ? t("recipesTable.soloOrCluster")
                   : solo
@@ -171,37 +175,59 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, libr
                 {diskGb(r.download_bytes) ?? "—"}
               </Td>
               <Td className="text-[12.5px]">
-                {library && <LibraryStateChip state={library.state} heldAs="installed" />}
-                <StateCell state={state} />
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                  {library && <LibraryStateChip state={library.state} heldAs="installed" />}
+                  <StateCell state={state} />
+                </div>
               </Td>
               <Td actions>
                 {r.is_customized && (
                   <IconButton size="sm" icon={RotateCcw} label={t("recipeCard.resetToOriginal")} onClick={() => onReset(r)} />
                 )}
-                {library?.action ? (
+                {library?.action === "install" && (
                   <Button
                     size="sm"
-                    variant={library.action === "install" ? "primary" : undefined}
-                    icon={library.action === "install" ? Download : RefreshCw}
+                    icon={Download}
                     loading={library.busy}
                     disabled={library.busy}
-                    aria-label={t(library.action === "install" ? "recipesTable.installFor" : "recipesTable.updateFor", {
-                      name: r.name,
-                    })}
+                    aria-label={t("recipesTable.installFor", { name: r.name })}
                     onClick={library.onAction}
                   >
-                    {t(library.action === "install" ? "oci.install" : "oci.update")}
+                    {t("oci.install")}
                   </Button>
-                ) : (
-                  <Button
+                )}
+                {library?.action === "update" && (
+                  <IconButton
                     size="sm"
-                    icon={Rocket}
-                    disabled={blocked}
-                    aria-label={t("recipesTable.deployFor", { name: r.name })}
-                    onClick={() => onSelect(r)}
-                  >
-                    {t("recipes.deploy")}
-                  </Button>
+                    icon={RefreshCw}
+                    loading={library.busy}
+                    label={t("recipesTable.updateFor", { name: r.name })}
+                    onClick={() => library.onAction?.()}
+                  />
+                )}
+                {!offered && (
+                  <>
+                    <Button
+                      size="sm"
+                      icon={Zap}
+                      loading={deployingId === r.id}
+                      disabled={blocked || Boolean(state.notHere) || Boolean(deployingId)}
+                      title={t("recipesTable.quickDeployHint")}
+                      aria-label={t("recipesTable.quickDeployFor", { name: r.name })}
+                      onClick={() => onDeploy(r)}
+                    >
+                      {t("recipesTable.quickDeploy")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      icon={Rocket}
+                      disabled={blocked}
+                      aria-label={t("recipesTable.deployFor", { name: r.name })}
+                      onClick={() => onSelect(r)}
+                    >
+                      {t("recipes.deploy")}
+                    </Button>
+                  </>
                 )}
               </Td>
             </Tr>

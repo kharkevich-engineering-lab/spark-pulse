@@ -25,6 +25,7 @@ describe("RecipesTable", () => {
   it("puts the engines, the node count, what it serves and only the unusual state in columns", () => {
     const onSelect = vi.fn();
     const onReset = vi.fn();
+    const onDeploy = vi.fn();
     render(
       <RecipesTable
         recipes={[
@@ -58,6 +59,7 @@ describe("RecipesTable", () => {
         }
         onSelect={onSelect}
         onReset={onReset}
+        onDeploy={onDeploy}
       />,
     );
 
@@ -94,9 +96,15 @@ describe("RecipesTable", () => {
     expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: "d" }));
     fireEvent.click(screen.getByRole("button", { name: "Qwen3.8-27B" }));
     expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: "bundled/qwen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Quick deploy Queued" }));
+    expect(onDeploy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "c" }));
+    // Quick deploy is not a way into the page; Deploy is.
+    expect(onSelect).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("button", { name: "Deploy Queued" }));
     expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: "c" }));
-    expect(onSelect).toHaveBeenCalledTimes(3);
+    expect(onDeploy).toHaveBeenCalledTimes(1);
+    // One that does not run here can be opened and read, not started.
+    expect(screen.getByTestId("recipe-row-d").querySelector('[aria-label^="Quick deploy"]')).toBeDisabled();
     expect(screen.getByRole("button", { name: "Deploy Big" })).toBeDisabled();
   });
 
@@ -107,10 +115,11 @@ describe("RecipesTable", () => {
         stateOf={() => ({})}
         onSelect={vi.fn()}
         onReset={vi.fn()}
+        onDeploy={vi.fn()}
       />,
     );
     expect(screen.getByTestId("recipe-row-emb")).toHaveTextContent(/embedding/i);
-    rerender(<RecipesTable recipes={[]} stateOf={() => ({})} onSelect={vi.fn()} onReset={vi.fn()} empty="Nothing matches." />);
+    rerender(<RecipesTable recipes={[]} stateOf={() => ({})} onSelect={vi.fn()} onReset={vi.fn()} onDeploy={vi.fn()} empty="Nothing matches." />);
     expect(screen.getByText("Nothing matches.")).toBeInTheDocument();
   });
 
@@ -133,6 +142,7 @@ describe("RecipesTable", () => {
         stateOf={() => ({})}
         onSelect={vi.fn()}
         onReset={vi.fn()}
+        onDeploy={vi.fn()}
       />,
     );
     const ids = () => screen.getAllByTestId(/^recipe-row-/).map((r) => r.dataset.testid);

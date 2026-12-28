@@ -15,6 +15,7 @@ import { formatSize } from "@/lib/utils";
 import LibraryKindPage from "@/components/library/LibraryKindPage";
 import ModelsTab from "@/components/library/ModelsTab";
 import ModelSources from "@/components/library/ModelSources";
+import ReadError from "@/components/ReadError";
 
 export default function ModelsPage() {
   const { t } = useI18n();
@@ -22,7 +23,7 @@ export default function ModelsPage() {
   const models = useQuery(fetchModels);
   const cache = useQuery(fetchCache);
   const images = useQuery(fetchImages);
-  const sources = useQuery(fetchModelSources);
+  const sources = useQuery(fetchModelSources); // silent-read: only counts the sources tab; that tab reads it again and shows a failure
   const [downloadOpen, setDownloadOpen] = useState(false);
   const [addTick, setAddTick] = useState(0);
 
@@ -48,14 +49,21 @@ export default function ModelsPage() {
   return (
     <LibraryKindPage
       title={t("models.heading")}
-      description={t("library.onDisk", {
-        total: formatSize(modelBytes + imageBytes + cacheBytes),
-        cache: formatSize(cacheBytes),
-      })}
+      // A total over reads that failed is a smaller number than the truth.
+      description={
+        models.error || images.error || cache.error
+          ? undefined
+          : t("library.onDisk", {
+              total: formatSize(modelBytes + imageBytes + cacheBytes),
+              cache: formatSize(cacheBytes),
+            })
+      }
       action={{ label: t("models.downloadModel"), icon: Download, onClick: () => setDownloadOpen(true) }}
       sourcesAction={{ label: t("models.addSource"), icon: Plus, onClick: () => setAddTick((n) => n + 1) }}
       sourcesCount={sources.data?.length}
       catalogue={
+        <>
+        <ReadError what={t("readErrors.images")} error={images.error} onRetry={images.refetch} />
         <ModelsTab
           models={models}
           cache={cache}
@@ -63,6 +71,7 @@ export default function ModelsPage() {
           downloadOpen={downloadOpen}
           onDownloadOpenChange={setDownloadOpen}
         />
+        </>
       }
       sources={<ModelSources addTick={addTick} />}
     />

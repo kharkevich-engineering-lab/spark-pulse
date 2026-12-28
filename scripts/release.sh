@@ -83,8 +83,8 @@ for binary in "${AGENT_BIN}"/spark-pulse-agent-*; do
   echo "  $(basename "$binary")  $(du -h "$binary" | cut -f1)"
 done
 
-# The glibc helper (#247) is listed, never required: a release without one still
-# builds. The signing it will need and the guard that requires it are #300.
+# The helpers are listed here; the release workflow stops before this script
+# when one is missing, and `check-wheel.py --require-agents` checks the wheel.
 for binary in "${AGENT_BIN}"/spark-pulse-helper-*; do
   [[ -f "$binary" ]] || continue
   [[ "$binary" == *.version || "$binary" == *.sig || "$binary" == *.cert ]] && continue

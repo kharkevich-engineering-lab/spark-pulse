@@ -47,7 +47,7 @@ export function nodeHealthFrame(payload: unknown): string | null {
 
 function useHealthRead(id: string) {
   const read = useCallback(() => fetchNodeHealth(id), [id]);
-  const { data, loading, refetch } = useQuery<NodeHealth>(read);
+  const { data, loading, refetch } = useQuery<NodeHealth>(read); // silent-read: no chip is the unknown state: the page shows its own reads' failures
   const onChange = useCallback(
     (nodeId: string | null) => {
       if (nodeId === null || nodeId === id) void refetch();

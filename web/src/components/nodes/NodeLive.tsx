@@ -15,6 +15,7 @@ import { killGpuProcess } from "@/lib/api";
 import { cn, formatSize } from "@/lib/utils";
 import { formatMb, type MemoryLayout } from "@/lib/memoryLayout";
 import { AlertModal, ConfirmModal, IconButton, InfoTip, NodeState, READING, Section, Spinner, Stat, StatStrip, Table, Tabs, THead, Th, Tr, Td } from "@/ui";
+import TidyMemory from "@/components/TidyMemory";
 import { HealthHistoryChart } from "@/components/HealthHistoryChart";
 import { reasonText } from "@/components/nodes/NodePressure";
 import { MemoryBar } from "@/components/overview/NodeCard";
@@ -228,6 +229,7 @@ export function NodeStatStrip({
               })}
             </p>
             {shape.fragmented && <p className="text-[12px] text-warn">{t("nodesPage.memoryShapeFragmented")}</p>}
+            <TidyMemory node={node} />
           </Stat>
         )}
         {/* After the GPU and memory, which are what a run lives on. Unknown (the
@@ -248,13 +250,16 @@ export function NodeStatStrip({
           </Stat>
         )}
         <Stat label={t("nodesPage.agent")}>
-          <p className={cn("text-[13px]", node.agent?.current === false && "text-warn")}>
-            {node.agent?.version
-              ? `${t("nodes.agentVersion", { version: node.agent.version })} · ${
-                  node.agent.current === false ? t("nodes.agentStale") : t("fleet.agentCurrent")
-                }`
-              : t("nodes.noAgent")}
-          </p>
+          {node.agent?.version ? (
+            <>
+              <p className={READING}>{node.agent.version}</p>
+              <p className={cn("text-[12px]", node.agent.current === false ? "text-warn" : "text-muted")}>
+                {node.agent.current === false ? t("nodes.agentStale") : t("fleet.agentCurrent")}
+              </p>
+            </>
+          ) : (
+            <p className="text-[13px]">{t("nodes.noAgent")}</p>
+          )}
           {runtime?.name && (
             <p className="truncate text-[12px] text-muted" data-testid={`node-runtime-${node.id}`}>
               {t("nodes.runtime", { name: runtime.name, version: runtime.version })}
@@ -437,11 +442,11 @@ export function NodeStorage({ stats }: { stats: NodeStats }) {
   if (!stats.reachable) return null;
   return (
     <Section title={t("nodesPage.hostAndDisk")}>
-      {stats.cpu.total <= 0 && stats.disk.length === 0 ? (
+      {(stats.cpu?.total ?? 0) <= 0 && stats.disk.length === 0 ? (
         <p className="text-[12.5px] text-muted">{t("nodesPage.noStorage")}</p>
       ) : (
         <div className="space-y-3">
-          {stats.cpu.total > 0 && (
+          {stats.cpu && stats.cpu.total > 0 && (
             <Labelled
               label={t("monitoring.ram")}
               value={`${formatMb(stats.cpu.used)} / ${formatMb(stats.cpu.total)}`}

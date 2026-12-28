@@ -140,12 +140,13 @@ class TestAWeightsOnlyOverflowIsRefused:
             r.text for r in answers
         ]
         plan, preflight, create = (r.json()["detail"] for r in answers)
-        # One sentence in all three; the create carries the figures apart too,
-        # for the dialog that offers "Deploy anyway".
-        assert plan == preflight == create["message"]
-        assert "will not fit here by memory" in plan
-        assert "62 GB" in plan and "18 GB" in plan
-        assert "skip_memory_fit" in plan
+        # One sentence in all three; the plan and the create carry the figures
+        # apart too, for the page and its "Deploy anyway".
+        assert plan == create
+        assert plan["message"] == preflight
+        assert "will not fit here by memory" in preflight
+        assert "62 GB" in preflight and "18 GB" in preflight
+        assert "skip_memory_fit" in preflight
         assert "62 GB" in create["memory_fit"]["reason"]
         assert "skip_memory_fit" not in create["memory_fit"]["reason"]
 

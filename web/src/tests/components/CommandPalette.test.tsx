@@ -1,7 +1,7 @@
-/** ⌘K: a way into a recipe's drawer, a run, a node or a page.
+/** ⌘K: a way into a recipe's page, a run, a node or a page.
  *
- * It must never deploy by itself — a deploy item navigates to the drawer,
- * where the options and the pre-flight are — and each of its three sources
+ * It must never deploy by itself — a deploy item navigates to the recipe's
+ * page, where the options and the pre-flight are — and each of its three sources
  * may fail without taking the others with it.
  */
 
@@ -53,11 +53,18 @@ describe("buildItems and matches", () => {
     const items = buildItems(t, RECIPES, RUNS, NODES);
     const deploy = items.filter((i) => i.group === "deploy");
     expect(deploy.map((i) => i.label)).toEqual(["Qwen3.8-27B", "Bonsai-2-27B"]);
-    expect(deploy[0].href).toBe("/recipes?recipe=bundled%2Fqwen");
+    // The recipe's page: the slash in the id stays one.
+    expect(deploy[0].href).toBe("/recipes/bundled/qwen");
     expect(deploy[1].hint).toBe("llama-cpp · prism/bonsai");
     expect(items.filter((i) => i.group === "runs").map((i) => i.label)).toEqual(["live run", "old run"]);
     expect(items.find((i) => i.group === "nodes")?.hint).toBe("10.0.0.2");
     expect(items.some((i) => i.id === "page:/settings")).toBe(true);
+  });
+
+  it("escapes what is not safe in a recipe's id, as the page's address does", () => {
+    const odd = { ...RECIPES[0], id: "custom/my recipe#1" } as RecipeSummary;
+    const [item] = buildItems(t, [odd], [], []);
+    expect(item.href).toBe("/recipes/custom/my%20recipe%231");
   });
 
   it("matches every word, anywhere in the label or the hint", () => {
@@ -87,7 +94,7 @@ describe("CommandPalette", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("opens from a button, filters, and Enter goes to the recipe's drawer", async () => {
+  it("opens from a button, filters, and Enter goes to the recipe's page", async () => {
     show();
     act(() => openCommandPalette());
     const input = await screen.findByRole("combobox");
@@ -96,7 +103,7 @@ describe("CommandPalette", () => {
     expect(screen.queryByText("Qwen3.8-27B")).toBeNull();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByTestId("where")).toHaveTextContent("/recipes?recipe=oci-bonsai");
+    expect(screen.getByTestId("where")).toHaveTextContent("/recipes/oci-bonsai");
   });
 
   it("moves the selection with the arrows and opens a run with a click", async () => {
@@ -154,6 +161,27 @@ describe("CommandPalette", () => {
     act(() => openCommandPalette());
     expect(await screen.findByText("Settings")).toBeInTheDocument();
     expect(screen.queryByText("Qwen3.8-27B")).toBeNull();
+  });
+
+  it("says which sources could not be read, and asks again on Retry", async () => {
+    vi.mocked(fetchRecipes).mockClear();
+    vi.mocked(fetchRecipes).mockRejectedValueOnce(new Error("recipes down"));
+    vi.mocked(fetchDeployments).mockResolvedValue(RUNS);
+    vi.mocked(fetchNodes).mockResolvedValue(NODES);
+    show();
+    act(() => openCommandPalette());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the recipes: recipes down");
+    expect(screen.getByText("live run")).toBeInTheDocument();
+    // One read per opening: a second one would take the error away unasked.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(fetchRecipes).toHaveBeenCalledTimes(1);
+
+    vi.mocked(fetchRecipes).mockResolvedValue(RECIPES);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Qwen3.8-27B")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("caps each group at six until the query narrows it", async () => {

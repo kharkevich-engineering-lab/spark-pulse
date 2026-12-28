@@ -10,16 +10,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { fetchEngines, fetchSettings, refreshEngines, updateSettings } from "@/lib/api";
+import { fetchEngines, fetchNodes, fetchSettings, refreshEngines, updateSettings } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import ReadError from "@/components/ReadError";
 import { Button, ErrorLine, IconButton, Input, Select, Spinner } from "@/ui";
 import SettingsSection, { SettingRow } from "@/components/SettingsSection";
+import { someMachineUses } from "@/lib/settingsModel";
+import RegistryHost from "./RegistryHost";
 import SourcesSaveBar from "./SourcesSaveBar";
 
 interface EngineSourcesForm {
   default_engine: string;
   engine_indexes: string[];
   engine_index_cache_ttl_seconds: number;
+  /** `image_registry.host`; empty is the default. */
+  registry_host: string;
 }
 
 const message = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
@@ -31,8 +36,9 @@ export interface EngineSourcesProps {
 
 export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
   const { t } = useI18n();
-  const { data: registry, refetch: refetchEngines } = useQuery(fetchEngines);
-  const { data: settings, refetch: refetchSettings } = useQuery(fetchSettings);
+  const { data: registry, error: registryError, refetch: refetchEngines } = useQuery(fetchEngines);
+  const { data: nodes } = useQuery(fetchNodes); // silent-read: the sources are the same without the fleet beside them
+  const { data: settings, error: settingsError, refetch: refetchSettings } = useQuery(fetchSettings);
 
   const saved = useMemo<EngineSourcesForm | null>(
     () =>
@@ -41,6 +47,7 @@ export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
             default_engine: settings.default_engine ?? "",
             engine_indexes: settings.engine_indexes ?? [],
             engine_index_cache_ttl_seconds: settings.engine_index_cache_ttl_seconds ?? 3600,
+            registry_host: settings.image_registry?.host ?? "",
           }
         : null,
     [settings],
@@ -108,7 +115,9 @@ export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
     setSaving(true);
     setSaveError(null);
     try {
-      await updateSettings(trimmed(draft));
+      const { registry_host, ...engines } = trimmed(draft);
+      // The registry moves when its host is written, so it is sent only when it changed.
+      await updateSettings(registry_host === saved?.registry_host ? engines : { ...engines, image_registry: { host: registry_host } });
       // The draft is dropped once the saved values are back, not before:
       // until then the form would read the old ones and look unsaved.
       const fresh = await Promise.all([refetchSettings(), refetchEngines()]);
@@ -122,6 +131,9 @@ export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
     }
   };
 
+  if (!form && settingsError) {
+    return <ReadError what={t("readErrors.settings")} error={settingsError} onRetry={refetchSettings} />;
+  }
   if (!form) {
     return (
       <div className="flex justify-center py-16">
@@ -137,6 +149,7 @@ export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
 
   return (
     <div data-testid="engine-sources">
+      <ReadError what={t("readErrors.engines")} error={registryError} onRetry={refetchEngines} />
       <SettingsSection
         first
         title={t("engines.indexes")}
@@ -168,16 +181,14 @@ export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
                     }
                   />
                   <IconButton
-                    size="sm"
                     icon={X}
                     label={t("engines.removeIndex", { n: i + 1 })}
                     disabled={indexesFromEnv}
                     onClick={() => edit({ engine_indexes: form.engine_indexes.filter((_, idx) => idx !== i) })}
-                    className="border-transparent text-muted hover:border-line hover:text-bad"
                   />
                 </div>
                 {status && (
-                  <p className="text-[13px] text-muted">
+                  <div className="text-[13px] text-muted">
                     {status.fetched_at
                       ? t("settingsPage.indexFetched", {
                           count: status.engines,
@@ -185,7 +196,7 @@ export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
                         })
                       : t("settingsPage.indexNeverFetched")}
                     {status.error && <ErrorLine>{status.error}</ErrorLine>}
-                  </p>
+                  </div>
                 )}
               </div>
             );
@@ -208,8 +219,7 @@ export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
             engineNames.length > 0 ? (
               <Select
                 {...control}
-                className="font-mono text-sm"
-                value={form.default_engine}
+                                value={form.default_engine}
                 onChange={(e) => edit({ default_engine: e.target.value })}
               >
                 {engineNames.map((name) => (
@@ -232,22 +242,31 @@ export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
 
         <SettingRow label={t("engines.indexTtl")} hint={t("settingsPage.indexTtlHint")}>
           {(control) => (
-            <div className="flex items-center gap-2">
-              <div className="w-28 shrink-0">
+            <div className="relative">
                 <Input
                   {...control}
                   mono
+                  className="no-spin !pr-20"
                   type="number"
                   min="0"
                   value={form.engine_index_cache_ttl_seconds}
                   onChange={(e) => edit({ engine_index_cache_ttl_seconds: parseInt(e.target.value) || 0 })}
                 />
-              </div>
-              <span className="shrink-0 text-[14px] text-muted">{t("common.seconds")}</span>
+              <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-[13px] text-muted">{t("common.seconds")}</span>
             </div>
           )}
         </SettingRow>
       </SettingsSection>
+
+      {someMachineUses("linux", settings?.environment?.machines) && (
+        <RegistryHost
+          host={form.registry_host}
+          onChange={(registry_host) => edit({ registry_host })}
+          nodes={nodes}
+          report={settings?.environment?.image_registry}
+          fixedBy={settings?.env_fixed?.["image_registry.host"]}
+        />
+      )}
 
       <SourcesSaveBar
         dirty={dirty}

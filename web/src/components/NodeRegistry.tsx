@@ -44,6 +44,7 @@ import {
   removeNode,
 } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import ReadError from "@/components/ReadError";
 import type { NodeHealthFeed } from "@/hooks/useNodeHealth";
 import {
   Button,
@@ -1127,7 +1128,7 @@ export default function NodeRegistry({
         </div>
       )}
 
-      <ErrorLine>{error}</ErrorLine>
+      <ReadError what={t("readErrors.nodes")} error={error} onRetry={refetch} />
       {findingsError && (
         <ErrorLine>{t("readErrors.failed", { what: t("readErrors.findings"), error: findingsError })}</ErrorLine>
       )}
@@ -1137,8 +1138,8 @@ export default function NodeRegistry({
 
       <Section
         flush
-        title={t("nodes.heading")}
-        meta={nodes ? String(listed.length) : undefined}
+        title={controlled ? undefined : t("nodes.heading")}
+        meta={!controlled && nodes ? String(listed.length) : undefined}
         actions={
           !controlled && (
             <>

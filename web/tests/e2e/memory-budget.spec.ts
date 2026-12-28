@@ -8,7 +8,7 @@
  */
 
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { escapeRegExp, expectNoCrash, gotoPage, listDeployments, purgeDeployments } from "./helpers";
+import { expectNoCrash, listDeployments, openMoreOptions, openRecipe, purgeDeployments } from "./helpers";
 
 const RECIPE_ID = "bundled/qwen2.5-0.5b-instruct";
 const RECIPE_NAME = "Qwen2.5-0.5B-Instruct";
@@ -41,14 +41,17 @@ test("a run that does not fit beside another is blocked, and the fit is offered"
   });
   expect(created.ok(), "the first run fits on an empty node").toBeTruthy();
 
-  await gotoPage(page, "/recipes");
-  await page.getByRole("button", { name: new RegExp(escapeRegExp(RECIPE_NAME)) }).first().click();
-  await expect(page.getByRole("heading", { name: RECIPE_NAME, exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Deploy options" }).click();
+  await openRecipe(page, RECIPE_ID, RECIPE_NAME);
+  await openMoreOptions(page);
+  // Beside the holder: automatic would go to the node with room, so pick this one.
+  await page
+    .getByTestId("deploy-node-row")
+    .filter({ hasText: "control node" })
+    .getByRole("checkbox")
+    .check();
 
   const field = page.getByLabel("GPU memory");
   await field.fill("0.5");
-  await page.getByRole("button", { name: "Preview" }).click();
 
   const line = page.getByTestId("deploy-memory-budget");
   await expect(line).toContainText(`${HOLDER} (0.80)`);
@@ -61,7 +64,6 @@ test("a run that does not fit beside another is blocked, and the fit is offered"
 
   await page.getByTestId("deploy-memory-apply").click();
   await expect(field).toHaveValue(/^0\.\d\d$/);
-  await page.getByRole("button", { name: "Preview" }).click();
 
   await expect(page.getByTestId("preflight-verdict")).not.toHaveText("Blocked");
   await expect(page.getByTestId("deploy-memory-apply")).toHaveCount(0);

@@ -29,7 +29,7 @@ STALL_EVENT_MS_MIN = 100
 STALL_EVENT_MS_MAX = 60_000
 
 #: ``memory.guard``: what a node's agent does when memory runs short.
-MEMORY_GUARD_MODES = ("off", "warn")
+MEMORY_GUARD_MODES = ("off", "warn", "stop")
 MEMORY_GUARD_DEFAULT = "warn"
 
 #: The health sweep's interval (#271): seconds, 0 is off. A sweep is one probe
@@ -637,6 +637,16 @@ class _Config:
         self._data["model_sources"] = value
 
     @property
+    def log_level(self) -> str:
+        """How much the process writes to its log: debug, info, warning or
+        error. ``SPARK_PULSE_LOG_LEVEL`` wins over the settings file."""
+        return str(
+            os.environ.get("SPARK_PULSE_LOG_LEVEL")
+            or self._data.get("log_level")
+            or "info"
+        ).lower()
+
+    @property
     def mcp_enabled(self) -> bool:
         return (
             os.environ.get(
@@ -940,6 +950,11 @@ class _Config:
     def memory_compact_before_launch(self) -> bool:
         """Drop caches and compact memory on each node before a run starts."""
         return bool(self._data.get("memory", {}).get("compact_before_launch", False))
+
+    @property
+    def memory_compact_beside_runs(self) -> bool:
+        """Tidy a node another run is on when its memory has no unbroken block."""
+        return bool(self._data.get("memory", {}).get("compact_beside_runs", False))
 
     @property
     def memory_check_before_launch(self) -> bool:

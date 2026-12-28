@@ -20,9 +20,10 @@
 
 import { AlertTriangle, CheckCircle2, Info, XCircle } from "lucide-react";
 import { useI18n, type Translator } from "@/lib/i18n";
-import type { PreflightCheck, PreflightReport, PreflightVerdict } from "@/lib/types";
+import type { ClusterNode, MemoryTidy, PreflightCheck, PreflightReport, PreflightVerdict } from "@/lib/types";
 import { formatSize } from "@/lib/utils";
 import { Button } from "@/ui";
+import TidyMemory, { TidyResult } from "@/components/TidyMemory";
 
 /** How each verdict reads, and the tone it is shown in.
  *
@@ -112,19 +113,45 @@ export function vramFits(report: PreflightReport): VramFit[] {
       const min = num(c.detail?.min_fraction);
       const max = num(c.detail?.max_fraction);
       const context = num(c.detail?.max_model_len_fit);
+      // More than the node has left holds nothing: there is no range to name
+      // and no fraction to offer, only a shorter context.
+      const holds = min !== null && (max === null || min <= max);
       if (min === null && context === null) return [];
       return [
         {
           key: `${c.node_id}-${c.id}`,
           node: c.node,
           // Rounded up: a fraction a hair under the minimum is not enough.
-          min: min === null ? null : (Math.ceil(min * 100) / 100).toFixed(2),
+          min: !holds ? null : (Math.ceil(min * 100) / 100).toFixed(2),
           max: max === null ? null : (Math.floor(max * 100) / 100).toFixed(2),
           context,
           current: num(c.detail?.fraction),
         },
       ];
     });
+}
+
+/** The parallelism a refused split offers instead, when there is one. */
+export function splitShape(
+  check: PreflightReport["checks"][number],
+): { tensor_parallel: number; pipeline_parallel: number } | null {
+  const tp = num(check.detail?.suggest_tensor_parallel);
+  const pp = num(check.detail?.suggest_pipeline_parallel);
+  return check.id === "split" && tp !== null && pp !== null
+    ? { tensor_parallel: tp, pipeline_parallel: pp }
+    : null;
+}
+
+/** Nodes with the same answer share one line. */
+export function groupFits(fits: VramFit[]): { fit: VramFit; nodes: string[] }[] {
+  const groups = new Map<string, { fit: VramFit; nodes: string[] }>();
+  for (const fit of fits) {
+    const same = [fit.min, fit.max, fit.context, fit.current].join("|");
+    const group = groups.get(same);
+    if (group) group.nodes.push(fit.node);
+    else groups.set(same, { fit, nodes: [fit.node] });
+  }
+  return [...groups.values()];
 }
 
 const STATUS_ICON = {
@@ -142,10 +169,25 @@ const STATUS_TONE = {
 export default function PreflightPanel({
   report,
   onUseFraction,
+  onUseShape,
+  nodes,
+  onTidied,
+  tidyResults,
+  onTidyResult,
 }: {
   report: PreflightReport;
+  /** The nodes the report names, to offer Tidy memory beside the memory-shape warning. */
+  nodes?: ClusterNode[];
+  /** Asks the pre-flight again once a node's memory was tidied. */
+  onTidied?: () => void;
   /** Puts a fraction in the deploy dialog's GPU memory field. */
   onUseFraction?: (fraction: string) => void;
+  /** Sets the parallelism the "Model split" check offers for these nodes. */
+  onUseShape?: (shape: { tensor_parallel: number; pipeline_parallel: number }) => void;
+  /** What each node's tidy answered (by node id), kept by the parent so the
+   *  line survives the pre-flight being asked again. */
+  tidyResults?: Record<string, MemoryTidy>;
+  onTidyResult?: (answer: MemoryTidy) => void;
 }) {
   const i18n = useI18n();
   const { t, plural } = i18n;
@@ -182,12 +224,20 @@ export default function PreflightPanel({
         </p>
       )}
 
-      {fits.map((fit) => (
+      {Object.values(tidyResults ?? {}).map((answer) => (
+        <div key={answer.node_id} className="flex flex-wrap gap-x-2" data-testid="preflight-tidy-result">
+          <span className="font-mono text-[12.5px] text-muted">{answer.node}</span>
+          <TidyResult answer={answer} />
+        </div>
+      ))}
+
+      {groupFits(fits).map(({ fit, nodes: names }) => (
         <p
           key={fit.key}
           className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted"
           data-testid="preflight-vram-fit"
         >
+          {report.nodes.length > 1 && <span className="font-mono">{names.join(", ")}</span>}
           {fit.min !== null && fit.max !== null && (
             <span>{t("preflight.fitRange", { min: fit.min, max: fit.max })}</span>
           )}
@@ -236,6 +286,22 @@ export default function PreflightPanel({
                       <span>{check.remedy}</span>
                     </p>
                   )}
+                  {onUseShape && splitShape(check) && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      data-testid="preflight-use-shape"
+                      onClick={() => onUseShape(splitShape(check)!)}
+                    >
+                      {t("preflight.useShape", {
+                        tp: splitShape(check)!.tensor_parallel,
+                        pp: splitShape(check)!.pipeline_parallel,
+                      })}
+                    </Button>
+                  )}
+                  {check.id === "memory_shape" && check.status === "warn" && (
+                    <TidyNode nodes={nodes} id={check.node_id} onTidied={onTidied} onResult={onTidyResult} />
+                  )}
                 </div>
               </li>
             );
@@ -244,4 +310,19 @@ export default function PreflightPanel({
       )}
     </div>
   );
+}
+
+function TidyNode({
+  nodes,
+  id,
+  onTidied,
+  onResult,
+}: {
+  nodes?: ClusterNode[];
+  id: string;
+  onTidied?: () => void;
+  onResult?: (answer: MemoryTidy) => void;
+}) {
+  const node = nodes?.find((n) => n.id === id);
+  return node ? <TidyMemory node={node} onTidied={onTidied} onResult={onResult} showResult={false} /> : null;
 }

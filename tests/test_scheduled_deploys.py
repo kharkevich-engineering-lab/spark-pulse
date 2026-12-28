@@ -1107,3 +1107,27 @@ class TestAMemoryRefusalIsSeenWhenTheScheduleIsMade:
         )
         scheduled_deploys._deploy(entry)
         assert asked["skip_memory_fit"] is False
+
+
+class TestTheNodeIsChosenBeforeTheDownloadStarts:
+    def test_the_schedule_keeps_the_node_the_download_goes_to(
+        self, client, monkeypatch
+    ):
+        """Nothing moves a scheduled run between the schedule and the deploy."""
+        client.post("/api/deployments", json={"recipe_id": RECIPE, "name": "occupant"})
+        started: list = []
+        monkeypatch.setattr(
+            tools.models,
+            "start_download",
+            lambda model, **kw: started.append(kw) or {"id": "j", "model": model},
+        )
+
+        entry = client.post(
+            "/api/scheduled-deploys", json={"recipe_id": RECIPE, "model": ABSENT}
+        ).json()
+
+        peer = next(
+            n.address for n in tools.node_registry.list_nodes() if n.label == "spark-02"
+        )
+        assert entry["request"]["nodes"] == [peer]
+        assert entry["request"]["placement"]["labels"] == ["spark-02"]

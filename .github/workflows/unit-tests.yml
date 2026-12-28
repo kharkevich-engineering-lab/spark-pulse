@@ -28,7 +28,7 @@ jobs:
       topology: ${{ steps.areas.outputs.topology }}
       site: ${{ steps.areas.outputs.site }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
       - id: areas
@@ -44,22 +44,23 @@ jobs:
     needs: changes
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       pull-requests: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry
@@ -134,6 +135,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 50
     permissions:
       contents: read
     services:
@@ -164,9 +166,9 @@ jobs:
       SPARK_PULSE_SIM_ALLOW_DATABASE: "1"
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
       # tests/test_helper_unit.py builds the helper to compare its registry with
@@ -237,16 +239,17 @@ jobs:
     needs: changes
     if: needs.changes.outputs.ui == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
           cache: "npm"
@@ -279,6 +282,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: write
@@ -313,17 +317,17 @@ jobs:
           --health-retries 12
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
           cache: "npm"
           cache-dependency-path: web/package-lock.json
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
       - name: Install dependencies
@@ -337,7 +341,7 @@ jobs:
         working-directory: web
         run: npm run build
       - name: Cache Playwright browsers
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
@@ -413,13 +417,13 @@ jobs:
         run: |
           run_profile() {
             profile=$1 port=$2 spec=$3 fleet=${4:-}
-            home=/tmp/$profile-home
+            home=/tmp/$profile-$port-home
             mkdir -p "$home"
             (cd .. && HOME=$home SIMULATION_MODE=1 SPARK_PULSE_SIM_PROFILE=$profile \
               SPARK_PULSE_SIM_FLEET=$fleet SPARK_PULSE_SIM_TIME_SCALE=0.05 \
               SPARK_PULSE_DATABASE_URL=sqlite:///$home/spark-pulse.db \
               uvicorn spark_pulse.app:app --host 127.0.0.1 --port "$port" --workers 1 \
-              > "/tmp/backend-$profile.log" 2>&1 &)
+              > "/tmp/backend-$profile-$port.log" 2>&1 &)
             healthy=no
             for i in $(seq 1 30); do
               if curl -sf "http://127.0.0.1:$port/health" >/dev/null; then healthy=yes; break; fi
@@ -427,7 +431,7 @@ jobs:
             done
             if [ "$healthy" != yes ]; then
               echo "::error::the $profile backend never became healthy"
-              cat "/tmp/backend-$profile.log"
+              cat "/tmp/backend-$profile-$port.log"
               return 1
             fi
             # E2E_SIM_PROFILE makes the spec fail, not skip, on a backend that
@@ -448,12 +452,14 @@ jobs:
           run_profile spark-without-helper 8179 helper-absent.spec.ts
           # A Spark and a Mac (#522): the fleet names the Mac's profile itself.
           run_profile spark 8180 mac-node.spec.ts mixed-mac
+          # Four Sparks: a run over three nodes, and the shape it needs.
+          run_profile spark 8181 four-nodes.spec.ts four-sparks
       - name: Backend log
         if: failure()
         run: |
           cat /tmp/backend.log
           cat /tmp/backend-control-only.log 2>/dev/null || true
-          cat /tmp/backend-spark-with-helper.log /tmp/backend-spark-without-helper.log /tmp/backend-spark.log 2>/dev/null || true
+          cat /tmp/backend-spark-*.log 2>/dev/null || true
       # A flake passes the job, so this runs on success too: the traces
       # Playwright keeps on a first retry are the only record of why it flaked.
       - name: Upload the Playwright report and traces
@@ -471,17 +477,18 @@ jobs:
     needs: changes
     if: needs.changes.outputs.agent == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry
@@ -528,13 +535,14 @@ jobs:
           - target: x86_64-unknown-linux-musl
             runs-on: ubuntu-latest
     runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Cache the agent build
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .agent-build-cache
           key: agent-release-${{ matrix.target }}-${{ hashFiles('agent/Cargo.lock') }}
@@ -556,7 +564,7 @@ jobs:
             x86_64-*) file "$binary" | grep -q "x86-64" ;;
           esac
       - name: Upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: spark-pulse-agent-${{ matrix.target }}
           path: spark_pulse/agent/bin/spark-pulse-agent-${{ matrix.target }}
@@ -571,18 +579,19 @@ jobs:
     needs: changes
     if: needs.changes.outputs.agent == 'true' || needs.changes.outputs.helper == 'true'
     runs-on: macos-15
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-darwin
           components: clippy
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry
@@ -616,7 +625,7 @@ jobs:
       - name: Build
         run: TARGET=aarch64-apple-darwin ./scripts/build-agent.sh
       - name: Upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: spark-pulse-agent-aarch64-apple-darwin
           path: spark_pulse/agent/bin/spark-pulse-agent-aarch64-apple-darwin
@@ -629,15 +638,16 @@ jobs:
     needs: changes
     if: needs.changes.outputs.helper == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install protoc
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
       - name: Install Rust (pinned nightly, for the BPF programs only)
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: nightly-2026-12-07
           components: rust-src
@@ -660,7 +670,7 @@ jobs:
       - name: Build the BPF object
         run: ./scripts/build-helper-ebpf.sh
       - name: Upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: helper-ebpf-object
           path: helper/ebpf/prebuilt/*.bpf.o
@@ -674,19 +684,20 @@ jobs:
     needs: [changes, helper-ebpf]
     if: needs.changes.outputs.helper == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install protoc
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.100.1
       - name: Fetch the BPF object
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: helper-ebpf-object
           path: helper/ebpf/prebuilt
@@ -705,13 +716,14 @@ jobs:
     needs: changes
     if: needs.changes.outputs.agent == 'true' || needs.changes.outputs.helper == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install cargo-deny
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-deny@0.20.2
       - name: Check the agent
@@ -724,20 +736,21 @@ jobs:
     needs: [changes, helper-ebpf]
     if: needs.changes.outputs.helper == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Fetch the BPF object
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: helper-ebpf-object
           path: helper/ebpf/prebuilt
       - name: Install protoc
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.100.1  # the same version scripts/build-helper.sh pins
           components: rustfmt, clippy
@@ -767,19 +780,20 @@ jobs:
     if: needs.changes.outputs.helper == 'true'
     # A runner VM, not a container: systemd-run needs systemd as PID 1.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install protoc
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.100.1
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
       - name: Install spark-pulse
@@ -802,18 +816,19 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             runs-on: ubuntu-latest
     runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Fetch the BPF object
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: helper-ebpf-object
           path: helper/ebpf/prebuilt
       - name: Cache the helper build
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .helper-build-cache
           key: helper-release-${{ matrix.target }}-${{ hashFiles('helper/Cargo.lock') }}
@@ -829,7 +844,7 @@ jobs:
           "$binary" --version
           ./scripts/check-helper-binary.sh "$binary"
       - name: Upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: spark-pulse-helper-${{ matrix.target }}
           path: |
@@ -840,22 +855,23 @@ jobs:
   pre-commit:
     name: Run pre-commit
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
           cache: "npm"
           cache-dependency-path: web/package-lock.json
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
 
@@ -917,15 +933,15 @@ jobs:
       SPARK_PULSE_SIM_ALLOW_DATABASE: "1"
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry
@@ -970,11 +986,11 @@ jobs:
     steps:
       # Full history: "last updated" dates come from git.
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: site/package.json
           cache: "npm"
@@ -1030,7 +1046,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           sparse-checkout: scripts/ci-changes.py
       - run: python3 scripts/ci-changes.py result

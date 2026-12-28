@@ -987,8 +987,8 @@ def _explain_outdated(
             "reads, so most of this report is unknown",
             channel="agent",
             verdict=FIXABLE,
-            remedy=f"update the agent on {name} (Update agent on the node page, or "
-            f"POST /api/nodes/{node_id}/update); it keeps its identity",
+            remedy=f"update the agent on {name} (Update agent on the node's "
+            "page); it keeps its identity",
         ),
     )
 
@@ -4172,24 +4172,31 @@ async def _ssh_write_sudoers(step: _SshStep, finding: Finding) -> Repair:
     install = InstallReport(host="", username=step.caps.user)
     try:
         await install_sudoers_dropins(
-            step.session, step.runner, step.caps, step.paths, install
+            step.session,
+            step.runner,
+            step.caps,
+            step.paths,
+            install,
+            kinds=finding.dropins or None,
         )
     except (BootstrapError, bundle.MissingAgentBinary) as exc:
         return Repair(
             finding.check, "write the sudoers drop-ins", False, str(exc)[:300]
         )
-    if install.concessions:
+    # A drop-in this sudo cannot take is said, not failed: the repair wrote the rest.
+    failed = [c for c in install.concessions if c.capability != "sudoers-unsupported"]
+    if failed:
         return Repair(
             finding.check,
             "write the sudoers drop-ins",
             False,
-            "; ".join(c.detail for c in install.concessions)[:300],
+            "; ".join(c.detail for c in failed)[:300],
         )
     return Repair(
         finding.check,
         "write the sudoers drop-ins",
         True,
-        "the three sudoers drop-ins are written again",
+        "the sudoers drop-ins are written again",
     )
 
 

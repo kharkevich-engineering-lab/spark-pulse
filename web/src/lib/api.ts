@@ -1,4 +1,4 @@
-import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, BenchmarkComparison, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy, GpuClockLimit, SettingTrial, TrialRun } from "@/lib/types";
+import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, BenchmarkComparison, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, MemoryTidy, Placement, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy, GpuClockLimit, SettingTrial, TrialRun } from "@/lib/types";
 
 import type { DeploymentEventPage } from "@/lib/operations";
 
@@ -40,6 +40,36 @@ function detailMessage(payload: unknown): string | null {
   return null;
 }
 
+/** A failure in words for a person: the server's own sentence without the
+ *  status code, and a memory refusal without the API's field name. */
+export function failureText(error: unknown): string | null {
+  if (!(error instanceof ApiError)) return error instanceof Error ? error.message : null;
+  return memoryRefusal(error) ?? detailMessage(error.payload) ?? error.message;
+}
+
+/** Why no node has room for a run, or null for any other failure. */
+export function memoryRefusal(error: unknown): string | null {
+  if (!(error instanceof ApiError) || error.status !== 400) return null;
+  const detail = (error.payload as { detail?: { memory_fit?: { reason?: unknown } } } | null)?.detail;
+  const reason = typeof detail === "object" ? detail?.memory_fit?.reason : null;
+  return typeof reason === "string" && reason ? reason : null;
+}
+
+/** One id as a single path segment. `.` and `..` name no resource and would be
+ *  resolved away by the browser, so they are refused. */
+function seg(id: string | number): string {
+  const text = String(id);
+  if (text === "" || text === "." || text === "..") throw new Error(`not a valid id: "${text}"`);
+  return encodeURIComponent(text);
+}
+
+/** An id that is a path itself (a recipe id `bundled/qwen`, a model id
+ *  `org/name`): each part is encoded, the `/` between the parts is kept, and a
+ *  `.` or `..` part is refused. */
+function idPath(id: string): string {
+  return id.split("/").map(seg).join("/");
+}
+
 async function json<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json", ...((init?.headers as Record<string, string>) || {}) };
   const res = await fetch(`${API}${path}`, { headers, credentials: "include", ...init });
@@ -64,27 +94,38 @@ async function json<T>(path: string, init?: RequestInit): Promise<T> {
 // ── Recipes ─────────────────────────────────────────────────────────────────
 
 export async function fetchRecipes(signal?: AbortSignal): Promise<RecipeSummary[]> { return json<RecipeSummary[]>("/recipes", { signal }); }
-export async function fetchRecipe(id: string): Promise<RecipeDetail> { return json<RecipeDetail>(`/recipes/${id}`); }
+export async function fetchRecipe(id: string): Promise<RecipeDetail> { return json<RecipeDetail>(`/recipes/${idPath(id)}`); }
 
 // ── Deployments ─────────────────────────────────────────────────────────────
 
 export async function fetchDeployments(signal?: AbortSignal): Promise<Deployment[]> { return json<Deployment[]>("/deployments", { signal }); }
-export async function createDeployment(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; engine?: string; variant?: string; model?: string; extra_args?: string[]; allow_missing_model?: boolean; skip_preflight?: boolean; skip_memory_fit?: boolean }): Promise<Deployment> { return json<Deployment>("/deployments", { method: "POST", body: JSON.stringify(body) }); }
+export async function createDeployment(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; automatic?: boolean; engine?: string; variant?: string; model?: string; extra_args?: string[]; allow_missing_model?: boolean; skip_preflight?: boolean; skip_memory_fit?: boolean }): Promise<Deployment> { return json<Deployment>("/deployments", { method: "POST", body: JSON.stringify(body) }); }
 /** Dry run: resolve engine, image, model and the rendered command without deploying. */
 export async function planDeployment(body: DeployPlanRequest): Promise<DeployPlan> { return json<DeployPlan>("/deployments/plan", { method: "POST", body: JSON.stringify(body) }); }
 /** The same run as Kubernetes manifests (#164): a dry run, nothing applied. */
 export async function planKubernetes(body: KubernetesPlanRequest): Promise<KubernetesPlan> { return json<KubernetesPlan>("/deployments/plan/kubernetes", { method: "POST", body: JSON.stringify(body) }); }
-export async function fetchDeployment(id: string): Promise<Deployment> { return json<Deployment>(`/deployments/${id}`); }
+export async function fetchDeployment(id: string): Promise<Deployment> { return json<Deployment>(`/deployments/${seg(id)}`); }
 
 // ── Pre-flight ──────────────────────────────────────────────────────────────
 
 /** Check every node the deployment would touch. Takes the plan's own body. */
+/** Where a run that names no node would go; `{ automatic: false }` when only
+ *  one node could take it. A refusal (it fits nowhere) rejects with each
+ *  node's figure. */
+export async function fetchPlacement(body: DeployPlanRequest): Promise<Placement | { automatic: false }> {
+  return json<Placement | { automatic: false }>("/deployments/placement", { method: "POST", body: JSON.stringify(body) });
+}
+/** Drop the page cache and compact a node's memory, now. Answers what was done
+ *  and by which path; a failure is an answer, a tidy already running is a 409. */
+export async function tidyNodeMemory(nodeId: string): Promise<MemoryTidy> {
+  return json<MemoryTidy>(`/nodes/${seg(nodeId)}/memory/tidy`, { method: "POST" });
+}
 export async function runPreflight(body: DeployPlanRequest): Promise<PreflightReport> { return json<PreflightReport>("/preflight/run", { method: "POST", body: JSON.stringify(body) }); }
 
 /** Stops a live run. One that has already ended is left as it is, so a retry cannot clear its history. */
-export async function stopDeployment(id: string): Promise<void> { await json(`/deployments/${id}`, { method: "DELETE" }); }
+export async function stopDeployment(id: string): Promise<void> { await json(`/deployments/${seg(id)}`, { method: "DELETE" }); }
 /** Clears a run's record, stopping its containers first when it is still live. */
-export async function removeDeployment(id: string): Promise<void> { await json(`/deployments/${id}?remove=true`, { method: "DELETE" }); }
+export async function removeDeployment(id: string): Promise<void> { await json(`/deployments/${seg(id)}?remove=true`, { method: "DELETE" }); }
 
 // ── Deployments waiting on a model download ─────────────────────────────────
 
@@ -95,12 +136,12 @@ export async function fetchScheduledDeploys(activeOnly = false): Promise<Schedul
 /** Start the model download and record this deployment to run when it lands.
  *  Takes the same body as `createDeployment` — the one that just came back
  *  with a missing model — so nothing has to be reassembled. */
-export async function scheduleDeploy(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; engine?: string; variant?: string; model?: string; extra_args?: string[]; skip_memory_fit?: boolean }): Promise<ScheduledDeploy> {
+export async function scheduleDeploy(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; automatic?: boolean; engine?: string; variant?: string; model?: string; extra_args?: string[]; skip_memory_fit?: boolean }): Promise<ScheduledDeploy> {
   return json<ScheduledDeploy>("/scheduled-deploys", { method: "POST", body: JSON.stringify(body) });
 }
 /** Call it off. The download goes too unless `keepDownload` says otherwise. */
 export async function cancelScheduledDeploy(id: string, keepDownload = false): Promise<ScheduledDeploy> {
-  return json<ScheduledDeploy>(`/scheduled-deploys/${id}?cancel_download=${keepDownload ? "false" : "true"}`, { method: "DELETE" });
+  return json<ScheduledDeploy>(`/scheduled-deploys/${seg(id)}?cancel_download=${keepDownload ? "false" : "true"}`, { method: "DELETE" });
 }
 /** GPU use, temperature, power and memory for the last `window` seconds, of
  *  every node or of `nodeId`; with `since`, only the readings newer than that. */
@@ -113,7 +154,7 @@ export async function fetchUsageHistory(window = 3600, nodeId?: string, since?: 
  *  with `since` (unix seconds), only the readings newer than that. */
 export async function fetchNodeSignals(id: string, window = 3600, since?: number): Promise<NodeSignalsWindow> {
   const tail = since === undefined ? "" : `&since=${since}`;
-  return json<NodeSignalsWindow>(`/nodes/${encodeURIComponent(id)}/signals?window=${window}${tail}`);
+  return json<NodeSignalsWindow>(`/nodes/${seg(id)}/signals?window=${window}${tail}`);
 }
 
 /** What the doctor found and did on a node, kept, newest first. `before` is the
@@ -126,12 +167,12 @@ export async function fetchNodeDoctorHistory(
   if (opts.limit !== undefined) params.set("limit", String(opts.limit));
   if (opts.before_seq !== undefined) params.set("before_seq", String(opts.before_seq));
   const query = params.toString();
-  return json<DoctorHistoryWindow>(`/nodes/${encodeURIComponent(id)}/doctor/history${query ? `?${query}` : ""}`);
+  return json<DoctorHistoryWindow>(`/nodes/${seg(id)}/doctor/history${query ? `?${query}` : ""}`);
 }
 
 /** A node's privileged helper, one reading per unit. */
 export async function fetchNodeHelper(id: string): Promise<NodeHelper> {
-  return json<NodeHelper>(`/nodes/${encodeURIComponent(id)}/helper`);
+  return json<NodeHelper>(`/nodes/${seg(id)}/helper`);
 }
 
 /** What a node's host reported, newest first (stored by the control plane).
@@ -146,12 +187,12 @@ export async function fetchNodeEvents(
   if (opts.kind) params.set("kind", opts.kind);
   if (opts.q) params.set("q", opts.q);
   const query = params.toString();
-  return json<NodeEventsWindow>(`/nodes/${encodeURIComponent(id)}/events${query ? `?${query}` : ""}`);
+  return json<NodeEventsWindow>(`/nodes/${seg(id)}/events${query ? `?${query}` : ""}`);
 }
 
 /** The engine's own metrics window for one deployment. Empty with a stated
  *  reason whenever the engine publishes nothing — see `EngineMetricsWindow`. */
-export async function fetchEngineMetrics(id: string): Promise<EngineMetricsWindow> { return json<EngineMetricsWindow>(`/deployments/${id}/metrics`); }
+export async function fetchEngineMetrics(id: string): Promise<EngineMetricsWindow> { return json<EngineMetricsWindow>(`/deployments/${seg(id)}/metrics`); }
 
 /** One run's stored event timeline, newest first.
  *
@@ -168,7 +209,7 @@ export async function fetchDeploymentEvents(
   if (options.limit !== undefined) query.set("limit", String(options.limit));
   if (options.before) query.set("before", options.before);
   const suffix = query.toString() ? `?${query.toString()}` : "";
-  return json<DeploymentEventPage>(`/deployments/${id}/events${suffix}`);
+  return json<DeploymentEventPage>(`/deployments/${seg(id)}/events${suffix}`);
 }
 
 // ── Memory ──────────────────────────────────────────────────────────────────
@@ -178,7 +219,8 @@ export async function killGpuProcess(pid: number, node = ""): Promise<{ killed: 
   // The node is part of the address of a process: the same pid on two Sparks
   // is two different processes, and the endpoint used to be able to reach only
   // one of them.
-  return json(`/memory/processes/${pid}?node=${encodeURIComponent(node)}`, { method: "DELETE" });
+  if (!Number.isSafeInteger(pid) || pid < 0) throw new Error(`not a valid process id: ${pid}`);
+  return json(`/memory/processes/${seg(pid)}?node=${encodeURIComponent(node)}`, { method: "DELETE" });
 }
 
 // ── Cache ───────────────────────────────────────────────────────────────────
@@ -193,7 +235,7 @@ export async function fetchSettings(signal?: AbortSignal): Promise<Settings> { r
 export async function updateSettings(partial: Partial<Settings>): Promise<Settings> { return json<Settings>("/settings", { method: "PUT", body: JSON.stringify(partial) }); }
 export async function fetchSecrets(signal?: AbortSignal): Promise<SecretsResponse> { return json<SecretsResponse>("/settings/secrets", { signal }); }
 export async function saveSecrets(partial: { hf_token?: string }): Promise<SecretsResponse> { return json<SecretsResponse>("/settings/secrets", { method: "PUT", body: JSON.stringify(partial) }); }
-export async function deleteSecret(key: string): Promise<void> { await json(`/settings/secrets/${key}`, { method: "DELETE" }); }
+export async function deleteSecret(key: string): Promise<void> { await json(`/settings/secrets/${seg(key)}`, { method: "DELETE" }); }
 
 // ── MCP clients (OAuth grants) ───────────────────────────────────────────────
 
@@ -214,24 +256,24 @@ export async function fetchMcpGrants(signal?: AbortSignal): Promise<{ enabled: b
  *  one id shared by every user of it. */
 export async function revokeMcpGrant(clientId: string, subject?: string): Promise<void> {
   const query = subject ? `?subject=${encodeURIComponent(subject)}` : "";
-  await json(`/oauth/grants/${encodeURIComponent(clientId)}${query}`, { method: "DELETE" });
+  await json(`/oauth/grants/${seg(clientId)}${query}`, { method: "DELETE" });
 }
 
 // ── Mods ─────────────────────────────────────────────────────────────────────
 
 export async function fetchMods(signal?: AbortSignal): Promise<ModSummary[]> { return json<ModSummary[]>("/mods", { signal }); }
-export async function fetchMod(id: string): Promise<ModDetail> { return json<ModDetail>(`/mods/${encodeURIComponent(id)}`); }
+export async function fetchMod(id: string): Promise<ModDetail> { return json<ModDetail>(`/mods/${seg(id)}`); }
 
 // ── Recipe Customizations ────────────────────────────────────────────────────
 
-export async function fetchRecipeCustomization(recipeId: string): Promise<RecipeCustomization> { return json<RecipeCustomization>(`/recipes/customize/${encodeURIComponent(recipeId)}`); }
-export async function saveRecipeCustomization(recipeId: string, customization: RecipeCustomization): Promise<RecipeCustomization> { return json<RecipeCustomization>(`/recipes/customize/${encodeURIComponent(recipeId)}`, { method: "PUT", body: JSON.stringify(customization) }); }
-export async function deleteRecipeCustomization(recipeId: string): Promise<{ deleted: boolean }> { return json<{ deleted: boolean }>(`/recipes/customize/${encodeURIComponent(recipeId)}`, { method: "DELETE" }); }
+export async function fetchRecipeCustomization(recipeId: string): Promise<RecipeCustomization> { return json<RecipeCustomization>(`/recipes/customize/${idPath(recipeId)}`); }
+export async function saveRecipeCustomization(recipeId: string, customization: RecipeCustomization): Promise<RecipeCustomization> { return json<RecipeCustomization>(`/recipes/customize/${idPath(recipeId)}`, { method: "PUT", body: JSON.stringify(customization) }); }
+export async function deleteRecipeCustomization(recipeId: string): Promise<{ deleted: boolean }> { return json<{ deleted: boolean }>(`/recipes/customize/${idPath(recipeId)}`, { method: "DELETE" }); }
 
 // ── SSE ─────────────────────────────────────────────────────────────────────
 
 export function connectLogStream(deploymentId: string, onMessage: (event: string, data: unknown) => void): () => void {
-  const es = new EventSource(`/sse/logs/${deploymentId}`);
+  const es = new EventSource(`/sse/logs/${seg(deploymentId)}`);
   const parse = (raw: string) => {
     try { return JSON.parse(raw); }
     catch { return null; }
@@ -257,11 +299,11 @@ export async function listCustomRecipes(): Promise<CustomRecipeInfo[]> {
 }
 
 export async function getCustomRecipeContent(recipeId: string): Promise<{ content: string; id: string }> {
-  return json<{ content: string; id: string }>(`/custom-files/recipes/${recipeId}`);
+  return json<{ content: string; id: string }>(`/custom-files/recipes/${idPath(recipeId)}`);
 }
 
 export async function saveCustomRecipe(recipeId: string, yamlContent: string): Promise<{ saved: boolean }> {
-  return json<{ saved: boolean }>(`/custom-files/recipes/${recipeId}`, {
+  return json<{ saved: boolean }>(`/custom-files/recipes/${idPath(recipeId)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ content: yamlContent }),
@@ -269,7 +311,7 @@ export async function saveCustomRecipe(recipeId: string, yamlContent: string): P
 }
 
 export async function deleteCustomRecipe(recipeId: string): Promise<{ deleted: boolean }> {
-  return json<{ deleted: boolean }>(`/custom-files/recipes/${recipeId}`, { method: "DELETE" });
+  return json<{ deleted: boolean }>(`/custom-files/recipes/${idPath(recipeId)}`, { method: "DELETE" });
 }
 
 export async function listCustomMods(): Promise<CustomModInfo[]> {
@@ -277,11 +319,11 @@ export async function listCustomMods(): Promise<CustomModInfo[]> {
 }
 
 export async function getCustomModFiles(modId: string): Promise<{ files: ModFileMap; id: string }> {
-  return json<{ files: ModFileMap; id: string }>(`/custom-files/mods/${modId}`);
+  return json<{ files: ModFileMap; id: string }>(`/custom-files/mods/${idPath(modId)}`);
 }
 
 export async function saveCustomModFiles(modId: string, files: ModFileMap): Promise<{ saved: boolean }> {
-  return json<{ saved: boolean }>(`/custom-files/mods/${modId}`, {
+  return json<{ saved: boolean }>(`/custom-files/mods/${idPath(modId)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(files),
@@ -289,7 +331,7 @@ export async function saveCustomModFiles(modId: string, files: ModFileMap): Prom
 }
 
 export async function deleteCustomMod(modId: string): Promise<{ deleted: boolean }> {
-  return json<{ deleted: boolean }>(`/custom-files/mods/${modId}`, { method: "DELETE" });
+  return json<{ deleted: boolean }>(`/custom-files/mods/${idPath(modId)}`, { method: "DELETE" });
 }
 
 // ── Benchmarking ──────────────────────────────────────────────────────────────
@@ -300,11 +342,11 @@ export async function fetchBenchmarks(signal?: AbortSignal): Promise<BenchmarkRe
 
 /** Remove one result for good. Refused with a 409 while the run is still going. */
 export async function deleteBenchmark(id: string): Promise<void> {
-  await json(`/benchmarks/${encodeURIComponent(id)}`, { method: "DELETE" });
+  await json(`/benchmarks/${seg(id)}`, { method: "DELETE" });
 }
 
 export async function fetchBenchmark(id: string, signal?: AbortSignal): Promise<BenchmarkResult> {
-  return json<BenchmarkResult>(`/benchmarks/${encodeURIComponent(id)}`, { signal });
+  return json<BenchmarkResult>(`/benchmarks/${seg(id)}`, { signal });
 }
 
 export async function compareRuns(runIds: string[], baseId?: string, signal?: AbortSignal): Promise<BenchmarkComparison> {
@@ -326,19 +368,19 @@ export async function addOciRegistry(registry: Partial<OciRegistry>): Promise<Oc
 }
 
 export async function updateOciRegistry(name: string, registry: OciRegistryUpdate): Promise<OciRegistry> {
-  return json<OciRegistry>(`/oci/registries/${encodeURIComponent(name)}`, { method: "PUT", body: JSON.stringify(registry) });
+  return json<OciRegistry>(`/oci/registries/${seg(name)}`, { method: "PUT", body: JSON.stringify(registry) });
 }
 
 export async function removeOciRegistry(name: string): Promise<void> {
-  await json(`/oci/registries/${encodeURIComponent(name)}`, { method: "DELETE" });
+  await json(`/oci/registries/${seg(name)}`, { method: "DELETE" });
 }
 
 export async function testOciRegistry(name: string): Promise<{ ok: boolean; error?: string }> {
-  return json(`/oci/registries/${encodeURIComponent(name)}/test-connection`);
+  return json(`/oci/registries/${seg(name)}/test-connection`);
 }
 
 export async function fetchOciRegistryVersions(name: string): Promise<{ versions: string[] }> {
-  return json(`/oci/registries/${encodeURIComponent(name)}/versions`);
+  return json(`/oci/registries/${seg(name)}/versions`);
 }
 
 export async function fetchOciCollections(registry?: string, version?: string, signal?: AbortSignal): Promise<OciCollection[]> {
@@ -354,7 +396,7 @@ export async function fetchOciCollections(registry?: string, version?: string, s
  *  which holds the slug rule and the sidecars. */
 export async function fetchOciCollectionState(name: string, registry?: string, signal?: AbortSignal): Promise<OciCollectionState> {
   const query = registry ? `?${new URLSearchParams({ registry })}` : "";
-  return json<OciCollectionState>(`/oci/collections/${encodeURIComponent(name)}/state${query}`, { signal });
+  return json<OciCollectionState>(`/oci/collections/${seg(name)}/state${query}`, { signal });
 }
 
 /** Install or update the named recipes, one result each. Recipes with local
@@ -364,7 +406,7 @@ export async function applyOciCollection(
   name: string,
   body: { recipes: string[]; version?: string; registry?: string; overwrite_local?: boolean },
 ): Promise<OciCollectionApplyResult> {
-  return json<OciCollectionApplyResult>(`/oci/collections/${encodeURIComponent(name)}/apply`, {
+  return json<OciCollectionApplyResult>(`/oci/collections/${seg(name)}/apply`, {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -390,7 +432,7 @@ export async function runOciAutoUpdate(): Promise<{ success?: boolean; skipped?:
 }
 
 export async function uninstallOciRecipe(recipeName: string): Promise<{ success: boolean; recipe: string; action: string }> {
-  return json<{ success: boolean; recipe: string; action: string }>(`/oci/recipes/${encodeURIComponent(recipeName)}`, {
+  return json<{ success: boolean; recipe: string; action: string }>(`/oci/recipes/${seg(recipeName)}`, {
     method: "DELETE",
   });
 }
@@ -483,7 +525,7 @@ export async function fetchModelDownloads(): Promise<ModelDownloadJob[]> {
 }
 
 export async function cancelModelDownload(jobId: string): Promise<ModelDownloadJob> {
-  return json<ModelDownloadJob>(`/models/downloads/${jobId}/cancel`, { method: "POST" });
+  return json<ModelDownloadJob>(`/models/downloads/${seg(jobId)}/cancel`, { method: "POST" });
 }
 
 export async function syncModelToNodes(
@@ -492,7 +534,7 @@ export async function syncModelToNodes(
   sshUser?: string,
   options?: { deep?: boolean; force?: boolean },
 ): Promise<ModelSyncResult> {
-  return json<ModelSyncResult>(`/models/${id}/sync`, {
+  return json<ModelSyncResult>(`/models/${idPath(id)}/sync`, {
     method: "POST",
     body: JSON.stringify({
       nodes,
@@ -504,14 +546,14 @@ export async function syncModelToNodes(
 }
 
 export async function fetchModelPresence(id: string, nodes: string[]): Promise<ModelPresence> {
-  return json<ModelPresence>(`/models/${id}/presence?nodes=${encodeURIComponent(nodes.join(","))}`);
+  return json<ModelPresence>(`/models/${idPath(id)}/presence?nodes=${encodeURIComponent(nodes.join(","))}`);
 }
 
 export async function deleteModel(id: string, nodes: string[] = []): Promise<ModelDeleteResult> {
   // A model replicated to four Sparks is on four disks; deleting it from one
   // of them and saying it is gone is how 26 GB stays where nobody looks.
   return json<ModelDeleteResult>(
-    `/models/${id}?nodes=${encodeURIComponent(nodes.join(","))}`,
+    `/models/${idPath(id)}?nodes=${encodeURIComponent(nodes.join(","))}`,
     { method: "DELETE" },
   );
 }
@@ -534,7 +576,7 @@ export async function fetchImagePulls(): Promise<ImagePullJob[]> {
 }
 
 export async function cancelImagePull(jobId: string): Promise<ImagePullJob> {
-  return json<ImagePullJob>(`/images/pulls/${jobId}/cancel`, { method: "POST" });
+  return json<ImagePullJob>(`/images/pulls/${seg(jobId)}/cancel`, { method: "POST" });
 }
 
 /** Remove an image here, and from any nodes named.
@@ -572,12 +614,12 @@ export async function addNode(body: AddNodeRequest): Promise<ClusterNode> {
 }
 
 export async function updateNode(id: string, changes: Partial<ClusterNode>): Promise<ClusterNode> {
-  return json<ClusterNode>(`/nodes/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(changes) });
+  return json<ClusterNode>(`/nodes/${seg(id)}`, { method: "PATCH", body: JSON.stringify(changes) });
 }
 
 /** Forget a node. Wiping its identity and uninstalling its agent are separate. */
 export async function removeNode(id: string): Promise<{ removed: boolean; node: ClusterNode }> {
-  return json(`/nodes/${encodeURIComponent(id)}`, { method: "DELETE" });
+  return json(`/nodes/${seg(id)}`, { method: "DELETE" });
 }
 
 /** Mint a join token: one command to run on a new node, no SSH. The token is
@@ -588,17 +630,17 @@ export async function createJoinToken(body: JoinTokenRequest): Promise<JoinToken
 
 /** End a join token nobody has used yet. */
 export async function revokeJoinToken(id: string): Promise<{ revoked: boolean }> {
-  return json(`/nodes/join-tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
+  return json(`/nodes/join-tokens/${seg(id)}`, { method: "DELETE" });
 }
 
 /** Let a node that is awaiting approval connect. */
 export async function admitNode(id: string): Promise<ClusterNode> {
-  return json<ClusterNode>(`/nodes/${encodeURIComponent(id)}/admit`, { method: "POST" });
+  return json<ClusterNode>(`/nodes/${seg(id)}/admit`, { method: "POST" });
 }
 
 /** Refuse a node that is awaiting approval. */
 export async function denyNode(id: string): Promise<{ denied: boolean; node: ClusterNode }> {
-  return json(`/nodes/${encodeURIComponent(id)}/deny`, { method: "POST" });
+  return json(`/nodes/${seg(id)}/deny`, { method: "POST" });
 }
 
 /** Browse the LAN for peers. Returns an empty list when mDNS is unavailable. */
@@ -610,27 +652,45 @@ export async function discoverNodes(timeout = 3): Promise<DiscoverNodesResult> {
  *  checks. `stale` means the node could not be asked at the last sweep and
  *  these are its previous findings. */
 export async function fetchNodeHealth(id: string): Promise<NodeHealth> {
-  return json<NodeHealth>(`/nodes/${encodeURIComponent(id)}/health`);
+  return json<NodeHealth>(`/nodes/${seg(id)}/health`);
 }
 
 export async function fetchNodeDiagnostics(): Promise<{ findings: NodeFinding[] }> {
   return json<{ findings: NodeFinding[] }>("/nodes/diagnostics");
 }
 
+/** One thing that is wrong with the control plane itself. */
+export interface ControlPlaneProblem {
+  kind: "database" | "loop" | "agent";
+  name: string;
+  why: string;
+}
+
+/** The detailed health answer: `/health` stays liveness, this says what works. */
+export interface ControlPlaneHealth {
+  status: "ok" | "degraded";
+  role: string;
+  problems: ControlPlaneProblem[];
+}
+
+export async function fetchControlPlaneHealth(signal?: AbortSignal): Promise<ControlPlaneHealth> {
+  return json<ControlPlaneHealth>("/health", { signal });
+}
+
 /** Update a node's agent over its own stream — no SSH. The agent unpacks the
  * bundle, repoints current, replies, and restarts onto it. */
 export async function updateNodeAgent(id: string): Promise<AgentUpdateResult> {
-  return json<AgentUpdateResult>(`/nodes/${encodeURIComponent(id)}/update`, { method: "POST" });
+  return json<AgentUpdateResult>(`/nodes/${seg(id)}/update`, { method: "POST" });
 }
 
 /** Check now whether a node reaches the Hub and its registries. */
 export async function probeNodeOutbound(id: string): Promise<NodeOutbound> {
-  return json<NodeOutbound>(`/nodes/${encodeURIComponent(id)}/outbound-probe`, { method: "POST" });
+  return json<NodeOutbound>(`/nodes/${seg(id)}/outbound-probe`, { method: "POST" });
 }
 
 /** Why is a node not working, read-only — nothing is changed. */
 export async function fetchNodeDoctor(id: string): Promise<DoctorReport> {
-  return json<DoctorReport>(`/nodes/${encodeURIComponent(id)}/doctor`);
+  return json<DoctorReport>(`/nodes/${seg(id)}/doctor`);
 }
 
 /** Diagnose, repair what is safely repairable over SSH, and check again. The
@@ -646,7 +706,7 @@ export async function treatNode(
   if (change?.restore?.length) body.restore = change.restore;
   // The checks whose gated repair the operator decided to force.
   if (change?.force?.length) body.force = change.force;
-  return json<DoctorReport>(`/nodes/${encodeURIComponent(id)}/doctor`, {
+  return json<DoctorReport>(`/nodes/${seg(id)}/doctor`, {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -656,7 +716,7 @@ export async function treatNode(
  * secret — so it is safe to ask an address that turns out to be the wrong
  * machine. */
 export async function fetchNodeHostKey(id: string, port = 22): Promise<NodeHostKey> {
-  return json<NodeHostKey>(`/nodes/${encodeURIComponent(id)}/host-key?port=${port}`);
+  return json<NodeHostKey>(`/nodes/${seg(id)}/host-key?port=${port}`);
 }
 
 /** Install, enrol and start the agent on a registered node.
@@ -666,28 +726,28 @@ export async function fetchNodeHostKey(id: string, port = 22): Promise<NodeHostK
  * request lasts as long as the install does — copying the agent, enrolling,
  * waiting for it to dial home — which is tens of seconds, not a round trip. */
 export async function installNodeAgent(id: string, body: InstallAgentRequest): Promise<InstallReport> {
-  return json<InstallReport>(`/nodes/${encodeURIComponent(id)}/install`, { method: "POST", body: JSON.stringify(body) });
+  return json<InstallReport>(`/nodes/${seg(id)}/install`, { method: "POST", body: JSON.stringify(body) });
 }
 
 /** Install or reinstall the privileged helper over one SSH login. The secrets
  * in `body` are used for this call and kept nowhere. */
 export async function installNodeHelper(id: string, body: InstallHelperRequest): Promise<HelperInstallResult> {
-  return json<HelperInstallResult>(`/nodes/${encodeURIComponent(id)}/helper/install`, { method: "POST", body: JSON.stringify(body) });
+  return json<HelperInstallResult>(`/nodes/${seg(id)}/helper/install`, { method: "POST", body: JSON.stringify(body) });
 }
 
 /** How much of a Mac's memory its GPU may keep, in MB; 0 is macOS's own choice. */
 export async function setGpuWiredLimit(id: string, limitMb: number): Promise<{ limit_mb: number }> {
-  return json(`/nodes/${encodeURIComponent(id)}/gpu-wired-limit`, { method: "POST", body: JSON.stringify({ limit_mb: limitMb }) });
+  return json(`/nodes/${seg(id)}/gpu-wired-limit`, { method: "POST", body: JSON.stringify({ limit_mb: limitMb }) });
 }
 
 /** The graphics clock limit a node holds, and what it can be set to. */
 export async function fetchGpuClockLimit(id: string, signal?: AbortSignal): Promise<GpuClockLimit> {
-  return json<GpuClockLimit>(`/nodes/${encodeURIComponent(id)}/gpu-clock-limit`, { signal });
+  return json<GpuClockLimit>(`/nodes/${seg(id)}/gpu-clock-limit`, { signal });
 }
 
 /** Limit a GB10's graphics clock in MHz, or take the limit away with 0. */
 export async function setGpuClockLimit(id: string, maxMhz: number): Promise<GpuClockLimit> {
-  return json<GpuClockLimit>(`/nodes/${encodeURIComponent(id)}/gpu-clock-limit`, { method: "POST", body: JSON.stringify({ max_mhz: maxMhz }) });
+  return json<GpuClockLimit>(`/nodes/${seg(id)}/gpu-clock-limit`, { method: "POST", body: JSON.stringify({ max_mhz: maxMhz }) });
 }
 
 // ── Measuring a node setting before and after ───────────────────────────────
@@ -709,27 +769,27 @@ export async function startSettingTrial(nodeId: string, deploymentId: string, va
 
 /** Stop it now and put the setting back. */
 export async function cancelSettingTrial(id: string): Promise<SettingTrial> {
-  return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+  return json<SettingTrial>(`/trials/${seg(id)}/cancel`, { method: "POST" });
 }
 
 /** Stop trying to put a setting back; the note says what a node may still hold. */
 export async function stopRestoringSettingTrial(id: string): Promise<SettingTrial> {
-  return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/stop-restoring`, { method: "POST" });
+  return json<SettingTrial>(`/trials/${seg(id)}/stop-restoring`, { method: "POST" });
 }
 
 /** After a measurement that could not tell: set the tried value anyway. */
 export async function applySettingTrial(id: string): Promise<SettingTrial> {
-  return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/apply`, { method: "POST" });
+  return json<SettingTrial>(`/trials/${seg(id)}/apply`, { method: "POST" });
 }
 
 /** After it completed: record that the tried value stays. */
 export async function keepSettingTrial(id: string): Promise<SettingTrial> {
-  return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/keep`, { method: "POST" });
+  return json<SettingTrial>(`/trials/${seg(id)}/keep`, { method: "POST" });
 }
 
 /** After it completed: put each node back, where it still holds what the trial set. */
 export async function undoSettingTrial(id: string): Promise<SettingTrial> {
-  return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/undo`, { method: "POST" });
+  return json<SettingTrial>(`/trials/${seg(id)}/undo`, { method: "POST" });
 }
 
 // ── The ConnectX fabric ─────────────────────────────────────────────────────

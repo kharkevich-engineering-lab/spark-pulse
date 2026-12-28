@@ -63,7 +63,7 @@ class TestAdvertisedNames:
 
     def test_extra_names_are_taken(self, machine):
         dns, ips = advertised_names(["cp.example.net", "203.0.113.7"])
-        assert "cp.example.net" in dns
+        assert {"cp.example.net"} <= set(dns)
         assert "203.0.113.7" in ips
 
     def test_a_failing_discovery_loses_only_its_share(self, machine, monkeypatch):

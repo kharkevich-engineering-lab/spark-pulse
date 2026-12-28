@@ -838,12 +838,26 @@ class TestPreviewAndCreate:
         assert created.json()["gpu_memory_utilization"] == 0.8
         return created.json()
 
+    @staticmethod
+    def _on(client, first):
+        """The addresses of the node the first run was placed on."""
+        labels = set(first["placement"]["nodes"])
+        listed = client.get("/api/nodes").json()
+        rows = listed["nodes"] if isinstance(listed, dict) else listed
+        return [n["address"] for n in rows if n["name"] in labels]
+
     def test_the_preview_carries_the_budget(self, client):
         first = self._first(client)
 
         plan = client.post(
             "/api/deployments/plan",
-            json={"recipe_id": RECIPE, "params": {"gpu_memory_utilization": 0.5}},
+            # Unnamed, the run would go where there is room, which is not the
+            # node the budget is about: name the first run's node.
+            json={
+                "recipe_id": RECIPE,
+                "nodes": self._on(client, first),
+                "params": {"gpu_memory_utilization": 0.5},
+            },
         ).json()
 
         (entry,) = plan["memory_budget"]
@@ -855,11 +869,15 @@ class TestPreviewAndCreate:
         assert entry["claim_fraction"] == 0.5 and entry["fits"] is False
 
     def test_a_create_over_budget_is_refused_and_one_within_goes_ahead(self, client):
-        self._first(client)
+        first = self._first(client)
 
         refused = client.post(
             "/api/deployments",
-            json={"recipe_id": RECIPE, "params": {"gpu_memory_utilization": 0.5}},
+            json={
+                "recipe_id": RECIPE,
+                "nodes": self._on(client, first),
+                "params": {"gpu_memory_utilization": 0.5},
+            },
         )
         assert refused.status_code == 409
         blocking = refused.json()["detail"]["preflight"]["blocking"]
@@ -871,3 +889,54 @@ class TestPreviewAndCreate:
             json={"recipe_id": RECIPE, "params": {"gpu_memory_utilization": 0.15}},
         ).json()
         assert fits["verdict"] != "blocked"
+
+    def test_a_create_that_fits_on_no_node_is_refused_though_none_is_named(
+        self, client
+    ):
+        # Unnamed, a run goes where there is room: it left the first run's node
+        # for the second. With both full, nothing has room and the gate says so.
+        listed = client.get("/api/nodes").json()
+        rows = listed["nodes"] if isinstance(listed, dict) else listed
+        for number, node in enumerate(rows):
+            created = client.post(
+                "/api/deployments",
+                json={
+                    "recipe_id": RECIPE,
+                    "name": f"full-{number}",
+                    "nodes": [node["address"]],
+                    "params": {"gpu_memory_utilization": 0.8},
+                },
+            )
+            assert created.status_code == 200, created.text
+
+        refused = client.post(
+            "/api/deployments",
+            json={"recipe_id": RECIPE, "params": {"gpu_memory_utilization": 0.5}},
+        )
+        # A placement refusal (400), not the gate's 409: the choice is made
+        # first, and it names every node and why it is out.
+        assert refused.status_code == 400, refused.text
+        assert "no node has room" in refused.text
+
+    def test_skip_memory_fit_places_a_run_on_a_full_fleet_with_a_warning(self, client):
+        listed = client.get("/api/nodes").json()
+        rows = listed["nodes"] if isinstance(listed, dict) else listed
+        for number, node in enumerate(rows):
+            client.post(
+                "/api/deployments",
+                json={
+                    "recipe_id": RECIPE,
+                    "name": f"full-{number}",
+                    "nodes": [node["address"]],
+                    "params": {"gpu_memory_utilization": 0.8},
+                },
+            )
+
+        plan = client.post(
+            "/api/deployments/plan",
+            json={"recipe_id": RECIPE, "params": {}, "skip_memory_fit": True},
+        )
+
+        assert plan.status_code == 200, plan.text
+        placement = plan.json()["placement"]
+        assert any("memory fit was skipped" in w for w in placement["warnings"])

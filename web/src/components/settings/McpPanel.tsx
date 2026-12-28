@@ -29,12 +29,13 @@
  */
 
 import { useState } from "react";
-import { Check, ChevronDown, Copy } from "lucide-react";
+import { Check, Copy } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useCopy } from "@/hooks/useCopy";
 import { useQuery } from "@/hooks/useQuery";
 import { fetchMcpGrants, fetchMcpTools, revokeMcpGrant, type McpGrant } from "@/lib/api";
 import { Button, Code, EmptyState, ErrorLine, SearchInput, Spinner, matchesQuery } from "@/ui";
+import Fold from "@/ui/Fold";
 
 /** The ports `vite.config.ts` and `config.cors_allowed_origins` both name.
  *  A page served from one of these, on a port the backend does not claim, is
@@ -52,39 +53,13 @@ function CodeBlock({ code, label }: { code: string; label: string }) {
     <div className="overflow-hidden rounded-md border border-line bg-surface">
       <div className="flex items-center justify-between gap-3 border-b border-line bg-bg px-4 py-2">
         <span className="font-mono text-[12.5px] text-muted">{label}</span>
-        <button
-          type="button"
-          onClick={() => void copy(code)}
-          className="flex shrink-0 items-center gap-1.5 text-[13px] text-muted transition-colors hover:text-text"
-        >
-          {copied ? <Check size={13} className="text-good" /> : <Copy size={13} />}
+        <Button size="sm" icon={copied ? Check : Copy} onClick={() => void copy(code)}>
           {copied ? t("common.copied") : state === "failed" ? t("common.copyFailed") : t("common.copy")}
-        </button>
+        </Button>
       </div>
       <pre className="overflow-x-auto p-4 font-mono text-[12.5px] leading-relaxed">
         <code>{code}</code>
       </pre>
-    </div>
-  );
-}
-
-function SetupSection({ title, children }: { title: string; children: React.ReactNode }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="overflow-hidden rounded-md border border-line bg-surface">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition-colors hover:border-line-strong"
-      >
-        <span className="text-[14px] font-semibold">{title}</span>
-        <ChevronDown
-          size={16}
-          className={`shrink-0 text-muted transition-transform ${open ? "rotate-180" : ""}`}
-        />
-      </button>
-      {open && <div className="space-y-4 border-t border-line px-5 pb-5 pt-4">{children}</div>}
     </div>
   );
 }
@@ -185,18 +160,7 @@ function ToolList({ endpoint, count }: { endpoint: string; count: number | null 
   const { data: tools, loading, error } = useQuery(fetchMcpTools);
   const shown = (tools ?? []).filter((tool) => matchesQuery(filter, tool.name, tool.description));
   return (
-    <div>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="flex w-full items-center justify-between gap-3 text-left text-[13.5px] font-medium text-muted transition-colors hover:text-text"
-      >
-        <span>{plural("settingsForm.mcp.tools", count ?? 0)}</span>
-        <ChevronDown size={15} aria-hidden="true" className={`shrink-0 transition-transform ${open ? "rotate-180" : ""}`} />
-      </button>
-      {open && (
-        <div className="mt-3">
+    <Fold title={plural("settingsForm.mcp.tools", count ?? 0)} open={open} onToggle={() => setOpen((v) => !v)}>
           {loading ? (
             <div className="flex justify-center py-6">
               <Spinner label={t("common.loading")} />
@@ -233,9 +197,7 @@ function ToolList({ endpoint, count }: { endpoint: string; count: number | null 
               )}
             </>
           )}
-        </div>
-      )}
-    </div>
+    </Fold>
   );
 }
 
@@ -244,7 +206,8 @@ export default function McpPanel({ enabled, authEnabled = false, port }: McpPane
   const { origin, devPort } = backendOrigin(port);
   const endpoint = `${origin}/mcp`;
   const { state, copy } = useCopy();
-  const { data: tools } = useQuery(fetchMcpTools);
+  const [others, setOthers] = useState(false);
+  const { data: tools } = useQuery(fetchMcpTools); // silent-read: the same read as the tool list above, which shows its failure
 
   if (!enabled) {
     return (
@@ -282,7 +245,8 @@ export default function McpPanel({ enabled, authEnabled = false, port }: McpPane
 
       <CodeBlock label={t("settingsPage.addServerLabel")} code={`claude mcp add --transport http spark-pulse ${endpoint}`} />
 
-      <SetupSection title={t("settingsForm.mcp.otherClients")}>
+      <Fold title={t("settingsForm.mcp.otherClients")} open={others} onToggle={() => setOthers((v) => !v)}>
+        <div className="space-y-3">
         <p className="text-[13px] text-muted">{authEnabled ? t("mcp.remoteBodyOAuth") : t("mcp.remoteBodyOpen")}</p>
         <CodeBlock
           label="mcp.json"
@@ -312,7 +276,8 @@ export default function McpPanel({ enabled, authEnabled = false, port }: McpPane
   }
 }`}
         />
-      </SetupSection>
+        </div>
+      </Fold>
 
       {authEnabled && (
         <div>

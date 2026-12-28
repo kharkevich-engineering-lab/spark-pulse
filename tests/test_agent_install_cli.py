@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -34,12 +35,31 @@ def agent() -> Path:
         pytest.skip("no agent binary on this machine")
 
 
-def _run(agent: Path, *args: str, env: dict | None = None):
+_SUDOS: dict[str, str] = {}
+
+
+def _sudo_path(version: str) -> str:
+    """A ``PATH`` whose first ``sudo`` answers ``-V`` with ``version``: what the
+    agent reads for the machine it runs on. No test here depends on the sudo of
+    the machine it runs on (a CI runner may have sudo-rs)."""
+    if version not in _SUDOS:
+        directory = Path(tempfile.mkdtemp(prefix="sp-fake-sudo-"))
+        sudo = directory / "sudo"
+        sudo.write_text(f"#!/bin/sh\necho '{version}'\n")
+        sudo.chmod(0o755)
+        _SUDOS[version] = str(directory)
+    return f"{_SUDOS[version]}{os.pathsep}{os.environ['PATH']}"
+
+
+CURRENT_SUDO = "Sudo version 1.9.15p5"
+
+
+def _run(agent: Path, *args: str, env: dict | None = None, sudo: str = CURRENT_SUDO):
     return subprocess.run(
         [str(agent), *args],
         capture_output=True,
         text=True,
-        env={**os.environ, **(env or {})},
+        env={**os.environ, "PATH": _sudo_path(sudo), **(env or {})},
         timeout=60,
     )
 
@@ -49,6 +69,60 @@ def test_render_sudoers_prints_the_fixture(agent, kind):
     rendered = _run(agent, "render", "sudoers", kind, "--user", "spark")
     assert rendered.returncode == 0, rendered.stderr
     assert rendered.stdout == _fixture(f"sudoers-{kind}")
+
+
+@pytest.mark.parametrize(
+    ("this_machine", "target", "target_takes"),
+    [
+        ("sudo-rs 0.2.13", "Sudo version 1.9.15p5", True),
+        ("Sudo version 1.9.15p5", "sudo-rs 0.2.13", False),
+        ("Sudo version 1.9.15p5", "Sudo version 1.9.9", False),
+        ("Sudo version 1.9.15p5", "", False),
+    ],
+)
+def test_a_render_for_another_machine_follows_that_machines_sudo(
+    agent, this_machine, target, target_takes
+):
+    rendered = _run(
+        agent,
+        "render",
+        "sudoers",
+        "nmcli",
+        "--user",
+        "spark",
+        "--sudo-version",
+        target,
+        sudo=this_machine,
+    )
+    if target_takes:
+        assert rendered.returncode == 0 and rendered.stdout == _fixture("sudoers-nmcli")
+    else:
+        # Its own status, so the caller can warn and write the others.
+        assert rendered.returncode == 3 and rendered.stdout == ""
+    # The others never need the regular expressions.
+    other = _run(
+        agent,
+        "render",
+        "sudoers",
+        "memory",
+        "--user",
+        "spark",
+        "--sudo-version",
+        target,
+        sudo=this_machine,
+    )
+    assert other.returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("this_machine", "takes"),
+    [("Sudo version 1.9.15p5", True), ("sudo-rs 0.2.13", False)],
+)
+def test_a_render_that_names_no_sudo_follows_this_machines(agent, this_machine, takes):
+    rendered = _run(
+        agent, "render", "sudoers", "nmcli", "--user", "spark", sudo=this_machine
+    )
+    assert (rendered.returncode == 0) is takes
 
 
 @pytest.mark.parametrize(
@@ -180,7 +254,10 @@ def test_token_stdin_with_nothing_piped_is_refused_before_anything_is_fetched(ag
         input="",
         capture_output=True,
         text=True,
-        env={k: v for k, v in os.environ.items() if k != "SPARK_PULSE_JOIN_TOKEN"},
+        env={
+            **{k: v for k, v in os.environ.items() if k != "SPARK_PULSE_JOIN_TOKEN"},
+            "PATH": _sudo_path(CURRENT_SUDO),
+        },
         timeout=60,
     )
     assert ran.returncode != 0
@@ -242,7 +319,7 @@ def test_a_failed_render_is_an_error_with_its_reason_not_no_binary(
     assert agent_render._render(["unit"], "the unit") is None, "no binary is None"
 
     broken = tmp_path / "spark-pulse-agent"
-    broken.write_text("#!/bin/sh\necho 'no such kind' >&2\nexit 3\n")
+    broken.write_text("#!/bin/sh\necho 'no such kind' >&2\nexit 7\n")
     broken.chmod(0o755)
     monkeypatch.setattr(agent_render.agent_bundle, "host_binary", lambda: broken)
     with pytest.raises(agent_render.RenderFailed, match="no such kind"):

@@ -10,8 +10,9 @@ import { X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { fetchModelSources, fetchNodes, fetchSettings, saveModelSources, updateSettings } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import ReadError from "@/components/ReadError";
 import type { ModelSource } from "@/lib/types";
-import { IconButton, Input, Select, Spinner } from "@/ui";
+import { IconButton, Input, Select, Spinner, Toggle } from "@/ui";
 import SettingsSection, { SettingRow } from "@/components/SettingsSection";
 import SourcesSaveBar from "./SourcesSaveBar";
 
@@ -29,9 +30,9 @@ export interface ModelSourcesProps {
 
 export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
   const { t } = useI18n();
-  const { data: saved, refetch } = useQuery(fetchModelSources);
-  const { data: settings, refetch: refetchSettings } = useQuery(fetchSettings);
-  const { data: nodes } = useQuery(fetchNodes);
+  const { data: saved, error: savedError, refetch } = useQuery(fetchModelSources);
+  const { data: settings, error: settingsError, refetch: refetchSettings } = useQuery(fetchSettings);
+  const { data: nodes, error: nodesError, refetch: refetchNodes } = useQuery(fetchNodes);
   const [draft, setDraft] = useState<ModelSource[] | null>(null);
   const [downloadDraft, setDownloadDraft] = useState<string | null>(null);
   const [viaDraft, setViaDraft] = useState<string | null>(null);
@@ -50,6 +51,9 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the list is read at the moment of the press, not a trigger
   }, [addTick]);
 
+  if (!sources && savedError) {
+    return <ReadError what={t("readErrors.sources")} error={savedError} onRetry={refetch} />;
+  }
   if (!sources) {
     return (
       <div className="flex justify-center py-16">
@@ -117,6 +121,9 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
 
   return (
     <div data-testid="model-sources">
+      <ReadError what={t("readErrors.sources")} error={savedError} onRetry={refetch} />
+      <ReadError what={t("readErrors.settings")} error={settingsError} onRetry={refetchSettings} />
+      <ReadError what={t("readErrors.nodes")} error={nodesError} onRetry={refetchNodes} />
       <SettingsSection first title={t("models.sources")} hint={t("settingsPage.sourcesHint")}>
         <div className="space-y-3">
           {sources.length === 0 && <p className="text-[14px] text-muted">{t("models.noSources")}</p>}
@@ -167,11 +174,9 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
                 />
               )}
               <IconButton
-                size="sm"
                 icon={X}
                 label={t("settingsPage.removeSource", { n: String(i + 1) })}
                 onClick={() => setDraft(sources.filter((_, idx) => idx !== i))}
-                className="border-transparent text-muted hover:border-line hover:text-bad"
               />
             </div>
           ))}
@@ -205,15 +210,8 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
             <option value="rsync">{t("models.replicateViaRsync")}</option>
           </Select>
         </SettingRow>
-        <SettingRow label={t("models.narrowAfterStart")} hint={t("models.narrowAfterStartHint")}>
-          <Select
-            aria-label={t("models.narrowAfterStart")}
-            value={narrow ? "on" : "off"}
-            onChange={(e) => setNarrowDraft(e.target.value === "on")}
-          >
-            <option value="on">{t("models.narrowAfterStartOn")}</option>
-            <option value="off">{t("models.narrowAfterStartOff")}</option>
-          </Select>
+        <SettingRow label={t("models.narrowAfterStart")} hint={t("models.narrowAfterStartHint")} end>
+          {({ id }) => <Toggle id={id} label={t("models.narrowAfterStart")} on={narrow} onChange={setNarrowDraft} />}
         </SettingRow>
       </SettingsSection>
 

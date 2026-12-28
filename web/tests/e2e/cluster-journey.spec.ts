@@ -22,11 +22,14 @@
 
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import {
-  escapeRegExp,
+  deployFromRecipe,
   expectNoCrash,
   gotoPage,
   listDeployments,
   backToRuns,
+  openMoreOptions,
+  openPlanCommand,
+  openRecipe,
   openRun,
   purgeDeployments,
 } from "./helpers";
@@ -72,13 +75,11 @@ async function forgetAddress(request: APIRequestContext, address: string): Promi
   }
 }
 
-/** Open a recipe's deploy drawer and expand the deploy options. */
+/** Open a recipe's page, and the fold with the parallelism and the model. */
 async function openDeployOptions(page: Page, recipeName: string): Promise<void> {
-  await gotoPage(page, "/recipes");
-  await page.getByRole("button", { name: new RegExp(escapeRegExp(recipeName)) }).first().click();
-  await expect(page.getByRole("heading", { name: recipeName, exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Deploy options" }).click();
+  await openRecipe(page, RECIPE_ID, recipeName);
   await expect(page.getByTestId("deploy-node-selector")).toBeVisible();
+  await openMoreOptions(page);
 }
 
 /** Set the tensor width by hand, the way an operator overrides the proposal. */
@@ -92,6 +93,16 @@ async function selectNode(page: Page, address: string): Promise<void> {
     .getByTestId("deploy-nodes")
     .locator("label")
     .filter({ hasText: address })
+    .getByRole("checkbox")
+    .check();
+}
+
+/** Tick the control node: it leads, so it goes in before the peers. */
+async function selectControl(page: Page): Promise<void> {
+  await page
+    .getByTestId("deploy-nodes")
+    .locator("label")
+    .filter({ hasText: "control node" })
     .getByRole("checkbox")
     .check();
 }
@@ -121,8 +132,8 @@ test("enrol, select, preview, deploy, see the ranks, stop", async ({ page, reque
 
   const enrolledRow = registry.getByRole("row", { name: "spark-journey" });
   await expect(enrolledRow).toContainText(enrolled);
-  // The row carries its role as a chip: an enrolled peer takes runs.
-  await expect(enrolledRow.getByText("gpu", { exact: true })).toHaveCount(1);
+  // The row carries its role as a chip: an enrolled peer is a worker.
+  await expect(enrolledRow.getByText("Worker", { exact: true })).toHaveCount(1);
 
   // Interface names are not an operator-typed field — they come from the
   // node's own probe — so the row that has them is the peer the backend
@@ -142,31 +153,35 @@ test("enrol, select, preview, deploy, see the ranks, stop", async ({ page, reque
 
   // ── 2. Choose more than one node, and see the world size ─────────────────
   await openDeployOptions(page, RECIPE_NAME);
+  // The world size is said once there is more than one node to count.
   const worldSize = page.getByTestId("deploy-world-size");
-  await expect(worldSize).toHaveText("1 node, ranks 0-0");
+  await expect(worldSize).toHaveCount(0);
 
-  // Rank 0 is not a choice: the control node is ticked and cannot be unticked,
-  // because the plan assigns ranks by array order and the head is this machine.
+  // Automatic is the default and the first row; the control node is a node
+  // like the others, ticked or not.
+  await expect(page.getByTestId("deploy-node-auto").getByRole("radio")).toBeChecked();
   const controlBox = page
     .getByTestId("deploy-nodes")
     .locator("label")
     .filter({ hasText: "control node" })
     .getByRole("checkbox");
-  await expect(controlBox).toBeChecked();
-  await expect(controlBox).toBeDisabled();
+  await expect(controlBox).not.toBeChecked();
+  await expect(controlBox).toBeEnabled();
 
   // Solo, the recipe's own shape occupies the one node it has.
   const occupancy = page.getByTestId("deploy-occupancy");
   await expect(page.getByLabel("Tensor parallel")).toHaveValue("1");
-  await expect(occupancy).toContainText("tp=1 pp=1 occupies 1 node");
+  await expect(occupancy).toContainText("tp=1 pp=1 uses 1 node");
 
+  // The control node leads when it is among the nodes, so tick it first.
+  await controlBox.check();
   await selectNode(page, PEER);
   await expect(worldSize).toHaveText("2 nodes, ranks 0-1");
   // Ticking a peer proposes the shape that fits it. Without this the form
   // offered a topology it could not express: two nodes at tp=1, refused by
   // the server, with no control on the page able to raise it.
   await expect(page.getByLabel("Tensor parallel")).toHaveValue("2");
-  await expect(occupancy).toContainText("tp=2 pp=1 occupies 2 nodes");
+  await expect(occupancy).toContainText("tp=2 pp=1 uses 2 nodes");
 
   // Changing your mind puts you back where you started.
   await page
@@ -175,7 +190,7 @@ test("enrol, select, preview, deploy, see the ranks, stop", async ({ page, reque
     .filter({ hasText: PEER })
     .getByRole("checkbox")
     .uncheck();
-  await expect(worldSize).toHaveText("1 node, ranks 0-0");
+  await expect(worldSize).toHaveCount(0);
   // Including the shape: a form left asking for two nodes' worth of tensor
   // width on one node is a form that will be refused for the opposite reason.
   await expect(page.getByLabel("Tensor parallel")).toHaveValue("1");
@@ -186,15 +201,16 @@ test("enrol, select, preview, deploy, see the ranks, stop", async ({ page, reque
   // ── 3. Preview: the plan's node count, and a per-node pre-flight ─────────
   // Point the recipe at weights that are the reason for the second machine.
   await page.getByLabel("Model override").fill(CATALOGUED_MODEL);
-  await page.getByRole("button", { name: "Preview" }).click();
 
+  // The preview follows the form: nothing is pressed.
   const plan = page.getByTestId("deploy-plan");
   await expect(plan).toBeVisible();
   // The node count reaches the operator as the command that will actually
   // run: two nodes, this rank's number, and the address everything else
   // rendezvouses through.
-  const command = plan.locator("pre");
+  const command = await openPlanCommand(page);
   await expect(command).toContainText("--nnodes 2");
+  await expect(command).toContainText(CATALOGUED_MODEL);
   // The shape the form was showing is the shape that was planned — a preview
   // of some other parallelism is a preview of another deployment.
   await expect(command).toContainText("--tensor-parallel-size 2");
@@ -212,8 +228,8 @@ test("enrol, select, preview, deploy, see the ranks, stop", async ({ page, reque
   await expect(page.getByTestId("preflight-verdict")).toHaveText("Ready, but slow");
 
   // ── 4. Deploy: one deployment, marked as spanning two machines ───────────
-  await page.getByRole("button", { name: "Deploy", exact: true }).click();
-  await expect(page.getByRole("heading", { name: RECIPE_NAME, exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("deploy-start")).toHaveText("Deploy on spark-01, spark-02");
+  await deployFromRecipe(page);
 
   const created = (await listDeployments(request)).filter((d) => d.recipe_id === RECIPE_ID);
   expect(created, "the deploy should have created exactly one deployment").toHaveLength(1);
@@ -239,14 +255,13 @@ test("enrol, select, preview, deploy, see the ranks, stop", async ({ page, reque
     .toBe("running");
 
   // Which machines it landed on is named on Runs, where the deployment is —
-  // Runs is the one list, it names the machines rather than counting them,
+  // Runs is the one list, it names the machines (by name) rather than counting them,
   // and Fleet's second table of the same endpoint is gone. The ranks below
   // are where the two addresses are asserted.
   await gotoPage(page, "/jobs");
   const row = page.getByTestId(`deployment-${deployment.id}`);
   await expect(row).toBeVisible();
-  await expect(row).toContainText(CONTROL);
-  await expect(row).toContainText(PEER);
+  await expect(row).toContainText("spark-01 + spark-02");
 
   // ── 5. The ranks, with their nodes, rank 0 the head ──────────────────────
   const runDetail = await openRun(page, deployment.id);
@@ -306,6 +321,7 @@ test("says why a two-node run its parallelism cannot fill is refused — three t
 }) => {
   await purgeDeployments(request, RECIPE_ID);
   await openDeployOptions(page, RECIPE_NAME);
+  await selectControl(page);
   await selectNode(page, PEER);
   await expect(page.getByTestId("deploy-world-size")).toHaveText("2 nodes, ranks 0-1");
   await expect(page.getByLabel("Tensor parallel")).toHaveValue("2");
@@ -314,29 +330,20 @@ test("says why a two-node run its parallelism cannot fill is refused — three t
   // over the top of it, and says what that shape would do.
   await setTensorParallel(page, "1");
   const occupancy = page.getByTestId("deploy-occupancy");
-  await expect(occupancy).toContainText("only occupies 1 of the 2 nodes selected");
-  await expect(occupancy).toContainText("would fail on every rank");
-  await expect(occupancy).toContainText("raise the parallelism until tp*pp is 2");
+  await expect(occupancy).toContainText("tp=1 pp=1 uses 1 node, and 2 nodes are chosen");
+  await expect(occupancy).toContainText("Choose fewer nodes or raise the parallelism");
 
   // The preview is the second place this is met, and the first that costs a
-  // round trip: the server is the authority, and the form does not pretend to
-  // be it by disabling the button.
-  await page.getByRole("button", { name: "Preview" }).click();
+  // round trip: the server is the authority, and the preview asks it by
+  // itself as the form changes.
   const previewRefusal = page.getByTestId("deploy-plan-error");
   await expect(previewRefusal).toBeVisible();
   await expect(previewRefusal).toContainText("only occupies 1 of them");
   await expect(previewRefusal).toContainText("raise the parallelism");
   await expect(page.getByTestId("deploy-plan")).toHaveCount(0);
 
-  // And an operator who presses Deploy anyway gets the same sentence, not a
-  // status code: what is wrong, what it costs (a launch that hangs), and the
-  // two ways out.
-  await page.getByRole("button", { name: "Deploy", exact: true }).click();
-  const alert = page.getByRole("dialog");
-  await expect(alert).toBeVisible();
-  await expect(alert).toContainText("only occupies 1");
-  await expect(alert).toContainText("would fail on every rank");
-  await expect(alert).toContainText("raise the parallelism");
+  // A refused plan holds Deploy, so the refusal cannot be skipped past.
+  await expect(page.getByTestId("deploy-start")).toBeDisabled();
 
   expect(
     (await listDeployments(request)).filter((d) => d.recipe_id === RECIPE_ID),
@@ -351,13 +358,13 @@ test("says why a two-node run its parallelism cannot fill is refused — three t
 test("says why a shape larger than the nodes selected is refused", async ({ page, request }) => {
   await purgeDeployments(request, RECIPE_ID);
   await openDeployOptions(page, RECIPE_NAME);
+  await selectControl(page);
   await setTensorParallel(page, "4");
 
   const occupancy = page.getByTestId("deploy-occupancy");
-  await expect(occupancy).toContainText("tp=4 pp=1 does not fit 1 node: it needs 4");
-  await expect(occupancy).toContainText("deploy across 4 nodes");
+  await expect(occupancy).toContainText("tp=4 pp=1 needs 4 nodes, and this is 1 node");
+  await expect(occupancy).toContainText("Choose more nodes or lower the parallelism");
 
-  await page.getByRole("button", { name: "Preview" }).click();
   const refusal = page.getByTestId("deploy-plan-error");
   await expect(refusal).toBeVisible();
   await expect(refusal).toContainText("does not fit 1 node");
@@ -386,17 +393,18 @@ test("refuses more machines than this hardware has a published topology for", as
 
   try {
     await openDeployOptions(page, RECIPE_NAME);
+    await selectControl(page);
     for (const address of [PEER, ...extras]) await selectNode(page, address);
     await expect(page.getByTestId("deploy-world-size")).toHaveText("5 nodes, ranks 0-4");
 
-    await page.getByRole("button", { name: "Deploy", exact: true }).click();
-    const alert = page.getByRole("dialog");
-    await expect(alert).toBeVisible();
     // multinode.spec.ts asserts the API's wording; this asserts that the
     // operator meets it — named as a hardware limit with a number to act on,
-    // not as "invalid" and not as a status code.
-    await expect(alert).toContainText("nothing above four");
-    await expect(alert).toContainText("at most 4 nodes");
+    // not as "invalid" and not as a status code. The preview asks by itself,
+    // and the refusal holds Deploy.
+    const refusal = page.getByTestId("deploy-plan-error");
+    await expect(refusal).toContainText("nothing above four");
+    await expect(refusal).toContainText("at most 4 nodes");
+    await expect(page.getByTestId("deploy-start")).toBeDisabled();
   } finally {
     for (const address of extras) await forgetAddress(request, address);
     await purgeDeployments(request, RECIPE_ID);

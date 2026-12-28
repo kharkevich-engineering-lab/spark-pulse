@@ -15,7 +15,8 @@
  * without a browser.
  */
 
-import type { Settings } from "@/lib/types";
+import type { MachineCounts, Settings } from "@/lib/types";
+import { escapeRegExp } from "@/lib/utils";
 
 /** The five sections, in the order an operator meets them. */
 export const SECTIONS = ["general", "runs", "nodes", "access", "about"] as const;
@@ -37,6 +38,9 @@ export type Applies = "nextRun" | "nextPull" | "nextCheck" | "nextCleanup" | "no
 /** A number's unit, shown beside the input. */
 export type Unit = "seconds" | "days" | "ms" | "gb" | "count";
 
+/** `linux` is any node that runs containers; `spark` a DGX Spark. */
+export type MachineNeed = "linux" | "spark";
+
 interface RowBase {
   /** The key under `settingsForm.rows` and the row's address in the DOM. */
   id: string;
@@ -47,6 +51,10 @@ interface RowBase {
    *  is named after. Empty for a row that holds nothing the server keeps. */
   paths: readonly (readonly string[])[];
   applies?: Applies;
+  /** The card it sits in, in a section of several. */
+  card?: "starting" | "memory" | "containers";
+  /** The only machines the option does anything on; absent for every kind. */
+  machines?: MachineNeed;
   /** Words that find the row though they are not in its name or its help. */
   keywords?: string;
 }
@@ -106,17 +114,20 @@ export const ROWS: readonly RowDef[] = [
   { id: "hf_token", section: "general", kind: "custom", paths: [], keywords: "huggingface hugging face secret gated download" },
   { id: "benchmarking", section: "general", kind: "toggle", paths: [at("benchmarking_enabled")], fallback: false, applies: "now", keywords: "benchmark" },
   { id: "playground", section: "general", kind: "toggle", paths: [at("playground_enabled")], fallback: true, applies: "now", keywords: "playground try chat test model" },
+  { id: "retention", section: "general", kind: "number", paths: [at("job_retention_days")], unit: "days", min: 0, max: 365, applies: "nextCleanup", keywords: "history keep retention" },
 
   // ── Runs ───────────────────────────────────────────────────────────────
-  { id: "port_range", section: "runs", kind: "custom", paths: [at("default_port_range_start"), at("default_port_range_end")], applies: "nextRun" },
-  { id: "ready_timeout", section: "runs", kind: "number", paths: [at("deploy_ready_timeout_seconds")], unit: "seconds", duration: true, min: 30, max: 7200, applies: "nextRun", keywords: "readiness timeout" },
-  { id: "retention", section: "runs", kind: "number", paths: [at("job_retention_days")], unit: "days", min: 0, max: 365, applies: "nextCleanup", keywords: "history keep retention" },
-  { id: "memory_check", section: "runs", kind: "toggle", paths: [at("memory", "check_before_launch")], fallback: true, applies: "nextRun" },
-  { id: "launch_wait", section: "runs", kind: "number", paths: [at("memory", "launch_wait_seconds")], unit: "seconds", min: 0, max: 3600, applies: "nextRun" },
-  { id: "compact", section: "runs", kind: "toggle", paths: [at("memory", "compact_before_launch")], fallback: false, applies: "nextRun", keywords: "drop caches" },
+  { id: "port_range", section: "runs", card: "starting", kind: "custom", paths: [at("default_port_range_start"), at("default_port_range_end")], applies: "nextRun" },
+  { id: "ready_timeout", section: "runs", card: "starting", kind: "number", paths: [at("deploy_ready_timeout_seconds")], unit: "seconds", duration: true, min: 30, max: 7200, applies: "nextRun", keywords: "readiness timeout" },
+  { id: "memory_check", section: "runs", card: "memory", kind: "toggle", paths: [at("memory", "check_before_launch")], fallback: true, applies: "nextRun" },
+  { id: "launch_wait", section: "runs", card: "memory", kind: "number", paths: [at("memory", "launch_wait_seconds")], unit: "seconds", min: 0, max: 3600, applies: "nextRun" },
+  { id: "compact", section: "runs", card: "memory", machines: "linux", kind: "toggle", paths: [at("memory", "compact_before_launch")], fallback: false, applies: "nextRun", keywords: "drop caches" },
+  { id: "compact_beside", section: "runs", card: "memory", machines: "linux", kind: "toggle", paths: [at("memory", "compact_beside_runs")], fallback: false, applies: "nextRun", keywords: "drop caches unbroken" },
   {
     id: "mod_policy",
     section: "runs",
+    card: "starting",
+    machines: "linux",
     kind: "choice",
     paths: [at("mod", "network_policy")],
     fallback: "warn",
@@ -124,23 +135,20 @@ export const ROWS: readonly RowDef[] = [
     keywords: "curl wget pip",
     options: ["allow", "warn", "deny"],
   },
-  { id: "privileged", section: "runs", advanced: true, kind: "toggle", paths: [at("docker", "privileged")], fallback: true, applies: "nextRun", keywords: "container" },
-  { id: "memory_limit", section: "runs", advanced: true, kind: "number", paths: [at("docker", "memory_limit_gb")], unit: "gb", min: 0, max: 100000, nullable: true, applies: "nextRun", keywords: "container ram" },
-  { id: "swap_limit", section: "runs", advanced: true, kind: "number", paths: [at("docker", "memory_swap_limit_gb")], unit: "gb", min: 0, max: 100000, nullable: true, applies: "nextRun", keywords: "container" },
-  { id: "shm", section: "runs", advanced: true, kind: "number", paths: [at("docker", "shm_size_gb")], unit: "gb", min: 1, max: 100000, applies: "nextRun", keywords: "container shared memory dev shm" },
-  { id: "pids", section: "runs", advanced: true, kind: "number", paths: [at("docker", "pids_limit")], unit: "count", min: 64, max: 4194304, step: 64, applies: "nextRun", keywords: "container processes threads" },
-  { id: "nofile", section: "runs", advanced: true, kind: "number", paths: [at("docker", "nofile_limit")], unit: "count", min: 1024, max: 16777216, step: 1024, applies: "nextRun", keywords: "container file descriptors" },
-  { id: "cache_dirs", section: "runs", advanced: true, kind: "lines", paths: [at("docker", "cache_dirs")], applies: "nextRun", keywords: "container kernels vllm flashinfer triton" },
-  { id: "pull_stall", section: "runs", advanced: true, kind: "number", paths: [at("docker_pull_stall_timeout_seconds")], unit: "seconds", duration: true, min: 30, max: 3600, allowZero: true, applies: "nextPull", keywords: "image pull" },
-  { id: "lazy_nccl", section: "runs", advanced: true, kind: "toggle", paths: [at("memory", "lazy_nccl_communicators")], fallback: false, applies: "nextRun", keywords: "experimental" },
+  { id: "privileged", section: "runs", card: "containers", machines: "linux", kind: "toggle", paths: [at("docker", "privileged")], fallback: true, applies: "nextRun", keywords: "container" },
+  { id: "memory_limit", section: "runs", card: "containers", machines: "linux", kind: "number", paths: [at("docker", "memory_limit_gb")], unit: "gb", min: 0, max: 100000, nullable: true, applies: "nextRun", keywords: "container ram" },
+  { id: "pids", section: "runs", card: "containers", machines: "linux", advanced: true, kind: "number", paths: [at("docker", "pids_limit")], unit: "count", min: 64, max: 4194304, step: 64, applies: "nextRun", keywords: "container processes threads" },
+  { id: "nofile", section: "runs", card: "containers", machines: "linux", advanced: true, kind: "number", paths: [at("docker", "nofile_limit")], unit: "count", min: 1024, max: 16777216, step: 1024, applies: "nextRun", keywords: "container file descriptors" },
+  { id: "cache_dirs", section: "runs", card: "containers", machines: "linux", advanced: true, kind: "lines", paths: [at("docker", "cache_dirs")], applies: "nextRun", keywords: "container kernels vllm flashinfer triton" },
+  { id: "pull_stall", section: "runs", card: "containers", machines: "linux", advanced: true, kind: "number", paths: [at("docker_pull_stall_timeout_seconds")], unit: "seconds", duration: true, min: 30, max: 3600, allowZero: true, applies: "nextPull", keywords: "image pull" },
+  { id: "lazy_nccl", section: "runs", card: "containers", machines: "linux", advanced: true, kind: "toggle", paths: [at("memory", "lazy_nccl_communicators")], fallback: false, applies: "nextRun", keywords: "experimental" },
 
   // ── Nodes ──────────────────────────────────────────────────────────────
   { id: "agent_auto_update", section: "nodes", kind: "toggle", paths: [at("agent_auto_update")], fallback: true, applies: "now", keywords: "upgrade" },
   { id: "sweep", section: "nodes", kind: "number", paths: [at("doctor", "sweep_interval_seconds")], unit: "seconds", duration: true, min: 60, max: 86400, allowZero: true, applies: "nextCheck", keywords: "doctor health sweep" },
-  { id: "memory_guard", section: "nodes", kind: "choice", paths: [at("memory", "guard")], fallback: "warn", applies: "now", options: ["warn", "off"], keywords: "memory freeze out of memory pressure swap" },
-  { id: "registry_host", section: "nodes", kind: "custom", paths: [at("image_registry", "host")], applies: "now", keywords: "images pull docker" },
-  { id: "node_cleanup", section: "nodes", kind: "custom", paths: [at("memory", "node_tuning")], applies: "nextCheck" },
-  { id: "stall_event", section: "nodes", advanced: true, kind: "number", paths: [at("memory", "stall_event_ms")], unit: "ms", min: 100, max: 60000, applies: "now", keywords: "reclaim compaction" },
+  { id: "memory_guard", section: "nodes", machines: "linux", kind: "choice", paths: [at("memory", "guard")], fallback: "warn", applies: "now", options: ["off", "warn", "stop"], keywords: "memory freeze out of memory pressure swap stop kill run" },
+  { id: "node_cleanup", section: "nodes", machines: "linux", kind: "custom", paths: [at("memory", "node_tuning")], applies: "nextCheck" },
+  { id: "stall_event", section: "nodes", machines: "linux", advanced: true, kind: "number", paths: [at("memory", "stall_event_ms")], unit: "ms", min: 100, max: 60000, applies: "now", keywords: "reclaim compaction" },
 
   // ── Access ─────────────────────────────────────────────────────────────
   { id: "sign_in", section: "access", kind: "fact", paths: [], keywords: "auth oidc login authentication" },
@@ -166,6 +174,30 @@ export const rowById = (id: string): RowDef => {
 /** The rows of one section, optionally only its Advanced ones or only the rest. */
 export const rowsOf = (section: SectionId, advanced: boolean): RowDef[] =>
   ROWS.filter((r) => r.section === section && Boolean(r.advanced) === advanced);
+
+// ── Which machines an option is for ─────────────────────────────────────────
+
+/** Whether some machine of the install can use it. A server that does not say
+ *  which machines it has, or an install with none yet, hides nothing. */
+export function someMachineUses(need: MachineNeed | undefined, machines: MachineCounts | undefined): boolean {
+  if (!need || !machines || machines.mac + machines.pc + machines.other === 0) return true;
+  return machines.other > 0 || (need === "linux" && machines.pc > 0);
+}
+
+/** Whether some machine of the install cannot, which is when a row says who can. */
+export function someMachineCannot(need: MachineNeed | undefined, machines: MachineCounts | undefined): boolean {
+  if (!need || !machines) return false;
+  return machines.mac > 0 || (need === "spark" && machines.pc > 0);
+}
+
+/** Whether the page shows the row: some machine can use it, or it holds
+ *  something other than the default, which must never be out of sight. */
+export function rowApplies(row: RowDef, settings: Settings): boolean {
+  return (
+    someMachineUses(row.machines, settings.environment?.machines) ||
+    differsFromDefault(settings as unknown as Form, row, settings.defaults)
+  );
+}
 
 // ── Paths into the form ─────────────────────────────────────────────────────
 
@@ -345,7 +377,7 @@ export function rowRefused(message: string): RowDef | null {
   for (const row of ROWS) {
     for (const path of row.paths) {
       const name = dotted(path);
-      if (name.length > longest && new RegExp(`(^|[^\\w.])${name.replace(/\./g, "\\.")}([^\\w]|$)`).test(message)) {
+      if (name.length > longest && new RegExp(`(^|[^\\w.])${escapeRegExp(name)}([^\\w]|$)`).test(message)) {
         found = row;
         longest = name.length;
       }

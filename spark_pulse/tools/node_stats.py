@@ -43,6 +43,8 @@ from spark_pulse.config import config
 from spark_pulse.tools import memory_shape
 from spark_pulse.tools.labels import DEPLOYMENT_LABEL, is_infrastructure
 
+from spark_pulse.tools.redaction import failure_line
+
 logger = logging.getLogger(__name__)
 
 #: Bytes in a megabyte, as `free -m` and the page both mean it.
@@ -190,10 +192,15 @@ def _hottest_sensor(stats: Any) -> dict[str, Any] | None:
     }
 
 
-def _cpu(stats: Any) -> dict[str, Any]:
-    """Host memory in megabytes, which is what `free -m` gave the page."""
+def _cpu(stats: Any) -> dict[str, Any] | None:
+    """Host memory in megabytes, which is what `free -m` gave the page.
+
+    ``None`` when the node sent no memory section (it was not asked, or could
+    not read it): a node with nothing free is a different statement from a node
+    that did not say.
+    """
     if not stats.HasField("memory"):
-        return {"total": 0, "used": 0, "free": 0, "available": 0, "usage_percent": 0}
+        return None
     memory = stats.memory
     total = memory.total_bytes // MIB
     used = memory.used_bytes // MIB
@@ -494,8 +501,8 @@ def _empty_block(**fields: Any) -> dict[str, Any]:
         "gpu": [],
         "gpu_source": None,
         "gpu_source_detail": None,
-        "cpu": {"total": 0, "used": 0, "free": 0, "available": 0, "usage_percent": 0},
-        "cpu_count": 0,
+        "cpu": None,
+        "cpu_count": None,
         "load_average_1m": None,
         "cpu_percent": None,
         "cpu_busiest_core_percent": None,
@@ -545,7 +552,7 @@ def for_node(node: Any, services: Any | None = None) -> dict[str, Any]:
         disk=_disks(stats),
         processes=_processes(stats, _owners(service, _of_a_mac(stats))),
         unavailable=list(stats.unavailable),
-        cpu_count=stats.cpu_count,
+        cpu_count=stats.cpu_count if stats.HasField("cpu_count") else None,
         load_average_1m=(
             stats.load_average_1m if stats.HasField("load_average_1m") else None
         ),
@@ -664,7 +671,7 @@ def terminate(
     try:
         service = resolve(node)
     except Exception as exc:  # noqa: BLE001 — a node with no agent
-        return {"killed": False, "pid": pid, "error": str(exc)[:500]}
+        return {"killed": False, "pid": pid, "error": failure_line(exc, 500)}
 
     # Only a process the node lists on its GPU: the caller's number alone could
     # name anything the operator runs there.

@@ -13,10 +13,10 @@
 
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import {
-  escapeRegExp,
   expectNoCrash,
   gotoPage,
   listDeployments,
+  openRecipe,
   purgeDeployments,
 } from "./helpers";
 
@@ -155,16 +155,15 @@ test("the deploy form's node selector adds a rank per peer, and warns about noth
   const nodes = await listNodes(request);
   test.skip(nodes.length < 2, "the node selector only appears with a peer to select");
 
-  await gotoPage(page, "/recipes");
-  await page.getByRole("button", { name: new RegExp(escapeRegExp(RECIPE_NAME)) }).first().click();
-  await expect(page.getByRole("heading", { name: RECIPE_NAME, exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Deploy options" }).click();
+  await openRecipe(page, RECIPE, RECIPE_NAME);
   const selector = page.getByTestId("deploy-node-selector");
   await expect(selector).toBeVisible();
 
   const peer = nodes.find((n) => !n.is_control_plane);
-  await selector.getByRole("checkbox", { checked: false }).first().check();
   expect(peer, "a peer should have been available to select").toBeTruthy();
+  // Picking both nodes by hand: the control node, then the peer.
+  const rows = selector.getByTestId("deploy-node-row");
+  for (let i = 0; i < (await rows.count()); i++) await rows.nth(i).getByRole("checkbox").check();
 
   await expect(page.getByTestId("deploy-world-size")).toContainText("2 nodes, ranks 0-1");
   // Picking a peer used to raise a warning box naming what had not been run.
@@ -197,9 +196,8 @@ test("a running multi-node deployment names its machines on Runs", async ({
     await gotoPage(page, "/jobs");
     const row = page.getByTestId(`deployment-${listed!.id}`);
     await expect(row).toBeVisible();
-    // The row names the machines its ranks landed on rather than counting them.
-    await expect(row).toContainText(CONTROL);
-    await expect(row).toContainText(PEER);
+    // The row names (by name) the machines its ranks landed on rather than counting them.
+    await expect(row).toContainText("spark-01 + spark-02");
     // And carries no chip: a run across two machines is a run.
     await expect(row.getByText("exp", { exact: true })).toHaveCount(0);
 

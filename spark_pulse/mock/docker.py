@@ -601,6 +601,8 @@ class MockDockerService(DockerService):
         #: The completion marker beside each repository, as its agent would
         #: list it: what a filtered download or a replica wrote.
         self.snapshot_markers: dict[str, str] = {}
+        #: Bytes of partial files per repository (``blobs/*.incomplete``).
+        self.snapshot_in_flight: dict[str, int] = {}
         #: Downloads asked of this node (#287) and serves it holds open (#294).
         self.downloads: list[dict] = []
         self.serves: dict[str, dict] = {}
@@ -724,6 +726,16 @@ class MockDockerService(DockerService):
         disk.free_bytes = 1_900_000_000_000
         for process in self._simulated_gpu_processes():
             stats.processes.append(process)
+        if profile.gpu_memory_total_bytes is None:
+            # One pool: what the GPU holds is host memory in use.
+            stats.memory.used_bytes = min(
+                stats.memory.total_bytes,
+                stats.memory.used_bytes
+                + sum(p.used_memory_bytes for p in stats.processes),
+            )
+            stats.memory.available_bytes = max(
+                0, stats.memory.available_bytes - self._taken_by_runs()
+            )
         if profile.pressure is not None:
             some, full = profile.pressure
             stats.pressure.some.CopyFrom(pb.PsiLine(**_psi(some)))
@@ -759,7 +771,7 @@ class MockDockerService(DockerService):
             if "disks" not in include:
                 del stats.disks[:]
             if "load" not in include:
-                stats.cpu_count = 0
+                stats.ClearField("cpu_count")
                 stats.ClearField("load_average_1m")
                 stats.ClearField("cpu_percent")
                 stats.ClearField("cpu_busiest_core_percent")
@@ -775,21 +787,22 @@ class MockDockerService(DockerService):
         return stats
 
     def _simulated_fabric(self, stats: Any, profile: Any) -> None:
-        """Each port's counters, moving on the ones with a cable: a little
-        over 5 Gbit/s of RDMA, and next to nothing through the kernel."""
+        """Each port's counters, moving as on a node whose every port is
+        cabled, which is what the fabric page draws: a little over 5 Gbit/s of
+        RDMA, and next to nothing through the kernel."""
         from spark_pulse.mock import node_checks
 
         stats.fabric.SetInParent()
         links, _ = node_checks._fabric_messages(node_checks.host_for(profile))
         elapsed = time.time() - _SIMULATION_STARTED
         stats.fabric.uptime_ms = int(elapsed * 1000) + 1
+        listed = {hca for hca, _ in profile.rdma_ports}
         for link in links:
-            port = stats.fabric.ports.add(
-                hca=link.hca, netdev=link.netdev, is_up=link.is_up
-            )
-            if link.is_up:
-                port.speed_mbps = 200_000
-            carried = int(elapsed * 660_000_000) if link.is_up else 0
+            if link.hca not in listed:
+                continue
+            port = stats.fabric.ports.add(hca=link.hca, netdev=link.netdev, is_up=True)
+            port.speed_mbps = 200_000
+            carried = int(elapsed * 660_000_000)
             port.rdma_tx_bytes = port.rdma_rx_bytes = carried
             port.net_tx_bytes = port.net_rx_bytes = carried // 100_000
 
@@ -882,6 +895,30 @@ class MockDockerService(DockerService):
             )
         stats.stalls_window_seconds = answer.window_seconds
 
+    def _held_by(self, container: Any) -> int:
+        """What a simulated run holds: the fraction of the node it was given
+        (a little under it, as an engine's own pool is), else a fixed 83 GiB
+        for a run that names none."""
+        from spark_pulse.mock import profiles
+        from spark_pulse.tools import deployment_records
+
+        default = 83_421 * 1_048_576
+        try:
+            record = deployment_records.get(
+                container.labels.get("spark-pulse.deployment", "")
+            )
+            fraction = (record or {}).get("gpu_memory_utilization")
+            total = profiles.profile_for(self.address).memory_total_bytes
+        except Exception:  # noqa: BLE001 - a simulation figure, never a failure
+            return default
+        if isinstance(fraction, (int, float)) and 0 < fraction <= 1 and total:
+            return int(fraction * total * 0.98)
+        return default
+
+    def _taken_by_runs(self) -> int:
+        """What the runs on this node hold of its one memory pool."""
+        return sum(self._held_by(c) for c in self.list_managed_containers())
+
     def _simulated_gpu_processes(self) -> list[Any]:
         """One GPU process per running managed container, plus one stray.
 
@@ -898,7 +935,7 @@ class MockDockerService(DockerService):
                 pb.GpuProcess(
                     pid=90_000 + offset,
                     name="VLLM::EngineCore",
-                    used_memory_bytes=83_421 * 1_048_576,
+                    used_memory_bytes=self._held_by(container),
                     container_id=container.id[:12],
                 )
             )
@@ -911,7 +948,12 @@ class MockDockerService(DockerService):
         )
         return processes
 
-    def compact_memory(self, drop_caches: bool = True, compact: bool = True) -> Any:
+    def compact_memory(
+        self,
+        drop_caches: bool = True,
+        compact: bool = True,
+        timeout: float | None = None,
+    ) -> Any:
         """Compact this simulated node's free memory.
 
         ``before`` is the profile's buddyinfo; ``after`` folds every block
@@ -950,18 +992,44 @@ class MockDockerService(DockerService):
         page = profile.page_size_bytes
         result.before.page_size_bytes = page
         result.before.free_blocks.extend(counts)
-        folded = list(counts)
-        top = len(folded) - 1
-        small_bytes = 0
-        for order, count in enumerate(folded):
-            if (page << order) < memory_shape.HUGE_BLOCK_BYTES:
-                small_bytes += count * (page << order)
-                folded[order] = 0
-        if top >= 0:
-            folded[top] += small_bytes // (page << top)
+        # What compaction leaves is what the node reads from now on: its
+        # shape, the pre-flight's finding and the node page all improve.
+        import dataclasses
+
+        tidied = memory_shape.fold(profile.buddyinfo, page)
+        better = dataclasses.replace(profile, buddyinfo=tidied)
+        profiles.use(self.address, better)
+        self._fragment_again(profile, better)
         result.after.page_size_bytes = page
-        result.after.free_blocks.extend(folded)
+        result.after.free_blocks.extend(memory_shape.parse_buddyinfo(tidied))
+        if timeout is not None and profile.tidy_seconds > timeout:
+            # Written, and the answer came too late: the caller cannot know.
+            from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason
+
+            raise NodeUnreachable(
+                self.address,
+                UnreachableReason.TIMED_OUT,
+                f"no answer within {timeout:g}s",
+            )
         return result
+
+    def _fragment_again(self, before: Any, better: Any) -> None:
+        """Put the node's old shape back after a while, as a build on a real
+        node does, unless something else has set the node's profile since."""
+        import threading
+
+        from spark_pulse.mock import profiles
+
+        if before.refragment_seconds <= 0:
+            return
+
+        def back() -> None:
+            if profiles.profile_for(self.address) is better:
+                profiles.use(self.address, before)
+
+        timer = threading.Timer(before.refragment_seconds, back)
+        timer.daemon = True
+        timer.start()
 
     def _purge(self, drop_caches: bool) -> Any:
         """A Mac's answer: its helper drops the file cache, or nothing does."""
@@ -1167,12 +1235,12 @@ class MockDockerService(DockerService):
             mode=mode, state="off" if mode == "off" else "watching", locked=True
         )
 
-    def set_memory_guard(self, mode: str) -> Any:
+    def set_memory_guard(self, mode: str, loading: list[str] | None = None) -> Any:
         """Keep the guard's mode on this simulated node, as the agent does,
         refusing a mode it has not got."""
         from spark_pulse.mock import profiles
 
-        if mode not in ("off", "warn"):
+        if mode not in ("off", "warn", "stop"):
             raise RuntimeError(f"this agent has no guard mode called '{mode}'")
         _GUARD_MODES[self.address] = mode
         return self._guard_fact(profiles.profile_for(self.address))
@@ -1663,7 +1731,7 @@ class MockDockerService(DockerService):
         # and the health sweep show what a machine of that hardware reports.
         return node_diagnosis.answer_for_address(request, self.address)
 
-    def check_node(self, request: Any) -> Any:
+    def check_node(self, request: Any, timeout: float | None = None) -> Any:
         """The node-local checks of a simulated node, judged as its agent would.
 
         The simulated host is the node's profile (a Spark unless a test chose
@@ -1674,7 +1742,14 @@ class MockDockerService(DockerService):
         from spark_pulse.mock import node_checks as simulated
         from spark_pulse.mock import profiles
 
-        host = simulated.host_for(profiles.profile_for(self.address))
+        profile = profiles.profile_for(self.address)
+        host = simulated.host_for(profile)
+        if profile.gpu_memory_total_bytes is None and host.mem_available_bytes:
+            # One pool: what the runs here hold is not free, as the node's
+            # own figures say (``_simulated_gpu_processes``).
+            host.mem_available_bytes = max(
+                0, host.mem_available_bytes - self._taken_by_runs()
+            )
         return simulated.answer(node_checks.CheckRequest.from_pb(request), host).to_pb()
 
     def list_snapshot(
@@ -1690,6 +1765,9 @@ class MockDockerService(DockerService):
             revision=resolved,
             present=files is not None,
             marker_json=self.snapshot_markers.get(self._expand(repo_path), ""),
+            # A current agent always says; a test primes it to look like a
+            # download in flight, or deletes it to look like an old agent.
+            incomplete_bytes=self.snapshot_in_flight.get(self._expand(repo_path), 0),
         )
         for name, size in files or []:
             entry = listing.files.add()

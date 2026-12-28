@@ -80,6 +80,7 @@ Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The 
 | `GET` | `/api/deployments` | Every run, reconciled against what the nodes are running. | `list_deployments` |
 | `POST` | `/api/deployments` | Start a run: pre-flight first, then the run is recorded and the nodes converge on it. | `create_deployment` |
 | `POST` | `/api/deployments/plan` | Resolve a deployment without starting it: the UI's Deploy preview. | `plan_deployment` |
+| `POST` | `/api/deployments/placement` | Where a run that names no node would go, and why: the picker's line. |  |
 | `POST` | `/api/deployments/plan/kubernetes` | The same run rendered as Kubernetes manifests. Never applied. | `plan_kubernetes` |
 | `DELETE` | `/api/deployments/{deployment_id}` | Stop a run, or with `?remove=true` remove its record. | `stop_deployment` |
 | `GET` | `/api/deployments/{deployment_id}` | One run, with its live phase. | `get_deployment` |
@@ -145,7 +146,7 @@ Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The 
 | `GET` | `/api/custom-files/mods/{mod_id}` | Get all files from a custom mod. | `get_custom_mod` |
 | `PUT` | `/api/custom-files/mods/{mod_id}` | Save files for a custom mod. | `save_custom_mod` |
 | `DELETE` | `/api/custom-files/mods/{mod_id}` | Delete a custom mod. | `delete_custom_mod` |
-| `POST` | `/api/custom-files/mods/upload` | Upload a custom mod (currently placeholder — expects directory structure via POST). |  |
+| `POST` | `/api/custom-files/mods/upload` | Upload a custom mod as a ZIP. |  |
 
 ### Recipe customizations
 
@@ -236,6 +237,7 @@ Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The 
 | `POST` | `/api/nodes/{node_id}/gpu-wired-limit` | Set how much of a Mac's memory its GPU may keep (`iogpu.wired_limit_mb`). | `set_gpu_wired_limit` |
 | `GET` | `/api/nodes/{node_id}/gpu-clock-limit` | The graphics clock limit a node's helper holds, and what it can be set to. | `get_gpu_clock_limit` |
 | `POST` | `/api/nodes/{node_id}/gpu-clock-limit` | Limit a GB10's graphics clock, or take the limit away with 0. | `set_gpu_clock_limit` |
+| `POST` | `/api/nodes/{node_id}/memory/tidy` | Drop the page cache and compact free memory on one node, now. | `tidy_node_memory` |
 | `POST` | `/api/nodes/{node_id}/helper/install` | Install or reinstall the privileged helper on a node over SSH. |  |
 | `POST` | `/api/nodes/{node_id}/update` | Update a node's agent over its own stream — no SSH. | `update_node_agent` |
 | `POST` | `/api/nodes/{node_id}/outbound-probe` | Check now whether the node reaches the Hugging Face Hub and its registries. | `probe_node_outbound` |

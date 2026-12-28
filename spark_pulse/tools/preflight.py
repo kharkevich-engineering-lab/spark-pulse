@@ -55,6 +55,7 @@ report. The coordinator wires it in once the parallel start-path work lands.
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -101,6 +102,7 @@ CHECK_MEMORY = "memory"
 CHECK_MEMORY_SHAPE = "memory_shape"
 CHECK_AGENT = "agent"
 CHECK_MODS = "mods"
+CHECK_SPLIT = "split"
 
 CHECK_ORDER = (
     CHECK_REACHABILITY,
@@ -112,6 +114,7 @@ CHECK_ORDER = (
     CHECK_PORTS,
     CHECK_INTERFACES,
     CHECK_FABRIC,
+    CHECK_SPLIT,
     CHECK_DISK,
     CHECK_MEMORY,
     CHECK_VRAM,
@@ -257,13 +260,25 @@ class AgentNodeChecker:
         self._node = node
         self.label = label
         self._target = target
+        #: ``time.monotonic()`` by which an answer is no longer wanted. Set by a
+        #: caller that has its own deadline; the agent call is bounded by what
+        #: is left of it, so the work ends and is not only abandoned.
+        self.deadline: float | None = None
 
     def check(self, request: node_checks.CheckRequest) -> node_checks.NodeChecks:
         from spark_pulse.agent.errors import NodeOperationError, NodeUnreachable
 
         try:
             service = self._resolve(self._node)
-            reply = service.check_node(request.to_pb())
+            if self.deadline is None:
+                reply = service.check_node(request.to_pb())
+            else:
+                left = self.deadline - time.monotonic()
+                if left <= 0:
+                    raise node_checks.NodeChecksUnavailable(
+                        "no answer within the time allowed"
+                    )
+                reply = service.check_node(request.to_pb(), timeout=left)
         except NodeUnreachable as exc:
             raise node_checks.NodeChecksUnavailable(
                 str(exc) or type(exc).__name__
@@ -911,10 +926,9 @@ def _check_image(target: NodeTarget, ctx: _Context) -> Check:
                 f"Digest drift, not a broken node; {target.label} pulls the "
                 "pinned image from upstream on deploy."
                 if _no_registry()
-                else f"Digest drift, not a broken node. Refresh it: seed the control "
-                f"node's registry and have {target.label} pull from it with "
-                "POST /api/images/sync, which keeps the registry credential on "
-                "this machine."
+                else f"Digest drift, not a broken node. The deploy fetches the pinned "
+                f"image; to do it ahead of time, copy it to {target.label} on "
+                "the Engines page."
             ),
             delay_bytes=_image_bytes(target, ctx),
             costs_time=True,
@@ -950,10 +964,8 @@ def _check_image(target: NodeTarget, ctx: _Context) -> Check:
             f"Not a failure, a wait: {target.label} pulls it from upstream "
             "before the container starts."
             if _no_registry()
-            else f"Not a failure — a wait. Pre-seed it so the deploy does not pay for "
-            f"it: POST /api/images/sync copies the image into this machine's "
-            f"registry once and has {target.label} pull from there over the fast "
-            "link, with no registry credential leaving the control node."
+            else "Not a failure, a wait. To do it ahead of time, copy the image to "
+            f"{target.label} on the Engines page."
         ),
         delay_bytes=_image_bytes(target, ctx),
         costs_time=True,
@@ -1035,12 +1047,12 @@ def _check_model(target: NodeTarget, ctx: _Context) -> Check:
                 "A partial copy fails at load time, not at start, so the deploy "
                 "finishes it before any rank starts: only what is missing is "
                 "sent from the control node, and the node is verified against "
-                f"the manifest again. POST /api/models/{model}/sync does the "
-                "same ahead of time."
+                "the manifest again. Replicate on the Models page does the same "
+                "ahead of time."
                 if copied
-                else f"A partial copy fails at load time, not at start, so finish it "
-                f"first: POST /api/models/{model}/sync re-sends only what is "
-                "missing and re-verifies on the node against the manifest."
+                else "A partial copy fails at load time, not at start, so finish it "
+                "first: Replicate on the Models page sends only what is missing "
+                "and verifies it on the node."
             ),
             delay_bytes=outstanding,
             costs_time=True,
@@ -1065,8 +1077,7 @@ def _check_model(target: NodeTarget, ctx: _Context) -> Check:
             "Nothing to do first: the deploy copies it over the fast link and "
             "verifies it on arrival, so the hub token never leaves the control "
             "plane, and the run reads as pulling until it has landed. To pay "
-            f"for it ahead of time, POST /api/models/{model}/sync makes the "
-            "same copy now.",
+            "for it ahead of time, use Replicate on the Models page.",
             delay_bytes=expected,
             costs_time=True,
             model=model,
@@ -1078,11 +1089,10 @@ def _check_model(target: NodeTarget, ctx: _Context) -> Check:
         target,
         STATUS_WARN,
         f"{model} is not on {target.label}; {size} must be copied first",
-        f"Not a failure — a wait, and an hour-scale one. Replicate before "
-        f"deploying: POST /api/models/{model}/sync copies from this node "
-        "over the fast link and verifies on arrival, so the hub token never "
-        "leaves the control plane. When the control node has no copy either, "
-        "download it here first with POST /api/models/download.",
+        "Not a failure — a wait, and an hour-scale one. Replicate before "
+        "deploying: Replicate on the Models page copies it from this node over "
+        "the fast link and verifies it on arrival. When the control node has no "
+        "copy either, download it here first on the Models page.",
         delay_bytes=expected,
         costs_time=True,
         model=model,
@@ -1224,9 +1234,9 @@ def _check_interfaces(target: NodeTarget, ctx: _Context) -> list[Check]:
                 f"the plan pins no interface on {target.label}, so NCCL will "
                 "choose one itself",
                 "Autoselection picks the management link often enough to be a "
-                "performance bug rather than a failure. Record the node's "
-                "interfaces in the registry (PATCH /api/nodes/{id}) so the "
-                "plan can pin the fabric.",
+                "performance bug rather than a failure. Use "
+                "Configure fabric on the Nodes page: it records the node's "
+                "ports, so the plan can pin them.",
             )
         ]
 
@@ -1272,8 +1282,7 @@ def _check_interfaces(target: NodeTarget, ctx: _Context) -> list[Check]:
                 "device it cannot find is worse: NCCL disables its IB plugin "
                 "and drops to TCP sockets without an error, so the deployment "
                 "serves at a fraction of the bandwidth and nothing says why. "
-                "Correct the name on the node's registry record (PATCH "
-                "/api/nodes/{id}) — ip -brief link and ls /sys/class/infiniband "
+                "Configure fabric on the Nodes page records the right names; ip -brief link and ls /sys/class/infiniband "
                 "on the node list the real ones, and the two RoCE devices of "
                 "one QSFP port sit on different subnets.",
                 interface=name,
@@ -1446,8 +1455,8 @@ def _check_fabric(target: NodeTarget, ctx: _Context) -> list[Check]:
                 f"{', '.join(missing)}, which shares the same QSFP port",
                 "Each port is limited to a PCIe 5.0 x4 link, so one device "
                 "carries about half the port's bandwidth. Name both: "
-                f"NCCL_IB_HCA={','.join(twins)}. Record them together on the "
-                "node's registry entry (PATCH /api/nodes/{id}).",
+                f"NCCL_IB_HCA={','.join(twins)}. Configure fabric on the "
+                "Nodes page records both.",
                 interface=hca,
             )
         )
@@ -1479,8 +1488,8 @@ def _check_fabric(target: NodeTarget, ctx: _Context) -> list[Check]:
                     "A mesh puts each link pair on its own subnet, so NCCL "
                     "needs subnet-aware routing and no NIC merging: "
                     + ", ".join(f"{k}={v}" for k, v in sorted(wrong.items()))
-                    + ". Record the node's fabric_mode as mesh (PATCH "
-                    "/api/nodes/{id}) and the plan will emit them.",
+                    + ". Configure fabric on the Nodes page records the mesh, and the "
+                    "plan then sets them.",
                     fabric_mode=fabric.mode,
                 )
             )
@@ -1494,9 +1503,8 @@ def _check_fabric(target: NodeTarget, ctx: _Context) -> list[Check]:
                     f"{target.label} is on a single cable but the launch "
                     f"carries the mesh-only settings {', '.join(sorted(stray))}",
                     "Those three exist to route a ring whose link pairs sit "
-                    "on different subnets. Clear the node's fabric_mode "
-                    "(PATCH /api/nodes/{id}) so a pair is configured as a "
-                    "pair.",
+                    "on different subnets. Configure fabric on the "
+                    "Nodes page records the cabling as it is now.",
                     fabric_mode=fabric.mode,
                 )
             )
@@ -1669,8 +1677,7 @@ def _check_disk(target: NodeTarget, ctx: _Context) -> list[Check]:
                 "payload, because an image unpacks as well as downloads)",
                 f"Free space on {target.label} before deploying: "
                 "docker image prune -a removes engine images nothing runs, "
-                "and DELETE /api/models/{id} removes weights this control "
-                "plane knows are unused.",
+                "and Delete on the Models page removes weights nothing uses.",
                 mount=mount,
                 available_bytes=available,
                 needed_bytes=need,
@@ -1864,7 +1871,7 @@ def _check_vram(target: NodeTarget, ctx: _Context) -> Check | list[Check]:
 
     need = _bytes(estimate.total_bytes)
     have = _bytes(estimate.available_bytes)
-    kv = _bytes(estimate.kv_bytes)
+    kv = _bytes(estimate.kv_share_bytes)
     context = workload.max_model_len
 
     if estimate.fits:
@@ -1902,6 +1909,51 @@ def _check_vram(target: NodeTarget, ctx: _Context) -> Check | list[Check]:
         f"{shorter}",
         **detail,
     )
+
+
+#: The engines that share a model's attention heads out evenly.
+_SPLITS_HEADS = ("vllm", "sglang")
+
+
+def _check_split(target: NodeTarget, ctx: _Context) -> list[Check]:
+    """Can the model be shared by this many ranks? Said once, on the first node.
+
+    Nothing is reported when the run is not split or the config is not known.
+    """
+    if not ctx.targets or target.id != ctx.targets[0].id:
+        return []
+    if str(ctx.plan.get("engine") or "").split("/")[0] not in _SPLITS_HEADS:
+        return []
+    shape = vram.shape_from_config(ctx.model_config)
+    workload = _workload_from_plan(ctx.plan, ctx.model_config)
+    width = max(int(workload.tensor_parallel or 1), 1)
+    if vram.splits(shape, width) is not False:
+        return []
+    ranks = width * max(int(workload.pipeline_parallel or 1), 1)
+    other = vram.shape_for_nodes(shape, ranks)
+    heads = f"{shape.num_heads} attention heads"
+    if shape.num_kv_heads and shape.num_kv_heads != shape.num_heads:
+        heads += f" and {shape.num_kv_heads} key/value heads"
+    detail: dict[str, Any] = {"tensor_parallel": width}
+    remedy = "Deploy on another number of nodes."
+    if other is not None:
+        detail["suggest_tensor_parallel"], detail["suggest_pipeline_parallel"] = other
+        remedy = (
+            f"On {ranks} nodes, use tensor parallel {other[0]} and pipeline "
+            f"parallel {other[1]}, or deploy on another number of nodes."
+        )
+    return [
+        _check(
+            CHECK_SPLIT,
+            "Model split",
+            target,
+            STATUS_FAIL,
+            f"{ctx.plan.get('model')} has {heads}, which {width} nodes cannot "
+            "share evenly, so the engine would stop while loading",
+            remedy,
+            **detail,
+        )
+    ]
 
 
 def _node_total_bytes(target: NodeTarget, ctx: _Context) -> int | None:
@@ -1955,7 +2007,7 @@ def _check_inside_fraction(
     )
     model = str(ctx.plan.get("model") or "")
     context = workload.max_model_len
-    kv = _bytes(estimate.kv_bytes)
+    kv = _bytes(estimate.kv_share_bytes)
     if need <= budget:
         return _check(
             CHECK_VRAM,
@@ -2452,7 +2504,7 @@ def _check_memory_shape(target: NodeTarget, ctx: _Context) -> list[Check]:
     )
     if reclaimable:
         observed += f"; {_gib(reclaimable)} more is cache the kernel can drop"
-    detail = {
+    detail: dict[str, Any] = {
         "page_size_bytes": int(finding.get("page_size_bytes") or 0),
         "free_bytes": free,
         "contiguous_bytes": contiguous,
@@ -2461,6 +2513,35 @@ def _check_memory_shape(target: NodeTarget, ctx: _Context) -> list[Check]:
         "reclaimable_bytes": reclaimable,
     }
 
+    if finding.reason == "memory_shape.no_unbroken_block":
+        normal_free = int(finding.get("normal_free_bytes") or 0)
+        normal_largest = int(finding.get("normal_largest_block_bytes") or 0)
+        detail.update(
+            no_unbroken_block=True,
+            normal_free_bytes=normal_free,
+            normal_unbroken_percent=float(
+                finding.get("normal_unbroken_percent") or 0.0
+            ),
+            normal_largest_block_bytes=normal_largest,
+        )
+        return [
+            _check(
+                CHECK_MEMORY_SHAPE,
+                title,
+                target,
+                STATUS_WARN,
+                f"{_gib(normal_free)} is free in the zone the GPU driver "
+                f"allocates from on {target.label}, but almost none of it is in "
+                f"blocks of 1 MiB or more (largest {_mib(normal_largest)}). The "
+                "engine may not start at all: the driver can fail to build its "
+                "context (CUDA_ERROR_OUT_OF_MEMORY in cuDevicePrimaryCtxRetain) "
+                "with this much memory free",
+                "Tidy the node's memory (Tidy memory, here or on the "
+                "node's page). If the blocks do not come "
+                "back, reboot the node, or run on another one.",
+                **detail,
+            )
+        ]
     if finding.reason != "memory_shape.fragmented":
         return [
             _check(CHECK_MEMORY_SHAPE, title, target, STATUS_PASS, observed, **detail)
@@ -2473,10 +2554,9 @@ def _check_memory_shape(target: NodeTarget, ctx: _Context) -> list[Check]:
             target,
             STATUS_WARN,
             observed + ", so the weights will land in small blocks",
-            "With no engine running on the node, run "
-            "sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; "
-            "echo 1 > /proc/sys/vm/compact_memory' — it frees the cache and "
-            "joins the free blocks, most of what a reboot would.",
+            "Tidy the node's memory (Tidy memory, here or on the "
+            "node's page): it frees the cache and joins "
+            "the free blocks, most of what a reboot would.",
             **detail,
         )
     ]
@@ -2517,6 +2597,7 @@ _CHECKS: tuple[tuple[str, Callable[[NodeTarget, _Context], Any]], ...] = (
     (CHECK_PORTS, _check_ports),
     (CHECK_INTERFACES, _check_interfaces),
     (CHECK_FABRIC, _check_fabric),
+    (CHECK_SPLIT, _check_split),
     (CHECK_DISK, _check_disk),
     (CHECK_MEMORY, _check_memory_budget),
     (CHECK_VRAM, _check_vram),
@@ -2930,6 +3011,7 @@ def run(
     allow_missing_model: bool = True,
     skip_memory_fit: bool = False,
     plan: dict[str, Any] | None = None,
+    deadline: float | None = None,
     targets: list[NodeTarget] | None = None,
     checker_factory: Callable[..., node_checks.Checker] | None = None,
     services: Callable[[Any], Any] | None = None,
@@ -2947,6 +3029,8 @@ def run(
         engine, variant, model, params, extra_args, nodes, allow_missing_model:
             The plan's own knobs, passed through unchanged.
         plan: An already-resolved plan, to avoid planning twice.
+        deadline: ``time.monotonic()`` by which the node reads must be done; a
+            node asked past it reads as unreachable. None: no deadline of its own.
         targets: Override the node set (tests).
         checker_factory: Builds the node checker for a node (simulation,
             tests).
@@ -2979,6 +3063,10 @@ def run(
         lambda target: checker_for(target, services=services)
     )
     checkers = {t.id: build_checker(t) for t in node_targets}
+    if deadline is not None:
+        for each in checkers.values():
+            if hasattr(each, "deadline"):
+                each.deadline = deadline
 
     with ThreadPoolExecutor(max_workers=max(1, len(node_targets))) as pool:
         gathered = list(
@@ -3109,6 +3197,7 @@ __all__ = [
     "CHECK_PORTS",
     "CHECK_REACHABILITY",
     "CHECK_TOOLKIT",
+    "CHECK_SPLIT",
     "CHECK_VRAM",
     "DISK_HEADROOM",
     "STATUSES",

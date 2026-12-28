@@ -1,6 +1,7 @@
-/** Deploy options — engine, model override and extra args, plus a dry-run preview.
+/** Deploy options — where the run goes, its engine, the rarer options under a
+fold, and a dry-run preview.
 
-Sits above the recipe form in the deploy drawer. "Preview" calls
+The preview sits beside the form and follows it: it calls
 POST /api/deployments/plan, which resolves the engine, image ref, model and the
 exact command that would run, so the operator sees it before deploying.
 
@@ -11,32 +12,41 @@ recipe carries a vLLM `command` template and therefore pins itself to vLLM.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n, type Translator } from "@/lib/i18n";
 import { getConfig, useConfig } from "@/lib/config";
-import { fetchEngines, fetchModels, fetchNodes, planDeployment, runPreflight } from "@/lib/api";
+import { ApiError, failureText, fetchEngines, fetchModels, fetchNodes, fetchPlacement, memoryRefusal, planDeployment, runPreflight } from "@/lib/api";
 import { KubernetesPreview } from "@/components/KubernetesPreview";
 import type {
   ClusterNode,
+  MemoryTidy,
   DeployPlan,
   DeployPlanRequest,
   EngineSummary,
   MemoryBudget,
+  Placement,
   PreflightReport,
   RecipeDetail,
 } from "@/lib/types";
-import { AlertCircle, ChevronDown, Eye } from "lucide-react";
-import { Button, ErrorLine, Field, Input, Select } from "@/ui";
-import { formatSize } from "@/lib/utils";
+import { RefreshCw, Rocket } from "lucide-react";
+import { Button, ErrorLine, Field, Fold, Input, Section, Select } from "@/ui";
+import { cn, formatSize } from "@/lib/utils";
 import { isSchedulable } from "@/lib/nodeRole";
 import MemoryBar from "@/components/MemoryBar";
 import PreflightPanel from "@/components/PreflightPanel";
+
+/** How long a changed field waits before the node choice is asked again. */
+export const PLACEMENT_DEBOUNCE_MS = 500;
 
 export interface DeployOptionsValue {
   engine?: string;
   model?: string;
   extra_args?: string[];
-  /** Addresses this deployment should span. Empty/omitted means solo on the
-   *  control node — see the node selector below for why the control node's
-   *  own address is always the first entry once there is more than one. */
+  /** `auto` (the default) lets the control plane choose the node; `manual`
+   *  sends `nodes`, the ones the operator ticked. */
+  nodeMode?: "auto" | "manual";
+  /** The nodes the operator picked, leader first. Read only in `manual`. */
   nodes?: string[];
+  /** Where automatic resolved to, once. It is what is sent, so the preview,
+   *  the pre-flight and the create all name the node that was shown. */
+  placed?: string[];
   /** Tensor-parallel width. Undefined means "whatever the recipe declares";
    *  the form seeds it from there so the number on screen is the number sent. */
   tensor_parallel?: number;
@@ -49,6 +59,19 @@ export interface DeployOptionsValue {
   /** A memory fraction the operator typed, sent as `params.gpu_memory_utilization`.
    *  Undefined leaves the recipe's own. */
   gpu_memory_utilization?: number;
+}
+
+/** The nodes a request names: the operator's pick, or where automatic resolved
+ *  to. Undefined names none, and the control plane chooses at create. */
+export function requestNodes(value: DeployOptionsValue): string[] | undefined {
+  const named = value.nodeMode === "manual" ? value.nodes : value.placed;
+  return named?.length ? named : undefined;
+}
+
+/** True when `requestNodes` is only what Automatic showed, so the server
+ *  chooses again at create. A node the operator ticked is never marked. */
+export function requestAutomatic(value: DeployOptionsValue): true | undefined {
+  return value.nodeMode !== "manual" && requestNodes(value) ? true : undefined;
 }
 
 /** The parallelism shape the form can express. `dp` is deliberately absent:
@@ -165,49 +188,33 @@ export function proposeParallelism(nodeCount: number, current: Parallelism): Par
   return { tensor_parallel: nodes, pipeline_parallel: 1 };
 }
 
-/** The peers a recipe's own shape asks for, before the operator ticks any.
- *
- * A recipe declaring `tensor_parallel: 2` is a two-node recipe, and the form
- * used to open it on one: the peer sat unticked inside a collapsed section,
- * so Deploy sent a solo request the server refused with "does not fit 1
- * node(s)" on a control plane with a second Spark enrolled and healthy. The
- * shape is the recipe's statement of how many nodes it wants, so the form
- * starts there.
- *
- * Registry order, and only peers that can be asked — a node marked dead is
- * not offered as a default. When too few are left the answer is no peers at
- * all rather than a partial set: a partial set is refused just the same, and
- * solo with the occupancy line saying why is the plainer state to land in.
- */
-export function defaultPeers(nodes: ClusterNode[], shape: Parallelism): string[] {
-  const wanted = occupancy(shape) - 1;
-  if (wanted < 1) return [];
-  const usable = nodes.filter(
-    (n) => !n.is_control_plane && isSchedulable(n) && n.state !== "dead" && n.agent?.connected !== false,
+/** Where automatic would go and why, in one line the operator can check. */
+export function describePlacement(placement: Placement, i18n: Translator): string {
+  const { t } = i18n;
+  if (placement.nodes.length > 1) {
+    return t("deployOptions.autoSpans", {
+      nodes: placement.labels.join(", "),
+      count: placement.nodes.length,
+    });
+  }
+  const chosen = placement.candidates.find((c) => c.address === placement.nodes[0]);
+  const parts: string[] = [];
+  if (chosen?.left_bytes != null) parts.push(t("deployOptions.autoLeft", { size: formatSize(chosen.left_bytes) }));
+  else if (chosen?.free_bytes != null) parts.push(t("deployOptions.autoFree", { size: formatSize(chosen.free_bytes) }));
+  else parts.push(t("deployOptions.autoUnknown"));
+  if (chosen?.ready) parts.push(t("deployOptions.autoHas"));
+  if (chosen?.broken_memory) parts.push(t("deployOptions.autoBroken"));
+  const skipped = placement.candidates.filter(
+    (c) => c.address !== placement.nodes[0] && c.broken_memory && c.readable && c.fits,
   );
-  if (usable.length < wanted) return [];
-  return usable.slice(0, wanted).map((n) => n.address);
+  if (skipped.length > 0 && !chosen?.broken_memory) {
+    return `${placement.labels[0]}: ${parts.join(", ")}; ${t("deployOptions.autoSkipped", { nodes: skipped.map((c) => c.label).join(", ") })}`;
+  }
+  return `${placement.labels[0]}: ${parts.join(", ")}`;
 }
 
-/** The nodes to name when the control node does not take runs: the lowest-id
- *  registered, schedulable, not-dead peers the shape occupies — the server's
- *  own default (`node_choice.default_nodes`) made visible so the operator can
- *  change it. Fewer when fewer exist; the caller proposes a shape that fits. */
-export function defaultWithoutControl(nodes: ClusterNode[], shape: Parallelism): string[] {
-  const wanted = Math.max(1, occupancy(shape));
-  return nodes
-    .filter((n) => !n.is_control_plane && isSchedulable(n) && n.state !== "dead")
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .slice(0, wanted)
-    .map((n) => n.address);
-}
-
-/** The occupancy line: what this shape occupies against what is selected.
- *
- * Worded from the server's own refusals (`native_runtime._check_capacity`) on
- * purpose. The operator meets one of those sentences if they press Preview or
- * Deploy anyway, and two different explanations of one rule read as two rules.
- */
+/** The occupancy line: how many nodes this shape uses, against how many are
+ *  chosen. The server is still the one that refuses. */
 export function describeOccupancy(
   shape: Parallelism,
   nodeCount: number,
@@ -436,39 +443,25 @@ export function eligibleEngines(
     .map((c) => c.engine);
 }
 
-/** The engine a deploy uses, as one dropdown.
- *
- *  Among the recipe's own fields — name, model, container, engine — rather
- *  than inside the folded "Deploy options" panel, where a recipe that runs on
- *  SGLang and vLLM looked as though it had no choice at all. Offers only what
- *  can run it (the same `engineChoices` the plan agrees with), and the
- *  recipe's own default first. */
-export function EngineSelect({
+/** The engine a deploy uses, as one dropdown: only what can run the recipe
+ *  (the same `engineChoices` the plan agrees with), its own default first. */
+function EngineSelect({
   recipe,
+  engines,
   value,
   onChange,
+  ...control
 }: {
   recipe: RecipeDetail;
+  engines: EngineSummary[];
   value: string | undefined;
   onChange: (engine: string | undefined) => void;
+  id?: string;
 }) {
-  const i18n = useI18n();
-  const [engines, setEngines] = useState<EngineSummary[]>([]);
-  const [readError, setReadError] = useState<string | null>(null);
-  useEffect(() => {
-    fetchEngines()
-      .then((r) => {
-        setEngines(r.engines);
-        setReadError(null);
-      })
-      // The list already read stays: a failed read is not "no engines".
-      .catch((e) => setReadError(e instanceof Error ? e.message : String(e)));
-  }, []);
-  const available = useMemo(() => eligibleEngines(engines, recipe, i18n), [engines, recipe, i18n]);
+  const { t } = useI18n();
   return (
-    <>
     <Select
-      aria-label={i18n.t("deployOptions.engine")}
+      {...control}
       data-testid="deploy-engine"
       value={value ?? ""}
       onChange={(e) => onChange(e.target.value || undefined)}
@@ -476,44 +469,59 @@ export function EngineSelect({
     >
       <option value="">
         {recipe.engine
-          ? i18n.t("deployOptions.recipeDefaultEngine", {
+          ? t("deployOptions.recipeDefaultEngine", {
               engine: recipe.variant ? `${recipe.engine}/${recipe.variant}` : recipe.engine,
             })
-          : i18n.t("deployOptions.recipeDefault")}
+          : t("deployOptions.recipeDefault")}
       </option>
-      {available.map((engine) => (
+      {engines.map((engine) => (
         <option key={engine.key} value={engine.key}>
           {engineLabel(engine)}
         </option>
       ))}
     </Select>
-    {readError && <ErrorLine>{i18n.t("readErrors.failed", { what: i18n.t("readErrors.engines"), error: readError })}</ErrorLine>}
-    </>
   );
+}
+
+/** The engines that cannot run the recipe, one line per reason. */
+function unavailableByReason(choices: EngineChoice[]): [string, string[]][] {
+  const by = new Map<string, string[]>();
+  for (const { engine, supported, reason } of choices) {
+    if (!supported) by.set(reason, [...(by.get(reason) ?? []), engine.key.replace(/\/default$/, "")]);
+  }
+  return [...by];
 }
 
 /** How often the node list is read again while it cannot be read. */
 const NODES_RETRY_MS = 5000;
+/** How long the options rest before the preview is asked again. */
+const PREVIEW_DEBOUNCE_MS = 500;
 
 export default function DeployOptions({
   recipe,
   value,
   onChange,
-  onNodesUnreadable,
+  onDeploy,
+  deploying = false,
+  held,
+  children,
 }: {
   recipe: RecipeDetail;
   value: DeployOptionsValue;
   onChange: (next: DeployOptionsValue) => void;
-  /** Said whenever the nodes cannot be read and none are known: the form then
-   *  has no nodes to pick, which is not the same as a cluster of one, so the
-   *  caller holds the deploy. */
-  onNodesUnreadable?: (unreadable: boolean) => void;
+  onDeploy: () => void;
+  deploying?: boolean;
+  /** Why Deploy is off, said under it; nothing when it is on. */
+  held?: React.ReactNode;
+  /** What goes under the form, in its column: the recipe's own details. */
+  children?: React.ReactNode;
 }) {
   const i18n = useI18n();
   const { t, plural } = i18n;
   const [engines, setEngines] = useState<EngineSummary[]>([]);
   const [models, setModels] = useState<string[]>([]);
   const [allNodes, setNodes] = useState<ClusterNode[]>([]);
+  const [nodesAnswered, setNodesAnswered] = useState(false);
   /** What could not be read, by list, each with the reason. A list read before
    *  stays on screen; only the failure is added. */
   const [readErrors, setReadErrors] = useState<{ engines?: string; models?: string; nodes?: string }>({});
@@ -531,30 +539,26 @@ export default function DeployOptions({
   const [portText, setPortText] = useState("");
   // The same contract for the memory fraction: empty is the recipe's.
   const [fractionText, setFractionText] = useState("");
-  // Whether the operator has spoken about tensor width. The node-count
-  // proposal below is for a form that is still showing the recipe's number;
-  // once an operator has typed one, changing the node count must not quietly
-  // replace it.
-  const [tpTouched, setTpTouched] = useState(false);
+  /** The shape Automatic uses: the recipe's, or the last one typed. */
+  const [typedShape, setTypedShape] = useState<Parallelism | null>(null);
   const [plan, setPlan] = useState<DeployPlan | null>(null);
   const [planBody, setPlanBody] = useState<DeployPlanRequest | null>(null);
   const [preflight, setPreflight] = useState<PreflightReport | null>(null);
+  // What a tidy answered, by node: held here so it outlives the pre-flight being asked again.
+  const [tidied, setTidied] = useState<Record<string, MemoryTidy>>({});
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
+  // The server refused this very plan, for a reason nobody can deploy past
+  // (memory can be: it has its own "deploy anyway").
+  const [planRefused, setPlanRefused] = useState(false);
   const [open, setOpen] = useState(false);
   // Which preview request is the latest. A change to the options bumps it, so
   // an answer to an older question is dropped instead of drawn as the answer.
   const previewSeq = useRef(0);
-  const optionsKey = JSON.stringify(value);
+  const optionsKey = JSON.stringify({ ...value, placed: undefined });
   useEffect(() => {
-    // A preview describes the options it was asked about; once they change it
-    // is a stale answer, so it goes and the operator asks again.
-    previewSeq.current += 1;
-    setPlan(null);
-    setPlanBody(null);
-    setPreflight(null);
-    setPlanError(null);
-    setPlanning(false);
+    // What a tidy answered belongs to the options it was asked under.
+    setTidied({});
   }, [optionsKey]);
 
   const loadEngines = () =>
@@ -584,6 +588,7 @@ export default function DeployOptions({
       .then((list) => {
         if (mine !== nodesSeq.current) return;
         setNodes(list);
+        setNodesAnswered(true);
         noteRead("nodes", null);
       })
       .catch((e) => {
@@ -602,15 +607,15 @@ export default function DeployOptions({
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the loaders only set state; the read is for mount
   }, []);
 
-  // The registry is read again each time the options open: a node switched
-  // off meanwhile must stop being offered.
+  // The registry is read for each recipe, and again when the options open: a
+  // node switched off meanwhile must stop being offered.
   useEffect(() => {
     void loadNodes();
-    // read again when the options open
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- loadNodes only sets state; the read follows `open`
-  }, [open]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- loadNodes only sets state; the read follows the recipe and `open`
+  }, [recipe.id, open]);
   // With no node list at all there is nothing to pick from, which the form
   // would otherwise draw as a cluster of one.
+  const nodesRead = nodesAnswered || readErrors.nodes !== undefined;
   const nodesUnreadable = readErrors.nodes !== undefined && allNodes.length === 0;
   // Deploy is off while there is no node list, so the read tries again on its
   // own rather than wait for somebody to find the button.
@@ -620,11 +625,6 @@ export default function DeployOptions({
     return () => clearInterval(timer);
     // loadNodes only sets state
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the timer follows nodesUnreadable alone
-  }, [nodesUnreadable]);
-  useEffect(() => {
-    onNodesUnreadable?.(nodesUnreadable);
-    return () => onNodesUnreadable?.(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the callback is told when the flag changes, not when its identity does
   }, [nodesUnreadable]);
 
   // Control-only is what the configuration says, not what the node list lacks:
@@ -656,9 +656,6 @@ export default function DeployOptions({
   const nodes = offered;
   const controlRecord = useMemo(() => offered.find((n) => n.is_control_plane), [offered]);
   const controlNode = controlRecord && isSchedulable(controlRecord) ? controlRecord : undefined;
-  // No control node leading is the same case whether its row is switched off or
-  // the deployment is control-only: the world size is the nodes picked.
-  const controlExcluded = offered.length > 0 && !controlNode && (!!controlRecord || controlOnly);
   const otherNodes = useMemo(() => offered.filter((n) => !n.is_control_plane && isSchedulable(n)), [offered]);
   const hiddenNodes = useMemo(() => offered.filter((n) => !isSchedulable(n)), [offered]);
 
@@ -667,87 +664,47 @@ export default function DeployOptions({
   // pre-flight and the create all read it, so a form that displayed 2 while
   // sending nothing would preview a deployment nobody asked for.
   //
-  // The nodes are seeded the same way, once the registry has answered: the
-  // peers the recipe's shape occupies, ticked. One effect rather than two,
-  // because both write the parent's value and two writes in one commit would
-  // each start from the same stale `value` and the second would drop the first.
+  // The nodes are not seeded: a form that names none is automatic, and the
+  // control plane chooses (see `resolve_placement`). A node the operator picked
+  // is checked against the registry in the same effect, because two effects
+  // writing the parent's value in one commit would each start from the same
+  // stale `value` and the second would drop the first.
   const seededFor = useRef<string | null>(null);
-  // Which recipe the nodes were seeded for, and under which control-only reading.
-  const nodesSeededRecipe = useRef<string | null>(null);
-  const nodesSeededControlOnly = useRef<boolean | null>(null);
-  // The array the seed wrote, so an edit by the operator is told apart from it.
-  const nodesEdited = useRef(false);
   useEffect(() => {
     let next: DeployOptionsValue | null = null;
     if (seededFor.current !== recipe.id) {
       seededFor.current = recipe.id;
-      nodesSeededRecipe.current = null;
-      nodesSeededControlOnly.current = null;
-      nodesEdited.current = false;
       setTpText(String(declared.tensor_parallel));
       setPpText(String(declared.pipeline_parallel));
-      setTpTouched(false);
+      setTypedShape(null);
       setPortText("");
       setFractionText("");
       next = {
         ...value,
         ...declared,
+        nodeMode: "auto",
         nodes: undefined,
+        placed: undefined,
         port: undefined,
         gpu_memory_utilization: undefined,
       };
     }
-    // Once per recipe. The config may land after the nodes, flipping control-only
-    // on; that re-seeds only while the operator has not chosen nodes of their own.
-    const sameRecipe = nodesSeededRecipe.current === recipe.id;
-    const flipped = sameRecipe && nodesSeededControlOnly.current !== controlOnly;
-    const untouched = !nodesEdited.current;
-    if (nodes.length > 0 && (!sameRecipe || (flipped && untouched))) {
-      nodesSeededRecipe.current = recipe.id;
-      nodesSeededControlOnly.current = controlOnly;
-      if (controlExcluded) {
-        const chosen = defaultWithoutControl(nodes, declared);
-        if (chosen.length > 0) {
-          // Fewer nodes than the shape wants: propose one that fits, so the
-          // form is consistent rather than refused at Preview.
-          const fits = proposeParallelism(chosen.length, declared);
-          if (occupancy(fits) !== occupancy(declared)) {
-            setTpText(String(fits.tensor_parallel));
-            setPpText(String(fits.pipeline_parallel));
-            next = { ...(next ?? value), nodes: chosen, ...fits };
-          } else {
-            next = { ...(next ?? value), nodes: chosen };
-          }
-        }
-      } else {
-        const peers = defaultPeers(nodes, declared);
-        if (peers.length > 0 && controlNode) {
-          next = { ...(next ?? value), nodes: [controlNode.address, ...peers] };
-        }
-      }
-    }
-    // A node named earlier that is no longer offered (switched off, forgotten)
-    // is dropped, and the form is brought back to something the server accepts.
-    if (nodes.length > 0) {
+    // A node the operator picked that is no longer offered (switched off,
+    // forgotten) is dropped; with none left the form goes back to automatic.
+    if (nodes.length > 0 && (next ?? value).nodeMode === "manual") {
       const allowed = new Set([...(controlNode ? [controlNode.address] : []), ...otherNodes.map((n) => n.address)]);
-      const held = (next ?? value).nodes;
-      if (held && held.some((a) => !allowed.has(a))) {
-        const peersLeft = held.filter((a) => allowed.has(a) && a !== controlNode?.address);
-        const chosen = controlExcluded
-          ? peersLeft.length > 0
-            ? peersLeft
-            : defaultWithoutControl(nodes, declared)
-          : peersLeft.length > 0 && controlNode
-            ? [controlNode.address, ...peersLeft]
-            : undefined;
-        const count = controlExcluded ? Math.max(1, chosen?.length ?? 1) : 1 + peersLeft.length;
-        const fits = proposeParallelism(count, {
+      const held = (next ?? value).nodes ?? [];
+      if (held.some((a) => !allowed.has(a))) {
+        const left = held.filter((a) => allowed.has(a));
+        const fits = proposeParallelism(Math.max(1, left.length), {
           tensor_parallel: (next ?? value).tensor_parallel ?? declared.tensor_parallel,
           pipeline_parallel: (next ?? value).pipeline_parallel ?? declared.pipeline_parallel,
         });
         setTpText(String(fits.tensor_parallel));
         setPpText(String(fits.pipeline_parallel));
-        next = { ...(next ?? value), nodes: chosen && chosen.length > 0 ? chosen : undefined, ...fits };
+        next = left.length > 0
+          ? { ...(next ?? value), nodes: left, ...fits }
+          : { ...(next ?? value), nodeMode: "auto", nodes: undefined, ...declared };
       }
     }
     if (next) onChange(next);
@@ -755,7 +712,7 @@ export default function DeployOptions({
     // are read fresh from the render that changed it, and re-running on every
     // value change would undo the operator's own edits on the next keystroke.
   // eslint-disable-next-line react-hooks/exhaustive-deps -- seeded once per recipe and registry; value and onChange are read from the render that changed them
-  }, [recipe.id, nodes, controlOnly]);
+  }, [recipe.id, nodes]);
 
   /** What the form is currently asking for, whether or not the parent kept it. */
   const shape: Parallelism = {
@@ -764,47 +721,131 @@ export default function DeployOptions({
   };
 
   const choices = useMemo(() => engineChoices(engines, recipe, i18n), [engines, recipe, i18n]);
-  const unavailable = useMemo(() => choices.filter((c) => !c.supported), [choices]);
+  const eligible = useMemo(() => choices.filter((c) => c.supported).map((c) => c.engine), [choices]);
+  const unavailable = useMemo(() => unavailableByReason(choices), [choices]);
 
-  const selectedAddresses = useMemo(() => new Set(value.nodes ?? []), [value.nodes]);
-  const pickedPeers = otherNodes.filter((n) => selectedAddresses.has(n.address)).length;
-  const worldSize = controlExcluded ? Math.max(1, pickedPeers) : 1 + pickedPeers;
+  const manual = value.nodeMode === "manual";
+  const picked = manual ? (value.nodes ?? []) : [];
+  // A recipe that cannot span nodes picks exactly one; any other picks as many
+  // as the shape needs, and the shape follows the count.
+  const oneNodeRecipe = recipe.solo_only === true;
+  const choosable = (controlNode ? 1 : 0) + otherNodes.length;
+  const pickable = choosable >= 2;
+  const onlyNode = choosable === 1 ? (controlNode ?? otherNodes[0]) : undefined;
+  // Automatic takes as many nodes as the shape occupies, up to those there are.
+  const worldSize = manual ? Math.max(1, picked.length) : Math.max(1, Math.min(occupancy(shape), choosable));
   // Live, so the mismatch is on screen before Preview is pressed rather than
   // arriving as a 400 afterwards. The server is still the one that decides.
   const fit = describeOccupancy(shape, worldSize, i18n);
 
-  const toggleNode = (address: string) => {
-    // An emptied selection is an edit too: the operator chose it.
-    nodesEdited.current = true;
-    const next = new Set(selectedAddresses);
-    if (next.has(address)) next.delete(address);
-    else next.add(address);
-    // Solo is "no peers picked", not "nothing in the set". The set always
-    // holds the control node's own address once anything has been picked, so
-    // testing the set for emptiness never fired: unticking the last peer left
-    // `nodes: [<control address>]` behind, which is a *cluster of one* — it
-    // plans with the machine's LAN address instead of 127.0.0.1 and carries
-    // the multi-node warning, for a deployment the operator asked to be solo.
-    let peers = otherNodes.filter((n) => next.has(n.address)).map((n) => n.address);
-    if (controlExcluded) {
-      // No fixed leader: the one already leading keeps rank 0, and a node
-      // ticked later joins behind it.
-      const held = (value.nodes ?? []).filter((a) => peers.includes(a));
-      peers = [...held, ...peers.filter((a) => !held.includes(a))];
+  // Where automatic would go, asked once for what the form asks for now. The
+  // answer is what the form then sends, so the node shown is the node used.
+  const [placement, setPlacement] = useState<Placement | null>(null);
+  const [placementError, setPlacementError] = useState<string | null>(null);
+  /** What each node is short of, when that is why none was chosen. */
+  const [placementShort, setPlacementShort] = useState<string | null>(null);
+  const [placementBusy, setPlacementBusy] = useState(false);
+  const placementSeq = useRef(0);
+  const latest = useRef(value);
+  latest.current = value;
+  // Under Automatic a shape that needs several nodes asks for them explicitly:
+  // the control plane never spreads a run the form did not ask to spread.
+  // Its line is about Automatic, whatever is picked by hand below it: the shape
+  // is the one choosing it would use, never the one a pick of two nodes set.
+  const autoShape = typedShape ?? declared;
+  const autoValue: DeployOptionsValue = manual ? { ...value, ...autoShape } : value;
+  const autoNodes = Math.max(1, Math.min(occupancy(autoShape), choosable));
+  const spread = autoNodes > 1 ? autoNodes : undefined;
+  const placementKey = JSON.stringify({
+    recipe: recipe.id,
+    engine: value.engine,
+    model: value.model,
+    args: value.extra_args,
+    params: deployParams(recipe, autoValue),
+    on: pickable,
+    nodes,
+    spread,
+  });
+  const askedOnce = useRef(false);
+  useEffect(() => {
+    if (!pickable) {
+      askedOnce.current = false;
+      return;
     }
-    // The control node is never deselectable, so it always leads the list —
-    // and always at rank 0, since the plan assigns ranks by array order.
-    const ordered = [...(controlNode ? [controlNode.address] : []), ...peers];
-    // `undefined`, not `[]`: a solo deploy is the one that names no nodes.
-    const chosen = peers.length === 0 ? undefined : ordered;
-    const count = controlExcluded ? Math.max(1, peers.length) : peers.length + 1;
-    // Propose a shape that fits the new count. Ticking a peer used to leave
-    // the form asking for two nodes with a tp of 1, which the server refuses
-    // — and no control here could raise it, so the tick was a dead end.
-    const proposed = tpTouched ? shape : proposeParallelism(count, shape);
+    const seq = ++placementSeq.current;
+    setPlacementBusy(true);
+    setPlacementError(null);
+    setPlacementShort(null);
+    const settle = (placed: string[] | undefined) => {
+      const now = latest.current;
+      if (JSON.stringify(now.placed) !== JSON.stringify(placed)) onChange({ ...now, placed });
+    };
+    // The first ask goes at once; what follows waits for typing to stop, so a
+    // field edited key by key asks once.
+    const wait = askedOnce.current ? PLACEMENT_DEBOUNCE_MS : 0;
+    askedOnce.current = true;
+    const timer = setTimeout(() => {
+      fetchPlacement({
+        recipe_id: recipe.id,
+        engine: value.engine || undefined,
+        model: value.model || undefined,
+        extra_args: value.extra_args ?? [],
+        params: deployParams(recipe, autoValue),
+        spread,
+      })
+        .then((result) => {
+          if (seq !== placementSeq.current) return;
+          const found = result.automatic ? result : null;
+          setPlacement(found);
+          settle(found?.nodes);
+        })
+        .catch((e) => {
+          if (seq !== placementSeq.current) return;
+          setPlacement(null);
+          setPlacementShort(memoryRefusal(e));
+          setPlacementError(
+            memoryRefusal(e)
+              ? t("deployOptions.autoNoRoom")
+              : t("deployOptions.autoRefused", { reason: failureText(e) ?? t("deployOptions.autoFailed") }),
+          );
+          settle(undefined);
+        })
+        .finally(() => {
+          if (seq === placementSeq.current) setPlacementBusy(false);
+        });
+    }, wait);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- asked again when what it depends on changes
+  }, [placementKey]);
+
+  /** Put the run back on the control plane's choice. */
+  const chooseAuto = () => {
+    const restored = autoShape;
+    setTpText(String(restored.tensor_parallel));
+    setPpText(String(restored.pipeline_parallel));
+    onChange({ ...value, nodeMode: "auto", nodes: undefined, ...restored });
+  };
+
+  /** Pick a node by hand. A one-node recipe takes exactly this one; a
+   *  cluster recipe adds or drops it, the control node leading when it is in
+   *  and the one leading staying first otherwise. At least one stays picked. */
+  const chooseNode = (address: string) => {
+    let chosen: string[];
+    if (oneNodeRecipe) {
+      chosen = [address];
+    } else {
+      chosen = picked.includes(address) ? picked.filter((a) => a !== address) : [...picked, address];
+      if (controlNode && chosen.includes(controlNode.address)) {
+        chosen = [controlNode.address, ...chosen.filter((a) => a !== controlNode.address)];
+      }
+    }
+    if (chosen.length === 0) return;
+    // The shape follows the nodes, also after one was typed: any other shape
+    // cannot run on them.
+    const proposed = proposeParallelism(chosen.length, shape);
     setTpText(String(proposed.tensor_parallel));
     setPpText(String(proposed.pipeline_parallel));
-    onChange({ ...value, nodes: chosen, ...proposed });
+    onChange({ ...value, nodeMode: "manual", nodes: chosen, ...proposed });
   };
 
   /** Take a typed parallelism value, if it is one. Text that is not a whole
@@ -813,13 +854,21 @@ export default function DeployOptions({
   const editParallelism = (key: keyof Parallelism, raw: string) => {
     if (key === "tensor_parallel") {
       setTpText(raw);
-      setTpTouched(true);
     } else {
       setPpText(raw);
     }
     const parsed = Number.parseInt(raw, 10);
     if (!/^\d+$/.test(raw.trim()) || !Number.isFinite(parsed) || parsed < 1) return;
+    setTypedShape({ ...shape, [key]: parsed });
     onChange({ ...value, [key]: parsed });
+  };
+
+  /** Take a shape the pre-flight offers for the same nodes. */
+  const applyShape = (next: Parallelism) => {
+    setTpText(String(next.tensor_parallel));
+    setPpText(String(next.pipeline_parallel));
+    if (!manual) setTypedShape(next);
+    onChange({ ...value, ...next });
   };
 
   const preferredPort = recipePort(recipe);
@@ -841,53 +890,64 @@ export default function DeployOptions({
 
   const preview = async () => {
     const seq = ++previewSeq.current;
-    setPlanning(true);
-    setPlanError(null);
-    setPlan(null);
-    setPreflight(null);
     const body = {
       recipe_id: recipe.id,
       engine: value.engine || undefined,
       model: value.model || undefined,
       extra_args: value.extra_args ?? [],
-      nodes: value.nodes?.length ? value.nodes : undefined,
+      nodes: requestNodes(value),
       // The same body the deploy sends — see `deployParams`.
       params: deployParams(recipe, value),
     };
-    setPlanBody(body);
+    setPlanning(true);
+    // The pre-flight is the same question against the real nodes, so both are
+    // asked at once. It can fail on its own without costing the preview.
+    const checks = runPreflight(body).catch(() => null);
     try {
       const result = await planDeployment(body);
       if (seq !== previewSeq.current) return;
       setPlan(result);
+      setPlanBody(body);
+      setPlanError(null);
+      setPlanRefused(false);
+      const report = await checks;
+      if (seq === previewSeq.current) setPreflight(report);
     } catch (e) {
       if (seq !== previewSeq.current) return;
-      setPlanError(e instanceof Error ? e.message : t("deployOptions.previewFailed"));
-      setPlanning(false);
-      return;
-    }
-    // The pre-flight is the same question against the real nodes, so it is
-    // asked here rather than after a deploy has already started downloading.
-    // It can fail on its own without costing the operator the preview.
-    try {
-      const report = await runPreflight(body);
-      if (seq === previewSeq.current) setPreflight(report);
-    } catch {
-      if (seq === previewSeq.current) setPreflight(null);
+      setPlan(null);
+      setPreflight(null);
+      setPlanError(failureText(e) ?? t("deployOptions.previewFailed"));
+      setPlanRefused(e instanceof ApiError && e.status === 400 && !memoryRefusal(e));
     } finally {
       if (seq === previewSeq.current) setPlanning(false);
     }
   };
+
+  // The preview follows the options. What is on screen stays, dimmed, until the
+  // new answer lands; an answer to an older question is dropped. It waits for
+  // Automatic to have settled, since the node it names is part of the question.
+  const settled = nodesRead && !placementBusy && seededFor.current === recipe.id;
+  const previewKey = settled ? JSON.stringify([value, nodes.length]) : null;
+  const [stale, setStale] = useState(true);
+  useEffect(() => {
+    previewSeq.current += 1;
+    setStale(true);
+    if (previewKey === null) return;
+    const timer = setTimeout(() => {
+      setStale(false);
+      void preview();
+    }, PREVIEW_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- asked again when the question changes
+  }, [previewKey]);
+  const updating = stale || planning;
+  /** Where the run goes, by name: what the button says. */
+  const target = (requestNodes(value) ?? (onlyNode ? [onlyNode.address] : []))
+    .map((address) => nodes.find((n) => n.address === address)?.name ?? address)
+    .join(", ");
   return (
-    <div className="px-6 pt-5">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-2 text-[14px] font-medium text-muted hover:text-text transition-colors"
-        aria-expanded={open}
-      >
-        <ChevronDown size={16} className={`transition-transform ${open ? "rotate-180" : ""}`} />
-        {t("deployOptions.heading")}
-      </button>
+    <div className="grid grid-cols-1 items-start gap-4 min-[1100px]:grid-cols-2 min-[1100px]:grid-rows-[auto_1fr]">
+      <Section bodyClassName="space-y-5">
       {(["engines", "models", "nodes"] as const).map((what) =>
         readErrors[what] ? (
           <ErrorLine key={what} data-testid={`deploy-read-error-${what}`}>
@@ -900,8 +960,161 @@ export default function DeployOptions({
         ) : null,
       )}
 
-      {open && (
-        <div className="mt-4 space-y-5 p-4 rounded-sm bg-bg border border-line">
+          {nodes.length > 0 && !controlNode && otherNodes.length === 0 && (
+            <p className="text-[13px] text-warn" data-testid="deploy-no-schedulable">
+              {t("deployOptions.noSchedulable")}
+            </p>
+          )}
+
+          {pickable && (
+            <fieldset
+              data-testid="deploy-node-selector"
+              className="min-w-0 space-y-2 border-0 p-0"
+              role={oneNodeRecipe ? "radiogroup" : undefined}
+            >
+              <legend className="text-[13px] font-medium p-0 mb-2">{t("deployOptions.nodes")}</legend>
+              {/* A node is a name and an address, which together are wider
+                  than a phone: each row wraps rather than clipping. */}
+              <div
+                className="flex flex-col gap-2 p-2 rounded-sm bg-surface border border-line"
+                data-testid="deploy-nodes"
+              >
+                <label className="flex items-start gap-2 text-[14px]" data-testid="deploy-node-auto">
+                  <input
+                    type="radio"
+                    name="deploy-node"
+                    className="shrink-0 mt-1"
+                    checked={!manual}
+                    onChange={chooseAuto}
+                    aria-describedby="deploy-node-auto-line"
+                  />
+                  <span className="flex flex-col min-w-0">
+                    <span>{t("deployOptions.nodeAuto")}</span>
+                    <span
+                      className={`text-[13px] break-words ${placementError ? "text-warn" : "text-muted"}`}
+                      data-testid="deploy-node-auto-line"
+                      id="deploy-node-auto-line"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      {placementError
+                        ? placementError
+                        : placement
+                          ? describePlacement(placement, i18n)
+                          : placementBusy
+                            ? t("deployOptions.autoChoosing")
+                            : ""}
+                    </span>
+                    {!manual &&
+                      (placement?.warnings ?? []).map((w) => (
+                        <span key={w} className="text-[13px] text-warn break-words">
+                          {w}
+                        </span>
+                      ))}
+                  </span>
+                </label>
+                {[...(controlNode ? [controlNode] : []), ...otherNodes].map((node) => {
+                  const figures = placement?.candidates.find((c) => c.address === node.address);
+                  const rank = picked.indexOf(node.address);
+                  return (
+                    <label key={node.id} className="flex items-start gap-2 text-[14px]" data-testid="deploy-node-row">
+                      <input
+                        type={oneNodeRecipe ? "radio" : "checkbox"}
+                        name="deploy-node"
+                        className="shrink-0 mt-1"
+                        checked={manual && rank >= 0}
+                        onChange={() => chooseNode(node.address)}
+                      />
+                      <span className="flex flex-col min-w-0">
+                        <span className="flex flex-wrap items-baseline gap-x-2 min-w-0">
+                          <span className="break-words">{node.name}</span>
+                          <span className="font-mono text-[13px] text-muted break-all">{node.address}</span>
+                          {node.is_control_plane && (
+                            <span className="text-[13px] text-muted">{t("deployOptions.controlNode")}</span>
+                          )}
+                          {manual && rank === 0 && picked.length > 1 && (
+                            <span className="text-[13px] text-muted" data-testid="deploy-node-leader">
+                              {t("deployOptions.nodeLeader")}
+                            </span>
+                          )}
+                        </span>
+                        {placement && (
+                          <span className="text-[13px] text-muted break-words" data-testid="deploy-node-figures">
+                            {figures?.broken_memory ? `${t("deployOptions.nodeBroken")} · ` : ""}
+                            {figures?.free_bytes != null
+                              ? t("deployOptions.nodeFree", { size: formatSize(figures.free_bytes) })
+                              : t("deployOptions.nodeFreeUnknown")}
+                            {figures && figures.free_bytes != null
+                              ? ` · ${
+                                  figures.holders.length > 0
+                                    ? t("deployOptions.nodeRuns", { names: figures.holders.join(", ") })
+                                    : t("deployOptions.nodeIdle")
+                                }`
+                              : ""}
+                          </span>
+                        )}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+              {worldSize > 1 && (
+                <p className="text-[13px] text-muted" data-testid="deploy-world-size">
+                  {plural("deployOptions.worldSize", worldSize, { last: worldSize - 1 })}
+                </p>
+              )}
+            </fieldset>
+          )}
+
+          {llm && !fit.fits && planError && (
+            <p className="text-[13px] text-warn" data-testid="deploy-shape-mismatch">
+              {fit.text}
+            </p>
+          )}
+
+          {!pickable && onlyNode && (
+            <div data-testid="deploy-only-node">
+              <p className="mb-2 text-[13px] font-medium">{t("deployOptions.nodes")}</p>
+              <p className="flex flex-wrap items-baseline gap-x-2 text-[14px]">
+                {onlyNode.name}
+                <span className="font-mono text-[13px] text-muted">{onlyNode.address}</span>
+              </p>
+            </div>
+          )}
+
+          {hiddenNodes.length > 0 && (
+            <p className="text-[13px] text-muted" data-testid="deploy-hidden-nodes">
+              {t("deployOptions.notSchedulableHidden", { names: hiddenNodes.map((n) => n.name).join(", ") })}
+            </p>
+          )}
+
+          <div className="space-y-2">
+            <Field label={t("deployOptions.engine")}>
+              {(control) => (
+                <EngineSelect
+                  {...control}
+                  recipe={recipe}
+                  engines={eligible}
+                  value={value.engine}
+                  onChange={(engine) => onChange({ ...value, engine })}
+                />
+              )}
+            </Field>
+            {unavailable.length > 0 && (
+              <div className="space-y-1 text-[12.5px] text-muted" data-testid="engines-unavailable">
+                {unavailable.map(([reason, names]) => (
+                  <p key={reason} className="break-words">
+                    {reason
+                      ? t("deployOptions.unavailableWhy", { engine: names.join(", "), reason })
+                      : t("deployOptions.unavailable", { engine: names.join(", ") })}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+
+      <Fold title={t("deployOptions.heading")} open={open} onToggle={() => setOpen((v) => !v)}>
+        <div className="space-y-5">
           {/* Two columns on a laptop, one on a phone: every field here is a
               single control, so a wide window fits two side by side and a
               390px one fits exactly one. */}
@@ -974,21 +1187,6 @@ export default function DeployOptions({
               </Field>
             )}
 
-            {unavailable.length > 0 && (
-              <ul className="md:col-span-2 space-y-1" data-testid="engines-unavailable">
-                {unavailable.map(({ engine, reason }) => (
-                  <li key={engine.key} className="flex items-start gap-1.5 text-[13px] text-muted">
-                    <AlertCircle size={13} className="shrink-0 mt-0.5" />
-                    <span>
-                      {reason
-                        ? t("deployOptions.unavailableWhy", { engine: engine.key, reason })
-                        : t("deployOptions.unavailable", { engine: engine.key })}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-
             <Field
               className="md:col-span-2"
               label={t("deployOptions.extraArgs")}
@@ -1049,74 +1247,105 @@ export default function DeployOptions({
             </p>
           </div>}
 
-          {nodes.length > 0 && !controlNode && otherNodes.length === 0 && (
-            <p className="text-[13px] text-warn" data-testid="deploy-no-schedulable">
-              {t("deployOptions.noSchedulable")}
-            </p>
-          )}
+        </div>
+      </Fold>
+      </Section>
 
-          {(controlNode || controlExcluded ? otherNodes.length >= 1 : nodes.length >= 2) && (
-            <div data-testid="deploy-node-selector" className="space-y-2">
-              <span className="text-[13px] font-medium">{t("deployOptions.nodes")}</span>
-              {/* A node is a name and an address, which together are wider
-                  than a phone: each row wraps rather than clipping. */}
-              <div
-                className="flex flex-col gap-2 p-2 rounded-sm bg-surface border border-line"
-                data-testid="deploy-nodes"
-              >
-                {controlNode && (
-                  <label className="flex items-start gap-2 text-[14px] opacity-70">
-                    <input type="checkbox" checked disabled className="shrink-0 mt-1" />
-                    <span className="flex flex-wrap items-baseline gap-x-2 min-w-0">
-                      <span className="break-words">{controlNode.name}</span>
-                      <span className="font-mono text-[13px] text-muted break-all">
-                        {controlNode.address}
-                      </span>
-                      <span className="text-[13px] text-muted">
-                        {t("deployOptions.controlNode")}
-                      </span>
-                    </span>
-                  </label>
-                )}
-                {otherNodes.map((node) => (
-                  <label key={node.id} className="flex items-start gap-2 text-[14px]">
-                    <input
-                      type="checkbox"
-                      className="shrink-0 mt-1"
-                      checked={selectedAddresses.has(node.address)}
-                      // Without the control node a run needs one of these.
-                      disabled={controlExcluded && pickedPeers === 1 && selectedAddresses.has(node.address)}
-                      onChange={() => toggleNode(node.address)}
-                    />
-                    <span className="flex flex-wrap items-baseline gap-x-2 min-w-0">
-                      <span className="break-words">{node.name}</span>
-                      <span className="font-mono text-[13px] text-muted break-all">
-                        {node.address}
-                      </span>
-                    </span>
-                  </label>
-                ))}
-              </div>
-              <p className="text-[13px] text-muted" data-testid="deploy-world-size">
-                {plural("deployOptions.worldSize", worldSize, { last: worldSize - 1 })}
-              </p>
-            </div>
-          )}
-
-          {hiddenNodes.length > 0 && (
-            <p className="text-[13px] text-muted" data-testid="deploy-hidden-nodes">
-              {t("deployOptions.notSchedulableHidden", { names: hiddenNodes.map((n) => n.name).join(", ") })}
-            </p>
-          )}
-
-          <Button size="sm" icon={Eye} loading={planning} onClick={preview}>
-            {t("deployOptions.preview")}
+      <Section
+        title={t("recipes.deploy")}
+        className="min-[1100px]:sticky min-[1100px]:top-[72px] min-[1100px]:row-span-2"
+        bodyClassName="space-y-4"
+        data-testid="deploy-preview"
+      >
+        <div className="space-y-2">
+          <Button
+            variant="primary"
+            icon={Rocket}
+            className="w-full"
+            loading={deploying}
+            disabled={Boolean(held) || nodesUnreadable || (planRefused && !updating)}
+            onClick={onDeploy}
+            data-testid="deploy-start"
+          >
+            {target ? t("deployOptions.deployOn", { nodes: target }) : t("recipes.deploy")}
           </Button>
-
-          {planError && <ErrorLine data-testid="deploy-plan-error">{planError}</ErrorLine>}
-
+          {held && <p className="text-[13px] text-warn">{held}</p>}
+        </div>
+        <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
+          <h3 className="text-[13px] font-medium">{t("deployOptions.preview")}</h3>
+          <span className="flex items-center gap-2 text-[12.5px] text-muted">
+            {updating && t("deployOptions.updating")}
+            <Button size="sm" icon={RefreshCw} disabled={updating || nodesUnreadable} onClick={() => void preview()}>
+              {t("deployOptions.checkAgain")}
+            </Button>
+          </span>
+        </div>
+        <div aria-busy={updating} className={cn("transition-opacity", updating && (plan || planError) && "opacity-50")}>
+          {!plan && !planError && <p className="text-[13px] text-muted">{t("deployOptions.previewEmpty")}</p>}
+          {planError && (
+            <ErrorLine data-testid="deploy-plan-error">
+              {/* With no nodes chosen for a run that spans several, the plan is
+                  of one node, which nobody asked for. */}
+              {!manual && spread && placementError ? (placementShort ?? placementError) : planError}
+            </ErrorLine>
+          )}
           {plan && (
-            <div className="space-y-3 text-[14px]" data-testid="deploy-plan">
+            <div className="space-y-4 text-[14px]" data-testid="deploy-plan">
+              {preflight && <PreflightPanel
+                  report={preflight}
+                  onUseFraction={editFraction}
+                  onUseShape={applyShape}
+                  nodes={allNodes}
+                  onTidied={() => void preview()}
+                  tidyResults={tidied}
+                  onTidyResult={(a) => setTidied((all) => ({ ...all, [a.node_id]: a }))}
+                />}
+
+              {(plan.memory_budget ?? []).map((entry) => {
+                const shared = entry.holders.length > 0;
+                // Offered only where it would change the answer: a fraction
+                // engine asking for more than is left, with something left.
+                const suggest =
+                  plan.gpu_memory_utilization != null &&
+                  entry.fits === false &&
+                  entry.max_fraction !== null &&
+                  entry.max_fraction > 0
+                    ? entry.max_fraction.toFixed(2)
+                    : null;
+                return (
+                  <div key={entry.key} className="space-y-1.5">
+                    {shared && (
+                      <p
+                        className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] ${
+                          entry.fits === false ? "text-warn" : "text-muted"
+                        }`}
+                        data-testid="deploy-memory-budget"
+                      >
+                        <span>{describeBudget(entry, i18n)}</span>
+                        {suggest !== null && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            data-testid="deploy-memory-apply"
+                            onClick={() => editFraction(suggest)}
+                          >
+                            {t("memoryBudget.apply", { max: suggest })}
+                          </Button>
+                        )}
+                      </p>
+                    )}
+                    {(plan.memory_budget ?? []).length > 1 && <p className="font-mono text-[12.5px]">{entry.label}</p>}
+                    <MemoryBar entry={entry} />
+                  </div>
+                );
+              })}
+
+              {plan.warnings.map((warning) => (
+                <p key={warning} className="text-[13px] text-warn">
+                  {warning}
+                </p>
+              ))}
+
               {/* References and commands are long and unbreakable, so the plan
                   scrolls inside its own box rather than widening the drawer. */}
               <div className="overflow-x-auto">
@@ -1186,52 +1415,8 @@ export default function DeployOptions({
                 )}
               </div>
 
-              {(plan.memory_budget ?? []).map((entry) => {
-                const shared = entry.holders.length > 0;
-                // Offered only where it would change the answer: a fraction
-                // engine asking for more than is left, with something left.
-                const suggest =
-                  plan.gpu_memory_utilization != null &&
-                  entry.fits === false &&
-                  entry.max_fraction !== null &&
-                  entry.max_fraction > 0
-                    ? entry.max_fraction.toFixed(2)
-                    : null;
-                return (
-                  <div key={entry.key} className="space-y-1.5">
-                    {shared && (
-                      <p
-                        className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] ${
-                          entry.fits === false ? "text-warn" : "text-muted"
-                        }`}
-                        data-testid="deploy-memory-budget"
-                      >
-                        <span>{describeBudget(entry, i18n)}</span>
-                        {suggest !== null && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            data-testid="deploy-memory-apply"
-                            onClick={() => editFraction(suggest)}
-                          >
-                            {t("memoryBudget.apply", { max: suggest })}
-                          </Button>
-                        )}
-                      </p>
-                    )}
-                    <MemoryBar entry={entry} />
-                  </div>
-                );
-              })}
-
-              {plan.warnings.map((warning) => (
-                <p key={warning} className="text-[13px] text-warn">
-                  {warning}
-                </p>
-              ))}
-
-              {preflight && <PreflightPanel report={preflight} onUseFraction={editFraction} />}
-
+              <Fold title={t("deployOptions.commandFold")}>
+                <div className="space-y-4">
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted mb-1">
                   {t("deployOptions.command")}
@@ -1274,10 +1459,14 @@ export default function DeployOptions({
               </div>
 
               {planBody && <KubernetesPreview body={planBody} />}
+                </div>
+              </Fold>
             </div>
           )}
         </div>
-      )}
+      </Section>
+
+      {children}
     </div>
   );
 }

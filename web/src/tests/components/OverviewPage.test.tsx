@@ -20,6 +20,7 @@ vi.mock("@/lib/api", () => ({
   fetchUsageHistory: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchNodes: vi.fn(),
   fetchNodeDiagnostics: vi.fn(),
+  fetchControlPlaneHealth: vi.fn(),
   fetchRecipes: vi.fn(() => Promise.resolve([])),
 }));
 
@@ -34,6 +35,7 @@ vi.mock("@/hooks/useSSEConnection", () => ({
 }));
 
 import {
+  fetchControlPlaneHealth,
   fetchDeploymentEvents,
   fetchDeployments,
   fetchMemory,
@@ -120,6 +122,7 @@ beforeEach(() => {
   pushMetrics = (event, data) => metricsFrame(event, data);
   vi.mocked(fetchDeployments).mockResolvedValue([run(), run({ id: "old", name: "old run", status: "stopped", phase: "stopped", created_at: "2026-11-01T00:00:00Z" })]);
   vi.mocked(fetchNodes).mockResolvedValue([NODE]);
+  vi.mocked(fetchControlPlaneHealth).mockResolvedValue({ status: "ok", role: "leader", problems: [] });
   vi.mocked(fetchNodeDiagnostics).mockResolvedValue({
     findings: [
       { code: "dup", severity: "warning", summary: "2 nodes report the same machine-id", remedy: "", node_ids: ["n1", "n2"] },
@@ -199,6 +202,51 @@ describe("OverviewPage", () => {
     expect(await within(activity).findByText("ready in 94s")).toBeInTheDocument();
     expect(within(activity).getByText("boom").closest("[title]")).toHaveClass("text-bad");
     expect(within(activity).queryByText("a log line")).toBeNull();
+  });
+
+  it("says so when the control plane's health cannot be read: silence would read as healthy", async () => {
+    vi.mocked(fetchControlPlaneHealth).mockRejectedValue(new Error("boom"));
+    show();
+    expect(await screen.findByText(/Could not read the control plane's health: boom/)).toBeInTheDocument();
+    expect(screen.queryByTestId("control-plane-problem")).not.toBeInTheDocument();
+  });
+
+  it("says nothing about the control plane while it is healthy", async () => {
+    vi.mocked(fetchControlPlaneHealth).mockResolvedValue({ status: "ok", role: "leader", problems: [] });
+    show();
+    await screen.findByText("spark-01");
+    expect(screen.queryByTestId("control-plane-problem")).toBeNull();
+  });
+
+  it("says in one line what is wrong with the control plane, and how many more", async () => {
+    vi.mocked(fetchControlPlaneHealth).mockResolvedValue({
+      status: "degraded",
+      role: "leader",
+      problems: [
+        { kind: "loop", name: "reconciler", why: "late" },
+        { kind: "agent", name: "control-node-agent", why: "dying" },
+        { kind: "database", name: "database", why: "x" },
+      ],
+    });
+    show();
+    const line = await screen.findByTestId("control-plane-problem");
+    expect(line).toHaveTextContent(
+      "Spark Pulse itself is not working properly: the reconciler task has stopped running, and 2 more",
+    );
+  });
+
+  it("names a single failing loop, a down agent and a database that does not answer", async () => {
+    for (const [problem, text] of [
+      [{ kind: "loop", name: "footprints", why: "failing" }, "the footprints task keeps failing"],
+      [{ kind: "agent", name: "a", why: "down" }, "the agent on this machine is not running"],
+      [{ kind: "agent", name: "a", why: "unreachable" }, "running but not connected"],
+      [{ kind: "database", name: "d", why: "x" }, "the database does not answer"],
+    ] as const) {
+      vi.mocked(fetchControlPlaneHealth).mockResolvedValue({ status: "degraded", role: "leader", problems: [problem] });
+      const { unmount } = show();
+      expect(await screen.findByTestId("control-plane-problem")).toHaveTextContent(text);
+      unmount();
+    }
   });
 
   it("offers a way to deploy when nothing is running", async () => {

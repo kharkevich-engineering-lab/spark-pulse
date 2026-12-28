@@ -66,6 +66,7 @@ from spark_pulse.tools import intent as intent
 from spark_pulse.tools import labels as labels
 from spark_pulse.tools import node_events as node_events
 from spark_pulse.tools import node_health as node_health
+from spark_pulse.tools import memory_tidy as memory_tidy
 from spark_pulse.tools import node_stats as node_stats
 from spark_pulse.tools import outbound as outbound
 from spark_pulse.tools import placement as placement

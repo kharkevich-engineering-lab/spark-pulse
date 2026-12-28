@@ -42,6 +42,8 @@ vi.mock("@/lib/api", () => ({
   fetchScheduledDeploys: vi.fn(() => Promise.resolve([])),
   fetchModelDownloads: vi.fn(() => Promise.resolve([])),
   cancelScheduledDeploy: vi.fn(() => Promise.resolve({})),
+  // The registry names a run's machines; empty unless a test says so.
+  fetchNodes: vi.fn(() => Promise.resolve([])),
 }));
 
 /** The feature flag, readable by the tests that turn it off. */
@@ -62,6 +64,7 @@ import {
   connectLogStream,
   fetchBenchmarks,
   fetchModelDownloads,
+  fetchNodes,
   fetchScheduledDeploys,
   fetchDeployments,
   removeDeployment,
@@ -118,6 +121,7 @@ async function openTab(label: string) {
 }
 
 beforeEach(() => {
+  vi.mocked(fetchNodes).mockResolvedValue([]);
   appConfig.benchmarking_enabled = true;
   appConfig.playground_enabled = false;
   appConfig.benchmarking_tool = undefined;
@@ -406,6 +410,34 @@ describe("RunsPage row", () => {
 
     const row = await screen.findByTestId("deployment-solo");
     expect(row).toHaveTextContent("this node");
+  });
+
+  /** The record keeps an address; the registry has the name a person knows. */
+  it("names a run's machines by the registry's name for their address, the control plane's own when it names none", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([
+      { id: "c", name: "ark-desktop", address: "10.0.0.5", is_control_plane: true },
+      { id: "p", name: "spark-02", address: "10.0.0.6", is_control_plane: false },
+    ] as never);
+    vi.mocked(fetchDeployments).mockResolvedValue([
+      deployment({ id: "gang2", name: "gang2 job", nodes: ["10.0.0.5", "10.0.0.6"], node_count: 2, params: { tensor_parallel: 2 } }),
+      deployment({ id: "bare", name: "bare job" }),
+      deployment({ id: "far", name: "far job", nodes: ["10.9.9.9"], node_count: 1 }),
+    ]);
+    show();
+
+    await waitFor(() => expect(screen.getByTestId("deployment-gang2")).toHaveTextContent("tp 2 · ark-desktop + spark-02"));
+    expect(screen.getByTestId("deployment-bare")).toHaveTextContent("ark-desktop");
+    expect(screen.getByTestId("deployment-bare")).not.toHaveTextContent("this node");
+    // An address the registry does not know stays as the record has it.
+    expect(screen.getByTestId("deployment-far")).toHaveTextContent("10.9.9.9");
+  });
+
+  it("falls back to what the record says when the registry cannot be read", async () => {
+    vi.mocked(fetchNodes).mockRejectedValue(new Error("registry down"));
+    vi.mocked(fetchDeployments).mockResolvedValue([deployment({ id: "bare", name: "bare job" })]);
+    show();
+
+    expect(await screen.findByTestId("deployment-bare")).toHaveTextContent("this node");
   });
 
   /** "this node :8000" from the lab: which node, and a port is not an address. */
@@ -1284,6 +1316,8 @@ describe("RunsPage polling", () => {
     vi.mocked(fetchDeployments).mockResolvedValue([SOLO]);
     show();
     await vi.waitFor(() => expect(screen.getByTestId("deployment-solo")).toBeInTheDocument());
+    // The row is drawn before the effect that starts the timer has run.
+    await act(async () => {});
     const before = vi.mocked(fetchDeployments).mock.calls.length;
 
     await act(async () => {
@@ -1299,6 +1333,8 @@ describe("RunsPage polling", () => {
     ]);
     show();
     await vi.waitFor(() => expect(screen.getByTestId("deployment-f1")).toBeInTheDocument());
+    // The row is drawn before the effect that starts the timer has run.
+    await act(async () => {});
     const before = vi.mocked(fetchDeployments).mock.calls.length;
 
     await act(async () => {

@@ -75,6 +75,8 @@ const KIND_LABELS: Record<string, string> = {
   "net.rdma_reg_mr_failed": "nodeEvents.kindLabel.rdmaRegistration",
   "mem.guard_warn": "nodeEvents.kindLabel.guardWarn",
   "mem.guard_clear": "nodeEvents.kindLabel.guardClear",
+  "mem.guard_stop": "nodeEvents.kindLabel.guardStop",
+  "mem.guard_kill": "nodeEvents.kindLabel.guardKill",
 };
 
 /** Where the reader is: the search, and the cursor of each page gone through
@@ -224,7 +226,10 @@ function EventList({ nodeId }: { nodeId: string }) {
           />
         </Toolbar>
       )}
-      {(events.length > 0 || q || (win.reachable !== false && !notRead)) && (
+      {events.length === 0 && !q && !failed && win.reachable !== false && !notRead && (
+        <p className="text-[12.5px] text-muted">{t("nodeEvents.none")}</p>
+      )}
+      {(events.length > 0 || q) && (
           <Table>
             <THead>
               <Th>{t("nodeEvents.time")}</Th>
@@ -233,9 +238,9 @@ function EventList({ nodeId }: { nodeId: string }) {
               <Th>{t("nodeEvents.detail")}</Th>
             </THead>
             <tbody>
-              {events.length === 0 && (q || !failed) && (
+              {events.length === 0 && (
                 <EmptyRow colSpan={COLUMNS}>
-                  {q ? t("nodeEvents.noMatch") : t("nodeEvents.none")}
+                  {t("nodeEvents.noMatch")}
                 </EmptyRow>
               )}
               {events.map((e) =>

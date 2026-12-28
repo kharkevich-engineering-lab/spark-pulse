@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import shutil
 
@@ -353,6 +354,88 @@ async def test_offer_sudoers_installs_the_nmcli_grant_for_fabric_config(
         )
         assert not node.exists(f"/etc/sudoers.d/.spark-pulse-agent-{kind}.new")
     assert not any(c.capability == "fabric-sudoers" for c in report.concessions)
+
+
+@pytest.mark.parametrize(
+    ("node_sudo", "kind"),
+    [
+        ("sudo-rs 0.2.13", "sudo-rs"),
+        ("Sudo version 1.9.9", "older than 1.9.10"),
+        ("", "could not tell"),
+    ],
+)
+async def test_a_node_whose_sudo_cannot_take_the_nmcli_rule_gets_the_others(
+    agent_server, agent_fleet, agent_bundle, tmp_path, node_sudo, kind
+):
+    """The rule is rendered for the node's own sudo, whatever the control plane
+    runs: the node says its version, and loses only the nmcli drop-in."""
+    node = make_node(tmp_path)
+    node.sudo_version = node_sudo
+    report = await do_install(
+        agent_server, agent_fleet, node, agent_bundle, offer_sudoers=True
+    )
+    assert report.connected
+    assert not node.exists("/etc/sudoers.d/spark-pulse-agent-nmcli")
+    for other in ("memory", "tuning"):
+        assert node.exists(f"/etc/sudoers.d/spark-pulse-agent-{other}")
+    said = [c for c in report.concessions if c.capability == "sudoers-unsupported"]
+    assert len(said) == 1 and kind in said[0].detail
+
+
+async def test_a_node_that_can_take_the_rule_gets_it(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    node.sudo_version = "Sudo version 1.9.15p5"
+    report = await do_install(
+        agent_server, agent_fleet, node, agent_bundle, offer_sudoers=True
+    )
+    assert report.connected
+    assert node.exists("/etc/sudoers.d/spark-pulse-agent-nmcli")
+    assert not [c for c in report.concessions if c.capability == "sudoers-unsupported"]
+
+
+@pytest.mark.parametrize(
+    ("control_sudo", "node_sudo", "node_takes"),
+    [
+        ("sudo-rs 0.2.13", "Sudo version 1.9.15p5", True),
+        ("Sudo version 1.9.15p5", "sudo-rs 0.2.13", False),
+    ],
+)
+def test_a_render_for_a_node_follows_the_nodes_sudo_not_the_control_planes(
+    tmp_path, monkeypatch, control_sudo, node_sudo, node_takes
+):
+    """The real agent binary, with a fake ``sudo`` first in PATH for the machine
+    the control plane runs on: a render that names the node's sudo ignores it,
+    and one that names none (a drop-in that stays here) follows it."""
+    from spark_pulse.agent import bundle
+
+    try:
+        bundle.host_binary()
+    except bundle.MissingAgentBinary:
+        pytest.skip("needs a built agent (cd agent && cargo build)")
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "sudo").write_text(f"#!/bin/sh\necho '{control_sudo}'\n")
+    (fake / "sudo").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+
+    def render(*extra):
+        return agent_render._render(
+            ["sudoers", "nmcli", "--user", USER, *extra], "the nmcli drop-in"
+        )
+
+    if node_takes:
+        assert "nmcli ^connection" in render("--sudo-version", node_sudo)
+        with pytest.raises(agent_render.NotWritable):
+            render()
+    else:
+        with pytest.raises(agent_render.NotWritable):
+            render("--sudo-version", node_sudo)
+        assert "nmcli ^connection" in render()
+    # An unreadable version on the node writes no nmcli rule, and says so.
+    with pytest.raises(agent_render.NotWritable, match="could not tell"):
+        render("--sudo-version", "")
 
 
 async def test_without_offer_sudoers_no_nmcli_grant_is_written(

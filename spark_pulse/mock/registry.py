@@ -42,6 +42,7 @@ from spark_pulse.tools.registry import (  # noqa: F401 — shared machinery
     RegistryError as RegistryError,
     RegistrySettings,
     SeedError as SeedError,
+    check_image_ref as check_image_ref,
     cluster_address as cluster_address,
     describe as _real_describe,
     ensure_running as _real_ensure_running,

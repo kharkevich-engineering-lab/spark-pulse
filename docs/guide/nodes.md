@@ -49,7 +49,7 @@ For how the machines can be arranged, see [Topologies](topologies.md).
 
 A node accepts runs unless you turn **Schedulable** off on its page (or `PATCH /api/nodes/{id}` with `{"schedulable": false}`). Then the planner, recipe fit and model downloads leave it alone. The Role column reads `control-only` for the control node and `not schedulable` for a peer.
 
-A run already on the node keeps running. The change is refused (409) if it would leave no schedulable node. A deploy that names no nodes takes the lowest-id schedulable ones.
+A run already on the node keeps running. The change is refused (409) if it would leave no schedulable node. A deploy that names no nodes goes where [Automatic placement](deploying.md#where-a-run-goes) finds room among the schedulable ones. This changed: it used to take the control node whenever it was schedulable. A recipe that needs several nodes is not spread for a call that names none.
 
 ## Remove a node
 

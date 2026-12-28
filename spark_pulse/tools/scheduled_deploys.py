@@ -30,13 +30,15 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import JSON, String, select, update
+from sqlalchemy import JSON, String, delete, select, update
 from sqlalchemy.orm import Mapped, mapped_column
 
+from spark_pulse.config import config
 from spark_pulse.db import Base, session_scope
 
 logger = logging.getLogger(__name__)
@@ -132,6 +134,13 @@ STATES_KEY = "_job_states"
 #: says nothing about them.
 EXTRAS_KEY = "_extra_repos"
 
+#: Where a request keeps what each of its jobs fetches and where:
+#: ``{job_id: {"model": repository, "node": node id}}``, for the jobs that run
+#: on a node. A job's own record is in this process's memory and a restart takes
+#: it; this is what lets :func:`reconcile` go on watching a download that is
+#: still running on its node.
+TARGETS_KEY = "_job_targets"
+
 
 def extras_of(entry: dict[str, Any]) -> list[str]:
     """The repositories an entry's jobs fetch beside its model."""
@@ -154,6 +163,7 @@ def schedule(
     request: dict[str, Any],
     download_job_ids: list[str] | None = None,
     extra_repos: list[str] | None = None,
+    job_targets: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Record that ``request`` should be deployed once ``model`` is here.
 
@@ -168,6 +178,9 @@ def schedule(
         request[JOBS_KEY] = list(download_job_ids)
     if extra_repos:
         request[EXTRAS_KEY] = list(extra_repos)
+    if job_targets:
+        request[TARGETS_KEY] = {k: dict(v) for k, v in job_targets.items()}
+    purge_expired()
     entry = ScheduledDeploy(
         id=uuid.uuid4().hex[:12],
         model=model,
@@ -199,8 +212,43 @@ def get(entry_id: str) -> dict[str, Any] | None:
         return row.to_dict() if row is not None else None
 
 
+def purge_expired(now: datetime | None = None) -> int:
+    """Delete the settled entries older than ``job_retention_days``.
+
+    The same retention as a finished run's record: a deploy that is done, failed
+    or cancelled is history, and history that is never dropped grows for ever.
+    An entry that is waiting or deploying is never dropped, and neither is one
+    whose finish time cannot be read. Returns how many went.
+    """
+    days = config.job_retention_days
+    if days <= 0:
+        return 0
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=days)
+    with session_scope() as db:
+        rows = db.execute(
+            select(ScheduledDeploy.id, ScheduledDeploy.finished_at).where(
+                ScheduledDeploy.status.notin_(_ACTIVE)
+            )
+        ).all()
+        stale = []
+        for entry_id, finished_at in rows:
+            try:
+                finished = datetime.fromisoformat(finished_at or "")
+            except ValueError:
+                continue
+            if finished.tzinfo is None:
+                finished = finished.replace(tzinfo=timezone.utc)
+            if finished < cutoff:
+                stale.append(entry_id)
+        if stale:
+            db.execute(delete(ScheduledDeploy).where(ScheduledDeploy.id.in_(stale)))
+    return len(stale)
+
+
 def listing(*, active_only: bool = False) -> list[dict[str, Any]]:
     """Every scheduled deploy, newest first."""
+    if not active_only:
+        purge_expired()
     with session_scope() as db:
         rows = list(db.execute(select(ScheduledDeploy)).scalars())
     entries = [row.to_dict() for row in rows]
@@ -322,6 +370,7 @@ def _claim(entry_id: str) -> bool:
 def _deploy(entry: dict[str, Any]) -> None:
     """Create the deployment this entry was holding."""
     from spark_pulse import tools
+    from spark_pulse.agent.leadership import NotLeader
 
     if not _claim(entry["id"]):
         return  # cancelled, already settled, or another instance took it
@@ -339,7 +388,13 @@ def _deploy(entry: dict[str, Any]) -> None:
             extra_args=request.get("extra_args") or [],
             allow_missing_model=False,
             skip_memory_fit=bool(request.get("skip_memory_fit", False)),
+            placement=request.get("placement"),
         )
+    except NotLeader:
+        # Not a failure of the deploy: this process stopped leading, and a
+        # write it would make now is refused anyway.
+        logger.info("scheduled deploy %s: not the leader any more", entry["id"])
+        return
     except Exception as exc:  # noqa: BLE001 — any failure belongs on the record
         logger.warning("scheduled deploy %s failed: %s", entry["id"], exc)
         _finish(entry["id"], STATUS_FAILED, error=str(exc)[:2000])
@@ -511,6 +566,179 @@ def _arrived_unseen(
         return False
 
 
+def targets_of(entry: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """What each node-side job fetches and where, by job id."""
+    found = (entry.get("request") or {}).get(TARGETS_KEY) or {}
+    return {str(j): dict(t) for j, t in found.items() if isinstance(t, dict)}
+
+
+#: How often a download that outlived a restart is looked at on its node.
+FOLLOW_POLL_SECONDS = 20.0
+
+#: How long such a download may go with no byte landing before the entry is
+#: failed. Bytes are counted twice: the finished files, and the partial file
+#: the agent is writing (``incomplete_bytes``), so one 100 GB file at a slow
+#: link is moving all the while it is not yet finished. A node that cannot be
+#: asked, or an agent too old to say, is unknown, not stalled: the clock does
+#: not run for it, and the operator can cancel the entry.
+FOLLOW_STALL_SECONDS = 2 * 60 * 60.0
+
+#: Entries being followed in this process, so a second reconcile (taking the
+#: lease again) does not start a second watcher for one.
+_following: set[str] = set()
+_following_lock = threading.Lock()
+
+
+def _node_progress(target: dict[str, str]) -> tuple[bool, int | None, int | None]:
+    """Whether a node holds the target's repository complete, the bytes of
+    finished files it holds, and the bytes of the partial file in flight.
+    ``None`` is unknown: a node that could not be asked answers
+    ``(False, None, None)``, an agent that does not report the partial file
+    leaves the last one ``None``. Unknown is neither done nor progress."""
+    from spark_pulse import tools
+    from spark_pulse.tools import hub_cache
+
+    try:
+        # registry-all: looks up the node a job was already bound to
+        node = next(
+            (n for n in tools.node_registry.list_nodes() if n.id == target["node"]),
+            None,
+        )
+        if node is None:
+            return False, None, None
+        row = tools.models.presence(target["model"], [node.address])["nodes"][0]
+    except Exception as exc:  # noqa: BLE001 — a node that could not be asked
+        logger.debug("could not ask %s about %s: %s", target.get("node"), target, exc)
+        return False, None, None
+    in_flight = row.get("incomplete_bytes")
+    in_flight = None if in_flight is None else int(in_flight)
+    size = int(row.get("bytes_present") or 0)
+    return row.get("state") == hub_cache.STATE_VERIFIED, size, in_flight
+
+
+def _can_follow(entry: dict[str, Any], lost: list[str]) -> bool:
+    """Whether every lost job ran on a node this entry recorded."""
+    targets = targets_of(entry)
+    return bool(lost) and all(targets.get(j, {}).get("node") for j in lost)
+
+
+def follow(entry_id: str) -> bool:
+    """Go on watching the downloads of one entry that outlived a restart.
+
+    A download on a node is the node's: the control plane restarting does not
+    stop it, and the agent finishes the files and the completion marker with
+    nobody listening. What the restart took is this process's record of the
+    job, so the entry is settled from the node instead, the way a deploy trusts
+    it: the repository verifies against its manifest. Done once every job's
+    repository verifies; failed when no node has finished a file for
+    :data:`FOLLOW_STALL_SECONDS` (bytes of finished files and of the file in
+    flight both count; unknown does not fail it). Losing the lease leaves the
+    entry waiting for the new leader. A job this process runs itself is left to the
+    finish hook. Returns whether a watcher was started.
+    """
+    with _following_lock:
+        if entry_id in _following:
+            return False
+        _following.add(entry_id)
+    threading.Thread(
+        target=_follow_loop,
+        args=(entry_id,),
+        name=f"scheduled-follow-{entry_id}",
+        daemon=True,
+    ).start()
+    return True
+
+
+def _follow_loop(entry_id: str) -> None:
+    from spark_pulse.agent.leadership import NotLeader
+    from spark_pulse.tools import leadership
+
+    held: dict[str, int] = {}
+    in_flight: dict[str, int] = {}
+    last_moved = time.monotonic()
+    try:
+        while True:
+            entry = get(entry_id)
+            if (
+                entry is None
+                or entry["status"] != STATUS_WAITING
+                or not leadership.is_leader()
+            ):
+                return
+            jobs = jobs_of(entry)
+            targets = targets_of(entry)
+            moved = False
+            unknown = False
+            for job_id in jobs:
+                if job_id in states_of(entry):
+                    continue
+                if not _lost(job_id):
+                    moved = True  # this process runs it; its hook settles it
+                    continue
+                target = targets.get(job_id)
+                if not target:
+                    _finish(
+                        entry_id,
+                        STATUS_FAILED,
+                        error="a download this was waiting on was not followed "
+                        "past a restart, and it is not known where it runs",
+                    )
+                    return
+                done, size, flight = _node_progress(target)
+                if not leadership.is_leader():
+                    return  # the new leader follows it: this is its answer, not ours
+                if done:
+                    entry = record_job_state(entry_id, job_id, "completed") or entry
+                    moved = True
+                elif size is None:
+                    unknown = True
+                else:
+                    if size > held.get(job_id, -1):
+                        held[job_id] = size
+                        moved = True
+                    if flight is None:
+                        unknown = True
+                    elif flight != in_flight.get(job_id):
+                        in_flight[job_id] = flight
+                        moved = True
+            entry = get(entry_id) or entry
+            states = states_of(entry)
+            if all(states.get(j) == "completed" for j in jobs):
+                _deploy(entry)
+                return
+            if any(states.get(j) in ("failed", "cancelled") for j in jobs):
+                _finish(
+                    entry_id,
+                    STATUS_FAILED,
+                    error="a download this was waiting on failed or was cancelled",
+                )
+                return
+            now = time.monotonic()
+            if moved or unknown:
+                last_moved = now
+            elif now - last_moved > FOLLOW_STALL_SECONDS:
+                _finish(
+                    entry_id,
+                    STATUS_FAILED,
+                    error=(
+                        "the control plane restarted while a download this was "
+                        "waiting on was running, and its node has received no byte "
+                        f"for {FOLLOW_STALL_SECONDS / 3600:g} hours; "
+                        "once the files are on every node of the run, deploy "
+                        "again"
+                    ),
+                )
+                return
+            time.sleep(FOLLOW_POLL_SECONDS)
+    except NotLeader:
+        # The lease went during a write: the entry is still waiting, and the
+        # leader that has it now reconciles it.
+        logger.info("scheduled follow %s: not the leader any more", entry_id)
+    finally:
+        with _following_lock:
+            _following.discard(entry_id)
+
+
 def reconcile() -> int:
     """Settle every waiting record against what is on disk now.
 
@@ -526,6 +754,7 @@ def reconcile() -> int:
     from spark_pulse import tools
 
     settled = 0
+    purge_expired()
     for entry in listing(active_only=True):
         if entry["status"] == STATUS_DEPLOYING:
             # Interrupted between "model arrived" and "deployment created".
@@ -562,6 +791,12 @@ def reconcile() -> int:
                 # looked: its repositories verify, so it did finish.
                 _spawn_deploy(entry)
                 settled += 1
+            elif not any(
+                states.get(j) in ("failed", "cancelled") for j in jobs
+            ) and _can_follow(entry, [j for j in jobs if j not in states and _lost(j)]):
+                # A download that was running on its node when the control
+                # plane went down is running still: watch it there.
+                follow(entry["id"])
             elif any(states.get(j) in ("failed", "cancelled") for j in jobs) or any(
                 j not in states and tools.models.get_download(j) is None for j in jobs
             ):
@@ -596,7 +831,9 @@ def reconcile() -> int:
                 job = tools.models.get_download(entry["download_job_id"])
             except Exception:  # pragma: no cover
                 job = None
-        if job is None:
+        if job is None and _can_follow(entry, [entry["download_job_id"]]):
+            follow(entry["id"])
+        elif job is None:
             # The job table is this process's memory: a restart took it, and
             # with it any way to hear how the download ended. What is on disk
             # is not a complete copy (checked above), so say that rather than

@@ -3,6 +3,7 @@ import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { Check, Undo2 } from "lucide-react";
 import { fetchNodes, fetchSettings, saveSecrets, updateSettings } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import ReadError from "@/components/ReadError";
 import { useLeaveGuard } from "@/hooks/useLeaveGuard";
 import { useI18n } from "@/lib/i18n";
 import { useConfig } from "@/lib/config";
@@ -75,7 +76,7 @@ export default function SettingsPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const { data: settings, loading, error, refetch } = useQuery(fetchSettings);
-  const { data: nodes } = useQuery(fetchNodes);
+  const { data: nodes, error: nodesError, refetch: refetchNodes } = useQuery(fetchNodes);
   const { reload: reloadConfig } = useConfig();
 
   const [form, setForm] = useState<Record<string, unknown>>({});
@@ -223,8 +224,8 @@ export default function SettingsPage() {
   };
 
   const matching = useMemo(
-    () => SECTIONS.filter((id) => ROWS.some((r) => r.section === id && rowMatches(r, query, t))),
-    [query, t],
+    () => SECTIONS.filter((id) => settings && ROWS.some((r) => r.section === id && rowMatches(r, query, t, settings))),
+    [query, t, settings],
   );
   const sectionItems = useMemo(
     () =>
@@ -233,9 +234,9 @@ export default function SettingsPage() {
         label: t(`settingsForm.sections.${id}`),
         // Only where something matched: a row of zeros is noise, and a badge on
         // every tab would push the last one off a phone's width.
-        count: query ? ROWS.filter((r) => r.section === id && rowMatches(r, query, t)).length || undefined : undefined,
+        count: query && settings ? ROWS.filter((r) => r.section === id && rowMatches(r, query, t, settings)).length || undefined : undefined,
       })),
-    [t, query],
+    [t, query, settings],
   );
 
   if (loading)
@@ -244,7 +245,7 @@ export default function SettingsPage() {
         <Spinner size="lg" label={t("common.loading")} />
       </div>
     );
-  if (error) return <ErrorLine>{error}</ErrorLine>;
+  if (error) return <ReadError what={t("readErrors.settings")} error={error} onRetry={refetch} />;
   if (!settings) return null;
   if (hash === "library") return <Navigate to="/engines#sources" replace />;
 
@@ -254,32 +255,32 @@ export default function SettingsPage() {
     <SettingsFormContext.Provider value={{ form, settings, nodes, set, reset, errors, query, epoch, token: { value: hfToken, set: setHfToken, savedCount: tokenSaves } }}>
       <div>
         <PageHeader eyebrow={t("nav.settings")} title={t("settings.heading")} />
+        <ReadError what={t("readErrors.nodes")} error={nodesError} onRetry={refetchNodes} />
 
-        <div className="mb-4">
+        <div className="mb-4 flex flex-col-reverse gap-x-6 gap-y-3 border-b border-line min-[760px]:flex-row min-[760px]:items-end min-[760px]:justify-between">
+          <nav aria-label={t("settings.title")} className="min-w-0">
+            <Tabs
+              label={t("settings.title")}
+              value={section}
+              onChange={(id) => {
+                setSearch("");
+                selectSection(id as SectionId);
+              }}
+              tabs={sectionItems}
+              variant="sections"
+              className="border-b-0"
+            />
+          </nav>
           <SearchInput
             value={search}
             onChange={setSearch}
             label={t("settingsForm.search")}
             clearLabel={t("common.clear")}
-            className="!max-w-[420px]"
+            className="min-[760px]:-mt-1.5 min-[760px]:mb-1 min-[760px]:!max-w-[360px]"
           />
         </div>
 
-        <nav aria-label={t("settings.title")}>
-          <Tabs
-            label={t("settings.title")}
-            value={section}
-            onChange={(id) => {
-              setSearch("");
-              selectSection(id as SectionId);
-            }}
-            tabs={sectionItems}
-            variant="sections"
-            className="mb-4"
-          />
-        </nav>
-
-        <div className="max-w-[1100px]">
+        <div>
             {query && matching.length === 0 && <EmptyState>{t("settingsForm.noMatch", { query })}</EmptyState>}
             {shown.map((id) => {
               const View = VIEWS[id];

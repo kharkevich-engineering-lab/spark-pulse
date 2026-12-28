@@ -87,5 +87,59 @@ def test_a_simulated_compaction_folds_small_blocks_into_large_ones():
     assert result.compacted and result.dropped_caches
     assert after["contiguous_bytes"] > before["contiguous_bytes"]
     # Nothing is created: compaction moves free memory, it does not add any.
-    assert abs(after["free_bytes"] - before["free_bytes"]) < 32 * MIB
+    assert after["free_bytes"] == before["free_bytes"]
     assert service.compactions == [True]
+
+
+#: Zone Normal of a node on which an engine could not start (17.7 GB free, one
+#: block of 1 MiB), beside a DMA zone that still has large blocks.
+NO_UNBROKEN = (
+    "Node 0, zone      DMA      0      0      0      0      0      0      0"
+    "      0      0      0     40      0      0      0\n"
+    "Node 0, zone   Normal  76914 110422 122007  85562  48876  23079  11310"
+    "   4580      1      0      0      0      0      0\n"
+)
+
+
+def test_a_zone_is_read_on_its_own():
+    assert memory_shape.parse_zone(NO_UNBROKEN, "Normal")[0][8] == 1
+    assert memory_shape.parse_zone(NO_UNBROKEN, "DMA")[0][10] == 40
+    assert memory_shape.parse_zone(NO_UNBROKEN, "Movable") == []
+
+
+def test_the_sum_over_zones_hides_what_zone_normal_alone_shows():
+    summed = memory_shape.summarize(4096, memory_shape.parse_buddyinfo(NO_UNBROKEN))
+    normal = memory_shape.summarize_zone(
+        4096, memory_shape.parse_zone(NO_UNBROKEN, "Normal")
+    )
+    assert normal["no_unbroken_block"] is True
+    assert normal["normal_largest_block_bytes"] == MIB
+    assert 17e9 < normal["normal_free_bytes"] < 18e9
+    assert normal["normal_unbroken_bytes"] == MIB
+    # The DMA zone's 40 blocks of 4 MiB are in the sum and not in Normal.
+    assert summed["largest_block_bytes"] == 4 * MIB
+
+
+def test_the_spark_as_read_has_unbroken_blocks_in_zone_normal():
+    normal = memory_shape.summarize_zone(4096, memory_shape.parse_zone(SPARK, "Normal"))
+    assert normal["no_unbroken_block"] is False
+    assert normal["normal_unbroken_percent"] > 10
+
+
+def test_each_numa_node_is_judged_by_itself():
+    # One node healthy, one with nothing but 4 KiB pages: summed they look fine.
+    text = (
+        "Node 0, zone   Normal 0 0 0 0 0 0 0 0 0 0 0 0 0 4096\n"
+        "Node 1, zone   Normal 400000 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+    )
+    assert len(memory_shape.parse_zone(text, "Normal")) == 2
+    normal = memory_shape.summarize_zone(4096, memory_shape.parse_zone(text, "Normal"))
+    assert normal["no_unbroken_block"] is True
+
+
+def test_the_minimum_free_memory_is_the_one_the_caller_sent():
+    nodes = memory_shape.parse_zone(NO_UNBROKEN, "Normal")
+    assert (
+        memory_shape.summarize_zone(4096, nodes, 64 * 1024**3)["no_unbroken_block"]
+        is False
+    )

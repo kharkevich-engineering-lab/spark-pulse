@@ -85,7 +85,7 @@ export default function NodeCard({ stats, node, layout, usage, now = 0 }: NodeCa
     >
       <header className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <Link to="/monitoring" className="truncate font-semibold text-text hover:text-blue2">
+          <Link to={`/cluster/${encodeURIComponent(stats.id)}`} className="truncate font-semibold text-text hover:text-blue2">
             {stats.name}
           </Link>
           {stats.is_control_plane && (

@@ -58,6 +58,11 @@ from spark_pulse.tools.runtime_errors import (
 #: in the recipe. They would change a run's hash without changing the run.
 RECIPE_ANNOTATIONS = frozenset({"engine_support", "fit"})
 
+#: Settings that name where a run listens, not what it is.
+PORT_SETTINGS = frozenset({"port", "rendezvous_port", "rpc_port"})
+#: Parallel degrees whose value 1 is the same as not saying it.
+ABSENT_WHEN_ONE = frozenset({"tensor_parallel", "pipeline_parallel", "data_parallel"})
+
 #: Keys of a per-engine block that describe a run's cost rather than the run.
 BLOCK_ANNOTATIONS = frozenset({"memory_gib"})
 
@@ -194,6 +199,46 @@ class RunIntent:
             sort_keys=True,
             separators=(",", ":"),
             default=str,
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def footprint_key(self) -> str:
+        """What a measurement of this run is filed under: what the run *is* for
+        its memory, not where it runs or how it was asked for.
+
+        The model, the engine and its image, the recipe, the mods, the engine's
+        resolved settings (the recipe's defaults under the caller's, so a
+        default written out is the run without it; a parallel degree of 1 is
+        the engine's own absent value) and the number of ranks. Not the nodes
+        asked for, the ports, the name or the id: the same run planned for two
+        nodes of one size is one run here. Separate from :meth:`intent_hash`,
+        which is the run's identity and must not move; the footprints recorded
+        under that hash are still found (:func:`footprints.lookup`).
+        """
+        payload = self._payload(is_secret_env_legacy, shown=False)
+        settings = {**self.defaults, **self.overrides}
+        for key in PORT_SETTINGS:
+            settings.pop(key, None)
+        for key in ABSENT_WHEN_ONE:
+            if settings.get(key) in (1, "1", None):
+                settings.pop(key, None)
+        keyed = {
+            name: payload[name]
+            for name in (
+                "recipe",
+                "engine",
+                "variant",
+                "image_ref",
+                "model",
+                "mods",
+                "extra_args",
+                "serves",
+            )
+        }
+        keyed["settings"] = _redacted(settings, is_secret_env_legacy)
+        keyed["ranks"] = len(self.topology.nodes)
+        canonical = json.dumps(
+            keyed, sort_keys=True, separators=(",", ":"), default=str
         )
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -847,9 +892,8 @@ def _apply_schedulable(
         if record is not None and not record.schedulable:
             raise NativeRuntimeError(
                 f"node '{record.label}' is not schedulable, so no run is placed "
-                "on it. Set schedulable to true on the node "
-                '(PATCH /api/nodes/{id} with {"schedulable": true}, or the '
-                "update_node tool) or name another node"
+                "on it. Turn on Schedulable on the node's page "
+                "(or use the update_node tool), or name another node"
             )
     # Without an agent of its own (control-only) this machine runs nothing,
     # whether or not a stale control row is still in the registry.
@@ -944,7 +988,7 @@ def _resolve_topology(node_list: list[str], warnings: list[str]) -> Topology:
         raise NativeRuntimeError(
             f"{len(node_list)} nodes were requested but the registry holds "
             f"{len(records)} ({known}). Enroll the missing machines on the "
-            "Cluster page (POST /api/nodes) before deploying across them"
+            "Nodes page before deploying across them"
         )
     unknown = [address for address in node_list if address not in records]
     if unknown:
@@ -1000,8 +1044,8 @@ def _resolve_topology(node_list: list[str], warnings: list[str]) -> Topology:
             "A switchless mesh is a ring every node is part of, and it needs "
             "NCCL settings a single-cable fabric must not get, so the "
             "collective cannot be configured for both. Re-run discovery on "
-            "the nodes whose cabling changed, or correct fabric_mode on their "
-            "registry records (PATCH /api/nodes/{id})"
+            "the nodes whose cabling changed, or use Configure fabric on "
+            "the Nodes page"
         )
     if FABRIC_MESH in by_fabric and len(node_list) != MESH_RING_NODES:
         raise NativeRuntimeError(
@@ -1025,7 +1069,6 @@ def _resolve_topology(node_list: list[str], warnings: list[str]) -> Topology:
             f"no interface names are recorded for {', '.join(unpinned)}, "
             "so NCCL will choose a link itself — usually the management "
             "one, which is a performance bug rather than a failure. "
-            "Record them on the node's registry entry "
-            "(PATCH /api/nodes/{id})"
+            "Configure fabric on the Nodes page records them"
         )
     return Topology(nodes=nodes)

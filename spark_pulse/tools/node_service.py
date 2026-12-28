@@ -536,7 +536,7 @@ class NodeService(Protocol):
         """The doctor's node-local reads, taken by the node's agent."""
         ...
 
-    def check_node(self, request: Any) -> Any:
+    def check_node(self, request: Any, timeout: float | None = None) -> Any:
         """The node-local checks, read and judged by the node's agent."""
         ...
 
@@ -548,12 +548,18 @@ class NodeService(Protocol):
         """Empty the engine caches on the node."""
         ...
 
-    def compact_memory(self, drop_caches: bool = True, compact: bool = True) -> Any:
+    def compact_memory(
+        self,
+        drop_caches: bool = True,
+        compact: bool = True,
+        timeout: float | None = None,
+    ) -> Any:
         """Drop caches and (unless ``compact`` is false) compact free memory."""
         ...
 
-    def set_memory_guard(self, mode: str) -> Any:
-        """Set the node's memory guard to ``off`` or ``warn``."""
+    def set_memory_guard(self, mode: str, loading: list[str] | None = None) -> Any:
+        """Set the node's memory guard to ``off``, ``warn`` or ``stop``, and
+        say which deployments on the node are still loading."""
         ...
 
     def probe_outbound(

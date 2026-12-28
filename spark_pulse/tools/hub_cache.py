@@ -42,6 +42,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import shlex
 import sys
 import tempfile
@@ -106,6 +107,53 @@ def is_commit_hash(value: str) -> bool:
     return len(value) == 40 and all(c in _HEX for c in value.lower())
 
 
+#: A hub repository id: ``name`` or ``org/name``, each part starting with a
+#: letter, digit or underscore (never ``-``, so no id reads as an option) and
+#: continuing with letters, digits, ``.``, ``_`` and ``-``.
+_MODEL_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*")
+
+#: A ref name below ``refs/``: the same parts, so ``main`` and ``pr/1`` are refs
+#: and nothing that leaves the directory is.
+_REF_NAME = _MODEL_ID
+
+
+def is_model_id(value: object) -> bool:
+    """Whether ``value`` has the form of a hub repository id."""
+    if not isinstance(value, str) or not _MODEL_ID.fullmatch(value):
+        return False
+    return not any(part in (".", "..") for part in value.split("/"))
+
+
+def is_commit_name(value: object) -> bool:
+    """Whether ``value`` can be the one directory name of a snapshot: a commit
+    hash, or what a cache that names its snapshots otherwise calls one."""
+    return is_model_id(value) and "/" not in str(value)
+
+
+def is_ref_name(value: object) -> bool:
+    """Whether ``value`` can name a file below ``refs/``."""
+    return is_model_id(value)
+
+
+def entry_dir(hub: str, model_id: str) -> str:
+    """The cache entry of ``model_id``: ``<hub>/models--org--name``.
+
+    The id is checked for its form, the path is built and normalised, and it
+    must be directly inside ``hub`` (which may itself be a link: only the
+    spelling of the path is compared, nothing is resolved). Everything that
+    reads or writes an entry takes this path and no other.
+    """
+    if not is_model_id(model_id):
+        raise ValueError(f"{model_id!r} is not a model id")
+    base = os.path.normpath(os.fspath(hub))
+    path = os.path.normpath(os.path.join(base, repo_dir_name(model_id)))
+    if not path.startswith(base.rstrip(os.sep) + os.sep) or os.sep in path[
+        len(base) :
+    ].strip(os.sep):
+        raise ValueError(f"{model_id!r} does not name an entry directly inside {hub}")
+    return path
+
+
 # ── Manifest ─────────────────────────────────────────────────────────────────
 
 
@@ -123,12 +171,13 @@ def resolve_commit(repo: str, revision: str | None = None) -> str | None:
     if revision:
         # The caller names the revision: only a file under ``refs/`` is a ref,
         # never what an absolute path, ``..`` or a link out of it leads to.
-        try:
-            ref_path = os.path.realpath(os.path.join(refs, revision))
-        except (OSError, ValueError):
+        if not is_ref_name(revision):
             return None
-        inside = ref_path.startswith(os.path.realpath(refs) + os.sep)
-        return _read_ref(ref_path) if inside and os.path.isfile(ref_path) else None
+        refs_root = os.path.realpath(refs)
+        ref_path = os.path.realpath(os.path.join(refs_root, revision))
+        if not ref_path.startswith(refs_root + os.sep) or not os.path.isfile(ref_path):
+            return None
+        return _read_ref(ref_path)
     main = os.path.join(refs, "main")
     if os.path.isfile(main):
         resolved = _read_ref(main)
@@ -156,9 +205,31 @@ def _read_ref(path: str) -> str | None:
         return None
 
 
+def _inside(base: str, *names: str) -> str:
+    """``base/names``, normalised, and required to stay inside ``base``."""
+    root = os.path.normpath(base)
+    path = os.path.normpath(os.path.join(root, *names))
+    if not path.startswith(root.rstrip(os.sep) + os.sep):
+        raise ValueError(f"{path} is not inside {root}")
+    return path
+
+
+def snapshot_dir(repo: str, commit: str) -> str:
+    """The snapshot directory of ``commit``: ``<repo>/snapshots/<commit>``.
+
+    ``commit`` is one plain name (a commit hash); anything else is a
+    ``ValueError``.
+    """
+    if not is_commit_name(commit):
+        raise ValueError(f"{commit!r} is not a snapshot name")
+    return _inside(os.path.join(repo, "snapshots"), commit)
+
+
 def manifest_path(repo: str, commit: str) -> str:
     """Path of the local manifest for ``commit``."""
-    return os.path.join(repo, "trees", f"{commit}.json")
+    if not is_commit_name(commit):
+        raise ValueError(f"{commit!r} is not a snapshot name")
+    return _inside(os.path.join(repo, "trees"), f"{commit}.json")
 
 
 def chown_remedy(path: str) -> str:
@@ -420,7 +491,7 @@ def verify_snapshot(
             None,
         )
 
-    snapshot = os.path.join(repo, "snapshots", commit)
+    snapshot = snapshot_dir(repo, commit)
     report = _blank_report(STATE_PARTIAL, "", commit)
     report["marker"] = read_marker(repo)
     if not os.path.isdir(snapshot):
@@ -461,7 +532,7 @@ def verify_against(
     ``allow_patterns`` the filter to judge by, ``None`` for the whole revision
     whatever the marker says.
     """
-    snapshot = os.path.join(repo, "snapshots", commit)
+    snapshot = snapshot_dir(repo, commit)
     report = _blank_report(STATE_PARTIAL, "", commit)
     report["marker"] = read_marker(repo)
     if not os.path.isdir(snapshot):
@@ -1071,7 +1142,7 @@ def narrow_snapshot(repo: str, commit: str, keep: set[str]) -> dict[str, Any]:
                 f"the manifest names {rel!r}, which is not a path inside the "
                 "snapshot; nothing was removed"
             )
-    snapshot = os.path.join(repo, "snapshots", commit)
+    snapshot = snapshot_dir(repo, commit)
     blobs = os.path.normpath(os.path.join(repo, "blobs"))
     going = [
         os.path.join(snapshot, rel)

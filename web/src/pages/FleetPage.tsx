@@ -9,7 +9,6 @@
  */
 
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
 import { KeyRound, Plus } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { fetchNodes } from "@/lib/api";
@@ -26,7 +25,7 @@ import FabricCard from "@/components/FabricCard";
 
 export default function FleetPage() {
   const { t, plural } = useI18n();
-  const { data: nodes } = useQuery<ClusterNode[]>(fetchNodes);
+  const { data: nodes } = useQuery<ClusterNode[]>(fetchNodes); // silent-read: the counts in the header drop out; the node list below reads the same request and says why
   const stats = useNodeStats();
   const { deployments, nodeHealth } = useDeployments();
   const [addOpen, setAddOpen] = useState(false);
@@ -49,14 +48,7 @@ export default function FleetPage() {
         eyebrow={t("nav.nodes")}
         title={t("cluster.heading")}
         description={
-          <>
-            {nodes && (
-              <>
-                {plural("fleet.nodes", admitted)} · {t("nodesPage.healthy", { count: healthy })} ·{" "}
-              </>
-            )}
-            {t("fleet.runsPrefix")} <Link to="/jobs">{t("nav.runs")}</Link>
-          </>
+          nodes ? `${plural("fleet.nodes", admitted)} · ${t("nodesPage.healthy", { count: healthy })}` : undefined
         }
         actions={
           <>

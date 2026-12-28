@@ -59,6 +59,7 @@ import shlex
 import subprocess
 import time
 import uuid
+from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -453,11 +454,16 @@ class SudoersDropin:
     #: write one.
     feature: str = ""
 
-    def text(self, user: str) -> str:
+    def text(self, user: str, *, sudo_version: str | None = None) -> str:
         """The drop-in for ``user`` as the shipped agent renders it
-        (``spark-pulse-agent render sudoers``): the one copy of the rules."""
+        (``spark-pulse-agent render sudoers``): the one copy of the rules.
+        ``sudo_version`` is the first line of ``sudo -V`` on the machine it is
+        for; none means this machine's own, which is right only for a drop-in
+        written here. Raises :class:`NotWritable` when that sudo cannot take it."""
         try:
-            text = agent_render.sudoers(self.name, user)
+            text = agent_render.sudoers(self.name, user, sudo_version=sudo_version)
+        except agent_render.NotWritable:
+            raise
         except agent_render.RenderFailed as exc:
             raise BootstrapError(
                 f"the agent binary could not render the {self.label} sudoers "
@@ -513,6 +519,7 @@ def write_agent_dropins(
     directory: str | os.PathLike[str] = SUDOERS_DIR,
     run: Callable[..., Any] | None = None,
     manifest: str | os.PathLike[str] | None = None,
+    sudo_version: str | None = None,
 ) -> list[DropinResult]:
     """Write the three drop-ins for ``user`` on **this** machine: the control
     node, whose agent is a child of the ``spark-pulse`` service and was never
@@ -548,7 +555,7 @@ def write_agent_dropins(
         final = target / dropin.filename
         stage = target / f".{dropin.filename}.new"
         try:
-            content = dropin.text(user)
+            content = dropin.text(user, sudo_version=sudo_version)
             stage.write_text(content)
             stage.chmod(0o440)
             check = runner(
@@ -1912,8 +1919,11 @@ async def install_sudoers_dropins(
     report: InstallReport,
     *,
     bundle: AgentBundle | None = None,
+    kinds: Iterable[str] | None = None,
 ) -> None:
-    """Write the node's three sudoers drop-ins again, through the agent.
+    """Write the node's sudoers drop-ins again, through the agent: all three, or
+    the ``kinds`` named (the doctor leaves out one this machine's sudo cannot
+    take).
 
     The doctor's repair for a drop-in that is missing or has drifted: the
     shipped binary is uploaded and run as ``install --sudoers-only``, which
@@ -1921,8 +1931,8 @@ async def install_sudoers_dropins(
     code the install runs, with no release laid out, no unit written and no
     enrolment. Raises :class:`BootstrapError` when it could not.
     """
-    kinds = ",".join(d.name for d in SUDOERS_DROPINS)
-    asked = ["--sudoers-only", "--sudoers", kinds]
+    named = ",".join(kinds if kinds is not None else (d.name for d in SUDOERS_DROPINS))
+    asked = ["--sudoers-only", "--sudoers", named]
     await _run_shipped_installer(session, runner, caps, paths, report, asked, bundle)
 
 

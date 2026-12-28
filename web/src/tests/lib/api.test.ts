@@ -63,6 +63,13 @@ const CASES: Case[] = [
     body: { recipe_id: "r" },
   },
   {
+    name: "fetchPlacement",
+    call: () => api.fetchPlacement({ recipe_id: "r" }),
+    path: "/api/deployments/placement",
+    method: "POST",
+    body: { recipe_id: "r" },
+  },
+  {
     name: "planKubernetes",
     call: () => api.planKubernetes({ recipe_id: "r", hf_cache: "pvc" }),
     path: "/api/deployments/plan/kubernetes",
@@ -74,6 +81,12 @@ const CASES: Case[] = [
     call: () => api.fetchDeployment("abc123"),
     path: "/api/deployments/abc123",
     method: "GET",
+  },
+  {
+    name: "tidyNodeMemory",
+    call: () => api.tidyNodeMemory("n 1"),
+    path: "/api/nodes/n%201/memory/tidy",
+    method: "POST",
   },
   {
     name: "runPreflight",
@@ -275,20 +288,20 @@ const CASES: Case[] = [
   {
     name: "fetchRecipeCustomization escapes the recipe id",
     call: () => api.fetchRecipeCustomization("bundled/qwen3-8b"),
-    path: "/api/recipes/customize/bundled%2Fqwen3-8b",
+    path: "/api/recipes/customize/bundled/qwen3-8b",
     method: "GET",
   },
   {
     name: "saveRecipeCustomization",
     call: () => api.saveRecipeCustomization("bundled/qwen3-8b", { model: "Qwen/Qwen3-8B" }),
-    path: "/api/recipes/customize/bundled%2Fqwen3-8b",
+    path: "/api/recipes/customize/bundled/qwen3-8b",
     method: "PUT",
     body: { model: "Qwen/Qwen3-8B" },
   },
   {
     name: "deleteRecipeCustomization",
     call: () => api.deleteRecipeCustomization("bundled/qwen3-8b"),
-    path: "/api/recipes/customize/bundled%2Fqwen3-8b",
+    path: "/api/recipes/customize/bundled/qwen3-8b",
     method: "DELETE",
   },
   {
@@ -659,6 +672,12 @@ const CASES: Case[] = [
     method: "GET",
   },
   {
+    name: "fetchControlPlaneHealth",
+    call: () => api.fetchControlPlaneHealth(),
+    path: "/api/health",
+    method: "GET",
+  },
+  {
     name: "fetchNodeDiagnostics",
     call: () => api.fetchNodeDiagnostics(),
     path: "/api/nodes/diagnostics",
@@ -861,6 +880,9 @@ describe("api request surface", () => {
 const EXEMPT = new Set([
   "ApiError",
   "connectLogStream",
+  // Words for a person out of a failure; tested below.
+  "failureText",
+  "memoryRefusal",
 ]);
 
 describe("json(): the things every call inherits", () => {
@@ -1069,5 +1091,86 @@ describe("SSE streams", () => {
 
     emit(created[0], "gap", JSON.stringify({ reason: "repeated" }));
     expect(seen[1]).toEqual(["gap", { reason: "repeated" }]);
+  });
+});
+
+describe("an id in a path", () => {
+  beforeEach(() => {
+    globalThis.fetch = vi.fn(() => ok({})) as unknown as typeof fetch;
+  });
+
+  it("is encoded part by part, and the / between the parts of a recipe id stays", async () => {
+    await api.fetchRecipe("bundled/my recipe#1?x=%41");
+    expect(fetchMock().mock.calls[0][0]).toBe("/api/recipes/bundled/my%20recipe%231%3Fx%3D%2541");
+  });
+
+  it("is encoded as one segment where the route takes one", async () => {
+    await api.fetchDeployment("a b/c#d?e%f");
+    expect(fetchMock().mock.calls[0][0]).toBe("/api/deployments/a%20b%2Fc%23d%3Fe%25f");
+  });
+
+  it("is refused when a part is . or .. or empty", async () => {
+    await expect(api.fetchRecipe("bundled/../x")).rejects.toThrow("not a valid id");
+    await expect(api.fetchRecipe("..")).rejects.toThrow("not a valid id");
+    await expect(api.fetchDeployment(".")).rejects.toThrow("not a valid id");
+    await expect(api.fetchDeployment("")).rejects.toThrow("not a valid id");
+    await expect(api.getCustomModFiles("a//b")).rejects.toThrow("not a valid id");
+    expect(fetchMock()).not.toHaveBeenCalled();
+  });
+});
+
+/** A failure in words for a person. The page that starts a deploy shows one
+ *  line, so it must be the server's own sentence, not the status code before it. */
+describe("failureText", () => {
+  it("is the server's sentence, without the status code", () => {
+    const e = new ApiError(400, "API 400: port 9000 is already bound", { detail: "port 9000 is already bound" });
+    expect(api.failureText(e)).toBe("port 9000 is already bound");
+  });
+
+  it("reads the message of a structured detail", () => {
+    const e = new ApiError(409, "API 409: conflict", { detail: { message: "the run is being stopped" } });
+    expect(api.failureText(e)).toBe("the run is being stopped");
+  });
+
+  it("falls back to the error's own message when the body says nothing readable", () => {
+    expect(api.failureText(new ApiError(502, "API 502: bad gateway", null))).toBe("API 502: bad gateway");
+    expect(api.failureText(new ApiError(500, "API 500", { detail: [{ loc: ["body"] }] }))).toBe("API 500");
+  });
+
+  it("gives a memory refusal as its reason, not as the API's field", () => {
+    const e = new ApiError(400, "API 400: will not fit", {
+      detail: { message: "will not fit; set skip_memory_fit", memory_fit: { reason: "needs ~62 GB, 18 GB on spark-01" } },
+    });
+    expect(api.failureText(e)).toBe("needs ~62 GB, 18 GB on spark-01");
+  });
+
+  it("is the message of any other error, and nothing for what is not one", () => {
+    expect(api.failureText(new Error("network down"))).toBe("network down");
+    expect(api.failureText("a string")).toBeNull();
+    expect(api.failureText(undefined)).toBeNull();
+  });
+});
+
+describe("memoryRefusal", () => {
+  const refusal = (status: number, payload: unknown) => new ApiError(status, `API ${status}`, payload);
+
+  it("is the reason no node has room", () => {
+    expect(api.memoryRefusal(refusal(400, { detail: { memory_fit: { reason: "18 GB on spark-01" } } }))).toBe(
+      "18 GB on spark-01",
+    );
+  });
+
+  it("is null for a 400 about anything else", () => {
+    expect(api.memoryRefusal(refusal(400, { detail: "port taken" }))).toBeNull();
+    expect(api.memoryRefusal(refusal(400, { detail: { memory_fit: {} } }))).toBeNull();
+    expect(api.memoryRefusal(refusal(400, { detail: { memory_fit: { reason: "" } } }))).toBeNull();
+    expect(api.memoryRefusal(refusal(400, { detail: { memory_fit: { reason: 3 } } }))).toBeNull();
+    expect(api.memoryRefusal(refusal(400, null))).toBeNull();
+  });
+
+  it("is null for any status but 400, and for what is not an API error", () => {
+    expect(api.memoryRefusal(refusal(409, { detail: { memory_fit: { reason: "x" } } }))).toBeNull();
+    expect(api.memoryRefusal(new Error("x"))).toBeNull();
+    expect(api.memoryRefusal(undefined)).toBeNull();
   });
 });

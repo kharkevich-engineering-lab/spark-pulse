@@ -17,6 +17,8 @@ deploy_ready_timeout_seconds: 900
 docker_pull_stall_timeout_seconds: 600
 # Worker threads for sync request handlers (anyio's default limiter).
 thread_pool_size: 40
+# debug, info, warning or error. Env SPARK_PULSE_LOG_LEVEL wins.
+log_level: info
 default_port_range_end: 9100
 default_port_range_start: 9000
 model_sources:
@@ -62,6 +64,11 @@ memory:
   # Before any rank starts, drop the page cache and compact memory on each node
   # of the run, unless another run is on it. Needs the agent's sudoers rule.
   compact_before_launch: false
+  # Whatever compact_before_launch says: a node another run is on, whose memory
+  # has practically no block of 1 MiB or more, is tidied once just before the
+  # first rank starts (an engine started there may not start at all). A node
+  # that is merely fragmented, with a run on it, is left alone.
+  compact_beside_runs: false
   # After the image pull, ask each node again whether the memory the engine
   # will ask for is free; drop the page cache if it is not, and wait up to
   # launch_wait_seconds before failing with the numbers and who holds them.

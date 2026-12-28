@@ -275,7 +275,7 @@ describe("SettingsPage sections", () => {
     ["deployment", "runs", "Port range"],
     ["containers", "runs", "Port range"],
     ["memory", "runs", "Check memory before a start"],
-    ["features", "general", "Benchmarks page"],
+    ["features", "general", "Benchmarks"],
     ["mcp", "access", "claude mcp add"],
     ["preferences", "general", "Colour theme"],
     ["secrets", "general", "Hugging Face token"],
@@ -334,24 +334,24 @@ describe("SettingsPage Runs", () => {
 
     for (const name of [
       "Port range",
-      "Time to become ready",
-      "Keep finished runs",
+      "Start timeout",
       "Check memory before a start",
-      "Compact memory before a start",
-      "Mods that fetch from the network",
+      "Tidy memory before a start",
+      "Also tidy when another model is running",
+      "Mods that download files",
+      "Privileged containers",
+      "Memory limit",
     ]) {
       expect(await screen.findByText(name)).toBeInTheDocument();
     }
-    expect(screen.queryByText("Memory limit")).toBeNull();
+    // The history's age is kept on General, not here.
+    expect(screen.queryByText("Keep history for")).toBeNull();
+    expect(screen.queryByText("Process limit")).toBeNull();
     expect(screen.queryByText("Cache directories")).toBeNull();
 
     await openAdvanced();
 
     for (const name of [
-      "Privileged containers",
-      "Memory limit",
-      "Memory and swap limit",
-      "Shared memory",
       "Process limit",
       "Open file limit",
       "Cache directories",
@@ -366,28 +366,28 @@ describe("SettingsPage Runs", () => {
     const user = userEvent.setup();
     renderPage("/settings#runs");
 
-    const field = await screen.findByLabelText("Time to become ready");
+    const field = await screen.findByLabelText("Start timeout");
     expect(field).toHaveValue(15);
-    const unit = screen.getByLabelText("Unit of Time to become ready");
+    const unit = screen.getByLabelText("Unit of Start timeout");
     expect(unit).toHaveValue("minutes");
 
     await user.selectOptions(unit, "seconds");
-    expect(screen.getByLabelText("Time to become ready")).toHaveValue(900);
+    expect(screen.getByLabelText("Start timeout")).toHaveValue(900);
   });
 
   it("reads a duration that is not whole minutes in seconds", async () => {
     vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, deploy_ready_timeout_seconds: 90 });
     renderPage("/settings#runs");
 
-    expect(await screen.findByLabelText("Time to become ready")).toHaveValue(90);
-    expect(screen.getByLabelText("Unit of Time to become ready")).toHaveValue("seconds");
+    expect(await screen.findByLabelText("Start timeout")).toHaveValue(90);
+    expect(screen.getByLabelText("Unit of Start timeout")).toHaveValue("seconds");
   });
 
   it("stores a duration typed in minutes as seconds", async () => {
     const user = userEvent.setup();
     renderPage("/settings#runs");
 
-    fireEvent.change(await screen.findByLabelText("Time to become ready"), { target: { value: "20" } });
+    fireEvent.change(await screen.findByLabelText("Start timeout"), { target: { value: "20" } });
     await user.click(saveButton());
 
     await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ deploy_ready_timeout_seconds: 1200 }));
@@ -396,36 +396,38 @@ describe("SettingsPage Runs", () => {
   it("states each unit beside its input", async () => {
     renderPage("/settings#runs");
 
-    await screen.findByText("Keep finished runs");
+    expect(await within(await screen.findByText("Memory limit").then(() => rowOf("memory_limit"))).findByText("GB")).toBeInTheDocument();
+    await openSection("General");
+    await screen.findByText("Keep history for");
     expect(within(rowOf("retention")).getByText("days")).toBeInTheDocument();
-    await openAdvanced();
-    expect(within(rowOf("memory_limit")).getByText("GB")).toBeInTheDocument();
   });
 
   it("says when a change applies, from what the code does", async () => {
     renderPage("/settings#runs");
 
     // Said once in the section's heading, not on every row of it.
-    expect(await screen.findByText("Changes apply from the next run unless a row says otherwise.")).toBeInTheDocument();
+    expect(await screen.findByText("Changes apply from the next run.")).toBeInTheDocument();
     expect(within(rowOf("ready_timeout")).queryByText(/Applies from the next run\./)).toBeNull();
-    expect(within(rowOf("retention")).getByText(/Applies at the next clean-up of old runs\./)).toBeInTheDocument();
     await openAdvanced();
     expect(within(rowOf("pull_stall")).getByText(/Applies from the next image pull\./)).toBeInTheDocument();
+    // On General, where nothing is said once for the section, the row says it.
+    await openSection("General");
+    expect(within(await screen.findByText("Keep history for").then(() => rowOf("retention"))).getByText(/Applies at the next clean-up of old runs\./)).toBeInTheDocument();
   });
 
   it("shows the default only when the value is not the default, and resets one row", async () => {
     const user = userEvent.setup();
-    renderPage("/settings#runs");
-    await screen.findByText("Keep finished runs");
+    renderPage("/settings#general");
+    await screen.findByText("Keep history for");
     expect(within(rowOf("retention")).queryByText(/Default:/)).toBeNull();
-    expect(screen.queryByRole("button", { name: /Reset Keep finished runs/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Reset Keep history for/ })).toBeNull();
 
-    fireEvent.change(screen.getByLabelText("Keep finished runs"), { target: { value: "30" } });
+    fireEvent.change(screen.getByLabelText("Keep history for"), { target: { value: "30" } });
     expect(within(rowOf("retention")).getByText(/Default: 7 days/)).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Reset Keep finished runs to its default" }));
+    await user.click(screen.getByRole("button", { name: "Reset Keep history for to its default" }));
 
-    expect(screen.getByLabelText("Keep finished runs")).toHaveValue(7);
+    expect(screen.getByLabelText("Keep history for")).toHaveValue(7);
     // Back to what was loaded: nothing to save.
     noSaveBar();
   });
@@ -433,9 +435,9 @@ describe("SettingsPage Runs", () => {
   it("resets a row whose saved value is not the default, and then saves the default", async () => {
     const user = userEvent.setup();
     vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, job_retention_days: 30 });
-    renderPage("/settings#runs");
+    renderPage("/settings#general");
 
-    await user.click(await screen.findByRole("button", { name: "Reset Keep finished runs to its default" }));
+    await user.click(await screen.findByRole("button", { name: "Reset Keep history for to its default" }));
     await user.click(saveButton());
 
     await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ job_retention_days: 7 }));
@@ -445,7 +447,7 @@ describe("SettingsPage Runs", () => {
     vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, deploy_ready_timeout_seconds: 1200 });
     renderPage("/settings#runs");
 
-    expect(await within(await screen.findByText("Time to become ready").then(() => rowOf("ready_timeout"))).findByText(/Default: 15 minutes/)).toBeInTheDocument();
+    expect(await within(await screen.findByText("Start timeout").then(() => rowOf("ready_timeout"))).findByText(/Default: 15 minutes/)).toBeInTheDocument();
   });
 
   it("resets the port range as a pair", async () => {
@@ -491,7 +493,7 @@ describe("SettingsPage Runs", () => {
     renderPage("/settings#runs");
 
     fireEvent.change(await screen.findByLabelText("Longest wait for memory"), { target: { value: "120" } });
-    await user.click(screen.getByRole("switch", { name: "Compact memory before a start" }));
+    await user.click(screen.getByRole("switch", { name: "Tidy memory before a start" }));
     await user.click(saveButton());
 
     await waitFor(() =>
@@ -531,8 +533,6 @@ describe("SettingsPage Runs", () => {
     await openAdvanced();
 
     fireEvent.change(screen.getByLabelText("Memory limit"), { target: { value: "" } });
-    fireEvent.change(screen.getByLabelText("Memory and swap limit"), { target: { value: "128" } });
-    fireEvent.change(screen.getByLabelText("Shared memory"), { target: { value: "32" } });
     fireEvent.change(screen.getByLabelText("Process limit"), { target: { value: "8192" } });
     fireEvent.change(screen.getByLabelText("Open file limit"), { target: { value: "2048" } });
     await user.click(screen.getByRole("switch", { name: "Privileged containers" }));
@@ -542,8 +542,6 @@ describe("SettingsPage Runs", () => {
       expect(updateSettings).toHaveBeenCalledWith({
         docker: expect.objectContaining({
           memory_limit_gb: null,
-          memory_swap_limit_gb: 128,
-          shm_size_gb: 32,
           pids_limit: 8192,
           nofile_limit: 2048,
           privileged: false,
@@ -554,9 +552,8 @@ describe("SettingsPage Runs", () => {
 
   it("says no limit where there is none", async () => {
     renderPage("/settings#runs");
-    await openAdvanced();
 
-    expect(screen.getByLabelText("Memory and swap limit")).toHaveAttribute("placeholder", "no limit");
+    expect(await screen.findByLabelText("Memory limit")).toHaveAttribute("placeholder", "no limit");
   });
 
   it("counts, on the closed fold, the rows that are not at their default", async () => {
@@ -589,11 +586,11 @@ describe("SettingsPage Runs", () => {
   it("says what the mods' network check looks at, and does not promise to block access", async () => {
     const user = userEvent.setup();
     renderPage("/settings#runs");
-    const row = within((await screen.findByText("Mods that fetch from the network")).closest("[data-row]") as HTMLElement);
+    const row = within((await screen.findByText("Mods that download files")).closest("[data-row]") as HTMLElement);
 
     expect(row.getByText(/curl, wget and pip/)).toBeInTheDocument();
-    expect(row.getByText(/does not stop a mod that reaches out another way/)).toBeInTheDocument();
-    await user.selectOptions(row.getByLabelText("Mods that fetch from the network"), "deny");
+    expect(row.getByText(/does not stop a mod that downloads another way/)).toBeInTheDocument();
+    await user.click(row.getByRole("radio", { name: "Refuse" }));
     await user.click(saveButton());
 
     await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ mod: { network_policy: "deny" } }));
@@ -620,7 +617,7 @@ describe("SettingsPage Nodes", () => {
     const user = userEvent.setup();
     renderPage("/settings#nodes");
 
-    for (const name of ["Update agents automatically", "Health check interval", "Memory guard", "Image registry", "Node clean-up"]) {
+    for (const name of ["Update agents automatically", "Health check interval", "Memory guard", "Clean-up checks"]) {
       expect(await screen.findByText(name)).toBeInTheDocument();
     }
     expect(screen.queryByText("Stall event threshold")).toBeNull();
@@ -672,60 +669,14 @@ describe("SettingsPage Nodes", () => {
   it("turns the memory guard off and saves only that", async () => {
     const user = userEvent.setup();
     renderPage("/settings#nodes");
-    const select = await screen.findByLabelText("Memory guard");
+    const group = await screen.findByRole("radiogroup", { name: "Memory guard" });
 
-    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Warn", "Off"]);
-    await user.selectOptions(select, "off");
+    expect(within(group).getAllByRole("radio").map((o) => o.parentElement?.textContent)).toEqual(["Off", "Warn", "Stop the run"]);
+    expect(within(group).getByRole("radio", { name: "Warn" })).toBeChecked();
+    await user.click(within(group).getByRole("radio", { name: "Off" }));
     await user.click(saveButton());
 
     await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ memory: { guard: "off" } }));
-  });
-
-  it("offers the registry host: default, this machine, off and each peer, and saves the choice", async () => {
-    const user = userEvent.setup();
-    vi.mocked(fetchNodes).mockResolvedValue([
-      { id: "n1", name: "spark-02", address: "10.0.0.2", is_control_plane: false, state: "healthy" },
-      { id: "n2", name: "spark-03", address: "10.0.0.3", is_control_plane: false, state: "awaiting_approval" },
-    ] as never);
-    renderPage("/settings#nodes");
-    const select = await screen.findByLabelText("Image registry");
-
-    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual([
-      "This control plane (default)",
-      "This control plane",
-      "Off, pull from upstream",
-      "spark-02",
-    ]);
-    await user.selectOptions(select, "n1");
-    await user.click(saveButton());
-
-    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ image_registry: { host: "n1" } }));
-  });
-
-  it("keeps a saved node that is no longer registered selectable, as what it is", async () => {
-    vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, image_registry: { host: "gone" } });
-    renderPage("/settings#nodes");
-
-    const select = await screen.findByLabelText("Image registry");
-    await waitFor(() => expect(within(select).getByRole("option", { name: /gone/ })).toBeInTheDocument());
-    expect(select).toHaveValue("gone");
-  });
-
-  it("says where the registry runs now, once, in the row", async () => {
-    renderPage("/settings#nodes");
-
-    expect(await within(await screen.findByText("Image registry").then(() => rowOf("registry_host"))).findByText(/Now: proxy · 10\.0\.0\.1:5000/)).toBeInTheDocument();
-    expect(screen.getAllByText("Image registry")).toHaveLength(1);
-  });
-
-  it("says why there is no registry on a control-only deployment", async () => {
-    vi.mocked(fetchSettings).mockResolvedValue({
-      ...SETTINGS,
-      environment: { ...SETTINGS.environment!, image_registry: { available: false, reason: "control_only" } },
-    });
-    renderPage("/settings#nodes");
-
-    expect(await screen.findByText(/this control plane runs no Docker of its own/)).toBeInTheDocument();
   });
 
   it("lists the node clean-ups, each off until chosen, and saves them in catalogue order", async () => {
@@ -795,9 +746,9 @@ describe("SettingsPage General", () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.click(await screen.findByRole("button", { name: /Dark/ }));
+    await user.click(await screen.findByRole("radio", { name: /Dark/ }));
 
-    expect(screen.getByRole("button", { name: /Dark/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("radio", { name: /Dark/ })).toBeChecked();
     expect(localStorage.getItem("spark-pulse-theme")).toBe("dark");
     expect(updateSettings).not.toHaveBeenCalled();
     noSaveBar();
@@ -806,8 +757,9 @@ describe("SettingsPage General", () => {
   it("offers each language in its own name, and marks the one in use", async () => {
     renderPage();
 
-    expect(await screen.findByRole("button", { name: "English" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "Français" })).toHaveAttribute("aria-pressed", "false");
+    const select = await screen.findByLabelText("Language");
+    expect(select).toHaveValue("en");
+    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(expect.arrayContaining(["English", "Français"]));
   });
 
   it("says so when the language chosen cannot be loaded", async () => {
@@ -822,9 +774,9 @@ describe("SettingsPage General", () => {
           </MemoryRouter>
         </I18nProvider>,
       );
-      await user.click(await screen.findByRole("button", { name: "Français" }));
+      await user.selectOptions(await screen.findByLabelText("Language"), "fr");
       expect(await screen.findByText("The language could not be loaded, so nothing changed.")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "English" })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByLabelText("Language")).toHaveValue("en");
     } finally {
       LOADERS.fr = original;
     }
@@ -834,8 +786,9 @@ describe("SettingsPage General", () => {
     const user = userEvent.setup();
     renderPage();
 
-    expect(within(await screen.findByText("Benchmarks page").then(() => rowOf("benchmarking"))).getByText(/Applies as soon as it is saved\./)).toBeInTheDocument();
-    await user.click(screen.getByRole("switch", { name: "Benchmarks page" }));
+    // Applying at once is what a save does, so the row says nothing about when.
+    expect(within(await screen.findByText("Benchmarks").then(() => rowOf("benchmarking"))).queryByText(/Applies/)).toBeNull();
+    await user.click(screen.getByRole("switch", { name: "Benchmarks" }));
     await user.click(saveButton());
 
     await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ benchmarking_enabled: true }));
@@ -844,7 +797,7 @@ describe("SettingsPage General", () => {
   it("turns the Playground on", async () => {
     const user = userEvent.setup();
     renderPage();
-    await user.click(await screen.findByRole("switch", { name: "Playground page" }));
+    await user.click(await screen.findByRole("switch", { name: "Playground" }));
     await user.click(saveButton());
 
     await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ playground_enabled: true }));
@@ -888,12 +841,11 @@ describe("SettingsPage Hugging Face token", () => {
     const user = userEvent.setup();
     renderPage();
     const field = await screen.findByPlaceholderText("hf_…");
-    const save = screen.getAllByRole("button", { name: "Save" })[0];
-    expect(save).toBeDisabled();
+    // Nothing typed, nothing to save: the bar is not there.
+    noSaveBar();
 
     await user.type(field, "hf_abcdef");
-    await waitFor(() => expect(save).toBeEnabled());
-    await user.click(save);
+    await user.click(await screen.findByRole("button", { name: /save settings/i }));
 
     await waitFor(() => expect(saveSecrets).toHaveBeenCalledWith({ hf_token: "hf_abcdef" }));
     await waitFor(() => expect(field).toHaveValue(""));
@@ -929,7 +881,7 @@ describe("SettingsPage Hugging Face token", () => {
     await screen.findByText("Active ···wxyz");
 
     await user.type(screen.getByPlaceholderText("Enter new token to replace…"), "hf_abcdef");
-    await user.click(screen.getAllByRole("button", { name: "Save" })[0]);
+    await user.click(await screen.findByRole("button", { name: /save settings/i }));
     expect(await screen.findByText("API 500: secrets file is read-only")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Clear token" }));
@@ -1095,7 +1047,7 @@ describe("SettingsPage About", () => {
     expect(await screen.findByText("2.99.0")).toBeInTheDocument();
     expect(screen.getByText("postgresql+psycopg://db.internal/spark_pulse")).toBeInTheDocument();
     expect(screen.getByText("~/.config/spark-pulse/settings.json")).toBeInTheDocument();
-    expect(screen.getByText("Control only: no models run on this machine.")).toBeInTheDocument();
+    expect(within(rowOf("control_agent")).getByText("no")).toBeInTheDocument();
     expect(screen.getByText("8100")).toBeInTheDocument();
   });
 
@@ -1117,10 +1069,11 @@ describe("SettingsPage About", () => {
     expect(list.getByText("SPARK_PULSE_CONTROL_AGENT")).toBeInTheDocument();
   });
 
-  it("says when nothing is fixed by the environment", async () => {
+  it("lists no variables when the environment fixes nothing", async () => {
     renderPage("/settings#about");
+    await screen.findByText("2.99.0");
 
-    expect(await screen.findByText("Nothing is fixed by the environment.")).toBeInTheDocument();
+    expect(rowOf("environment")).toBeNull();
   });
 
   it("offers nothing to edit", async () => {
@@ -1145,7 +1098,7 @@ describe("SettingsPage search", () => {
 
     await user.type(await screen.findByRole("searchbox", { name: "Search settings" }), "curl");
 
-    expect(await screen.findByText("Mods that fetch from the network")).toBeInTheDocument();
+    expect(await screen.findByText("Mods that download files")).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "Runs" })).toBeInTheDocument();
     expect(screen.queryByText("Colour theme")).toBeNull();
   });
@@ -1154,9 +1107,9 @@ describe("SettingsPage search", () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.type(await screen.findByRole("searchbox", { name: "Search settings" }), "dev shm");
+    await user.type(await screen.findByRole("searchbox", { name: "Search settings" }), "file descriptors");
 
-    expect(await screen.findByLabelText("Shared memory")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Open file limit")).toBeInTheDocument();
     expect(screen.queryByText("Memory limit")).toBeNull();
   });
 
@@ -1164,12 +1117,13 @@ describe("SettingsPage search", () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.type(await screen.findByRole("searchbox", { name: "Search settings" }), "agent");
+    await user.type(await screen.findByRole("searchbox", { name: "Search settings" }), "memory");
 
-    expect(await screen.findByText("Update agents automatically")).toBeInTheDocument();
-    expect(screen.getByText("Control agent")).toBeInTheDocument();
+    expect(await screen.findByText("Memory guard")).toBeInTheDocument();
+    expect(screen.getByText("Check memory before a start")).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "Nodes" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 2, name: "About" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Runs" })).toBeInTheDocument();
+    expect(screen.queryByText("Update agents automatically")).toBeNull();
   });
 
   it("finds a clean-up by its own name inside the group", async () => {
@@ -1207,9 +1161,9 @@ describe("SettingsPage search", () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.type(await screen.findByRole("searchbox", { name: "Search settings" }), "become ready");
+    await user.type(await screen.findByRole("searchbox", { name: "Search settings" }), "start timeout");
 
-    expect(await within(await screen.findByText("Time to become ready").then(() => rowOf("ready_timeout"))).findByText(/Applies from the next run\./)).toBeInTheDocument();
+    expect(await within(await screen.findByText("Start timeout").then(() => rowOf("ready_timeout"))).findByText(/Applies from the next run\./)).toBeInTheDocument();
   });
 
   it("says when nothing matches, and returns to the section when cleared", async () => {
@@ -1228,8 +1182,8 @@ describe("SettingsPage search", () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.type(await screen.findByRole("searchbox", { name: "Search settings" }), "finished");
-    fireEvent.change(await screen.findByLabelText("Keep finished runs"), { target: { value: "30" } });
+    await user.type(await screen.findByRole("searchbox", { name: "Search settings" }), "history");
+    fireEvent.change(await screen.findByLabelText("Keep history for"), { target: { value: "30" } });
     await user.clear(screen.getByRole("searchbox", { name: "Search settings" }));
     await user.click(saveButton());
 
@@ -1251,9 +1205,9 @@ describe("SettingsPage saving", () => {
 
   it("counts the unsaved changes across every section", async () => {
     const user = userEvent.setup();
-    renderPage("/settings#runs");
+    renderPage("/settings#general");
 
-    fireEvent.change(await screen.findByLabelText("Keep finished runs"), { target: { value: "30" } });
+    fireEvent.change(await screen.findByLabelText("Keep history for"), { target: { value: "30" } });
     expect(screen.getByText("1 unsaved change on this page.")).toBeInTheDocument();
     await openSection("Nodes");
     await user.click(await screen.findByRole("switch", { name: "Bluetooth" }));
@@ -1264,9 +1218,9 @@ describe("SettingsPage saving", () => {
 
   it("saves edits made in a section the operator has since left", async () => {
     const user = userEvent.setup();
-    renderPage("/settings#runs");
+    renderPage("/settings#general");
 
-    fireEvent.change(await screen.findByLabelText("Keep finished runs"), { target: { value: "30" } });
+    fireEvent.change(await screen.findByLabelText("Keep history for"), { target: { value: "30" } });
     await openSection("Nodes");
     await user.click(await screen.findByRole("switch", { name: "Update agents automatically" }));
     await user.click(saveButton());
@@ -1276,9 +1230,9 @@ describe("SettingsPage saving", () => {
 
   it("confirms where the settings landed", async () => {
     const user = userEvent.setup();
-    renderPage("/settings#runs");
+    renderPage("/settings#general");
 
-    fireEvent.change(await screen.findByLabelText("Keep finished runs"), { target: { value: "30" } });
+    fireEvent.change(await screen.findByLabelText("Keep history for"), { target: { value: "30" } });
     await user.click(saveButton());
 
     expect(await screen.findByText(/Saved to/)).toBeInTheDocument();
@@ -1287,12 +1241,12 @@ describe("SettingsPage saving", () => {
 
   it("discards the edits and puts every field back", async () => {
     const user = userEvent.setup();
-    renderPage("/settings#runs");
+    renderPage("/settings#general");
 
-    fireEvent.change(await screen.findByLabelText("Keep finished runs"), { target: { value: "30" } });
+    fireEvent.change(await screen.findByLabelText("Keep history for"), { target: { value: "30" } });
     await user.click(screen.getByRole("button", { name: /discard/i }));
 
-    expect(screen.getByLabelText("Keep finished runs")).toHaveValue(7);
+    expect(screen.getByLabelText("Keep history for")).toHaveValue(7);
     noSaveBar();
   });
 
@@ -1335,7 +1289,8 @@ describe("SettingsPage saving", () => {
     await user.click(saveButton());
     await screen.findByText(/Changed elsewhere since this page loaded: default_port_range_start/);
 
-    expect(screen.getByLabelText("Keep finished runs")).toHaveValue(99);
+    await openSection("General");
+    expect(await screen.findByLabelText("Keep history for")).toHaveValue(99);
     await user.click(saveButton());
     await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
     expect(vi.mocked(updateSettings).mock.calls[0][0]).toEqual({ default_port_range_start: 9500 });
@@ -1354,7 +1309,8 @@ describe("SettingsPage saving", () => {
     await user.click(screen.getByRole("button", { name: /discard/i }));
 
     expect(screen.getByLabelText("Port range start")).toHaveValue(9300);
-    expect(screen.getByLabelText("Keep finished runs")).toHaveValue(99);
+    await openSection("General");
+    expect(await screen.findByLabelText("Keep history for")).toHaveValue(99);
     expect(screen.queryByRole("button", { name: /save settings/i })).toBeNull();
   });
 
@@ -1434,9 +1390,9 @@ describe("SettingsPage saving", () => {
   it("shows the whole message in the bar when it names no field of this page", async () => {
     const user = userEvent.setup();
     vi.mocked(updateSettings).mockRejectedValue(new Error("API 400: something else was wrong"));
-    renderPage("/settings#runs");
+    renderPage("/settings#general");
 
-    fireEvent.change(await screen.findByLabelText("Keep finished runs"), { target: { value: "30" } });
+    fireEvent.change(await screen.findByLabelText("Keep history for"), { target: { value: "30" } });
     await user.click(saveButton());
 
     expect(await screen.findByText("API 400: something else was wrong")).toBeInTheDocument();
@@ -1467,8 +1423,8 @@ describe("SettingsPage leaving with unsaved changes", () => {
 
   it("asks before following a link away, and stays when told to", async () => {
     const user = userEvent.setup();
-    renderPage("/settings#runs");
-    fireEvent.change(await screen.findByLabelText("Keep finished runs"), { target: { value: "30" } });
+    renderPage("/settings#general");
+    fireEvent.change(await screen.findByLabelText("Keep history for"), { target: { value: "30" } });
 
     await user.click(screen.getByRole("link", { name: "Elsewhere" }));
 
@@ -1476,13 +1432,13 @@ describe("SettingsPage leaving with unsaved changes", () => {
     expect(screen.getByText("1 change on this page is not saved and will be lost.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByText("Elsewhere page")).toBeNull();
-    expect(screen.getByLabelText("Keep finished runs")).toHaveValue(30);
+    expect(screen.getByLabelText("Keep history for")).toHaveValue(30);
   });
 
   it("leaves when told to", async () => {
     const user = userEvent.setup();
-    renderPage("/settings#runs");
-    fireEvent.change(await screen.findByLabelText("Keep finished runs"), { target: { value: "30" } });
+    renderPage("/settings#general");
+    fireEvent.change(await screen.findByLabelText("Keep history for"), { target: { value: "30" } });
 
     await user.click(screen.getByRole("link", { name: "Elsewhere" }));
     await user.click(await screen.findByRole("button", { name: "Leave" }));
@@ -1501,22 +1457,22 @@ describe("SettingsPage leaving with unsaved changes", () => {
   });
 
   it("asks the browser before the tab is closed, only while there is something to lose", async () => {
-    renderPage("/settings#runs");
-    await screen.findByText("Port range");
+    renderPage("/settings#general");
+    await screen.findByText("Keep history for");
 
     const clean = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(clean);
     expect(clean.defaultPrevented).toBe(false);
 
-    fireEvent.change(screen.getByLabelText("Keep finished runs"), { target: { value: "30" } });
+    fireEvent.change(screen.getByLabelText("Keep history for"), { target: { value: "30" } });
     const dirty = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(dirty);
     expect(dirty.defaultPrevented).toBe(true);
   });
 
   it("does not ask for a click that opens a new tab or an address outside the app", async () => {
-    renderPage("/settings#runs");
-    fireEvent.change(await screen.findByLabelText("Keep finished runs"), { target: { value: "30" } });
+    renderPage("/settings#general");
+    fireEvent.change(await screen.findByLabelText("Keep history for"), { target: { value: "30" } });
 
     const outside = document.createElement("a");
     outside.href = "https://example.com/";
@@ -1527,7 +1483,7 @@ describe("SettingsPage leaving with unsaved changes", () => {
     blank.target = "_blank";
     document.body.appendChild(blank);
     fireEvent.click(blank);
-    fireEvent.click(screen.getByText("Port range"));
+    fireEvent.click(screen.getByText("Keep history for"));
 
     expect(screen.queryByText("Leave without saving?")).toBeNull();
   });
@@ -1549,7 +1505,7 @@ describe("SettingsPage loading", () => {
     vi.mocked(fetchSettings).mockRejectedValue(new Error("API 500: settings.json is corrupt"));
     renderPage();
 
-    expect(await screen.findByText("API 500: settings.json is corrupt")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the settings: API 500: settings.json is corrupt");
     expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
   });
 });
@@ -1568,11 +1524,11 @@ describe("SettingsPage what a save sends", () => {
     renderPage("/settings#runs");
     await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
 
-    fireEvent.change(await screen.findByLabelText("Shared memory"), { target: { value: "32" } });
+    fireEvent.change(await screen.findByLabelText("Process limit"), { target: { value: "8192" } });
     await user.click(saveButton());
 
     await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
-    expect(sentOf()).toEqual({ docker: { shm_size_gb: 32 } });
+    expect(sentOf()).toEqual({ docker: { pids_limit: 8192 } });
   });
 
   it("asks for a key to be removed, not written down, when a row goes back to its default", async () => {
@@ -1618,14 +1574,14 @@ describe("SettingsPage what a save sends", () => {
     const user = userEvent.setup();
     renderPage("/settings#runs");
     await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
-    fireEvent.change(await screen.findByLabelText("Shared memory"), { target: { value: "32" } });
-    // Meanwhile the server's pids limit moved: same block, a different leaf.
-    vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, docker: { ...SETTINGS.docker!, pids_limit: 8192 } });
+    fireEvent.change(await screen.findByLabelText("Process limit"), { target: { value: "8192" } });
+    // Meanwhile the server's open file limit moved: same block, a different leaf.
+    vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, docker: { ...SETTINGS.docker!, nofile_limit: 2048 } });
 
     await user.click(saveButton());
 
     await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
-    expect(sentOf()).toEqual({ docker: { shm_size_gb: 32 } });
+    expect(sentOf()).toEqual({ docker: { pids_limit: 8192 } });
     expect(screen.queryByText(/Changed elsewhere/)).toBeNull();
   });
 
@@ -1633,18 +1589,18 @@ describe("SettingsPage what a save sends", () => {
     const user = userEvent.setup();
     renderPage("/settings#runs");
     await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
-    fireEvent.change(await screen.findByLabelText("Shared memory"), { target: { value: "32" } });
+    fireEvent.change(await screen.findByLabelText("Process limit"), { target: { value: "8192" } });
     vi.mocked(fetchSettings).mockResolvedValue({
       ...SETTINGS,
       job_retention_days: 30,
-      docker: { ...SETTINGS.docker!, shm_size_gb: 48 },
+      docker: { ...SETTINGS.docker!, pids_limit: 6144 },
     });
 
     await user.click(saveButton());
 
-    expect(await screen.findByText(/Changed elsewhere since this page loaded: docker\.shm_size_gb/)).toBeInTheDocument();
+    expect(await screen.findByText(/Changed elsewhere since this page loaded: docker\.pids_limit/)).toBeInTheDocument();
     expect(updateSettings).not.toHaveBeenCalled();
-    expect(screen.getByLabelText("Shared memory")).toHaveValue(32);
+    expect(screen.getByLabelText("Process limit")).toHaveValue(8192);
   });
 
   it("does not report a failed read-back as a failed save", async () => {
@@ -1654,8 +1610,8 @@ describe("SettingsPage what a save sends", () => {
       configLoaded: true,
       reload: vi.fn().mockRejectedValue(new Error("config is down")),
     } as never);
-    renderPage("/settings#runs");
-    fireEvent.change(await screen.findByLabelText("Keep finished runs"), { target: { value: "30" } });
+    renderPage("/settings#general");
+    fireEvent.change(await screen.findByLabelText("Keep history for"), { target: { value: "30" } });
 
     await user.click(saveButton());
 
@@ -1665,8 +1621,8 @@ describe("SettingsPage what a save sends", () => {
 
   it("keeps what is typed while the read-back after a save is in flight", async () => {
     const user = userEvent.setup();
-    renderPage("/settings#runs");
-    fireEvent.change(await screen.findByLabelText("Keep finished runs"), { target: { value: "30" } });
+    renderPage("/settings#general");
+    fireEvent.change(await screen.findByLabelText("Keep history for"), { target: { value: "30" } });
     let release: (v: Settings) => void = () => undefined;
     // The save lands; the read-back that follows is held.
     vi.mocked(fetchSettings).mockResolvedValueOnce(SETTINGS);
@@ -1674,10 +1630,10 @@ describe("SettingsPage what a save sends", () => {
 
     await user.click(saveButton());
     await waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
-    fireEvent.change(screen.getByLabelText("Keep finished runs"), { target: { value: "45" } });
+    fireEvent.change(screen.getByLabelText("Keep history for"), { target: { value: "45" } });
     release({ ...SETTINGS, job_retention_days: 30 });
 
-    await waitFor(() => expect(screen.getByLabelText("Keep finished runs")).toHaveValue(45));
+    await waitFor(() => expect(screen.getByLabelText("Keep history for")).toHaveValue(45));
     expect(screen.getByTestId("settings-save-bar")).toBeInTheDocument();
   });
 
@@ -1707,5 +1663,104 @@ describe("SettingsPage what a save sends", () => {
 
     await waitFor(() => expect(saveSecrets).toHaveBeenCalledWith({ hf_token: "hf_again" }));
     expect(updateSettings).not.toHaveBeenCalled();
+  });
+});
+
+// ── Laid out by the machines there are ─────────────────────────────────────
+
+describe("SettingsPage by machine kind", () => {
+  beforeEach(seedApi);
+
+  const withMachines = (machines: { mac: number; pc: number; other: number }, extra: Partial<Settings> = {}) =>
+    vi.mocked(fetchSettings).mockResolvedValue({
+      ...SETTINGS,
+      ...extra,
+      environment: { ...SETTINGS.environment!, machines },
+    });
+
+  it("shows every row, with no tag, when the machines are not known or there are none yet", async () => {
+    withMachines({ mac: 0, pc: 0, other: 0 });
+    renderPage("/settings#runs");
+
+    expect(await screen.findByText("Privileged containers")).toBeInTheDocument();
+    expect(screen.getByText("Containers")).toBeInTheDocument();
+    expect(screen.queryByText("Linux")).toBeNull();
+  });
+
+  it("leaves out what a fleet of Macs cannot use: the containers, the tidying and the mods", async () => {
+    withMachines({ mac: 2, pc: 0, other: 0 });
+    renderPage("/settings#runs");
+
+    expect(await screen.findByText("Port range")).toBeInTheDocument();
+    expect(screen.getByText("Check memory before a start")).toBeInTheDocument();
+    for (const name of ["Privileged containers", "Memory limit", "Tidy memory before a start", "Mods that download files"]) {
+      expect(screen.queryByText(name)).toBeNull();
+    }
+    expect(screen.queryByText("Containers")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Advanced/ })).toBeNull();
+  });
+
+  it("leaves the memory guard and the clean-ups off Nodes on Macs alone, and names the per-machine settings", async () => {
+    withMachines({ mac: 1, pc: 0, other: 0 });
+    vi.mocked(fetchNodes).mockResolvedValue([
+      { id: "m1", name: "mini", address: "10.0.0.9", platform: "darwin/arm64", state: "healthy", is_control_plane: false },
+      { id: "p1", name: "desk", address: "10.0.0.8", platform: "linux/amd64", state: "healthy", is_control_plane: false },
+      { id: "s1", name: "spark-02", address: "10.0.0.7", platform: "linux/arm64", state: "healthy", is_control_plane: false },
+      { id: "w1", name: "waiting", address: "10.0.0.6", platform: "linux/arm64", state: "awaiting_approval", is_control_plane: false },
+    ] as never);
+    renderPage("/settings#nodes");
+
+    expect(await screen.findByText("Update agents automatically")).toBeInTheDocument();
+    expect(screen.queryByText("Memory guard")).toBeNull();
+    expect(screen.queryByText("Clean-up checks")).toBeNull();
+
+    // Each machine's own setting is on its page: a Mac's memory, a Spark's clock, nothing for a PC.
+    expect(await screen.findByText("Set on each machine")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "GPU memory limit" })).toHaveAttribute("href", "/cluster/m1");
+    expect(screen.getByRole("link", { name: "GPU clock limit" })).toHaveAttribute("href", "/cluster/s1");
+    expect(within(screen.getByRole("heading", { name: "Set on each machine" }).closest("section")!).getAllByRole("link")).toHaveLength(2);
+    expect(screen.queryByText("waiting")).toBeNull();
+    expect(screen.queryByText("desk")).toBeNull();
+  });
+
+  it("tags a Linux-only option when some of the machines cannot use it, and not otherwise", async () => {
+    withMachines({ mac: 1, pc: 0, other: 1 });
+    renderPage("/settings#runs");
+
+    const tagged = await screen.findByText("Tidy memory before a start");
+    expect(within(tagged.closest("[data-row]") as HTMLElement).getByText("Linux")).toBeInTheDocument();
+    // The containers card says it once in its heading, not on every row.
+    expect(within(rowOf("privileged")).queryByText("Linux")).toBeNull();
+    expect(within(screen.getByRole("heading", { name: "Containers" }).parentElement!).getByText("Linux")).toBeInTheDocument();
+  });
+
+  it("offers a DGX Spark-only clean-up only where there is a Spark, and keeps one that is on", async () => {
+    withMachines({ mac: 0, pc: 2, other: 0 });
+    const first = renderPage("/settings#nodes");
+    expect(await screen.findByRole("switch", { name: "Snap daemon" })).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "DGX dashboard" })).toBeNull();
+    first.unmount();
+
+    withMachines({ mac: 0, pc: 2, other: 0 }, { memory: { ...SETTINGS.memory!, node_tuning: ["dgx_dashboard"] } });
+    renderPage("/settings#nodes");
+    expect(await screen.findByRole("switch", { name: "DGX dashboard" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("keeps a row in sight that holds something other than its default, though no machine can use it", async () => {
+    withMachines({ mac: 2, pc: 0, other: 0 }, { docker: { ...SETTINGS.docker!, privileged: false } });
+    renderPage("/settings#runs");
+
+    expect(await screen.findByText("Privileged containers")).toBeInTheDocument();
+    expect(screen.queryByText("Memory limit")).toBeNull();
+  });
+
+  it("does not offer a search result for an option no machine can use", async () => {
+    withMachines({ mac: 2, pc: 0, other: 0 });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.type(await screen.findByRole("searchbox", { name: "Search settings" }), "curl");
+
+    expect(await screen.findByText(/No setting matches/)).toBeInTheDocument();
   });
 });

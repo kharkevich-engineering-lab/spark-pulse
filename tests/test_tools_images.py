@@ -545,7 +545,7 @@ class TestSync:
 
         assert result["pull_ref"] != VLLM_REF
         assert result["pull_ref"].startswith(f"{result['registry_base']}/")
-        assert not result["registry_base"].startswith("ghcr.io")
+        assert result["registry_base"].split("/")[0] != "ghcr.io"
         assert result["repository"] == VLLM_REPO.partition("/")[2]
         # Every peer pulls the same loopback name through its relay to the
         # registry: Docker trusts plain HTTP on loopback and nowhere else.
@@ -718,3 +718,38 @@ class TestSync:
         by_node = {r["node"]: r for r in result["nodes"]}
         assert by_node["n2"]["present"] is False
         assert "unreachable" in by_node["n2"]["error"]
+
+
+def test_old_finished_pulls_are_forgotten_and_the_rest_kept(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    import importlib
+    import sys
+
+    importlib.import_module("spark_pulse.tools.images")
+    images = sys.modules["spark_pulse.tools.images"]
+
+    now = datetime.now(timezone.utc)
+
+    def ago(days):
+        return (now - timedelta(days=days)).isoformat()
+
+    monkeypatch.setitem(config._data, "job_retention_days", 7)
+    monkeypatch.setattr(
+        images,
+        "_jobs",
+        {
+            "old": {"id": "old", "status": "completed", "finished_at": ago(8)},
+            "new": {"id": "new", "status": "failed", "finished_at": ago(1)},
+            "running": {"id": "running", "status": "running", "finished_at": None},
+            "odd": {"id": "odd", "status": "failed", "finished_at": "not a time"},
+        },
+    )
+    monkeypatch.setattr(images, "_cancelled", {"old", "new"})
+
+    assert {j["id"] for j in images.list_pulls()} == {"new", "running", "odd"}
+    assert images._cancelled == {"new"}
+
+    monkeypatch.setitem(config._data, "job_retention_days", 0)
+    images._jobs["old2"] = {"id": "old2", "status": "failed", "finished_at": ago(900)}
+    assert images.prune_finished_pulls() == 0

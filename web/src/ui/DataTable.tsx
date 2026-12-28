@@ -48,7 +48,7 @@ export function Th({ numeric, srOnly, sortDir, onSort, className, children, ...r
     <th
       aria-sort={sortable ? (sortDir === "asc" ? "ascending" : sortDir === "desc" ? "descending" : "none") : undefined}
       className={cn(
-        "whitespace-nowrap px-3 py-2 text-left text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted",
+        "whitespace-nowrap px-3 py-2 first:pl-4 last:pr-4 text-left text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted",
         numeric && "text-right",
         className,
       )}
@@ -61,7 +61,7 @@ export function Th({ numeric, srOnly, sortDir, onSort, className, children, ...r
           type="button"
           onClick={onSort}
           className={cn(
-            "inline-flex items-center gap-1 uppercase tracking-[0.08em] hover:text-text",
+            "inline-flex items-baseline gap-1 uppercase tracking-[0.08em] hover:text-text",
             numeric && "flex-row-reverse",
             sortDir && "text-text",
           )}
@@ -122,12 +122,12 @@ export function Td({ numeric, mono, muted, truncate, actions, className, childre
     <td
       onClick={actions ? (e) => { e.stopPropagation(); onClick?.(e); } : onClick}
       className={cn(
-        "px-3 py-2 align-middle",
+        "px-3 py-2 align-middle first:pl-4 last:pr-4",
         numeric && "text-right font-mono tabular-nums whitespace-nowrap",
         mono && "font-mono text-[12.5px]",
         muted && "text-muted",
         truncate && "max-w-0 truncate",
-        actions && "w-px whitespace-nowrap px-2 py-1 text-right",
+        actions && "w-px whitespace-nowrap py-1 pl-2 text-right",
         className,
       )}
       {...rest}
@@ -157,7 +157,7 @@ export function EmptyRow({ colSpan, children }: { colSpan: number; children: Rea
 export function DetailRow({ colSpan, children, "data-testid": testId }: { colSpan: number; children: React.ReactNode; "data-testid"?: string }) {
   return (
     <tr className="border-b border-line bg-bg2 last:border-b-0" data-testid={testId}>
-      <td colSpan={colSpan} className="px-3 py-3">
+      <td colSpan={colSpan} className="px-4 py-3">
         {children}
       </td>
     </tr>

@@ -59,7 +59,7 @@ export default function DecisionPanel({ run }: { run: PlaygroundRun }) {
       <div className="space-y-2">
         {rows.map((r, i) => (
           <div key={i} className="grid items-center gap-2 min-[900px]:grid-cols-[9rem_1fr_1fr_auto]">
-            <Select className="py-0!" aria-label={t("playground.decision.type")} value={r.type} onChange={(e) => patch(i, { type: e.target.value as Row["type"] })}>
+            <Select aria-label={t("playground.decision.type")} value={r.type} onChange={(e) => patch(i, { type: e.target.value as Row["type"] })}>
               <option value="choice">{t("playground.decision.choice")}</option>
               <option value="yes_no">{t("playground.decision.yesNo")}</option>
               <option value="score">{t("playground.decision.score")}</option>

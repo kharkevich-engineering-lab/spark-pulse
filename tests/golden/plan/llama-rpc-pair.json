@@ -61,6 +61,7 @@
   "downloads": [],
   "engine": "llama-cpp",
   "extra_args": [],
+  "footprint_key": "ad31ae67cbfd5b044ae9f77227a89b05d2ecda89e0d99aa51267598b4fe597bf",
   "generation": 1,
   "gpu_memory_utilization": null,
   "image_present": false,

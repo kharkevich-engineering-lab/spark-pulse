@@ -7,9 +7,9 @@ description: Download models, see which node holds a verified copy, copy them to
 
 ## The catalogue
 
-Anything in the Hugging Face hub cache (`$HF_HOME/hub`) is a model here, plus anything under a `local_path` source. A row shows the model, its size on disk (the real size, not the sum of its links), its revision, its precision or quantization, and **Where**.
+Anything in the Hugging Face hub cache (`$HF_HOME/hub`) is a model here, plus anything under a `local_path` source. A row shows the model, what it **serves** (chat, embedding, pictures and so on), its size on disk (the real size, not the sum of its links), its revision, its precision or quantization, and **Where**.
 
-Recipes are only used to say which models a recipe refers to.
+**Serves** comes from a recipe that runs the model, when there is one, and otherwise from the model's own files. A model whose files do not say shows a dash. The selector above the table filters by kind, and lists those as *Unknown*. Recipes also say which models a recipe refers to.
 
 ### Where a model is
 

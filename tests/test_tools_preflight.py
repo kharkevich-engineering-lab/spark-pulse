@@ -16,6 +16,7 @@ a machine that is not a Spark and has no peer.
 from __future__ import annotations
 
 import importlib
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -512,7 +513,7 @@ def test_an_absent_image_is_a_warning_not_a_failure():
     assert check["delay_bytes"] == IMAGE_BYTES
     assert "25.0 GB" in check["observed"]
     assert "spark-01" in check["observed"]
-    assert "/api/images/sync" in check["remedy"]
+    assert "Engines page" in check["remedy"]
     assert report["can_proceed"] is True
 
 
@@ -638,7 +639,7 @@ def test_a_partial_model_warns_and_names_what_is_missing():
     assert check["status"] == STATUS_WARN
     assert "spark-02" in check["observed"]
     assert "model-00040-of-00042.safetensors" in check["observed"]
-    assert "/sync" in check["remedy"]
+    assert "Replicate on the Models page" in check["remedy"]
     assert check["delay_bytes"] > 0
 
 
@@ -1886,7 +1887,7 @@ def test_the_spark_as_read_passes_and_says_how_much_is_contiguous():
     assert "cache the kernel can drop" in check["observed"]
 
 
-def test_shredded_free_memory_warns_with_the_compaction_line():
+def test_shredded_free_memory_warns_with_the_tidy_line():
     report = run(
         probes={
             CONTROL.id: Probe(
@@ -1898,10 +1899,44 @@ def test_shredded_free_memory_warns_with_the_compaction_line():
     )
     check = check_of(report, preflight.CHECK_MEMORY_SHAPE)
     assert check["status"] == STATUS_WARN
-    assert "compact_memory" in check["remedy"]
-    assert "no engine running" in check["remedy"]
+    assert "Tidy memory" in check["remedy"]
     # Advice, not a delay: the deploy is still ready.
     assert report["verdict"] == VERDICT_READY
+
+
+#: Read from a node on which two engine starts failed in cuDevicePrimaryCtxRetain
+#: with CUDA_ERROR_OUT_OF_MEMORY while 21 and 22 GB were available: 17.7 GB free
+#: in zone Normal, one block of 1 MiB and nothing larger. The DMA zone still
+#: held large blocks.
+NO_UNBROKEN = (
+    "Node 0, zone      DMA      0      0      0      0      0      0      0"
+    "      0      0      0     40      0      0      0\n"
+    "Node 0, zone   Normal  76914 110422 122007  85562  48876  23079  11310"
+    "   4580      1      0      0      0      0      0\n"
+)
+
+
+def test_no_unbroken_block_in_zone_normal_says_the_engine_may_not_start():
+    report = run(
+        probes={
+            CONTROL.id: Probe(CONTROL.address, page_size=4096, buddyinfo=NO_UNBROKEN)
+        }
+    )
+    check = check_of(report, preflight.CHECK_MEMORY_SHAPE)
+    assert check["status"] == STATUS_WARN
+    assert check["detail"]["no_unbroken_block"] is True
+    assert "may not start at all" in check["observed"]
+    assert "CUDA_ERROR_OUT_OF_MEMORY" in check["observed"]
+    assert "reboot" in check["remedy"]
+    # The DMA zone's large blocks do not hide it.
+    assert check["detail"]["normal_largest_block_bytes"] == 1024 * 1024
+    # A warning, not a block: no measured threshold backs a refusal.
+    assert report["verdict"] == VERDICT_READY
+
+
+def test_a_healthy_zone_normal_has_no_such_warning():
+    check = check_of(run(), preflight.CHECK_MEMORY_SHAPE)
+    assert not check["detail"].get("no_unbroken_block")
 
 
 def test_a_node_that_cannot_read_buddyinfo_gets_no_shape_line():
@@ -2103,3 +2138,55 @@ def test_an_agent_too_old_to_watch_the_engine_is_a_warning_not_a_block():
 
     with patch.object(tools.agent_update, "lacks_liveness_probe", return_value=False):
         assert pf._check_agent(target, None) == []
+
+
+# ── Splitting the model ──────────────────────────────────────────────────────
+
+
+def _split_report(width: int, engine: str = "vllm", **shape: Any) -> dict[str, Any]:
+    third = replace(PEER, id="peer-2", label="spark-03", address="10.0.0.12")
+    targets = [CONTROL, PEER, third]
+    config = {
+        "num_attention_heads": 32,
+        "num_key_value_heads": 8,
+        "num_hidden_layers": 48,
+        "hidden_size": 4096,
+        **shape,
+    }
+    command = f"vllm serve m --tensor-parallel-size {width}"
+    return run(
+        targets,
+        plan=make_plan(
+            nodes=[t.address for t in targets],
+            node_count=3,
+            engine=engine,
+            launch_command=command,
+            params={"tensor_parallel": width},
+        ),
+        config=config,
+    )
+
+
+def _split_checks(report: dict[str, Any]) -> list[dict[str, Any]]:
+    return [c for c in report["checks"] if c["id"] == preflight.CHECK_SPLIT]
+
+
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+def test_a_width_the_heads_do_not_divide_by_blocks_once_and_offers_a_shape(engine):
+    report = _split_report(3, engine)
+    (check,) = _split_checks(report)
+    assert check["status"] == STATUS_FAIL
+    assert check["node"] == "spark-01"
+    assert "32 attention heads and 8 key/value heads" in check["observed"]
+    assert check["detail"]["suggest_tensor_parallel"] == 1
+    assert check["detail"]["suggest_pipeline_parallel"] == 3
+    assert report["can_proceed"] is False
+
+
+def test_a_width_that_divides_or_a_config_that_does_not_say_is_not_reported():
+    assert (
+        _split_checks(_split_report(3, num_attention_heads=48, num_key_value_heads=12))
+        == []
+    )
+    assert _split_checks(_split_report(3, num_attention_heads=None)) == []
+    assert _split_checks(_split_report(3, engine="llama-cpp")) == []

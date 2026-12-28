@@ -41,7 +41,7 @@ from typing import Any, Callable, Coroutine
 
 from spark_pulse.agent.errors import NodeOperationError
 from spark_pulse.agent.hub import DEFAULT_COMMAND_TIMEOUT, AgentHub
-from spark_pulse.agent.operations import NodeOperations
+from spark_pulse.agent.operations import NodeOperations, stop_deadline
 from spark_pulse.config import config
 from spark_pulse.tools.node_service import (
     LIST_PROBE_TIMEOUT,
@@ -278,7 +278,8 @@ class AgentNodeService:
 
     def stop_container(self, name: str, timeout: int = 30) -> bool:
         """Stop and remove a container by name."""
-        return self._run(self.ops.stop_container(name, timeout))
+        deadline = stop_deadline(timeout)
+        return self._run(self.ops.stop_container(name, timeout), timeout=deadline)
 
     def get_container_status(self, name: str) -> dict[str, Any]:
         """Return ``{status, running, id, state, error}`` for a container."""
@@ -550,13 +551,21 @@ class AgentNodeService:
         """Empty the engine caches on the node."""
         return self._run(self.ops.clean_cache(paths, include_hub))
 
-    def compact_memory(self, drop_caches: bool = True, compact: bool = True) -> Any:
+    def compact_memory(
+        self,
+        drop_caches: bool = True,
+        compact: bool = True,
+        timeout: float | None = None,
+    ) -> Any:
         """Drop caches and (unless ``compact`` is false) compact free memory."""
-        return self._run(self.ops.compact_memory(drop_caches, compact))
+        return self._run(
+            self.ops.compact_memory(drop_caches, compact, timeout), timeout=timeout
+        )
 
-    def set_memory_guard(self, mode: str) -> Any:
-        """Set the node's memory guard to ``off`` or ``warn``."""
-        return self._run(self.ops.set_memory_guard(mode))
+    def set_memory_guard(self, mode: str, loading: list[str] | None = None) -> Any:
+        """Set the node's memory guard to ``off``, ``warn`` or ``stop``, and
+        say which deployments here are still loading."""
+        return self._run(self.ops.set_memory_guard(mode, loading))
 
     def probe_outbound(
         self,
@@ -626,6 +635,10 @@ class AgentNodeService:
         """The doctor's node-local reads, taken by the node's own agent."""
         return self._run(self.ops.diagnose(request))
 
-    def check_node(self, request: Any) -> Any:
-        """The node-local checks, judged by the node's own agent."""
-        return self._run(self.ops.check_node(request))
+    def check_node(self, request: Any, timeout: float | None = None) -> Any:
+        """The node-local checks, judged by the node's own agent.
+
+        ``timeout`` bounds the hub's wait for the reply (and so the work), where
+        the caller has a deadline of its own; none takes the default.
+        """
+        return self._run(self.ops.check_node(request, timeout), timeout=timeout)

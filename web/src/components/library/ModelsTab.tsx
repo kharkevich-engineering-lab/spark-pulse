@@ -60,6 +60,8 @@ import {
   Skeleton,
   useSort,
 } from "@/ui";
+import ServesChip from "@/components/ServesChip";
+import { countKinds, kindLabel } from "@/lib/serves";
 import type { AlertTone } from "@/ui";
 import type {
   CacheResponse,
@@ -71,6 +73,7 @@ import type {
 } from "@/lib/types";
 import CachesSection from "./CachesSection";
 import { LibraryStateChip, type LibraryState } from "./LibraryState";
+import ReadError from "@/components/ReadError";
 
 /** Shape of a DeploymentEvent frame as emitted by /sse/models. */
 interface ModelEventFrame {
@@ -221,6 +224,10 @@ function runFailed(entry: ScheduledDeploy): boolean {
   return entry.run?.status === "error";
 }
 
+function modelKind(m: ModelEntry): string {
+  return m.serves || "unknown";
+}
+
 export default function ModelsTab({
   models: modelsQuery,
   cache,
@@ -230,8 +237,8 @@ export default function ModelsTab({
 }: ModelsTabProps) {
   const { t, plural } = useI18n();
   const { data: models, loading, error, refetch } = modelsQuery;
-  const { data: sources } = useQuery(fetchModelSources);
-  const { data: nodes } = useQuery(fetchNodes);
+  const { data: sources, error: sourcesError, refetch: refetchSources } = useQuery(fetchModelSources);
+  const { data: nodes, error: nodesError, refetch: refetchNodes } = useQuery(fetchNodes);
   const wide = useWideLayout();
 
   const [jobs, setJobs] = useState<ModelDownloadJob[]>([]);
@@ -419,15 +426,21 @@ export default function ModelsTab({
     [jobs, needsAttention],
   );
 
+  const [kind, setKind] = useState("all");
+  const kindCounts = useMemo(() => countKinds((models ?? []).map(modelKind), kind), [models, kind]);
   const shown = useMemo(
-    () => (models ?? []).filter((m) => matchesQuery(query, m.id, describePrecision(m))),
-    [models, query],
+    () =>
+      (models ?? []).filter(
+        (m) => (kind === "all" || modelKind(m) === kind) && matchesQuery(query, m.id, describePrecision(m)),
+      ),
+    [models, query, kind],
   );
   const { sorted: shownSorted, sortable } = useSort(shown, {
     model: (m) => m.id,
     size: (m) => m.size_bytes || null,
     revision: (m) => m.revision ?? null,
     quant: (m) => describePrecision(m),
+    serves: (m) => m.serves ?? null,
   });
 
   const submit = async (e: React.FormEvent) => {
@@ -713,6 +726,19 @@ export default function ModelsTab({
             label={t("library.filterModels")}
             clearLabel={t("common.clear")}
           />
+          {kindCounts.length > 1 && (
+            <Select
+              className="min-[600px]:w-[170px]!"
+              aria-label={t("recipes.kindLabel")}
+              value={kind}
+              onChange={(e) => setKind(e.target.value)}
+            >
+              <option value="all">{`${t("recipes.kindAll")} (${(models ?? []).length})`}</option>
+              {kindCounts.map(([k, n]) => (
+                <option key={k} value={k}>{`${kindLabel(k, t)} (${n})`}</option>
+              ))}
+            </Select>
+          )}
           {models && (
             <span className="ml-auto text-[12.5px] text-muted tabular-nums">
               {plural("library.modelCount", shown.length)}
@@ -723,7 +749,9 @@ export default function ModelsTab({
         {loading && (
           <Skeleton variant="table" label={t("common.loading")} />
         )}
-        <ErrorLine>{error}</ErrorLine>
+        <ReadError what={t("readErrors.models")} error={error} onRetry={refetch} />
+        <ReadError what={t("readErrors.sources")} error={sourcesError} onRetry={refetchSources} />
+        <ReadError what={t("readErrors.nodes")} error={nodesError} onRetry={refetchNodes} />
         {jobsError && <ErrorLine>{t("readErrors.failed", { what: t("readErrors.downloads"), error: jobsError })}</ErrorLine>}
         {scheduledError && (
           <ErrorLine>{t("readErrors.failed", { what: t("readErrors.scheduled"), error: scheduledError })}</ErrorLine>
@@ -736,6 +764,7 @@ export default function ModelsTab({
                 <Table data-testid="models-table">
                   <THead>
                     <Th {...sortable("model")}>{t("models.colModel")}</Th>
+                    <Th {...sortable("serves")}>{t("recipesTable.colServes")}</Th>
                     <Th numeric {...sortable("size")}>{t("models.colSize")}</Th>
                     <Th {...sortable("revision")}>{t("models.colRevision")}</Th>
                     <Th {...sortable("quant")}>{t("library.colQuant")}</Th>
@@ -763,6 +792,7 @@ export default function ModelsTab({
                               />
                               {m.id}
                             </Td>
+                            <Td>{m.serves ? <ServesChip serves={m.serves} showChat /> : <span className="text-muted">—</span>}</Td>
                             <Td numeric>{formatSize(m.size_bytes)}</Td>
                             <Td mono muted>{shortRevision(m.revision)}</Td>
                             <Td title={ggufDetail(m)} className="whitespace-nowrap">{describePrecision(m)}</Td>
@@ -771,7 +801,7 @@ export default function ModelsTab({
                             </Td>
                             <Td actions>{actionsFor(m, where)}</Td>
                           </Tr>
-                          {open && <DetailRow colSpan={6}>{detailFor(m)}</DetailRow>}
+                          {open && <DetailRow colSpan={7}>{detailFor(m)}</DetailRow>}
                         </Fragment>
                       );
                     })}
@@ -799,7 +829,10 @@ export default function ModelsTab({
                           <p className="text-[12.5px] text-muted font-mono">
                             {formatSize(m.size_bytes)} · <span title={ggufDetail(m)}>{describePrecision(m)}</span>
                           </p>
-                          <StandingChip standing={standingFor(m)} />
+                          <span className="flex flex-wrap items-center gap-2">
+                            <StandingChip standing={standingFor(m)} />
+                            {m.serves && <ServesChip serves={m.serves} />}
+                          </span>
                         </button>
                         <div className="flex shrink-0 items-center gap-0.5">{actionsFor(m, where)}</div>
                         </div>

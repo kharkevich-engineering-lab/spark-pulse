@@ -93,6 +93,8 @@
   --run-4: #f472b6;
   --run-5: #c4b5fd;
   --mem-system: #36506a;
+  /* A dropdown's arrow, in --muted: an image cannot read a variable. */
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23a3b3c6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   color-scheme: dark;
 }
 
@@ -114,6 +116,7 @@ html.light {
   --run-4: #d6337f;
   --run-5: #8b72e8;
   --mem-system: #b7c6d6;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23476078' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   /* Darker than the dark theme's: those are 2.2 to 3.8 to 1 on white, and
      status is written in them. These hold 4.5 on --bg, --bg2 and --surface. */
   --good: #047857;
@@ -189,6 +192,107 @@ body,
 * {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--muted) 40%, transparent) transparent;
+}
+select.chevron {
+  appearance: none;
+  background-image: var(--chevron);
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+}
+/* The list a dropdown opens, drawn by us where the browser allows it: under its
+   field, as wide as it, in the app's type. It is still the browser's own
+   control, so the keyboard, a phone and a screen reader work as they always do;
+   a browser without `base-select` shows its own list. */
+@supports (appearance: base-select) {
+  select.chevron,
+  select.chevron::picker(select) {
+    appearance: base-select;
+  }
+  select.chevron {
+    align-items: center;
+    /* A long value stops before the arrow, not under it. */
+    overflow: clip;
+    overflow-clip-margin: content-box;
+    white-space: nowrap;
+  }
+  select.chevron::picker-icon {
+    display: none;
+  }
+  select.chevron:open {
+    border-color: var(--blue);
+  }
+  select.chevron::picker(select) {
+    box-sizing: border-box;
+    min-width: anchor-size(width);
+    max-width: min(560px, 92vw);
+    max-height: min(360px, 50vh);
+    margin: 4px 0;
+    padding: 4px;
+    overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 0.22);
+  }
+  select.chevron option {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 32px;
+    padding: 5px 10px;
+    border-radius: var(--radius-sm);
+    font-size: 13.5px;
+    white-space: normal;
+  }
+  select.chevron option:hover,
+  select.chevron option:focus-visible {
+    background: color-mix(in srgb, var(--text) 7%, var(--surface));
+    outline: none;
+  }
+  select.chevron option:checked {
+    font-weight: 600;
+  }
+  select.chevron option:disabled {
+    color: var(--muted);
+    opacity: 0.6;
+  }
+  select.chevron option::checkmark {
+    order: 1;
+    margin-left: auto;
+    color: var(--blue2);
+  }
+}
+/* A native fold wears the same arrow as `ui/Fold`. */
+summary {
+  list-style: none;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+summary::before {
+  content: "";
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin-right: 6px;
+  vertical-align: -3px;
+  background: var(--chevron) center / 16px no-repeat;
+  transform: rotate(-90deg);
+  transition: transform 0.15s;
+}
+details[open] > summary::before {
+  transform: none;
+}
+
+/* The unit stands where a number's own arrows would. */
+input[type="number"].no-spin {
+  appearance: textfield;
+}
+input[type="number"].no-spin::-webkit-inner-spin-button,
+input[type="number"].no-spin::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
 }
 button {
   cursor: pointer;

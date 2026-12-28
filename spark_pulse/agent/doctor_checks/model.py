@@ -71,6 +71,10 @@ class Finding:
     #: instead of a status or a sentence (``persistence_disabled``). Empty for
     #: every finding that has no repair keyed this way.
     reading: str = ""
+    #: Set only on the sudoers finding: the drop-ins a repair would write. A
+    #: drop-in this machine's sudo cannot take, or that could not be judged, is
+    #: never in it; empty means there is nothing to write.
+    dropins: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:

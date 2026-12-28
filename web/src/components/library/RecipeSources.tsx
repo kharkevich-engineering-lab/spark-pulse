@@ -50,6 +50,7 @@ import {
 } from "@/ui";
 import EditRegistryDialog from "@/components/EditRegistryDialog";
 import SettingsSection from "@/components/SettingsSection";
+import ReadError from "@/components/ReadError";
 
 export interface RecipeSourcesProps {
   /** The registries, read by the page so the Sources tab can count them. */
@@ -68,14 +69,14 @@ const message = (e: unknown, fallback: string) => (e instanceof Error ? e.messag
 export default function RecipeSources({ registries: registriesQuery, recipes, addOpen, onAddOpenChange, onChanged }: RecipeSourcesProps) {
   const { t, plural } = useI18n();
 
-  const { data: registries, loading, refetch: refetchRegs } = registriesQuery;
+  const { data: registries, loading, error: registriesError, refetch: refetchRegs } = registriesQuery;
   const fetchCollections = useCallback(
     (signal?: AbortSignal) => fetchOciCollections(undefined, undefined, signal),
     [],
   );
-  const { data: collections, refetch: refetchCols } = useQuery(fetchCollections);
-  const { data: meta } = useQuery(fetchOciMeta);
-  const { data: auto, loading: autoLoading, refetch: refetchAuto } = useQuery(fetchOciAutoUpdateSettings);
+  const { data: collections, error: collectionsError, refetch: refetchCols } = useQuery(fetchCollections);
+  const { data: meta, error: metaError, refetch: refetchMeta } = useQuery(fetchOciMeta);
+  const { data: auto, loading: autoLoading, error: autoReadError, refetch: refetchAuto } = useQuery(fetchOciAutoUpdateSettings);
 
   const [versions, setVersions] = useState<Record<string, string[]>>({});
   /** Why a registry's versions could not be read; its row keeps what it had. */
@@ -218,6 +219,9 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
 
   return (
     <div className="space-y-4">
+      <ReadError what={t("readErrors.registries")} error={registriesError} onRetry={refetchRegs} />
+      <ReadError what={t("readErrors.collections")} error={collectionsError} onRetry={refetchCols} />
+      <ReadError what={t("readErrors.installed")} error={metaError} onRetry={refetchMeta} />
       <Section flush>
         {loading ? (
           <div className="flex items-center justify-center py-12">
@@ -366,14 +370,24 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
         )}
       </Section>
 
-      <SettingsSection first title={t("oci.autoUpdate")} hint={t("settingsPage.autoUpdateHint")}>
+      <SettingsSection
+        first
+        title={t("oci.autoUpdate")} hint={t("settingsPage.autoUpdateHint")}
+        actions={
+          auto && (
+            <Button size="sm" loading={autoRunning} onClick={runNow}>
+              {t("settingsPage.runNow")}
+            </Button>
+          )
+        }
+      >
         {autoLoading ? (
           <div className="flex justify-center py-8">
             <Spinner label={t("common.loading")} />
           </div>
         ) : auto ? (
           <>
-            <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center justify-between gap-4">
               <div className="min-w-0">
                 <p className="text-[13.5px] font-medium">{t("oci.enableAutoUpdate")}</p>
                 <p className="mt-0.5 text-[12.5px] leading-snug text-muted">
@@ -382,16 +396,14 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
               </div>
               <Toggle on={auto.enabled} onChange={toggleAuto} label={t("oci.enableAutoUpdate")} />
             </div>
-            <div className="flex justify-end">
-              <Button loading={autoRunning} onClick={runNow}>
-                {t("settingsPage.runNow")}
-              </Button>
-            </div>
             {autoResult && <p className="text-[13px] text-good">{autoResult}</p>}
             <ErrorLine>{autoError}</ErrorLine>
           </>
         ) : (
-          <ErrorLine>{autoError}</ErrorLine>
+          <>
+            <ReadError what={t("readErrors.autoUpdate")} error={autoReadError} onRetry={refetchAuto} />
+            <ErrorLine>{autoError}</ErrorLine>
+          </>
         )}
       </SettingsSection>
 

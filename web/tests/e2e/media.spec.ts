@@ -209,7 +209,7 @@ test("shows a picture recipe's deploy form without the language-model knobs", as
     await gotoPage(page, "/recipes");
     await page.getByRole("button", { name: new RegExp(name) }).first().click();
     await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Deploy options" }).click();
+    await page.getByRole("button", { name: "More options" }).click();
     await expect(page.getByText("Extra args", { exact: true })).toBeVisible();
   };
 

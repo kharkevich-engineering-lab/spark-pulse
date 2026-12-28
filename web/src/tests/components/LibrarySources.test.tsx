@@ -59,6 +59,7 @@ describe("EngineSources", () => {
       engine_index_cache_ttl_seconds: 600,
     } as never);
     vi.mocked(updateSettings).mockResolvedValue({} as never);
+    vi.mocked(fetchNodes).mockResolvedValue([]);
     vi.mocked(refreshEngines).mockResolvedValue({} as never);
   });
 
@@ -68,7 +69,7 @@ describe("EngineSources", () => {
     expect(await screen.findByLabelText("Index 1")).toHaveValue("idx-a");
     expect(screen.getByLabelText("Index 2")).toHaveValue("idx-b");
     expect(screen.getByText(/3 engines, fetched/)).toBeInTheDocument();
-    expect(screen.getByText(/not fetched yet/)).toBeInTheDocument();
+    expect(screen.getByText(/Not fetched yet/)).toBeInTheDocument();
     expect(screen.getByText("boom")).toBeInTheDocument();
     expect(screen.getByLabelText("Index cache lifetime")).toHaveValue(600);
     expect(screen.queryByRole("region", { name: "Save changes" })).toBeNull();
@@ -92,6 +93,64 @@ describe("EngineSources", () => {
       }),
     );
     await waitFor(() => expect(screen.queryByRole("region", { name: "Save changes" })).toBeNull());
+  });
+
+  it("moves the image registry only when its host was changed, with the other keys beside it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchNodes).mockResolvedValue([
+      { id: "n1", name: "spark-02", address: "10.0.0.2", is_control_plane: false, state: "healthy", platform: "linux/arm64" },
+    ] as never);
+    render(<EngineSources />);
+
+    const host = await screen.findByLabelText("Where it runs");
+    expect(host).toHaveValue("");
+    await screen.findByRole("option", { name: "spark-02" });
+    await user.selectOptions(host, "n1");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({
+      default_engine: "vllm",
+      engine_indexes: ["idx-a", "idx-b"],
+      engine_index_cache_ttl_seconds: 600,
+      image_registry: { host: "n1" },
+    }));
+  });
+
+  it("does not send the registry when only an engine setting changed", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchSettings).mockResolvedValue({
+      default_engine: "vllm",
+      engine_indexes: ["idx-a", "idx-b"],
+      engine_index_cache_ttl_seconds: 600,
+      image_registry: { host: "control" },
+    } as never);
+    render(<EngineSources />);
+    expect(await screen.findByLabelText("Where it runs")).toHaveValue("control");
+    await user.selectOptions(screen.getByLabelText("Default engine"), "sglang");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(updateSettings).toHaveBeenCalled());
+    expect(vi.mocked(updateSettings).mock.calls[0][0]).not.toHaveProperty("image_registry");
+  });
+
+  it("shows the registry host of a fleet that can run containers, and not that of Macs alone", async () => {
+    const withMachines = (machines: { mac: number; pc: number; other: number }) =>
+      vi.mocked(fetchSettings).mockResolvedValue({
+        default_engine: "vllm",
+        engine_indexes: ["idx-a"],
+        engine_index_cache_ttl_seconds: 600,
+        environment: { machines },
+      } as never);
+
+    withMachines({ mac: 2, pc: 0, other: 0 });
+    const macs = render(<EngineSources />);
+    await screen.findByLabelText("Index 1");
+    expect(screen.queryByLabelText("Where it runs")).toBeNull();
+    macs.unmount();
+
+    withMachines({ mac: 1, pc: 0, other: 1 });
+    render(<EngineSources />);
+    expect(await screen.findByLabelText("Where it runs")).toBeInTheDocument();
   });
 
   /** `refetch` used to return nothing, so the save awaited nothing: the form
@@ -275,10 +334,11 @@ describe("ModelSources", () => {
   it("saves whether files a run no longer reads may be deleted, as its own key", async () => {
     const user = userEvent.setup();
     render(<ModelSources />);
-    const select = await screen.findByLabelText("Delete files a run no longer reads");
+    const toggle = await screen.findByRole("switch", { name: "Delete files a run no longer reads" });
     // Off until the operator turns it on: a recipe's say-so is not enough.
-    expect(select).toHaveValue("off");
-    await user.selectOptions(select, "on");
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-checked", "true");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(updateSettings).toHaveBeenCalledWith({ models: { narrow_after_start: true } }),

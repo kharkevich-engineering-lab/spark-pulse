@@ -129,6 +129,18 @@ pub fn get(store: &Store, name: &str, sha256: &str, entry: &str) -> DockerResult
     Ok(Wanted::new(store, name, sha256, entry)?.read())
 }
 
+/// The address an engine is fetched from: https, whatever the request says
+/// (a store made for a test also takes plain http, on loopback).
+fn fetch_url(store: &Store, text: &str) -> DockerResult<reqwest::Url> {
+    let url =
+        reqwest::Url::parse(text).map_err(|_| refused("the engine's address is not a URL"))?;
+    match url.scheme() {
+        "https" => Ok(url),
+        "http" if store.plain_http => Ok(url),
+        _ => Err(refused("an engine is fetched over https")),
+    }
+}
+
 /// Bring an artifact here, unless it is already.
 pub async fn fetch(
     store: Store,
@@ -137,9 +149,7 @@ pub async fn fetch(
     progress: Option<ProgressFn>,
 ) -> DockerResult<ArtifactRef> {
     let wanted = Wanted::new(&store, &request.name, &request.sha256, &request.entry)?;
-    if !request.url.starts_with("https://") && !store.plain_http {
-        return Err(refused("an engine is fetched over https"));
-    }
+    let url = fetch_url(&store, &request.url)?;
     if request.size_bytes == 0 {
         return Err(refused("the artifact's size is not given"));
     }
@@ -156,7 +166,7 @@ pub async fn fetch(
 
     fs::create_dir_all(&store.downloads).map_err(|e| io(&store.downloads, &e))?;
     let received = tokio::select! {
-        received = receive(&store, &request, &archive, progress) => received,
+        received = receive(&store, &request, url, &archive, progress) => received,
         () = raised(&cancel) => Err(cancelled()),
     };
     let unpacked = store.downloads.join(&wanted.sha256);
@@ -194,6 +204,7 @@ async fn raised(cancel: &AtomicBool) {
 async fn receive(
     store: &Store,
     request: &FetchArtifact,
+    url: reqwest::Url,
     archive: &Path,
     progress: Option<ProgressFn>,
 ) -> DockerResult<()> {
@@ -206,7 +217,7 @@ async fn receive(
     let silent = |_| failed("the server stopped answering");
     // Without the URL, whose query may be a signature.
     let broken = |e: reqwest::Error| failed(format!("fetching the engine: {}", e.without_url()));
-    let mut response = tokio::time::timeout(SILENCE, client.get(&request.url).send())
+    let mut response = tokio::time::timeout(SILENCE, client.get(url).send())
         .await
         .map_err(silent)?
         .map_err(broken)?;
@@ -550,6 +561,26 @@ mod tests {
         ] {
             assert_eq!(bring(&store, request).await.unwrap_err().kind, "ValueError");
         }
+    }
+
+    #[test]
+    fn an_engine_is_fetched_from_a_parsed_https_address_only() {
+        let home = tempfile::tempdir().unwrap();
+        let strict = Store::at(home.path());
+        assert!(fetch_url(&strict, "https://example.invalid/e.tar.gz").is_ok());
+        for refused in [
+            "http://example.invalid/e",
+            "ftp://example.invalid/e",
+            "file:///etc/passwd",
+            "example.invalid/e",
+            "",
+        ] {
+            assert!(fetch_url(&strict, refused).is_err(), "{refused:?}");
+        }
+        // Only a store made for a test also takes plain http (a loopback server).
+        let test = store(home.path());
+        assert!(fetch_url(&test, "http://127.0.0.1:1/e").is_ok());
+        assert!(fetch_url(&test, "ftp://127.0.0.1/e").is_err());
     }
 
     #[tokio::test]

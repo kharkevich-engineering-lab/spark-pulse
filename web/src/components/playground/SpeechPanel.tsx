@@ -85,7 +85,7 @@ export default function SpeechPanel({ run }: { run: PlaygroundRun }) {
       {voices.length > 0 && (
         <Field label={t("playground.speech.voice")}>
           {(p) => (
-            <Select {...p} className="py-0!" value={voice} onChange={(e) => setVoice(e.target.value)}>
+            <Select {...p} value={voice} onChange={(e) => setVoice(e.target.value)}>
               <option value="">{t("playground.speech.engineDefault")}</option>
               {voices.map((v) => (
                 <option key={v} value={v}>

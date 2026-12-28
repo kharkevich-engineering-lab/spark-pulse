@@ -7,13 +7,17 @@ A recipe is one file that says which model to run, on which engine, with which a
 
 ## Find one
 
-Each row names the recipe and its model, the engines that can serve it, whether it needs one node or several, what it serves (chat, embeddings, pictures and so on), the download size, and its state. It also marks a recipe that is already running, so you do not start a second copy by accident.
+Each row names the recipe and its model, the engines that can serve it, whether it needs one node or several, what it serves (chat, embeddings, pictures and so on), the download size, and its state. It also marks a recipe that is already running.
 
 - The tabs filter by state: **All**, **Installed**, **Available** (in a collection, not yet installed) and **Updates**.
 - The selectors filter by **Source** (bundled, collections or custom) and by kind. **Filter recipes** searches the name and the model. ⌘K (Ctrl K elsewhere) searches recipes, runs, nodes and models from any page.
 - A recipe that cannot run on this fleet is hidden behind **Show N recipes that don't run here**. The row says why: no engine image is published for this machine's platform, or the recipe needs two or more nodes and you have one. It can be read, not deployed.
 
-Click a row to open it. The panel has the recipe's parameters, **Deploy options** and **Deploy**. [Deploying a model](deploying.md) takes it from there.
+**Quick deploy** on a row starts the recipe with its defaults on the nodes Automatic picks, and opens the run. It stops and asks when the pre-flight fails, the memory does not add up, the model is not downloaded, or the recipe is already running.
+
+**Deploy**, or a click on the row, opens the recipe's page to choose first. It has where the recipe runs, **Deploy**, and what the recipe sets. The page has its own address, `/recipes/bundled/qwen3.8-27b` for example, so it can be bookmarked or sent. [Deploying a model](deploying.md) takes it from there.
+
+![A recipe's page: where it runs on the left, Deploy and its preview on the right](../assets/screenshots/recipe.png)
 
 ## Install from a collection
 
@@ -39,7 +43,7 @@ spark-pulse recipes auto-update --enable
 
 ## Copy and edit a recipe
 
-**Customize** in a recipe's panel opens a form for its name, model, container, engine, command, default parameters, environment variables, build arguments and mods. **Edit as YAML** shows the same recipe as text. **Save** keeps your changes apart from the original file, so a bundled recipe or a collection can update without losing them. **Reset** returns the recipe to the original. A recipe that has changes reads **Edit custom** instead of **Customize**.
+**Customize** on a recipe's page opens a form for its name, model, container, engine, command, default parameters, environment variables, build arguments and mods. **Edit as YAML** shows the same recipe as text. **Save** keeps your changes apart from the original file, so a bundled recipe or a collection can update without losing them. **Cancel** goes back without saving, and **Reset** returns the recipe to the original. A recipe that has changes reads **Edit custom** instead of **Customize**.
 
 To make a separate recipe instead, copy the YAML from **Edit as YAML**, press **New recipe**, paste it, change `name` and save. Then the original stays as it was and yours is listed beside it.
 
@@ -74,8 +78,10 @@ spark-pulse recipes validate my-qwen.yaml
 
 A mod is a `run.sh` plus any files it needs, applied inside the container before the engine starts. Use one to patch an engine, add a package or change a config file. **Mods**, under Library, lists them.
 
-1. Press **New mod**. Give it a name, add `run.sh` and any other files, or upload a ZIP of up to 10 MB. A mod must have a `run.sh`.
+1. Press **New mod**. Give it a name, add `run.sh` and any other files, or drop a ZIP of up to 10 MB. A mod must have a `run.sh`.
 2. Name it in a recipe: add it under **Mods** in **Customize**, or under `mods:` in the YAML.
 3. Deploy. The Preview lists the mods the run will use.
 
-A mod is found only in your own directory, `~/.config/spark-pulse/custom-mods`, by a plain directory name. Mods are checked before they run. A `run.sh` that would delete the filesystem, format a disk, reboot the machine or shut it down is refused. One that calls `curl`, `wget` or `pip` is allowed, flagged or refused as **Settings → Runs → Mods that fetch from the network** says ([Settings](settings.md#runs)).
+A ZIP is unpacked and saved as the mod, with the name you typed or the ZIP's file name. `run.sh` goes at its top, or inside the one folder that holds everything, which is dropped. It holds at most 500 files and 50 MB unpacked. It is refused, and nothing is saved, if a file path is absolute or climbs out with `..`, if anything in it is a link, an encrypted entry or not a plain file, if a name has a control character or is over 100 characters, if a file starts with a dot (hidden files are not shared between replicas), if a path is both a file and a folder, or if the files fail the checks below. A mod of that name that already exists is replaced only after you confirm. Finder's `__MACOSX` and `.DS_Store` entries are left out. Files are saved without the executable bit, as the editor saves them. The dialog says what was wrong in the language you use.
+
+A mod is found only in your own directory, `~/.config/spark-pulse/custom-mods`, by a plain directory name. Mods are checked before they run. A `run.sh` that would delete the filesystem, format a disk, reboot the machine or shut it down is refused. One that calls `curl`, `wget` or `pip` is allowed, flagged or refused as **Settings → Runs → Mods that download files** says ([Settings](settings.md#runs)).

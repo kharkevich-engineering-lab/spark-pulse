@@ -178,6 +178,8 @@ export interface Deployment {
    *  `status`, `sync` and `sync_intent`. Absent only from a server older than
    *  the field, and then the pair is read as before. */
   phase?: RunPhase;
+  /** Set on a run the server placed: where it went and why. */
+  placement?: RunPlacement | null;
   /** False when a node could not be asked: the phase is the last reading. */
   phase_verified?: boolean;
   /** Why it is unverified, why it is changing, or why it failed. */
@@ -201,6 +203,8 @@ export interface Deployment {
   warnings?: string[];
   /** What the run is, as resolved when it was made; `intent_hash` is its hash. */
   intent?: Record<string, unknown>;
+  /** What a measurement of this run is filed under: what it is for its memory, wherever it runs. */
+  footprint_key?: string;
   ready?: boolean;
   /** Monotonic attempt counter; carried in every container name and label. */
   generation?: number;
@@ -281,6 +285,8 @@ export interface NodeSignalSample {
 export interface MemoryGuardState {
   /** `null` from an agent too old to have a guard. */
   mode: "off" | "warn" | "stop" | null;
+  /** What Settings asks for; differs from `mode` while a node has not taken it. */
+  wanted?: "off" | "warn" | "stop";
   state: "starting" | "watching" | "warning" | "off" | "stalled" | "unsupported" | "not_running" | "agent_old";
   reason: string | null;
   /** Whether the guard's own memory is locked so it still runs when memory is gone. */
@@ -527,9 +533,10 @@ export interface NodeStats {
   gpu_source?: "nvml" | "nvidia-smi" | "iokit" | "none" | null;
   /** Why the sensor did not answer when `nvidia-smi` did. Not a warning. */
   gpu_source_detail?: string | null;
-  cpu: CPUStats;
-  /** Logical cores. 0 from an unreachable node. */
-  cpu_count?: number;
+  /** Host memory. Null when the node did not report it (unreachable, or not read). */
+  cpu: CPUStats | null;
+  /** Logical cores. Null when the node did not say; never 0. */
+  cpu_count?: number | null;
   /** The one-minute load average; null when the node did not say. */
   load_average_1m?: number | null;
   /** How busy the CPUs were since the last reading, in percent: all the cores
@@ -681,7 +688,6 @@ export interface ModFileMap {
 export interface RecipeFormRef {
   save: () => void;
   cancel: () => void;
-  getDeployName: () => string;
 }
 
 /** The editable part of the settings, which is also the shape of their defaults. */
@@ -742,6 +748,8 @@ export interface DoctorSettings {
 /** The `memory:` block: switches for how free memory is prepared. */
 export interface MemorySettings {
   compact_before_launch?: boolean;
+  /** Tidy a node another run is on when its memory has no unbroken block. */
+  compact_beside_runs?: boolean;
   lazy_nccl_communicators?: boolean;
   /** Wait for (and make) free memory before a run starts. */
   check_before_launch?: boolean;
@@ -918,10 +926,19 @@ export interface EnvironmentReport {
   settings_path?: string;
   /** Every value this process's environment fixes, by the variable that does. */
   environment_decides?: Record<string, string>;
+  /** How many machines of each kind. `other` is ARM Linux (perhaps a DGX
+   *  Spark) or a node that never said; absent from an older server. */
+  machines?: MachineCounts;
   /** The control node's own image registry: how a worker node gets an engine
    *  image without every node pulling from the internet. Empty when it could
    *  not be resolved. */
   image_registry?: { available?: boolean; reason?: string; host?: string; host_default?: string; host_warning?: string; mode?: string; address?: string; port?: number; upstream?: string };
+}
+
+export interface MachineCounts {
+  mac: number;
+  pc: number;
+  other: number;
 }
 
 /** Whether a figure is better higher or lower, as the server declares it. */
@@ -1292,6 +1309,92 @@ export interface DeployPlanRequest {
   allow_missing_model?: boolean;
   /** Start although the weights alone are more than a node has. */
   skip_memory_fit?: boolean;
+  /** `nodes` is only what the form showed under Automatic: the server decides
+   *  again at create, and a node the operator ticked is never sent this way. */
+  automatic?: boolean;
+  /** The form's explicit ask for this many nodes, because its shape needs them. */
+  spread?: number;
+}
+
+/** What a tidy of a node's memory found, in blocks of 1 MiB or more. */
+export interface MemoryReading {
+  /** Zone Normal, where the GPU driver allocates and the warning is judged;
+   *  `all_zones` only when the node's reply had no zones. */
+  basis: "zone_normal" | "all_zones";
+  free_bytes: number;
+  unbroken_bytes: number;
+  unbroken_percent: number;
+  largest_block_bytes: number;
+}
+
+/** The answer of `POST /api/nodes/{id}/memory/tidy`. `not_confirmed` is not
+ *  `failed`: the helper took the request and did not answer, so the write may
+ *  have happened. */
+export interface MemoryTidy {
+  node_id: string;
+  node: string;
+  status: "tidied" | "failed" | "not_confirmed";
+  did: string;
+  via: "helper" | "sudo" | "none" | "unknown";
+  detail: string;
+  seconds: number;
+  before: MemoryReading | null;
+  after: MemoryReading | null;
+  runs: string[];
+}
+
+/** One node as the pre-flight sees a run on it (`node_choice.Candidate`). */
+export interface PlacementCandidate {
+  id: string;
+  label: string;
+  address: string;
+  is_control: boolean;
+  readable: boolean;
+  fits: boolean;
+  /** The model and the image are already there. */
+  ready: boolean;
+  /** Free memory in pieces too small for the GPU driver: an engine may not start. */
+  broken_memory: boolean;
+  /** Null when the node could not be asked: unknown, never zero. */
+  free_bytes: number | null;
+  left_bytes: number | null;
+  why_not: string;
+  holders: string[];
+  /** False when what stops it is memory (the other reasons are run-wide or the node's own). */
+  memory_ok: boolean;
+  /** What this run claims on the node (bytes); null when it claims none. */
+  claim_bytes: number | null;
+  /** Where the claim came from: `fraction`, `recipe` or `observed` (a measurement). */
+  claim_source: string;
+  /** The node's total memory (bytes); null when it was not read. */
+  total_bytes: number | null;
+  /** The room the node had before this run's claim (bytes); null when unknown. */
+  room_bytes: number | null;
+}
+
+/** What a run's record keeps of how its node was chosen. */
+export interface RunPlacement {
+  automatic: boolean;
+  /** The node names, not addresses. */
+  nodes: string[];
+  reason: string;
+  warnings: string[];
+}
+
+/** Where a run that names no node goes, and why (`resolve_placement`). */
+export interface Placement {
+  automatic: boolean;
+  /** Set when the run's own shape spans several nodes and the server spread it. */
+  spread?: boolean;
+  /** What to send: a lone control node is its own address. */
+  nodes: string[];
+  labels: string[];
+  /** The server's own one-line account, in English. */
+  reason: string;
+  warnings: string[];
+  candidates: PlacementCandidate[];
+  /** Epoch seconds of the choice; present on a run the server placed. */
+  resolved_at?: number;
 }
 
 /** How the HF cache reaches a pod in the Kubernetes preview (#164). */
@@ -1362,6 +1465,10 @@ export interface DeployRankPlan {
 }
 
 export interface DeployPlan {
+  /** Set when the run named no node and the control plane chose one. */
+  placement?: Placement | null;
+  /** What a measurement of this run is filed under; the same wherever it is planned. */
+  footprint_key?: string;
   deployment_id: string;
   recipe_id: string;
   recipe_name: string;
@@ -1579,6 +1686,9 @@ export interface ModelEntry {
   /** The GGUF files in the snapshot and the quantisation each one's name
    *  declares. A GGUF repo has no config.json; this is its precision. */
   gguf?: GgufFile[];
+  /** What it serves: a recipe that uses it says so, or its own files do. Null
+   *  when neither does. */
+  serves?: string | null;
   referenced_by: string[];
 }
 
@@ -1923,6 +2033,8 @@ export interface DoctorFinding {
    *  `kernel` or `identity`. Empty on a check the catalogue does not hold. */
   category?: string;
   tier?: string;
+  /** The sudoers drop-ins the repair of this finding would write. */
+  dropins?: string[];
 }
 
 /** What one node clean-up reads as on one node. */

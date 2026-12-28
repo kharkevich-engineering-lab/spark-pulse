@@ -24,7 +24,7 @@ export default function SourcesSaveBar({ dirty, saving, error, onSave, onDiscard
     <div
       role="region"
       aria-label={t("library.saveBar")}
-      className="sticky bottom-3 mt-4 flex flex-wrap items-center gap-3 rounded-md border border-line bg-surface px-4 py-2.5 shadow-lg"
+      className="sticky bottom-3 z-30 mt-4 flex flex-wrap items-center gap-3 rounded-md border border-line-strong bg-bg2 px-4 py-2.5 shadow-lg"
     >
       <div className="min-w-0 flex-1 text-[13px]">
         {error ? <ErrorLine>{error}</ErrorLine> : <span className="text-muted">{t("settings.unsaved")}</span>}

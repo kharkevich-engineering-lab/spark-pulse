@@ -19,8 +19,8 @@ export type { EmptyStateProps } from "./EmptyState";
 export { ErrorLine } from "./ErrorLine";
 export type { ErrorLineProps } from "./ErrorLine";
 
-export { Field, Input, Select, Textarea } from "./Field";
-export type { FieldProps, InputProps, SelectProps, TextareaProps } from "./Field";
+export { Field, Input, Segmented, Select, Textarea } from "./Field";
+export type { FieldProps, InputProps, SegmentedProps, SelectProps, TextareaProps } from "./Field";
 
 export { Modal, ConfirmModal, AlertModal } from "./Modal";
 export type { ModalProps, ModalSize, ConfirmModalProps, AlertModalProps, AlertTone } from "./Modal";
@@ -48,6 +48,8 @@ export {
 } from "./ProgressRow";
 export type { ProgressJob, ProgressRowProps } from "./ProgressRow";
 
+export { Fold } from "./Fold";
+export type { FoldProps } from "./Fold";
 export { Skeleton, SkeletonBlock } from "./Skeleton";
 export type { SkeletonProps } from "./Skeleton";
 

@@ -113,10 +113,11 @@ describe("NodeRegistry", () => {
     render(<NodeRegistry />);
 
     expect(await screen.findByRole("row", { name: /spark-01/ })).toHaveTextContent(
-      "control + gpu",
+      "Control plane + worker",
     );
     const peer = screen.getByRole("row", { name: /spark-02/ });
-    expect(peer).not.toHaveTextContent("control");
+    expect(peer).not.toHaveTextContent(/control/i);
+    expect(peer).toHaveTextContent("Worker");
   });
 
   it("shows the three states as three distinct labels", async () => {
@@ -374,7 +375,17 @@ describe("NodeRegistry", () => {
   it("surfaces a failure to list nodes rather than showing an empty cluster", async () => {
     vi.mocked(fetchNodes).mockRejectedValue(new Error("API 500: unreadable state file"));
     render(<NodeRegistry />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("unreadable state file");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the nodes: API 500: unreadable state file");
+    expect(screen.queryByText(/no nodes/i)).toBeNull();
+  });
+
+  it("asks for the nodes again on Retry", async () => {
+    vi.mocked(fetchNodes).mockRejectedValueOnce(new Error("API 500: unreadable state file"));
+    render(<NodeRegistry />);
+    await screen.findByRole("alert");
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL, PEER]);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("row", { name: /spark-02/ })).toBeInTheDocument();
   });
 
   it("says when the findings could not be read, instead of showing none", async () => {
@@ -1049,7 +1060,7 @@ describe("InstallAgentDialog", () => {
     it("opens the join dialog from the section header", async () => {
       const user = userEvent.setup();
       render(<NodeRegistry />);
-      await user.click(await screen.findByRole("button", { name: "Join a node" }));
+      await user.click(await screen.findByRole("button", { name: "Join command" }));
       expect(await screen.findByRole("dialog")).toHaveTextContent("Join a node");
     });
 
@@ -1058,7 +1069,7 @@ describe("InstallAgentDialog", () => {
       try {
         const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
         render(<NodeRegistry />);
-        await user.click(await screen.findByRole("button", { name: "Join a node" }));
+        await user.click(await screen.findByRole("button", { name: "Join command" }));
         await user.keyboard("{Escape}");
         await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
         const before = vi.mocked(fetchNodes).mock.calls.length;
@@ -1081,7 +1092,7 @@ describe("InstallAgentDialog", () => {
         bundles: {},
         warning: null,
       });
-      await user.click(await screen.findByRole("button", { name: "Join a node" }));
+      await user.click(await screen.findByRole("button", { name: "Join command" }));
       await user.type(screen.getByLabelText("Name"), "spark-03");
       await user.click(screen.getByRole("button", { name: "Create command" }));
       await user.click(await screen.findByRole("button", { name: "Done" }));

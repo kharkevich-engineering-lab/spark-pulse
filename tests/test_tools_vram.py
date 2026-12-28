@@ -306,3 +306,55 @@ class TestFits:
         assert body["layout"] == vram.KV_LAYOUT_DENSE
         assert body["headroom_bytes"] > 0
         assert body["unknowns"] == []
+
+
+def test_the_cache_share_is_one_ranks_part_and_never_more_than_the_total():
+    shape = vram.shape_from_config(LLAMA_8B, weight_bytes=16 * GIB)
+    work = vram.Workload(max_model_len=32768, max_num_seqs=16, tensor_parallel=2)
+
+    two = vram.estimate(shape, work)
+
+    assert two.kv_share_bytes == two.kv_bytes // 2
+    assert two.kv_share_bytes < two.total_bytes
+
+
+def _heads(heads, kv, layers=32):
+    return vram.shape_from_config(
+        {
+            "num_attention_heads": heads,
+            "num_key_value_heads": kv,
+            "num_hidden_layers": layers,
+            "hidden_size": heads * 128,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("heads", "kv", "width", "answer"),
+    [
+        (32, 8, 1, True),
+        (32, 8, 2, True),
+        (32, 8, 3, False),
+        (32, 8, 4, True),
+        (48, 12, 3, True),
+        # The heads divide and the key/value heads do not.
+        (48, 8, 3, False),
+        # More ranks than key/value heads: whole groups share one.
+        (32, 2, 4, True),
+        (None, None, 3, None),
+    ],
+)
+def test_a_tensor_split_needs_the_heads_to_divide(heads, kv, width, answer):
+    shape = _heads(heads, kv) if heads else vram.shape_from_config(None)
+    assert vram.splits(shape, width) is answer
+
+
+@pytest.mark.parametrize(
+    ("nodes", "answer"), [(2, (2, 1)), (3, (1, 3)), (4, (4, 1)), (6, (2, 3))]
+)
+def test_the_shape_offered_is_the_widest_that_splits(nodes, answer):
+    assert vram.shape_for_nodes(_heads(32, 8), nodes) == answer
+
+
+def test_no_shape_is_offered_with_fewer_layers_than_stages():
+    assert vram.shape_for_nodes(_heads(32, 8, layers=2), 3) is None

@@ -65,6 +65,7 @@ def _plan(fraction=0.5, nodes=("",), dep="new", intent_hash=""):
         rank_plans=[SimpleNamespace(node=n) for n in nodes],
         gpu_memory_utilization=fraction,
         intent_hash=intent_hash,
+        footprint_key="",
         memory_budget=[],
     )
 

@@ -1,4 +1,4 @@
-/** Deploy preview: `POST /api/deployments/plan` rendered in the drawer.
+/** Deploy preview: `POST /api/deployments/plan` rendered beside the form.
  *
  * The preview exists so an operator sees the resolved engine, the exact image
  * and whether it is on the host *before* a deploy silently downloads tens of
@@ -6,7 +6,7 @@
  */
 
 import { expect, test } from "@playwright/test";
-import { escapeRegExp, expectNoCrash, gotoPage } from "./helpers";
+import { expectNoCrash, openMoreOptions, openPlanCommand, openRecipe } from "./helpers";
 
 const RECIPE_ID = "bundled/qwen2.5-0.5b-instruct";
 const RECIPE_NAME = "Qwen2.5-0.5B-Instruct";
@@ -22,11 +22,11 @@ interface DeployPlan {
   launch_command: string;
 }
 
+/** The recipe's page, with the fold under the node choice open. The preview is
+ *  there from the start and follows the form, so nothing presses Preview. */
 async function openDeployOptions(page: import("@playwright/test").Page) {
-  await gotoPage(page, "/recipes");
-  await page.getByRole("button", { name: new RegExp(escapeRegExp(RECIPE_NAME)) }).first().click();
-  await expect(page.getByRole("heading", { name: RECIPE_NAME, exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Deploy options" }).click();
+  await openRecipe(page, RECIPE_ID, RECIPE_NAME);
+  await openMoreOptions(page);
 }
 
 test("offers every engine that can run the recipe, and says why about the rest", async ({
@@ -83,7 +83,6 @@ test("previews a plan with the command, the image and its presence", async ({ pa
   const plan = (await planned.json()) as DeployPlan;
 
   await openDeployOptions(page);
-  await page.getByRole("button", { name: "Preview" }).click();
 
   const rendered = page.getByTestId("deploy-plan");
   await expect(rendered).toBeVisible();
@@ -99,7 +98,7 @@ test("previews a plan with the command, the image and its presence", async ({ pa
   ).toBeVisible();
 
   // The command that would actually run.
-  const command = rendered.locator("pre");
+  const command = await openPlanCommand(page);
   await expect(command).toBeVisible();
   await expect(command).toContainText(plan.launch_command);
   await expect(command).toContainText(plan.model);
@@ -110,11 +109,10 @@ test("passes extra args through to the previewed command", async ({ page }) => {
   await openDeployOptions(page);
 
   await page.getByLabel("Extra args").fill("--max-num-seqs 4");
-  await page.getByRole("button", { name: "Preview" }).click();
 
   const rendered = page.getByTestId("deploy-plan");
   await expect(rendered).toBeVisible();
-  await expect(rendered.locator("pre")).toContainText("--max-num-seqs 4");
+  await expect(await openPlanCommand(page)).toContainText("--max-num-seqs 4");
 });
 
 /** The deploy form was 673 lines with not one responsive class: two fixed
@@ -125,7 +123,6 @@ test("passes extra args through to the previewed command", async ({ page }) => {
  *  at 1280 it is the assertion that the fix cost the desktop nothing. */
 test("the deploy form and its preview fit the viewport", async ({ page }) => {
   await openDeployOptions(page);
-  await page.getByRole("button", { name: "Preview" }).click();
   await expect(page.getByTestId("deploy-plan")).toBeVisible();
 
   const overflow = await page.evaluate(
@@ -140,10 +137,9 @@ test("a typed port is the port the preview plans", async ({ page }) => {
   await openDeployOptions(page);
 
   await page.getByLabel("API port").fill("8123");
-  await page.getByRole("button", { name: "Preview" }).click();
 
   await expect(page.getByTestId("deploy-plan-port")).toHaveText("8123");
-  await expect(page.getByTestId("deploy-plan").locator("pre")).toContainText("--port 8123");
+  await expect(await openPlanCommand(page)).toContainText("--port 8123");
 });
 
 /** The same run, rendered by the second backend (#164): the manifests and
@@ -153,8 +149,7 @@ test("renders the previewed run as Kubernetes manifests without applying them", 
   page,
 }) => {
   await openDeployOptions(page);
-  await page.getByRole("button", { name: "Preview" }).click();
-  await expect(page.getByTestId("deploy-plan")).toBeVisible();
+  await openPlanCommand(page);
 
   await page.getByTestId("kubernetes-render").click();
 
@@ -194,10 +189,8 @@ test("a memory refusal offers Deploy anyway, which re-sends the same deploy with
     });
   });
 
-  await gotoPage(page, "/recipes");
-  await page.getByRole("button", { name: new RegExp(escapeRegExp(RECIPE_NAME)) }).first().click();
-  await expect(page.getByRole("heading", { name: RECIPE_NAME, exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Deploy", exact: true }).click();
+  await openRecipe(page, RECIPE_ID, RECIPE_NAME);
+  await page.getByTestId("deploy-start").click();
 
   const modal = page.getByTestId("memory-fit-modal");
   await expect(modal).toContainText("needs ~62 GB, 18 GB on spark-01");
@@ -210,7 +203,9 @@ test("a memory refusal offers Deploy anyway, which re-sends the same deploy with
   await anyway.click();
 
   await expect(modal).toBeHidden();
-  expect(bodies).toHaveLength(2);
+  // The dialog closes when the button is pressed; the request reaches the
+  // route a moment later, so this is waited for, not read once.
+  await expect.poll(() => bodies.length).toBe(2);
   expect(bodies[1]).toEqual({ ...bodies[0], skip_memory_fit: true });
   await expectNoCrash(page);
 });

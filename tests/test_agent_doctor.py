@@ -1379,7 +1379,7 @@ async def test_an_agent_too_old_for_diagnose_says_so_at_the_top_of_the_report(
     top = next(f for f in found.findings if f.check == "agent-version")
     assert top.status == "warn"
     assert top.detail.startswith("update the agent on ")
-    assert report.node_id in top.remedy and "/update" in top.remedy
+    assert "Update agent on the node's page" in top.remedy
     assert [f.check for f in found.findings].count("agent-version") == 1
     for check in ("docker-socket", "disk", "clock"):
         assert found.get(check).status == "unknown"

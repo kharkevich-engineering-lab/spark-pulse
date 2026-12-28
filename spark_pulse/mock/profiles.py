@@ -141,6 +141,13 @@ class NodeProfile:
     #: ``getconf PAGESIZE`` and ``/proc/buddyinfo``, for the memory shape.
     page_size_bytes: int = 4096
     buddyinfo: str = ""
+    #: What a tidy of this node's memory costs, in seconds of the node's time.
+    #: A tidy asked with a shorter deadline writes and then times out, so the
+    #: caller does not know it did (``not_confirmed``).
+    tidy_seconds: float = 0.0
+    #: How long a tidied node keeps its better shape before it reads as it did
+    #: (a build on a real node used up the gain within a minute); 0 keeps it.
+    refragment_seconds: float = 60.0
     #: What the OS runs besides the engine, for the doctor's node clean-ups:
     #: ``systemctl get-default``, the units present with the memory each holds
     #: (MiB), the snaps installed, and ``vm.watermark_boost_factor``. A bare
@@ -628,12 +635,32 @@ FLEETS: dict[str, tuple[tuple[str, str, bool, bool], ...]] = {
         ("spark-01", "192.168.1.100", True, True),
         ("mac-mini", "10.0.0.21", False, True),
     ),
+    # One of each kind, and installs of one kind only: what the Settings page
+    # shows depends on which machines there are.
+    "every-kind": (
+        ("spark-01", "192.168.1.100", True, True),
+        ("spark-02", "10.0.0.11", False, True),
+        ("workstation", "10.0.0.31", False, True),
+        ("mac-mini", "10.0.0.21", False, True),
+    ),
+    # Enough Sparks for a run that spans three or four of them.
+    "four-sparks": (
+        ("spark-01", "192.168.1.100", True, True),
+        ("spark-02", "10.0.0.11", False, True),
+        ("spark-03", "10.0.0.12", False, True),
+        ("spark-04", "10.0.0.13", False, True),
+    ),
+    "pc-only": (("workstation", "10.0.0.31", True, True),),
+    "mac-only": (("mac-mini", "10.0.0.21", True, True),),
 }
 
 #: The machines of a fleet that are not the default one, by address. They stay
 #: what they are whatever ``SPARK_PULSE_SIM_PROFILE`` says the others are.
 FLEET_PROFILES: dict[str, dict[str, NodeProfile]] = {
     "mixed-mac": {"10.0.0.21": MAC_MINI_M6},
+    "every-kind": {"10.0.0.21": MAC_MINI_M6, "10.0.0.31": WORKSTATION},
+    "pc-only": {"10.0.0.31": WORKSTATION},
+    "mac-only": {"10.0.0.21": MAC_MINI_M6},
 }
 
 
