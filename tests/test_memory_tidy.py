@@ -564,3 +564,10 @@ class TestTheSimulatedNode:
         assert answer["status"] == "not_confirmed"
         # Written all the same, and the node is locked for the write window.
         assert client.post(f"/api/nodes/{node.id}/memory/tidy").status_code == 409
+
+
+class TestTheSettingIsOffByDefault:
+    def test_a_busy_node_is_not_tidied_unless_the_setting_is_turned_on(self):
+        from spark_pulse.config import config
+
+        assert config.memory_compact_beside_runs is False

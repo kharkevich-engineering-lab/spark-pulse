@@ -336,7 +336,7 @@ class TestTheMemoryBlock:
         # which only reads (and drops the page cache when short), is on.
         assert body["memory"] == {
             "compact_before_launch": False,
-            "compact_beside_runs": True,
+            "compact_beside_runs": False,
             "check_before_launch": True,
             "launch_wait_seconds": 90,
             "lazy_nccl_communicators": False,
@@ -395,7 +395,7 @@ class TestTheMemoryBlock:
 
         assert body["memory"] == {
             "compact_before_launch": True,
-            "compact_beside_runs": True,
+            "compact_beside_runs": False,
             "check_before_launch": True,
             "launch_wait_seconds": 90,
             "lazy_nccl_communicators": True,

@@ -202,7 +202,7 @@ def _in_parallel(
     out: dict[str, tuple[Any, BaseException | None, bool]] = {}
     if not work:
         return out
-    pool = ThreadPoolExecutor(max_workers=len(work))
+    pool = ThreadPoolExecutor(max_workers=len(work), thread_name_prefix="native-tidy")
     futures = {pool.submit(job): key for key, job in work.items()}
     done, pending = wait(futures, timeout=deadline)
     pool.shutdown(wait=False, cancel_futures=True)
