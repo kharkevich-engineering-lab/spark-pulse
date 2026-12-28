@@ -345,5 +345,9 @@ def test_simulation_will_not_start_on_a_postgresql_database(monkeypatch):
 
 
 def test_simulation_on_sqlite_is_not_refused(monkeypatch):
+    from spark_pulse import db
+
+    # Named here: CI runs this suite on PostgreSQL as well.
+    monkeypatch.setattr(db, "database_url", lambda: "sqlite:////tmp/spark-pulse.db")
     monkeypatch.delenv(app_module.SIM_ALLOW_DATABASE_ENV, raising=False)
     app_module.refuse_simulation_on_a_shared_database()
