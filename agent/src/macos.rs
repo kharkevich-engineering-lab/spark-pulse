@@ -541,6 +541,59 @@ pub fn load_average() -> Option<f64> {
     (unsafe { libc::getloadavg(averages.as_mut_ptr(), 1) } == 1).then_some(averages[0])
 }
 
+/// Each core's ticks since boot, from `host_processor_info`. A Mac has no
+/// `iowait`: busy is user, system and nice. The counters are 32 bits and wrap,
+/// which the reader takes for a counter that went backwards (no value for that
+/// interval).
+#[allow(deprecated)] // libc points at the `mach2` crate, which this needs two calls of.
+pub fn cpu_ticks() -> Option<crate::executor::cpu::Cores> {
+    use crate::executor::cpu::Ticks;
+    let mut count: libc::natural_t = 0;
+    let mut info: libc::processor_info_array_t = std::ptr::null_mut();
+    let mut size: libc::mach_msg_type_number_t = 0;
+    // SAFETY: the three out-pointers are valid; on success `info` is a block of
+    // `size` integers the kernel allocated for this task, released below.
+    let answered = unsafe {
+        libc::host_processor_info(
+            libc::mach_host_self(),
+            libc::PROCESSOR_CPU_LOAD_INFO,
+            &mut count,
+            &mut info,
+            &mut size,
+        )
+    };
+    if answered != libc::KERN_SUCCESS || info.is_null() {
+        return None;
+    }
+    let states = libc::CPU_STATE_MAX as usize;
+    let mut cores = Vec::new();
+    if size as usize >= count as usize * states {
+        for id in 0..count as usize {
+            // SAFETY: `id * states + states <= size`, checked above.
+            let ticks = unsafe { std::slice::from_raw_parts(info.add(id * states), states) };
+            let at = |state: libc::c_int| ticks[state as usize] as u32 as u64;
+            let busy =
+                at(libc::CPU_STATE_USER) + at(libc::CPU_STATE_SYSTEM) + at(libc::CPU_STATE_NICE);
+            cores.push((
+                id as u32,
+                Ticks {
+                    busy,
+                    total: busy + at(libc::CPU_STATE_IDLE),
+                },
+            ));
+        }
+    }
+    // SAFETY: the block came from the call above and is not used again.
+    unsafe {
+        libc::vm_deallocate(
+            libc::mach_task_self(),
+            info as libc::vm_address_t,
+            size as libc::vm_size_t * std::mem::size_of::<libc::integer_t>(),
+        );
+    }
+    (!cores.is_empty()).then_some(cores)
+}
+
 /// `(total, used, free)` of the filesystem at `mount`. A Mac's volumes share
 /// one container, so what is used is what the container no longer has, not what
 /// this volume wrote.

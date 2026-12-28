@@ -137,6 +137,20 @@ class TestNodeStats:
         assert [d.mount for d in stats.disks] == ["/"]
         assert stats.cpu_count == 20
 
+    def test_the_cpu_is_read_with_the_load_and_absent_without_it(self, node):
+        stats = node.get_node_stats()
+        assert stats.cpu_percent < stats.cpu_busiest_core_percent
+        assert stats.HasField("load_average_1m")
+
+        assert stats.hottest_sensor_celsius > stats.gpus[0].temperature_celsius
+        assert stats.hottest_sensor_name
+
+        other = node.get_node_stats(include=["memory"])
+        assert not other.HasField("hottest_sensor_celsius")
+        assert other.cpu_count == 0
+        for field in ("load_average_1m", "cpu_percent", "cpu_busiest_core_percent"):
+            assert not other.HasField(field)
+
     def test_the_simulated_spark_reports_no_gpu_memory(self, node):
         """Because the real one does not, and simulation that answers a
         question the hardware refuses hides the branch that handles it."""
