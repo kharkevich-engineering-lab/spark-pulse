@@ -381,6 +381,52 @@ def reset_simulated_node_registry():
     mock_node_service.reset()
 
 
+RUN_THREAD_PREFIXES = ("native-deploy-", "native-ready-", "native-ask-")
+
+
+def _run_threads():
+    import threading
+
+    return [
+        t
+        for t in threading.enumerate()
+        if t.name.startswith(RUN_THREAD_PREFIXES) and t.is_alive()
+    ]
+
+
+@pytest.fixture(autouse=True)
+def end_the_runs_a_test_left_going(
+    isolate_the_database, reset_simulated_registry, reset_simulated_node_registry
+):
+    """End what a test left running before the state it ran in is reset.
+
+    A run placed on the simulated peer pulls its image on a thread of its own.
+    Left alone it would create its container, or publish events, in the next
+    test's fresh state. It depends on the fixtures that reset that state, so it
+    is torn down before them. A test that started no run pays one thread scan.
+    """
+    yield
+    if not _run_threads():
+        return
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from spark_pulse.app import create_app
+
+    try:
+        client = TestClient(create_app())
+        for run in client.get("/api/deployments").json():
+            client.delete(f"/api/deployments/{run['id']}")
+    except Exception:  # noqa: BLE001 - the join below names what stayed
+        pass
+    deadline = time.monotonic() + 20
+    for thread in _run_threads():
+        thread.join(timeout=max(0.1, deadline - time.monotonic()))
+    left = [t.name for t in _run_threads()]
+    assert not left, f"the test left run threads going: {left}"
+
+
 @pytest.fixture(autouse=True)
 def reset_simulated_preflight():
     """Keep simulated unreachability from leaking between tests.

@@ -11,7 +11,6 @@ over budget is ``blocked`` because the engine would refuse anyway, only later.
 
 from __future__ import annotations
 
-import threading
 import importlib
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -822,19 +821,7 @@ class TestPreflightVerdict:
 
 @pytest.fixture
 def client():
-    """The app, and an end to what its runs left going.
-
-    A run placed on the simulated peer pulls its image on a thread of its own,
-    which would go on publishing events into the tests that follow.
-    """
-    client = TestClient(create_app())
-    yield client
-    for run in client.get("/api/deployments").json():
-        client.delete(f"/api/deployments/{run['id']}")
-    for thread in threading.enumerate():
-        if thread.name.startswith(("native-deploy-", "native-ready-")):
-            thread.join(timeout=20)
-            assert not thread.is_alive(), f"{thread.name} outlived its run"
+    return TestClient(create_app())
 
 
 class TestPreviewAndCreate:
