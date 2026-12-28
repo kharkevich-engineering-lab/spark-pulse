@@ -1626,13 +1626,17 @@ struct Work {
 
 impl Work {
     fn create(dry_run: bool) -> Result<Self> {
+        Self::create_in(&std::env::temp_dir(), dry_run)
+    }
+
+    fn create_in(base: &Path, dry_run: bool) -> Result<Self> {
         // The process id and a clock say who made it; the counter says which
         // of this process's installs. The clock alone is not enough: some
         // clocks tick in microseconds, and two installs in one process (the
         // tests run many at once) then asked for the same name and the loser
         // failed with "File exists".
         static MADE: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
+        let path = base.join(format!(
             "spark-pulse-install.{}.{}.{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -3120,27 +3124,15 @@ mod tests {
     fn scratch_directories_made_at_the_same_moment_never_share_a_name() {
         // Two installs in one process asked for one name when the clock did
         // not tick between them: the second failed with "File exists". The
-        // directories are made under their own TMPDIR, so the lock keeps the
-        // other tests out of it while it is set.
-        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        // directory is passed in: TMPDIR belongs to the whole process, and
+        // other tests lost their files while this one had it changed.
         let tmp = tempfile::tempdir().unwrap();
-        struct RestoreTmpdir(Option<std::ffi::OsString>);
-        impl Drop for RestoreTmpdir {
-            fn drop(&mut self) {
-                match self.0.take() {
-                    Some(value) => std::env::set_var("TMPDIR", value),
-                    None => std::env::remove_var("TMPDIR"),
-                }
-            }
-        }
-        // Restored even when an assertion below panics.
-        let _restore = RestoreTmpdir(std::env::var_os("TMPDIR"));
-        std::env::set_var("TMPDIR", tmp.path());
         let handles: Vec<_> = (0..16)
             .map(|_| {
-                std::thread::spawn(|| {
+                let base = tmp.path().to_path_buf();
+                std::thread::spawn(move || {
                     (0..40)
-                        .map(|_| Work::create(false).expect("a scratch directory"))
+                        .map(|_| Work::create_in(&base, false).expect("a scratch directory"))
                         .collect::<Vec<_>>()
                 })
             })
