@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import GpuClockLimit from "@/components/nodes/GpuClockLimit";
 import { fetchGpuClockLimit, setGpuClockLimit } from "@/lib/api";
@@ -35,6 +35,15 @@ describe("GpuClockLimit", () => {
   beforeEach(() => {
     vi.mocked(fetchGpuClockLimit).mockReset();
     vi.mocked(setGpuClockLimit).mockReset();
+  });
+
+  it("says the limit could not be read, and reads again on Retry", async () => {
+    vi.mocked(fetchGpuClockLimit).mockRejectedValueOnce(new Error("API 500: helper down"));
+    render(<GpuClockLimit nodeId="n" stats={stats(2405)} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the clock limit: API 500: helper down");
+    vi.mocked(fetchGpuClockLimit).mockResolvedValue(read());
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
   it("says no limit, and applies nothing until a click", async () => {

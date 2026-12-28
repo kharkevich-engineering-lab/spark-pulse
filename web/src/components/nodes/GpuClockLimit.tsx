@@ -12,6 +12,7 @@ import { useI18n } from "@/lib/i18n";
 import type { GpuClockLimit as GpuClockLimitRead, NodeStats } from "@/lib/types";
 import SettingTrial from "@/components/nodes/SettingTrial";
 import { Button, ErrorLine, InfoTip, Input, Section, Spinner } from "@/ui";
+import ReadError from "@/components/ReadError";
 
 /** The reasons the server names, as literal keys so each is visible to the i18n lint. */
 const REASON: Record<string, string> = {
@@ -44,7 +45,7 @@ export default function GpuClockLimit({
 }) {
   const { t, language } = useI18n();
   const read = useCallback((signal?: AbortSignal) => fetchGpuClockLimit(nodeId, signal), [nodeId]);
-  const { data, loading, refetch } = useQuery<GpuClockLimitRead>(read);
+  const { data, loading, error: readError, refetch } = useQuery<GpuClockLimitRead>(read);
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -92,6 +93,7 @@ export default function GpuClockLimit({
     return (
       <Section title={title} data-testid={`gpu-clock-${nodeId}`}>
         {loading ? <Spinner size="sm" label={t("common.loading")} /> : null}
+        <ReadError what={t("readErrors.clockLimit")} error={readError} onRetry={refetch} />
       </Section>
     );
   }

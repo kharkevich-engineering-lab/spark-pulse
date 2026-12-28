@@ -326,6 +326,6 @@ describe("Library — caches per node", () => {
     vi.mocked(fetchCache).mockRejectedValue(new Error("API 503: cache unavailable"));
     renderAt("/models");
 
-    expect(await screen.findByText("API 503: cache unavailable")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the caches: API 503: cache unavailable");
   });
 });
