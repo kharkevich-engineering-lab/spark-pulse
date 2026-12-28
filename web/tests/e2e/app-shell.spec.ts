@@ -62,6 +62,12 @@ test("marks the group a route belongs to, not only the route itself", async ({ p
     ["/mcp", "Settings"],
   ] as const) {
     await gotoPage(page, path);
+    // `/mcp` is a redirect, and a route change puts the mobile menu away. The
+    // address changes a tick before the page re-renders for it, so the URL is
+    // no sign the page has landed: its heading is. Open the menu after that,
+    // or it closes under the click.
+    const group = NAV_GROUPS.find((g) => g.label === label)!;
+    await expect(page.getByRole("heading", { level: 1, name: group.heading, exact: true })).toBeVisible();
     const nav = await openNav(page);
     await expect(nav.getByRole("link", { name: label })).toHaveAttribute("aria-current", "page");
   }

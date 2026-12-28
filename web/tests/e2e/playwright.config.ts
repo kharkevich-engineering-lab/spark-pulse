@@ -12,7 +12,9 @@ export default defineConfig({
   testMatch: "**/*.spec.ts",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 2 : 0,
+  // A test that fails now and then has a cause: it is found, not retried
+  // (`./scripts/run-e2e-tests.sh --repeat 30` finds it).
+  retries: 0,
   // One worker, everywhere. The backend under test holds its state in one
   // process — a single node registry and a single deployment store — so specs
   // in different files racing each other is not a hypothetical: `nodes.spec`
@@ -47,7 +49,7 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   use: {
     baseURL: process.env.E2E_BASE_URL || "http://127.0.0.1:8100",
-    trace: "on-first-retry",
+    trace: "retain-on-failure",
     // The default project asserts on desktop layout: the header nav shows at
     // 900px and up, the menu button below it.
     viewport: { width: 1280, height: 900 },
