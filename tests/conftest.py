@@ -170,6 +170,15 @@ def fresh_rate_limits():
 
 
 @pytest.fixture(autouse=True)
+def fresh_placements():
+    """No shared placement preview or claim outlives the test that made it."""
+    import importlib
+
+    importlib.import_module("spark_pulse.tools.deploy_dispatch").forget_placements()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def fresh_oidc_discovery():
     """No provider's discovery document outlives the test that fetched it.
 

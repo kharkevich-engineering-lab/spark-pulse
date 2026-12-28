@@ -30,6 +30,9 @@ import { isSchedulable } from "@/lib/nodeRole";
 import MemoryBar from "@/components/MemoryBar";
 import PreflightPanel from "@/components/PreflightPanel";
 
+/** How long a changed field waits before the node choice is asked again. */
+export const PLACEMENT_DEBOUNCE_MS = 500;
+
 export interface DeployOptionsValue {
   engine?: string;
   model?: string;
@@ -61,6 +64,12 @@ export interface DeployOptionsValue {
 export function requestNodes(value: DeployOptionsValue): string[] | undefined {
   const named = value.nodeMode === "manual" ? value.nodes : value.placed;
   return named?.length ? named : undefined;
+}
+
+/** True when `requestNodes` is only what Automatic showed, so the server
+ *  chooses again at create. A node the operator ticked is never marked. */
+export function requestAutomatic(value: DeployOptionsValue): true | undefined {
+  return value.nodeMode !== "manual" && requestNodes(value) ? true : undefined;
 }
 
 /** The parallelism shape the form can express. `dp` is deliberately absent:
@@ -744,6 +753,9 @@ export default function DeployOptions({
   const placementSeq = useRef(0);
   const latest = useRef(value);
   latest.current = value;
+  // Under Automatic a shape that needs several nodes asks for them explicitly:
+  // the control plane never spreads a run the form did not ask to spread.
+  const spread = !manual && worldSize > 1 ? worldSize : undefined;
   const placementKey = JSON.stringify({
     recipe: recipe.id,
     engine: value.engine,
@@ -752,9 +764,14 @@ export default function DeployOptions({
     params: deployParams(recipe, value),
     on: open && pickable,
     nodes,
+    spread,
   });
+  const askedOnce = useRef(false);
   useEffect(() => {
-    if (!open || !pickable) return;
+    if (!open || !pickable) {
+      askedOnce.current = false;
+      return;
+    }
     const seq = ++placementSeq.current;
     setPlacementBusy(true);
     setPlacementError(null);
@@ -762,28 +779,36 @@ export default function DeployOptions({
       const now = latest.current;
       if (JSON.stringify(now.placed) !== JSON.stringify(placed)) onChange({ ...now, placed });
     };
-    fetchPlacement({
-      recipe_id: recipe.id,
-      engine: value.engine || undefined,
-      model: value.model || undefined,
-      extra_args: value.extra_args ?? [],
-      params: deployParams(recipe, value),
-    })
-      .then((result) => {
-        if (seq !== placementSeq.current) return;
-        const found = result.automatic ? result : null;
-        setPlacement(found);
-        settle(found?.nodes);
+    // The first ask goes at once; what follows waits for typing to stop, so a
+    // field edited key by key asks once.
+    const wait = askedOnce.current ? PLACEMENT_DEBOUNCE_MS : 0;
+    askedOnce.current = true;
+    const timer = setTimeout(() => {
+      fetchPlacement({
+        recipe_id: recipe.id,
+        engine: value.engine || undefined,
+        model: value.model || undefined,
+        extra_args: value.extra_args ?? [],
+        params: deployParams(recipe, value),
+        spread,
       })
-      .catch((e) => {
-        if (seq !== placementSeq.current) return;
-        setPlacement(null);
-        setPlacementError(e instanceof Error ? e.message : t("deployOptions.autoFailed"));
-        settle(undefined);
-      })
-      .finally(() => {
-        if (seq === placementSeq.current) setPlacementBusy(false);
-      });
+        .then((result) => {
+          if (seq !== placementSeq.current) return;
+          const found = result.automatic ? result : null;
+          setPlacement(found);
+          settle(found?.nodes);
+        })
+        .catch((e) => {
+          if (seq !== placementSeq.current) return;
+          setPlacement(null);
+          setPlacementError(e instanceof Error ? e.message : t("deployOptions.autoFailed"));
+          settle(undefined);
+        })
+        .finally(() => {
+          if (seq === placementSeq.current) setPlacementBusy(false);
+        });
+    }, wait);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- asked again when what it depends on changes
   }, [placementKey]);
 
@@ -1066,14 +1091,17 @@ export default function DeployOptions({
           )}
 
           {pickable && (
-            <div data-testid="deploy-node-selector" className="space-y-2">
-              <span className="text-[13px] font-medium">{t("deployOptions.nodes")}</span>
+            <fieldset
+              data-testid="deploy-node-selector"
+              className="space-y-2 min-w-0 border-0 p-0 m-0"
+              role={oneNodeRecipe ? "radiogroup" : undefined}
+            >
+              <legend className="text-[13px] font-medium p-0 mb-2">{t("deployOptions.nodes")}</legend>
               {/* A node is a name and an address, which together are wider
                   than a phone: each row wraps rather than clipping. */}
               <div
                 className="flex flex-col gap-2 p-2 rounded-sm bg-surface border border-line"
                 data-testid="deploy-nodes"
-                role={oneNodeRecipe ? "radiogroup" : "group"}
               >
                 <label className="flex items-start gap-2 text-[14px]" data-testid="deploy-node-auto">
                   <input
@@ -1082,12 +1110,16 @@ export default function DeployOptions({
                     className="shrink-0 mt-1"
                     checked={!manual}
                     onChange={chooseAuto}
+                    aria-describedby="deploy-node-auto-line"
                   />
                   <span className="flex flex-col min-w-0">
                     <span>{t("deployOptions.nodeAuto")}</span>
                     <span
                       className={`text-[13px] break-words ${placementError ? "text-warn" : "text-muted"}`}
                       data-testid="deploy-node-auto-line"
+                      id="deploy-node-auto-line"
+                      role="status"
+                      aria-live="polite"
                     >
                       {placementError
                         ? t("deployOptions.autoRefused", { reason: placementError })
@@ -1153,7 +1185,7 @@ export default function DeployOptions({
               <p className="text-[13px] text-muted" data-testid="deploy-world-size">
                 {plural("deployOptions.worldSize", worldSize, { last: worldSize - 1 })}
               </p>
-            </div>
+            </fieldset>
           )}
 
           {hiddenNodes.length > 0 && (

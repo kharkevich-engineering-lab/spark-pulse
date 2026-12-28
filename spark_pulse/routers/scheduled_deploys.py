@@ -161,6 +161,7 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
             nodes=req.get("nodes") or None,
             allow_missing_model=True,
             skip_memory_fit=skip_memory_fit,
+            automatic=bool(req.get("automatic", False)),
         )
     except NativeRuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

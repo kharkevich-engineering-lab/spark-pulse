@@ -1018,7 +1018,9 @@ class NodeOperations:
         command = self.hub.new_command(diagnose=request)
         return await self._call(command, "diagnosis", timeout=timeout)
 
-    async def check_node(self, request: pb.CheckNode) -> pb.NodeChecks:
+    async def check_node(
+        self, request: pb.CheckNode, timeout: float | None = None
+    ) -> pb.NodeChecks:
         """The node-local checks, read and judged by the agent (#364, #365).
 
         The pre-flight and the runtime checks ask this instead of sending shell:
@@ -1027,7 +1029,7 @@ class NodeOperations:
         "command carries no op", which the caller reads as "update the agent".
         """
         command = self.hub.new_command(check_node=request)
-        return await self._call(command, "node_checks")
+        return await self._call(command, "node_checks", timeout=timeout)
 
     async def terminate_process(
         self, pid: int, force: bool = False

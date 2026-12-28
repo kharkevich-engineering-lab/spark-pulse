@@ -9,7 +9,7 @@ pre-flight said of each node comes in as :class:`Candidate`.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 
@@ -35,6 +35,12 @@ def default_placement(schedulable: list[Any], count: int = 1) -> list[Any]:
 #: How much more room another node must have before it beats one that already
 #: holds the model and the image. Under this a transfer saved is worth more.
 CLEAR_ROOM_BYTES = 16 * 1024**3
+
+#: Room is compared in whole steps of this size. Two idle nodes differ by some
+#: megabytes that change between reads; compared exactly, the tie-break below
+#: (the control node, then the lowest id) would almost never apply and the
+#: answer would flip. Nearly equal is equal.
+ROOM_STEP_BYTES = 4 * 1024**3
 
 
 @dataclass
@@ -66,18 +72,30 @@ class Candidate:
     why_not: str = ""
     #: The other runs on the node, by name, for the picker.
     holders: list[str] = field(default_factory=list)
+    #: What this run claims on the node, so a claim made since can be taken off.
+    claim_bytes: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
-def _rank_key(c: Candidate, best_left: int | None) -> tuple:
-    """Smaller sorts first. The rule, in one place."""
-    left = c.left_bytes if c.left_bytes is not None else -1
+def _step(value: int | None) -> int:
+    """Room in whole steps. Unknown sorts below every known figure."""
+    return -1 if value is None else max(0, value) // ROOM_STEP_BYTES
+
+
+def _rank_key(c: Candidate, best_step: int | None, prefer: frozenset[str]) -> tuple:
+    """Smaller sorts first. The rule, in one place, a total order."""
+    step = _step(c.left_bytes)
+    # A node the operator was just shown keeps the lead while it is within one
+    # step of the best, so a read that moves a few hundred MB across a step's
+    # edge does not move the run.
+    if best_step is not None and c.id in prefer and step >= best_step - 1:
+        step = max(step, best_step)
     near_best = (
-        best_left is None
+        best_step is None
         or c.left_bytes is None
-        or c.left_bytes >= best_left - CLEAR_ROOM_BYTES
+        or step >= best_step - CLEAR_ROOM_BYTES // ROOM_STEP_BYTES
     )
     return (
         0 if c.readable and c.fits else 1 if c.readable else 2,
@@ -85,23 +103,31 @@ def _rank_key(c: Candidate, best_left: int | None) -> tuple:
         1 if c.broken_memory else 0,
         # Holding the model and image wins unless another has clearly more room.
         0 if (c.ready and near_best) else 1,
-        -left,
+        -step,
         0 if c.is_control else 1,
         c.id,
     )
 
 
-def rank(candidates: list[Candidate]) -> list[Candidate]:
+def rank(
+    candidates: list[Candidate], prefer: tuple[str, ...] | list[str] = ()
+) -> list[Candidate]:
     """The candidates best first: fits, then has-it unless clearly less room,
-    then most memory left, then the control node, then the lowest id."""
-    fitting = [c.left_bytes for c in candidates if c.readable and c.fits]
-    known = [v for v in fitting if v is not None]
-    best_left = max(known) if known else None
-    return sorted(candidates, key=lambda c: _rank_key(c, best_left))
+    then most room in whole steps, then the control node, then the lowest id.
+    ``prefer`` names the node already shown, which keeps the lead within a step."""
+    known = [
+        _step(c.left_bytes)
+        for c in candidates
+        if c.readable and c.fits and c.left_bytes is not None
+    ]
+    best_step = max(known) if known else None
+    keep = frozenset(prefer)
+    return sorted(candidates, key=lambda c: _rank_key(c, best_step, keep))
 
 
 def _gb(value: int) -> str:
-    return f"{value / 1024**3:.0f} GiB"
+    """The unit the form shows: ``formatSize``'s one-decimal GB."""
+    return f"{value / 1024**3:.1f} GB"
 
 
 def reason_for(chosen: Candidate, ranked: list[Candidate]) -> str:
@@ -136,26 +162,33 @@ def refusal_for(ranked: list[Candidate]) -> str:
     lines = []
     for c in ranked:
         figure = (
-            f"{_gb(c.left_bytes)} left"
-            if c.left_bytes is not None
-            else "memory unknown"
+            "could not be read"
+            if not c.readable
+            else (
+                f"{_gb(c.left_bytes)} left"
+                if c.left_bytes is not None
+                else "memory unknown"
+            )
         )
         lines.append(f"{c.label} ({figure}{': ' + c.why_not if c.why_not else ''})")
     return "no node has room: " + "; ".join(lines)
 
 
 def choose(
-    candidates: list[Candidate], needed: int = 1
+    candidates: list[Candidate],
+    needed: int = 1,
+    prefer: tuple[str, ...] | list[str] = (),
 ) -> tuple[list[Candidate], list[str]]:
     """The ``needed`` nodes to use, and the warnings.
 
     Raises ``ValueError`` with each node's figure when memory leaves fewer
-    than ``needed`` nodes. A node blocked for another reason (a mod, a port)
-    is still returned when nothing fits, so the pre-flight reports it in its
-    own words. A node that could not be read is used only when no readable
-    one fits, and says so.
+    than ``needed`` nodes, and an unreadable one is named as such: a node
+    nobody could ask is never the way out of a refusal. A node blocked for
+    another reason (a mod, a port) is still returned when nothing fits, so the
+    pre-flight reports it in its own words. When no node at all could be read,
+    the first by the rule is used, with a warning.
     """
-    ranked = rank(candidates)
+    ranked = rank(candidates, prefer)
     good = [c for c in ranked if c.readable and c.fits]
     warnings: list[str] = []
     picked = good[:needed]
@@ -163,16 +196,36 @@ def choose(
         blocked = [c for c in ranked if c.readable and not c.fits and c.memory_ok]
         picked = picked + blocked[: needed - len(picked)]
     if len(picked) < needed:
-        unread = [c for c in ranked if not c.readable]
-        take = unread[: needed - len(picked)]
+        if any(c.readable for c in ranked):
+            raise ValueError(refusal_for(ranked))
+        take = [c for c in ranked if not c.readable][: needed - len(picked)]
         if len(picked) + len(take) < needed:
             raise ValueError(refusal_for(ranked))
         for c in take:
             warnings.append(
                 f"{c.label} could not be read ({c.why_not or 'no answer'}); "
-                "it is used because no node that could be read has room"
+                "it is used because no node could be read"
             )
         picked = picked + take
     # The control node leads when it is among them: rank 0 sits on it.
     picked.sort(key=lambda c: (0 if c.is_control else 1, c.id))
     return picked, warnings
+
+
+def without_claims(
+    candidates: list[Candidate], claimed: dict[str, int]
+) -> list[Candidate]:
+    """The candidates as they would read with ``claimed`` bytes (by node id)
+    taken from each node since they were read. Pure; a node whose room goes
+    below nothing no longer fits."""
+    out = []
+    for c in candidates:
+        taken = claimed.get(c.id, 0)
+        if not taken or c.left_bytes is None:
+            out.append(c)
+            continue
+        left = c.left_bytes - taken
+        out.append(
+            replace(c, left_bytes=left, fits=c.fits and left >= 0) if c.readable else c
+        )
+    return out

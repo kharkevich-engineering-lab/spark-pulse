@@ -536,7 +536,7 @@ class NodeService(Protocol):
         """The doctor's node-local reads, taken by the node's agent."""
         ...
 
-    def check_node(self, request: Any) -> Any:
+    def check_node(self, request: Any, timeout: float | None = None) -> Any:
         """The node-local checks, read and judged by the node's agent."""
         ...
 

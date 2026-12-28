@@ -1665,7 +1665,7 @@ class MockDockerService(DockerService):
         # and the health sweep show what a machine of that hardware reports.
         return node_diagnosis.answer_for_address(request, self.address)
 
-    def check_node(self, request: Any) -> Any:
+    def check_node(self, request: Any, timeout: float | None = None) -> Any:
         """The node-local checks of a simulated node, judged as its agent would.
 
         The simulated host is the node's profile (a Spark unless a test chose

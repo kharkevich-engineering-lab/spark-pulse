@@ -1295,6 +1295,11 @@ export interface DeployPlanRequest {
   allow_missing_model?: boolean;
   /** Start although the weights alone are more than a node has. */
   skip_memory_fit?: boolean;
+  /** `nodes` is only what the form showed under Automatic: the server decides
+   *  again at create, and a node the operator ticked is never sent this way. */
+  automatic?: boolean;
+  /** The form's explicit ask for this many nodes, because its shape needs them. */
+  spread?: number;
 }
 
 /** One node as the pre-flight sees a run on it (`node_choice.Candidate`). */

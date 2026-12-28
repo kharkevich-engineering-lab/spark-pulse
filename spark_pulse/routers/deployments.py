@@ -78,6 +78,10 @@ class PlanRequest(BaseModel):
     nodes: list[str] = Field(default_factory=list)
     allow_missing_model: bool = True
     skip_memory_fit: bool = False
+    #: The nodes are only what the form showed under Automatic.
+    automatic: bool = False
+    #: The form's explicit ask for this many nodes, because its shape needs them.
+    spread: int = 1
 
 
 @router.get("")
@@ -104,6 +108,7 @@ def plan_deployment(req: PlanRequest):
             nodes=req.nodes or None,
             allow_missing_model=req.allow_missing_model,
             skip_memory_fit=req.skip_memory_fit,
+            cached=True,
         )
     except NativeRuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -128,6 +133,9 @@ def placement_for(req: PlanRequest):
             extra_args=req.extra_args,
             nodes=req.nodes or None,
             skip_memory_fit=req.skip_memory_fit,
+            automatic=req.automatic,
+            spread=req.spread,
+            cached=True,
         )
     except NativeRuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -176,14 +184,41 @@ def create_deployment(req: dict):
     """Start a run: pre-flight first, then the run is recorded and the nodes converge on it.
 
     A request that names no node is placed on the node the placement rule
-    picks (the one with room), and the answer says which and why. The node is
+    picks (the one with room), and the answer says which and why. With
+    ``automatic: true`` the nodes are only what a form showed: the choice is
+    made again here, and the run goes where the rule says now. The node is
     chosen once, here, and the pre-flight and the create both take it.
     """
-    with tools.deploy_dispatch.placing():
-        return _create(req)
+    try:
+        placement = _resolve(req)
+    except MemoryFitError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"message": str(exc), "memory_fit": {"reason": exc.reason}},
+        ) from exc
+    except NativeRuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with tools.deploy_dispatch.claimed(placement) as placement:
+        return _create(req, placement)
 
 
-def _create(req: dict):
+def _resolve(req: dict) -> dict[str, Any] | None:
+    if tools.recipes.get_recipe(req.get("recipe_id", "")) is None:
+        return None
+    return tools.deploy_dispatch.resolve_placement(
+        req.get("recipe_id", ""),
+        engine=req.get("engine"),
+        variant=req.get("variant"),
+        model=req.get("model"),
+        params=req.get("params") or {},
+        extra_args=req.get("extra_args") or [],
+        nodes=req.get("nodes") or None,
+        skip_memory_fit=bool(req.get("skip_memory_fit", False)),
+        automatic=bool(req.get("automatic", False)),
+    )
+
+
+def _create(req: dict, placement: dict[str, Any] | None):
     recipe_id = req.get("recipe_id", "")
     name = req.get("name", recipe_id)
 
@@ -199,24 +234,6 @@ def _create(req: dict):
     # reason — otherwise it would check a port the deploy is not going to use.
     raw_params = req.get("params") or {}
 
-    try:
-        placement = tools.deploy_dispatch.resolve_placement(
-            recipe_id,
-            engine=req.get("engine"),
-            variant=req.get("variant"),
-            model=req.get("model"),
-            params=raw_params,
-            extra_args=req.get("extra_args") or [],
-            nodes=req.get("nodes") or None,
-            skip_memory_fit=bool(req.get("skip_memory_fit", False)),
-        )
-    except MemoryFitError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail={"message": str(exc), "memory_fit": {"reason": exc.reason}},
-        ) from exc
-    except NativeRuntimeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if placement is not None:
         req = {**req, "nodes": placement["nodes"]}
 

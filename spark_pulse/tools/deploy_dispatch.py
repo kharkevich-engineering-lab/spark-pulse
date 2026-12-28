@@ -12,9 +12,12 @@ choice about where to send it.
 
 from __future__ import annotations
 
+import copy
 import threading
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+import time
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 from spark_pulse import tools
 from spark_pulse.config import config
@@ -75,15 +78,118 @@ def list_deployments() -> list[dict[str, Any]]:
     )
 
 
-#: Held from the moment an unnamed run's node is chosen until its record is
-#: written, so two creates at the same moment each see the other's claim on
-#: the memory instead of both choosing the node that had room.
-_placing = threading.RLock()
+#: How long one node may take to be read for an automatic choice. A node that
+#: has not answered by then is unreadable for this choice, and the work asked
+#: of its agent ends with the deadline.
+CANDIDATE_DEADLINE_SECONDS = 20.0
+
+#: A preview's answer is shared with the next identical ask for this long, so a
+#: form asking on every keystroke costs one read. A create never takes it.
+REUSE_SECONDS = 3.0
+
+#: How long a finished claim is remembered: the run's record is in what the
+#: next read sees long before this.
+CLAIM_KEEP_SECONDS = 120.0
+
+#: Held only while a choice is checked against the claims made since it was
+#: read, and the claim is written: never across a call to a node.
+_placing = threading.Lock()
+
+#: The memory automatic creates have claimed on a node and not yet written to
+#: a record the next read would see: ``{node_id, bytes, added_at, done_at}``.
+_claims: list[dict[str, Any]] = []
+
+_shared: dict[Any, tuple[float, Future]] = {}
+_shared_lock = threading.Lock()
 
 
-def placing() -> threading.RLock:
-    """The lock a caller holds across resolve, pre-flight and create."""
-    return _placing
+def forget_placements() -> None:
+    """Drop the shared previews and the claims: after a create, whose run the
+    next read must see, and between tests."""
+    with _shared_lock:
+        _shared.clear()
+    with _placing:
+        _claims.clear()
+
+
+def _prune_claims(now: float) -> None:
+    _claims[:] = [
+        c
+        for c in _claims
+        if c["done_at"] is None or now - c["done_at"] < CLAIM_KEEP_SECONDS
+    ]
+
+
+def _recheck(placement: dict[str, Any]) -> dict[str, Any]:
+    """The choice, checked against the claims made since it was read.
+
+    Data only: the figures the choice was made on, less what automatic creates
+    have claimed on a node since (those still starting, and those that finished
+    after the read began). Chosen again when the answer no longer fits; kept
+    when nothing fits any more, since the create's own memory gate judges that
+    with fresh readings.
+    """
+    now = time.time()
+    _prune_claims(now)
+    since = float(placement.get("resolved_at") or 0)
+    taken: dict[str, int] = {}
+    for claim in _claims:
+        if claim["done_at"] is None or claim["done_at"] >= since:
+            taken[claim["node_id"]] = taken.get(claim["node_id"], 0) + claim["bytes"]
+    if not taken:
+        return placement
+    candidates = [node_choice.Candidate(**c) for c in placement["candidates"]]
+    adjusted = node_choice.without_claims(candidates, taken)
+    prefer = [c.id for c in candidates if c.address in placement["nodes"]]
+    try:
+        picked, warnings = node_choice.choose(adjusted, 1, prefer)
+    except ValueError:
+        return placement
+    if [c.address for c in picked] == placement["nodes"]:
+        return placement
+    ranked = node_choice.rank(adjusted, prefer)
+    again = dict(placement)
+    again.update(
+        nodes=[c.address for c in picked],
+        labels=[c.label for c in picked],
+        reason=node_choice.reason_for(picked[0], ranked)
+        + "; chosen again at create, because another run was just placed",
+        warnings=warnings,
+        candidates=[c.to_dict() for c in ranked],
+    )
+    return again
+
+
+@contextmanager
+def claimed(placement: dict[str, Any] | None) -> Iterator[dict[str, Any] | None]:
+    """Hold a node's share of memory while a run is created on it.
+
+    Under one short lock the choice is checked against the claims made since it
+    was read (:func:`_recheck`) and this run's claim is written; the lock is
+    released before the pre-flight and the create call any node. A second
+    create therefore sees this one's claim, and a named create, which claims
+    nothing, never waits for an automatic one.
+    """
+    if placement is None or not placement.get("automatic") or placement.get("spread"):
+        yield placement
+        return
+    with _placing:
+        placement = _recheck(placement)
+        chosen = next(
+            (c for c in placement["candidates"] if c["address"] in placement["nodes"]),
+            None,
+        )
+        entry = {
+            "node_id": (chosen or {}).get("id", ""),
+            "bytes": int((chosen or {}).get("claim_bytes") or 0),
+            "added_at": time.time(),
+            "done_at": None,
+        }
+        _claims.append(entry)
+    try:
+        yield placement
+    finally:
+        entry["done_at"] = time.time()
 
 
 def _control_record() -> Any | None:
@@ -126,7 +232,9 @@ def normalize_nodes(nodes: list[str] | None) -> list[str] | None:
     return named
 
 
-def _candidate_for(record: Any, ask: dict[str, Any]) -> node_choice.Candidate | None:
+def _candidate_for(
+    record: Any, ask: dict[str, Any], deadline: float | None = None
+) -> node_choice.Candidate | None:
     """One node as the pre-flight sees this run on it; ``None`` when the
     recipe cannot run there at all (a platform, an engine, a constraint)."""
     is_control = bool(record.is_control_plane)
@@ -147,7 +255,7 @@ def _candidate_for(record: Any, ask: dict[str, Any]) -> node_choice.Candidate | 
     except NativeRuntimeError:
         return None
     try:
-        report = tools.preflight.run(plan=plan)
+        report = tools.preflight.run(plan=plan, deadline=deadline)
     except Exception as exc:  # noqa: BLE001 - a node that cannot be asked
         candidate.readable = False
         candidate.why_not = str(exc)[:200] or type(exc).__name__
@@ -159,6 +267,7 @@ def _candidate_for(record: Any, ask: dict[str, Any]) -> node_choice.Candidate | 
     candidate.holders = [
         str(h.get("name") or h.get("id")) for h in entry.get("holders") or []
     ]
+    candidate.claim_bytes = int(claim or 0)
     if left is not None:
         candidate.left_bytes = int(left) - int(claim or 0)
     for check in report.get("checks") or []:
@@ -186,17 +295,6 @@ def _candidate_for(record: Any, ask: dict[str, Any]) -> node_choice.Candidate | 
     return candidate
 
 
-def _asked_for(params: dict[str, Any] | None) -> int:
-    """The nodes the caller's own parallelism occupies: one GPU per node."""
-    asked = 1
-    for key in ("tensor_parallel", "pipeline_parallel"):
-        try:
-            asked *= max(1, int((params or {}).get(key) or 1))
-        except (TypeError, ValueError):
-            pass
-    return asked
-
-
 def resolve_placement(
     recipe_id: str,
     *,
@@ -207,21 +305,123 @@ def resolve_placement(
     extra_args: list[str] | None = None,
     nodes: list[str] | None = None,
     skip_memory_fit: bool = False,
+    automatic: bool = False,
+    spread: int = 1,
+    cached: bool = False,
 ) -> dict[str, Any] | None:
     """Where a run that names no node goes, by the one rule in :mod:`node_choice`.
 
     ``None`` when the caller named nodes, or only one node could take the run
-    (a one-machine install is unchanged). Otherwise the answer: the nodes to
+    (a one-machine install is unchanged), or the recipe needs several nodes: a
+    caller that names none gets today's behaviour there (this machine, or the
+    constraints' refusal), never a spread. Otherwise the answer: the nodes to
     send (a lone control node as the control node's own address, which the
     planner reads as the unnamed solo run), the reason in one line, any
     warning, and every candidate's figures. Raises :class:`NativeRuntimeError`
     when it fits nowhere, with each node's figure.
 
-    A recipe that spans several nodes takes the control node and then the
-    lowest ids, as before: the pre-flight judges the set at create.
+    ``automatic`` says the nodes in ``nodes`` are only what a form showed: the
+    choice is made again, and a node that differs from the one shown goes in
+    the reason. ``spread`` above one is the form asking, explicitly, for that
+    many nodes (the control node first, then the lowest ids) because the shape
+    it shows needs them. ``cached`` shares one read among identical asks a few
+    seconds apart; a create never sets it.
     """
-    if nodes:
+    if nodes and not automatic:
         return None
+    shown = [str(n) for n in (nodes or [])] if automatic else []
+    if len(shown) > 1:
+        return None
+    ask_key = None
+    if cached and not shown:
+        ask_key = _key(recipe_id, engine, variant, model, params, extra_args, spread)
+        ask_key = (ask_key, bool(skip_memory_fit))
+        return copy.deepcopy(
+            _share(
+                ask_key,
+                lambda: _resolve(
+                    recipe_id,
+                    engine,
+                    variant,
+                    model,
+                    params,
+                    extra_args,
+                    skip_memory_fit,
+                    shown,
+                    spread,
+                ),
+            )
+        )
+    return _resolve(
+        recipe_id,
+        engine,
+        variant,
+        model,
+        params,
+        extra_args,
+        skip_memory_fit,
+        shown,
+        spread,
+    )
+
+
+def _key(*parts: Any) -> str:
+    import json
+
+    return json.dumps(parts, sort_keys=True, default=str)
+
+
+def _share(key: Any, compute: Any) -> Any:
+    """One read per identical ask while one is in flight or a few seconds old."""
+    with _shared_lock:
+        now = time.monotonic()
+        entry = _shared.get(key)
+        if entry is not None and (
+            not entry[1].done() or now - entry[0] < REUSE_SECONDS
+        ):
+            future = entry[1]
+            mine = False
+        else:
+            future = Future()
+            _shared[key] = (now, future)
+            mine = True
+            for stale in [
+                k for k, (t, f) in _shared.items() if f.done() and now - t > 60
+            ]:
+                del _shared[stale]
+    if mine:
+        try:
+            future.set_result(compute())
+        except BaseException as exc:  # noqa: BLE001 - handed to every waiter
+            with _shared_lock:
+                _shared.pop(key, None)
+            future.set_exception(exc)
+    return future.result()
+
+
+def _unread(record: Any, why: str) -> node_choice.Candidate:
+    return node_choice.Candidate(
+        id=record.id,
+        label=record.label,
+        address=record.address,
+        is_control=bool(record.is_control_plane),
+        readable=False,
+        why_not=why,
+    )
+
+
+def _resolve(
+    recipe_id: str,
+    engine: str | None,
+    variant: str | None,
+    model: str | None,
+    params: dict[str, Any] | None,
+    extra_args: list[str] | None,
+    skip_memory_fit: bool,
+    shown: list[str],
+    spread: int,
+) -> dict[str, Any] | None:
+    started = time.time()
     recipe = tools.recipes.get_recipe(recipe_id)
     if recipe is None:
         return None
@@ -238,13 +438,13 @@ def resolve_placement(
         return None
     if len(pool) < 2:
         return None
-    needed = max(recipe_fit.nodes_needed(recipe), _asked_for(params))
     warnings: list[str] = []
-    if needed > 1:
-        ranked = sorted(pool, key=lambda n: (not n.is_control_plane, n.id))[:needed]
-        if len(ranked) < needed:
+    if spread > 1:
+        chosen_nodes = sorted(pool, key=lambda n: (not n.is_control_plane, n.id))[
+            :spread
+        ]
+        if len(chosen_nodes) < spread:
             return None
-        chosen_nodes = ranked
         candidates = [
             node_choice.Candidate(
                 id=n.id, label=n.label, address=n.address, is_control=n.is_control_plane
@@ -252,44 +452,84 @@ def resolve_placement(
             for n in pool
         ]
         reason = (
-            f"{', '.join(n.label for n in chosen_nodes)}: the recipe spans "
-            f"{needed} nodes"
+            f"{', '.join(n.label for n in chosen_nodes)}: the shape spans "
+            f"{spread} nodes"
         )
-    else:
-        ask = {
-            "recipe_id": recipe_id,
-            "engine": engine,
-            "variant": variant,
-            "model": model,
-            "params": params or {},
-            "extra_args": extra_args or [],
-            "allow_missing_model": True,
-            "skip_memory_fit": skip_memory_fit,
+        return {
+            "automatic": True,
+            "spread": True,
+            "nodes": [n.address for n in chosen_nodes],
+            "labels": [n.label for n in chosen_nodes],
+            "reason": reason,
+            "warnings": warnings,
+            "candidates": [c.to_dict() for c in node_choice.rank(candidates)],
+            "resolved_at": started,
         }
-        with ThreadPoolExecutor(max_workers=len(pool)) as workers:
-            found = list(workers.map(lambda r: _candidate_for(r, ask), pool))
-        candidates = [c for c in found if c is not None]
-        if not candidates:
-            # The recipe runs nowhere here: the plain planner says why.
-            _plan_named(nodes=None, **ask)
-            return None
+    if recipe_fit.nodes_needed(recipe) > 1:
+        return None
+    ask = {
+        "recipe_id": recipe_id,
+        "engine": engine,
+        "variant": variant,
+        "model": model,
+        "params": params or {},
+        "extra_args": extra_args or [],
+        "allow_missing_model": True,
+        "skip_memory_fit": skip_memory_fit,
+    }
+    limit = float(CANDIDATE_DEADLINE_SECONDS)
+    deadline = time.monotonic() + limit
+    workers = ThreadPoolExecutor(max_workers=len(pool))
+    futures = {
+        workers.submit(_candidate_for, record, ask, deadline): record for record in pool
+    }
+    done, pending = wait(futures, timeout=limit)
+    # A node still at it is unreadable for this choice; its work ends with the
+    # deadline it was given, and nothing here waits for it.
+    workers.shutdown(wait=False, cancel_futures=True)
+    candidates = []
+    plain_error: Exception | None = None
+    for future, record in futures.items():
+        if future in pending:
+            candidates.append(_unread(record, f"no answer within {limit:g}s"))
+            continue
         try:
-            picked, warnings = node_choice.choose(candidates, 1)
-        except ValueError as exc:
-            # Memory, and the caller may go past it: the same refusal a
-            # single node gives, with every node's figure.
-            raise runtime_errors.MemoryFitError(recipe_id, str(exc)) from exc
-        by_id = {n.id: n for n in pool}
-        chosen_nodes = [by_id[c.id] for c in picked]
-        reason = node_choice.reason_for(picked[0], node_choice.rank(candidates))
+            found = future.result()
+        except NativeRuntimeError as exc:
+            plain_error = plain_error or exc
+            continue
+        except Exception as exc:  # noqa: BLE001 - one node's failure is its own
+            candidates.append(_unread(record, str(exc)[:200] or type(exc).__name__))
+            continue
+        if found is not None:
+            candidates.append(found)
+    if not candidates:
+        # The recipe runs nowhere here: the plain planner says why.
+        _plan_named(nodes=None, **ask)
+        return None
+    by_id = {n.id: n for n in pool}
+    prefer = [n.id for n in pool if n.address in shown]
+    try:
+        picked, warnings = node_choice.choose(candidates, 1, prefer)
+    except ValueError as exc:
+        # Memory, and the caller may go past it: the same refusal a single node
+        # gives, with every node's figure.
+        raise runtime_errors.MemoryFitError(recipe_id, str(exc)) from exc
+    ranked = node_choice.rank(candidates, prefer)
+    chosen_nodes = [by_id[c.id] for c in picked]
+    reason = node_choice.reason_for(picked[0], ranked)
     addresses = [n.address for n in chosen_nodes]
+    if shown and addresses != shown:
+        was = next((n.label for n in pool if n.address in shown), shown[0])
+        reason += f"; the form showed {was}, chosen again at create"
     return {
         "automatic": True,
         "nodes": addresses,
         "labels": [n.label for n in chosen_nodes],
         "reason": reason,
         "warnings": warnings,
-        "candidates": [c.to_dict() for c in node_choice.rank(candidates)],
+        "candidates": [c.to_dict() for c in ranked],
+        "resolved_at": started,
     }
 
 
@@ -315,6 +555,7 @@ def create_deployment(
     allow_missing_model: bool = False,
     skip_memory_fit: bool = False,
     placement: dict[str, Any] | None = None,
+    automatic: bool = False,
 ) -> dict[str, Any]:
     """Start a deployment on the backend that owns the request.
 
@@ -323,41 +564,81 @@ def create_deployment(
     default when it decides what to refuse and how to explain it.
 
     A request that names no node is placed here, once, and the node is on the
-    run's record with the reason. Choosing and recording happen under one
-    lock, so a second create sees the first one's claim.
+    run's record with the reason. A caller that already resolved and claimed
+    (the router, which showed it to the pre-flight) hands the answer in.
     """
-    with _placing:
-        # A caller that already resolved (the router, which showed it to the
-        # pre-flight) hands the answer in; its nodes are in ``nodes``.
-        if placement is None:
-            placement = resolve_placement(
-                recipe_id,
-                engine=engine,
-                variant=variant,
-                model=model,
-                params=params,
-                extra_args=extra_args,
-                nodes=nodes,
-                skip_memory_fit=skip_memory_fit,
-            )
-            if placement is not None:
-                nodes = placement["nodes"]
-        note = _placement_note(placement) if placement is not None else None
-        started = tools.backends.backend_for(params).start(
+    if placement is None:
+        placement = resolve_placement(
             recipe_id,
-            name,
-            params,
-            nodes=normalize_nodes(nodes),
             engine=engine,
             variant=variant,
             model=model,
+            params=params,
             extra_args=extra_args,
-            allow_missing_model=allow_missing_model,
+            nodes=nodes,
             skip_memory_fit=skip_memory_fit,
-            placement=note,
+            automatic=automatic,
         )
-        if isinstance(started, dict):
-            started = {k: v for k, v in started.items() if k != "resume"}
+        with claimed(placement) as placement:
+            return _start(
+                recipe_id,
+                name,
+                params,
+                placement["nodes"] if placement is not None else nodes,
+                engine,
+                variant,
+                model,
+                extra_args,
+                allow_missing_model,
+                skip_memory_fit,
+                placement,
+            )
+    return _start(
+        recipe_id,
+        name,
+        params,
+        nodes,
+        engine,
+        variant,
+        model,
+        extra_args,
+        allow_missing_model,
+        skip_memory_fit,
+        placement,
+    )
+
+
+def _start(
+    recipe_id: str,
+    name: str,
+    params: dict[str, Any],
+    nodes: list[str] | None,
+    engine: str | None,
+    variant: str | None,
+    model: str | None,
+    extra_args: list[str] | None,
+    allow_missing_model: bool,
+    skip_memory_fit: bool,
+    placement: dict[str, Any] | None,
+) -> dict[str, Any]:
+    with _shared_lock:
+        _shared.clear()
+    note = _placement_note(placement) if placement is not None else None
+    started = tools.backends.backend_for(params).start(
+        recipe_id,
+        name,
+        params,
+        nodes=normalize_nodes(nodes),
+        engine=engine,
+        variant=variant,
+        model=model,
+        extra_args=extra_args,
+        allow_missing_model=allow_missing_model,
+        skip_memory_fit=skip_memory_fit,
+        placement=note,
+    )
+    if isinstance(started, dict):
+        started = {k: v for k, v in started.items() if k != "resume"}
     return started
 
 
@@ -402,6 +683,8 @@ def plan_deployment(
     nodes: list[str] | None = None,
     allow_missing_model: bool = True,
     skip_memory_fit: bool = False,
+    automatic: bool = False,
+    cached: bool = False,
 ) -> dict[str, Any]:
     """Dry run: resolve everything a create would, start nothing.
 
@@ -417,6 +700,8 @@ def plan_deployment(
         extra_args=extra_args,
         nodes=nodes,
         skip_memory_fit=skip_memory_fit,
+        automatic=automatic,
+        cached=cached,
     )
     plan = _plan_named(
         recipe_id,

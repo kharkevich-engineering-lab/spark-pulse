@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -70,12 +71,29 @@ class TestThePreview:
 
 
 class TestAClusterRun:
-    def test_a_shape_that_spans_two_nodes_takes_the_control_node_then_the_peer(
-        self, client
-    ):
-        placement = _plan(client, params={"tensor_parallel": 2}).json()["placement"]
+    def test_an_unnamed_shape_of_two_is_not_spread_for_an_api_caller(self, client):
+        # One GPU per node is not assumed: tp=2 may be a machine with two.
+        body = _plan(client, params={"tensor_parallel": 2}).json()
+        assert body.get("placement") is None
+
+    def test_the_form_asks_for_several_nodes_explicitly(self, client):
+        placement = client.post(
+            "/api/deployments/placement",
+            json={"recipe_id": RECIPE, "params": {"tensor_parallel": 2}, "spread": 2},
+        ).json()
         assert placement["labels"] == ["spark-01", "spark-02"]
         assert placement["nodes"][0] == _address("spark-01")
+        assert placement["spread"] is True
+
+    def test_several_nodes_shown_by_the_form_are_used_as_sent(self, client):
+        nodes = [_address("spark-01"), _address("spark-02")]
+        response = _create(
+            client, "wide", nodes=nodes, automatic=True, params={"tensor_parallel": 2}
+        )
+        assert response.status_code == 200, response.text
+        created = response.json()
+        assert created.get("placement") is None
+        assert created["nodes"] == nodes
 
 
 class TestTheCreate:
@@ -154,3 +172,118 @@ class TestAMemoryTheDriverCannotUse:
         assert "spark-01 skipped" in placement["reason"]
         broken = {c["label"]: c["broken_memory"] for c in placement["candidates"]}
         assert broken == {"spark-01": True, "spark-02": False}
+
+
+def _real_dispatch():
+    import importlib
+
+    return importlib.import_module("spark_pulse.tools.deploy_dispatch")
+
+
+class TestANodeThatDoesNotAnswer:
+    @pytest.fixture
+    def hang(self, monkeypatch):
+        """The pre-flight of the peer waits until released."""
+        from spark_pulse.mock import preflight as mock_preflight
+
+        release = threading.Event()
+        peer = _address("spark-02")
+        real = mock_preflight.run
+
+        def run(*args, **kwargs):
+            plan = kwargs.get("plan") or {}
+            if peer in (plan.get("nodes") or []):
+                release.wait(10)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(mock_preflight, "run", run)
+        monkeypatch.setattr(_real_dispatch(), "CANDIDATE_DEADLINE_SECONDS", 0.4)
+        yield release
+        release.set()
+
+    def test_it_is_unreadable_after_the_deadline_and_the_choice_is_made_without_it(
+        self, client, hang
+    ):
+        started = time.monotonic()
+        placement = _plan(client).json()["placement"]
+        assert time.monotonic() - started < 5
+        assert placement["labels"] == ["spark-01"]
+        peer = next(c for c in placement["candidates"] if c["label"] == "spark-02")
+        assert peer["readable"] is False
+        assert "no answer within" in peer["why_not"]
+
+    def test_a_named_create_does_not_wait_for_a_slow_automatic_one(
+        self, client, hang, monkeypatch
+    ):
+        monkeypatch.setattr(_real_dispatch(), "CANDIDATE_DEADLINE_SECONDS", 6.0)
+        slow: list = []
+        thread = threading.Thread(
+            target=lambda: slow.append(_create(client, "auto").status_code)
+        )
+        thread.start()
+        time.sleep(0.5)
+        started = time.monotonic()
+        named = _create(client, "named", nodes=[_address("spark-01")])
+        assert named.status_code == 200
+        assert time.monotonic() - started < 3
+        assert thread.is_alive(), "the automatic create is still waiting"
+        hang.set()
+        thread.join(15)
+
+
+class TestWhatIsShownAndWhatIsDecided:
+    def test_automatic_with_a_node_shown_is_decided_again_and_says_so(self, client):
+        shown = [_address("spark-02")]
+        created = _create(client, "auto", nodes=shown, automatic=True).json()
+        assert created["placement"]["nodes"] == ["spark-01"]
+        reason = created["placement"]["reason"]
+        assert "the form showed spark-02, chosen again at create" in reason
+
+    def test_automatic_keeps_the_node_shown_when_it_is_still_the_answer(self, client):
+        shown = [_address("spark-01")]
+        created = _create(client, "auto", nodes=shown, automatic=True).json()
+        assert created["placement"]["nodes"] == ["spark-01"]
+        assert "chosen again" not in created["placement"]["reason"]
+
+    def test_a_node_the_operator_ticked_is_never_changed(self, client):
+        peer = [_address("spark-02")]
+        created = _create(client, "manual", nodes=peer).json()
+        assert created["nodes"] == peer
+        assert created.get("placement") is None
+
+    def test_a_second_create_is_moved_by_the_first_ones_claim(self):
+        dispatch = _real_dispatch()
+        first = dispatch.resolve_placement(RECIPE)
+        second = dispatch.resolve_placement(RECIPE)
+        assert first["nodes"] == second["nodes"]
+        with dispatch.claimed(first) as one:
+            with dispatch.claimed(second) as two:
+                assert one["nodes"] != two["nodes"]
+                assert "chosen again at create" in two["reason"]
+
+    def test_the_lock_is_not_held_while_a_run_is_created(self):
+        dispatch = _real_dispatch()
+        placement = dispatch.resolve_placement(RECIPE)
+        with dispatch.claimed(placement):
+            assert dispatch._placing.acquire(blocking=False)
+            dispatch._placing.release()
+
+
+class TestOneReadForManyAsks:
+    def test_identical_asks_a_moment_apart_share_one_read_and_a_create_takes_none(
+        self, monkeypatch
+    ):
+        dispatch = _real_dispatch()
+        reads = []
+        real = dispatch._candidate_for
+
+        def counted(record, ask, deadline=None):
+            reads.append(record.label)
+            return real(record, ask, deadline)
+
+        monkeypatch.setattr(dispatch, "_candidate_for", counted)
+        for _ in range(3):
+            dispatch.resolve_placement(RECIPE, cached=True)
+        assert len(reads) == 2  # one per node, once
+        dispatch.resolve_placement(RECIPE)  # a create's read is its own
+        assert len(reads) == 4

@@ -852,7 +852,7 @@
     "occupancyTooMany": "{flags} ne tient pas sur {nodes} : il en faut {needed}. Ce matériel a un GPU par nœud, donc baissez le parallélisme ou déployez sur {needs}.",
     "occupancyTooFew": "{flags} n'occupe que {needed} des {nodes} sélectionnés. Un GPU par nœud signifie que la taille du monde est le nombre de nœuds : les {spare} en trop rejoindraient le rendez-vous sans rien à porter, et vLLM refuse un --nnodes qui ne le divise pas exactement, donc tout échouerait sur chaque rang au lieu de servir sur une partie. Déployez sur {needs}, ou montez le parallélisme jusqu'à ce que tp*pp vaille {count}.",
     "worldSize": {
-      "one": "{count} nœud, rangs 0-{last}",
+      "one": "{count} nœud",
       "other": "{count} nœuds, rangs 0-{last}"
     },
     "environment": "Environnement",

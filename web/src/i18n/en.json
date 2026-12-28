@@ -852,7 +852,7 @@
     "occupancyTooMany": "{flags} does not fit {nodes}: it needs {needed}. This hardware has one GPU per node, so either lower the parallelism or deploy across {needs}.",
     "occupancyTooFew": "{flags} only occupies {needed} of the {nodes} selected. One GPU per node means the world size is the node count, so the extra {spare} would join the rendezvous with nothing to hold, and vLLM refuses a --nnodes that does not divide it exactly, so this would fail on every rank rather than serve on a subset. Deploy on {needs}, or raise the parallelism until tp*pp is {count}.",
     "worldSize": {
-      "one": "{count} node, ranks 0-{last}",
+      "one": "{count} node",
       "other": "{count} nodes, ranks 0-{last}"
     },
     "environment": "Environment",

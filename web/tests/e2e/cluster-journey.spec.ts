@@ -153,7 +153,7 @@ test("enrol, select, preview, deploy, see the ranks, stop", async ({ page, reque
   // ── 2. Choose more than one node, and see the world size ─────────────────
   await openDeployOptions(page, RECIPE_NAME);
   const worldSize = page.getByTestId("deploy-world-size");
-  await expect(worldSize).toHaveText("1 node, ranks 0-0");
+  await expect(worldSize).toHaveText("1 node");
 
   // Automatic is the default and the first row; the control node is a node
   // like the others, ticked or not.
@@ -188,7 +188,7 @@ test("enrol, select, preview, deploy, see the ranks, stop", async ({ page, reque
     .filter({ hasText: PEER })
     .getByRole("checkbox")
     .uncheck();
-  await expect(worldSize).toHaveText("1 node, ranks 0-0");
+  await expect(worldSize).toHaveText("1 node");
   // Including the shape: a form left asking for two nodes' worth of tensor
   // width on one node is a form that will be refused for the opposite reason.
   await expect(page.getByLabel("Tensor parallel")).toHaveValue("1");

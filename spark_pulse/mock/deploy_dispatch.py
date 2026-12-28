@@ -16,7 +16,8 @@ from spark_pulse.tools.deploy_dispatch import (
     list_deployments as list_deployments,
     normalize_nodes as normalize_nodes,
     plan_deployment as plan_deployment,
-    placing as placing,
+    claimed as claimed,
+    forget_placements as forget_placements,
     resolve_placement as resolve_placement,
     stop_deployment as stop_deployment,
 )

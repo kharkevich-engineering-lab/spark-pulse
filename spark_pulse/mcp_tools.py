@@ -56,7 +56,9 @@ NODE_ADDRESSES = _strings(
     "control plane choose: the schedulable node where the run fits, with "
     "the model and image already there unless another has clearly more room, "
     "then the most memory left, the control node on a tie. The answer's "
-    "`placement` says which node and why. Name a node to place it yourself"
+    "`placement` says which node and why. Name a node to place it yourself. "
+    "A recipe that needs several nodes, or a tensor/pipeline parallel size "
+    "above one, is not spread for you: name the nodes"
 )
 TARGET_NODES = _strings("Node addresses (list_nodes' `address`) to act on")
 REVISION = _s("Revision: a branch, tag or commit sha")

@@ -628,6 +628,10 @@ class AgentNodeService:
         """The doctor's node-local reads, taken by the node's own agent."""
         return self._run(self.ops.diagnose(request))
 
-    def check_node(self, request: Any) -> Any:
-        """The node-local checks, judged by the node's own agent."""
-        return self._run(self.ops.check_node(request))
+    def check_node(self, request: Any, timeout: float | None = None) -> Any:
+        """The node-local checks, judged by the node's own agent.
+
+        ``timeout`` bounds the hub's wait for the reply (and so the work), where
+        the caller has a deadline of its own; none takes the default.
+        """
+        return self._run(self.ops.check_node(request, timeout), timeout=timeout)

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import DeployOptions, {
   deployParams,
@@ -17,6 +17,7 @@ import DeployOptions, {
   parseFraction,
   describePlacement,
   parsePort,
+  requestAutomatic,
   requestNodes,
   proposeParallelism,
   recipeParallelism,
@@ -1061,7 +1062,7 @@ describe("DeployOptions node selection", () => {
 
     await user.click(screen.getByLabelText(new RegExp(PEER_NODE.name)));
     await waitFor(() =>
-      expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0"),
+      expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node"),
     );
 
     await user.click(screen.getByLabelText(new RegExp(PEER_NODE_2.name)));
@@ -1129,7 +1130,7 @@ describe("DeployOptions node selection", () => {
     await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
     // This machine counts as a node, so a solo run is one node and no peer is ticked.
     expect(screen.getByLabelText(/spark-02/)).not.toBeChecked();
-    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0");
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node");
   });
 
   it("counts only the peers when there is no control node at all", async () => {
@@ -1240,7 +1241,7 @@ describe("DeployOptions node selection", () => {
       expect.objectContaining({ nodeMode: "auto", nodes: undefined }),
     );
     expect(screen.getByLabelText(/automatic/i)).toBeChecked();
-    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0");
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node");
   });
 
   it("raises no notice when more than one node is selected", async () => {
@@ -2139,6 +2140,15 @@ describe("requestNodes", () => {
   });
 });
 
+describe("requestAutomatic", () => {
+  it("marks only what Automatic showed, never an operator's pick", () => {
+    expect(requestAutomatic({ placed: ["b"] })).toBe(true);
+    expect(requestAutomatic({ nodeMode: "auto", placed: ["b"] })).toBe(true);
+    expect(requestAutomatic({ nodeMode: "manual", nodes: ["a"], placed: ["b"] })).toBeUndefined();
+    expect(requestAutomatic({})).toBeUndefined();
+  });
+});
+
 describe("describePlacement", () => {
   it("says where, how much is left, and that the model is there", () => {
     expect(describePlacement(PLACED, EN)).toBe("spark-02: 61.0 GB left after the run, has the model and the image");
@@ -2290,5 +2300,59 @@ describe("DeployOptions automatic placement", () => {
     await userEvent.setup().click(screen.getAllByRole("button", { name: /deploy options/i }).at(-1)!);
     await waitFor(() => expect(screen.getAllByLabelText("Model override").length).toBeGreaterThan(0));
     expect(fetchPlacement).not.toHaveBeenCalled();
+  });
+
+  it("asks once for a field typed key by key, and the first time at once", async () => {
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    const user = await openIt();
+    await waitFor(() => expect(fetchPlacement).toHaveBeenCalledTimes(1));
+    await user.type(screen.getByTestId("deploy-port"), "8001");
+    expect(fetchPlacement).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(fetchPlacement).toHaveBeenCalledTimes(2), { timeout: 2000 });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(fetchPlacement).toHaveBeenCalledTimes(2);
+  });
+
+  it("names its choices as one group, announces the answer, and is a radio beside the nodes", async () => {
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    const user = await openIt();
+    const group = screen.getByRole("group", { name: "Nodes" });
+    const auto = within(group).getByRole("radio", { name: /automatic/i });
+    expect(auto).toBeChecked();
+    expect(auto).toHaveAccessibleDescription(/spark-02|choosing|left after/i);
+    const line = screen.getByTestId("deploy-node-auto-line");
+    expect(line).toHaveAttribute("aria-live", "polite");
+    // The state is what a screen reader hears: ticking a node unchecks Automatic.
+    await user.click(within(group).getByRole("checkbox", { name: /spark-01/i }));
+    expect(auto).not.toBeChecked();
+    expect(within(group).getByRole("checkbox", { name: /spark-01/i })).toBeChecked();
+  });
+
+  it("is reachable and operable from the keyboard, Automatic first", async () => {
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    const user = await openIt();
+    const group = screen.getByRole("group", { name: "Nodes" });
+    const auto = within(group).getByRole("radio", { name: /automatic/i });
+    const boxes = within(group).getAllByRole("checkbox");
+    auto.focus();
+    await user.keyboard(" ");
+    expect(auto).toBeChecked();
+    await user.tab();
+    expect(boxes[0]).toHaveFocus();
+    await user.keyboard(" ");
+    expect(boxes[0]).toBeChecked();
+    expect(auto).not.toBeChecked();
+    await user.tab({ shift: true });
+    expect(auto).toHaveFocus();
+    await user.keyboard(" ");
+    expect(auto).toBeChecked();
+    expect(boxes[0]).not.toBeChecked();
+  });
+
+  it("asks for several nodes explicitly when the shape needs them, and only under Automatic", async () => {
+    render(<ControlledDeployOptions recipe={{ ...V1_RECIPE, params: { tensor_parallel: 2 } }} />);
+    await openIt();
+    await waitFor(() => expect(fetchPlacement).toHaveBeenCalled());
+    expect(vi.mocked(fetchPlacement).mock.calls[0][0]).toMatchObject({ spread: 2 });
   });
 });

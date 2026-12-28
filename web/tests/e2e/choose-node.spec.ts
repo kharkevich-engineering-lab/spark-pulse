@@ -51,7 +51,7 @@ test("the second node can be picked alone", async ({ page, request }) => {
     .getByRole("checkbox")
     .check();
   await expect(auto).not.toBeChecked();
-  await expect(page.getByTestId("deploy-world-size")).toHaveText("1 node, ranks 0-0");
+  await expect(page.getByTestId("deploy-world-size")).toHaveText("1 node");
 
   await page.getByRole("button", { name: "Deploy", exact: true }).click();
   await expect(page.getByRole("heading", { name: RECIPE_NAME, exact: true })).toHaveCount(0);

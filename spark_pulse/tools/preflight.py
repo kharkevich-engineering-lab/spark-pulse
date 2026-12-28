@@ -55,6 +55,7 @@ report. The coordinator wires it in once the parallel start-path work lands.
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -257,13 +258,25 @@ class AgentNodeChecker:
         self._node = node
         self.label = label
         self._target = target
+        #: ``time.monotonic()`` by which an answer is no longer wanted. Set by a
+        #: caller that has its own deadline; the agent call is bounded by what
+        #: is left of it, so the work ends and is not only abandoned.
+        self.deadline: float | None = None
 
     def check(self, request: node_checks.CheckRequest) -> node_checks.NodeChecks:
         from spark_pulse.agent.errors import NodeOperationError, NodeUnreachable
 
         try:
             service = self._resolve(self._node)
-            reply = service.check_node(request.to_pb())
+            if self.deadline is None:
+                reply = service.check_node(request.to_pb())
+            else:
+                left = self.deadline - time.monotonic()
+                if left <= 0:
+                    raise node_checks.NodeChecksUnavailable(
+                        "no answer within the time allowed"
+                    )
+                reply = service.check_node(request.to_pb(), timeout=left)
         except NodeUnreachable as exc:
             raise node_checks.NodeChecksUnavailable(
                 str(exc) or type(exc).__name__
@@ -2960,6 +2973,7 @@ def run(
     allow_missing_model: bool = True,
     skip_memory_fit: bool = False,
     plan: dict[str, Any] | None = None,
+    deadline: float | None = None,
     targets: list[NodeTarget] | None = None,
     checker_factory: Callable[..., node_checks.Checker] | None = None,
     services: Callable[[Any], Any] | None = None,
@@ -2977,6 +2991,8 @@ def run(
         engine, variant, model, params, extra_args, nodes, allow_missing_model:
             The plan's own knobs, passed through unchanged.
         plan: An already-resolved plan, to avoid planning twice.
+        deadline: ``time.monotonic()`` by which the node reads must be done; a
+            node asked past it reads as unreachable. None: no deadline of its own.
         targets: Override the node set (tests).
         checker_factory: Builds the node checker for a node (simulation,
             tests).
@@ -3009,6 +3025,10 @@ def run(
         lambda target: checker_for(target, services=services)
     )
     checkers = {t.id: build_checker(t) for t in node_targets}
+    if deadline is not None:
+        for each in checkers.values():
+            if hasattr(each, "deadline"):
+                each.deadline = deadline
 
     with ThreadPoolExecutor(max_workers=max(1, len(node_targets))) as pool:
         gathered = list(
