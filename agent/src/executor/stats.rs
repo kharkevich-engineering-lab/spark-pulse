@@ -243,10 +243,11 @@ pub fn collect(include: &[String]) -> NodeStats {
         } else {
             Vec::new()
         },
+        // Absent when not asked for or not readable, never 0.
         if wants(include, "load") {
             num_cpus()
         } else {
-            0
+            None
         },
         // Absent when unread or not asked for, never 0.
         if load { load_average() } else { None },
@@ -901,6 +902,37 @@ pub(crate) fn buddy_blocks(text: &str) -> Vec<u64> {
     sums
 }
 
+/// One named zone's free blocks per order, one list per NUMA node in the order
+/// they appear. Each node is its own pool: the GPU driver takes from the node's
+/// zone, so a node with nothing large is not helped by another one's blocks.
+pub(crate) fn buddy_zone_nodes(text: &str, zone: &str) -> Vec<Vec<u64>> {
+    let mut nodes: Vec<(String, Vec<u64>)> = Vec::new();
+    for line in text.lines() {
+        let Some((head, rest)) = line.split_once("zone") else {
+            continue;
+        };
+        let mut fields = rest.split_whitespace();
+        if fields.next() != Some(zone) {
+            continue;
+        }
+        let counts: Option<Vec<u64>> = fields.map(|field| field.parse().ok()).collect();
+        let Some(counts) = counts else { continue };
+        let node = head.trim().trim_end_matches(',').to_string();
+        match nodes.iter_mut().find(|(name, _)| *name == node) {
+            Some((_, sums)) => {
+                if sums.len() < counts.len() {
+                    sums.resize(counts.len(), 0);
+                }
+                for (order, count) in counts.into_iter().enumerate() {
+                    sums[order] += count;
+                }
+            }
+            None => nodes.push((node, counts)),
+        }
+    }
+    nodes.into_iter().map(|(_, counts)| counts).collect()
+}
+
 /// The base page size, which order zero means. 4 KiB on a DGX Spark (whose
 /// kernel keeps 14 orders, so its largest block is 32 MiB), 64 KiB on some
 /// arm64 kernels, and the counts mean nothing without it.
@@ -997,10 +1029,12 @@ fn hub_space() -> Option<HubSpace> {
     })
 }
 
-fn num_cpus() -> u32 {
+/// The logical cores, or `None` when the system will not say: an unreadable
+/// count is unknown, and 0 cores is not a machine.
+fn num_cpus() -> Option<u32> {
     std::thread::available_parallelism()
         .map(|n| n.get() as u32)
-        .unwrap_or(0)
+        .ok()
 }
 
 #[cfg(target_os = "macos")]
@@ -1195,6 +1229,17 @@ mod tests {
     }
 
     #[test]
+    fn a_zone_is_read_on_its_own() {
+        let text = "Node 0, zone      DMA 1 1 1 1\nNode 0, zone   Normal 5 4 3\nNode 1, zone   Normal 1 1 1\n";
+        assert_eq!(
+            buddy_zone_nodes(text, "Normal"),
+            vec![vec![5, 4, 3], vec![1, 1, 1]]
+        );
+        assert_eq!(buddy_zone_nodes(text, "DMA"), vec![vec![1, 1, 1, 1]]);
+        assert!(buddy_zone_nodes(text, "Movable").is_empty());
+    }
+
+    #[test]
     fn a_buddy_line_that_does_not_parse_adds_nothing() {
         let text = "garbage\nNode 0, zone Normal 1 x 3\nNode 0, zone Movable 4 5\n";
 
@@ -1210,7 +1255,7 @@ mod tests {
     fn collecting_never_panics_without_a_driver() {
         // The point of the module: a node with no nvidia-smi still answers.
         let stats = collect(&[]);
-        assert!(stats.cpu_count > 0);
+        assert!(stats.cpu_count.is_some_and(|n| n > 0));
     }
 
     #[test]
@@ -1273,7 +1318,7 @@ mod tests {
         assert!(stats.gpus.is_empty() && stats.processes.is_empty());
         assert!(stats.memory.is_none() && stats.buddy.is_none());
         assert!(stats.disks.is_empty());
-        assert_eq!(stats.cpu_count, 0);
+        assert_eq!(stats.cpu_count, None);
         // Not asked for is not 0: the load and the CPU use are absent.
         assert!(stats.load_average_1m.is_none());
         assert!(stats.hottest_sensor_celsius.is_none() && stats.hottest_sensor_name.is_empty());

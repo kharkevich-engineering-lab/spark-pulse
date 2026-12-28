@@ -601,6 +601,8 @@ class MockDockerService(DockerService):
         #: The completion marker beside each repository, as its agent would
         #: list it: what a filtered download or a replica wrote.
         self.snapshot_markers: dict[str, str] = {}
+        #: Bytes of partial files per repository (``blobs/*.incomplete``).
+        self.snapshot_in_flight: dict[str, int] = {}
         #: Downloads asked of this node (#287) and serves it holds open (#294).
         self.downloads: list[dict] = []
         self.serves: dict[str, dict] = {}
@@ -759,7 +761,7 @@ class MockDockerService(DockerService):
             if "disks" not in include:
                 del stats.disks[:]
             if "load" not in include:
-                stats.cpu_count = 0
+                stats.ClearField("cpu_count")
                 stats.ClearField("load_average_1m")
                 stats.ClearField("cpu_percent")
                 stats.ClearField("cpu_busiest_core_percent")
@@ -882,6 +884,26 @@ class MockDockerService(DockerService):
             )
         stats.stalls_window_seconds = answer.window_seconds
 
+    def _held_by(self, container: Any) -> int:
+        """What a simulated run holds: the fraction of the node it was given
+        (a little under it, as an engine's own pool is), else a fixed 83 GiB
+        for a run that names none."""
+        from spark_pulse.mock import profiles
+        from spark_pulse.tools import deployment_records
+
+        default = 83_421 * 1_048_576
+        try:
+            record = deployment_records.get(
+                container.labels.get("spark-pulse.deployment", "")
+            )
+            fraction = (record or {}).get("gpu_memory_utilization")
+            total = profiles.profile_for(self.address).memory_total_bytes
+        except Exception:  # noqa: BLE001 - a simulation figure, never a failure
+            return default
+        if isinstance(fraction, (int, float)) and 0 < fraction <= 1 and total:
+            return int(fraction * total * 0.98)
+        return default
+
     def _simulated_gpu_processes(self) -> list[Any]:
         """One GPU process per running managed container, plus one stray.
 
@@ -898,7 +920,7 @@ class MockDockerService(DockerService):
                 pb.GpuProcess(
                     pid=90_000 + offset,
                     name="VLLM::EngineCore",
-                    used_memory_bytes=83_421 * 1_048_576,
+                    used_memory_bytes=self._held_by(container),
                     container_id=container.id[:12],
                 )
             )
@@ -1167,12 +1189,12 @@ class MockDockerService(DockerService):
             mode=mode, state="off" if mode == "off" else "watching", locked=True
         )
 
-    def set_memory_guard(self, mode: str) -> Any:
+    def set_memory_guard(self, mode: str, loading: list[str] | None = None) -> Any:
         """Keep the guard's mode on this simulated node, as the agent does,
         refusing a mode it has not got."""
         from spark_pulse.mock import profiles
 
-        if mode not in ("off", "warn"):
+        if mode not in ("off", "warn", "stop"):
             raise RuntimeError(f"this agent has no guard mode called '{mode}'")
         _GUARD_MODES[self.address] = mode
         return self._guard_fact(profiles.profile_for(self.address))
@@ -1663,7 +1685,7 @@ class MockDockerService(DockerService):
         # and the health sweep show what a machine of that hardware reports.
         return node_diagnosis.answer_for_address(request, self.address)
 
-    def check_node(self, request: Any) -> Any:
+    def check_node(self, request: Any, timeout: float | None = None) -> Any:
         """The node-local checks of a simulated node, judged as its agent would.
 
         The simulated host is the node's profile (a Spark unless a test chose
@@ -1690,6 +1712,9 @@ class MockDockerService(DockerService):
             revision=resolved,
             present=files is not None,
             marker_json=self.snapshot_markers.get(self._expand(repo_path), ""),
+            # A current agent always says; a test primes it to look like a
+            # download in flight, or deletes it to look like an old agent.
+            incomplete_bytes=self.snapshot_in_flight.get(self._expand(repo_path), 0),
         )
         for name, size in files or []:
             entry = listing.files.add()

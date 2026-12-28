@@ -177,34 +177,113 @@ describe("NewModModal", () => {
   });
 
   it("refuses a ZIP too large to be a mod", async () => {
-    const { onError } = renderModal();
+    renderModal();
 
     const zone = screen.getByText("Drag & drop a ZIP here").parentElement!;
     const huge = new File(["x".repeat(11 * 1024 * 1024)], "big.zip", { type: "application/zip" });
     fireEvent.drop(zone, { dataTransfer: { files: [huge] } });
 
-    await waitFor(() =>
-      expect(onError).toHaveBeenCalledWith("ZIP file too large (max 10MB)"),
-    );
+    expect(await screen.findByText("ZIP file too large (max 10MB)")).toBeInTheDocument();
     expect(fetchMock()).not.toHaveBeenCalled();
   });
 
-  it("surfaces a rejected upload", async () => {
-    fetchMock().mockReturnValue(
-      Promise.resolve({
-        ok: false,
-        status: 400,
-        json: () => Promise.resolve({ detail: "the archive has no run.sh" }),
-      } as Response),
-    );
-    const { onError } = renderModal();
-
+  const refused = (status: number, detail: unknown) =>
+    Promise.resolve({ ok: false, status, json: () => Promise.resolve({ detail }) } as Response);
+  const dropZip = (name = "bundle.zip", size?: number) => {
     const zone = screen.getByText("Drag & drop a ZIP here").parentElement!;
-    fireEvent.drop(zone, {
-      dataTransfer: { files: [new File(["PK"], "bundle.zip", { type: "application/zip" })] },
-    });
+    const file = new File(["PK"], name, { type: "application/zip" });
+    if (size) Object.defineProperty(file, "size", { value: size });
+    fireEvent.drop(zone, { dataTransfer: { files: [file] } });
+  };
 
-    await waitFor(() => expect(onError).toHaveBeenCalledWith("the archive has no run.sh"));
+  it("says in the dialog what is wrong with a refused ZIP, in the reader's language", async () => {
+    fetchMock().mockReturnValue(
+      refused(400, { code: "no_run_sh", message: "the ZIP has no run.sh at its top", params: {} }),
+    );
+    const { onError, onSave } = renderModal();
+
+    dropZip();
+
+    expect(await screen.findByText("The ZIP has no run.sh at its top.")).toBeInTheDocument();
+    expect(onError).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("fills a refusal's details into its sentence", async () => {
+    fetchMock().mockReturnValue(
+      refused(400, { code: "too_many_files", message: "x", params: { count: 600, limit: 500 } }),
+    );
+    renderModal();
+
+    dropZip();
+
+    expect(
+      await screen.findByText("The ZIP holds 600 files; a mod holds at most 500."),
+    ).toBeInTheDocument();
+  });
+
+  it("falls back to the backend's own words for a refusal it has no sentence for", async () => {
+    fetchMock().mockReturnValue(refused(400, { code: "newer", message: "something new", params: {} }));
+    renderModal();
+
+    dropZip();
+
+    expect(await screen.findByText("something new")).toBeInTheDocument();
+  });
+
+  it("shows a plain-text refusal and an unreadable one", async () => {
+    fetchMock().mockReturnValueOnce(refused(400, "plain words"));
+    renderModal();
+    dropZip();
+    expect(await screen.findByText("plain words")).toBeInTheDocument();
+
+    fetchMock().mockReturnValueOnce(
+      Promise.resolve({ ok: false, status: 500, json: () => Promise.reject(new Error("x")) } as Response),
+    );
+    dropZip();
+    expect(await screen.findByText("Failed to upload mod")).toBeInTheDocument();
+  });
+
+  it("names the upload after what was typed, or the ZIP", async () => {
+    const { rerender } = renderModal();
+    await userEvent.type(screen.getByPlaceholderText("my-mod"), "My Mod");
+    dropZip("other.zip");
+    await waitFor(() => expect(fetchMock()).toHaveBeenCalled());
+    expect((fetchMock().mock.calls[0][1].body as FormData).get("name")).toBe("my-mod");
+    rerender(<div />);
+  });
+
+  it("asks before replacing a mod that exists, and sends the ZIP again when told to", async () => {
+    fetchMock()
+      .mockReturnValueOnce(
+        refused(409, { code: "mod_exists", message: "exists", params: { name: "bundle" } }),
+      )
+      .mockReturnValueOnce(ok({ id: "custom/bundle", name: "bundle" }));
+    const { onSave, onClose } = renderModal();
+
+    dropZip();
+
+    expect(await screen.findByText(/A mod named bundle already exists/)).toBeInTheDocument();
+    expect(onSave).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Replace" }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith("custom/bundle", "bundle"));
+    expect((fetchMock().mock.calls[1][1].body as FormData).get("replace")).toBe("true");
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("leaves an existing mod alone when the replacement is declined", async () => {
+    fetchMock().mockReturnValueOnce(
+      refused(409, { code: "mod_exists", message: "exists", params: { name: "bundle" } }),
+    );
+    const { onSave } = renderModal();
+
+    dropZip();
+    await screen.findByText(/already exists/);
+    await userEvent.click(screen.getAllByRole("button", { name: "Cancel" }).at(-1)!);
+
+    expect(fetchMock()).toHaveBeenCalledTimes(1);
+    expect(onSave).not.toHaveBeenCalled();
   });
 
   it("highlights the drop zone while a file is over it", () => {

@@ -146,6 +146,11 @@ pub enum RenderWhat {
         kind: String,
         #[arg(long)]
         user: String,
+        /// The first line of `sudo -V` on the machine the drop-in is for. Without
+        /// it the drop-in is written for this machine's own sudo; a render for
+        /// another machine must say that machine's (empty: it could not be read).
+        #[arg(long, value_name = "LINE")]
+        sudo_version: Option<String>,
     },
 }
 
@@ -527,6 +532,15 @@ impl Doer<'_> {
 
     fn warn_dropin(&mut self, kind: &str, message: &str) {
         self.warn("sudoers", message);
+        if let Some(last) = self.warnings.last_mut() {
+            last.dropin = Some(kind.to_string());
+        }
+    }
+
+    /// A drop-in this machine's sudo cannot take: a warning under its own
+    /// capability, which the doctor's repair does not count as a failure.
+    fn warn_dropin_unsupported(&mut self, kind: &str, message: &str) {
+        self.warn("sudoers-unsupported", message);
         if let Some(last) = self.warnings.last_mut() {
             last.dropin = Some(kind.to_string());
         }
@@ -1667,7 +1681,22 @@ impl Drop for Work {
 /// Run for every drop-in before the token is spent, so one that does not parse
 /// costs nothing.
 fn stage_dropin(doer: &mut Doer<'_>, work: &Work, kind: &str, user: &str) -> Result<()> {
-    let text = render::sudoers(kind, user)?;
+    // The sudo is asked the way the doctor asks it (`render::detect_sudo`), through
+    // the runner, so what is written is what the doctor will expect.
+    let support = if kind != "nmcli" {
+        render::SudoSupport::Regex
+    } else {
+        render::detect_sudo(&|program, args| {
+            let mut argv = vec![program.to_string()];
+            argv.extend(args.iter().map(|a| a.to_string()));
+            doer.runner
+                .run(&argv)
+                .ok()
+                .filter(|out| out.ok())
+                .map(|out| out.stdout)
+        })
+    };
+    let text = render::sudoers_for(kind, user, support)?;
     let staged = work.path.join(format!("sudoers-{kind}"));
     if doer.dry_run {
         doer.record("write", &staged.display().to_string()).sha256 =
@@ -1700,11 +1729,17 @@ fn place_dropins(
 ) -> Result<()> {
     let mut written: Vec<String> = Vec::new();
     let mut failures: Vec<(String, String)> = Vec::new();
+    // Drop-ins this machine cannot take (its sudo cannot read the rule): said
+    // once, and never a failure, strict or not.
+    let mut not_written: Vec<(String, String)> = Vec::new();
     for kind in kinds {
         let placed = stage_dropin(doer, work, kind, &account.user)
             .and_then(|()| install_dropin(doer, work, kind));
         match placed {
             Ok(()) => written.push(kind.clone()),
+            Err(error) if error.downcast_ref::<render::NotWritable>().is_some() => {
+                not_written.push((kind.clone(), format!("{error:#}")))
+            }
             Err(error) => failures.push((kind.clone(), format!("{error:#}"))),
         }
     }
@@ -1728,6 +1763,9 @@ fn place_dropins(
     if strict && !failures.is_empty() {
         let texts: Vec<&str> = failures.iter().map(|(_, text)| text.as_str()).collect();
         bail!("{}", texts.join("; "));
+    }
+    for (kind, why) in not_written {
+        doer.warn_dropin_unsupported(&kind, &why);
     }
     for (kind, failure) in failures {
         doer.warn_dropin(
@@ -2644,10 +2682,20 @@ pub fn run_uninstall(args: UninstallArgs) -> i32 {
     }
 }
 
+/// The exit status of `render sudoers` for a drop-in the target's sudo cannot take.
+pub const RENDER_NOT_WRITABLE: i32 = 3;
+
 /// `spark-pulse-agent render`. Prints the expected text.
 pub fn run_render(what: RenderWhat) -> i32 {
     let rendered = match what {
-        RenderWhat::Sudoers { kind, user } => render::sudoers(&kind, &user),
+        RenderWhat::Sudoers {
+            kind,
+            user,
+            sudo_version,
+        } => match sudo_version {
+            Some(line) => render::sudoers_for(&kind, &user, render::sudo_support(&line)),
+            None => render::sudoers(&kind, &user),
+        },
         RenderWhat::Unit {
             user,
             home,
@@ -2669,7 +2717,13 @@ pub fn run_render(what: RenderWhat) -> i32 {
         }
         Err(error) => {
             eprintln!("spark-pulse-agent: {error:#}");
-            1
+            // A drop-in that machine's sudo cannot take is not a broken render:
+            // its own status, so a caller can warn and write the others.
+            if error.downcast_ref::<render::NotWritable>().is_some() {
+                RENDER_NOT_WRITABLE
+            } else {
+                1
+            }
         }
     }
 }
@@ -2727,7 +2781,14 @@ mod tests {
                 .iter()
                 .find(|(key, _)| text.contains(key.as_str()))
                 .map(|(_, out)| out.clone())
-                .unwrap_or_default();
+                .unwrap_or_else(|| {
+                    // A current sudo, unless a test says otherwise.
+                    if text.ends_with("sudo -V") {
+                        "Sudo version 1.9.15p5\n".to_string()
+                    } else {
+                        String::new()
+                    }
+                });
             Ok(Outcome {
                 code,
                 stdout,
@@ -3168,7 +3229,13 @@ mod tests {
         let fake = Fake::new(&[]);
         let report = run(&a, home.path(), &fake, None).await;
         assert!(report.ok, "{:?}", report.error);
-        assert!(fake.calls().is_empty(), "a dry run runs nothing");
+        // Nothing is changed. The one thing it asks is the sudo's version, a
+        // read, because what the nmcli drop-in says depends on it.
+        assert!(
+            fake.calls().iter().all(|c| c.ends_with("sudo -V")),
+            "a dry run runs nothing: {:?}",
+            fake.calls()
+        );
         assert!(!home.path().join(".local").exists(), "and writes nothing");
         let targets: Vec<&str> = report.steps.iter().map(|s| s.target.as_str()).collect();
         assert!(targets
@@ -4176,6 +4243,109 @@ mod tests {
         let mut none = args(&["--sudoers-only"]);
         quiet(&mut none);
         assert!(!run(&none, home.path(), &fake, None).await.ok);
+    }
+
+    #[test]
+    fn a_render_for_another_machine_uses_that_machines_sudo_not_this_ones() {
+        let render_for = |version: Option<&str>| {
+            run_render(RenderWhat::Sudoers {
+                kind: "nmcli".into(),
+                user: "spark".into(),
+                sudo_version: version.map(str::to_string),
+            })
+        };
+        // Whatever this machine's sudo is, the answer follows the one named.
+        assert_eq!(render_for(Some("Sudo version 1.9.15p5")), 0);
+        for refused in [
+            "Sudo version 1.9.9",
+            "sudo-rs 0.2.13-0ubuntu1.3",
+            "",
+            "not a version",
+        ] {
+            assert_eq!(
+                render_for(Some(refused)),
+                RENDER_NOT_WRITABLE,
+                "{refused:?}"
+            );
+        }
+        // Every other drop-in needs no regular expressions, wherever it goes.
+        let other = |version: &str| {
+            run_render(RenderWhat::Sudoers {
+                kind: "memory".into(),
+                user: "spark".into(),
+                sudo_version: Some(version.into()),
+            })
+        };
+        assert_eq!(other("sudo-rs 0.2.13"), 0);
+        // A broken request is a failure, not a refusal.
+        let broken = run_render(RenderWhat::Sudoers {
+            kind: "shell".into(),
+            user: "spark".into(),
+            sudo_version: Some("Sudo version 1.9.15".into()),
+        });
+        assert_eq!(broken, 1);
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_plans_the_drop_ins_for_the_sudo_it_is_told_not_this_machines() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        for (version, planned) in [
+            ("Sudo version 1.9.15p5\n", true),
+            ("sudo-rs 0.2.8\n", false),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let mut a = args(&[
+                "--control",
+                "10.0.0.1:8110",
+                "--sudoers",
+                "nmcli,memory",
+                "--dry-run",
+            ]);
+            quiet(&mut a);
+            let fake = Fake::new(&[]).saying("sudo -V", version);
+            let report = run(&a, home.path(), &fake, None).await;
+            assert!(report.ok, "{:?}", report.error);
+            let text = format!("{:?}", report.steps);
+            assert_eq!(text.contains("sudoers-nmcli"), planned, "{version:?}");
+            assert!(text.contains("sudoers-memory"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sudo_that_cannot_take_the_nmcli_rule_costs_only_that_drop_in() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        for (name, version) in [
+            ("old", "Sudo version 1.9.9\n"),
+            ("rs", "sudo-rs 0.2.8\n"),
+            ("unreadable", ""),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            // The doctor's repair is strict: it still succeeds, writes what it
+            // can, and says the rest as a warning of its own kind.
+            let mut a = args(&["--sudoers-only", "--sudoers", "nmcli,memory,tuning"]);
+            quiet(&mut a);
+            let fake = Fake::new(&[]).saying("sudo -V", version);
+            let report = run(&a, home.path(), &fake, None).await;
+            assert!(report.ok, "{name}: {:?}", report.error);
+            let layout = UserLayout::new(&home.path().display().to_string());
+            assert_eq!(
+                std::fs::read_to_string(layout.dropins_state_path()).unwrap(),
+                "memory\ntuning\n",
+                "{name}"
+            );
+            let calls = fake.calls();
+            assert!(calls
+                .iter()
+                .any(|c| c.contains("mv -T /etc/sudoers.d/.spark-pulse-agent-memory.new")));
+            assert!(!calls.iter().any(|c| c.contains("spark-pulse-agent-nmcli")));
+            let warned: Vec<_> = report
+                .warnings
+                .iter()
+                .filter(|w| w.dropin.as_deref() == Some("nmcli"))
+                .collect();
+            assert_eq!(warned.len(), 1, "{name}");
+            assert_eq!(warned[0].capability, "sudoers-unsupported");
+        }
     }
 
     #[tokio::test]

@@ -69,6 +69,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
+from spark_pulse.tools import leadership
+from spark_pulse.logging_setup import warn_once
 from spark_pulse.config import config
 from spark_pulse.tools.docker import split_ref
 
@@ -1604,7 +1606,17 @@ def start_keeper() -> None:
         # Wait first: a control plane that has only just started is still
         # settling, and a registry that is up should not be disturbed by it.
         while not stop_event.wait(KEEPER_INTERVAL_SECONDS):
-            keep_running()
+            try:
+                keep_running()
+                leadership.loop_pass("registry-keeper")
+            except Exception as exc:  # noqa: BLE001 — the keeper must not die
+                leadership.loop_failed("registry-keeper", exc)
+                warn_once(
+                    logger,
+                    ("sweep", "registry-keeper"),
+                    "the registry keep-alive failed: %s",
+                    exc,
+                )
 
     thread = threading.Thread(target=loop, name="registry-keeper", daemon=True)
     _keeper = (thread, stop_event)

@@ -781,6 +781,7 @@ class Leadership:
                 break  # lost the lease while starting: start no more
             try:
                 loop.start()
+                _loop_started(loop.name)
                 started.append(loop.name)
             except Exception as exc:
                 logger.warning("could not start the %s loop: %s", loop.name, exc)
@@ -796,6 +797,7 @@ class Leadership:
         wanted = set(names)
         for loop in reversed(registered_loops()):
             if loop.name in wanted:
+                _loop_stopped(loop.name)
                 try:
                     loop.stop()
                 except Exception as exc:
@@ -1113,11 +1115,24 @@ class Leadership:
 # ── The loops ────────────────────────────────────────────────────────────────
 
 
+#: What one step of a loop may take when the loop does not say otherwise.
+DEFAULT_STEP_LIMIT_SECONDS = 60.0
+
+
 @dataclass(frozen=True)
 class Loop:
     name: str
     start: Callable[[], object]
     stop: Callable[[], object]
+    #: Seconds between passes, or a function that reads it now (a period an
+    #: operator can change), or ``None`` for a loop whose pace is not fixed
+    #: (it is never judged late, only failing).
+    period: "float | Callable[[], float | None] | None" = None
+    #: The longest one step of a pass may take with no sign of progress: one
+    #: node asked, one run converged. A loop is stuck when it has said nothing
+    #: for its periods plus this, never because a long pass of healthy steps
+    #: is still going.
+    step_limit: float = DEFAULT_STEP_LIMIT_SECONDS
 
 
 _loops: dict[str, Loop] = {}
@@ -1125,12 +1140,22 @@ _loops_lock = threading.Lock()
 
 
 def register_loop(
-    name: str, start: Callable[[], object], stop: Callable[[], object]
+    name: str,
+    start: Callable[[], object],
+    stop: Callable[[], object],
+    period: "float | Callable[[], float | None] | None" = None,
+    step_limit: float = DEFAULT_STEP_LIMIT_SECONDS,
 ) -> None:
     """Register a leader-only loop. The lease holder starts it on acquiring and
-    stops it on losing. Registering again under a name replaces it."""
+    stops it on losing. Registering again under a name replaces it.
+
+    ``period`` is how often the loop passes; with it, a loop that has not
+    passed in :data:`LATE_AFTER_PERIODS` of them (plus ``step_limit``, the
+    longest a single step may take) is reported unhealthy. A loop with long
+    steps calls :func:`loop_progress` after each, so a long healthy pass is not
+    mistaken for a stuck one."""
     with _loops_lock:
-        _loops[name] = Loop(name, start, stop)
+        _loops[name] = Loop(name, start, stop, period, step_limit)
 
 
 def registered_loops() -> list[Loop]:
@@ -1140,6 +1165,136 @@ def registered_loops() -> list[Loop]:
 
 def registered_loop_names() -> list[str]:
     return [loop.name for loop in registered_loops()]
+
+
+# ── What each loop last did ──────────────────────────────────────────────────
+#
+# A loop thread that dies, or hangs inside a call that never returns, leaves
+# nothing behind: the page just stops moving. Each loop says when a pass ends
+# (``loop_pass``) and when one fails (``loop_failed``); a loop with a period
+# that has said neither for several periods is late.
+
+#: A loop is late when this many of its periods, plus its longest step, pass
+#: in silence.
+LATE_AFTER_PERIODS = 3
+
+
+@dataclass
+class _LoopState:
+    started_at: float
+    last_pass: float | None = None
+    last_progress: float | None = None
+    last_error: str = ""
+    last_error_at: float | None = None
+    errors: int = 0
+
+
+_health: dict[str, _LoopState] = {}
+_health_lock = threading.Lock()
+
+
+def _loop_started(name: str) -> None:
+    with _health_lock:
+        _health[name] = _LoopState(started_at=time.time())
+
+
+def _loop_stopped(name: str) -> None:
+    with _health_lock:
+        _health.pop(name, None)
+
+
+def loop_progress(name: str) -> None:
+    """Loop ``name`` finished a step of a pass that is still going (one node
+    asked, one run converged): it is working, not stuck."""
+    with _health_lock:
+        state = _health.get(name)
+        if state is not None:
+            state.last_progress = time.time()
+
+
+def loop_pass(name: str) -> None:
+    """A pass of loop ``name`` finished (whether or not it had work)."""
+    from spark_pulse.logging_setup import resolved
+
+    with _health_lock:
+        state = _health.get(name)
+        if state is not None:
+            state.last_pass = time.time()
+    # What failed last pass is gone: the next failure says so again.
+    resolved(("sweep", name))
+
+
+def loop_failed(name: str, exc: BaseException | str) -> None:
+    """A pass of loop ``name`` failed; the loop goes on."""
+    # Only the type and a first line, through the same redaction as the log: an
+    # error from a driver can carry a connection string or bound values.
+    from spark_pulse.tools.redaction import first_line
+
+    text = (
+        f"{type(exc).__name__}: {first_line(str(exc))}"
+        if isinstance(exc, BaseException)
+        else first_line(exc)
+    )
+    with _health_lock:
+        state = _health.get(name)
+        if state is not None:
+            now = time.time()
+            state.last_error = text[:300]
+            state.last_error_at = now
+            state.errors += 1
+            # A pass that failed still ran: the loop is alive, not late.
+            state.last_pass = now
+
+
+def _period_of(loop: "Loop | None") -> float | None:
+    """The loop's period as it is now: read each time it is judged."""
+    period = loop.period if loop is not None else None
+    if callable(period):
+        try:
+            period = period()
+        except Exception:  # noqa: BLE001 — an unreadable period is not judged
+            return None
+    return float(period) if period is not None else None
+
+
+def loop_health(now: float | None = None) -> list[dict[str, object]]:
+    """Each started loop: when it last passed, its last error and a verdict.
+
+    ``ok``; ``failing`` (its latest pass failed); ``late`` (nothing for
+    :data:`LATE_AFTER_PERIODS` periods, so it died or hangs). Empty on a
+    replica that is not the leader: it runs none.
+    """
+    now = time.time() if now is None else now
+    registered = {loop.name: loop for loop in registered_loops()}
+    # Read before the lock: a period can read settings, which can wait on the
+    # database, and every loop reports through this lock.
+    periods = {name: _period_of(loop) for name, loop in registered.items()}
+    out: list[dict[str, object]] = []
+    with _health_lock:
+        for name, state in _health.items():
+            loop = registered.get(name)
+            period = periods.get(name)
+            step = loop.step_limit if loop is not None else DEFAULT_STEP_LIMIT_SECONDS
+            seen = max(state.last_pass or 0.0, state.last_progress or 0.0)
+            seen = seen or state.started_at
+            late = (
+                period is not None and now - seen > LATE_AFTER_PERIODS * period + step
+            )
+            failing = bool(
+                state.last_error_at and state.last_error_at >= (state.last_pass or 0)
+            )
+            out.append(
+                {
+                    "name": name,
+                    "status": "late" if late else "failing" if failing else "ok",
+                    "last_pass_at": state.last_pass,
+                    "last_error": state.last_error,
+                    "last_error_at": state.last_error_at,
+                    "errors": state.errors,
+                    "period_seconds": period,
+                }
+            )
+    return out
 
 
 # ── The process-wide handle ──────────────────────────────────────────────────

@@ -184,6 +184,7 @@ def _memory_budget(
     services: Callable[[str], Any],
     intent_hash: str = "",
     claim_bytes: int | None = None,
+    footprint_key: str = "",
 ) -> list[dict[str, Any]]:
     """Each node's memory budget, beside the runs already on it.
 
@@ -200,7 +201,7 @@ def _memory_budget(
     says a run holds, for an engine that maps no fraction: the claim until a
     run of the same intent has been seen holding more.
     """
-    tenants: dict[str, list[tuple[str, str, float | None, str]]] = {}
+    tenants: dict[str, list[tuple[str, str, float | None, str, str]]] = {}
     for record in _load_records():
         if exclude and record.get("id") == exclude:
             continue
@@ -212,6 +213,7 @@ def _memory_budget(
             str(record.get("name") or record.get("id") or ""),
             memory_budget.record_fraction(record),
             str(record.get("intent_hash") or ""),
+            str(record.get("footprint_key") or ""),
         )
         for node in nodes:
             tenants.setdefault(node, []).append(holder)
@@ -236,8 +238,13 @@ def _memory_budget(
             )
         total = memory.total_bytes if memory is not None else None
         holders = [
-            (run_id, name, run_fraction, tools.footprints.lookup(run_hash, total))
-            for run_id, name, run_fraction, run_hash in tenants.get(key, [])
+            (
+                run_id,
+                name,
+                run_fraction,
+                tools.footprints.lookup(run_key or run_hash, total, run_hash),
+            )
+            for run_id, name, run_fraction, run_hash, run_key in tenants.get(key, [])
         ]
         discrete = (
             memory is not None and memory.model == tools.node_stats.MEMORY_DISCRETE
@@ -261,7 +268,9 @@ def _memory_budget(
                 reserve_bytes=reserve,
                 memory_model=memory.model if memory is not None else "",
                 free_bytes=memory.free_bytes if memory is not None else None,
-                observed_claim_bytes=tools.footprints.lookup(intent_hash, total),
+                observed_claim_bytes=tools.footprints.lookup(
+                    footprint_key or intent_hash, total, intent_hash
+                ),
                 # Shaved only beside somebody: alone, the engine's own check
                 # compares against the same free figure with no margin, and a
                 # budget stricter than the engine refuses runs that start.

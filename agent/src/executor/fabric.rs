@@ -31,6 +31,7 @@ use crate::proto::{
     unit_status::State, ConfigureFabric, FabricPing, FabricPortState, FabricResult, InvokeHelper,
     UnitStatus,
 };
+use crate::render;
 
 /// The helper capability that says the `actions` unit can configure a port.
 const HELPER_CAPABILITY: &str = "action.configure_fabric_port";
@@ -463,7 +464,40 @@ fn configure_through_helper(request: &ConfigureFabric, paths: &helper::Paths) ->
     HelperRun::Done(steps)
 }
 
+/// The values `sudo nmcli` is given, checked against the shapes the sudoers
+/// rule pins (`render::valid_*`) before anything is changed. A value the rule
+/// would refuse is refused here, with the reason, and nothing has run.
+fn check_sudo_values(request: &ConfigureFabric) -> Result<(), OpError> {
+    for interface in &request.interfaces {
+        let refused = if !render::valid_interface(&interface.netdev) {
+            Some(("an interface name", interface.netdev.as_str()))
+        } else if !render::valid_connection(&interface.connection_name) {
+            Some((
+                "a connection name (spark-pulse-<interface>)",
+                interface.connection_name.as_str(),
+            ))
+        } else if !render::valid_cidr(&interface.cidr) {
+            Some((
+                "an address with its prefix (a.b.c.d/n)",
+                interface.cidr.as_str(),
+            ))
+        } else if interface.mtu == 0 {
+            Some(("an MTU", "0"))
+        } else {
+            None
+        };
+        if let Some((what, value)) = refused {
+            return Err(OpError::new(
+                "InvalidArgument",
+                format!("{value:?} is not {what}; nothing was changed"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn configure_through_sudo(request: &ConfigureFabric) -> Result<Vec<String>, OpError> {
+    check_sudo_values(request)?;
     let mut steps: Vec<String> = Vec::new();
     let (existing, notes) = read_profiles();
     steps.extend(notes);
@@ -493,6 +527,12 @@ fn configure_through_sudo(request: &ConfigureFabric) -> Result<Vec<String>, OpEr
             continue;
         }
         let uuid = profile.uuid.as_str();
+        if !render::valid_uuid(uuid) {
+            steps.push(format!(
+                "left the profile {name:?} on {device} alone: its id is not a connection uuid"
+            ));
+            continue;
+        }
         match sudo_nmcli(&[
             "connection",
             "modify",
@@ -803,6 +843,44 @@ mod tests {
             State::Running,
             vec!["action.write_kernel_knobs".into()]
         )));
+    }
+
+    #[test]
+    fn values_the_sudoers_rule_would_refuse_are_refused_before_sudo_is_asked() {
+        let port = |netdev: &str, name: &str, cidr: &str, mtu: u32| ConfigureFabric {
+            interfaces: vec![crate::proto::FabricInterface {
+                netdev: netdev.into(),
+                connection_name: name.into(),
+                cidr: cidr.into(),
+                mtu,
+            }],
+            ..Default::default()
+        };
+        assert!(check_sudo_values(&port(
+            "enp1s0f0np0",
+            "spark-pulse-enp1s0f0np0",
+            "10.0.0.2/24",
+            9000
+        ))
+        .is_ok());
+        for bad in [
+            port("a b", "spark-pulse-a", "10.0.0.2/24", 9000),
+            port("eth0", "Wired connection 1", "10.0.0.2/24", 9000),
+            port(
+                "eth0",
+                "spark-pulse-eth0",
+                "10.0.0.2/24 ipv4.dns 1.1.1.1",
+                9000,
+            ),
+            port("eth0", "spark-pulse-eth0", "10.0.0.2/24", 0),
+        ] {
+            let refused = check_sudo_values(&bad).unwrap_err();
+            assert!(
+                refused.message.contains("nothing was changed"),
+                "{}",
+                refused.message
+            );
+        }
     }
 
     #[test]

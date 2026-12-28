@@ -29,7 +29,7 @@ STALL_EVENT_MS_MIN = 100
 STALL_EVENT_MS_MAX = 60_000
 
 #: ``memory.guard``: what a node's agent does when memory runs short.
-MEMORY_GUARD_MODES = ("off", "warn")
+MEMORY_GUARD_MODES = ("off", "warn", "stop")
 MEMORY_GUARD_DEFAULT = "warn"
 
 #: The health sweep's interval (#271): seconds, 0 is off. A sweep is one probe
@@ -635,6 +635,16 @@ class _Config:
     @model_sources.setter
     def model_sources(self, value: list) -> None:
         self._data["model_sources"] = value
+
+    @property
+    def log_level(self) -> str:
+        """How much the process writes to its log: debug, info, warning or
+        error. ``SPARK_PULSE_LOG_LEVEL`` wins over the settings file."""
+        return str(
+            os.environ.get("SPARK_PULSE_LOG_LEVEL")
+            or self._data.get("log_level")
+            or "info"
+        ).lower()
 
     @property
     def mcp_enabled(self) -> bool:

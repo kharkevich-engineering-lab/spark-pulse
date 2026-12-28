@@ -63,7 +63,10 @@ ROUTES: list[tuple[str, str]] = [
 ]
 
 #: Read-only POSTs the SPA types: the plan for a run that has not started.
-PLAN_BODY = {"recipe_id": "{recipe}", "params": {}}
+#: Earlier scenarios' runs still hold the simulated nodes' memory, and a run
+#: that names no node is refused (400) when none has room; the plan's shape is
+#: what is checked here, so the memory fit is skipped.
+PLAN_BODY = {"recipe_id": "{recipe}", "params": {}, "skip_memory_fit": True}
 
 #: Routes whose answer was empty (or not offered) in every scenario, so none of
 #: their fields was checked. It can only shrink; none is unchecked today.
@@ -289,7 +292,9 @@ def survey(monkeypatch, env: dict[str, str]) -> tuple[set[str], list[str]]:
                 empty.append(route)
                 continue
             if response.status_code != 200:
-                found.add(f"GET {route}: answered {response.status_code}")
+                found.add(
+                    f"GET {route}: answered {response.status_code} {response.text[:300]}"
+                )
                 continue
             body = response.json()
             if body in ([], {}) or (
@@ -305,7 +310,7 @@ def survey(monkeypatch, env: dict[str, str]) -> tuple[set[str], list[str]]:
                 check(("ref", "DeployPlan"), response.json(), "", found)
             else:
                 found.add(
-                    f"POST /api/deployments/plan: answered {response.status_code}"
+                    f"POST /api/deployments/plan: answered {response.status_code} {response.text[:300]}"
                 )
     return found, empty
 

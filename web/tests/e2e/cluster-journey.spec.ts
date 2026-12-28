@@ -96,6 +96,16 @@ async function selectNode(page: Page, address: string): Promise<void> {
     .check();
 }
 
+/** Tick the control node: it leads, so it goes in before the peers. */
+async function selectControl(page: Page): Promise<void> {
+  await page
+    .getByTestId("deploy-nodes")
+    .locator("label")
+    .filter({ hasText: "control node" })
+    .getByRole("checkbox")
+    .check();
+}
+
 test("enrol, select, preview, deploy, see the ranks, stop", async ({ page, request }) => {
   const enrolled = "10.77.0.5";
   await forgetAddress(request, enrolled);
@@ -143,23 +153,26 @@ test("enrol, select, preview, deploy, see the ranks, stop", async ({ page, reque
   // ── 2. Choose more than one node, and see the world size ─────────────────
   await openDeployOptions(page, RECIPE_NAME);
   const worldSize = page.getByTestId("deploy-world-size");
-  await expect(worldSize).toHaveText("1 node, ranks 0-0");
+  await expect(worldSize).toHaveText("1 node");
 
-  // Rank 0 is not a choice: the control node is ticked and cannot be unticked,
-  // because the plan assigns ranks by array order and the head is this machine.
+  // Automatic is the default and the first row; the control node is a node
+  // like the others, ticked or not.
+  await expect(page.getByTestId("deploy-node-auto").getByRole("radio")).toBeChecked();
   const controlBox = page
     .getByTestId("deploy-nodes")
     .locator("label")
     .filter({ hasText: "control node" })
     .getByRole("checkbox");
-  await expect(controlBox).toBeChecked();
-  await expect(controlBox).toBeDisabled();
+  await expect(controlBox).not.toBeChecked();
+  await expect(controlBox).toBeEnabled();
 
   // Solo, the recipe's own shape occupies the one node it has.
   const occupancy = page.getByTestId("deploy-occupancy");
   await expect(page.getByLabel("Tensor parallel")).toHaveValue("1");
   await expect(occupancy).toContainText("tp=1 pp=1 occupies 1 node");
 
+  // The control node leads when it is among the nodes, so tick it first.
+  await controlBox.check();
   await selectNode(page, PEER);
   await expect(worldSize).toHaveText("2 nodes, ranks 0-1");
   // Ticking a peer proposes the shape that fits it. Without this the form
@@ -175,7 +188,7 @@ test("enrol, select, preview, deploy, see the ranks, stop", async ({ page, reque
     .filter({ hasText: PEER })
     .getByRole("checkbox")
     .uncheck();
-  await expect(worldSize).toHaveText("1 node, ranks 0-0");
+  await expect(worldSize).toHaveText("1 node");
   // Including the shape: a form left asking for two nodes' worth of tensor
   // width on one node is a form that will be refused for the opposite reason.
   await expect(page.getByLabel("Tensor parallel")).toHaveValue("1");
@@ -306,6 +319,7 @@ test("says why a two-node run its parallelism cannot fill is refused — three t
 }) => {
   await purgeDeployments(request, RECIPE_ID);
   await openDeployOptions(page, RECIPE_NAME);
+  await selectControl(page);
   await selectNode(page, PEER);
   await expect(page.getByTestId("deploy-world-size")).toHaveText("2 nodes, ranks 0-1");
   await expect(page.getByLabel("Tensor parallel")).toHaveValue("2");
@@ -351,6 +365,7 @@ test("says why a two-node run its parallelism cannot fill is refused — three t
 test("says why a shape larger than the nodes selected is refused", async ({ page, request }) => {
   await purgeDeployments(request, RECIPE_ID);
   await openDeployOptions(page, RECIPE_NAME);
+  await selectControl(page);
   await setTensorParallel(page, "4");
 
   const occupancy = page.getByTestId("deploy-occupancy");
@@ -386,6 +401,7 @@ test("refuses more machines than this hardware has a published topology for", as
 
   try {
     await openDeployOptions(page, RECIPE_NAME);
+    await selectControl(page);
     for (const address of [PEER, ...extras]) await selectNode(page, address);
     await expect(page.getByTestId("deploy-world-size")).toHaveText("5 nodes, ranks 0-4");
 

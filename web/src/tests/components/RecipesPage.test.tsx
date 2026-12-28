@@ -62,6 +62,7 @@ vi.mock("@/lib/api", async () => {
     fetchEngines: vi.fn(),
     fetchModels: vi.fn(),
     fetchNodes: vi.fn(),
+    fetchPlacement: vi.fn(() => Promise.resolve({ automatic: false })),
     planDeployment: vi.fn(),
     runPreflight: vi.fn(),
     uninstallOciRecipe: vi.fn(),
@@ -573,7 +574,7 @@ describe("RecipesPage", () => {
       vi.mocked(fetchRecipes).mockRejectedValue(new Error("recipes dir unreadable"));
       renderPage();
 
-      expect(await screen.findByText("recipes dir unreadable")).toBeInTheDocument();
+      expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the recipes: recipes dir unreadable");
     });
   });
 
@@ -666,13 +667,16 @@ describe("RecipesPage", () => {
         },
         { id: "peer-1", name: "spark-02", address: "10.0.0.11", is_control_plane: false },
       ] as never);
-      vi.mocked(fetchRecipe).mockResolvedValue(detail({ solo_only: false }));
+      vi.mocked(fetchRecipe).mockResolvedValue(
+        detail({ solo_only: false, params: { tensor_parallel: 2, pipeline_parallel: 1 } }),
+      );
       renderPage();
       await openDeployDrawer();
 
       await userEvent.click(screen.getByRole("button", { name: /deploy options/i }));
       await userEvent.click(await screen.findByLabelText(/spark-02/));
-      // Ticking the peer proposed the shape that fits, so this is a deploy the
+      await userEvent.click(screen.getByLabelText(/spark-01/));
+      // Picking both proposed the shape that fits, so this is a deploy the
       // operator can actually make without editing a recipe file.
       await waitFor(() => expect(screen.getByLabelText("Tensor parallel")).toHaveValue(2));
 

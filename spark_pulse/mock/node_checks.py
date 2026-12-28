@@ -525,11 +525,19 @@ def _shape(request: nc.CheckRequest, host: SimHost) -> nc.Finding | None:
     )
     minimum = request.shape_min_free_bytes or memory_shape.MIN_FREE_BYTES
     fragmented = shape["free_bytes"] >= minimum and shape["contiguous_percent"] < below
+    normal = memory_shape.summarize_zone(
+        host.page_size, memory_shape.parse_zone(host.buddyinfo, "Normal"), minimum
+    )
+    if normal["no_unbroken_block"]:
+        reason = "memory_shape.no_unbroken_block"
+    else:
+        reason = "memory_shape.fragmented" if fragmented else "memory_shape.contiguous"
     return _f(
         "memory_shape",
         "memory_shape",
-        nc.STATUS_WARN if fragmented else nc.STATUS_OK,
-        "memory_shape.fragmented" if fragmented else "memory_shape.contiguous",
+        nc.STATUS_WARN if fragmented or normal["no_unbroken_block"] else nc.STATUS_OK,
+        reason,
+        **normal,
         page_size_bytes=shape["page_size_bytes"],
         free_bytes=shape["free_bytes"],
         contiguous_bytes=shape["contiguous_bytes"],

@@ -102,6 +102,21 @@ const SHOTS = [
       await page.waitForTimeout(3_500);
     },
   },
+  // Where a run goes: the automatic choice with its one-line reason, and each
+  // node with its free memory and what runs there. Opens a recipe's deploy
+  // options on the simulated two-node fleet; the figures are simulated.
+  {
+    name: "deploy-nodes",
+    path: "/recipes",
+    settle: "[data-testid=recipes-table]",
+    act: async (page) => {
+      await page.getByRole("button", { name: /Qwen2\.5-0\.5B-Instruct/ }).first().click();
+      await page.getByRole("button", { name: "Deploy options" }).click();
+      await page.waitForSelector("[data-testid=deploy-node-auto-line]", { timeout: 20_000 });
+      await page.waitForTimeout(1_500);
+    },
+    locator: (page) => page.getByTestId("deploy-node-selector"),
+  },
   // The Overview: one card per node, with the CPU figure beside the GPU's.
   { name: "overview", path: "/", settle: "[data-testid^=node-card-]" },
   { name: "fleet", path: "/cluster", settle: "[data-testid=node-registry]" },

@@ -161,6 +161,7 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
             nodes=req.get("nodes") or None,
             allow_missing_model=True,
             skip_memory_fit=skip_memory_fit,
+            automatic=bool(req.get("automatic", False)),
         )
     except NativeRuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -214,11 +215,19 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
         download_job_id=str(job.get("id") or ""),
         download_job_ids=[str(j.get("id") or "") for j in jobs],
         extra_repos=[str(extra["repo"]) for extra in missing],
+        job_targets={
+            str(j["id"]): {"model": str(j.get("model") or ""), "node": str(j["node"])}
+            for j in jobs
+            if j.get("id") and j.get("node")
+        },
         request={
             "recipe_id": recipe_id,
             "name": req.get("name") or recipe_id,
             "params": req.get("params") or {},
-            "nodes": req.get("nodes"),
+            # Resolved now, before the download starts, so the model goes to
+            # the node the run will use and nothing moves it in between.
+            "nodes": (plan.get("placement") or {}).get("nodes") or req.get("nodes"),
+            "placement": plan.get("placement"),
             "engine": req.get("engine"),
             "variant": req.get("variant"),
             "model": model,

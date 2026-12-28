@@ -363,6 +363,8 @@ class DeployPlan:
     #: record so a run keeps answering for what it was started as after its
     #: recipe is edited or uninstalled — the benchmark refusal reads it there.
     serves: str = "chat"
+    #: How the node was chosen when the request named none (the record keeps it).
+    placement: dict[str, Any] | None = None
     workdir: str = ""
     warnings: list[str] = field(default_factory=list)
     runtime: str = RUNTIME_NAME
@@ -372,6 +374,8 @@ class DeployPlan:
     backend: str = BACKEND_NAME
     intent: dict[str, Any] = field(default_factory=dict)
     intent_hash: str = ""
+    #: What a measurement of this run is filed under (``RunIntent.footprint_key``).
+    footprint_key: str = ""
     created_at: str = field(default_factory=_now)
 
     def to_dict(self) -> dict[str, Any]:
@@ -381,6 +385,8 @@ class DeployPlan:
         data["ranks"] = [_redact_rank(rank) for rank in self.ranks]
         if not data["mod_errors"]:
             del data["mod_errors"]  # present only when there is something to say
+        if data.get("placement") is None:
+            del data["placement"]  # present only for a run the server placed
         return data
 
     @property
@@ -754,11 +760,13 @@ def _record_from_plan(plan_obj: DeployPlan, status: str) -> dict[str, Any]:
         "backend": plan_obj.backend,
         "intent": plan_obj.intent,
         "intent_hash": plan_obj.intent_hash,
+        "footprint_key": plan_obj.footprint_key,
         "engine": plan_obj.engine,
         "variant": plan_obj.variant,
         "image_ref": plan_obj.image_ref,
         "model": plan_obj.model,
         "serves": plan_obj.serves,
+        **({"placement": plan_obj.placement} if plan_obj.placement else {}),
         # Rank zero's name, kept as a scalar alias so every existing reader
         # — the health router, the UI, the upstream path — still resolves.
         "container_name": plan_obj.container.name,

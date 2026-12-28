@@ -638,7 +638,7 @@ class Guarded(Service):
         super().__init__(answers)
         self.set_to: list[str] = []
 
-    def set_memory_guard(self, mode):
+    def set_memory_guard(self, mode, loading=None):
         self.set_to.append(mode)
         return pb.MemoryGuard(mode=mode, state="watching", locked=True)
 
@@ -680,7 +680,7 @@ def test_a_refused_command_is_tried_again_at_the_next_sample(sampler, monkeypatc
     monkeypatch.setattr(type(config), "memory_guard", property(lambda self: "off"))
 
     class Refusing(Guarded):
-        def set_memory_guard(self, mode):
+        def set_memory_guard(self, mode, loading=None):
             self.set_to.append(mode)
             raise RuntimeError("the node did not answer")
 
@@ -695,6 +695,62 @@ def test_a_refused_command_is_tried_again_at_the_next_sample(sampler, monkeypatc
     assert "the node did not answer" in shown["reason"]
 
 
+def test_an_agent_that_answers_with_another_mode_is_said_to_have_refused(
+    sampler, monkeypatch
+):
+    from spark_pulse.config import config
+
+    monkeypatch.setattr(type(config), "memory_guard", property(lambda self: "stop"))
+    monkeypatch.setattr(host_signals, "_loading_here", lambda node: [])
+
+    class Older(Guarded):
+        def set_memory_guard(self, mode, loading=None):
+            self.set_to.append(mode)
+            return pb.MemoryGuard(mode="warn", state="watching", locked=True)
+
+    _sample(sampler, Older([_guarded(mode="warn")]), monkeypatch, at=0.0)
+    shown = sampler.snapshot("n1")["memory_guard"]
+    assert (shown["mode"], shown["wanted"]) == ("warn", "stop")
+    assert "Settings asks for 'stop'" in shown["reason"]
+
+
+def test_in_stop_mode_the_node_is_told_which_runs_are_loading_each_sample(
+    sampler, monkeypatch
+):
+    from spark_pulse.config import config
+
+    monkeypatch.setattr(type(config), "memory_guard", property(lambda self: "stop"))
+    monkeypatch.setattr(host_signals, "_loading_here", lambda node: ["d1"])
+    told = []
+
+    class Counting(Guarded):
+        def set_memory_guard(self, mode, loading=None):
+            told.append((mode, loading))
+            return pb.MemoryGuard(mode=mode, state="watching", locked=True)
+
+    service = Counting([_guarded(mode="stop"), _guarded(mode="stop")])
+    _sample(sampler, service, monkeypatch, at=0.0)
+    _sample(sampler, service, monkeypatch, at=5.0)
+    assert told == [("stop", ["d1"]), ("stop", ["d1"])]
+
+
+def test_only_a_run_not_yet_seen_ready_is_loading(monkeypatch):
+    from types import SimpleNamespace
+
+    from spark_pulse import tools
+
+    rows = [
+        {"id": "starting", "status": "starting", "nodes": ["10.0.0.1"]},
+        {"id": "ready", "status": "running", "ready_at": "t", "nodes": ["10.0.0.1"]},
+        {"id": "other", "status": "starting", "nodes": ["10.0.0.9"]},
+        {"id": "up", "status": "starting", "ready_at": "t", "nodes": ["10.0.0.1"]},
+    ]
+    monkeypatch.setattr(tools.deployment_records, "load", lambda: rows, raising=False)
+    assert host_signals._loading_here(SimpleNamespace(address="10.0.0.1")) == [
+        "starting"
+    ]
+
+
 def test_the_snapshot_says_what_the_nodes_guard_is_doing_and_how_old_that_is(
     sampler, monkeypatch
 ):
@@ -703,6 +759,7 @@ def test_the_snapshot_says_what_the_nodes_guard_is_doing_and_how_old_that_is(
     shown = sampler.snapshot("n1")["memory_guard"]
     assert shown == {
         "mode": "warn",
+        "wanted": "warn",
         "state": "warning",
         "reason": None,
         "locked": True,
@@ -742,7 +799,7 @@ def test_a_guard_that_is_not_running_is_not_an_agent_that_is_too_old(
     why = "this agent's memory guard is not running"
 
     class NoGuard(Guarded):
-        def set_memory_guard(self, mode):
+        def set_memory_guard(self, mode, loading=None):
             raise RuntimeError(why)
 
     _sample(
@@ -809,7 +866,7 @@ def test_simulation_keeps_the_mode_a_node_was_given_and_a_mac_reports_it_too():
         # Not asked for, not answered; a mode the agent has not got is refused.
         assert not service.get_node_stats(["proc_pressure"]).HasField("memory_guard")
         with pytest.raises(RuntimeError, match="no guard mode"):
-            service.set_memory_guard("stop")
+            service.set_memory_guard("freeze")
         # A Mac keeps its mode like any node, and cannot watch.
         profiles.use("10.9.9.7", profiles.MAC_MINI_M6)
         service.set_memory_guard("off")

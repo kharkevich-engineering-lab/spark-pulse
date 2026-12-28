@@ -147,7 +147,7 @@ class TestNodeStats:
 
         other = node.get_node_stats(include=["memory"])
         assert not other.HasField("hottest_sensor_celsius")
-        assert other.cpu_count == 0
+        assert not other.HasField("cpu_count")
         for field in ("load_average_1m", "cpu_percent", "cpu_busiest_core_percent"):
             assert not other.HasField(field)
 

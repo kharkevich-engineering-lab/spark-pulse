@@ -210,7 +210,9 @@ test("a memory refusal offers Deploy anyway, which re-sends the same deploy with
   await anyway.click();
 
   await expect(modal).toBeHidden();
-  expect(bodies).toHaveLength(2);
+  // The dialog closes when the button is pressed; the request reaches the
+  // route a moment later, so this is waited for, not read once.
+  await expect.poll(() => bodies.length).toBe(2);
   expect(bodies[1]).toEqual({ ...bodies[0], skip_memory_fit: true });
   await expectNoCrash(page);
 });

@@ -69,6 +69,7 @@
   "downloads": [],
   "engine": "vllm",
   "extra_args": [],
+  "footprint_key": "585dada3d443f348a2ebc3e5b0c0d229dd92f004b8d8fe6494219382b457f15e",
   "generation": 1,
   "gpu_memory_utilization": 0.9,
   "image_present": true,

@@ -343,13 +343,17 @@ class TestTheMemoryBlock:
             "guard": "warn",
         }
 
-    def test_the_memory_guard_is_warn_or_off_and_nothing_else(self, client):
+    def test_the_memory_guard_is_off_warn_or_stop_and_nothing_else(self, client):
         ok = client.put("/api/settings", json={"memory": {"guard": "off"}})
         assert ok.status_code == 200
         assert client.get("/api/settings").json()["memory"]["guard"] == "off"
         assert config.memory_guard == "off"
-        # `stop` is not a mode of this build, and a typo is not another mode.
-        for bad in ("stop", "Warn", "", None, True, 1):
+        stop = client.put("/api/settings", json={"memory": {"guard": "stop"}})
+        assert stop.status_code == 200
+        assert config.memory_guard == "stop"
+        client.put("/api/settings", json={"memory": {"guard": "off"}})
+        # A typo is not another mode.
+        for bad in ("Stop", "freeze", "Warn", "", None, True, 1):
             response = client.put("/api/settings", json={"memory": {"guard": bad}})
             assert response.status_code == 400, bad
         assert client.get("/api/settings").json()["memory"]["guard"] == "off"

@@ -89,8 +89,13 @@ class RunBackend(Protocol):
         extra_args: list[str] | None = None,
         allow_missing_model: bool = False,
         skip_memory_fit: bool = False,
+        placement: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Plan and launch a run; answer its record as first written."""
+        """Plan and launch a run; answer its record as first written.
+
+        ``placement`` is how its node was chosen, when the caller named none;
+        the record keeps it.
+        """
         ...
 
     def status(self, run_id: str) -> dict[str, Any] | None:
@@ -103,6 +108,17 @@ class RunBackend(Protocol):
         ``{"verdict": alive | dead | unknown | skip, "reason": str}``; *dead*
         has already moved the run to ``error``.
         """
+        ...
+
+    def guard_stopped(
+        self, run_id: str, message: str, killed: bool = False, container: str = ""
+    ) -> dict[str, Any]:
+        """A node's memory guard stopped one of the run's containers to save
+        the node: settle the run as ``error`` with ``message`` and tear its
+        ranks down. ``killed`` adds that SIGTERM was not enough. ``container``
+        is the one the guard stopped: a run that no longer has a container of
+        that name (it was replaced) is left as it is. Never restarts
+        anything."""
         ...
 
     def stop(self, run_id: str) -> dict[str, Any] | None:

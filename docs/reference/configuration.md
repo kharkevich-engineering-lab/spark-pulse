@@ -37,7 +37,7 @@ These keys are on the allowlist of `PUT /api/settings`, so the Settings page, th
 | `docker_pull_stall_timeout_seconds` | `600` |  | Seconds of silence from an image pull, no bytes at all, before it is failed. A pull is retried up to three times. 0 turns the check off. |
 | `engine_index_cache_ttl_seconds` | `3600` | `SPARK_PULSE_ENGINE_INDEX_CACHE_TTL_SECONDS` | How long a fetched engine index is cached. |
 | `engine_indexes` | `["ghcr.io/kharkevich-engineering-lab/spark-pulse-engine/index:latest"]` | `SPARK_PULSE_ENGINE_INDEXES` | OCI artifacts that list the published engine images. Set in the environment, the list is read-only in the UI. |
-| `job_retention_days` | `7` |  | How long finished run records are kept. |
+| `job_retention_days` | `7` |  | How long finished runs, downloads, image pulls and scheduled deploys are kept. |
 | `playground_enabled` | `true` | `SPARK_PULSE_PLAYGROUND_ENABLED` | Shows the Playground page and the Try it action on a live run. |
 | `webui_port` | `8100` | `WEBUI_PORT` | Port the UI and API listen on. |
 | `docker.cache_dirs` | `["~/.cache/vllm", "~/.cache/flashinfer", "~/.triton"]` |  | Directories under the operator's home that the engine caches live in, bound into every container. |
@@ -58,7 +58,7 @@ These keys are on the allowlist of `PUT /api/settings`, so the Settings page, th
 | `image_registry.host` | empty, which is `control` |  | Where the registry runs: `control`, `off`, or a node id. `off` keeps none and every node pulls from upstream. |
 | `memory.check_before_launch` | `true` |  | After the pull, ask each node again whether the memory the run claims is free; if not, drop the page cache and wait before failing with the numbers and the holders. |
 | `memory.compact_before_launch` | `false` |  | Drop the page cache and compact memory on each node of a run just before its first rank starts. Skips a node another run is on. Never fails the run. |
-| `memory.guard` | `warn` |  | What each node's agent does when its memory is about to run out: `warn` raises a node event (and keeps the series around it on the node), `off` turns the guard off. It stops nothing. Each node keeps the mode it was given. |
+| `memory.guard` | `warn` |  | What each node's agent does when its memory is about to run out: `warn` raises a node event (and keeps the series around it on the node), `off` turns the guard off, and `stop` (new, opt-in) also stops one of this product's runs on that node before the node freezes, only one this install started whose own growth explains the shortage (else it stops nothing and says why); the run goes to error and is not restarted. Runs created before `stop` is set are not covered until redeployed, and only runs created in `stop` mode are the kernel's first choice (OOM score +500). It works against memory that runs out over seconds, not memory taken at once. Each node keeps the mode it was given. |
 | `memory.launch_wait_seconds` | `90` |  | How long that check waits, 0 to 3600. |
 | `memory.lazy_nccl_communicators` | `false` |  | Experimental. Ranks of a multi-node run get `TORCH_DIST_USE_NCCL2=0`, so NCCL communicators are made lazily. |
 | `memory.node_tuning` | empty |  | Which node clean-ups the doctor checks. Checking changes nothing; a node changes only when an operator applies one. |
@@ -83,6 +83,7 @@ These are not on the allowlist. Change them in `~/.config/spark-pulse/settings.j
 | `cors_allowed_origins` | empty |  | Browser origins allowed to call the API. Empty means this port on localhost. Never `*`. |
 | `database_url` | empty | `SPARK_PULSE_DATABASE_URL` | A SQLAlchemy URL. Empty means SQLite under `~/.config/spark-pulse`. |
 | `external_url` | empty |  | The address browsers reach this control plane at; set it behind a proxy so the sign-in redirect does not come from the `Host` header. |
+| `log_level` | `info` | `SPARK_PULSE_LOG_LEVEL` | How much the process writes to its log: `debug`, `info`, `warning` or `error`. Read from the settings file and `SPARK_PULSE_LOG_LEVEL`, never from the API. |
 | `mcp_enabled` | `true` | `SPARK_PULSE_MCP_ENABLED` | Mounts the MCP endpoint. |
 | `mcp_path` | `/mcp` |  | Where the MCP endpoint is mounted. |
 | `model_sources` | the Hugging Face Hub |  | Where models come from: a list of `{name, type, endpoint, token_secret}`. Edited on the Models page. |

@@ -1,4 +1,4 @@
-import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, BenchmarkComparison, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy, GpuClockLimit, SettingTrial, TrialRun } from "@/lib/types";
+import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, BenchmarkComparison, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, Placement, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy, GpuClockLimit, SettingTrial, TrialRun } from "@/lib/types";
 
 import type { DeploymentEventPage } from "@/lib/operations";
 
@@ -69,7 +69,7 @@ export async function fetchRecipe(id: string): Promise<RecipeDetail> { return js
 // ── Deployments ─────────────────────────────────────────────────────────────
 
 export async function fetchDeployments(signal?: AbortSignal): Promise<Deployment[]> { return json<Deployment[]>("/deployments", { signal }); }
-export async function createDeployment(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; engine?: string; variant?: string; model?: string; extra_args?: string[]; allow_missing_model?: boolean; skip_preflight?: boolean; skip_memory_fit?: boolean }): Promise<Deployment> { return json<Deployment>("/deployments", { method: "POST", body: JSON.stringify(body) }); }
+export async function createDeployment(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; automatic?: boolean; engine?: string; variant?: string; model?: string; extra_args?: string[]; allow_missing_model?: boolean; skip_preflight?: boolean; skip_memory_fit?: boolean }): Promise<Deployment> { return json<Deployment>("/deployments", { method: "POST", body: JSON.stringify(body) }); }
 /** Dry run: resolve engine, image, model and the rendered command without deploying. */
 export async function planDeployment(body: DeployPlanRequest): Promise<DeployPlan> { return json<DeployPlan>("/deployments/plan", { method: "POST", body: JSON.stringify(body) }); }
 /** The same run as Kubernetes manifests (#164): a dry run, nothing applied. */
@@ -79,6 +79,12 @@ export async function fetchDeployment(id: string): Promise<Deployment> { return 
 // ── Pre-flight ──────────────────────────────────────────────────────────────
 
 /** Check every node the deployment would touch. Takes the plan's own body. */
+/** Where a run that names no node would go; `{ automatic: false }` when only
+ *  one node could take it. A refusal (it fits nowhere) rejects with each
+ *  node's figure. */
+export async function fetchPlacement(body: DeployPlanRequest): Promise<Placement | { automatic: false }> {
+  return json<Placement | { automatic: false }>("/deployments/placement", { method: "POST", body: JSON.stringify(body) });
+}
 export async function runPreflight(body: DeployPlanRequest): Promise<PreflightReport> { return json<PreflightReport>("/preflight/run", { method: "POST", body: JSON.stringify(body) }); }
 
 /** Stops a live run. One that has already ended is left as it is, so a retry cannot clear its history. */
@@ -95,7 +101,7 @@ export async function fetchScheduledDeploys(activeOnly = false): Promise<Schedul
 /** Start the model download and record this deployment to run when it lands.
  *  Takes the same body as `createDeployment` — the one that just came back
  *  with a missing model — so nothing has to be reassembled. */
-export async function scheduleDeploy(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; engine?: string; variant?: string; model?: string; extra_args?: string[]; skip_memory_fit?: boolean }): Promise<ScheduledDeploy> {
+export async function scheduleDeploy(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; automatic?: boolean; engine?: string; variant?: string; model?: string; extra_args?: string[]; skip_memory_fit?: boolean }): Promise<ScheduledDeploy> {
   return json<ScheduledDeploy>("/scheduled-deploys", { method: "POST", body: JSON.stringify(body) });
 }
 /** Call it off. The download goes too unless `keepDownload` says otherwise. */
@@ -615,6 +621,24 @@ export async function fetchNodeHealth(id: string): Promise<NodeHealth> {
 
 export async function fetchNodeDiagnostics(): Promise<{ findings: NodeFinding[] }> {
   return json<{ findings: NodeFinding[] }>("/nodes/diagnostics");
+}
+
+/** One thing that is wrong with the control plane itself. */
+export interface ControlPlaneProblem {
+  kind: "database" | "loop" | "agent";
+  name: string;
+  why: string;
+}
+
+/** The detailed health answer: `/health` stays liveness, this says what works. */
+export interface ControlPlaneHealth {
+  status: "ok" | "degraded";
+  role: string;
+  problems: ControlPlaneProblem[];
+}
+
+export async function fetchControlPlaneHealth(signal?: AbortSignal): Promise<ControlPlaneHealth> {
+  return json<ControlPlaneHealth>("/health", { signal });
 }
 
 /** Update a node's agent over its own stream — no SSH. The agent unpacks the

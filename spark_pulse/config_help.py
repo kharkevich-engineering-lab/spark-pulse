@@ -50,13 +50,14 @@ DEFAULTS = {
 HELP = {
     # Core
     "webui_port": "Port the UI and API listen on.",
-    "job_retention_days": "How long finished run records are kept.",
+    "job_retention_days": "How long finished runs, downloads, image pulls and scheduled deploys are kept.",
     "deploy_ready_timeout_seconds": "How long a run waits for its engine to report ready.",
     "docker_pull_stall_timeout_seconds": (
         "Seconds of silence from an image pull, no bytes at all, before it is "
         "failed. A pull is retried up to three times. 0 turns the check off."
     ),
     "thread_pool_size": "Worker threads for synchronous request handlers.",
+    "log_level": "How much the process writes to its log: `debug`, `info`, `warning` or `error`. Read from the settings file and `SPARK_PULSE_LOG_LEVEL`, never from the API.",
     "default_port_range_start": "First port a run takes when its recipe names none, or the node holds the one it names.",
     "default_port_range_end": "Last port of that range.",
     "database_url": "A SQLAlchemy URL. Empty means SQLite under `~/.config/spark-pulse`.",
@@ -110,7 +111,7 @@ HELP = {
     "memory.check_before_launch": "After the pull, ask each node again whether the memory the run claims is free; if not, drop the page cache and wait before failing with the numbers and the holders.",
     "memory.launch_wait_seconds": "How long that check waits, 0 to 3600.",
     "memory.lazy_nccl_communicators": "Experimental. Ranks of a multi-node run get `TORCH_DIST_USE_NCCL2=0`, so NCCL communicators are made lazily.",
-    "memory.guard": "What each node's agent does when its memory is about to run out: `warn` raises a node event (and keeps the series around it on the node), `off` turns the guard off. It stops nothing. Each node keeps the mode it was given.",
+    "memory.guard": "What each node's agent does when its memory is about to run out: `warn` raises a node event (and keeps the series around it on the node), `off` turns the guard off, and `stop` (new, opt-in) also stops one of this product's runs on that node before the node freezes, only one this install started whose own growth explains the shortage (else it stops nothing and says why); the run goes to error and is not restarted. Runs created before `stop` is set are not covered until redeployed, and only runs created in `stop` mode are the kernel's first choice (OOM score +500). It works against memory that runs out over seconds, not memory taken at once. Each node keeps the mode it was given.",
     "memory.stall_event_ms": "A reclaim or compaction stall at least this long, 100 to 60000 ms, is a node event of its own. Needs the helper's eBPF probe.",
     "memory.node_tuning": "Which node clean-ups the doctor checks. Checking changes nothing; a node changes only when an operator applies one.",
     "doctor.sweep_interval_seconds": "How often the health sweep reads every node's light checks. 0 is off, otherwise 60 to 86400.",

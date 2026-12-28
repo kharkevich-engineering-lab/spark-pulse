@@ -26,7 +26,7 @@ import FabricCard from "@/components/FabricCard";
 
 export default function FleetPage() {
   const { t, plural } = useI18n();
-  const { data: nodes } = useQuery<ClusterNode[]>(fetchNodes);
+  const { data: nodes } = useQuery<ClusterNode[]>(fetchNodes); // silent-read: the counts in the header drop out; the node list below reads the same request and says why
   const stats = useNodeStats();
   const { deployments, nodeHealth } = useDeployments();
   const [addOpen, setAddOpen] = useState(false);
