@@ -1316,12 +1316,14 @@ mod tests {
         // A first poll lets the hub record the verdict.
         release.send(()).unwrap();
         hub.poll(&ask(0, 7));
-        // A second one holds the sources ...
+        // A second one holds the sources ... The flag is cleared before that
+        // poll starts: cleared after, it could wipe the poll's own "I am in" and
+        // the wait below would spin for good.
+        *inside.lock().unwrap() = false;
         let first = {
             let hub = hub.clone();
             std::thread::spawn(move || hub.poll(&ask(0, 7)))
         };
-        *inside.lock().unwrap() = false;
         while !*inside.lock().unwrap() {
             std::thread::yield_now();
         }
