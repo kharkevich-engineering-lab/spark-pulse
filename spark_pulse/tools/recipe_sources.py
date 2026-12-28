@@ -330,7 +330,7 @@ def to_payload(
             payload["memory_gib"] = spec.memory_gib
         # Only when the recipe names any: a payload without them is the
         # payload it always was, and so is the intent hashed from it.
-        downloads = [
+        downloads: list[dict[str, Any]] = [
             {"repo": d.repo, "patterns": list(d.patterns)} for d in recipe.downloads
         ]
         if recipe.loras:
@@ -348,12 +348,14 @@ def to_payload(
                 }
                 for lora in recipe.loras
             ]
-            named = {d["repo"] for d in downloads}
+            written = {d["repo"] for d in downloads}
             for lora in recipe.loras:
+                if lora.repo in written:
+                    continue
                 extra = next((d for d in downloads if d["repo"] == lora.repo), None)
                 if extra is None:
                     downloads.append({"repo": lora.repo, "patterns": [lora.file]})
-                elif lora.repo not in named and lora.file not in extra["patterns"]:
+                elif lora.file not in extra["patterns"]:
                     extra["patterns"].append(lora.file)
         if downloads:
             payload["downloads"] = downloads
