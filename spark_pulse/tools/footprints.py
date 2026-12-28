@@ -41,6 +41,7 @@ from typing import Any, Callable
 from sqlalchemy import BigInteger, Float, Integer, String, select
 from sqlalchemy.orm import Mapped, mapped_column
 
+from spark_pulse.tools import leadership
 from spark_pulse.db import Base, session_scope
 from spark_pulse.tools import run_state
 
@@ -231,7 +232,9 @@ class FootprintSampler:
         while not self._stop.wait(self.interval):
             try:
                 sample_once()
-            except Exception:  # noqa: BLE001 — one bad sweep is not the last
+                leadership.loop_pass("footprints")
+            except Exception as exc:  # noqa: BLE001 — one bad sweep is not the last
+                leadership.loop_failed("footprints", exc)
                 logger.exception("footprint sample failed")
 
 

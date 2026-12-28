@@ -20,6 +20,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from spark_pulse.agent import agent_pb2 as pb
+from spark_pulse.agent import agent_render
 from spark_pulse.agent import node_tuning
 from spark_pulse.agent.bootstrap import SUDOERS_DROPINS
 from spark_pulse.agent.checks import Finding
@@ -315,10 +316,29 @@ class _Reads:
             if node.agent_dropins is None
             else set(node.agent_dropins) | written
         ) & set(names)
+        # What the node's own sudo can take, as the agent's renderer says for it.
+        unsupported: list[str] = []
+        undetermined: list[str] = []
+        sudo_version = node.sudo_version
+        try:
+            agent_render.sudoers("nmcli", user, sudo_version=sudo_version)
+        except agent_render.NotWritable:
+            (undetermined if not sudo_version.strip() else unsupported).append("nmcli")
+        except agent_render.RenderFailed:  # pragma: no cover - no usable agent binary
+            pass
+        left = [
+            n for n in names if n not in held and n not in unsupported + undetermined
+        ]
         return [
             _ok(
                 "agent_privilege",
-                {**base, "missing": [n for n in names if n not in held]},
+                {
+                    **base,
+                    "missing": left,
+                    "unsupported": unsupported,
+                    "undetermined": undetermined,
+                    "sudo_rs": sudo_version.lower().startswith("sudo-rs"),
+                },
             )
         ]
 

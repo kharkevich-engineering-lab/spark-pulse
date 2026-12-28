@@ -69,6 +69,7 @@ from typing import Any, Callable, Iterator
 from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason, agent_too_old
 from spark_pulse import tools
 from spark_pulse.config import config
+from spark_pulse.logging_setup import resolved, warn_once
 from spark_pulse.tools import run_state
 from spark_pulse.tools.backends.docker import (
     compaction,
@@ -739,8 +740,16 @@ def _wait_rpc_workers(
             except NotLeader:
                 raise  # a deposed leader stops here; nothing below is its to settle
             except Exception as exc:  # a node that stopped answering
-                logger.debug("could not check rank %s: %s", rank_plan.rank, exc)
+                warn_once(
+                    logger,
+                    ("rank-check", name),
+                    "could not check %s while waiting for it: %s",
+                    name,
+                    exc,
+                )
                 status = {}
+            else:
+                resolved(("rank-check", name))
             if status and not status.get("running"):
                 raise NativeRuntimeError(
                     f"container {name} on {rank_plan.node or 'this machine'} "
@@ -952,8 +961,15 @@ def _wait_ready(
             except NotLeader:
                 raise  # a deposed leader stops here; nothing below is its to settle
             except Exception as exc:  # pragma: no cover - transport specific
-                logger.debug("could not check rank %s: %s", rank_plan.rank, exc)
+                warn_once(
+                    logger,
+                    ("rank-check", name),
+                    "could not check %s while waiting for it: %s",
+                    name,
+                    exc,
+                )
                 continue
+            resolved(("rank-check", name))
             reported = status.get("status")
             if reported == "unknown" or (
                 reported == "created"
@@ -2803,7 +2819,11 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
                     ]
                 )
         except Exception as exc:  # pragma: no cover - best effort
-            logger.debug("could not resume readiness waits: %s", exc)
+            logger.warning(
+                "could not resume the readiness waits of runs that were still "
+                "starting: %s",
+                exc,
+            )
 
     return answer
 

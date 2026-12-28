@@ -171,6 +171,24 @@ def _family_speed(recipe_id: str, recipe_name: str) -> tuple[float, float]:
     return _FAMILY_SPEED["qwen"]
 
 
+#: How many reports each run has been asked for: the position in its noise.
+_reports: dict[str, int] = {}
+_reports_lock = threading.Lock()
+
+
+def _noise(deployment_id: str, recipe_id: str) -> float:
+    """The run-to-run wobble of one simulated report, 0.97 to 1.03.
+
+    Deterministic: the same run asked the same number of times wobbles the
+    same way. A measurement of a setting compares reports, and with fresh
+    randomness each time a simulated "no measurable difference" came out as a
+    small but real slowdown one run in twenty, which no test can wait out.
+    """
+    with _reports_lock:
+        n = _reports[deployment_id] = _reports.get(deployment_id, 0) + 1
+    return 0.97 + random.Random(f"{recipe_id}/{n}").random() * 0.06
+
+
 def _clock_speed(deployment_id: str) -> float:
     """What a graphics clock limit on the run's node does to its speed: about
     1% at 2200 of 3003 MHz, and nothing without one."""
@@ -205,7 +223,7 @@ def _benchy_report(
     by `_SCALING`; the first token waits for the whole prompt to be read.
     """
     decode, prompt_speed = _family_speed(recipe_id, recipe_name)
-    noise = (0.97 + random.random() * 0.06) * _clock_speed(deployment_id)
+    noise = _noise(deployment_id, recipe_id) * _clock_speed(deployment_id)
     entries = []
     for depth in _levels(params, "depth"):
         for pp in _levels(params, "pp"):

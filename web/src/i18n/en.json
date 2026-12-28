@@ -1829,6 +1829,19 @@
   },
   "overview": {
     "heading": "Overview",
+    "controlPlane": {
+      "failing": "Spark Pulse itself is not working properly: {what}",
+      "more": {
+        "one": "{what}, and {count} more",
+        "other": "{what}, and {count} more"
+      },
+      "database": "the database does not answer",
+      "loopLate": "the {name} task has stopped running",
+      "loopFailing": "the {name} task keeps failing",
+      "agentDying": "the agent on this machine keeps stopping",
+      "agentDown": "the agent on this machine is not running",
+      "agentUnreachable": "the agent on this machine is running but not connected"
+    },
     "deploy": "Deploy",
     "runningCount": {
       "one": "{count} run serving",
@@ -2315,6 +2328,7 @@
     "recipes": "the recipes",
     "runs": "the runs",
     "clockLimit": "the clock limit",
+    "controlPlane": "the control plane's health",
     "nodesHeld": "Deploy is off until they load.",
     "retry": "Retry"
   },

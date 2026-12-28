@@ -34,6 +34,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from spark_pulse.logging_setup import resolved, warn_once
 from spark_pulse import tools
 from spark_pulse.tools import leadership
 from spark_pulse.tools.events import EventType
@@ -246,13 +247,20 @@ class Reconciler:
         while not stop.is_set():
             try:
                 self.sweep()
+                leadership.loop_pass("reconciler")
             except leadership.LeadershipError as exc:
                 # A write yielded to the lease's renewal, or this process is no
                 # longer the leader: not a failure, the next sweep (or the lease
                 # stopping this loop) settles it.
                 logger.debug("a sweep was refused by the lease: %s", exc)
             except Exception as exc:  # pragma: no cover — the loop must not die
-                logger.warning("Reconciliation sweep failed: %s", exc)
+                leadership.loop_failed("reconciler", exc)
+                warn_once(
+                    logger,
+                    ("sweep", "reconciler"),
+                    "Reconciliation sweep failed: %s",
+                    exc,
+                )
             self._wake.wait(self._interval)
             self._wake.clear()
 
@@ -262,6 +270,9 @@ class Reconciler:
         """Advance every record that is not settled. Returns what it touched."""
         touched: list[dict[str, Any]] = []
         for record in tools.deployment_records.load() or []:
+            # One run converged, the next begins: a sweep over several runs that
+            # each take a while to stop is working, not stuck.
+            leadership.loop_progress("reconciler")
             state = sync_state(record)
             if state == SYNC_OK:
                 continue
@@ -384,8 +395,15 @@ class Reconciler:
             logger.debug("liveness of %s refused by the lease: %s", deployment_id, exc)
             return None
         except Exception as exc:  # noqa: BLE001 — a backend that would not answer
-            logger.debug("liveness of %s failed: %s", deployment_id, exc)
+            warn_once(
+                logger,
+                ("liveness", deployment_id),
+                "liveness of %s failed: %s",
+                deployment_id,
+                exc,
+            )
             return None
+        resolved(("liveness", deployment_id))
         verdict = result.get("verdict")
         if verdict != "skip":
             _liveness_seen[deployment_id] = time.time()

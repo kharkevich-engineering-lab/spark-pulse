@@ -666,6 +666,12 @@ const CASES: Case[] = [
     method: "GET",
   },
   {
+    name: "fetchControlPlaneHealth",
+    call: () => api.fetchControlPlaneHealth(),
+    path: "/api/health",
+    method: "GET",
+  },
+  {
     name: "fetchNodeDiagnostics",
     call: () => api.fetchNodeDiagnostics(),
     path: "/api/nodes/diagnostics",

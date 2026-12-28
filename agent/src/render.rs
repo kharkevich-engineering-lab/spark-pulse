@@ -356,15 +356,85 @@ WantedBy=default.target
     ))
 }
 
-/// The five `nmcli` shapes `agent/src/executor/fabric.rs` issues under
-/// `sudo -n`. What sudoers enforces: the command, the verb and the words that
-/// follow each `*` (so every line ends in its fixed tail). A `*` stands for a
-/// value (a connection name or uuid, an interface, an address, an MTU) but a
-/// sudoers `*` also matches spaces, so a value may carry further `nmcli`
-/// properties. Sudoers regular expressions would pin that, but they need sudo
-/// 1.9.10 and a drop-in an older sudo rejects would break `sudo` for the user,
-/// so they are not used.
-const NMCLI_COMMANDS: [&str; 5] = [
+/// The values an `nmcli` rule lets through, as sudoers regular expressions, and
+/// the same shapes as plain checks the agent applies before it runs the command
+/// (`valid_*`), so a value the rule would refuse is refused with a reason
+/// before `sudo` is asked. The two are held together by a test and, against a
+/// real sudo, by `tests/test_sudoers_real_sudo.py`.
+///
+/// No pattern holds a space, so a value is one word and cannot carry a further
+/// `nmcli` property; none holds `,`, `:`, `=` or `\`, which sudoers would need
+/// escaped. A dot is written `[.]`.
+const UUID_RE: &str = "[0-9a-fA-F-]{36}";
+const IFACE_RE: &str = "[A-Za-z0-9][A-Za-z0-9._-]*";
+const CONNECTION_RE: &str = "spark-pulse-[A-Za-z0-9][A-Za-z0-9._-]*";
+const CIDR_RE: &str = "[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+/[0-9]+";
+const MTU_RE: &str = "[0-9]+";
+
+/// A NetworkManager connection uuid: 36 hex digits and dashes.
+pub fn valid_uuid(value: &str) -> bool {
+    value.len() == 36 && value.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+/// An interface name: starts with a letter or digit, then letters, digits and
+/// `. _ -`. (The kernel's own limit of 15 is the kernel's to enforce.)
+pub fn valid_interface(value: &str) -> bool {
+    let mut chars = value.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// The connection a fabric port gets: `spark-pulse-` and an interface-shaped name.
+pub fn valid_connection(value: &str) -> bool {
+    value
+        .strip_prefix("spark-pulse-")
+        .is_some_and(valid_interface)
+}
+
+/// `a.b.c.d/n` in decimal. (Whether the octets and the prefix are in range is
+/// the control plane's plan and `nmcli`'s to judge; the rule pins the shape.)
+pub fn valid_cidr(value: &str) -> bool {
+    let Some((address, prefix)) = value.split_once('/') else {
+        return false;
+    };
+    let octets: Vec<&str> = address.split('.').collect();
+    octets.len() == 4
+        && octets
+            .iter()
+            .all(|o| !o.is_empty() && o.chars().all(|c| c.is_ascii_digit()))
+        && !prefix.is_empty()
+        && prefix.chars().all(|c| c.is_ascii_digit())
+}
+
+/// An MTU: decimal digits.
+pub fn valid_mtu(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The five `nmcli` commands `agent/src/executor/fabric.rs` runs under
+/// `sudo -n`, as the exact argument lists sudo has to allow. Each is a sudoers
+/// regular expression (`^...$`, sudo 1.9.10 and later) over the whole argument
+/// string, with every value pinned to its shape and every property named.
+fn nmcli_regex_commands() -> Vec<String> {
+    let nmcli = "/usr/bin/nmcli";
+    let static_ip = format!(
+        "ipv4[.]method manual ipv4[.]addresses {CIDR_RE} ipv6[.]method disabled 802-3-ethernet[.]mtu {MTU_RE} connection[.]autoconnect yes"
+    );
+    vec![
+        format!("{nmcli} ^connection modify uuid {UUID_RE} connection[.]autoconnect no$"),
+        format!("{nmcli} ^connection down uuid {UUID_RE}$"),
+        format!("{nmcli} ^connection modify {CONNECTION_RE} {static_ip}$"),
+        format!(
+            "{nmcli} ^connection add type ethernet con-name {CONNECTION_RE} ifname {IFACE_RE} {static_ip}$"
+        ),
+        format!("{nmcli} ^connection up {CONNECTION_RE}$"),
+    ]
+}
+
+/// What the `nmcli` drop-in granted before it was pinned: each of the five
+/// commands ended in `*`. The doctor recognises a node that still holds these
+/// as out of date, and the repair writes the drop-in again.
+const LEGACY_NMCLI_COMMANDS: [&str; 5] = [
     "/usr/bin/nmcli connection modify uuid * connection.autoconnect no",
     "/usr/bin/nmcli connection down uuid *",
     "/usr/bin/nmcli connection modify * ipv4.method manual ipv4.addresses * ipv6.method disabled 802-3-ethernet.mtu * connection.autoconnect yes",
@@ -372,17 +442,139 @@ const NMCLI_COMMANDS: [&str; 5] = [
     "/usr/bin/nmcli connection up *",
 ];
 
+/// The rules an older release wrote for drop-in `kind` and a node may still
+/// hold: what a `sudo -l` listing is compared with to say "out of date".
+pub fn legacy_commands(kind: &str) -> Vec<String> {
+    match kind {
+        "nmcli" => LEGACY_NMCLI_COMMANDS
+            .iter()
+            .map(|c| c.to_string())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// What a machine's sudo can pin in a command's arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SudoSupport {
+    /// Regular expressions in arguments: sudo 1.9.10 and later.
+    Regex,
+    /// An older sudo, whose `*` also matches spaces and which cannot pin a
+    /// value: no `nmcli` drop-in is written for it.
+    NoRegex,
+    /// sudo-rs (the default sudo from Ubuntu 25.10). Run in containers, 0.2.8
+    /// takes the file and allows none of its commands, and 0.2.13 rejects it:
+    /// it does not read these rules.
+    SudoRs,
+    /// `sudo -V` printed nothing this could read: the node cannot be judged.
+    Unknown,
+}
+
+/// The first release whose sudoers takes `^...$` regular expressions as arguments.
+const REGEX_SINCE: (u32, u32, u32) = (1, 9, 10);
+
+/// Read `sudo -V`'s first line (`Sudo version 1.9.15p5`, or `sudo-rs 0.2.8`).
+pub fn sudo_support(version_output: &str) -> SudoSupport {
+    let first = version_output
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let lower = first.to_ascii_lowercase();
+    if lower.starts_with("sudo-rs") {
+        return SudoSupport::SudoRs;
+    }
+    if !lower.starts_with("sudo version") {
+        return SudoSupport::Unknown;
+    }
+    let number = first.rsplit(' ').next().unwrap_or("");
+    let mut parts = number.split('.').map(|part| {
+        part.chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse::<u32>()
+    });
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor)), patch) => {
+            let patch = patch.and_then(Result::ok).unwrap_or(0);
+            if (major, minor, patch) >= REGEX_SINCE {
+                SudoSupport::Regex
+            } else {
+                SudoSupport::NoRegex
+            }
+        }
+        _ => SudoSupport::Unknown,
+    }
+}
+
+/// The one way a machine's sudo is asked its version, for the installer and the
+/// doctor alike: `run` runs a program with arguments and returns what it
+/// printed on stdout, `None` when it could not be run. The language is forced
+/// to C so the line is the one `sudo_support` reads.
+pub fn detect_sudo(run: &dyn Fn(&str, &[&str]) -> Option<String>) -> SudoSupport {
+    run("env", &["LC_ALL=C", "sudo", "-V"])
+        .map(|out| sudo_support(&out))
+        .unwrap_or(SudoSupport::Unknown)
+}
+
+/// This machine's sudo.
+pub fn local_sudo_support() -> SudoSupport {
+    detect_sudo(&|program, args| {
+        std::process::Command::new(program)
+            .args(args)
+            .output()
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    })
+}
+
+/// A drop-in this machine cannot take, and why. Not a failure of the install or
+/// of a repair: the others are written, and this one is said, once.
+#[derive(Debug)]
+pub struct NotWritable(pub String);
+
+impl std::fmt::Display for NotWritable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotWritable {}
+
 /// A drop-in granting those five `nmcli connection` commands and nothing else.
-fn nmcli_sudoers(user: &str) -> String {
-    let commands = NMCLI_COMMANDS.join(", ");
-    format!(
+fn nmcli_sudoers(user: &str, support: SudoSupport) -> Result<String> {
+    let why = match support {
+        SudoSupport::Regex => None,
+        SudoSupport::NoRegex => Some(
+            "the sudo is older than 1.9.10 and cannot pin the values of an nmcli \
+             command, so no nmcli sudoers rule is written (a wildcard rule would also allow \
+             further nmcli properties)",
+        ),
+        SudoSupport::SudoRs => Some(
+            "the sudo is sudo-rs, which does not read the regular expressions the \
+             nmcli rule needs, so no nmcli sudoers rule is written",
+        ),
+        SudoSupport::Unknown => Some(
+            "could not tell the sudo version (sudo -V), so no nmcli sudoers rule is \
+             written",
+        ),
+    };
+    if let Some(why) = why {
+        return Err(NotWritable(format!(
+            "{why}; the fabric is configured through the helper's ConfigureFabricPort when it \
+             runs, and otherwise by hand"
+        ))
+        .into());
+    }
+    let commands = nmcli_regex_commands().join(", ");
+    Ok(format!(
         "# Installed by spark-pulse. Covers the five nmcli connection commands\n\
-         # that agent/src/executor/fabric.rs issues under sudo -n. Each pins the\n\
-         # verb and the words after its wildcards; a wildcard also matches\n\
-         # spaces, so a name may carry more nmcli properties. No other nmcli\n\
-         # object, no shell, no other command.\n\
+         # that agent/src/executor/fabric.rs issues under sudo -n, and only these:\n\
+         # each names every property and pins every value (connection, interface,\n\
+         # address, MTU) to one word, as a sudoers regular expression (sudo 1.9.10\n\
+         # or later). No other nmcli object or property, no shell, no other command.\n\
          {user} ALL=(root) NOPASSWD: {commands}\n"
-    )
+    ))
 }
 
 /// A drop-in letting the agent write the two kernel memory knobs through
@@ -416,11 +608,23 @@ fn tuning_sudoers(user: &str) -> String {
     )
 }
 
-/// The drop-in `kind` (`nmcli`, `memory` or `tuning`) for `user`.
+/// The drop-in `kind` (`nmcli`, `memory` or `tuning`) for `user`, written for
+/// the sudo on this machine: the `nmcli` rules need its regular expressions
+/// and are refused where it has none.
 pub fn sudoers(kind: &str, user: &str) -> Result<String> {
+    let support = if kind == "nmcli" {
+        local_sudo_support()
+    } else {
+        SudoSupport::Regex
+    };
+    sudoers_for(kind, user, support)
+}
+
+/// The drop-in `kind` for `user` on a machine whose sudo is `support`.
+pub fn sudoers_for(kind: &str, user: &str, support: SudoSupport) -> Result<String> {
     let user = checked_user(user)?;
     match kind {
-        "nmcli" => Ok(nmcli_sudoers(user)),
+        "nmcli" => nmcli_sudoers(user, support),
         "memory" => Ok(memory_sudoers(user)),
         "tuning" => Ok(tuning_sudoers(user)),
         other => bail!("no sudoers drop-in named {other:?}; one of nmcli, memory, tuning"),
@@ -461,10 +665,10 @@ mod tests {
     }
 
     #[test]
-    fn each_sudoers_drop_in_equals_the_python_rendering() {
+    fn each_sudoers_drop_in_equals_its_fixture() {
         for kind in ["nmcli", "memory", "tuning"] {
             assert_eq!(
-                sudoers(kind, "spark").unwrap(),
+                sudoers_for(kind, "spark", SudoSupport::Regex).unwrap(),
                 fixture(&format!("sudoers-{kind}")),
                 "{kind}"
             );
@@ -472,18 +676,28 @@ mod tests {
     }
 
     #[test]
-    fn the_nmcli_and_tuning_grants_are_exactly_these() {
+    fn the_nmcli_grant_is_exactly_these_five_pinned_commands() {
+        let commands = nmcli_regex_commands();
         assert_eq!(
-            NMCLI_COMMANDS,
+            commands,
             [
-                "/usr/bin/nmcli connection modify uuid * connection.autoconnect no",
-                "/usr/bin/nmcli connection down uuid *",
-                "/usr/bin/nmcli connection modify * ipv4.method manual ipv4.addresses * ipv6.method disabled 802-3-ethernet.mtu * connection.autoconnect yes",
-                "/usr/bin/nmcli connection add type ethernet con-name * ifname * ipv4.method manual ipv4.addresses * ipv6.method disabled 802-3-ethernet.mtu * connection.autoconnect yes",
-                "/usr/bin/nmcli connection up *",
+                "/usr/bin/nmcli ^connection modify uuid [0-9a-fA-F-]{36} connection[.]autoconnect no$",
+                "/usr/bin/nmcli ^connection down uuid [0-9a-fA-F-]{36}$",
+                "/usr/bin/nmcli ^connection modify spark-pulse-[A-Za-z0-9][A-Za-z0-9._-]* ipv4[.]method manual ipv4[.]addresses [0-9]+[.][0-9]+[.][0-9]+[.][0-9]+/[0-9]+ ipv6[.]method disabled 802-3-ethernet[.]mtu [0-9]+ connection[.]autoconnect yes$",
+                "/usr/bin/nmcli ^connection add type ethernet con-name spark-pulse-[A-Za-z0-9][A-Za-z0-9._-]* ifname [A-Za-z0-9][A-Za-z0-9._-]* ipv4[.]method manual ipv4[.]addresses [0-9]+[.][0-9]+[.][0-9]+[.][0-9]+/[0-9]+ ipv6[.]method disabled 802-3-ethernet[.]mtu [0-9]+ connection[.]autoconnect yes$",
+                "/usr/bin/nmcli ^connection up spark-pulse-[A-Za-z0-9][A-Za-z0-9._-]*$",
             ]
         );
-        let granted: Vec<String> = sudoers("nmcli", "spark")
+        for command in &commands {
+            // No sudoers wildcard, and nothing sudoers would read as a separator.
+            assert!(
+                !command.contains(" * ") && !command.ends_with(" *"),
+                "{command}"
+            );
+            assert!(!command.contains(['\\', ':', '=']), "{command}");
+            assert!(!command.contains(", "), "{command}");
+        }
+        let granted: Vec<String> = sudoers_for("nmcli", "spark", SudoSupport::Regex)
             .unwrap()
             .lines()
             .filter(|line| !line.starts_with('#'))
@@ -493,10 +707,143 @@ mod tests {
             granted,
             vec![format!(
                 "spark ALL=(root) NOPASSWD: {}",
-                NMCLI_COMMANDS.join(", ")
+                commands.join(", ")
             )]
         );
         assert!(!sudoers("tuning", "spark").unwrap().contains("/usr/bin/tee"));
+        // The rules of the other two drop-ins carry no wildcard either.
+        for kind in ["memory", "tuning"] {
+            let text = sudoers(kind, "spark").unwrap();
+            let rules: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+            assert!(rules.iter().all(|l| !l.contains('*')), "{kind}");
+        }
+    }
+
+    #[test]
+    fn an_older_sudo_gets_no_nmcli_rule_and_is_told_why() {
+        for (output, support) in [
+            (
+                "Sudo version 1.9.9\nSudoers policy plugin",
+                SudoSupport::NoRegex,
+            ),
+            ("Sudo version 1.9.5p2", SudoSupport::NoRegex),
+            ("Sudo version 1.8.31", SudoSupport::NoRegex),
+            ("Sudo version 1.9.10", SudoSupport::Regex),
+            ("Sudo version 1.9.15p5\n", SudoSupport::Regex),
+            ("Sudo version 1.9.16", SudoSupport::Regex),
+            ("Sudo version 2.0.0", SudoSupport::Regex),
+            ("sudo-rs 0.2.8\n", SudoSupport::SudoRs),
+            ("sudo-rs 0.2.13-0ubuntu1.3", SudoSupport::SudoRs),
+            ("", SudoSupport::Unknown),
+            ("not sudo at all", SudoSupport::Unknown),
+            ("Sudo version x.y", SudoSupport::Unknown),
+        ] {
+            assert_eq!(sudo_support(output), support, "{output:?}");
+        }
+        for support in [
+            SudoSupport::NoRegex,
+            SudoSupport::SudoRs,
+            SudoSupport::Unknown,
+        ] {
+            let error = sudoers_for("nmcli", "spark", support).unwrap_err();
+            assert!(error.downcast_ref::<NotWritable>().is_some());
+            let refused = error.to_string();
+            assert!(
+                refused.contains("helper") && refused.contains("by hand"),
+                "{refused}"
+            );
+        }
+        // The other two do not need regular expressions.
+        assert!(sudoers_for("memory", "spark", SudoSupport::NoRegex).is_ok());
+        assert!(sudoers_for("tuning", "spark", SudoSupport::NoRegex).is_ok());
+    }
+
+    #[test]
+    fn the_installer_and_the_doctor_ask_sudo_the_same_way() {
+        use std::cell::RefCell;
+        let asked = RefCell::new(Vec::new());
+        let answer = |out: Option<&str>| {
+            let out = out.map(str::to_string);
+            let asked = &asked;
+            move |program: &str, args: &[&str]| {
+                asked
+                    .borrow_mut()
+                    .push(format!("{program} {}", args.join(" ")));
+                out.clone()
+            }
+        };
+        assert_eq!(
+            detect_sudo(&answer(Some("Sudo version 1.9.15p5\n"))),
+            SudoSupport::Regex
+        );
+        assert_eq!(
+            detect_sudo(&answer(Some("sudo-rs 0.2.8"))),
+            SudoSupport::SudoRs
+        );
+        // A sudo that could not be run, or said nothing, is "cannot tell".
+        assert_eq!(detect_sudo(&answer(None)), SudoSupport::Unknown);
+        assert_eq!(detect_sudo(&answer(Some(""))), SudoSupport::Unknown);
+        assert!(asked
+            .borrow()
+            .iter()
+            .all(|line| line == "env LC_ALL=C sudo -V"));
+    }
+
+    #[test]
+    fn the_checks_the_agent_runs_are_the_shapes_the_rules_pin() {
+        let uuid = "0123abcd-4567-89ef-0123-456789abcdef";
+        assert!(valid_uuid(uuid) && valid_uuid(&uuid.to_uppercase()));
+        for bad in [
+            "",
+            "x",
+            &format!("{uuid} extra"),
+            &format!("{uuid}*"),
+            "../../x",
+        ] {
+            assert!(!valid_uuid(bad), "{bad:?}");
+        }
+        for good in ["enp1s0f0np0", "eth0", "eth0.100", "a-b_c"] {
+            assert!(valid_interface(good), "{good}");
+        }
+        for bad in [
+            "", "-x", ".x", "a b", "a;b", "a*b", "a\nb", "a,b", "a=b", "a:b",
+        ] {
+            assert!(!valid_interface(bad), "{bad:?}");
+        }
+        assert!(valid_connection("spark-pulse-enp1s0f0np0"));
+        for bad in [
+            "spark-pulse-",
+            "spark-pulse-a b",
+            "Wired connection 1",
+            "spark-pulse--x",
+            "spark-pulse-a=b",
+        ] {
+            assert!(!valid_connection(bad), "{bad:?}");
+        }
+        assert!(valid_cidr("10.0.0.2/24") && valid_cidr("192.168.100.11/31"));
+        for bad in [
+            "10.0.0.2",
+            "10.0.0/24",
+            "10.0.0.2/",
+            "10.0.0.2/24,10.0.0.3/24",
+            "a.b.c.d/24",
+            "10.0.0.2/24 x",
+            "10.0.0.2/2*",
+        ] {
+            assert!(!valid_cidr(bad), "{bad:?}");
+        }
+        assert!(valid_mtu("9000") && !valid_mtu("") && !valid_mtu("9000 x") && !valid_mtu("-1"));
+    }
+
+    #[test]
+    fn what_the_old_rules_granted_is_still_recognised_as_out_of_date() {
+        assert_eq!(legacy_commands("nmcli").len(), 5);
+        assert!(legacy_commands("nmcli").iter().all(|c| c.contains('*')));
+        assert!(legacy_commands("memory").is_empty());
+        let current = nmcli_regex_commands();
+        assert!(legacy_commands("nmcli")
+            .iter()
+            .all(|c| !current.contains(c)));
     }
 
     #[test]
@@ -508,7 +855,10 @@ mod tests {
             "-x",
             "a;b",
         ] {
-            assert!(sudoers("nmcli", hostile).is_err(), "{hostile:?}");
+            assert!(
+                sudoers_for("nmcli", hostile, SudoSupport::Regex).is_err(),
+                "{hostile:?}"
+            );
         }
         let layout = UserLayout::new("/home/spark");
         assert!(unit(&layout, "a:1\nExecStart=/bin/sh", "").is_err());
