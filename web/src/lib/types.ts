@@ -745,7 +745,11 @@ export interface TrialRun {
 }
 
 export interface TrialLeg {
-  label: "A" | "B";
+  /** W is the warm-up, thrown away. */
+  label: "W" | "A" | "B";
+  /** Other traffic spoiled it: it is kept, not counted. */
+  voided: boolean;
+  traffic: "quiet" | "busy" | "unchecked";
   value: number | null;
   benchmark_id: string;
   tokens_per_second: number | null;
@@ -759,8 +763,23 @@ export interface TrialMetric {
   b: number;
   change: number;
   percent: number | null;
+  /** The noise between legs, and the range the change is in, at the metric's own level. */
   spread: number;
+  interval: [number, number];
   measurable: boolean;
+  /** The smallest change, in percent of the reading, this trial's noise could have found. */
+  detectable_percent: number | null;
+}
+
+/** What the legs say. Speed alone decides `call`; temperature and power sit beside it. */
+export interface TrialVerdict {
+  call: "faster" | "slower" | "none" | "unknown" | "traffic";
+  measurable: boolean;
+  metrics: { speed?: TrialMetric; temperature?: TrialMetric; power?: TrialMetric };
+  /** False when the engine's request counts could not tell whether others used it. */
+  traffic_checked: boolean;
+  /** The GPU needs longer than the settle to reach its temperature. */
+  temperature_indicative: boolean;
 }
 
 /** A node setting measured before and after (`/api/trials`). */
@@ -778,7 +797,7 @@ export interface SettingTrial {
   step: number;
   plan: string[];
   legs: TrialLeg[];
-  verdict: { measurable: boolean; metrics: { speed?: TrialMetric; temperature?: TrialMetric; power?: TrialMetric } } | null;
+  verdict: TrialVerdict | null;
   message: string;
   restored: boolean;
   /** Nodes still owed their setting back: tried again until it lands. */

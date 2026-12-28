@@ -1,7 +1,7 @@
 """Measuring a node setting before and after, on a run that already serves.
 
 ``tools.setting_trials`` has the rules. Starting one benchmarks a serving run
-four times while the setting alternates (A B A B), which real users of that run
+nine times while the setting alternates (a warm-up, then A B B A B A A B), which real users of that run
 will notice; it takes minutes, estimated from the run's own speed. A trial that is cancelled, fails
 or is cut short by a restart puts the setting back.
 """

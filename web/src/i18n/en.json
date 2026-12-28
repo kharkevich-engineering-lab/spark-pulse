@@ -2133,23 +2133,20 @@
       "start": "Measure {mhz} MHz against now (about {minutes} min)",
       "noRun": "Measuring needs a chat run already serving on this node. Nothing is started for you.",
       "speed": {
-        "same": "speed unchanged",
-        "change": "{percent}% speed"
+        "change": "speed {percent}% (between {low}% and {high}%)"
       },
       "temperature": {
-        "same": "temperature unchanged",
         "change": "{delta} °C"
       },
       "power": {
-        "same": "power unchanged",
         "change": "{percent}% power"
       },
       "verdict": "At {mhz} MHz on {nodes}: {parts}.",
-      "noDifference": "No measurable difference at {mhz} MHz on {nodes}.",
+      "noDifference": "No measurable difference in speed at {mhz} MHz on {nodes}; a change of {detectable}% would have shown.",
       "keep": "Keep {mhz} MHz",
       "undo": "Undo",
       "undone": "Put back to: {before}.",
-      "compare": "Compare the four",
+      "compare": "Compare the legs",
       "ended": {
         "cancelled": "Cancelled.",
         "error": "It failed.",
@@ -2157,7 +2154,11 @@
       },
       "restored": "The setting was put back as it was.",
       "notRestored": "A node could not be put back yet; it is tried again until it is.",
-      "everyNode": "Changes {nodes}, all of them."
+      "everyNode": "Changes {nodes}, all of them.",
+      "traffic": "Too much other traffic to tell.",
+      "unknown": "No answer: a measurement is missing.",
+      "trafficUnchecked": "Other traffic on the engine could not be checked.",
+      "indicative": "(indicative: the GPU needs longer to settle)"
     }
   },
   "nodeGpu": {

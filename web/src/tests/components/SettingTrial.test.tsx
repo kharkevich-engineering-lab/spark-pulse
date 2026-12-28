@@ -22,7 +22,18 @@ const metric = (a: number, b: number, measurable: boolean, percent: number | nul
   change: b - a,
   percent,
   spread: 1,
+  interval: [b - a - 1, b - a + 1] as [number, number],
   measurable,
+  detectable_percent: 3.3,
+});
+
+const verdict = (call: "faster" | "slower" | "none" | "unknown" | "traffic", metrics = {}, over = {}) => ({
+  call,
+  measurable: call === "faster" || call === "slower",
+  metrics,
+  traffic_checked: true,
+  temperature_indicative: true,
+  ...over,
 });
 
 const trial = (over: Partial<Trial> = {}): Trial => ({
@@ -35,10 +46,12 @@ const trial = (over: Partial<Trial> = {}): Trial => ({
   nodes: [{ node_id: "n", name: "spark-01", original: 0, applied: 2200 }],
   value: 2200,
   step: 4,
-  plan: ["A", "B", "A", "B"],
+  plan: ["W", "A", "B", "B", "A", "B", "A", "A", "B"],
   legs: ["b0", "b1", "b2", "b3"].map((id, i) => ({
-    label: i % 2 ? "B" : "A",
-    value: i % 2 ? 2200 : 0,
+    label: (["W", "A", "B", "B"] as const)[i],
+    voided: i === 3,
+    traffic: "quiet" as const,
+    value: i > 1 ? 2200 : 0,
     benchmark_id: id,
     tokens_per_second: 30,
     temperature_c: 50,
@@ -114,7 +127,7 @@ describe("SettingTrial", () => {
     seen(trial({ status: "running", step: 1, verdict: null }));
     vi.mocked(cancelSettingTrial).mockResolvedValue(trial({ status: "cancelled" }));
     show();
-    expect(await screen.findByRole("status")).toHaveTextContent("Measuring Qwen: step 2 of 4");
+    expect(await screen.findByRole("status")).toHaveTextContent("Measuring Qwen: step 2 of 9");
     const before = vi.mocked(fetchTrials).mock.calls.length;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5200);
@@ -130,20 +143,18 @@ describe("SettingTrial", () => {
     runs();
     seen(
       trial({
-        verdict: {
-          measurable: true,
-          metrics: { speed: metric(30, 29.8, false), temperature: metric(60, 48, true), power: metric(80, 51, true, -36.3) },
-        },
+        verdict: verdict("slower", { speed: metric(30, 28.8, true, -4), temperature: metric(60, 48, true), power: metric(80, 51, true, -36.3) }),
       }),
     );
     vi.mocked(undoSettingTrial).mockResolvedValue(trial({ undone: true }));
     const changed = vi.fn();
     show({ onChanged: changed });
     const answer = await screen.findByTestId("setting-trial-answer");
-    expect(answer).toHaveTextContent("At 2,200 MHz on spark-01: speed unchanged, \u221212.0 °C, \u221236.3% power.");
-    expect(screen.getByRole("link", { name: "Compare the four" })).toHaveAttribute(
+    expect(answer).toHaveTextContent("At 2,200 MHz on spark-01: speed \u22124.0% (between \u22127.3% and \u22120.7%), \u221212.0 °C (indicative: the GPU needs longer to settle), \u221236.3% power.");
+    // The warm-up and the spoiled leg are not compared.
+    expect(screen.getByRole("link", { name: "Compare the legs" })).toHaveAttribute(
       "href",
-      "/benchmarking/compare?ids=b0,b1,b2,b3&base=b0",
+      "/benchmarking/compare?ids=b1,b2&base=b1",
     );
     await userEvent.click(screen.getByRole("button", { name: "Undo" }));
     expect(undoSettingTrial).toHaveBeenCalledWith("t1");
@@ -152,9 +163,10 @@ describe("SettingTrial", () => {
 
   it("says no measurable difference when everything is inside the spread, and keep dismisses it", async () => {
     runs();
-    seen(trial({ verdict: { measurable: false, metrics: { speed: metric(30, 29.9, false) } } }));
+    seen(trial({ verdict: verdict("none", { speed: metric(30, 29.9, false) }, { traffic_checked: false }) }));
     show();
-    expect(await screen.findByText("No measurable difference at 2,200 MHz on spark-01.")).toBeInTheDocument();
+    expect(await screen.findByText("No measurable difference in speed at 2,200 MHz on spark-01; a change of 3.3% would have shown.")).toBeInTheDocument();
+    expect(screen.getByText("Other traffic on the engine could not be checked.")).toBeInTheDocument();
     vi.mocked(keepSettingTrial).mockResolvedValue(trial({ kept: true }));
     seen(trial({ kept: true }));
     await userEvent.click(screen.getByRole("button", { name: "Keep 2,200 MHz" }));
@@ -180,6 +192,28 @@ describe("SettingTrial", () => {
     );
   });
 
+  it("says too much other traffic, or that a measurement is missing, and still offers keep and undo", async () => {
+    runs();
+    seen(trial({ verdict: verdict("traffic") }));
+    const first = show();
+    expect(await screen.findByText("Too much other traffic to tell.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Keep 2,200 MHz" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    first.unmount();
+    seen(trial({ verdict: verdict("unknown") }));
+    show();
+    expect(await screen.findByText("No answer: a measurement is missing.")).toBeInTheDocument();
+  });
+
+  it("gives temperature and power beside a speed with no difference", async () => {
+    runs();
+    seen(trial({ verdict: verdict("none", { speed: metric(30, 30, false), temperature: metric(60, 48, true), power: metric(80, 51, true, -36.3) }) }));
+    show();
+    expect(await screen.findByTestId("setting-trial-answer")).toHaveTextContent(
+      "a change of 3.3% would have shown. \u221212.0 °C (indicative: the GPU needs longer to settle), \u221236.3% power.",
+    );
+  });
+
   it("says what was left alone because somebody changed it", async () => {
     runs();
     seen(trial({ status: "cancelled", notes: ["spark-01 now holds 1800, not the 2200 this measurement set, so it was left as it is"] }));
@@ -189,7 +223,7 @@ describe("SettingTrial", () => {
 
   it("shows what the page can say when a trial was undone, and an error from a call", async () => {
     runs();
-    seen(trial({ undone: true, verdict: { measurable: false, metrics: {} } }));
+    seen(trial({ undone: true, verdict: verdict("none") }));
     vi.mocked(startSettingTrial).mockRejectedValue(new Error("another trial is running"));
     show({ limit: 2000 });
     expect(await screen.findByText("Put back to: Limited to 2,000 MHz.")).toBeInTheDocument();

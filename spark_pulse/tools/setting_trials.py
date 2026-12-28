@@ -1,10 +1,18 @@
 """Measuring a node setting before and after, on a run that already serves.
 
 The person picks a run that is serving and a setting (today: a GB10's graphics
-clock limit). The measurement starts nothing: it benchmarks that run four
-times, A B A B, where A is the setting as it was and B the one being tried, and
-says in one sentence what changed in speed, temperature and power, or that
-nothing measurable did. Real users of that run feel it: the benchmark's
+clock limit). The measurement starts nothing: it benchmarks that run nine
+times, a warm-up that is thrown away and then A B B A B A A B, where A is the
+setting as it was and B the one being tried, and says in one sentence whether
+decode speed was faster, slower or made no measurable difference, with
+temperature and power beside it. The order puts both conditions at the same
+mean time, so a steady drift cancels; each leg is one reading (its requests are
+not independent samples); the noise is judged from what the eight legs leave
+over after the drift is fitted. At 1% noise between legs it finds a 3% change
+in speed eight times in ten, and wrongly calls one less than one time in twenty
+for the three figures together. Other traffic on the engine voids a leg: it is
+run once more, and a second one ends the trial with "too much other traffic to
+tell". Real users of that run feel it: the benchmark's
 requests share its engine and the clock changes underneath it. The page says so
 before the click.
 
@@ -91,12 +99,22 @@ TRANSITIONS: dict[str, frozenset[str]] = {
 LIVE_FIELDS = frozenset({"step", "heartbeat_at", "legs", "current_benchmark_id"})
 
 #: What each leg is: A the setting as it was, B the one tried.
-PLAN = ("A", "B", "A", "B")
+#: The first leg is thrown away (a cold engine and cache, a GPU not yet warm);
+#: the eight after it go A B B A B A A B, which puts both conditions at the same
+#: mean time so a steady drift over the trial cancels.
+PLAN = ("W", "A", "B", "B", "A", "B", "A", "A", "B")
+MEASURED = PLAN[1:]
+#: Degrees of freedom left to judge the noise: eight legs, three terms fitted.
+DF = 5
+#: Not less than this share of a reading is called noise (a spread of exactly
+#: nothing is a rounded figure, not a quiet GPU).
+FLOOR = 0.001
+#: A GPU's temperature has settled this long after a change; a shorter settle
+#: leaves temperature an indication.
+TEMPERATURE_SETTLE_SECONDS = 300.0
 #: After a change, before measuring: a clock limit takes a moment to show.
-SETTLE_SECONDS = 30.0
+SETTLE_SECONDS = 60.0
 SAMPLE_SECONDS = 5.0
-#: The least a difference must be, as a share of the reading, to count.
-NOISE_FLOOR = 0.01
 #: A running trial that has not said so for this long has no process behind it.
 STALE_SECONDS = 45.0
 SWEEP_SECONDS = 15.0
@@ -104,7 +122,10 @@ SWEEP_SECONDS = 15.0
 KEEP_TRIALS = 100
 KEEP_DAYS = 60
 #: Said when the run has no benchmark to estimate from.
-DEFAULT_MINUTES = 12
+DEFAULT_MINUTES = 20
+#: How many times the setting changes in A B B A B A A B after the warm-up's
+#: own settle, and a settle follows each.
+SETTLES = 6
 #: What a leg's overhead is beyond the requests: tokenizer, connection, report.
 LEG_OVERHEAD_SECONDS = 45.0
 
@@ -329,6 +350,22 @@ def prune() -> int:
     return len(stale)
 
 
+def _claim(trial_id: str, keys: list[str], record: dict) -> None:
+    """Take the keys and write the record in one transaction: the primary key
+    refuses a second holder, whoever looked first. Raises ``TrialBusy``."""
+    try:
+        with _write_lock, session_scope() as session:
+            for key in keys:
+                session.add(TrialKey(key=key, trial_id=trial_id))
+            session.add(TrialRow(id=trial_id, record=dict(record)))
+            session.flush()
+    except IntegrityError as exc:
+        raise TrialBusy(
+            "another measurement already holds one of these nodes or this run; "
+            "wait for it or cancel it"
+        ) from exc
+
+
 def _acquire(trial_id: str, keys: list[str]) -> None:
     """Take every key or none: the primary key refuses a second holder."""
     try:
@@ -368,56 +405,134 @@ def _mean(values: list[float]) -> float | None:
     return statistics.fmean(values) if values else None
 
 
-def _spread(values: list[float]) -> float:
-    return (max(values) - min(values)) if len(values) > 1 else 0.0
+def _t_cdf5(t: float) -> float:
+    """The Student t distribution with five degrees of freedom, in closed form."""
+    theta = math.atan(t / math.sqrt(5.0))
+    c = math.cos(theta)
+    return 0.5 + (theta + math.sin(theta) * c * (1.0 + 2.0 * c * c / 3.0)) / math.pi
 
 
-def _metric(a: list[float], b: list[float]) -> dict[str, Any] | None:
-    """One figure under A and under B, and whether they differ beyond noise."""
-    if not a or not b:
-        return None
-    mean_a, mean_b = statistics.fmean(a), statistics.fmean(b)
-    # Two readings per condition can agree by luck: a difference under 1% of
-    # the reading is never called a difference.
-    spread = max(_spread(a), _spread(b), abs(mean_a) * NOISE_FLOOR)
-    difference = mean_b - mean_a
+def t_critical(two_sided_alpha: float) -> float:
+    """The t that a difference must pass at ``DF`` = 5 degrees of freedom."""
+    target = 1.0 - two_sided_alpha / 2.0
+    low, high = 0.0, 100.0
+    for _ in range(80):
+        mid = (low + high) / 2.0
+        low, high = (mid, high) if _t_cdf5(mid) < target else (low, mid)
+    return (low + high) / 2.0
+
+
+def fit(values: list[float]) -> dict[str, float]:
+    """B minus A, from the eight legs in their order, with a line for drift.
+
+    Each leg is one reading (the mean of its requests: three requests of one
+    leg are not three independent samples, so the leg is the unit). The model
+    is ``value = level + effect * (B or A) + drift * time``. The order
+    A B B A B A A B puts both conditions at the same mean time and makes the
+    two terms uncorrelated, so ``effect`` is the plain difference of means and
+    a steady drift cancels exactly. What is left over (eight legs, three
+    terms) is five degrees of freedom to judge the noise by.
+    """
+    n = len(values)
+    times = [i - (n - 1) / 2.0 for i in range(n)]
+    sign = [0.5 if label == "B" else -0.5 for label in MEASURED]
+    level = sum(values) / n
+    effect = sum(v * c for v, c in zip(values, sign)) / sum(c * c for c in sign)
+    drift = sum(v * t for v, t in zip(values, times)) / sum(t * t for t in times)
+    rss = sum(
+        (v - level - effect * c - drift * t) ** 2
+        for v, c, t in zip(values, sign, times)
+    )
+    sigma = math.sqrt(rss / DF)
     return {
-        "a": round(mean_a, 2),
-        "b": round(mean_b, 2),
-        "change": round(difference, 2),
-        "percent": round(difference / mean_a * 100, 1) if mean_a else None,
-        "spread": round(spread, 2),
-        "measurable": abs(difference) > spread,
+        "effect": effect,
+        "sigma": sigma,
+        "stderr": sigma * math.sqrt(1.0 / sum(c * c for c in sign)),
+        "drift": drift,
+    }
+
+
+#: Which one metric each judged figure is, the share of the 5% it may spend
+#: (speed alone decides faster or slower; the two beside it share the rest, so
+#: the whole verdict wrongly calls a difference less than one time in twenty),
+#: and the key a leg gives it under.
+METRICS: tuple[tuple[str, str, float], ...] = (
+    ("speed", "tokens_per_second", 0.02),
+    ("temperature", "temperature_c", 0.01),
+    ("power", "power_w", 0.01),
+)
+#: The smallest difference, in standard errors, that is found eight times in
+#: ten at the speed's level (see ``tests/test_setting_trials_statistics.py``).
+DETECT_FACTOR = 4.6
+
+
+def _judge(values: list[float], alpha: float) -> dict[str, Any]:
+    result = fit(values)
+    mean = statistics.fmean(values)
+    # A reading that is the same to the digit has no spread to judge by: a
+    # tenth of a percent of the reading is the least noise a real one has.
+    stderr = max(result["stderr"], abs(mean) * FLOOR / math.sqrt(2.0))
+    half = t_critical(alpha) * stderr
+    effect = result["effect"]
+    level_a = statistics.fmean(
+        [v for v, label in zip(values, MEASURED) if label == "A"]
+    )
+    level_b = statistics.fmean(
+        [v for v, label in zip(values, MEASURED) if label == "B"]
+    )
+    return {
+        "a": round(level_a, 2),
+        "b": round(level_b, 2),
+        "change": round(effect, 2),
+        "percent": round(effect / level_a * 100, 1) if level_a else None,
+        "spread": round(result["sigma"], 3),
+        "interval": [round(effect - half, 2), round(effect + half, 2)],
+        "measurable": abs(effect) > half,
+        "detectable_percent": (
+            round(DETECT_FACTOR * stderr / level_a * 100, 1) if level_a else None
+        ),
     }
 
 
 def verdict_of(legs: list[dict]) -> dict[str, Any]:
-    """What the legs say: speed, temperature, power, and whether any differs.
+    """What the legs say, judged on the eight kept ones (A B B A B A A B).
 
-    Only legs that were measured count, and a figure a leg did not give is left
-    out of its metric. ``measurable`` is false when every metric that could be
-    judged differs by less than its spread.
+    The warm-up and any leg that was voided are not in it. A figure that any of
+    the eight is missing is left out, not filled in. Only decode speed decides
+    whether the setting was faster, slower or made no measurable difference;
+    temperature and power are given beside it, each judged at a smaller share
+    of the 5% so that the three together keep to it.
     """
-
-    def series(label: str, key: str) -> list[float]:
-        return [
-            float(leg[key])
-            for leg in legs
-            if leg.get("label") == label and leg.get(key) is not None
-        ]
-
-    metrics = {
-        name: _metric(series("A", key), series("B", key))
-        for name, key in (
-            ("speed", "tokens_per_second"),
-            ("temperature", "temperature_c"),
-            ("power", "power_w"),
-        )
-    }
-    judged = {k: v for k, v in metrics.items() if v is not None}
+    kept = [
+        leg for leg in legs if leg.get("label") in ("A", "B") and not leg.get("voided")
+    ]
+    if [leg["label"] for leg in kept] != list(MEASURED):
+        return {
+            "call": "unknown",
+            "measurable": False,
+            "metrics": {},
+            "traffic_checked": False,
+            "temperature_indicative": True,
+        }
+    metrics: dict[str, Any] = {}
+    for name, key, alpha in METRICS:
+        values = [leg.get(key) for leg in kept]
+        if any(v is None for v in values):
+            continue
+        metrics[name] = _judge([float(v) for v in values if v is not None], alpha)
+    speed = metrics.get("speed")
+    call = "none"
+    if speed is not None and speed["measurable"]:
+        call = "faster" if speed["change"] > 0 else "slower"
+    if speed is None:
+        call = "unknown"
     return {
-        "metrics": judged,
-        "measurable": any(m["measurable"] for m in judged.values()),
+        "call": call,
+        "measurable": call in ("faster", "slower"),
+        "metrics": metrics,
+        "traffic_checked": all(leg.get("traffic") == "quiet" for leg in kept),
+        # The settle is a minute: a GPU takes minutes to reach its temperature.
+        "temperature_indicative": SETTLE_SECONDS < TEMPERATURE_SETTLE_SECONDS,
     }
 
 
@@ -488,6 +603,36 @@ class _NodeSampler:
         return max(means) if means else None
 
 
+def _traffic(deployment_id: str, began: float, ended: float) -> str:
+    """``quiet``, ``busy`` or ``unchecked``: did anybody else use the engine?
+
+    The benchmark sends one request at a time, so the engine's own request
+    gauges say more than one running, or any waiting, only when somebody else
+    is using it. They are sampled every few seconds, so a short request between
+    two samples slips by (the spread still judges it). An engine that publishes
+    no gauges is ``unchecked``, never ``quiet``.
+    """
+    try:
+        window = tools.engine_metrics.snapshot(deployment_id)
+    except Exception:  # noqa: BLE001 - no reading is not a quiet engine
+        return "unchecked"
+    if not window.get("available"):
+        return "unchecked"
+    inside = [
+        r
+        for r in window.get("samples") or []
+        if began <= float(r.get("t") or 0.0) <= ended
+    ]
+    seen = [r for r in inside if r.get("running") is not None]
+    if not seen:
+        return "unchecked"
+    if any((r["running"] or 0) > LEG_PARAMS["concurrency"][0] for r in seen) or any(
+        (r.get("waiting") or 0) > 0 for r in inside
+    ):
+        return "busy"
+    return "quiet"
+
+
 def _measure(record: dict, nodes: list[Any], label: str, value: int | None) -> dict:
     """One benchmark of the run, with its nodes read beside it."""
     trial_id = record["id"]
@@ -498,8 +643,10 @@ def _measure(record: dict, nodes: list[Any], label: str, value: int | None) -> d
         recipe_name=str(record.get("recipe_name") or ""),
     )
     _update(trial_id, current_benchmark_id=benchmark["benchmark_id"])
+    began = time.time()
     with _NodeSampler(nodes, trial_id) as sampler:
         tools.benchmarking.execute_benchmark(benchmark["benchmark_id"])
+    ended = time.time()
     # A cancel ended the tool: that is a stop, not a failed leg.
     _check(trial_id)
     finished = tools.benchmarking.get_benchmark(benchmark["benchmark_id"]) or {}
@@ -511,7 +658,12 @@ def _measure(record: dict, nodes: list[Any], label: str, value: int | None) -> d
         "tokens_per_second": None,
         "temperature_c": None,
         "power_w": None,
+        "traffic": _traffic(record["deployment_id"], began, ended),
+        "voided": False,
     }
+    # Somebody else's requests share the engine: the leg is not a measurement
+    # of the setting. It is kept (it is a benchmark) but not counted.
+    leg["voided"] = leg["traffic"] == "busy"
     if finished.get("status") != "completed":
         error = (finished.get("results") or {}).get(
             "error"
@@ -636,25 +788,57 @@ def _wait(trial_id: str, seconds: float) -> None:
 
 
 def _run(trial_id: str) -> None:
-    """The trial's thread: A B A B, then the verdict."""
+    """The trial's thread: a warm-up, A B B A B A A B, then the verdict.
+
+    A leg other traffic spoiled is run once more; a second one ends the trial
+    with "too much other traffic to tell", still at the tried value so keep and
+    undo mean what they say.
+    """
     record = _get(trial_id)
     if record is None:
         return
     try:
         nodes = [_node_of(entry) for entry in record["nodes"]]
         legs: list[dict] = []
+        condition = ""
         for index, label in enumerate(PLAN):
-            _check(trial_id)
-            if label == "B":
-                _set_everywhere(record, int(record["value"]))
+            wanted = "B" if label == "B" else "A"
+            for attempt in (1, 2):
+                _check(trial_id)
+                if wanted != condition:
+                    if wanted == "B":
+                        _set_everywhere(record, int(record["value"]))
+                    else:
+                        # A is each node as it was: not one number for all of them.
+                        _restore_to_original(record)
+                    condition = wanted
+                    _update(trial_id, step=index, heartbeat_at=_now(), legs=legs)
+                    _wait(trial_id, SETTLE_SECONDS)
+                _update(trial_id, step=index, heartbeat_at=_now())
+                value = int(record["value"]) if wanted == "B" else None
+                leg = _measure(record, nodes, label, value)
+                legs.append(leg)
+                _update(trial_id, legs=list(legs), heartbeat_at=_now())
+                if not leg["voided"]:
+                    break
             else:
-                # A is each node as it was: not one number for all of them.
-                _restore_to_original(record)
-            _update(trial_id, step=index, heartbeat_at=_now(), legs=legs)
-            _wait(trial_id, SETTLE_SECONDS)
-            value = int(record["value"]) if label == "B" else None
-            legs.append(_measure(record, nodes, label, value))
-            _update(trial_id, legs=list(legs), step=index + 1, heartbeat_at=_now())
+                if condition != "B":
+                    _set_everywhere(record, int(record["value"]))
+                _end(
+                    trial_id,
+                    COMPLETED,
+                    "too much other traffic to tell",
+                    restore=False,
+                    verdict={
+                        "call": "traffic",
+                        "measurable": False,
+                        "metrics": {},
+                        "traffic_checked": True,
+                        "temperature_indicative": True,
+                    },
+                )
+                return
+            _update(trial_id, step=index + 1)
         verdict = verdict_of(legs)
         # The setting is left at B: the person keeps it or undoes it.
         _end(trial_id, COMPLETED, "", restore=False, verdict=verdict)
@@ -708,8 +892,8 @@ def estimate_minutes(run: dict) -> int:
             LEG_PARAMS["tg"][0] / statistics.fmean(decode)
             + (LEG_PARAMS["pp"][0] / statistics.fmean(prefill) if prefill else 0.0)
         )
-        leg = SETTLE_SECONDS + LEG_OVERHEAD_SECONDS + seconds
-        return max(1, math.ceil(leg * len(PLAN) / 60))
+        total = len(PLAN) * (LEG_OVERHEAD_SECONDS + seconds) + SETTLES * SETTLE_SECONDS
+        return max(1, math.ceil(total / 60))
     return DEFAULT_MINUTES
 
 
@@ -831,18 +1015,7 @@ def start(
         "finished_at": "",
     }
     keys = [f"node:{e['node_id']}" for e in entries] + [f"run:{deployment_id}"]
-    # The keys and the record land together: the unique key is the guard.
-    try:
-        with _write_lock, session_scope() as session:
-            for key in keys:
-                session.add(TrialKey(key=key, trial_id=trial_id))
-            session.add(TrialRow(id=trial_id, record=dict(record)))
-            session.flush()
-    except IntegrityError as exc:
-        raise TrialBusy(
-            "another measurement already holds one of these nodes or this run; "
-            "wait for it or cancel it"
-        ) from exc
+    _claim(trial_id, keys, record)
     threading.Thread(
         target=_run, args=(trial_id,), name="setting-trial", daemon=True
     ).start()

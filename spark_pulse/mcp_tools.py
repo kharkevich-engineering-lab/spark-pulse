@@ -1804,9 +1804,10 @@ TOOLS: list[Tool] = [
     Tool(
         "start_setting_trial",
         "Measure a node setting before and after",
-        "Benchmark a run that is ALREADY serving four times while the GPU clock "
-        "limit alternates on EVERY node of the run, then say what changed in "
-        "speed, temperature and power, or that nothing measurable did. Starts "
+        "Benchmark a run that is ALREADY serving nine times (a thrown-away warm-up, then A B B A B A A B) while the GPU clock "
+        "limit alternates on EVERY node of the run, then say whether decode speed "
+        "was faster, slower or not measurably different, with temperature and "
+        "power beside it. Starts "
         "no run. The run's real users will notice for the minutes list_trial_runs "
         "gives. The setting is put back (where a node still holds what the "
         "measurement set) if it is cancelled, fails, or the control plane "

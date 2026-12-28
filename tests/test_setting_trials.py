@@ -20,29 +20,91 @@ def _leg(label, speed, temp, power):
     }
 
 
+MEASURED = trials.MEASURED
+
+
+def _legs(speed, temp=None, power=None):
+    """Eight kept legs, each figure a function of the leg's condition and place."""
+    legs = []
+    for i, label in enumerate(MEASURED):
+        legs.append(
+            {
+                "label": label,
+                "tokens_per_second": speed(label, i),
+                "temperature_c": temp(label, i) if temp else None,
+                "power_w": power(label, i) if power else None,
+                "traffic": "quiet",
+                "voided": False,
+            }
+        )
+    return legs
+
+
+JITTER = (0.05, -0.08, 0.03, -0.02, 0.07, -0.05, 0.01, -0.06)
+
+
 def test_a_difference_inside_the_spread_is_no_difference():
-    legs = [
-        _leg("A", 30.0, 60.0, 80.0),
-        _leg("B", 29.0, 48.0, 51.0),
-        _leg("A", 31.0, 61.0, 82.0),
-        _leg("B", 30.5, 47.0, 50.0),
-    ]
-    metrics = trials.verdict_of(legs)["metrics"]
-    # Speed: 30.5 against 29.75, and the legs themselves differ by 1 and 1.5.
-    assert metrics["speed"]["measurable"] is False
-    assert (
-        metrics["temperature"]["measurable"] is True
-        and metrics["temperature"]["change"] < -10
+    verdict = trials.verdict_of(
+        _legs(
+            lambda label, i: 30.0 + (0.3 if label == "B" else 0) + 3 * JITTER[i],
+            lambda label, i: 60.0 - (12 if label == "B" else 0) + JITTER[i],
+            lambda label, i: 80.0 - (30 if label == "B" else 0) + JITTER[i],
+        )
     )
-    assert metrics["power"]["measurable"] is True and metrics["power"]["percent"] < -30
-    assert trials.verdict_of(legs)["measurable"] is True
+    metrics = verdict["metrics"]
+    # A 1% change in speed under legs that scatter by 0.3%... is beyond the noise
+    # here, so shrink it: the same legs with no change are no change.
+    quiet = trials.verdict_of(_legs(lambda label, i: 30.0 + 6 * JITTER[i]))
+    assert quiet["call"] == "none" and quiet["measurable"] is False
+    assert (
+        metrics["temperature"]["measurable"] and metrics["temperature"]["change"] < -10
+    )
+    assert metrics["power"]["measurable"] and metrics["power"]["percent"] < -30
+    assert verdict["temperature_indicative"] is True
+
+
+def test_speed_alone_says_faster_or_slower_and_gives_an_interval():
+    slower = trials.verdict_of(
+        _legs(lambda label, i: 30.0 * (0.96 if label == "B" else 1) + JITTER[i])
+    )
+    assert slower["call"] == "slower" and slower["measurable"] is True
+    low, high = slower["metrics"]["speed"]["interval"]
+    assert low < slower["metrics"]["speed"]["change"] < high < 0
+    faster = trials.verdict_of(
+        _legs(lambda label, i: 30.0 * (1.05 if label == "B" else 1) + JITTER[i])
+    )
+    assert faster["call"] == "faster"
+
+
+def test_a_steady_drift_over_the_trial_is_not_a_difference():
+    # 4% over the eight legs, nothing else: A B B A B A A B cancels it.
+    verdict = trials.verdict_of(
+        _legs(lambda label, i: 30.0 * (1 + 0.005 * i) + JITTER[i])
+    )
+    assert verdict["call"] == "none"
 
 
 def test_nothing_measurable_says_so_and_an_unread_figure_is_absent_not_zero():
-    legs = [_leg("A", 30.0, None, None), _leg("B", 30.2, None, None)] * 2
-    verdict = trials.verdict_of(legs)
+    verdict = trials.verdict_of(_legs(lambda label, i: 30.0 + JITTER[i]))
     assert verdict["measurable"] is False
     assert set(verdict["metrics"]) == {"speed"}
+
+
+def test_legs_that_do_not_make_the_plan_give_no_verdict():
+    legs = _legs(lambda label, i: 30.0)
+    legs[3]["voided"] = True
+    assert trials.verdict_of(legs)["call"] == "unknown"
+    assert trials.verdict_of([])["call"] == "unknown"
+
+
+def test_an_engine_that_could_not_be_asked_is_not_called_quiet():
+    legs = _legs(lambda label, i: 30.0 + JITTER[i])
+    legs[0]["traffic"] = "unchecked"
+    assert trials.verdict_of(legs)["traffic_checked"] is False
+
+
+def trials_jitter(n):
+    return 3 * JITTER[(n - 1) % 8]
 
 
 class FakeGpu:
@@ -77,6 +139,10 @@ class World:
         self.block.set()
         #: Legs that run before a cleared ``block`` holds one.
         self.block_after = 0
+        #: Which leg runs (1 is the warm-up) another user's request spoils.
+        self.busy_legs: set[int] = set()
+        self.metrics_available = True
+        self.exec_t = 0.0
         self.nodes = {
             n: SimpleNamespace(id=n, name=f"spark-0{i + 1}", address=f"10.0.0.{i + 1}")
             for i, n in enumerate(nodes)
@@ -117,8 +183,16 @@ class World:
             ),
             node_stats=SimpleNamespace(for_node=self._names),
             node_service=SimpleNamespace(NodeServices=lambda: self._service),
+            engine_metrics=SimpleNamespace(snapshot=self._metrics),
         )
         del by_address
+
+    def _metrics(self, deployment_id):
+        busy = self.legs_run in self.busy_legs
+        return {
+            "available": self.metrics_available,
+            "samples": [{"t": self.exec_t, "running": 2 if busy else 1, "waiting": 0}],
+        }
 
     def _service(self, node):
         world = self
@@ -155,11 +229,12 @@ class World:
         if self.legs_run >= self.block_after:
             self.block.wait(5)
         self.legs_run += 1
+        self.exec_t = time.time()
         record = self.benchmarks[bid]
         if self.fail_leg == self.legs_run:
             record.update(status="error", results={"error": "the engine refused"})
             return
-        speed = [30.4, 29.2, 29.6, 30.0][(self.legs_run - 1) % 4]
+        speed = 30.0 + trials_jitter(self.legs_run)
         record.update(status="completed", results={"tests": [{"tg_tps": speed}]})
 
 
@@ -194,20 +269,62 @@ def _limit(w, node="n1"):
     return w.limits[node]
 
 
-def test_a_trial_runs_a_b_a_b_and_leaves_the_tried_value_for_the_person(world):
+def test_a_trial_runs_a_warm_up_then_a_b_b_a_b_a_a_b_and_leaves_the_tried_value_for_the_person(
+    world,
+):
     record = trials.start("n1", "d1", 2200)
     assert (record["nodes"][0]["original"], record["value"]) == (0, 2200)
     done = _until_done(record["id"])
     assert done["status"] == trials.COMPLETED
-    assert [leg["label"] for leg in done["legs"]] == ["A", "B", "A", "B"]
-    assert [c[1] for c in world.changes] == [2200, 0, 2200]  # the first A is as it was
+    assert [leg["label"] for leg in done["legs"]] == list(trials.PLAN)
+    # The warm-up and the first A are as it was; it changes only where A and B meet.
+    assert [c[1] for c in world.changes] == [2200, 0, 2200, 0, 2200]
+    assert (
+        done["verdict"]["call"] == "none" and done["verdict"]["traffic_checked"] is True
+    )
     assert _limit(world) == 2200
     verdict = done["verdict"]["metrics"]
     assert verdict["power"]["measurable"] and verdict["temperature"]["measurable"]
     assert verdict["speed"]["measurable"] is False
+    assert done["verdict"]["temperature_indicative"] is True
     assert trials.keep(record["id"])["kept"] is True
     # A kept trial is not undone.
     assert trials.undo(record["id"])["undone"] is False and _limit(world) == 2200
+
+
+def test_a_leg_other_traffic_spoiled_is_run_once_more(world):
+    world.busy_legs = {3}
+    done = _until_done(trials.start("n1", "d1", 2200)["id"])
+    assert done["status"] == trials.COMPLETED and done["verdict"]["call"] != "traffic"
+    voided = [leg for leg in done["legs"] if leg["voided"]]
+    assert len(voided) == 1 and len(done["legs"]) == len(trials.PLAN) + 1
+    assert done["verdict"]["traffic_checked"] is True
+
+
+def test_a_second_spoiled_leg_ends_it_as_too_much_other_traffic_still_keepable(world):
+    world.busy_legs = {3, 4}
+    done = _until_done(trials.start("n1", "d1", 2200)["id"])
+    assert done["status"] == trials.COMPLETED
+    assert (
+        done["verdict"]["call"] == "traffic" and done["verdict"]["measurable"] is False
+    )
+    assert done["message"] == "too much other traffic to tell"
+    # It stays at the tried value, so keep and undo mean what they say.
+    assert _limit(world) == 2200
+    assert trials.keep(done["id"])["kept"] is True
+
+
+def test_undo_and_keep_are_offered_whatever_the_verdict(world):
+    done = _until_done(trials.start("n1", "d1", 2200)["id"])
+    assert done["verdict"]["call"] == "none"
+    assert trials.undo(done["id"])["undone"] is True and _limit(world) == 0
+
+
+def test_without_engine_metrics_the_legs_are_unchecked_not_quiet(world):
+    world.metrics_available = False
+    done = _until_done(trials.start("n1", "d1", 2200)["id"])
+    assert done["verdict"]["traffic_checked"] is False
+    assert {leg["traffic"] for leg in done["legs"]} == {"unchecked"}
 
 
 def test_undo_puts_it_back_once_and_frees_the_node(world):
@@ -320,11 +437,11 @@ def test_two_writers_cannot_resurrect_a_cancelled_trial(world):
 
 
 def test_a_node_changed_since_is_left_alone_and_the_note_says_so(world):
-    world.block_after = 1
+    world.block_after = 2
     world.block.clear()
     record = trials.start("n1", "d1", 2200)
     deadline = time.monotonic() + 5
-    while _limit(world) != 2200 or len(world.benchmarks) < 2:
+    while _limit(world) != 2200 or len(world.benchmarks) < 3:
         assert time.monotonic() < deadline
         time.sleep(0.02)
     world.limits["n1"] = 1800  # somebody set it by hand meanwhile
@@ -336,11 +453,11 @@ def test_a_node_changed_since_is_left_alone_and_the_note_says_so(world):
 
 
 def test_a_restore_that_cannot_be_made_stays_owed_and_the_loop_lands_it(world):
-    world.block_after = 1
+    world.block_after = 2
     world.block.clear()
     record = trials.start("n1", "d1", 2200)
     deadline = time.monotonic() + 5
-    while _limit(world) != 2200 or len(world.benchmarks) < 2:
+    while _limit(world) != 2200 or len(world.benchmarks) < 3:
         assert time.monotonic() < deadline
         time.sleep(0.02)
     world.unreachable.add("n1")
@@ -463,13 +580,13 @@ def test_the_estimate_comes_from_the_runs_own_speed_and_prune_keeps_the_newest(
             "results": {"tests": [{"tg_tps": 10.0, "pp_tps": 1000.0}]},
         }
     )
-    # 3 x (128/10 + 2.048) s = 44 s a leg's requests; + 30 s settle + 45 s overhead.
-    expected = -(
-        -(trials.SETTLE_SECONDS + trials.LEG_OVERHEAD_SECONDS + 3 * (12.8 + 2.048))
-        * 4
-        // 60
+    # 3 x (128/10 + 2048/1000) s = 44.6 s of requests a leg, 45 s of overhead,
+    # nine legs and six settles.
+    seconds = (
+        9 * (trials.LEG_OVERHEAD_SECONDS + 3 * (12.8 + 2.048))
+        + 6 * trials.SETTLE_SECONDS
     )
-    assert trials.estimate_minutes({"deployment_id": "d1"}) == int(expected)
+    assert trials.estimate_minutes({"deployment_id": "d1"}) == -(-int(seconds) // 60)
     assert trials.estimate_minutes({"deployment_id": "other"}) == trials.DEFAULT_MINUTES
     from spark_pulse.db import session_scope
 

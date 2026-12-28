@@ -2133,23 +2133,20 @@
       "start": "Mesurer {mhz} MHz contre l'état actuel (environ {minutes} min)",
       "noRun": "Mesurer demande un run de chat déjà en service sur ce nœud. Rien n'est démarré pour vous.",
       "speed": {
-        "same": "vitesse inchangée",
-        "change": "{percent} % de vitesse"
+        "change": "vitesse {percent} % (entre {low} % et {high} %)"
       },
       "temperature": {
-        "same": "température inchangée",
         "change": "{delta} °C"
       },
       "power": {
-        "same": "consommation inchangée",
-        "change": "{percent} % de consommation"
+        "change": "{percent} % de puissance"
       },
       "verdict": "À {mhz} MHz sur {nodes} : {parts}.",
-      "noDifference": "Aucune différence mesurable à {mhz} MHz sur {nodes}.",
+      "noDifference": "Aucune différence mesurable de vitesse à {mhz} MHz sur {nodes} ; un écart de {detectable} % aurait été vu.",
       "keep": "Garder {mhz} MHz",
       "undo": "Annuler",
       "undone": "Remis à : {before}.",
-      "compare": "Comparer les quatre",
+      "compare": "Comparer les mesures",
       "ended": {
         "cancelled": "Annulée.",
         "error": "Elle a échoué.",
@@ -2157,7 +2154,11 @@
       },
       "restored": "Le réglage a été remis comme il était.",
       "notRestored": "Un nœud n'a pas encore pu être remis ; on réessaie jusqu'à ce que ce soit fait.",
-      "everyNode": "Change {nodes}, tous."
+      "everyNode": "Change {nodes}, tous.",
+      "traffic": "Trop d'autres requêtes pour conclure.",
+      "unknown": "Pas de réponse : une mesure manque.",
+      "trafficUnchecked": "Les autres requêtes sur le moteur n'ont pas pu être vérifiées.",
+      "indicative": "(indicatif : le GPU met plus longtemps à se stabiliser)"
     }
   },
   "nodeGpu": {

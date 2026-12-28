@@ -149,11 +149,22 @@ export default function SettingTrial({
   );
 }
 
-function figure(t: ReturnType<typeof useI18n>["t"], kind: "speed" | "temperature" | "power", m: TrialMetric | undefined): string | null {
-  if (!m) return null;
-  if (!m.measurable) return t(`gpuClock.trial.${kind}.same`);
-  if (kind === "temperature") return t("gpuClock.trial.temperature.change", { delta: signed(m.change) });
-  return t(`gpuClock.trial.${kind}.change`, { percent: m.percent === null ? "" : signed(m.percent) });
+type Translate = ReturnType<typeof useI18n>["t"];
+
+/** What changed in one figure, or null when it did not and is not worth a word. */
+function figure(t: Translate, kind: "temperature" | "power", m: TrialMetric | undefined, indicative: boolean): string | null {
+  if (!m || !m.measurable) return null;
+  const text =
+    kind === "temperature"
+      ? t("gpuClock.trial.temperature.change", { delta: signed(m.change) })
+      : t("gpuClock.trial.power.change", { percent: m.percent === null ? "" : signed(m.percent) });
+  return kind === "temperature" && indicative ? `${text} ${t("gpuClock.trial.indicative")}` : text;
+}
+
+/** The speed's own words: how much, and the range it is in. */
+function speedFigure(t: Translate, m: TrialMetric): string {
+  const percent = (n: number) => signed(m.a ? (n / m.a) * 100 : 0);
+  return t("gpuClock.trial.speed.change", { percent: m.percent === null ? "" : signed(m.percent), low: percent(m.interval[0]), high: percent(m.interval[1]) });
 }
 
 function TrialAnswer({
@@ -182,18 +193,31 @@ function TrialAnswer({
       </p>
     );
   }
-  const metrics = trial.verdict?.metrics ?? {};
-  const parts = [figure(t, "speed", metrics.speed), figure(t, "temperature", metrics.temperature), figure(t, "power", metrics.power)].filter(
+  const verdict = trial.verdict;
+  const metrics = verdict?.metrics ?? {};
+  const where = trial.nodes.map((n) => n.name).join(", ");
+  const mhz = number(trial.value);
+  const beside = [figure(t, "temperature", metrics.temperature, !!verdict?.temperature_indicative), figure(t, "power", metrics.power, false)].filter(
     (p): p is string => p !== null,
   );
-  const where = trial.nodes.map((n) => n.name).join(", ");
-  const sentence = !trial.verdict?.measurable
-    ? t("gpuClock.trial.noDifference", { mhz: number(trial.value), nodes: where })
-    : t("gpuClock.trial.verdict", { mhz: number(trial.value), nodes: where, parts: parts.join(", ") });
-  const ids = trial.legs.map((l) => l.benchmark_id).filter(Boolean);
+  let sentence: string;
+  if (verdict?.call === "traffic") {
+    sentence = t("gpuClock.trial.traffic");
+  } else if (!verdict || verdict.call === "unknown" || !metrics.speed) {
+    sentence = t("gpuClock.trial.unknown");
+  } else if (verdict.call === "none") {
+    sentence = t("gpuClock.trial.noDifference", { mhz, nodes: where, detectable: String(metrics.speed.detectable_percent ?? "") });
+    if (beside.length > 0) sentence += ` ${beside.join(", ")}.`;
+  } else {
+    sentence = t("gpuClock.trial.verdict", { mhz, nodes: where, parts: [speedFigure(t, metrics.speed), ...beside].join(", ") });
+  }
+  const ids = trial.legs.filter((l) => l.label !== "W" && !l.voided).map((l) => l.benchmark_id).filter(Boolean);
   return (
     <div className="space-y-1" data-testid="setting-trial-answer">
       <p className="text-[13px] font-medium">{sentence}</p>
+      {verdict && verdict.call !== "traffic" && !verdict.traffic_checked && (
+        <p className="text-[12.5px] text-muted">{t("gpuClock.trial.trafficUnchecked")}</p>
+      )}
       {trial.notes.length > 0 && <p className="text-[12.5px] text-muted">{trial.notes.join(". ")}.</p>}
       {trial.restore_owed.length > 0 && <p className="text-[12.5px] text-muted">{t("gpuClock.trial.notRestored")}</p>}
       {trial.undone ? (
