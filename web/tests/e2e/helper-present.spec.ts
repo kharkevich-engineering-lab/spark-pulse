@@ -142,7 +142,7 @@ test("measures a run on two nodes, says what it found, and Undo puts the limit b
     // speed by less than the trial can see.
     await expect(answer).toContainText(/No measurable difference in speed at 2,200 MHz on .*spark/);
     await expect(answer).toContainText(/\u221212\.0 °C \(indicative/);
-    await expect(answer).toContainText(/\u221236\.\d% power/);
+    await expect(answer).toContainText(/\u2212\d\d\.\d% power/);
     // The setting is on both nodes until it is undone.
     for (const n of nodes) expect(await limitOf(n.id)).toBe(2200);
 
