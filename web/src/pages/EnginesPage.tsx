@@ -17,8 +17,8 @@ import EngineSources from "@/components/library/EngineSources";
 
 export default function EnginesPage() {
   const { t } = useI18n();
-  const images = useQuery(fetchImages);
-  const engines = useQuery(fetchEngines);
+  const images = useQuery(fetchImages); // silent-read: the engines tab gets this query and shows its failure
+  const engines = useQuery(fetchEngines); // silent-read: only counts the sources tab; that tab reads it again and shows a failure
   const [pullOpen, setPullOpen] = useState(false);
   const [addTick, setAddTick] = useState(0);
 

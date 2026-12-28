@@ -23,7 +23,6 @@ import {
   Button,
   ConfirmModal,
   EmptyState,
-  ErrorLine,
   IconButton,
   InfoTip,
   NodeState,
@@ -36,6 +35,7 @@ import {
   Tr,
 } from "@/ui";
 import type { CacheEntry, CacheNode, CacheResponse } from "@/lib/types";
+import ReadError from "@/components/ReadError";
 
 export interface CachesSectionProps {
   cache: UseQueryResult<CacheResponse>;
@@ -104,7 +104,7 @@ export default function CachesSection({ cache, scrollTo }: CachesSectionProps) {
             <Spinner size="lg" label={t("common.loading")} />
           </div>
         )}
-        <ErrorLine className="m-3">{error}</ErrorLine>
+        <ReadError className="m-3" what={t("readErrors.cache")} error={error} onRetry={refetch} />
 
         {nodes.length > 0 && (
           <Table data-testid="caches-table">

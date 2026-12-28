@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -607,8 +607,52 @@ def _set_job(job_id: str, **fields: Any) -> dict[str, Any] | None:
         return dict(job)
 
 
+def expired_job_ids(
+    jobs: dict[str, dict[str, Any]], now: datetime | None = None
+) -> list[str]:
+    """The finished jobs in ``jobs`` older than ``job_retention_days``.
+
+    The same retention as a finished run's record, because a download is the
+    same kind of history. A job that is not finished is never expired, and
+    neither is one whose finish time cannot be read: unknown is not old.
+    """
+    days = config.job_retention_days
+    if days <= 0:
+        return []
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=days)
+    expired = []
+    for job_id, job in jobs.items():
+        if job.get("status") not in TERMINAL_STATES:
+            continue
+        try:
+            finished = datetime.fromisoformat(str(job.get("finished_at") or ""))
+        except ValueError:
+            continue
+        if finished.tzinfo is None:
+            finished = finished.replace(tzinfo=timezone.utc)
+        if finished < cutoff:
+            expired.append(job_id)
+    return expired
+
+
+def prune_finished_downloads(now: datetime | None = None) -> int:
+    """Forget the download jobs that finished longer ago than the retention.
+
+    Called wherever the table is read or grown, so a control plane that runs for
+    months does not keep every download it ever made. Returns how many went.
+    """
+    with _jobs_lock:
+        stale = expired_job_ids(_jobs, now)
+        for job_id in stale:
+            _jobs.pop(job_id, None)
+            _notified.discard(job_id)
+            _cancelled.discard(job_id)
+    return len(stale)
+
+
 def list_downloads() -> list[dict[str, Any]]:
     """Return all known download jobs, newest first."""
+    prune_finished_downloads()
     with _jobs_lock:
         jobs = [dict(j) for j in _jobs.values()]
     jobs.sort(key=lambda j: j.get("created_at") or "", reverse=True)
@@ -1027,6 +1071,7 @@ def start_download(
     # Looked again under the lock that inserts: the checks above and this
     # insert are separate acquisitions, and two requests that both passed them
     # would otherwise start two jobs writing one cache directory.
+    prune_finished_downloads()
     with _jobs_lock:
         raced = next(
             (
@@ -1728,7 +1773,7 @@ def cancel_download(job_id: str) -> dict[str, Any] | None:
 
 
 def clear_finished_downloads() -> int:
-    """Drop terminal jobs from the registry. Returns how many were removed."""
+    """Drop every terminal job now, whatever its age. Returns how many went."""
     with _jobs_lock:
         stale = [k for k, v in _jobs.items() if v.get("status") in TERMINAL_STATES]
         for k in stale:
@@ -3248,7 +3293,7 @@ def presence(
             require_manifest=require_manifest,
             allow_patterns=allow_patterns,
         )
-        return _presence_entry(node, report)
+        return _presence_entry(node, report, in_flight=_in_flight_of(listing))
 
     results: list[dict[str, Any]] = []
     if nodes:
@@ -3310,10 +3355,25 @@ def _listed_files(listing: Any) -> list[dict[str, Any]]:
     ]
 
 
+def _in_flight_of(listing: Any) -> int | None:
+    """The bytes of partial files a node reports, or ``None`` when its agent does
+    not say (unknown, never 0)."""
+    try:
+        if listing.HasField("incomplete_bytes"):
+            return int(listing.incomplete_bytes)
+    except (AttributeError, ValueError):
+        pass
+    return None
+
+
 def _presence_entry(
-    node: str, report: dict[str, Any] | None, error: str | None = None
+    node: str,
+    report: dict[str, Any] | None,
+    error: str | None = None,
+    in_flight: int | None = None,
 ) -> dict[str, Any]:
-    """One node's presence row, in the three-state shape."""
+    """One node's presence row, in the three-state shape. ``incomplete_bytes``
+    is the partial file being downloaded, ``None`` when unknown."""
     if report is None:
         return {
             "node": node,
@@ -3330,10 +3390,12 @@ def _presence_entry(
             "missing_count": 0,
             "verified_at": None,
             "error": error,
+            "incomplete_bytes": None,
         }
     state = report.get("state", hub_cache.STATE_ABSENT)
     return {
         "node": node,
+        "incomplete_bytes": in_flight,
         "state": state,
         "filtered": bool(report.get("filtered")),
         # "Verified", never "a directory exists" — which is what the check

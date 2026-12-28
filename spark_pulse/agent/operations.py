@@ -101,6 +101,35 @@ CAP_COMPACT_MEMORY_SKIP = "compact_memory_skip"
 FACTS_WAIT_SECONDS = 3.0
 
 
+#: Stopping a container, a budget for what the agent does (``stop_container`` in
+#: ``agent/src/executor/containers.rs``): ask whether the GPU is in use (one
+#: ``top``), stop with the grace, remove, and settle the GPU. It is a budget,
+#: not a bound: a slow daemon can run past it, and then the caller waits no
+#: longer and reads the stop as unknown. The settle's own limit is the Rust
+#: side's (``gpu_settle::LONGEST``, held in step by
+#: ``tests/test_stop_deadline.py``); the other two are what a busy daemon is
+#: given for a read and for a forced remove. Without a deadline of its own the
+#: stop waited the hub's 900 s on a node that was slow, and the reconciler with it.
+STOP_READ_SECONDS = 10.0
+STOP_REMOVE_SECONDS = 30.0
+GPU_SETTLE_SECONDS = 6.0
+
+
+def stop_deadline(grace: float | None) -> float:
+    """How long to wait for a container stop with ``grace`` seconds of grace.
+
+    The grace, plus everything the agent does around it. When it runs out the
+    caller gets ``NodeUnreachable`` (timed out): the stop may have happened,
+    may be happening, or may not have started, and it is never read as stopped.
+    """
+    return (
+        float(30 if grace is None else grace)
+        + STOP_READ_SECONDS
+        + STOP_REMOVE_SECONDS
+        + GPU_SETTLE_SECONDS
+    )
+
+
 class NodeOperations:
     """Container operations on exactly one node, over its agent."""
 
@@ -205,7 +234,9 @@ class NodeOperations:
         message = pb.StopContainer(name=name)
         codec.set_optional(message, "timeout", timeout)
         command = self.hub.new_command(stop_container=message)
-        return (await self._call(command, "boolean")).value
+        return (
+            await self._call(command, "boolean", timeout=stop_deadline(timeout))
+        ).value
 
     async def get_container_status(
         self, name: str, timeout: float = STATUS_PROBE_TIMEOUT

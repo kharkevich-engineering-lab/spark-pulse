@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Eye, EyeOff, KeyRound, Moon, Sun, Trash2 } from "lucide-react";
 import { deleteSecret, fetchSecrets, saveSecrets } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import ReadError from "@/components/ReadError";
 import { SunMoonIcon } from "@/components/BrandIcons";
 import SettingsSection, { SettingRow } from "@/components/SettingsSection";
 import { LANGUAGES, useI18n } from "@/lib/i18n";
@@ -83,7 +84,7 @@ function LanguagePicker({ name }: { name: string }) {
 
 function HfTokenRow() {
   const { t } = useI18n();
-  const { data: secrets, refetch } = useQuery(fetchSecrets);
+  const { data: secrets, error: secretsError, refetch } = useQuery(fetchSecrets);
   const { token: typed } = useSettingsForm();
   // The bar's Save can save the token too: the row then reads the new state.
   const seenSaves = useRef(typed.savedCount);
@@ -137,7 +138,9 @@ function HfTokenRow() {
           <>
             {t("settingsForm.rows.hf_token.help")}
             <span className="mt-1 block">
-              {set ? (
+              {secretsError ? (
+                <ReadError what={t("readErrors.token")} error={secretsError} onRetry={refetch} />
+              ) : set ? (
                 <span className="text-good">{t("settings.hfActive", { tail: (secrets?.hf_token ?? "").slice(-4) })}</span>
               ) : (
                 t("settingsForm.hfNotSet")
