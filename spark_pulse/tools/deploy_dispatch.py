@@ -332,10 +332,11 @@ def resolve_placement(
     shown = [str(n) for n in (nodes or [])] if automatic else []
     if len(shown) > 1:
         return None
-    ask_key = None
     if cached and not shown:
-        ask_key = _key(recipe_id, engine, variant, model, params, extra_args, spread)
-        ask_key = (ask_key, bool(skip_memory_fit))
+        ask_key = (
+            _key(recipe_id, engine, variant, model, params, extra_args, spread),
+            bool(skip_memory_fit),
+        )
         return copy.deepcopy(
             _share(
                 ask_key,
@@ -467,7 +468,7 @@ def _resolve(
         }
     if recipe_fit.nodes_needed(recipe) > 1:
         return None
-    ask = {
+    ask: dict[str, Any] = {
         "recipe_id": recipe_id,
         "engine": engine,
         "variant": variant,
