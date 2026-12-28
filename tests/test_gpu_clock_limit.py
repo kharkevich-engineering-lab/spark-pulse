@@ -17,9 +17,11 @@ def helper_on(monkeypatch):
     monkeypatch.setenv("SPARK_PULSE_SIM_PROFILE", "spark-with-helper")
     helper_sim.reset()
     node_registry.reset()
+    profiles.reset()
     yield
     helper_sim.reset()
     node_registry.reset()
+    profiles.reset()
 
 
 @pytest.fixture
@@ -146,3 +148,23 @@ def test_the_requests_are_the_helpers_declared_actions():
         declared = helper_registry.unit_for(name)
         assert declared == "ACTIONS"
     assert helper_pb2.SetGpuClockLimit(max_mhz=2200).max_mhz == 2200
+
+
+def test_a_limit_is_applied_and_says_so(client):
+    body = client.post(_url(client), json={"max_mhz": 2200}).json()
+    assert (body["persisted"], body["active"]) == (True, True)
+    assert client.get(_url(client)).json()["active"] is True
+
+
+def test_a_gpu_that_is_not_a_gb10_is_refused_a_limit_on_the_route(client, monkeypatch):
+    url = _url(client)
+    monkeypatch.setattr(
+        tools.node_stats,
+        "for_node",
+        lambda node, services=None: {"gpu": [{"name": "RTX 6000"}]},
+    )
+    refused = client.post(url, json={"max_mhz": 2200})
+    assert refused.status_code == 400 and "GB10" in refused.json()["detail"]
+    # Taking a limit away is allowed anywhere.
+    assert client.post(url, json={"max_mhz": 0}).status_code == 200
+    assert client.get(url).json()["limit_mhz"] == 0

@@ -31,8 +31,9 @@ A throttle fault shows as a chip in that section and as a line in **Findings**. 
 
 ### Limiting a GB10's GPU clock
 
-A GB10's graphics clock can be capped, which makes it cooler and quieter for a small cost in speed. The node page has a **GPU clock limit** card for a GB10 (no other GPU is offered it). It is off until you click: **Limit to 2,200 MHz (recommended)**, **Other value** (1,400 MHz up to the GPU's own maximum, 3,003 on a GB10), or **Remove limit**. It is the node's helper that does it (`SetGpuClockLimit`: `nvidia-smi -lgc 1400,<limit>`), and it keeps the limit across a reboot with one small unit, `spark-pulse-gpu-clock.service`. Removing the limit disables and deletes that unit and runs `nvidia-smi -rgc`.
+A GB10's graphics clock can be held at or below a limit you choose. The node page has a **GPU clock limit** card for a GB10 (no other GPU is offered it, and the helper and the API both refuse one elsewhere; taking a limit away is allowed anywhere). It is off until you click: **Limit to 2,200 MHz (suggested)**, **Other value** (1,400 MHz up to the GPU's own maximum, 3,003 on a GB10), or **Remove limit**. It is the node's helper that does it (`SetGpuClockLimit`: `nvidia-smi -lgc 1400,<limit>`), and it keeps the limit across a reboot with one small unit, `spark-pulse-gpu-clock.service`. The unit is retried up to five times if the driver is not ready at boot, gives up on each try after 30 seconds, and nothing waits for it. **Remove limit** disables and deletes that unit and runs `nvidia-smi -rgc`; with no limit of ours, **Reset the clocks** runs the same reset, which clears any limit, one set by hand included.
 
+- **Applied since the last start.** *Kept across restarts* and *applied* are read from the unit's own state (`systemctl is-enabled` and `is-active`). A limit whose unit failed at boot reads *Set to N MHz, but not applied since the last start*, with **Apply again**.
 - **What the card says is the limit this app set.** The driver reports no locked clock (`--query-supported-clocks=gr` answers `[N/A]` on a GB10), so a limit set by hand is not seen, and removing the limit resets the clock to the driver's default, a hand-set one included.
 - **Whether it holds is read from the clock under load.** With a limit set and the GPU at 30% or more, a graphics clock more than 50 MHz above the limit reads *Not in effect*. With no load it says to check under the next load.
 - **Two nodes, one limit.** A run over two nodes is only as fast as the slower one. The card is per node, so set the same value on both.
@@ -40,7 +41,7 @@ A GB10's graphics clock can be capped, which makes it cooler and quieter for a s
 - **The helper's unit must be able to write `/etc/systemd/system`.** It is declared with the action, so a helper installed with this release can; a unit installed long ago may not, and the card then says to reinstall the helper.
 - **A node whose helper is missing or too old** says so on the card; nothing is changed from outside the helper.
 
-`nvidia-smi -lgc` is not in NVIDIA's DGX Spark pages. The figures people quote for it, about 12 C cooler, 36% less power and 1% slower decode with two-node vLLM, are another user's measurements, not ours. Measure your own run before and after.
+`nvidia-smi -lgc` is not in NVIDIA's DGX Spark pages. The figures people quote for it, about 12 C cooler, 36% less power and 1% slower decode with two-node vLLM, are another user's measurements, not ours: it reads as less heat and power for about 1% speed until you measure your own run before and after.
 
 The idea comes from [local-ai-system-optimiser](https://github.com/0xWhiteMage/local-ai-system-optimiser) (MIT licence); no code is taken from it.
 

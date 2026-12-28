@@ -1977,7 +1977,7 @@
       },
       "display_memory": {
         "name": "Display memory",
-        "help": "A tip: a GB10 with no desktop can give a screen's memory back in the firmware menu. A restart is needed."
+        "help": "A tip: no desktop is running, which is not the same as no screen connected. Without a screen, the firmware menu can give display memory back. A restart is needed."
       }
     },
     "doctor": {
@@ -2091,13 +2091,13 @@
   },
   "gpuClock": {
     "title": "GPU clock limit",
-    "subtitle": "Cooler and quieter, at a small cost in speed.",
+    "subtitle": "Keeps the GPU at or below this clock.",
     "aboutLabel": "About the GPU clock limit",
-    "about": "Caps how fast the GPU clock may run (nvidia-smi -lgc) and keeps the cap after a restart. A limit set by hand cannot be read back, and removing the limit resets the clock to the driver's default. Measure your own run before and after. A limit stays if the helper is removed: remove it first, or by hand with sudo systemctl disable --now spark-pulse-gpu-clock.service, then sudo rm /etc/systemd/system/spark-pulse-gpu-clock.service and sudo nvidia-smi -rgc.",
-    "none": "No limit",
+    "about": "Caps how fast the GPU clock may run (nvidia-smi -lgc) and keeps the cap after a restart. Another user measured less heat and power for about 1% speed; nothing here has measured it on your node. A limit set by hand cannot be read back, and Reset the clocks clears any limit, one set by hand included. Remove it before removing the helper, which leaves it in place: sudo systemctl disable --now spark-pulse-gpu-clock.service, then sudo rm /etc/systemd/system/spark-pulse-gpu-clock.service and sudo nvidia-smi -rgc.",
+    "none": "No limit set by Spark Pulse",
     "limited": "Limited to {mhz} MHz",
     "kept": "Kept across restarts",
-    "applyRecommended": "Limit to {mhz} MHz (recommended)",
+    "applyRecommended": "Limit to {mhz} MHz (suggested)",
     "other": "Other value",
     "remove": "Remove limit",
     "apply": "Apply",
@@ -2119,7 +2119,11 @@
     },
     "peerAt": "{name} is at {mhz} MHz",
     "peerNone": "{name} has no limit",
-    "differ": "A run over several nodes is only as fast as the slowest: {nodes}."
+    "differ": "A run over several nodes is only as fast as the slowest: {nodes}.",
+    "notApplied": "Set to {mhz} MHz, but not applied since the last start",
+    "applyAgain": "Apply again",
+    "reset": "Reset the clocks",
+    "resetNote": "Clears any limit, one set by hand included."
   },
   "nodeGpu": {
     "heading": "GPU",

@@ -749,6 +749,7 @@ def _get_gpu_clock_limit(request: Any, node: Any) -> Any:
         limit_mhz=limit,
         max_mhz=context.profile.gpu_graphics_clock_max_mhz or 0,
         persisted=bool(limit),
+        active=bool(limit),
     )
 
 
@@ -758,6 +759,12 @@ def _set_gpu_clock_limit(request: Any, node: Any) -> Any:
     maximum = context.profile.gpu_graphics_clock_max_mhz or 0
     wanted = request.max_mhz
     if wanted:
+        if "GB10" not in (context.profile.gpu_name or ""):
+            return _failure(
+                helper_pb2.INVALID_ARGUMENT,
+                "this GPU is not a GB10: a limit is only offered there "
+                "(removing one is allowed anywhere)",
+            )
         if not maximum:
             return _failure(
                 helper_pb2.FAILED,
@@ -773,7 +780,7 @@ def _set_gpu_clock_limit(request: Any, node: Any) -> Any:
     else:
         _gpu_clock_limits.pop(context.address, None)
     return helper_pb2.GpuClockLimitSet(
-        limit_mhz=wanted, max_mhz=maximum, persisted=bool(wanted)
+        limit_mhz=wanted, max_mhz=maximum, persisted=bool(wanted), active=bool(wanted)
     )
 
 

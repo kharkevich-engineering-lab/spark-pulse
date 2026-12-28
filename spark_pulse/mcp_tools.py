@@ -1739,7 +1739,8 @@ TOOLS: list[Tool] = [
         "get_gpu_clock_limit",
         "Read a node's GPU clock limit",
         "The graphics clock limit this app set on a node (0 for none), the "
-        "GPU's own maximum, and whether it is kept across a reboot. A limit set "
+        "GPU's own maximum, whether it is kept across a reboot (persisted) and "
+        "whether it has been applied since the node last started (active). A limit set "
         "by hand cannot be seen: the driver reports no locked clock. Says why "
         "when the node's helper cannot be asked",
         "GET",
@@ -1751,14 +1752,16 @@ TOOLS: list[Tool] = [
     Tool(
         "set_gpu_clock_limit",
         "Limit a GB10's GPU clock",
-        "Limit the graphics clock in MHz (1400 up to the GPU's maximum; 2200 is "
-        "the recommended choice), or 0 to take the limit away. Kept across a "
-        "reboot. Cooler and quieter at a small cost in speed, which the "
-        "before-and-after measurement says for this node",
+        "Keep a GB10's graphics clock at or below a limit in MHz (1400 up to the "
+        "GPU's maximum; 2200 is the suggested value), or 0 to take away any "
+        "limit and reset the clocks. Kept across a reboot. Another user measured "
+        "less heat and power for about 1% speed; nothing here has measured it "
+        "on this node",
         "POST",
         "/nodes/{node_id}/gpu-clock-limit",
         properties={"node_id": NODE_ID, "max_mhz": _i("The limit in MHz, or 0")},
         required=("node_id", "max_mhz"),
+        idempotent=True,
     ),
     Tool(
         "probe_node_outbound",

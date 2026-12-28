@@ -110,7 +110,9 @@ export default function GpuClockLimit({
   const max = data.max_mhz ?? 0;
   const draftMhz = Math.round(Number(draft));
   const inRange = draftMhz >= data.min_mhz && (max === 0 || draftMhz <= max);
-  const effect = clockEffect(limit, stats.gpu[0]);
+  // Set, and kept, but not applied since the node last started: it failed at boot.
+  const idle = limit > 0 && data.persisted && !data.active;
+  const effect = idle ? ({ kind: "none" } as const) : clockEffect(limit, stats.gpu[0]);
   const mhz = (n: number) => new Intl.NumberFormat(language).format(n);
   const describe = (name: string, n: number) =>
     n > 0 ? t("gpuClock.peerAt", { name, mhz: mhz(n) }) : t("gpuClock.peerNone", { name });
@@ -129,8 +131,14 @@ export default function GpuClockLimit({
     >
       <div className="space-y-2">
         <p className="font-medium tabular-nums" data-testid="gpu-clock-state">
-          {limit > 0 ? t("gpuClock.limited", { mhz: mhz(limit) }) : t("gpuClock.none")}
-          {limit > 0 && data.persisted && <span className="ml-2 font-normal text-muted">{t("gpuClock.kept")}</span>}
+          {limit > 0
+            ? idle
+              ? t("gpuClock.notApplied", { mhz: mhz(limit) })
+              : t("gpuClock.limited", { mhz: mhz(limit) })
+            : t("gpuClock.none")}
+          {limit > 0 && !idle && data.persisted && (
+            <span className="ml-2 font-normal text-muted">{t("gpuClock.kept")}</span>
+          )}
         </p>
         {effect.kind === "wait" && <p className="text-[12.5px] text-muted">{t("gpuClock.effect.wait")}</p>}
         {effect.kind === "in" && <p className="text-[12.5px] text-muted">{t("gpuClock.effect.in", { mhz: mhz(effect.mhz) })}</p>}
@@ -152,9 +160,18 @@ export default function GpuClockLimit({
               {t("gpuClock.other")}
             </Button>
           )}
-          {limit > 0 && (
+          {idle && (
+            <Button size="sm" disabled={busy} onClick={() => void apply(limit)}>
+              {t("gpuClock.applyAgain")}
+            </Button>
+          )}
+          {limit > 0 ? (
             <Button size="sm" disabled={busy} onClick={() => void apply(0)}>
               {t("gpuClock.remove")}
+            </Button>
+          ) : (
+            <Button size="sm" disabled={busy} onClick={() => void apply(0)}>
+              {t("gpuClock.reset")}
             </Button>
           )}
         </div>
@@ -194,6 +211,7 @@ export default function GpuClockLimit({
             })}
           </p>
         )}
+        {limit === 0 && <p className="text-[12.5px] text-muted">{t("gpuClock.resetNote")}</p>}
         <ErrorLine>{error}</ErrorLine>
       </div>
     </Section>

@@ -978,6 +978,7 @@ def _gpu_clock_payload(reply: Any) -> dict[str, Any]:
         "limit_mhz": int(reply.limit_mhz),
         "max_mhz": int(reply.max_mhz),
         "persisted": bool(reply.persisted),
+        "active": bool(reply.active),
         "min_mhz": GPU_CLOCK_MIN_MHZ,
         "recommended_mhz": GPU_CLOCK_RECOMMENDED_MHZ,
     }
@@ -991,6 +992,7 @@ def _gpu_clock_unsupported(reason: str, detail: str = "") -> dict[str, Any]:
         "limit_mhz": None,
         "max_mhz": None,
         "persisted": False,
+        "active": False,
         "min_mhz": GPU_CLOCK_MIN_MHZ,
         "recommended_mhz": GPU_CLOCK_RECOMMENDED_MHZ,
     }
@@ -1036,11 +1038,27 @@ def set_gpu_clock_limit(
     The node's helper sets it (``nvidia-smi -lgc``), keeps it across a reboot in
     one unit, and takes both away again for 0. It holds the bounds: 1400 MHz up
     to the GPU's own maximum. Nothing sets a limit but this request. Answers the
-    same as the read. 400 for a figure out of bounds, 409 when the helper cannot
+    same as the read. 400 for a figure out of bounds or a GPU that is not a GB10 (0 is allowed anywhere), 409 when the helper cannot
     be asked or changed the node only in part, 502 when the node or the helper
     did not answer; the limit may then have been set.
     """
     node = _reachable_or_404(node_id)
+    if max_mhz:
+        # Only a GB10 is offered a limit; taking one away is allowed anywhere.
+        # A GPU the control plane has not read is left to the helper, which
+        # names the GPUs itself and refuses the same way.
+        try:
+            names = [
+                str(g.get("name", ""))
+                for g in tools.node_stats.for_node(node).get("gpu", [])
+            ]
+        except Exception:  # noqa: BLE001 - unread, so the helper decides
+            names = []
+        if names and not any("GB10" in name for name in names):
+            raise HTTPException(
+                status_code=400,
+                detail="this node's GPU is not a GB10: a limit is only offered on a GB10",
+            )
     try:
         reply = tools.helper.invoke(node, helper_pb2.SetGpuClockLimit(max_mhz=max_mhz))
     except tools.helper.HelperRefused as exc:

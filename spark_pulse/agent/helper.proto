@@ -605,6 +605,8 @@ message GpuClockLimitSet {
   uint32 max_mhz = 2;
   // The limit is applied again at boot (the unit is enabled).
   bool persisted = 3;
+  // The unit is active now: the limit was applied since the node last started.
+  bool active = 4;
 }
 
 // What this helper holds: the limit its unit applies, from the unit file, and
@@ -623,7 +625,11 @@ message GpuClockLimitRead {
   // 0 when no limit of ours is set.
   uint32 limit_mhz = 1;
   uint32 max_mhz = 2;
+  // From `systemctl is-enabled`: the limit is applied again at boot.
   bool persisted = 3;
+  // From `systemctl is-active`: it has been applied since the node last
+  // started. A limit that is persisted and not active failed at boot.
+  bool active = 4;
 }
 
 // `timedatectl set-ntp true|false`, then a read of the answer back. Reversible;

@@ -84,16 +84,16 @@ test("limits a GB10's GPU clock only on a click, reads it back and removes it", 
     const card = page.getByTestId(`gpu-clock-${id}`);
     await expect(card).toBeVisible();
     // Nothing is applied by looking at it.
-    await expect(card.getByTestId("gpu-clock-state")).toHaveText("No limit");
+    await expect(card.getByTestId("gpu-clock-state")).toHaveText("No limit set by Spark Pulse");
     expect((await (await request.get(`/api/nodes/${id}/gpu-clock-limit`)).json()).limit_mhz).toBe(0);
 
-    await card.getByRole("button", { name: "Limit to 2,200 MHz (recommended)" }).click();
+    await card.getByRole("button", { name: "Limit to 2,200 MHz (suggested)" }).click();
     await expect(card.getByTestId("gpu-clock-state")).toContainText("Limited to 2,200 MHz");
     await expect(card.getByTestId("gpu-clock-state")).toContainText("Kept across restarts");
     expect((await (await request.get(`/api/nodes/${id}/gpu-clock-limit`)).json()).limit_mhz).toBe(2200);
 
     await card.getByRole("button", { name: "Remove limit" }).click();
-    await expect(card.getByTestId("gpu-clock-state")).toHaveText("No limit");
+    await expect(card.getByTestId("gpu-clock-state")).toHaveText("No limit set by Spark Pulse");
     await expectNoCrash(page);
   } finally {
     await limit(0);

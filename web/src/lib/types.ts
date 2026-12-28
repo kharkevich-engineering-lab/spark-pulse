@@ -724,6 +724,8 @@ export interface GpuClockLimit {
   /** The GPU's own maximum; 0 when the driver did not say. */
   max_mhz: number | null;
   persisted: boolean;
+  /** Applied since the node last started: a limit that is persisted and not active failed at boot. */
+  active: boolean;
   min_mhz: number;
   recommended_mhz: number;
 }

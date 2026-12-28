@@ -21,6 +21,8 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 const UNIT: &str = "spark-pulse-gpu-clock.service";
@@ -30,7 +32,35 @@ pub const MIN_MHZ: u32 = 1400;
 /// A sanity bound on the request itself. The real ceiling is the GPU's own.
 const MAX_REQUEST_MHZ: u32 = 10_000;
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
-const BUDGET: Duration = Duration::from_secs(50);
+/// Everything one request does, a rollback included, under the action's own
+/// timeout of 60 s.
+const BUDGET: Duration = Duration::from_secs(48);
+/// What the forward steps leave for putting the node back.
+const ROLLBACK_RESERVE: Duration = Duration::from_secs(14);
+/// Only a GB10 is offered a limit; taking one away is allowed anywhere.
+const GB10: &str = "GB10";
+
+/// One change at a time: two requests share one unit file, and the second's
+/// rollback must not remove what the first has just reported as set.
+static CHANGE: Mutex<()> = Mutex::new(());
+static TEMPS: AtomicU32 = AtomicU32::new(0);
+
+fn lock_until(by: Instant) -> Result<MutexGuard<'static, ()>, String> {
+    loop {
+        match CHANGE.try_lock() {
+            Ok(guard) => return Ok(guard),
+            // A panic in another change left nothing half-held: the files are
+            // always written whole.
+            Err(TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() < by => {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err("another change of the clock limit is running; try again".to_string())
+            }
+        }
+    }
+}
 
 /// The unit's whole text, for one limit.
 pub fn unit_text(max_mhz: u32) -> String {
@@ -40,12 +70,18 @@ pub fn unit_text(max_mhz: u32) -> String {
          [Unit]\n\
          Description=Spark Pulse GPU clock limit\n\
          After=nvidia-persistenced.service\n\
+         # A driver that is not ready at boot is tried again, five times at most.\n\
+         StartLimitIntervalSec=300\n\
+         StartLimitBurst=5\n\
          \n\
          [Service]\n\
          Type=oneshot\n\
          RemainAfterExit=yes\n\
+         TimeoutStartSec=30\n\
+         Restart=on-failure\n\
+         RestartSec=15\n\
          ExecStart=/usr/bin/nvidia-smi -lgc {MIN_MHZ},{max_mhz}\n\
-         ExecStop=/usr/bin/nvidia-smi -rgc\n\
+         ExecStop=-/usr/bin/nvidia-smi -rgc\n\
          \n\
          [Install]\n\
          WantedBy=multi-user.target\n"
@@ -97,17 +133,22 @@ fn read_max(env: &Env, limit: Duration) -> Option<u32> {
     .and_then(|out| out.lines().next().and_then(|l| l.trim().parse().ok()))
 }
 
-/// Put `bytes` at `path` without ever leaving a half-written unit: a sibling
-/// temp file, then a rename.
+/// Put `bytes` at `path` without ever leaving a half-written unit: a temp
+/// file of its own name, then a rename, then the directory made durable.
 fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut temp = PathBuf::from(path);
-    temp.set_extension("service.tmp");
+    let n = TEMPS.fetch_add(1, Ordering::Relaxed);
+    temp.set_file_name(format!(".{UNIT}.{}.{n}.tmp", std::process::id()));
     let write = || -> std::io::Result<()> {
         let mut file = fs::File::create(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         fs::set_permissions(&temp, fs::Permissions::from_mode(0o644))?;
-        fs::rename(&temp, path)
+        fs::rename(&temp, path)?;
+        if let Some(dir) = path.parent() {
+            fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
     };
     write().map_err(|e| {
         let _ = fs::remove_file(&temp);
@@ -131,20 +172,66 @@ fn remove(path: &Path) -> Result<(), String> {
     }
 }
 
+/// What a half-done take-away leaves: why it stopped and what had been done.
+struct Undone {
+    why: String,
+    ran: Vec<&'static str>,
+}
+
+impl Undone {
+    fn into_failure(self) -> Failure {
+        if self.ran.is_empty() {
+            return failed(self.why);
+        }
+        partial(format!(
+            "{}; ran: [{}]; the clocks may still be limited, so check with nvidia-smi -q -d CLOCK and run `sudo nvidia-smi -rgc` if they are",
+            self.why,
+            self.ran.join(", ")
+        ))
+    }
+}
+
 /// Take the limit away: the unit stopped (which runs `-rgc`), disabled and
 /// removed, and the clocks reset directly as well in case it was never running.
-fn take_away(env: &Env, deadline: Instant) -> Result<(), String> {
+fn take_away(env: &Env, deadline: Instant) -> Result<(), Undone> {
+    let mut ran: Vec<&'static str> = Vec::new();
+    let stop = |ran: &Vec<&'static str>, why: String| Undone {
+        why,
+        ran: ran.clone(),
+    };
     let path = unit_path(env);
     if path.exists() {
         // A unit that is not loaded makes these fail; the file is what matters.
-        let _ = run_bounded_do(&env.systemctl, &["disable", "--now", UNIT], left(deadline)?);
+        let by = left(deadline).map_err(|w| stop(&ran, w))?;
+        let _ = run_bounded_do(&env.systemctl, &["disable", "--now", UNIT], by);
+        ran.push("disabled and stopped the unit");
     }
-    remove(&path)?;
-    remove(&wants_path(env))?;
+    remove(&path).map_err(|w| stop(&ran, w))?;
+    remove(&wants_path(env)).map_err(|w| stop(&ran, w))?;
+    ran.push("removed the unit");
     if path.parent().is_some_and(Path::exists) {
-        run_bounded_do(&env.systemctl, &["daemon-reload"], left(deadline)?)?;
+        let by = left(deadline).map_err(|w| stop(&ran, w))?;
+        run_bounded_do(&env.systemctl, &["daemon-reload"], by).map_err(|w| stop(&ran, w))?;
+        ran.push("reloaded systemd");
     }
-    run_bounded_do(&env.nvidia_smi, &["-rgc"], left(deadline)?)
+    let by = left(deadline).map_err(|w| stop(&ran, w))?;
+    run_bounded_do(&env.nvidia_smi, &["-rgc"], by).map_err(|w| stop(&ran, w))
+}
+
+/// Whether a systemd query answers yes: `is-enabled` and `is-active` exit 0 only then.
+fn unit_is(env: &Env, query: &str) -> bool {
+    run_bounded(&env.systemctl, &[query, UNIT], Duration::from_secs(5)).is_ok()
+}
+
+/// The names of the GPUs the driver reports.
+fn read_names(env: &Env, limit: Duration) -> Vec<String> {
+    run_bounded(
+        &env.nvidia_smi,
+        &["--query-gpu=name", "--format=csv,noheader"],
+        limit,
+    )
+    .map(|out| out.lines().map(|l| l.trim().to_string()).collect())
+    .unwrap_or_default()
 }
 
 pub struct SetGpuClockLimit;
@@ -177,6 +264,13 @@ impl Action for SetGpuClockLimit {
         if req.max_mhz == 0 {
             return Ok(());
         }
+        let names = read_names(env, STEP_TIMEOUT);
+        if !names.iter().any(|n| n.contains(GB10)) {
+            return Err(
+                "this GPU is not a GB10: a limit is only offered there (removing one is allowed anywhere)"
+                    .to_string(),
+            );
+        }
         match read_max(env, STEP_TIMEOUT) {
             Some(max) if req.max_mhz > max => Err(format!(
                 "{} MHz is above this GPU's maximum of {max} MHz",
@@ -192,39 +286,44 @@ impl Action for SetGpuClockLimit {
     fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
         available(env).map_err(failed)?;
         let deadline = Instant::now() + BUDGET;
-        let max = read_max(env, left(deadline).map_err(failed)?).unwrap_or(0);
+        let forward = deadline - ROLLBACK_RESERVE;
+        let _one_at_a_time = lock_until(forward).map_err(failed)?;
+        let max = read_max(env, left(forward).map_err(failed)?).unwrap_or(0);
         if req.max_mhz == 0 {
-            take_away(env, deadline).map_err(failed)?;
+            take_away(env, deadline).map_err(Undone::into_failure)?;
             return Ok(proto::GpuClockLimitSet {
                 limit_mhz: 0,
                 max_mhz: max,
                 persisted: false,
+                active: false,
             });
         }
         let path = unit_path(env);
         let before = fs::read(&path).ok();
         put(&path, unit_text(req.max_mhz).as_bytes()).map_err(failed)?;
         let applied = (|| -> Result<(), String> {
-            run_bounded_do(&env.systemctl, &["daemon-reload"], left(deadline)?)?;
-            run_bounded_do(&env.systemctl, &["enable", UNIT], left(deadline)?)?;
-            run_bounded_do(&env.systemctl, &["restart", UNIT], left(deadline)?)
+            run_bounded_do(&env.systemctl, &["daemon-reload"], left(forward)?)?;
+            run_bounded_do(&env.systemctl, &["enable", UNIT], left(forward)?)?;
+            run_bounded_do(&env.systemctl, &["restart", UNIT], left(forward)?)
         })();
         if let Err(why) = applied {
-            // Put the node back as it was: the old unit, or none.
-            let back = match &before {
-                // The failed restart has already run the old unit's ExecStop
-                // (-rgc), so the old limit is only back once it is started.
-                Some(old) => put(&path, old).and_then(|()| {
-                    run_bounded_do(&env.systemctl, &["daemon-reload"], STEP_TIMEOUT)?;
-                    run_bounded_do(&env.systemctl, &["restart", UNIT], STEP_TIMEOUT)
-                }),
-                None => take_away(env, Instant::now() + STEP_TIMEOUT),
+            // Put the node back as it was: the old unit, or none. The failed
+            // restart has already run the old unit's ExecStop (-rgc), so an old
+            // limit is only back once it is started again.
+            let back: Result<(), Failure> = match &before {
+                Some(old) => put(&path, old)
+                    .and_then(|()| {
+                        run_bounded_do(&env.systemctl, &["daemon-reload"], left(deadline)?)?;
+                        run_bounded_do(&env.systemctl, &["restart", UNIT], left(deadline)?)
+                    })
+                    .map_err(failed),
+                None => take_away(env, deadline).map_err(Undone::into_failure),
             };
             return match back {
                 Ok(()) => Err(failed(format!("{why}; the node was put back as it was"))),
                 Err(restore) => Err(partial(format!(
-                    "{why}; putting the node back failed: {restore}; ran: [wrote {}]",
-                    path.display()
+                    "{why}; putting the node back failed: {}; the clocks may still be limited or the old limit not applied",
+                    restore.detail
                 ))),
             };
         }
@@ -232,6 +331,7 @@ impl Action for SetGpuClockLimit {
             limit_mhz: req.max_mhz,
             max_mhz: max,
             persisted: true,
+            active: true,
         })
     }
 
@@ -297,7 +397,8 @@ impl Action for GetGpuClockLimit {
         Ok(proto::GpuClockLimitRead {
             limit_mhz: limit,
             max_mhz: read_max(env, Duration::from_secs(10)).unwrap_or(0),
-            persisted: limit != 0 && wants_path(env).exists(),
+            persisted: limit != 0 && unit_is(env, "is-enabled"),
+            active: limit != 0 && unit_is(env, "is-active"),
         })
     }
 
@@ -353,7 +454,7 @@ mod tests {
             nvidia_smi: recorder(
                 dir.path(),
                 "nvidia-smi",
-                "case \"$1\" in --query-gpu=clocks.max.gr) echo 3003;; esac",
+                "case \"$1\" in --query-gpu=clocks.max.gr) echo 3003;; --query-gpu=name) echo 'NVIDIA GB10';; esac",
             ),
             systemctl: recorder(dir.path(), "systemctl", systemctl_body),
             ..Env::default()
@@ -394,7 +495,9 @@ mod tests {
     fn the_unit_is_fixed_text_with_one_number() {
         let text = unit_text(2200);
         assert!(text.contains("ExecStart=/usr/bin/nvidia-smi -lgc 1400,2200\n"));
-        assert!(text.contains("ExecStop=/usr/bin/nvidia-smi -rgc\n"));
+        assert!(text.contains("ExecStop=-/usr/bin/nvidia-smi -rgc\n"));
+        assert!(text.contains("TimeoutStartSec=30\n"));
+        assert!(text.contains("StartLimitBurst=5\n"));
         assert_eq!(text.matches("2200").count(), 1);
         assert_eq!(limit_in(&text), 2200);
         assert_eq!(limit_in("[Unit]\n"), 0);
@@ -422,25 +525,34 @@ mod tests {
     }
 
     #[test]
-    fn reading_gives_the_limit_in_the_unit_and_whether_it_is_enabled() {
+    fn reading_gives_the_limit_and_the_unit_s_own_state() {
         let dir = tempfile::tempdir().unwrap();
         let env = env_in(&dir, "exit 0");
         let none = GetGpuClockLimit::run(&proto::GetGpuClockLimit {}, &env).unwrap();
         assert_eq!(
-            (none.limit_mhz, none.max_mhz, none.persisted),
-            (0, 3003, false)
+            (none.limit_mhz, none.max_mhz, none.persisted, none.active),
+            (0, 3003, false, false)
         );
         SetGpuClockLimit::run(&set(2200), &env).unwrap();
-        // The recorder does not enable anything, as a real manager would.
         let held = GetGpuClockLimit::run(&proto::GetGpuClockLimit {}, &env).unwrap();
-        assert_eq!((held.limit_mhz, held.persisted), (2200, false));
-        std::os::unix::fs::symlink(
-            env.systemd_dir.join(UNIT),
-            env.systemd_dir.join("multi-user.target.wants").join(UNIT),
-        )
-        .unwrap();
-        let enabled = GetGpuClockLimit::run(&proto::GetGpuClockLimit {}, &env).unwrap();
-        assert!(enabled.persisted);
+        assert_eq!(
+            (held.limit_mhz, held.persisted, held.active),
+            (2200, true, true)
+        );
+        // A unit that failed at boot: enabled, not active.
+        let failed_at_boot = Env {
+            systemctl: recorder(
+                dir.path(),
+                "boot",
+                "[ \"$1\" = is-active ] && exit 3; exit 0",
+            ),
+            ..env_in(&dir, "exit 0")
+        };
+        let read = GetGpuClockLimit::run(&proto::GetGpuClockLimit {}, &failed_at_boot).unwrap();
+        assert_eq!(
+            (read.limit_mhz, read.persisted, read.active),
+            (2200, true, false)
+        );
     }
 
     #[test]
@@ -543,6 +655,61 @@ mod tests {
             "{}",
             why.detail
         );
+    }
+
+    #[test]
+    fn a_gpu_that_is_not_a_gb10_is_refused_a_limit_but_may_have_it_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = Env {
+            nvidia_smi: recorder(
+                dir.path(),
+                "other",
+                "case \"$1\" in --query-gpu=clocks.max.gr) echo 3003;; --query-gpu=name) echo 'NVIDIA RTX 6000';; esac",
+            ),
+            ..env_in(&dir, "exit 0")
+        };
+        let why = SetGpuClockLimit::validate_host(&set(2200), &other).unwrap_err();
+        assert!(why.contains("not a GB10"), "{why}");
+        assert!(SetGpuClockLimit::validate_host(&set(0), &other).is_ok());
+    }
+
+    #[test]
+    fn a_take_away_that_stops_half_way_is_partial_and_names_the_clocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_in(&dir, "exit 0");
+        SetGpuClockLimit::run(&set(2200), &env).unwrap();
+        let stuck = Env {
+            nvidia_smi: recorder(
+                dir.path(),
+                "stuck",
+                "case \"$1\" in -rgc) exit 1;; --query-gpu=clocks.max.gr) echo 3003;; esac",
+            ),
+            ..env_in(&dir, "exit 0")
+        };
+        let why = SetGpuClockLimit::run(&set(0), &stuck).unwrap_err();
+        assert_eq!(why.kind, crate::proto::FailureKind::Partial as i32);
+        assert!(why.detail.contains("removed the unit"), "{}", why.detail);
+        assert!(
+            why.detail.contains("may still be limited"),
+            "{}",
+            why.detail
+        );
+        assert!(!env.systemd_dir.join(UNIT).exists());
+    }
+
+    #[test]
+    fn two_requests_at_once_never_remove_what_the_other_set() {
+        let dir = tempfile::tempdir().unwrap();
+        // The second request's restart fails; the first must still hold its limit.
+        let env = refusing(&dir, 2400);
+        let (a, b) = (env.clone(), env.clone());
+        let first = std::thread::spawn(move || SetGpuClockLimit::run(&set(2000), &a));
+        let second = std::thread::spawn(move || SetGpuClockLimit::run(&set(2400), &b));
+        let (first, second) = (first.join().unwrap(), second.join().unwrap());
+        assert!(second.is_err());
+        // Whichever ran first, the unit on disk is the one that was reported set.
+        let held = limit_in(&fs::read_to_string(env.systemd_dir.join(UNIT)).unwrap_or_default());
+        assert_eq!(first.is_ok(), held == 2000, "{first:?} {held}");
     }
 
     #[test]

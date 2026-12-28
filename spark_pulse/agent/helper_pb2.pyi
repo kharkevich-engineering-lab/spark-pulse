@@ -480,28 +480,32 @@ class SetGpuClockLimit(_message.Message):
     def __init__(self, max_mhz: _Optional[int] = ...) -> None: ...
 
 class GpuClockLimitSet(_message.Message):
-    __slots__ = ("limit_mhz", "max_mhz", "persisted")
+    __slots__ = ("limit_mhz", "max_mhz", "persisted", "active")
     LIMIT_MHZ_FIELD_NUMBER: _ClassVar[int]
     MAX_MHZ_FIELD_NUMBER: _ClassVar[int]
     PERSISTED_FIELD_NUMBER: _ClassVar[int]
+    ACTIVE_FIELD_NUMBER: _ClassVar[int]
     limit_mhz: int
     max_mhz: int
     persisted: bool
-    def __init__(self, limit_mhz: _Optional[int] = ..., max_mhz: _Optional[int] = ..., persisted: _Optional[bool] = ...) -> None: ...
+    active: bool
+    def __init__(self, limit_mhz: _Optional[int] = ..., max_mhz: _Optional[int] = ..., persisted: _Optional[bool] = ..., active: _Optional[bool] = ...) -> None: ...
 
 class GetGpuClockLimit(_message.Message):
     __slots__ = ()
     def __init__(self) -> None: ...
 
 class GpuClockLimitRead(_message.Message):
-    __slots__ = ("limit_mhz", "max_mhz", "persisted")
+    __slots__ = ("limit_mhz", "max_mhz", "persisted", "active")
     LIMIT_MHZ_FIELD_NUMBER: _ClassVar[int]
     MAX_MHZ_FIELD_NUMBER: _ClassVar[int]
     PERSISTED_FIELD_NUMBER: _ClassVar[int]
+    ACTIVE_FIELD_NUMBER: _ClassVar[int]
     limit_mhz: int
     max_mhz: int
     persisted: bool
-    def __init__(self, limit_mhz: _Optional[int] = ..., max_mhz: _Optional[int] = ..., persisted: _Optional[bool] = ...) -> None: ...
+    active: bool
+    def __init__(self, limit_mhz: _Optional[int] = ..., max_mhz: _Optional[int] = ..., persisted: _Optional[bool] = ..., active: _Optional[bool] = ...) -> None: ...
 
 class SetTimeSync(_message.Message):
     __slots__ = ("enabled",)

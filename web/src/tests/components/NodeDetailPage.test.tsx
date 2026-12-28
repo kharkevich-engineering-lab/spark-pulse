@@ -373,6 +373,7 @@ describe("NodeDetailPage", () => {
       limit_mhz: 0,
       max_mhz: 3003,
       persisted: false,
+      active: false,
       min_mhz: 1400,
       recommended_mhz: 2200,
     });

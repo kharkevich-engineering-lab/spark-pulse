@@ -1899,7 +1899,7 @@ DISPLAY_MEMORY_DOCS = "https://docs.nvidia.com/dgx/dgx-spark-uefi/advanced-tab.h
 DISPLAY_MEMORY_STEPS = (
     "restart the Spark and open its UEFI setup",
     "Advanced > Advanced Menu > Platform Configuration > Display Reserved Memory",
-    "choose 0.5 GB (Auto needs the October 2026 firmware; 2 GB is the default)",
+    "choose 0.5 GB (Auto came with the October 2026 release; 2 GB is the default)",
     "save and restart; a value too small can break a connected display",
     DISPLAY_MEMORY_DOCS,
 )
@@ -1924,8 +1924,8 @@ def _display_memory_tip(report: DoctorReport, reads: dict[str, Reads]) -> None:
         Finding(
             node_tuning.check_name("display_memory"),
             "ok",
-            "a GB10 with no desktop running reserves memory for a screen; "
-            "NVIDIA recommends 0.5 GB headless",
+            "no desktop is running on this GB10, which is not the same as no screen "
+            "connected: if none is, NVIDIA recommends 0.5 GB of display memory",
             channel="agent",
             tuning={
                 "id": "display_memory",
