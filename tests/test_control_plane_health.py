@@ -968,3 +968,141 @@ def test_unclosed_quotes_stay_linear(text):
     began = time.perf_counter()
     redact_text(text)
     assert time.perf_counter() - began < 0.05
+
+
+# ── What reads the agent's output, and the watcher's stops ───────────────────
+
+
+class _Lines:
+    """A stream that answers ``readline`` from a script: bytes, an exception to
+    raise, or a number of seconds to wait first. ``read`` drains what is left."""
+
+    def __init__(self, script, drain=None):
+        self.script = list(script)
+        self.drain = list(drain or [])
+        self.drained = 0
+
+    async def readline(self):
+        while self.script:
+            step = self.script.pop(0)
+            if isinstance(step, float):
+                await asyncio.sleep(step)
+                continue
+            if isinstance(step, BaseException):
+                raise step
+            return step
+        return b""
+
+    async def read(self, _n):
+        self.drained += 1
+        if self.drain:
+            step = self.drain.pop(0)
+            if isinstance(step, BaseException):
+                raise step
+            return step
+        return b""
+
+
+def _logged(caplog):
+    return [
+        r.getMessage() for r in caplog.records if local.LOG_PREFIX in r.getMessage()
+    ]
+
+
+async def test_a_line_over_the_readers_limit_is_skipped_and_the_rest_still_logged(
+    caplog,
+):
+    caplog.set_level(logging.INFO, logger=local.logger.name)
+    stream = asyncio.StreamReader(limit=64)
+    stream.feed_data(b"x" * 500 + b"\nafter the long line\n")
+    stream.feed_eof()
+    await asyncio.wait_for(local._pump(stream), timeout=5)
+    assert _logged(caplog) == [f"{local.LOG_PREFIX} after the long line"]
+
+
+async def test_lines_left_out_are_counted_and_said_when_the_minute_ends(
+    monkeypatch, caplog
+):
+    monkeypatch.setattr(local, "LOG_LINES_PER_MINUTE", 1)
+    monkeypatch.setattr(local, "LOG_WINDOW_SECONDS", 0.05)
+    caplog.set_level(logging.INFO, logger=local.logger.name)
+    stream = _Lines([b"one\n", b"two\n", b"\n", b"three\n", 0.1, b"four\n"])
+    await asyncio.wait_for(local._pump(stream), timeout=5)
+    said = _logged(caplog)
+    # The first line, then (a blank line is nothing) two left out and counted,
+    # then the new minute starts with its own first line.
+    assert said[0].endswith("one")
+    assert any("2 more lines were not logged in the last minute" in m for m in said)
+    assert said[-1].endswith("four")
+    assert not any(m.endswith("two") or m.endswith("three") for m in said)
+
+
+async def test_a_reader_that_breaks_says_so_and_still_empties_the_pipe(caplog):
+    caplog.set_level(logging.INFO, logger=local.logger.name)
+    stream = _Lines([OSError("pipe")], drain=[b"a" * 10, b"b" * 10])
+    await asyncio.wait_for(local._pump(stream), timeout=5)
+    assert any("its output can no longer be logged" in m for m in _logged(caplog))
+    assert stream.drained == 3  # two chunks, then the end
+    # Draining that fails too ends quietly: the agent never learns of it.
+    broken = _Lines([OSError("pipe")], drain=[OSError("gone")])
+    await asyncio.wait_for(local._pump(broken), timeout=5)
+    assert broken.drained == 1
+
+
+async def test_a_stop_seen_after_the_process_ended_starts_nothing(monkeypatch):
+    started = []
+
+    async def respawn():
+        started.append(1)
+        return await _spawn("pass")
+
+    agent = local.LocalAgent(
+        await _spawn("import time; time.sleep(30)"), "node-1", respawn=respawn
+    )
+    assert agent.node_id == "node-1"
+    agent.supervise()
+    try:
+        await asyncio.sleep(0.05)
+        # The flag is set, then the process ends: the watcher sees a stop, not a death.
+        agent._stopping = True
+        agent.process.terminate()
+        await asyncio.wait_for(agent._watch_task, timeout=10)
+        assert started == [] and agent.last_exit_code is None
+    finally:
+        await agent.stop()
+
+
+async def test_a_stop_during_the_wait_for_another_agent_starts_nothing(monkeypatch):
+    monkeypatch.setattr(local, "RESTART_BACKOFF", (0.01,))
+    monkeypatch.setattr(local, "REPLACED_POLL_SECONDS", 0.01)
+    started = []
+
+    async def respawn():
+        started.append(1)
+        return await _spawn("pass")
+
+    agent = local.LocalAgent(
+        await _spawn("pass"), "node-1", respawn=respawn, connected=lambda: True
+    )
+    agent.supervise()
+    try:
+        await _until(lambda: agent.last_exit_code == 0)
+        await asyncio.sleep(0.05)  # in the wait: another agent holds the stream
+        agent._stopping = True
+        await asyncio.wait_for(agent._watch_task, timeout=10)
+        assert started == []
+    finally:
+        await agent.stop()
+
+
+async def test_stop_during_the_backoff_ends_the_watcher_at_once(monkeypatch):
+    monkeypatch.setattr(local, "RESTART_BACKOFF", (3600.0,))
+    monkeypatch.setattr(local, "HANDOVER_PAUSE_SECONDS", 3600.0)
+    agent = local.LocalAgent(
+        await _spawn(_CRASH), "node-1", respawn=lambda: _spawn("pass")
+    )
+    agent.supervise()
+    await _until(lambda: agent.consecutive_exits == 1)
+    await asyncio.wait_for(agent.stop(), timeout=10)
+    await asyncio.wait_for(asyncio.gather(agent._watch_task, return_exceptions=True), 5)
+    assert agent._watch_task.done() and agent.restarts == 0

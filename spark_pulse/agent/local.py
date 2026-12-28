@@ -81,6 +81,7 @@ KEEPS_DYING_AFTER = 3
 #: each cut to this many characters. The rest is counted and said once.
 LOG_LINES_PER_MINUTE = 30
 LOG_LINE_MAX = 1000
+LOG_WINDOW_SECONDS = 60.0
 
 #: How long to look again while another agent holds the control node's stream.
 REPLACED_POLL_SECONDS = 5.0
@@ -318,7 +319,7 @@ async def _pump(stream: asyncio.StreamReader) -> None:
             if not raw:
                 break
             now = loop.time()
-            if now - window >= 60.0:
+            if now - window >= LOG_WINDOW_SECONDS:
                 if dropped:
                     logger.warning(
                         "%s %d more lines were not logged in the last minute",
