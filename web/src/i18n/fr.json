@@ -512,7 +512,29 @@
     "uploadFailed": "Échec de l'envoi du mod",
     "saveFailed": "Échec de l'enregistrement du mod",
     "nameRequired": "Le nom du mod est obligatoire",
-    "runShRequired": "run.sh est obligatoire et ne peut pas être vide"
+    "runShRequired": "run.sh est obligatoire et ne peut pas être vide",
+    "replaceTitle": "Remplacer ce mod",
+    "replaceBody": "Un mod nommé {name} existe déjà. Le remplacer par le contenu de ce ZIP ? Ses fichiers sont supprimés.",
+    "replace": "Remplacer",
+    "error": {
+      "no_file": "Aucun ZIP n'a été envoyé.",
+      "bad_name": "{name} n'est pas un nom de mod valide : ni barre oblique, ni point au début, ni caractère de contrôle, 100 caractères au plus.",
+      "zip_too_large": "Le ZIP dépasse {limit_mb} Mo.",
+      "not_a_zip": "Ce fichier n'est pas une archive ZIP lisible.",
+      "no_run_sh": "Le ZIP n'a pas de run.sh à sa racine.",
+      "unsafe_path": "{path} écrirait en dehors du mod. Retirez-le et réessayez.",
+      "encrypted": "{path} est chiffré. Un mod ne peut pas être un ZIP protégé par mot de passe.",
+      "link": "{path} est un lien. Un mod ne contient que des fichiers ordinaires.",
+      "special_file": "{path} n'est pas un fichier ordinaire.",
+      "too_many_files": "Le ZIP contient {count} fichiers ; un mod en contient {limit} au plus.",
+      "too_large_unpacked": "Les fichiers dépassent {limit_mb} Mo une fois décompressés.",
+      "bad_path": "{path} n'est pas un chemin que peut contenir un mod : pas de caractère de contrôle, ni de nom de plus de 100 caractères.",
+      "hidden_file": "{path} est un fichier caché, qu'un mod ne peut pas contenir. Retirez-le et réessayez.",
+      "path_conflict": "{path} est à la fois un fichier et un dossier dans le ZIP.",
+      "save_failed": "Le mod n'a pas pu être enregistré : {reason}",
+      "duplicate": "{path} figure deux fois dans le ZIP.",
+      "mod_refused": "Le mod est refusé : {reasons}"
+    }
   },
   "eventStream": {
     "title": "Flux d'événements",
