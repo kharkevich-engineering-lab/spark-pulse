@@ -83,6 +83,12 @@ const CASES: Case[] = [
     method: "GET",
   },
   {
+    name: "tidyNodeMemory",
+    call: () => api.tidyNodeMemory("n 1"),
+    path: "/api/nodes/n%201/memory/tidy",
+    method: "POST",
+  },
+  {
     name: "runPreflight",
     call: () => api.runPreflight({ recipe_id: "r", nodes: ["10.0.0.11"] }),
     path: "/api/preflight/run",

@@ -2497,10 +2497,9 @@ def _check_memory_shape(target: NodeTarget, ctx: _Context) -> list[Check]:
                 "engine may not start at all: the driver can fail to build its "
                 "context (CUDA_ERROR_OUT_OF_MEMORY in cuDevicePrimaryCtxRetain) "
                 "with this much memory free",
-                "Stop what is running on the node, then run "
-                "sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; "
-                "echo 1 > /proc/sys/vm/compact_memory'. If the blocks do not "
-                "come back, reboot the node, or run on another one.",
+                "Tidy the node's memory (Tidy memory on the node's page, or "
+                "POST /api/nodes/{id}/memory/tidy). If the blocks do not come "
+                "back, reboot the node, or run on another one.",
                 **detail,
             )
         ]
@@ -2516,10 +2515,9 @@ def _check_memory_shape(target: NodeTarget, ctx: _Context) -> list[Check]:
             target,
             STATUS_WARN,
             observed + ", so the weights will land in small blocks",
-            "With no engine running on the node, run "
-            "sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; "
-            "echo 1 > /proc/sys/vm/compact_memory' — it frees the cache and "
-            "joins the free blocks, most of what a reboot would.",
+            "Tidy the node's memory (Tidy memory on the node's page, or "
+            "POST /api/nodes/{id}/memory/tidy): it frees the cache and joins "
+            "the free blocks, most of what a reboot would.",
             **detail,
         )
     ]

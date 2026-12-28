@@ -1,4 +1,4 @@
-import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, BenchmarkComparison, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, Placement, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy, GpuClockLimit, SettingTrial, TrialRun } from "@/lib/types";
+import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, BenchmarkComparison, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, MemoryTidy, Placement, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy, GpuClockLimit, SettingTrial, TrialRun } from "@/lib/types";
 
 import type { DeploymentEventPage } from "@/lib/operations";
 
@@ -84,6 +84,11 @@ export async function fetchDeployment(id: string): Promise<Deployment> { return 
  *  node's figure. */
 export async function fetchPlacement(body: DeployPlanRequest): Promise<Placement | { automatic: false }> {
   return json<Placement | { automatic: false }>("/deployments/placement", { method: "POST", body: JSON.stringify(body) });
+}
+/** Drop the page cache and compact a node's memory, now. Answers what was done
+ *  and by which path; a failure is an answer, a tidy already running is a 409. */
+export async function tidyNodeMemory(nodeId: string): Promise<MemoryTidy> {
+  return json<MemoryTidy>(`/nodes/${encodeURIComponent(nodeId)}/memory/tidy`, { method: "POST" });
 }
 export async function runPreflight(body: DeployPlanRequest): Promise<PreflightReport> { return json<PreflightReport>("/preflight/run", { method: "POST", body: JSON.stringify(body) }); }
 

@@ -20,9 +20,10 @@
 
 import { AlertTriangle, CheckCircle2, Info, XCircle } from "lucide-react";
 import { useI18n, type Translator } from "@/lib/i18n";
-import type { PreflightCheck, PreflightReport, PreflightVerdict } from "@/lib/types";
+import type { ClusterNode, PreflightCheck, PreflightReport, PreflightVerdict } from "@/lib/types";
 import { formatSize } from "@/lib/utils";
 import { Button } from "@/ui";
+import TidyMemory from "@/components/TidyMemory";
 
 /** How each verdict reads, and the tone it is shown in.
  *
@@ -142,8 +143,14 @@ const STATUS_TONE = {
 export default function PreflightPanel({
   report,
   onUseFraction,
+  nodes,
+  onTidied,
 }: {
   report: PreflightReport;
+  /** The nodes the report names, to offer Tidy memory beside the memory-shape warning. */
+  nodes?: ClusterNode[];
+  /** Asks the pre-flight again once a node's memory was tidied. */
+  onTidied?: () => void;
   /** Puts a fraction in the deploy dialog's GPU memory field. */
   onUseFraction?: (fraction: string) => void;
 }) {
@@ -236,6 +243,9 @@ export default function PreflightPanel({
                       <span>{check.remedy}</span>
                     </p>
                   )}
+                  {check.id === "memory_shape" && check.status === "warn" && (
+                    <TidyNode nodes={nodes} id={check.node_id} onTidied={onTidied} />
+                  )}
                 </div>
               </li>
             );
@@ -244,4 +254,9 @@ export default function PreflightPanel({
       )}
     </div>
   );
+}
+
+function TidyNode({ nodes, id, onTidied }: { nodes?: ClusterNode[]; id: string; onTidied?: () => void }) {
+  const node = nodes?.find((n) => n.id === id);
+  return node ? <TidyMemory node={node} onTidied={onTidied} /> : null;
 }

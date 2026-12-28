@@ -15,6 +15,7 @@ import { killGpuProcess } from "@/lib/api";
 import { cn, formatSize } from "@/lib/utils";
 import { formatMb, type MemoryLayout } from "@/lib/memoryLayout";
 import { AlertModal, ConfirmModal, IconButton, InfoTip, NodeState, READING, Section, Spinner, Stat, StatStrip, Table, Tabs, THead, Th, Tr, Td } from "@/ui";
+import TidyMemory from "@/components/TidyMemory";
 import { HealthHistoryChart } from "@/components/HealthHistoryChart";
 import { reasonText } from "@/components/nodes/NodePressure";
 import { MemoryBar } from "@/components/overview/NodeCard";
@@ -228,6 +229,7 @@ export function NodeStatStrip({
               })}
             </p>
             {shape.fragmented && <p className="text-[12px] text-warn">{t("nodesPage.memoryShapeFragmented")}</p>}
+            <TidyMemory node={node} />
           </Stat>
         )}
         {/* After the GPU and memory, which are what a run lives on. Unknown (the

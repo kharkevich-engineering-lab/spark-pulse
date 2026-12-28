@@ -2732,5 +2732,20 @@
     },
     "runLabelNoNode": "{model} ({kind})",
     "fileUnreadable": "Ce fichier n'a pas pu être lu."
+  },
+  "tidy": {
+    "button": "Ranger la mémoire",
+    "go": "Ranger maintenant",
+    "cancel": "Annuler",
+    "confirm": "Cela vide les fichiers en cache sur {node} : les compilations et chargements de modèles y relisent le disque pendant un moment, et le modèle en cours ({runs}) peut s'interrompre brièvement.",
+    "confirmUnknown": "Cela vide les fichiers en cache sur {node} : les compilations et chargements de modèles y relisent le disque pendant un moment, et un modèle en cours peut s'interrompre brièvement. Les exécutions du nœud n'ont pas pu être lues.",
+    "done": "Mémoire rangée : la mémoire en blocs de 1 Mo ou plus est passée de {before} à {after} en {seconds} s, via {via}.",
+    "doneNoShape": "Mémoire rangée en {seconds} s, via {via}.",
+    "notConfirmed": "Non confirmé : {detail}",
+    "failed": "Mémoire non rangée : {detail}",
+    "fallback": "Lancez plutôt ceci sur le nœud :",
+    "viaHelper": "l'assistant",
+    "viaSudo": "la règle sudo",
+    "viaUnknown": "l'agent du nœud"
   }
 }

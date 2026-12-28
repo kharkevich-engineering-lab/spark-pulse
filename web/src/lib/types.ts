@@ -745,6 +745,8 @@ export interface DoctorSettings {
 /** The `memory:` block: switches for how free memory is prepared. */
 export interface MemorySettings {
   compact_before_launch?: boolean;
+  /** Tidy a node another run is on when its memory has no unbroken block. */
+  compact_beside_runs?: boolean;
   lazy_nccl_communicators?: boolean;
   /** Wait for (and make) free memory before a run starts. */
   check_before_launch?: boolean;
@@ -1300,6 +1302,30 @@ export interface DeployPlanRequest {
   automatic?: boolean;
   /** The form's explicit ask for this many nodes, because its shape needs them. */
   spread?: number;
+}
+
+/** What a tidy of a node's memory found, in blocks of 1 MiB or more. */
+export interface MemoryReading {
+  free_bytes: number;
+  unbroken_bytes: number;
+  unbroken_percent: number;
+  largest_block_bytes: number;
+}
+
+/** The answer of `POST /api/nodes/{id}/memory/tidy`. `not_confirmed` is not
+ *  `failed`: the helper took the request and did not answer, so the write may
+ *  have happened. */
+export interface MemoryTidy {
+  node_id: string;
+  node: string;
+  status: "tidied" | "failed" | "not_confirmed";
+  did: string;
+  via: "helper" | "sudo" | "none" | "unknown";
+  detail: string;
+  seconds: number;
+  before: MemoryReading | null;
+  after: MemoryReading | null;
+  runs: string[];
 }
 
 /** One node as the pre-flight sees a run on it (`node_choice.Candidate`). */

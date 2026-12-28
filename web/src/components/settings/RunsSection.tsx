@@ -61,6 +61,7 @@ export default function RunsSection() {
       {/* The wait is how long the check waits, so it is shown only while the check is on. */}
       {has("launch_wait") && checkOn && <ModelRow id="launch_wait" />}
       {has("compact") && <ModelRow id="compact" />}
+      {has("compact_beside") && <ModelRow id="compact_beside" />}
       {has("mod_policy") && <ModelRow id="mod_policy" />}
       {advanced.length > 0 && (
         <AdvancedFold section="runs">

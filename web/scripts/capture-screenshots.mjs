@@ -117,6 +117,22 @@ const SHOTS = [
     },
     locator: (page) => page.getByTestId("deploy-node-selector"),
   },
+  // Tidy memory on a node's page: the button beside Contiguous free, and what
+  // one press answers (through which path, the unbroken memory before and
+  // after). Capture it from a backend started with
+  // `SPARK_PULSE_SIM_PROFILE=spark-with-helper`. The figures are simulated.
+  {
+    name: "tidy-memory",
+    path: "/cluster",
+    settle: "[data-testid=node-registry]",
+    expand: '[data-testid=node-registry] a[href^="/cluster/"]',
+    ready: "[data-testid^=tidy-memory-]",
+    act: async (page) => {
+      await page.getByTestId("tidy-memory-button").first().click();
+      await page.waitForSelector("[data-testid=tidy-memory-done]", { timeout: 20_000 });
+    },
+    locator: (page) => page.locator("[data-testid^=memory-shape-]").first(),
+  },
   // The Overview: one card per node, with the CPU figure beside the GPU's.
   { name: "overview", path: "/", settle: "[data-testid^=node-card-]" },
   { name: "fleet", path: "/cluster", settle: "[data-testid=node-registry]" },

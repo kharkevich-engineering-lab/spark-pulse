@@ -1315,7 +1315,7 @@ export default function DeployOptions({
                 </p>
               ))}
 
-              {preflight && <PreflightPanel report={preflight} onUseFraction={editFraction} />}
+              {preflight && <PreflightPanel report={preflight} onUseFraction={editFraction} nodes={allNodes} onTidied={() => void preview()} />}
 
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted mb-1">
