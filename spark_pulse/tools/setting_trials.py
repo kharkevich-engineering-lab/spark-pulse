@@ -1240,12 +1240,18 @@ def estimate_minutes(run: dict) -> int:
 
 
 def _nodes_of_run(run: dict) -> list[Any]:
-    """The registry's nodes a run uses, in the run's order; ``[]`` if one is unknown."""
+    """The registry's nodes a run uses, in the run's order; ``[]`` if one is unknown.
+
+    A run that names no node is on the control plane's own.
+    """
     found = []
     # registry-all: a run's own addresses are looked up by name; a row that is
     # not admitted is no node of a run that is serving, and is simply not found
-    by_address = {n.address: n for n in tools.node_registry.list_nodes()}
-    for address in run.get("nodes") or []:
+    known = tools.node_registry.list_nodes()
+    if not run.get("nodes"):
+        return [n for n in known if n.is_control_plane]
+    by_address = {n.address: n for n in known}
+    for address in run["nodes"]:
         node = by_address.get(address)
         if node is None:
             return []
@@ -1279,7 +1285,8 @@ def _serves_on(run: dict, node: Any) -> bool:
         return False
     if tools.recipe_schema.serves_of(run) != tools.recipe_schema.DEFAULT_SERVES:
         return False
-    return node.address in (run.get("nodes") or [])
+    nodes = run.get("nodes")
+    return node.address in nodes if nodes else bool(node.is_control_plane)
 
 
 def start(

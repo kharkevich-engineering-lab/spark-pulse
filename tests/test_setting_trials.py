@@ -147,7 +147,12 @@ class World:
         self.no_speed = False
         self.exec_t = 0.0
         self.nodes = {
-            n: SimpleNamespace(id=n, name=f"spark-0{i + 1}", address=f"10.0.0.{i + 1}")
+            n: SimpleNamespace(
+                id=n,
+                name=f"spark-0{i + 1}",
+                address=f"10.0.0.{i + 1}",
+                is_control_plane=i == 0,
+            )
             for i, n in enumerate(nodes)
         }
         run = {
@@ -602,6 +607,15 @@ def test_it_measures_only_a_chat_run_that_is_already_serving_on_the_node(world):
     listed = trials.eligible_runs(world.nodes["n1"])[0]
     assert listed["deployment_id"] == "d1" and listed["nodes"] == ["spark-01"]
     assert world.changes == []
+
+
+def test_a_run_that_names_no_node_is_measured_on_the_control_planes_own(monkeypatch):
+    fleet = World(nodes=("n1", "n2"))
+    monkeypatch.setattr(trials, "tools", fleet.tools)
+    fleet.runs["d1"]["nodes"] = None
+    (listed,) = trials.eligible_runs(fleet.nodes["n1"])
+    assert listed["nodes"] == ["spark-01"]
+    assert trials.eligible_runs(fleet.nodes["n2"]) == []
 
 
 def test_the_value_must_differ_from_every_node(world):
