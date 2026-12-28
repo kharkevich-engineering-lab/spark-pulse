@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { cancelSettingTrial, fetchTrialRuns, fetchTrials, keepSettingTrial, startSettingTrial, undoSettingTrial } from "@/lib/api";
+import { cancelSettingTrial, fetchTrialRuns, fetchTrials, applySettingTrial, keepSettingTrial, startSettingTrial, stopRestoringSettingTrial, undoSettingTrial } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { SettingTrial as Trial, TrialMetric, TrialRun } from "@/lib/types";
 import { Button, ErrorLine, Select } from "@/ui";
@@ -113,6 +113,8 @@ export default function SettingTrial({
           busy={busy}
           number={number}
           onKeep={() => void act(() => keepSettingTrial(finished.id))}
+          onApply={() => void act(() => applySettingTrial(finished.id))}
+          onStop={() => void act(() => stopRestoringSettingTrial(finished.id))}
           onUndo={() => void act(() => undoSettingTrial(finished.id))}
         />
       )}
@@ -167,12 +169,35 @@ function speedFigure(t: Translate, m: TrialMetric): string {
   return t("gpuClock.trial.speed.change", { percent: m.percent === null ? "" : signed(m.percent), low: percent(m.interval[0]), high: percent(m.interval[1]) });
 }
 
+/** A setting still to be put back: why, and a way to stop trying. */
+function Owed({ trial, busy, onStop }: { trial: Trial; busy: boolean; onStop: () => void }) {
+  const { t } = useI18n();
+  if (trial.restore_owed.length === 0) return null;
+  return (
+    <div className="space-y-1" data-testid="setting-trial-owed">
+      <p className="text-[12.5px] text-muted">{t("gpuClock.trial.notRestored")}</p>
+      {trial.nodes
+        .filter((n) => trial.restore_owed.includes(n.node_id))
+        .map((n) => (
+          <p key={n.node_id} className="text-[12.5px] text-muted">
+            {t("gpuClock.trial.owedWhy", { node: n.name, why: trial.restore_why?.[n.node_id] ?? "" })}
+          </p>
+        ))}
+      <Button size="sm" disabled={busy} onClick={onStop}>
+        {t("gpuClock.trial.stopTrying")}
+      </Button>
+    </div>
+  );
+}
+
 function TrialAnswer({
   trial,
   before,
   busy,
   number,
   onKeep,
+  onApply,
+  onStop,
   onUndo,
 }: {
   trial: Trial;
@@ -180,17 +205,22 @@ function TrialAnswer({
   busy: boolean;
   number: (n: number) => string;
   onKeep: () => void;
+  onApply: () => void;
+  onStop: () => void;
   onUndo: () => void;
 }) {
   const { t } = useI18n();
   if (trial.status !== "completed") {
     return (
-      <p className="text-[12.5px] text-muted" data-testid="setting-trial-answer">
+      <div className="space-y-1" data-testid="setting-trial-answer">
+      <p className="text-[12.5px] text-muted">
         {t(`gpuClock.trial.ended.${trial.status}`)}
         {trial.status === "error" && trial.message ? ` ${trial.message}.` : ""}{" "}
-        {trial.restore_owed.length > 0 ? t("gpuClock.trial.notRestored") : t("gpuClock.trial.restored")}
+        {trial.restore_owed.length > 0 ? "" : t("gpuClock.trial.restored")}
         {trial.notes.map((note) => ` ${note}.`).join("")}
       </p>
+      <Owed trial={trial} busy={busy} onStop={onStop} />
+      </div>
     );
   }
   const verdict = trial.verdict;
@@ -200,6 +230,7 @@ function TrialAnswer({
   const beside = [figure(t, "temperature", metrics.temperature, !!verdict?.temperature_indicative), figure(t, "power", metrics.power, false)].filter(
     (p): p is string => p !== null,
   );
+  const inconclusive = verdict?.call === "traffic" || verdict?.call === "unknown" || !verdict;
   let sentence: string;
   if (verdict?.call === "traffic") {
     sentence = t("gpuClock.trial.traffic");
@@ -219,8 +250,15 @@ function TrialAnswer({
         <p className="text-[12.5px] text-muted">{t("gpuClock.trial.trafficUnchecked")}</p>
       )}
       {trial.notes.length > 0 && <p className="text-[12.5px] text-muted">{trial.notes.join(". ")}.</p>}
-      {trial.restore_owed.length > 0 && <p className="text-[12.5px] text-muted">{t("gpuClock.trial.notRestored")}</p>}
-      {trial.undone ? (
+      <Owed trial={trial} busy={busy} onStop={onStop} />
+      {inconclusive && !trial.applied_anyway ? (
+        <div className="space-y-1">
+          <p className="text-[12.5px] text-muted">{t("gpuClock.trial.putBack")}</p>
+          <Button size="sm" disabled={busy} onClick={onApply}>
+            {t("gpuClock.trial.applyAnyway", { mhz })}
+          </Button>
+        </div>
+      ) : trial.undone ? (
         <p className="text-[12.5px] text-muted">{t("gpuClock.trial.undone", { before })}</p>
       ) : (
         <div className="flex flex-wrap items-center gap-2">

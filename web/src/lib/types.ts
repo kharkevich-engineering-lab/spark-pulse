@@ -802,9 +802,13 @@ export interface SettingTrial {
   restored: boolean;
   /** Nodes still owed their setting back: tried again until it lands. */
   restore_owed: string[];
+  /** Why each owed node has not been put back yet, by node id. */
+  restore_why: Record<string, string>;
   /** What was left alone, and why. */
   notes: string[];
   kept: boolean;
+  /** Set on the person's say-so after a measurement that could not tell. */
+  applied_anyway: boolean;
   undone: boolean;
 }
 

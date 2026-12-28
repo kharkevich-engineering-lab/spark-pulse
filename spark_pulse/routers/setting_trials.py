@@ -89,6 +89,32 @@ def keep_trial(trial_id: str) -> dict[str, Any]:
     return record
 
 
+@router.post("/{trial_id}/stop-restoring")
+def stop_restoring_trial(trial_id: str) -> dict[str, Any]:
+    """Stop trying to put a setting back. Whatever is still owed is dropped,
+    with a note naming what each node may still hold and how to clear it, and
+    the node and run are free for another measurement."""
+    record = _trials().stop_restoring(trial_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"No such trial: {trial_id}")
+    return record
+
+
+@router.post("/{trial_id}/apply")
+def apply_trial(trial_id: str) -> dict[str, Any]:
+    """After a measurement that could not tell (too much other traffic, or a
+    figure missing): set the tried value on every node anyway. It was put back
+    when the measurement ended; this is the person's own choice."""
+    trials = _trials()
+    try:
+        record = trials.apply_anyway(trial_id)
+    except trials.TrialBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"No such trial: {trial_id}")
+    return record
+
+
 @router.post("/{trial_id}/undo")
 def undo_trial(trial_id: str) -> dict[str, Any]:
     """After a completed trial: put each node back as it was, where it still holds

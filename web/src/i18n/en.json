@@ -2153,12 +2153,16 @@
         "interrupted": "The control plane stopped while it measured."
       },
       "restored": "The setting was put back as it was.",
-      "notRestored": "A node could not be put back yet; it is tried again until it is.",
+      "notRestored": "A node could not be put back yet; it is tried again until it is, for up to a day.",
       "everyNode": "Changes {nodes}, all of them.",
       "traffic": "Too much other traffic to tell.",
       "unknown": "No answer: a measurement is missing.",
       "trafficUnchecked": "Other traffic on the engine could not be checked.",
-      "indicative": "(indicative: the GPU needs longer to settle)"
+      "indicative": "(indicative: the GPU needs longer to settle)",
+      "applyAnyway": "Apply {mhz} MHz anyway",
+      "putBack": "Nothing was left on: every node is as it was.",
+      "owedWhy": "{node} is still to be put back: {why}",
+      "stopTrying": "Stop trying"
     }
   },
   "nodeGpu": {

@@ -135,6 +135,8 @@ class World:
         self.not_gb10: set[str] = set()
         self.legs_run = 0
         self.cancel_asked: list[str] = []
+        self.deleted: list[str] = []
+        self.on_create = None
         self.block = threading.Event()
         self.block.set()
         #: Legs that run before a cleared ``block`` holds one.
@@ -142,6 +144,7 @@ class World:
         #: Which leg runs (1 is the warm-up) another user's request spoils.
         self.busy_legs: set[int] = set()
         self.metrics_available = True
+        self.no_speed = False
         self.exec_t = 0.0
         self.nodes = {
             n: SimpleNamespace(id=n, name=f"spark-0{i + 1}", address=f"10.0.0.{i + 1}")
@@ -180,6 +183,7 @@ class World:
                 get_benchmark=lambda i: self.benchmarks.get(i),
                 list_benchmarks=lambda: self.history,
                 cancel_benchmark=lambda i: self.cancel_asked.append(i) or True,
+                delete_benchmark=lambda i: self.deleted.append(i) or True,
             ),
             node_stats=SimpleNamespace(for_node=self._names),
             node_service=SimpleNamespace(NodeServices=lambda: self._service),
@@ -223,6 +227,8 @@ class World:
     def _create(self, **kw):
         bid = f"b{len(self.benchmarks)}"
         self.benchmarks[bid] = {"benchmark_id": bid, "status": "running", **kw}
+        if self.on_create is not None:
+            self.on_create()
         return self.benchmarks[bid]
 
     def _execute(self, bid):
@@ -235,7 +241,8 @@ class World:
             record.update(status="error", results={"error": "the engine refused"})
             return
         speed = 30.0 + trials_jitter(self.legs_run)
-        record.update(status="completed", results={"tests": [{"tg_tps": speed}]})
+        tests = [{} if self.no_speed else {"tg_tps": speed}]
+        record.update(status="completed", results={"tests": tests})
 
 
 @pytest.fixture
@@ -301,17 +308,67 @@ def test_a_leg_other_traffic_spoiled_is_run_once_more(world):
     assert done["verdict"]["traffic_checked"] is True
 
 
-def test_a_second_spoiled_leg_ends_it_as_too_much_other_traffic_still_keepable(world):
-    world.busy_legs = {3, 4}
+def test_a_second_spoiled_leg_puts_every_node_back_and_offers_apply_anyway(make_world):
+    w = make_world(nodes=("n1", "n2"))
+    w.busy_legs = {4, 5}
     done = _until_done(trials.start("n1", "d1", 2200)["id"])
     assert done["status"] == trials.COMPLETED
     assert (
         done["verdict"]["call"] == "traffic" and done["verdict"]["measurable"] is False
     )
     assert done["message"] == "too much other traffic to tell"
-    # It stays at the tried value, so keep and undo mean what they say.
+    # A setting never stays on because a measurement failed.
+    assert (w.limits["n1"], w.limits["n2"]) == (0, 0)
+    assert done["restore_owed"] == [] and done["restored"] is True
+    # Keep and undo mean nothing for a setting that is not on.
+    assert trials.keep(done["id"])["kept"] is False
+    assert trials.undo(done["id"])["undone"] is False
+    applied = trials.apply_anyway(done["id"])
+    assert applied["applied_anyway"] is True
+    assert (w.limits["n1"], w.limits["n2"]) == (2200, 2200)
+    # Now it is the person's, and undo puts it back, once.
+    assert trials.apply_anyway(done["id"])["applied_anyway"] is True
+    assert trials.undo(done["id"])["undone"] is True
+    assert (w.limits["n1"], w.limits["n2"]) == (0, 0)
+
+
+def test_figures_missing_end_it_the_same_way(world):
+    world.no_speed = True
+    done = _until_done(trials.start("n1", "d1", 2200)["id"])
+    assert done["status"] == trials.COMPLETED and done["verdict"]["call"] == "unknown"
+    assert done["message"] == "a measurement is missing"
+    assert _limit(world) == 0 and done["restored"] is True
+    assert trials.apply_anyway(done["id"])["applied_anyway"] is True
     assert _limit(world) == 2200
-    assert trials.keep(done["id"])["kept"] is True
+
+
+def test_apply_anyway_leaves_a_node_somebody_changed_and_refuses_a_held_node(world):
+    world.busy_legs = {4, 5}
+    done = _until_done(trials.start("n1", "d1", 2200)["id"])
+    # A measurement running on the node holds it.
+    world.block_after = world.legs_run
+    world.block.clear()
+    other = trials.start("n1", "d1", 2000)
+    with pytest.raises(trials.TrialBusy):
+        trials.apply_anyway(done["id"])
+    trials.cancel(other["id"])
+    world.block.set()
+    time.sleep(0.3)
+    world.limits["n1"] = 1800
+    applied = trials.apply_anyway(done["id"])
+    assert _limit(world) == 1800
+    assert any("now holds 1800" in n for n in applied["notes"])
+
+
+def test_apply_anyway_that_fails_midway_puts_the_changed_nodes_back(make_world):
+    w = make_world(nodes=("n1", "n2"))
+    w.busy_legs = {4, 5}
+    done = _until_done(trials.start("n1", "d1", 2200)["id"])
+    w.fail_apply["n2"] = 2200
+    after = trials.apply_anyway(done["id"])
+    assert (w.limits["n1"], w.limits["n2"]) == (0, 0)
+    assert after["applied_anyway"] is False
+    assert any("could not be applied" in n for n in after["notes"])
 
 
 def test_undo_and_keep_are_offered_whatever_the_verdict(world):
@@ -448,7 +505,7 @@ def test_a_node_changed_since_is_left_alone_and_the_note_says_so(world):
     cancelled = trials.cancel(record["id"])
     world.block.set()
     assert _limit(world) == 1800
-    assert any("spark-01 now holds 1800" in n for n in cancelled["notes"])
+    assert any("spark-01 now holds a 1800 MHz limit" in n for n in cancelled["notes"])
     assert cancelled["restore_owed"] == []
 
 
@@ -663,3 +720,174 @@ def test_a_finished_trial_is_listed_and_read_back(api):
         for t in api.get("/api/trials", params={"node_id": "n9"}).json()["trials"]
     ] == ["t1"]
     assert api.get("/api/trials", params={"node_id": "other"}).json()["trials"] == []
+
+
+# -- A debt that cannot be paid, and the races around ending a trial -----------
+
+
+def _keys():
+    from spark_pulse.db import session_scope
+    from sqlalchemy import select
+
+    with session_scope() as session:
+        return [k.key for k in session.scalars(select(trials.TrialKey))]
+
+
+def _cancel_while_applied(world):
+    """A trial cancelled while node n1 holds the tried value and cannot be reached."""
+    world.block_after = 2
+    world.block.clear()
+    record = trials.start("n1", "d1", 2200)
+    deadline = time.monotonic() + 5
+    while _limit(world) != 2200 or len(world.benchmarks) < 3:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    return record
+
+
+def test_an_owed_restore_says_why_and_a_node_that_is_gone_is_dropped_with_a_note(world):
+    record = _cancel_while_applied(world)
+    world.unreachable.add("n1")
+    cancelled = trials.cancel(record["id"])
+    world.block.set()
+    assert cancelled["restore_owed"] == ["n1"]
+    assert "did not answer" in cancelled["restore_why"]["n1"]
+    assert "node:n1" in _keys()
+    # The node is taken out of the registry: the debt can never be paid.
+    del world.nodes["n1"]
+    settled = trials.recover() and trials.get_trial(record["id"])
+    assert settled["restore_owed"] == [] and settled["restored"] is True
+    assert any(
+        "no longer registered" in n and "a 2200 MHz limit" in n
+        for n in settled["notes"]
+    )
+    assert _keys() == []
+
+
+def test_a_node_that_stays_away_is_given_up_after_a_day_and_frees_the_keys(world):
+    record = _cancel_while_applied(world)
+    world.unreachable.add("n1")
+    trials.cancel(record["id"])
+    world.block.set()
+    trials.recover()
+    assert trials.get_trial(record["id"])["restore_owed"] == ["n1"]
+    long_ago = (
+        trials.datetime.now(trials.timezone.utc) - trials.timedelta(hours=25)
+    ).isoformat()
+    trials._update_final(record["id"], owed_since=long_ago)
+    trials.recover()
+    given_up = trials.get_trial(record["id"])
+    assert given_up["restore_owed"] == [] and _keys() == []
+    note = " ".join(given_up["notes"])
+    assert "could not be reached for 24 hours" in note and "a 2200 MHz limit" in note
+    assert "nvidia-smi -rgc" in note
+    # The node and the run are free for the next trial.
+    world.unreachable.clear()
+    trials.cancel(trials.start("n1", "d1", 2000)["id"])
+
+
+def test_a_person_can_stop_trying_at_any_time(world):
+    record = _cancel_while_applied(world)
+    world.unreachable.add("n1")
+    trials.cancel(record["id"])
+    world.block.set()
+    stopped = trials.stop_restoring(record["id"])
+    assert stopped["restore_owed"] == [] and _keys() == []
+    assert "Stopped trying on request" in stopped["notes"][-1]
+    assert "may still hold a 2200 MHz limit" in stopped["notes"][-1]
+    assert trials.stop_restoring("nope") is None
+
+
+def test_setting_a_limit_through_spark_pulse_cancels_the_debt_for_that_node(world):
+    record = _cancel_while_applied(world)
+    world.unreachable.add("n1")
+    trials.cancel(record["id"])
+    world.block.set()
+    assert trials.forget_owed("n2") == 0
+    assert trials.forget_owed("n1") == 1
+    after = trials.get_trial(record["id"])
+    assert after["restore_owed"] == [] and _keys() == []
+    assert "set again from Spark Pulse" in after["notes"][-1]
+    world.unreachable.clear()
+    trials.recover()
+    # The person's value is left where it is.
+    assert _limit(world) == 2200
+
+
+def test_a_thread_past_its_check_cannot_record_or_make_a_change_after_the_end(
+    world, monkeypatch
+):
+    reached, go = threading.Event(), threading.Event()
+    real = trials._update_node
+
+    def paused(trial_id, node_id, **fields):
+        if fields.get("applied") == 2200 and not go.is_set():
+            reached.set()
+            assert go.wait(5)
+        return real(trial_id, node_id, **fields)
+
+    monkeypatch.setattr(trials, "_update_node", paused)
+    record = trials.start("n1", "d1", 2200)
+    assert reached.wait(5)
+    cancelled = trials.cancel(record["id"])
+    go.set()
+    time.sleep(0.5)
+    assert cancelled["status"] == trials.CANCELLED
+    # It was refused: nothing was applied, nothing is owed.
+    assert _limit(world) == 0 and trials.get_trial(record["id"])["restore_owed"] == []
+
+
+def test_a_change_in_flight_when_the_trial_ends_is_put_back(world, monkeypatch):
+    applying, release = threading.Event(), threading.Event()
+    real = world._invoke
+
+    def slow(node, request, **kw):
+        if (
+            type(request).DESCRIPTOR.name == "SetGpuClockLimit"
+            and request.max_mhz == 2200
+        ):
+            applying.set()
+            assert release.wait(5)
+        return real(node, request, **kw)
+
+    monkeypatch.setattr(world.tools.helper, "invoke", slow)
+    record = trials.start("n1", "d1", 2200)
+    assert applying.wait(5)
+    done: list[dict] = []
+    canceller = threading.Thread(
+        target=lambda: done.append(trials.cancel(record["id"]))
+    )
+    canceller.start()
+    time.sleep(0.3)
+    release.set()
+    canceller.join(10)
+    time.sleep(0.3)
+    # The cancel counted the change from the record, waited for it, and undid it.
+    assert _limit(world) == 0
+    after = trials.get_trial(record["id"])
+    assert after["status"] == trials.CANCELLED and after["restore_owed"] == []
+
+
+def test_the_heartbeat_is_its_own_timer(world, monkeypatch):
+    monkeypatch.setattr(trials, "HEARTBEAT_SECONDS", 0.05)
+    record = trials.start("n1", "d1", 2200)
+    world.block_after = 0
+    first = trials.get_trial(record["id"])["heartbeat_at"]
+    time.sleep(0.4)
+    assert trials.get_trial(record["id"])["heartbeat_at"] > first
+    trials.cancel(record["id"])
+
+
+def test_a_benchmark_made_as_the_trial_is_cancelled_is_ended(world):
+    def cancel_now():
+        for running in trials.active_trials():
+            trials.cancel(running["id"])
+
+    world.on_create = cancel_now
+    record = trials.start("n1", "d1", 2200)
+    deadline = time.monotonic() + 5
+    while not world.deleted and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert world.deleted == ["b0"] or world.deleted[:1] == ["b0"]
+    assert trials.get_trial(record["id"])["status"] == trials.CANCELLED
+    assert world.legs_run == 0

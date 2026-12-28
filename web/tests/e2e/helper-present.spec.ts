@@ -10,7 +10,7 @@
  */
 
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { expectNoCrash, gotoPage } from "./helpers";
+import { expectNoCrash, gotoPage, purgeDeployments } from "./helpers";
 
 async function peerId(request: APIRequestContext): Promise<string> {
   const nodes = (await (await request.get("/api/nodes")).json()) as { id: string; is_control_plane: boolean }[];
@@ -109,6 +109,51 @@ test("offers a before-and-after measurement only on a run that already serves", 
   await expect(trial.getByRole("button")).toHaveCount(0);
   expect((await request.post("/api/trials", { data: { node_id: id, deployment_id: "none", value: 2200 } })).status()).toBe(400);
   await expectNoCrash(page);
+});
+
+test("measures a run on two nodes, says what it found, and Undo puts the limit back on both", async ({ page, request }) => {
+  // The backend's clock runs fast (SPARK_PULSE_SIM_TIME_SCALE): nine legs and
+  // six settles are seconds, not twenty minutes.
+  test.setTimeout(180_000);
+  const nodes = (await (await request.get("/api/nodes")).json()) as { id: string; address: string; is_control_plane: boolean }[];
+  const peer = nodes.find((n) => !n.is_control_plane);
+  test.skip(!peer || nodes.length < 2, "needs two nodes");
+  const recipe = "bundled/qwen2.5-0.5b-instruct";
+  const limitOf = async (id: string) => (await (await request.get(`/api/nodes/${id}/gpu-clock-limit`)).json()).limit_mhz as number;
+  await purgeDeployments(request, recipe);
+  try {
+    const created = await request.post("/api/deployments", {
+      data: { recipe_id: recipe, name: "e2e measured", nodes: nodes.map((n) => n.address), params: { tensor_parallel: nodes.length }, skip_preflight: true },
+    });
+    expect(created.ok(), await created.text()).toBeTruthy();
+    await expect
+      .poll(async () => ((await (await request.get(`/api/trials/runs?node_id=${peer!.id}`)).json()).runs as unknown[]).length, { timeout: 60_000 })
+      .toBe(1);
+
+    await gotoPage(page, `/cluster/${peer!.id}`);
+    const card = page.getByTestId(`gpu-clock-${peer!.id}`);
+    // The run's own estimate is on the button, and its nodes are named.
+    await card.getByRole("button", { name: /^Measure 2,200 MHz against now \(about \d+ min\)$/ }).click();
+    const answer = card.getByTestId("setting-trial-answer");
+    await expect(answer).toBeVisible({ timeout: 150_000 });
+    // Nothing differs between the legs in the simulation but the clock's effect on
+    // power and temperature, and decode speed moves by less than the trial can see.
+    await expect(answer).toContainText(/No measurable difference in speed at 2,200 MHz on .*spark/);
+    // The setting is on both nodes until it is undone.
+    for (const n of nodes) expect(await limitOf(n.id)).toBe(2200);
+
+    await answer.getByRole("button", { name: "Undo" }).click();
+    await expect(answer).toContainText("Put back to");
+    for (const n of nodes) expect(await limitOf(n.id)).toBe(0);
+    await expectNoCrash(page);
+  } finally {
+    await purgeDeployments(request, recipe);
+    for (const n of nodes) await request.post(`/api/nodes/${n.id}/gpu-clock-limit`, { data: { max_mhz: 0 } });
+    // The next spec starts from no serving run.
+    await expect
+      .poll(async () => ((await (await request.get(`/api/trials/runs?node_id=${peer!.id}`)).json()).runs as unknown[]).length, { timeout: 30_000 })
+      .toBe(0);
+  }
 });
 
 test("refuses a limit outside the bounds, with the bounds", async ({ page, request }) => {

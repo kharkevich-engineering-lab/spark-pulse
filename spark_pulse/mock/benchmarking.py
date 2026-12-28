@@ -2,9 +2,12 @@
 
 import json
 import logging
+import os
 import random
 import re
 import sys
+import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -670,7 +673,53 @@ _AUDIO_RESULTS = {
 SIMULATED_ENDINGS = ("failed", "empty", "measuring")
 
 
+#: How long a simulated benchmark takes when ``SPARK_PULSE_SIM_TIME_SCALE`` is
+#: set (a scale of 1 is this many seconds; the end-to-end suite uses a small
+#: one, so a trial of nine legs is over in seconds). Unset, a simulated
+#: benchmark is instant, as it always was.
+SIM_LEG_SECONDS = 40.0
+_busy: dict[str, int] = {}
+_busy_lock = threading.Lock()
+
+
+def running_requests(deployment_id: str) -> int:
+    """Requests the simulated engine of this deployment has running: one per
+    benchmark in flight on it (a benchmark sends one at a time), none otherwise.
+    The simulated engine's request gauge reads this."""
+    with _busy_lock:
+        return _busy.get(deployment_id, 0)
+
+
+def _leg_seconds() -> float:
+    try:
+        scale = float(os.environ.get("SPARK_PULSE_SIM_TIME_SCALE", "0") or 0)
+    except ValueError:
+        return 0.0
+    return SIM_LEG_SECONDS * scale if scale > 0 else 0.0
+
+
 def execute_benchmark(benchmark_id: str) -> None:
+    """Mock: runs a benchmark for as long as the simulation's clock says, with
+    the deployment's engine showing one request running meanwhile."""
+    deployment_id = next(
+        (
+            str(b.get("deployment_id") or "")
+            for b in list_benchmarks()
+            if b.get("benchmark_id") == benchmark_id
+        ),
+        "",
+    )
+    with _busy_lock:
+        _busy[deployment_id] = _busy.get(deployment_id, 0) + 1
+    try:
+        time.sleep(_leg_seconds())
+        _finish_benchmark(benchmark_id)
+    finally:
+        with _busy_lock:
+            _busy[deployment_id] = max(0, _busy.get(deployment_id, 1) - 1)
+
+
+def _finish_benchmark(benchmark_id: str) -> None:
     """Mock: finishes a running benchmark with the figures the real driver would store."""
     with _atomic_benchmarks() as benchmarks:
         for b in benchmarks:

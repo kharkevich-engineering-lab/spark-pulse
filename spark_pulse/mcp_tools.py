@@ -1836,6 +1836,30 @@ TOOLS: list[Tool] = [
         idempotent=True,
     ),
     Tool(
+        "stop_restoring_setting_trial",
+        "Stop putting a measured setting back",
+        "Give up putting a setting back after a measurement that could not "
+        "reach a node: the debt is dropped with a note naming what the node may "
+        "still hold, and the node is free for another measurement",
+        "POST",
+        "/trials/{trial_id}/stop-restoring",
+        properties={"trial_id": _s("Trial id")},
+        required=("trial_id",),
+        body=None,
+    ),
+    Tool(
+        "apply_setting_trial_anyway",
+        "Apply a setting a measurement could not judge",
+        "After a measurement that ended without an answer (too much other "
+        "traffic, or a figure missing) and put every node back: set the tried "
+        "value on every node of the run anyway, on the person's say-so",
+        "POST",
+        "/trials/{trial_id}/apply",
+        properties={"trial_id": _s("Trial id")},
+        required=("trial_id",),
+        body=None,
+    ),
+    Tool(
         "keep_setting_trial",
         "Keep a measured setting",
         "After a completed measurement: record that the tried value stays",

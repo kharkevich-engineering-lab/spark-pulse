@@ -2153,12 +2153,16 @@
         "interrupted": "Le plan de contrôle s'est arrêté pendant la mesure."
       },
       "restored": "Le réglage a été remis comme il était.",
-      "notRestored": "Un nœud n'a pas encore pu être remis ; on réessaie jusqu'à ce que ce soit fait.",
+      "notRestored": "Un nœud n'a pas encore pu être remis ; on réessaie jusqu'à ce que ce soit fait, un jour au plus.",
       "everyNode": "Change {nodes}, tous.",
       "traffic": "Trop d'autres requêtes pour conclure.",
       "unknown": "Pas de réponse : une mesure manque.",
       "trafficUnchecked": "Les autres requêtes sur le moteur n'ont pas pu être vérifiées.",
-      "indicative": "(indicatif : le GPU met plus longtemps à se stabiliser)"
+      "indicative": "(indicatif : le GPU met plus longtemps à se stabiliser)",
+      "applyAnyway": "Appliquer {mhz} MHz quand même",
+      "putBack": "Rien n'est resté appliqué : chaque nœud est comme avant.",
+      "owedWhy": "{node} reste à remettre : {why}",
+      "stopTrying": "Arrêter d'essayer"
     }
   },
   "nodeGpu": {

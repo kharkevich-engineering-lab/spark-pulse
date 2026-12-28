@@ -712,6 +712,16 @@ export async function cancelSettingTrial(id: string): Promise<SettingTrial> {
   return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/cancel`, { method: "POST" });
 }
 
+/** Stop trying to put a setting back; the note says what a node may still hold. */
+export async function stopRestoringSettingTrial(id: string): Promise<SettingTrial> {
+  return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/stop-restoring`, { method: "POST" });
+}
+
+/** After a measurement that could not tell: set the tried value anyway. */
+export async function applySettingTrial(id: string): Promise<SettingTrial> {
+  return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/apply`, { method: "POST" });
+}
+
 /** After it completed: record that the tried value stays. */
 export async function keepSettingTrial(id: string): Promise<SettingTrial> {
   return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/keep`, { method: "POST" });

@@ -1084,6 +1084,12 @@ def set_gpu_clock_limit(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except NodeUnreachable as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    # The limit is now the person's own, and a value cannot be told from a
+    # measurement's: no measurement may put it back.
+    try:
+        tools.setting_trials.forget_owed(node_id)
+    except Exception:  # noqa: BLE001 - the limit is set either way
+        logger.exception("could not clear a measurement's debt on %s", node_id)
     return _gpu_clock_payload(reply)
 
 

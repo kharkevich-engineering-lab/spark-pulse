@@ -123,3 +123,38 @@ def test_t_critical_matches_the_published_table_for_five_degrees_of_freedom():
     assert abs(trials.t_critical(0.05) - 2.5706) < 1e-3
     assert abs(trials.t_critical(0.02) - 3.3649) < 1e-3
     assert abs(trials.t_critical(0.01) - 4.0321) < 1e-3
+
+
+def test_the_size_a_trial_says_it_could_have_found_is_found_at_least_three_times_in_four(
+    capsys,
+):
+    """The printed size is worked out from an upper bound of the noise, so a
+    lucky quiet trial does not promise what it cannot find."""
+    for noise in (0.01, 0.02):
+        rnd = random.Random(11)
+        found = covers = 0
+        trials_run = 1500
+        for _ in range(trials_run):
+            seen = trials._judge(_leg_values(rnd, noise), 0.02)
+            printed = seen["detectable_percent"] / 100.0
+            assert printed >= trials.DETECT_FLOOR  # never a promise of nothing
+            # A fresh trial of the same machine, with exactly that effect.
+            again = trials._judge(_leg_values(rnd, noise, effect=printed), 0.02)
+            found += again["measurable"]
+            covers += printed >= trials.DETECT_FACTOR * SE * noise
+        with capsys.disabled():
+            print(
+                f"\nnoise {noise:.0%}: the printed size was found {found / trials_run:.0%} "
+                f"of the time, and was enough for the true noise {covers / trials_run:.0%}"
+            )
+        assert found / trials_run >= 0.75, noise
+        # The bound holds where it says it does: about four trials in five.
+        assert covers / trials_run >= 0.75, noise
+
+
+def test_a_trial_with_no_spread_still_quotes_a_floor():
+    flat = [100.0] * 8
+    assert (
+        trials._judge(flat, 0.02)["detectable_percent"]
+        >= trials.DETECT_FLOOR * 100 * 0.9
+    )

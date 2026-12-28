@@ -250,6 +250,8 @@ Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The 
 | `GET` | `/api/trials/{trial_id}` | One trial: its legs (each an ordinary benchmark), the verdict in speed, temperature and power, and whether the setting was put back. | `get_setting_trial` |
 | `POST` | `/api/trials/{trial_id}/cancel` | Stop a trial now and put the setting back as it was. | `cancel_setting_trial` |
 | `POST` | `/api/trials/{trial_id}/keep` | After a completed trial: record, on the server, that the tried value stays. | `keep_setting_trial` |
+| `POST` | `/api/trials/{trial_id}/stop-restoring` | Stop trying to put a setting back. Whatever is still owed is dropped, with a note naming what each node may still hold and how to clear it, and the node and run are free for another measurement. | `stop_restoring_setting_trial` |
+| `POST` | `/api/trials/{trial_id}/apply` | After a measurement that could not tell (too much other traffic, or a figure missing): set the tried value on every node anyway. | `apply_setting_trial_anyway` |
 | `POST` | `/api/trials/{trial_id}/undo` | After a completed trial: put each node back as it was, where it still holds what the trial set. | `undo_setting_trial` |
 
 ### Fabric

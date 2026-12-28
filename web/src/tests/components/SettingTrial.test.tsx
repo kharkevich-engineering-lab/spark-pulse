@@ -3,7 +3,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import SettingTrial from "@/components/nodes/SettingTrial";
-import { cancelSettingTrial, fetchTrialRuns, fetchTrials, keepSettingTrial, startSettingTrial, undoSettingTrial } from "@/lib/api";
+import { applySettingTrial, cancelSettingTrial, stopRestoringSettingTrial, fetchTrialRuns, fetchTrials, keepSettingTrial, startSettingTrial, undoSettingTrial } from "@/lib/api";
 import type { SettingTrial as Trial } from "@/lib/types";
 
 vi.mock("@/lib/api", async (original) => ({
@@ -12,6 +12,8 @@ vi.mock("@/lib/api", async (original) => ({
   fetchTrials: vi.fn(),
   startSettingTrial: vi.fn(),
   keepSettingTrial: vi.fn(),
+  applySettingTrial: vi.fn(),
+  stopRestoringSettingTrial: vi.fn(),
   cancelSettingTrial: vi.fn(),
   undoSettingTrial: vi.fn(),
 }));
@@ -61,8 +63,10 @@ const trial = (over: Partial<Trial> = {}): Trial => ({
   message: "",
   restored: true,
   restore_owed: [],
+  restore_why: {},
   notes: [],
   kept: false,
+  applied_anyway: false,
   undone: false,
   ...over,
 });
@@ -187,22 +191,31 @@ describe("SettingTrial", () => {
     show();
     await waitFor(() =>
       expect(screen.getByTestId("setting-trial-answer")).toHaveTextContent(
-        "The control plane stopped while it measured. A node could not be put back yet; it is tried again until it is.",
+        "The control plane stopped while it measured. A node could not be put back yet; it is tried again until it is, for up to a day.",
       ),
     );
   });
 
-  it("says too much other traffic, or that a measurement is missing, and still offers keep and undo", async () => {
+  it("says too much other traffic, or that a measurement is missing, puts nothing on and offers to apply it anyway", async () => {
     runs();
     seen(trial({ verdict: verdict("traffic") }));
     const first = show();
     expect(await screen.findByText("Too much other traffic to tell.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Keep 2,200 MHz" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    expect(screen.getByText("Nothing was left on: every node is as it was.")).toBeInTheDocument();
+    // Keep and undo mean nothing for a setting that is not on.
+    expect(screen.queryByRole("button", { name: "Keep 2,200 MHz" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    vi.mocked(applySettingTrial).mockResolvedValue(trial({ verdict: verdict("traffic"), applied_anyway: true }));
+    seen(trial({ verdict: verdict("traffic"), applied_anyway: true }));
+    await userEvent.click(screen.getByRole("button", { name: "Apply 2,200 MHz anyway" }));
+    expect(applySettingTrial).toHaveBeenCalledWith("t1");
+    // Applied on the person's say-so, it can be kept or undone like any other.
+    expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
     first.unmount();
     seen(trial({ verdict: verdict("unknown") }));
     show();
     expect(await screen.findByText("No answer: a measurement is missing.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply 2,200 MHz anyway" })).toBeInTheDocument();
   });
 
   it("gives temperature and power beside a speed with no difference", async () => {
@@ -212,6 +225,26 @@ describe("SettingTrial", () => {
     expect(await screen.findByTestId("setting-trial-answer")).toHaveTextContent(
       "a change of 3.3% would have shown. \u221212.0 °C (indicative: the GPU needs longer to settle), \u221236.3% power.",
     );
+  });
+
+  it("says why a setting is still owed and lets the person stop trying", async () => {
+    runs();
+    seen(trial({ status: "cancelled", restored: false, restore_owed: ["n"], restore_why: { n: "the node did not answer" } }));
+    show();
+    expect(await screen.findByTestId("setting-trial-owed")).toHaveTextContent("spark-01 is still to be put back: the node did not answer");
+    vi.mocked(stopRestoringSettingTrial).mockResolvedValue(trial({ status: "cancelled", notes: ["Stopped trying on request: spark-01 may still hold a 2200 MHz limit"] }));
+    seen(trial({ status: "cancelled", notes: ["Stopped trying on request: spark-01 may still hold a 2200 MHz limit"] }));
+    await userEvent.click(screen.getByRole("button", { name: "Stop trying" }));
+    expect(stopRestoringSettingTrial).toHaveBeenCalledWith("t1");
+    expect(await screen.findByText(/Stopped trying on request: spark-01 may still hold/)).toBeInTheDocument();
+    expect(screen.queryByTestId("setting-trial-owed")).toBeNull();
+  });
+
+  it("offers to stop trying after a completed trial too", async () => {
+    runs();
+    seen(trial({ verdict: verdict("none", { speed: metric(30, 30, false) }), restore_owed: ["n"], restore_why: {} }));
+    show();
+    expect(await screen.findByTestId("setting-trial-owed")).toBeInTheDocument();
   });
 
   it("says what was left alone because somebody changed it", async () => {

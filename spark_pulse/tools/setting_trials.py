@@ -87,6 +87,9 @@ ERROR = "error"
 INTERRUPTED = "interrupted"
 #: A trial that no longer measures.
 FINISHED = frozenset({COMPLETED, CANCELLED, ERROR, INTERRUPTED})
+#: Verdicts that say nothing about the setting: the nodes are put back and the
+#: person may still apply it anyway, never keep or undo it.
+INCONCLUSIVE = ("traffic", "unknown")
 #: Where a status may go. Nothing leaves an end.
 TRANSITIONS: dict[str, frozenset[str]] = {
     RUNNING: FINISHED,
@@ -118,6 +121,11 @@ SAMPLE_SECONDS = 5.0
 #: A running trial that has not said so for this long has no process behind it.
 STALE_SECONDS = 45.0
 SWEEP_SECONDS = 15.0
+#: A restore owed to a node that stays away is given up after this long, with a
+#: note saying what it may still hold and how to clear it.
+GIVE_UP_HOURS = 24
+#: How often a running trial says it is alive, from a timer of its own.
+HEARTBEAT_SECONDS = 10.0
 #: Finished trials kept: the newest, and nothing older than this.
 KEEP_TRIALS = 100
 KEEP_DAYS = 60
@@ -141,6 +149,18 @@ LEG_PARAMS: dict[str, Any] = {
 #: Which process runs a trial, to tell a trial this process owns from one a
 #: restart left behind.
 PROCESS = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
+
+
+def _scale() -> float:
+    """``SPARK_PULSE_SIM_TIME_SCALE`` in simulation, else 1: how fast the
+    simulation's clock runs, so a trial there is over in seconds."""
+    if os.environ.get("SIMULATION_MODE", "").lower() not in ("1", "true", "yes", "on"):
+        return 1.0
+    try:
+        scale = float(os.environ.get("SPARK_PULSE_SIM_TIME_SCALE", "") or 1.0)
+    except ValueError:
+        return 1.0
+    return scale if scale > 0 else 1.0
 
 
 def _now() -> str:
@@ -174,6 +194,10 @@ class TrialRefused(ValueError):
     """The trial cannot be started, in words that say why."""
 
 
+class NodeGone(RuntimeError):
+    """A node of the trial is no longer registered."""
+
+
 class TrialChanged(RuntimeError):
     """A node's setting is not what the trial set, so it is not the trial's to change."""
 
@@ -199,6 +223,14 @@ class Setting:
         """Why this node cannot be given the setting, empty when it can."""
         return ""
 
+    def describe(self, value: Any) -> str:  # pragma: no cover - interface
+        """A value in words."""
+        return str(value)
+
+    def how_to_clear(self) -> str:  # pragma: no cover - interface
+        """What a person does to put it right by hand."""
+        return ""
+
 
 class GpuClockLimit(Setting):
     """A GB10's graphics clock limit through the node's helper.
@@ -219,6 +251,12 @@ class GpuClockLimit(Setting):
         from spark_pulse.agent import helper_pb2  # noqa: PLC0415
 
         tools.helper.invoke(node, helper_pb2.SetGpuClockLimit(max_mhz=value))
+
+    def describe(self, value: Any) -> str:
+        return "no limit" if not value else f"a {value} MHz limit"
+
+    def how_to_clear(self) -> str:
+        return "set the limit again from its page, or run `sudo nvidia-smi -rgc` on it"
 
     def check(self, value: int) -> None:
         if value <= 0:
@@ -297,13 +335,22 @@ def _update(trial_id: str, **fields: Any) -> dict | None:
         return record
 
 
-def _update_node(trial_id: str, node_id: str, **fields: Any) -> dict | None:
-    """Change one node's entry in the record, leaving the others as stored."""
+def _update_node(
+    trial_id: str, node_id: str, *, require_running: bool = True, **fields: Any
+) -> dict | None:
+    """Change one node's entry in the record, leaving the others as stored.
+
+    On a trial that is no longer running this is refused (``_Stopped``): a
+    thread that already passed its check must not record, and so must not
+    make, a change the ending has not counted.
+    """
     with _write_lock, session_scope() as session:
         row = session.get(TrialRow, trial_id, with_for_update=True)
         if row is None:
             return None
         record = dict(row.record)
+        if require_running and record.get("status") != RUNNING:
+            raise _Stopped()
         record["nodes"] = [
             {**n, **fields} if n["node_id"] == node_id else n for n in record["nodes"]
         ]
@@ -422,6 +469,32 @@ def t_critical(two_sided_alpha: float) -> float:
     return (low + high) / 2.0
 
 
+def _chi2_cdf5(x: float) -> float:
+    """The chi-square distribution with five degrees of freedom, in closed form."""
+    if x <= 0:
+        return 0.0
+    return math.erf(math.sqrt(x / 2.0)) - math.sqrt(2.0 * x / math.pi) * math.exp(
+        -x / 2.0
+    ) * (1.0 + x / 3.0)
+
+
+def _chi2_quantile5(p: float) -> float:
+    low, high = 0.0, 100.0
+    for _ in range(80):
+        mid = (low + high) / 2.0
+        low, high = (mid, high) if _chi2_cdf5(mid) < p else (low, mid)
+    return (low + high) / 2.0
+
+
+#: The noise seen is one draw from a wide spread: eight legs, five degrees of
+#: freedom. The true noise is below this many times the one seen four times in
+#: five, so the size the trial says it could have found is worked out from it,
+#: not from the lucky quiet trial's own figure.
+NOISE_UPPER = math.sqrt(DF / _chi2_quantile5(0.2))
+#: The least noise, as a share of the reading, that a size is quoted for.
+DETECT_FLOOR = 0.003
+
+
 def fit(values: list[float]) -> dict[str, float]:
     """B minus A, from the eight legs in their order, with a line for drift.
 
@@ -473,6 +546,7 @@ def _judge(values: list[float], alpha: float) -> dict[str, Any]:
     # tenth of a percent of the reading is the least noise a real one has.
     stderr = max(result["stderr"], abs(mean) * FLOOR / math.sqrt(2.0))
     half = t_critical(alpha) * stderr
+    detect_stderr = max(stderr * NOISE_UPPER, abs(mean) * DETECT_FLOOR / math.sqrt(2.0))
     effect = result["effect"]
     level_a = statistics.fmean(
         [v for v, label in zip(values, MEASURED) if label == "A"]
@@ -489,7 +563,7 @@ def _judge(values: list[float], alpha: float) -> dict[str, Any]:
         "interval": [round(effect - half, 2), round(effect + half, 2)],
         "measurable": abs(effect) > half,
         "detectable_percent": (
-            round(DETECT_FACTOR * stderr / level_a * 100, 1) if level_a else None
+            round(DETECT_FACTOR * detect_stderr / level_a * 100, 1) if level_a else None
         ),
     }
 
@@ -546,6 +620,34 @@ def _speed(results: dict) -> float | None:
     return _mean(values)
 
 
+class _Heartbeat:
+    """Says a trial is alive from a timer of its own, so that a node read that
+    blocks, or a settle that is long, never makes a live trial look dead."""
+
+    def __init__(self, trial_id: str) -> None:
+        self.trial_id = trial_id
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, name="setting-trial-heartbeat", daemon=True
+        )
+
+    def _run(self) -> None:
+        while not self._stop.wait(HEARTBEAT_SECONDS * min(1.0, _scale())):
+            try:
+                _update(self.trial_id, heartbeat_at=_now())
+            except Exception:  # noqa: BLE001 - the next beat tries again
+                logger.debug("heartbeat skipped", exc_info=True)
+
+    def __enter__(self) -> "_Heartbeat":
+        _update(self.trial_id, heartbeat_at=_now())
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+
 class _NodeSampler:
     """GPU temperature and power of every node of the run, while a leg runs.
 
@@ -580,10 +682,8 @@ class _NodeSampler:
 
     def _run(self) -> None:
         while True:
-            # A leg takes minutes: this is what says the trial is still alive.
-            _update(self.trial_id, heartbeat_at=_now())
             self._read()
-            if self._stop.wait(SAMPLE_SECONDS):
+            if self._stop.wait(SAMPLE_SECONDS * _scale()):
                 return
 
     def __enter__(self) -> "_NodeSampler":
@@ -643,6 +743,20 @@ def _measure(record: dict, nodes: list[Any], label: str, value: int | None) -> d
         recipe_name=str(record.get("recipe_name") or ""),
     )
     _update(trial_id, current_benchmark_id=benchmark["benchmark_id"])
+    try:
+        # Cancelled while it was being made: it was never run, and nothing
+        # else will end it, so it goes (the cancel could not name it yet).
+        _check(trial_id)
+    except _Stopped:
+        for ender in (
+            tools.benchmarking.cancel_benchmark,
+            tools.benchmarking.delete_benchmark,
+        ):
+            try:
+                ender(benchmark["benchmark_id"])
+            except Exception:  # noqa: BLE001 - the trial is ending either way
+                logger.debug("could not end benchmark", exc_info=True)
+        raise
     began = time.time()
     with _NodeSampler(nodes, trial_id) as sampler:
         tools.benchmarking.execute_benchmark(benchmark["benchmark_id"])
@@ -683,7 +797,7 @@ def _measure(record: dict, nodes: list[Any], label: str, value: int | None) -> d
 def _node_of(entry: dict) -> Any:
     node = tools.node_registry.get_node(entry["node_id"])
     if node is None:
-        raise RuntimeError(f"{entry.get('name') or entry['node_id']} is gone")
+        raise NodeGone(f"{entry.get('name') or entry['node_id']} is gone")
     return node
 
 
@@ -703,79 +817,191 @@ def _set_everywhere(record: dict, value: int) -> None:
             setting.apply(node, value)
 
 
+def _owed_too_long(record: dict) -> bool:
+    try:
+        since = datetime.fromisoformat(record.get("owed_since") or "")
+    except ValueError:
+        return False
+    return datetime.now(timezone.utc) - since > timedelta(hours=GIVE_UP_HOURS)
+
+
+def _drop_owed(trial_id: str, dropped: dict[str, str]) -> dict | None:
+    """End the debt of these nodes, each with the note that says why, and free
+    the node and run keys once nothing is owed. ``dropped`` maps node id to
+    the note. The record afterwards."""
+    with _write_lock, session_scope() as session:
+        row = session.get(TrialRow, trial_id, with_for_update=True)
+        if row is None:
+            return None
+        record = dict(row.record)
+        owed = [n for n in record.get("restore_owed", []) if n not in dropped]
+        why = {k: v for k, v in (record.get("restore_why") or {}).items() if k in owed}
+        record.update(
+            restore_owed=owed,
+            restore_why=why,
+            notes=list(record.get("notes") or []) + list(dropped.values()),
+            restored=not owed,
+        )
+        row.record = record
+        _release(session, record)
+        return record
+
+
 def _settle(trial_id: str) -> dict | None:
     """Try every node still owed its setting back; the record afterwards.
 
     Each node is read first: it is put back only if it still holds what the
     trial set. A node that holds the original already needs nothing; one that
     holds anything else was changed by somebody since, and is left as it is
-    with a note saying so. A node that cannot be reached stays owed, for the
-    leader loop to try again.
+    with a note saying so. A node that is no longer registered is dropped from
+    the debt with a note, and so is one that has stayed away for
+    ``GIVE_UP_HOURS``: a debt that cannot be paid must not hold the node and
+    the run for ever. Any other node that cannot be reached stays owed, for the
+    leader loop to try again, with the reason on the record.
     """
     record = _get(trial_id)
     if record is None or not record.get("restore_owed"):
         return record
     setting = SETTINGS[record["setting"]]
     owed = list(record["restore_owed"])
-    notes = list(record.get("notes") or [])
+    notes: dict[str, str] = {}
+    back: list[str] = []
+    why: dict[str, str] = {}
     for entry in record["nodes"]:
         if entry["node_id"] not in owed:
             continue
         name = entry.get("name") or entry["node_id"]
+        may_hold = setting.describe(entry.get("applied"))
         try:
             node = _node_of(entry)
             with _apply_lock:
                 current = setting.read(node)
                 if current == entry["original"]:
-                    pass
+                    back.append(entry["node_id"])
                 elif entry.get("applied") is not None and current == entry["applied"]:
                     setting.apply(node, int(entry["original"]))
+                    back.append(entry["node_id"])
                 else:
-                    notes.append(
-                        f"{name} now holds {current}, not the {entry.get('applied')} this "
-                        f"measurement set, so it was left as it is"
+                    notes[entry["node_id"]] = (
+                        f"{name} now holds {setting.describe(current)}, not "
+                        f"{may_hold}, which this measurement set, so it was left as it is"
                     )
+        except NodeGone:
+            notes[entry["node_id"]] = (
+                f"{name} is no longer registered, so it was not put back; it may "
+                f"still hold {may_hold}"
+            )
         except Exception as exc:  # noqa: BLE001 - owed: tried again by the loop
             logger.info("restoring %s is still owed: %s", name, exc)
-            continue
-        owed.remove(entry["node_id"])
+            if _owed_too_long(record):
+                notes[entry["node_id"]] = (
+                    f"{name} could not be reached for {GIVE_UP_HOURS} hours, so it "
+                    f"was not put back; it may still hold {may_hold}: "
+                    f"{setting.how_to_clear()}"
+                )
+            else:
+                why[entry["node_id"]] = str(exc) or type(exc).__name__
+    settled = {k: v for k, v in notes.items()}
+    for node_id in back:
+        settled.setdefault(node_id, "")
     with _write_lock, session_scope() as session:
         row = session.get(TrialRow, trial_id, with_for_update=True)
         if row is None:
             return None
         current_record = dict(row.record)
+        gone = set(settled)
         current_record["restore_owed"] = [
-            n for n in current_record.get("restore_owed", []) if n in owed
+            n for n in current_record.get("restore_owed", []) if n not in gone
         ]
-        current_record["notes"] = notes
+        current_record["restore_why"] = {
+            k: v for k, v in why.items() if k in current_record["restore_owed"]
+        }
+        current_record["notes"] = list(current_record.get("notes") or []) + [
+            n for n in notes.values() if n
+        ]
+        # What a node is back at, the trial no longer holds on it.
+        current_record["nodes"] = [
+            {**n, "applied": None} if n["node_id"] in back else n
+            for n in current_record["nodes"]
+        ]
         current_record["restored"] = not current_record["restore_owed"]
         row.record = current_record
         _release(session, current_record)
         return current_record
 
 
+def stop_restoring(trial_id: str) -> dict | None:
+    """The person's own say: stop trying to put the setting back. Whatever is
+    owed is dropped with a note naming what each node may still hold."""
+    record = _get(trial_id)
+    if record is None or not record.get("restore_owed"):
+        return record
+    setting = SETTINGS[record["setting"]]
+    dropped = {}
+    for entry in record["nodes"]:
+        if entry["node_id"] in record["restore_owed"]:
+            name = entry.get("name") or entry["node_id"]
+            dropped[entry["node_id"]] = (
+                f"Stopped trying on request: {name} may still hold "
+                f"{setting.describe(entry.get('applied'))}; {setting.how_to_clear()}"
+            )
+    return _drop_owed(trial_id, dropped)
+
+
+def forget_owed(node_id: str) -> int:
+    """A person set this node's setting through Spark Pulse (page, API or MCP):
+    that value is theirs, and a value cannot be told from the trial's, so no
+    trial may put it back. Every debt on the node is dropped, with a note; the
+    number of trials changed. By hand on the node it cannot be seen, and the
+    debt stays until it is paid or given up."""
+    changed = 0
+    for record in list_trials(node_id):
+        if node_id not in (record.get("restore_owed") or []):
+            continue
+        name = next(
+            (n.get("name") for n in record["nodes"] if n["node_id"] == node_id), node_id
+        )
+        _drop_owed(
+            record["id"],
+            {node_id: f"{name} was set again from Spark Pulse, so it was not put back"},
+        )
+        changed += 1
+    return changed
+
+
 def _end(
     trial_id: str, status: str, message: str, *, restore: bool, **extra: Any
 ) -> None:
-    """End the trial and, when asked, owe every changed node its setting back."""
-    record = _get(trial_id)
-    if record is None or record.get("status") != RUNNING:
-        return
-    owed = (
-        [n["node_id"] for n in record["nodes"] if n.get("applied") is not None]
-        if restore
-        else []
-    )
-    after = _update(
-        trial_id,
-        status=status,
-        message=message,
-        restore_owed=owed,
-        restored=restore and not owed,
-        finished_at=_now(),
-        **extra,
-    )
-    if after is not None and after.get("status") == status and owed:
+    """End the trial and, when asked, owe every changed node its setting back.
+
+    The debt is worked out in the same transaction that ends the trial, from
+    what the record says was applied; a thread past its check that then tries
+    to record a change is refused (``_update_node``), so nothing is applied
+    that the debt does not hold.
+    """
+    with _write_lock, session_scope() as session:
+        row = session.get(TrialRow, trial_id, with_for_update=True)
+        if row is None or row.record.get("status") != RUNNING:
+            return
+        record = dict(row.record)
+        owed = (
+            [n["node_id"] for n in record["nodes"] if n.get("applied") is not None]
+            if restore
+            else []
+        )
+        record.update(
+            status=status,
+            message=message,
+            restore_owed=owed,
+            restore_why={},
+            restored=restore and not owed,
+            owed_since=_now() if owed else "",
+            finished_at=_now(),
+            **extra,
+        )
+        row.record = record
+        _release(session, record)
+    if owed:
         _settle(trial_id)
 
 
@@ -784,15 +1010,19 @@ def _wait(trial_id: str, seconds: float) -> None:
     while time.monotonic() < deadline:
         _check(trial_id)
         time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
-    _update(trial_id, heartbeat_at=_now())
 
 
 def _run(trial_id: str) -> None:
-    """The trial's thread: a warm-up, A B B A B A A B, then the verdict.
+    """The trial's thread, with a heartbeat of its own beside it."""
+    with _Heartbeat(trial_id):
+        _run_legs(trial_id)
+
+
+def _run_legs(trial_id: str) -> None:
+    """A warm-up, A B B A B A A B, then the verdict.
 
     A leg other traffic spoiled is run once more; a second one ends the trial
-    with "too much other traffic to tell", still at the tried value so keep and
-    undo mean what they say.
+    with "too much other traffic to tell", the nodes put back as they were.
     """
     record = _get(trial_id)
     if record is None:
@@ -813,7 +1043,7 @@ def _run(trial_id: str) -> None:
                         _restore_to_original(record)
                     condition = wanted
                     _update(trial_id, step=index, heartbeat_at=_now(), legs=legs)
-                    _wait(trial_id, SETTLE_SECONDS)
+                    _wait(trial_id, SETTLE_SECONDS * _scale())
                 _update(trial_id, step=index, heartbeat_at=_now())
                 value = int(record["value"]) if wanted == "B" else None
                 leg = _measure(record, nodes, label, value)
@@ -822,13 +1052,13 @@ def _run(trial_id: str) -> None:
                 if not leg["voided"]:
                     break
             else:
-                if condition != "B":
-                    _set_everywhere(record, int(record["value"]))
+                # A setting never stays on because a measurement failed: the
+                # nodes go back as they were, as for a cancel.
                 _end(
                     trial_id,
                     COMPLETED,
                     "too much other traffic to tell",
-                    restore=False,
+                    restore=True,
                     verdict={
                         "call": "traffic",
                         "measurable": False,
@@ -840,6 +1070,15 @@ def _run(trial_id: str) -> None:
                 return
             _update(trial_id, step=index + 1)
         verdict = verdict_of(legs)
+        if verdict["call"] in INCONCLUSIVE:
+            _end(
+                trial_id,
+                COMPLETED,
+                "a measurement is missing",
+                restore=True,
+                verdict=verdict,
+            )
+            return
         # The setting is left at B: the person keeps it or undoes it.
         _end(trial_id, COMPLETED, "", restore=False, verdict=verdict)
     except _Stopped:
@@ -1008,6 +1247,7 @@ def start(
         "restored": False,
         "restore_owed": [],
         "kept": False,
+        "applied_anyway": False,
         "undone": False,
         "process": PROCESS,
         "started_at": _now(),
@@ -1042,28 +1282,95 @@ def cancel(trial_id: str) -> dict | None:
     return _get(trial_id)
 
 
+def _decided(record: dict | None) -> bool:
+    """Whether keep and undo apply: a completed trial whose verdict says
+    something. An inconclusive one put the nodes back already."""
+    if record is None or record.get("status") != COMPLETED:
+        return False
+    call = (record.get("verdict") or {}).get("call")
+    return call not in INCONCLUSIVE or bool(record.get("applied_anyway"))
+
+
 def undo(trial_id: str) -> dict | None:
     """After a completed trial: put the nodes back as they were, where they still
     hold what the trial set. A node that moved since is left, and said so."""
     record = _get(trial_id)
-    if (
-        record is None
-        or record.get("status") != COMPLETED
-        or record.get("undone")
-        or record.get("kept")
-    ):
+    if not _decided(record) or record.get("undone") or record.get("kept"):
         return record
     owed = [n["node_id"] for n in record["nodes"] if n.get("applied") is not None]
-    _update_final(trial_id, undone=True, restore_owed=owed, restored=not owed)
+    _update_final(
+        trial_id,
+        undone=True,
+        restore_owed=owed,
+        restored=not owed,
+        owed_since=_now() if owed else "",
+    )
     return _settle(trial_id)
 
 
 def keep(trial_id: str) -> dict | None:
     """After a completed trial: say, on the server, that the tried value stays."""
     record = _get(trial_id)
-    if record is None or record.get("status") != COMPLETED or record.get("undone"):
+    if not _decided(record) or record.get("undone"):
         return record
     return _update_final(trial_id, kept=True)
+
+
+def apply_anyway(trial_id: str) -> dict | None:
+    """After a trial that could not tell: set the tried value on every node of
+    the run, on the person's say-so, where the node still holds what it held.
+
+    The measurement said nothing about it, so nothing was left on; this is the
+    person's own choice, and it can then be undone. A node or a run another
+    measurement holds refuses it (``TrialBusy``); a node that fails sends the
+    ones already changed back.
+    """
+    record = _get(trial_id)
+    if (
+        record is None
+        or record.get("status") != COMPLETED
+        or (record.get("verdict") or {}).get("call") not in INCONCLUSIVE
+        or record.get("applied_anyway")
+        or record.get("restore_owed")
+    ):
+        return record
+    _acquire(
+        trial_id,
+        [f"node:{n['node_id']}" for n in record["nodes"]]
+        + [f"run:{record['deployment_id']}"],
+    )
+    setting = SETTINGS[record["setting"]]
+    notes = list(record.get("notes") or [])
+    try:
+        for entry in record["nodes"]:
+            node = _node_of(entry)
+            name = entry.get("name") or entry["node_id"]
+            with _apply_lock:
+                current = setting.read(node)
+                if current != entry["original"]:
+                    notes.append(f"{name} now holds {current}, so it was left as it is")
+                    continue
+                _update_node(
+                    trial_id,
+                    entry["node_id"],
+                    require_running=False,
+                    applied=int(record["value"]),
+                )
+                setting.apply(node, int(record["value"]))
+    except Exception as exc:  # noqa: BLE001 - what was changed goes back
+        changed = [
+            n["node_id"]
+            for n in (_get(trial_id) or record)["nodes"]
+            if n.get("applied") is not None
+        ]
+        _update_final(
+            trial_id,
+            restore_owed=changed,
+            owed_since=_now() if changed else "",
+            notes=notes + [f"it could not be applied: {exc}"],
+        )
+        return _settle(trial_id)
+    return _update_final(trial_id, applied_anyway=True, notes=notes)
 
 
 def _update_final(trial_id: str, **fields: Any) -> dict | None:

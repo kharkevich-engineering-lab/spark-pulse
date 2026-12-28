@@ -416,7 +416,7 @@ jobs:
             home=/tmp/$profile-home
             mkdir -p "$home"
             (cd .. && HOME=$home SIMULATION_MODE=1 SPARK_PULSE_SIM_PROFILE=$profile \
-              SPARK_PULSE_SIM_FLEET=$fleet \
+              SPARK_PULSE_SIM_FLEET=$fleet SPARK_PULSE_SIM_TIME_SCALE=0.05 \
               SPARK_PULSE_DATABASE_URL=sqlite:///$home/spark-pulse.db \
               uvicorn spark_pulse.app:app --host 127.0.0.1 --port "$port" --workers 1 \
               > "/tmp/backend-$profile.log" 2>&1 &)
