@@ -1157,7 +1157,7 @@ class MockDockerService(DockerService):
         refusing a mode it has not got."""
         from spark_pulse.mock import profiles
 
-        if mode not in ("off", "warn"):
+        if mode not in ("off", "warn", "stop"):
             raise RuntimeError(f"this agent has no guard mode called '{mode}'")
         _GUARD_MODES[self.address] = mode
         return self._guard_fact(profiles.profile_for(self.address))

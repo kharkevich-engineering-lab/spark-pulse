@@ -43,6 +43,9 @@ use std::time::{Duration, Instant};
 use crate::proto::MemoryGuard as GuardFact;
 use spark_pulse_helper::proto as hp;
 
+use super::guard_stop::{
+    self, Action, Armed, Candidate, Fired, Foreign, Signal, StopRules, Stopper, Tracker,
+};
 use super::host_events::{gap_record, Availability, Batch, Source, Sourced, REASON_OVERFLOW};
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -51,6 +54,10 @@ const GIB: u64 = 1024 * 1024 * 1024;
 pub const SOURCE: &str = "guard";
 pub const KIND_WARN: &str = "mem.guard_warn";
 pub const KIND_CLEAR: &str = "mem.guard_clear";
+/// A run's container was asked to exit (SIGTERM), or killed (SIGKILL), or the
+/// stop found nothing it may stop.
+pub const KIND_STOP: &str = "mem.guard_stop";
+pub const KIND_KILL: &str = "mem.guard_kill";
 
 /// A warn needs the available memory under the floor for this long.
 pub const WARN_FOR_MS: u64 = 15_000;
@@ -103,6 +110,9 @@ pub const RECORDS_KEPT: usize = 10;
 pub enum Mode {
     Off = 0,
     Warn = 1,
+    /// Warn, and ask one of our own containers to exit before the node
+    /// freezes. Opt-in.
+    Stop = 2,
 }
 
 impl Mode {
@@ -110,6 +120,7 @@ impl Mode {
         match word.trim() {
             "off" => Some(Mode::Off),
             "warn" => Some(Mode::Warn),
+            "stop" => Some(Mode::Stop),
             _ => None,
         }
     }
@@ -117,13 +128,14 @@ impl Mode {
         match self {
             Mode::Off => "off",
             Mode::Warn => "warn",
+            Mode::Stop => "stop",
         }
     }
     fn from_u8(n: u8) -> Mode {
-        if n == Mode::Off as u8 {
-            Mode::Off
-        } else {
-            Mode::Warn
+        match n {
+            0 => Mode::Off,
+            2 => Mode::Stop,
+            _ => Mode::Warn,
         }
     }
 }
@@ -181,6 +193,7 @@ pub fn floor_of(total: u64) -> u64 {
 pub struct Rules {
     pub warn_for_ms: u64,
     pub quiet_clear_ms: u64,
+    pub stop: StopRules,
 }
 
 impl Default for Rules {
@@ -188,6 +201,7 @@ impl Default for Rules {
         Self {
             warn_for_ms: WARN_FOR_MS,
             quiet_clear_ms: QUIET_CLEAR_MS,
+            stop: StopRules::default(),
         }
     }
 }
@@ -541,6 +555,7 @@ const KIND_SAMPLE: u64 = 1;
 const KIND_V_WARN: u64 = 2;
 const KIND_V_CLEAR_RECOVERED: u64 = 3;
 const KIND_V_CLEAR_QUIET: u64 = 4;
+const KIND_V_STOP: u64 = 5;
 
 type Record = [u64; WORDS];
 
@@ -724,7 +739,27 @@ impl Default for Timing {
     }
 }
 
+/// What the guard's thread needs to stop a run, handed to it by the writer's
+/// thread: the container chosen, with its two requests formatted and their
+/// connections open. The guard's thread only ever `try_lock`s it.
+#[derive(Default)]
+struct StopShared {
+    armed: Mutex<Option<Armed>>,
+    /// The armed container is still loading (read by the guard's thread).
+    loading: AtomicBool,
+    /// The runtime's unix socket, when the node has one.
+    socket: Mutex<Option<PathBuf>>,
+    /// Why stop can only warn here, when it can.
+    note: Mutex<Option<String>>,
+    /// The containers that were armed lately, by generation, so the writer can
+    /// say which one a record of the guard's thread was about.
+    infos: Mutex<VecDeque<(u64, Candidate)>>,
+    /// The biggest user of memory, when it is not one of ours.
+    foreign: Mutex<Option<Foreign>>,
+}
+
 struct Shared {
+    stop: StopShared,
     mode: AtomicU8,
     /// Set when the mode file could not be read and `warn` is assumed.
     mode_note: Mutex<Option<String>>,
@@ -836,6 +871,7 @@ impl Guard {
     pub fn start_with(dir: PathBuf, scope: Scope, timing: Timing) -> Guard {
         let (mode, note) = stored_mode(&dir);
         let shared = Arc::new(Shared {
+            stop: StopShared::default(),
             mode: AtomicU8::new(mode as u8),
             mode_note: Mutex::new(note),
             state: AtomicU8::new(STARTING),
@@ -881,6 +917,17 @@ impl Guard {
 
     pub fn mode(&self) -> Mode {
         Mode::from_u8(self.shared.mode.load(Ordering::Relaxed))
+    }
+
+    /// The runtime's socket, which `stop` writes to. `None` is a node whose
+    /// runtime is not on a unix socket: the guard says it can only warn.
+    pub fn set_socket(&self, socket: Option<PathBuf>) {
+        *self
+            .shared
+            .stop
+            .socket
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = socket;
     }
 
     /// Take `word` as the mode, writing the file only when it differs from
@@ -959,8 +1006,18 @@ impl Guard {
             WARNING => ("warning", String::new()),
             _ => ("watching", String::new()),
         };
+        let stop_note = if mode == Mode::Stop {
+            s.stop
+                .note
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        } else {
+            None
+        };
         let reason = refused
             .or_else(|| (!reason.is_empty()).then_some(reason))
+            .or(stop_note)
             .or(note)
             .unwrap_or_default();
         GuardFact {
@@ -1046,6 +1103,8 @@ fn hot(shared: Arc<Shared>, scope: Scope) {
 
     let timing = shared.timing;
     let mut detector = Detector::new(timing.rules);
+    let mut stopper = Stopper::new(timing.rules.stop);
+    let mut stop_armed = false;
     let started = Instant::now();
     let mut tick = timing.slow;
     let mut was_off = false;
@@ -1061,6 +1120,7 @@ fn hot(shared: Arc<Shared>, scope: Scope) {
         if Mode::from_u8(shared.mode.load(Ordering::Relaxed)) == Mode::Off {
             if !was_off {
                 detector.reset();
+                stopper.reset();
                 set_state(&shared, OFF);
                 was_off = true;
             }
@@ -1097,7 +1157,20 @@ fn hot(shared: Arc<Shared>, scope: Scope) {
             last_record_ms = Some(t_ms);
             shared.samples.push(&sample_record(&sample));
         }
-        match detector.feed(sample) {
+        let verdict = detector.feed(sample);
+        if Mode::from_u8(shared.mode.load(Ordering::Relaxed)) == Mode::Stop {
+            stop_armed = true;
+            let floor = floor_of(sample.total);
+            let loading = shared.stop.loading.load(Ordering::Relaxed);
+            let action = stopper.step(&sample, floor, detector.is_warning(), loading);
+            if action != Action::None {
+                stop_now(&shared, &mut stopper, action, &sample, floor, t_ms);
+            }
+        } else if stop_armed {
+            stopper.reset();
+            stop_armed = false;
+        }
+        match verdict {
             Verdict::Quiet => {}
             Verdict::Warn(r) => {
                 set_state(&shared, WARNING);
@@ -1121,6 +1194,72 @@ fn hot(shared: Arc<Shared>, scope: Scope) {
                 }
             }
         }
+    }
+}
+
+/// A stop or a kill, decided: one `write` to the runtime's socket on a
+/// connection already open, and a record for the writer's thread to say it.
+/// Nothing here allocates or waits.
+fn stop_now(
+    shared: &Shared,
+    stopper: &mut Stopper,
+    action: Action,
+    s: &Sample,
+    floor: u64,
+    t_ms: u64,
+) {
+    let (signal, why) = match action {
+        Action::Term(why) => (Signal::Term, why.code()),
+        Action::Kill(why) => (Signal::Kill, why.code()),
+        Action::None => return,
+    };
+    let (fired, generation) = fire(shared, signal);
+    if matches!(fired, Fired::Busy) {
+        if signal == Signal::Term {
+            stopper.retry_term(t_ms);
+        }
+        return;
+    }
+    // A SIGTERM that reached no process is said so in the event and the wait
+    // goes on: the kill that follows does not depend on it. With nothing armed
+    // there is nothing to wait for and nothing to kill: the guard says so
+    // once and looks again after its cooldown.
+    if signal == Signal::Term && matches!(fired, Fired::NoTarget) {
+        stopper.nothing_to_stop(t_ms);
+    }
+    let mut r = [0; WORDS];
+    r[0] = KIND_V_STOP;
+    r[1] = t_ms;
+    r[2] = s.avail;
+    r[3] = s.total;
+    r[4] = bits_of(s.psi_full_avg10);
+    r[6] = floor;
+    r[7] = if signal == Signal::Term { 1 } else { 2 };
+    r[8] = why;
+    r[9] = wall_ms() as u64;
+    r[10] = match fired {
+        Fired::Sent => 0,
+        Fired::NoTarget | Fired::Busy => 1,
+        Fired::WriteFailed => 2,
+    };
+    r[11] = generation;
+    shared.verdicts.push(&r);
+}
+
+/// Send `signal` to the container that is armed, if one is. `try_lock`: the
+/// writer's thread is swapping the target for a moment at most, and the guard
+/// does not wait for it.
+fn fire(shared: &Shared, signal: Signal) -> (Fired, u64) {
+    match shared.stop.armed.try_lock() {
+        Ok(slot) => match slot.as_ref() {
+            Some(armed) => (armed.fire(signal), armed.generation),
+            None => (Fired::NoTarget, 0),
+        },
+        Err(std::sync::TryLockError::WouldBlock) => (Fired::Busy, 0),
+        Err(std::sync::TryLockError::Poisoned(p)) => match p.into_inner().as_ref() {
+            Some(armed) => (armed.fire(signal), armed.generation),
+            None => (Fired::NoTarget, 0),
+        },
     }
 }
 
@@ -1369,8 +1508,10 @@ fn write_loop(shared: Arc<Shared>) {
                 .push(event);
         }
     }
+    let mut stopw = StopWriter::new();
     loop {
         std::thread::sleep(WRITER_TICK);
+        stopw.tick(&shared);
         shared
             .writer_beat_s
             .store((wall_ms() / 1000) as u64, Ordering::Relaxed);
@@ -1445,6 +1586,7 @@ fn handle_verdict(
                 .unwrap_or_else(|e| e.into_inner())
                 .push(event);
         }
+        KIND_V_STOP => handle_stop(shared, r),
         KIND_V_CLEAR_RECOVERED | KIND_V_CLEAR_QUIET => {
             if !std::mem::take(&mut reported.open) {
                 return;
@@ -1464,6 +1606,299 @@ fn handle_verdict(
         }
         _ => {}
     }
+}
+
+// ---- the writer's half of stopping a run ------------------------------------
+
+/// How often the writer looks at the runtime's containers and re-arms.
+const STOP_REFRESH: Duration = Duration::from_secs(1);
+/// A connection is replaced at least this often: one the runtime closed for
+/// being idle must not be what the guard's single write goes to.
+const REARM_EVERY: Duration = Duration::from_secs(2);
+
+struct StopWriter {
+    tracker: Tracker,
+    generation: u64,
+    last_refresh: Option<Instant>,
+    armed_at: Option<Instant>,
+    started: Instant,
+}
+
+impl StopWriter {
+    fn new() -> Self {
+        Self {
+            tracker: Tracker::new(),
+            generation: 0,
+            last_refresh: None,
+            armed_at: None,
+            started: Instant::now(),
+        }
+    }
+
+    fn tick(&mut self, shared: &Shared) {
+        if Mode::from_u8(shared.mode.load(Ordering::Relaxed)) != Mode::Stop {
+            if self.armed_at.take().is_some() {
+                self.disarm(shared, None);
+            }
+            return;
+        }
+        if self
+            .last_refresh
+            .is_some_and(|t| t.elapsed() < STOP_REFRESH)
+        {
+            return;
+        }
+        self.last_refresh = Some(Instant::now());
+        self.refresh(shared);
+    }
+
+    /// Nothing is armed, and `why` (when there is one) is what the guard says
+    /// about it.
+    fn disarm(&mut self, shared: &Shared, why: Option<String>) {
+        *shared.stop.armed.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        shared.stop.loading.store(false, Ordering::Relaxed);
+        *shared.stop.note.lock().unwrap_or_else(|e| e.into_inner()) = why;
+    }
+
+    fn refresh(&mut self, shared: &Shared) {
+        let socket = shared
+            .stop
+            .socket
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(socket) = socket else {
+            self.armed_at = None;
+            self.disarm(
+                shared,
+                Some(
+                    "stop can only warn here: the container runtime is not on a unix socket"
+                        .to_string(),
+                ),
+            );
+            return;
+        };
+        let listed = match guard_stop::list_ours(&socket) {
+            Ok(listed) => listed,
+            Err(e) => {
+                self.armed_at = None;
+                self.disarm(
+                    shared,
+                    Some(format!(
+                        "stop can only warn now: the container runtime did not answer ({e})"
+                    )),
+                );
+                return;
+            }
+        };
+        let now_ms = self.started.elapsed().as_millis() as u64;
+        let now_s = (wall_ms() / 1000) as u64;
+        let candidates = self
+            .tracker
+            .observe(now_ms, now_s, &listed, |id| guard_stop::pid_of(&socket, id));
+        let target = self.tracker.target(&candidates);
+        *shared
+            .stop
+            .foreign
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = target.as_ref().err().cloned();
+        let index = match target {
+            Ok(Some(index)) => index,
+            // Nothing of ours to stop, or the biggest user is not ours: the
+            // guard warns and says which.
+            _ => {
+                self.armed_at = None;
+                self.disarm(shared, None);
+                return;
+            }
+        };
+        let chosen = &candidates[index];
+        let same = shared
+            .stop
+            .armed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|a| a.candidate.id == chosen.id);
+        if same && self.armed_at.is_some_and(|t| t.elapsed() < REARM_EVERY) {
+            shared
+                .stop
+                .loading
+                .store(chosen.loading(), Ordering::Relaxed);
+            return;
+        }
+        self.generation += 1;
+        match Armed::arm(
+            &socket,
+            self.generation,
+            chosen.clone(),
+            self.tracker.cgroup_root(),
+        ) {
+            Ok(armed) => {
+                shared.stop.loading.store(armed.loading, Ordering::Relaxed);
+                {
+                    let mut infos = shared.stop.infos.lock().unwrap_or_else(|e| e.into_inner());
+                    if infos.len() >= 8 {
+                        infos.pop_front();
+                    }
+                    infos.push_back((self.generation, chosen.clone()));
+                }
+                *shared.stop.armed.lock().unwrap_or_else(|e| e.into_inner()) = Some(armed);
+                *shared.stop.note.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                self.armed_at = Some(Instant::now());
+            }
+            Err(e) => {
+                self.armed_at = None;
+                self.disarm(
+                    shared,
+                    Some(format!(
+                        "stop can only warn now: the runtime's socket cannot be written to ({e})"
+                    )),
+                );
+            }
+        }
+    }
+}
+
+/// What a record of the guard's thread about a stop becomes: an event, and
+/// after a SIGKILL the GPU is settled.
+fn handle_stop(shared: &Shared, r: &Record) {
+    let infos = shared.stop.infos.lock().unwrap_or_else(|e| e.into_inner());
+    let candidate = infos
+        .iter()
+        .find(|(g, _)| *g == r[11])
+        .map(|(_, c)| c.clone());
+    drop(infos);
+    let foreign = shared
+        .stop
+        .foreign
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let event = stop_event(r, candidate.as_ref(), foreign.as_ref());
+    tracing::warn!(
+        kind = %event.kind,
+        outcome = ?event.detail.get("outcome"),
+        container = ?event.detail.get("container_name"),
+        "the memory guard acted on a run"
+    );
+    let killed = r[7] == 2 && r[10] == 0;
+    shared
+        .outbox
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(event);
+    if killed {
+        let socket = shared
+            .stop
+            .socket
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let id = candidate.map(|c| c.id);
+        // After an unclean stop the GPU may sit at full clock: let it go once
+        // the container is gone, off the writer's thread.
+        let _ = std::thread::Builder::new()
+            .name("memory-guard-settle".into())
+            .spawn(move || {
+                if let (Some(socket), Some(id)) = (socket, id) {
+                    for _ in 0..30 {
+                        if guard_stop::is_running(&socket, &id) != Some(true) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
+                super::gpu_settle::settle_blocking();
+            });
+    }
+}
+
+/// The event for a stop or a kill. Pure over the record and what was armed.
+fn stop_event(
+    r: &Record,
+    candidate: Option<&Candidate>,
+    foreign: Option<&Foreign>,
+) -> hp::HostEvent {
+    let signal = if r[7] == 2 {
+        Signal::Kill
+    } else {
+        Signal::Term
+    };
+    let reading = Reading {
+        avail: r[2],
+        total: r[3],
+        floor: r[6],
+        psi_full_avg10: float_of(r[4]).unwrap_or(0.0),
+        swapin_per_s: None,
+        low_for_ms: 0,
+        gaps: 0,
+    };
+    let kind = if signal == Signal::Kill {
+        KIND_KILL
+    } else {
+        KIND_STOP
+    };
+    let mut event = base_event(kind, 3, &reading, r[9] as i64);
+    if float_of(r[4]).is_none() {
+        event.detail.remove("psi_full_avg10");
+    }
+    let outcome = match r[10] {
+        0 => "sent",
+        2 => "write_failed",
+        _ => "no_target",
+    };
+    let d = &mut event.detail;
+    d.insert("signal".into(), signal.word().into());
+    d.insert("outcome".into(), outcome.into());
+    let why = match signal {
+        Signal::Term => match r[8] {
+            2 => guard_stop::TermWhy::FastFall.word(),
+            _ => guard_stop::TermWhy::WarnHeld.word(),
+        },
+        Signal::Kill => match r[8] {
+            1 => guard_stop::KillWhy::LowMemory.word(),
+            2 => guard_stop::KillWhy::Pressure.word(),
+            4 => guard_stop::KillWhy::StillFalling.word(),
+            _ => guard_stop::KillWhy::GraceOver.word(),
+        },
+    };
+    d.insert("why".into(), why.into());
+    match (candidate, outcome) {
+        (Some(c), "sent" | "write_failed") => {
+            event.container_id = c.id.clone();
+            let d = &mut event.detail;
+            d.insert("container".into(), c.id.clone());
+            d.insert("container_name".into(), c.name.clone());
+            d.insert("deployment".into(), c.deployment.clone());
+            d.insert("rank".into(), c.rank.clone());
+            d.insert("held_bytes".into(), c.held.to_string());
+            d.insert("growth_bytes".into(), c.growth.to_string());
+            d.insert("loading".into(), c.loading().to_string());
+        }
+        _ => {
+            // Nothing was stopped: say why, and what is using the memory.
+            match foreign {
+                Some(f) => {
+                    d.insert("reason".into(), "top_not_ours".into());
+                    event.pid = f.pid;
+                    event.comm = f.comm.clone();
+                    d.insert("top_rss_bytes".into(), f.rss.to_string());
+                }
+                None => {
+                    d.insert("reason".into(), "no_run_to_stop".into());
+                }
+            }
+        }
+    }
+    if outcome == "sent" && event.pid == 0 {
+        if let Some((pid, comm, rss)) = top_process(Path::new("/proc")) {
+            event.pid = pid;
+            event.comm = comm;
+            event.detail.insert("top_rss_bytes".into(), rss.to_string());
+        }
+    }
+    event
 }
 
 // ---- events -----------------------------------------------------------------
@@ -1666,6 +2101,59 @@ mod tests {
         let at = at.expect("the freeze warns");
         // Memory goes under the 3.2 GB floor at t=40; fifteen seconds later.
         assert!((55..=57).contains(&at), "warned at {at}");
+    }
+
+    /// What the stop would do over a fixture, a sample a second.
+    fn stops(rows: &[(f64, f64, u64)], loading: bool) -> Vec<(u64, Action)> {
+        let mut detector = Detector::default();
+        let mut stopper = Stopper::new(StopRules::default());
+        let mut done = Vec::new();
+        for (i, (a, p, w)) in rows.iter().enumerate() {
+            let sample = s(i as u64, *a, *p, *w);
+            detector.feed(sample);
+            let action = stopper.step(&sample, floor_of(TOTAL), detector.is_warning(), loading);
+            if action != Action::None {
+                done.push((i as u64, action));
+            }
+        }
+        done
+    }
+
+    #[test]
+    fn the_healthy_fixtures_are_never_stopped_loading_or_serving() {
+        // The three healthy points are real readings held constant; they say
+        // the rules do not fire on a node that is well, not where to put them.
+        for text in [
+            include_str!("../../tests/guard/healthy_6_4.csv"),
+            include_str!("../../tests/guard/healthy_20_9.csv"),
+            include_str!("../../tests/guard/healthy_24_5.csv"),
+        ] {
+            for loading in [false, true] {
+                assert!(stops(&csv(text), loading).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn the_freeze_is_stopped_ten_seconds_after_its_warn_and_not_before() {
+        let rows = csv(include_str!("../../tests/guard/freeze.csv"));
+        // A serving run: the warn at about 55 s, the term ten seconds on.
+        let done = stops(&rows, false);
+        let (at, action) = done[0];
+        assert_eq!(action, Action::Term(guard_stop::TermWhy::WarnHeld));
+        assert!((65..=68).contains(&at), "stopped at {at}");
+    }
+
+    #[test]
+    fn a_normal_large_load_ending_with_six_gb_free_is_never_stopped() {
+        // 3 GB a second from 100 GB free down to 6 GB, then flat for a minute
+        // (synthetic: the rate is the fast end of what a model load does).
+        let rows: Vec<(f64, f64, u64)> = (0..120u64)
+            .map(|t| ((100.0 - 3.0 * t as f64).max(6.0), 0.0, 0))
+            .collect();
+        for loading in [false, true] {
+            assert!(stops(&rows, loading).is_empty());
+        }
     }
 
     #[test]
@@ -1923,6 +2411,7 @@ mod tests {
             rules: Rules {
                 warn_for_ms: 300,
                 quiet_clear_ms: 60_000,
+                ..Default::default()
             },
         }
     }
@@ -2061,7 +2550,7 @@ mod tests {
                 .unwrap(),
             written
         );
-        assert!(guard.set_mode("stop").is_err());
+        assert!(guard.set_mode("freeze").is_err());
         assert!(guard.set_mode("").is_err());
         assert_eq!(guard.mode(), Mode::Off);
         // No temp file is left behind.
@@ -2080,8 +2569,11 @@ mod tests {
         let (mode, note) = stored_mode(dir.path());
         assert_eq!(mode, Mode::Warn);
         assert!(note.unwrap().contains("warn is assumed"));
-        std::fs::write(dir.path().join("mode"), "stop\n").unwrap();
+        std::fs::write(dir.path().join("mode"), "freeze\n").unwrap();
         assert!(stored_mode(dir.path()).1.is_some());
+        // `stop` is a mode now, and is kept like the others.
+        std::fs::write(dir.path().join("mode"), "stop\n").unwrap();
+        assert_eq!(stored_mode(dir.path()), (Mode::Stop, None));
         std::fs::remove_file(dir.path().join("mode")).unwrap();
         let target = dir.path().join("elsewhere");
         std::fs::write(&target, "off").unwrap();
@@ -2180,6 +2672,7 @@ mod tests {
 
     fn shared_for_test(dir: &Path, samples: usize, verdicts: usize, timing: Timing) -> Shared {
         Shared {
+            stop: StopShared::default(),
             mode: AtomicU8::new(Mode::Warn as u8),
             mode_note: Mutex::new(None),
             state: AtomicU8::new(WATCHING),

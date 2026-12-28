@@ -466,6 +466,10 @@ async fn run(args: Args) -> Result<()> {
                 }
             })?,
     );
+    // `stop` writes to the runtime's own socket; a node without one can only warn.
+    if let Some(guard) = executor::guard::global() {
+        guard.set_socket(executor.socket_path().map(std::path::Path::to_path_buf));
+    }
     let agent = session::Agent::new(identity, control.clone(), executor);
     tracing::info!(node = %agent.node_id(), control = %control, "agent starting");
 

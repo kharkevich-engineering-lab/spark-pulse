@@ -68,8 +68,9 @@ fn run(helper: &Path) -> Result<(), String> {
     }
 }
 
-/// Settle this node's GPUs. Best effort: the stop itself is already done.
-pub async fn settle() {
+/// Settle this node's GPUs, from a thread that is not async (the memory
+/// guard's writer, after a SIGKILL). Best effort.
+pub fn settle_blocking() {
     let helper: Option<PathBuf> = std::env::current_exe().ok().and_then(|exe| {
         gpu_sensor::sibling_candidates(&exe)
             .into_iter()
@@ -79,10 +80,16 @@ pub async fn settle() {
         tracing::warn!("no spark-pulse-helper beside the agent; the GPU may stay at full clock");
         return;
     };
-    match tokio::task::spawn_blocking(move || run(&helper)).await {
-        Ok(Ok(())) => tracing::debug!("the GPU was settled"),
-        Ok(Err(error)) => tracing::warn!(%error, "could not settle the GPU"),
+    match run(&helper) {
+        Ok(()) => tracing::debug!("the GPU was settled"),
         Err(error) => tracing::warn!(%error, "could not settle the GPU"),
+    }
+}
+
+/// Settle this node's GPUs. Best effort: the stop itself is already done.
+pub async fn settle() {
+    if let Err(error) = tokio::task::spawn_blocking(settle_blocking).await {
+        tracing::warn!(%error, "could not settle the GPU");
     }
 }
 

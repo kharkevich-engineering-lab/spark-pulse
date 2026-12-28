@@ -29,6 +29,11 @@ use super::labels;
 use super::{DockerResult, OpError};
 use crate::proto::{ContainerInfo, ContainerStatus, ExecOutcome, RunContainer, ServeProcessProbe};
 
+/// `OomScoreAdj` of an engine container. A process may raise its own without a
+/// privilege (a rootless runtime accepts it), and 500 is well above what a
+/// login session or a service has.
+pub const ENGINE_OOM_SCORE_ADJ: i64 = 500;
+
 /// Bytes in a gigabyte, as `DockerService._gb_to_bytes` computes it.
 fn gb_to_bytes(gb: f64) -> i64 {
     (gb * 1024.0 * 1024.0 * 1024.0) as i64
@@ -232,6 +237,10 @@ pub fn create_config(
             capabilities: Some(vec![vec!["gpu".to_string()]]),
             ..Default::default()
         }]),
+        // An engine is the first thing the kernel's OOM killer takes, ahead of
+        // the agent, the helper, sshd and everything else on the node. Only a
+        // container created now has it: nothing already running is touched.
+        oom_score_adj: Some(ENGINE_OOM_SCORE_ADJ),
         memory: req.memory_limit_gb.filter(|gb| *gb > 0.0).map(gb_to_bytes),
         memory_swap: req.memory_limit_gb.filter(|gb| *gb > 0.0).map(memory_swap),
         cap_add: (!privileged && !cap_add.is_empty()).then_some(cap_add),
@@ -747,6 +756,12 @@ mod tests {
 
     fn host(req: &RunContainer) -> HostConfig {
         config_for(req).0.host_config.unwrap()
+    }
+
+    #[test]
+    fn an_engine_container_is_the_first_the_kernel_kills() {
+        let host = host(&RunContainer::default());
+        assert_eq!(host.oom_score_adj, Some(500));
     }
 
     fn row(pid: &str, cmd: &str) -> Vec<String> {

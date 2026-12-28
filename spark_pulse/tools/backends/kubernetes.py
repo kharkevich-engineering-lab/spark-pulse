@@ -608,6 +608,9 @@ class KubernetesBackend:
     def check_liveness(self, run_id: str):
         return self._refuse("check a run's engine")
 
+    def guard_stopped(self, run_id: str, message: str, killed: bool = False):
+        return self._refuse("settle a run a node's memory guard stopped")
+
     def stop(self, run_id: str):
         return self._refuse("stop a run")
 

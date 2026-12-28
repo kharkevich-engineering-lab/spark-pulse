@@ -441,7 +441,8 @@
     "volatileCaption": "Read from the node's /proc and held in the control plane's memory only. Restarting Spark Pulse loses this window.",
     "guardNotRunning": "Memory guard is not running: {reason}",
     "guardMore": "{count} more since, the last at {time}.",
-    "guardDropped": "The guard dropped {count} records because its writer could not keep up."
+    "guardDropped": "The guard dropped {count} records because its writer could not keep up.",
+    "guardWatchingStop": "Memory guard: watching this node, and it will stop a run to keep the node up."
   },
   "nodeEvents": {
     "heading": "Events",
@@ -456,7 +457,9 @@
       "reclaimStall": "Reclaim stall",
       "rdmaRegistration": "RDMA registration failed",
       "guardWarn": "Memory running out",
-      "guardClear": "Memory recovered"
+      "guardClear": "Memory recovered",
+      "guardStop": "Run stopped to save the node",
+      "guardKill": "Run killed to save the node"
     },
     "where": "Container",
     "detail": "Detail",
@@ -2289,7 +2292,7 @@
       },
       "memory_guard": {
         "name": "Memory guard",
-        "help": "Each node's agent watches its memory and says so when the node is about to run out, before it freezes. It stops nothing."
+        "help": "Each node's agent watches its memory and says so when the node is about to run out, before it freezes. Warn only says so. Stop (new) also stops one of this product's runs on that node, the one that was loading or whose memory grew most, so the node survives: that run goes to error and is not restarted. It helps against memory that runs out over seconds, not memory taken all at once; the check before a run starts is what prevents that."
       },
       "registry_host": {
         "name": "Image registry",
@@ -2347,6 +2350,7 @@
     "options": {
       "memory_guard": {
         "warn": "Warn",
+        "stop": "Stop (new)",
         "off": "Off"
       },
       "mod_policy": {

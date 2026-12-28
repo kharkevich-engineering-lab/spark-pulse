@@ -170,6 +170,8 @@ describe("NodePressure", () => {
       win({ memory_guard: { mode: "warn", state: "watching", reason: null, locked: true, age_seconds: 2, last_known: false, ...over } });
     const { rerender } = render(<NodePressure window={guard({})} />);
     expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("Memory guard: watching this node.");
+    rerender(<NodePressure window={guard({ mode: "stop" })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("it will stop a run to keep the node up");
     rerender(<NodePressure window={guard({ locked: false })} />);
     expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("not locked");
     rerender(<NodePressure window={guard({ state: "warning" })} />);

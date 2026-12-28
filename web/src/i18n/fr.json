@@ -441,7 +441,8 @@
     "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre.",
     "guardNotRunning": "La garde mémoire ne tourne pas : {reason}",
     "guardMore": "{count} de plus depuis, la dernière à {time}.",
-    "guardDropped": "La garde a abandonné {count} enregistrements car son écrivain ne suivait pas."
+    "guardDropped": "La garde a abandonné {count} enregistrements car son écrivain ne suivait pas.",
+    "guardWatchingStop": "Garde mémoire : surveille ce nœud, et arrêtera un run pour que le nœud tienne."
   },
   "nodeEvents": {
     "heading": "Événements",
@@ -456,7 +457,9 @@
       "reclaimStall": "Blocage de récupération",
       "rdmaRegistration": "Échec d'enregistrement RDMA",
       "guardWarn": "Mémoire bientôt épuisée",
-      "guardClear": "Mémoire revenue"
+      "guardClear": "Mémoire revenue",
+      "guardStop": "Run arrêté pour sauver le nœud",
+      "guardKill": "Run tué pour sauver le nœud"
     },
     "where": "Conteneur",
     "detail": "Détail",
@@ -2289,7 +2292,7 @@
       },
       "memory_guard": {
         "name": "Garde mémoire",
-        "help": "L'agent de chaque nœud surveille sa mémoire et le signale quand le nœud va en manquer, avant qu'il se fige. Il n'arrête rien."
+        "help": "L'agent de chaque nœud surveille sa mémoire et le signale quand le nœud va en manquer, avant qu'il se fige. Signaler ne fait que le dire. Arrêter (nouveau) arrête aussi un des runs de ce produit sur ce nœud, celui qui se charge ou dont la mémoire a le plus grandi, pour que le nœud survive : ce run passe en erreur et n'est pas relancé. Cela aide quand la mémoire s'épuise en quelques secondes, pas quand elle est prise d'un coup ; c'est la vérification avant le démarrage d'un run qui l'empêche."
       },
       "registry_host": {
         "name": "Registre d'images",
@@ -2347,6 +2350,7 @@
     "options": {
       "memory_guard": {
         "warn": "Signaler",
+        "stop": "Arrêter (nouveau)",
         "off": "Désactivée"
       },
       "mod_policy": {

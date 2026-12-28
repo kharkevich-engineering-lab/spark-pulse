@@ -809,7 +809,7 @@ def test_simulation_keeps_the_mode_a_node_was_given_and_a_mac_reports_it_too():
         # Not asked for, not answered; a mode the agent has not got is refused.
         assert not service.get_node_stats(["proc_pressure"]).HasField("memory_guard")
         with pytest.raises(RuntimeError, match="no guard mode"):
-            service.set_memory_guard("stop")
+            service.set_memory_guard("freeze")
         # A Mac keeps its mode like any node, and cannot watch.
         profiles.use("10.9.9.7", profiles.MAC_MINI_M6)
         service.set_memory_guard("off")

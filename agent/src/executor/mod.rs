@@ -30,6 +30,7 @@ pub mod fabric;
 pub mod gpu_sensor;
 mod gpu_settle;
 pub mod guard;
+pub mod guard_stop;
 pub mod helper;
 pub mod host_events;
 pub mod images;
@@ -291,6 +292,12 @@ async fn bounded_runtime(
 }
 
 impl Executor {
+    /// The unix socket the daemon answered on, when it is one: where the
+    /// memory guard's `stop` mode writes.
+    pub fn socket_path(&self) -> Option<&std::path::Path> {
+        self.socket.as_deref()
+    }
+
     /// Connect to the node's daemon, or record that we could not.
     ///
     /// A node whose daemon is down still starts, connects and *reports* that

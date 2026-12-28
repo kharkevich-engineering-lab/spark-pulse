@@ -54,6 +54,7 @@ fn a_shortage_in_a_small_cgroup_is_warned_about_while_the_guard_keeps_ticking() 
             rules: Rules {
                 warn_for_ms: 3_000,
                 quiet_clear_ms: 120_000,
+                ..Default::default()
             },
         },
     );
@@ -204,6 +205,7 @@ fn a_frozen_disk_stops_the_writer_and_never_the_guard() {
             rules: Rules {
                 warn_for_ms: 1_000,
                 quiet_clear_ms: 120_000,
+                ..Default::default()
             },
         },
     );
@@ -289,6 +291,7 @@ fn what_the_guard_costs() {
                 rules: Rules {
                     warn_for_ms: 15_000,
                     quiet_clear_ms: 300_000,
+                    ..Default::default()
                 },
             },
         );
@@ -310,4 +313,279 @@ fn what_the_guard_costs() {
             guard.fact(None).locked,
         );
     }
+}
+
+// ---- stopping a run ---------------------------------------------------------
+//
+// These need a rootless Podman, throwaway containers of the test's own and the
+// binary itself mounted into them; `scripts` in the pull request say how. They
+// only run with `SPARK_PULSE_GUARD_STOP_TEST=1`.
+
+use spark_pulse_agent::executor::guard::{KIND_KILL, KIND_STOP};
+use spark_pulse_agent::executor::guard_stop::{
+    is_running, list_ours, pid_of, Armed, Candidate, Fired, Signal, StopRules,
+};
+
+fn stop_env(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"))
+}
+
+fn stop_enabled() -> bool {
+    std::env::var("SPARK_PULSE_GUARD_STOP_TEST").as_deref() == Ok("1")
+}
+
+/// Holds all but `free_mb` of this cgroup's limit, taken gradually, while a
+/// reader keeps the kernel reclaiming. Runs until the process is killed.
+fn hog_forever(free_mb: u64) -> ! {
+    let max: u64 = std::fs::read_to_string(own_cgroup().join("memory.max"))
+        .unwrap()
+        .trim()
+        .parse()
+        .expect("a limit");
+    let file = Path::new("/tmp").join("thrash");
+    {
+        let mut f = std::fs::File::create(&file).unwrap();
+        let chunk = vec![7u8; 1 << 20];
+        for _ in 0..(max / 2 / (1 << 20)) {
+            f.write_all(&chunk).unwrap();
+        }
+        f.sync_all().unwrap();
+    }
+    std::thread::spawn(move || {
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let mut f = std::fs::File::open(&file).unwrap();
+            while f.read(&mut buf).unwrap_or(0) > 0 {}
+        }
+    });
+    let mut hold: Vec<Vec<u8>> = Vec::new();
+    let mut held = 0u64;
+    loop {
+        if held + free_mb * (1 << 20) < max {
+            let mut block = vec![0u8; 4 << 20];
+            for i in (0..block.len()).step_by(4096) {
+                block[i] = 1;
+            }
+            hold.push(block);
+            held += 4 << 20;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The program a throwaway container runs: `gc hog`. As the container's
+/// process 1 it ignores SIGTERM, as any process 1 without a handler does.
+#[test]
+fn hog() {
+    if std::env::var("SPARK_PULSE_GUARD_HOG_MB").is_err() {
+        return;
+    }
+    let free: u64 = stop_env("SPARK_PULSE_GUARD_HOG_MB").parse().unwrap();
+    hog_forever(free)
+}
+
+fn cgroup_dir_of_container(socket: &Path, name: &str) -> std::path::PathBuf {
+    let listed = list_ours(socket).unwrap();
+    let l = listed
+        .iter()
+        .find(|l| l.name == name)
+        .unwrap_or_else(|| panic!("{name} is not among our running containers: {listed:?}"));
+    let pid = pid_of(socket, &l.id).expect("its pid");
+    let text = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
+    let path = text
+        .lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .unwrap()
+        .trim()
+        .to_string();
+    Path::new(CGROUP).join(path.trim_start_matches('/'))
+}
+
+fn id_of(socket: &Path, name: &str) -> String {
+    list_ours(socket)
+        .unwrap()
+        .into_iter()
+        .find(|l| l.name == name)
+        .unwrap_or_else(|| panic!("{name} is not ours and running"))
+        .id
+}
+
+/// The cgroup of this process: the root of its own namespace, or, when it
+/// shares the host's, its place under the host's.
+fn own_cgroup() -> std::path::PathBuf {
+    let text = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let rel = text
+        .lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .unwrap_or("/")
+        .trim()
+        .to_string();
+    let dir = Path::new(CGROUP).join(rel.trim_start_matches('/'));
+    if dir.join("memory.max").exists() {
+        dir
+    } else {
+        Path::new(CGROUP).to_path_buf()
+    }
+}
+
+fn short_stop_timing() -> Timing {
+    Timing {
+        slow: Duration::from_millis(100),
+        fast: Duration::from_millis(100),
+        record_every: Duration::from_millis(200),
+        rules: Rules {
+            warn_for_ms: 2_000,
+            quiet_clear_ms: 120_000,
+            stop: StopRules {
+                after_warn_ms: 2_000,
+                grace_serving_ms: 6_000,
+                grace_loading_ms: 3_000,
+                cooldown_ms: 60_000,
+            },
+        },
+    }
+}
+
+/// A container that ignores SIGTERM and grows until memory is short, a
+/// neighbour beside it with the same labels that does nothing, the guard in
+/// `stop` mode watching the first one's cgroup: the first is asked to exit,
+/// does not, is killed, and the neighbour is untouched.
+#[test]
+fn a_run_that_ignores_sigterm_is_killed_and_its_neighbour_survives() {
+    if !stop_enabled() {
+        eprintln!("skipped: SPARK_PULSE_GUARD_STOP_TEST is not 1");
+        return;
+    }
+    let socket = std::path::PathBuf::from(stop_env("SPARK_PULSE_GUARD_STOP_SOCKET"));
+    let victim = stop_env("SPARK_PULSE_GUARD_STOP_VICTIM");
+    let neighbour = stop_env("SPARK_PULSE_GUARD_STOP_NEIGHBOUR");
+    let victim_id = id_of(&socket, &victim);
+    let neighbour_id = id_of(&socket, &neighbour);
+    let dir = tempfile::tempdir().unwrap();
+    let guard = Guard::start_with(
+        dir.path().join("g"),
+        Scope::cgroup(&cgroup_dir_of_container(&socket, &victim)),
+        short_stop_timing(),
+    );
+    guard.set_socket(Some(socket.clone()));
+    wait_for("watching", Duration::from_secs(5), || {
+        guard.fact(None).state == "watching"
+    });
+    guard.set_mode("stop").unwrap();
+
+    let started = Instant::now();
+    let mut events = Vec::new();
+    let mut stalled = false;
+    wait_for("the stop and the kill", Duration::from_secs(90), || {
+        stalled |= guard.fact(None).state == "stalled";
+        events.extend(guard.take_events().0);
+        events.iter().any(|e| e.kind == KIND_KILL)
+    });
+    let at = |kind: &str| events.iter().find(|e| e.kind == kind).cloned();
+    let term = at(KIND_STOP).expect("a stop event before the kill");
+    let kill = at(KIND_KILL).unwrap();
+    eprintln!(
+        "after {:?}\nstop: {:?}\nkill: {:?}",
+        started.elapsed(),
+        term.detail,
+        kill.detail
+    );
+    assert!(!stalled);
+    assert_eq!(term.detail["signal"], "SIGTERM");
+    assert_eq!(term.detail["outcome"], "sent");
+    assert_eq!(term.detail["container_name"], victim);
+    assert_eq!(term.detail["container"], victim_id);
+    assert_eq!(term.detail["deployment"], "stop-test");
+    assert_eq!(kill.detail["signal"], "SIGKILL");
+    assert_eq!(kill.detail["outcome"], "sent");
+    assert_eq!(kill.detail["container_name"], victim);
+    eprintln!("kill because: {}", kill.detail["why"]);
+    // The victim goes; the neighbour does not.
+    wait_for("the victim to be gone", Duration::from_secs(20), || {
+        is_running(&socket, &victim_id) == Some(false)
+    });
+    assert_eq!(is_running(&socket, &neighbour_id), Some(true));
+}
+
+/// A guard whose own cgroup is out of memory, beside a container that is not
+/// ours: the biggest user is this process, which is not a run, so nothing is
+/// stopped and the event names it. Then the write that does stop a run is
+/// made from the same starved cgroup and arrives.
+#[test]
+fn the_write_works_with_the_guards_own_cgroup_out_of_memory_and_a_foreign_user_is_named() {
+    if !stop_enabled() || std::env::var("SPARK_PULSE_GUARD_STARVED").is_err() {
+        eprintln!("skipped: not the starved-guard run");
+        return;
+    }
+    let socket = std::path::PathBuf::from(stop_env("SPARK_PULSE_GUARD_STOP_SOCKET"));
+    let target = stop_env("SPARK_PULSE_GUARD_STOP_VICTIM");
+    let target_id = id_of(&socket, &target);
+    let dir = tempfile::tempdir().unwrap();
+    let guard = Guard::start_with(
+        dir.path().join("g"),
+        Scope::cgroup(&own_cgroup()),
+        short_stop_timing(),
+    );
+    guard.set_socket(Some(socket.clone()));
+    wait_for("watching", Duration::from_secs(5), || {
+        guard.fact(None).state == "watching"
+    });
+    guard.set_mode("stop").unwrap();
+    // Armed against the throwaway container, as the writer would.
+    let armed = Armed::arm(
+        &socket,
+        1,
+        Candidate {
+            id: target_id.clone(),
+            name: target.clone(),
+            deployment: "stop-test".into(),
+            rank: "0".into(),
+            created_s: 0,
+            age_s: 0,
+            cgroup: String::new(),
+            pid: 0,
+            held: 0,
+            growth: 0,
+        },
+        Path::new(CGROUP),
+    )
+    .unwrap();
+
+    // Starve this cgroup, in the background.
+    std::thread::spawn(|| hog_forever(35));
+    let started = Instant::now();
+    let mut events = Vec::new();
+    wait_for("the refusal", Duration::from_secs(90), || {
+        let new = guard.take_events().0;
+        for e in &new {
+            eprintln!("event {} {:?}", e.kind, e.detail);
+        }
+        events.extend(new);
+        if started.elapsed().as_secs() % 10 == 0 {
+            let f = guard.fact(None);
+            eprintln!("{:?} {} {}", started.elapsed(), f.state, f.reason);
+        }
+        events.iter().any(|e| e.kind == KIND_STOP)
+    });
+    eprintln!("after {:?}", started.elapsed());
+    let refusal = events.iter().find(|e| e.kind == KIND_STOP).unwrap();
+    eprintln!("{:?}", refusal.detail);
+    assert_eq!(refusal.detail["outcome"], "no_target");
+    assert_eq!(refusal.detail["reason"], "top_not_ours");
+    assert!(refusal.pid > 0 && !refusal.comm.is_empty());
+    assert_eq!(
+        is_running(&socket, &target_id),
+        Some(true),
+        "nothing was stopped"
+    );
+
+    // The one write, from a cgroup with 35 MB left.
+    let fact = guard.fact(None);
+    eprintln!("guard says: {} {}", fact.state, fact.reason);
+    let t0 = Instant::now();
+    assert_eq!(armed.fire(Signal::Kill), Fired::Sent);
+    eprintln!("the write took {:?}", t0.elapsed());
+    wait_for("the container to be gone", Duration::from_secs(20), || {
+        is_running(&socket, &target_id) == Some(false)
+    });
 }

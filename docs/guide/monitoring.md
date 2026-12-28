@@ -53,7 +53,15 @@ It warns when the available memory has been short (2.5% of the node, at least 3 
 
 The warning is a node event (**Memory running out**) with the numbers and the biggest process by memory, and it shows on the node's card on the Overview while it is open. Every warning leaves its series. One is an event per 30 minutes per node, unless a later one is clearly worse; the others are counted, and the node page says "N more since" with the time of the last. Around each warning the agent keeps the series in `memory-guard/records` beside its identity, written at the warning and appended every few seconds, so a node that freezes and is reset still leaves a file. The node page says whether the guard is watching, and for a node that cannot be asked, what it last said and how long ago.
 
-**Settings → Nodes → Memory guard** is `Warn` or `Off`. Each node keeps the mode, so it holds when the control plane is gone. Today the guard stops nothing.
+**Settings → Nodes → Memory guard** is `Warn`, `Stop (new)` or `Off`. Each node keeps the mode, so it holds when the control plane is gone. `Warn` is the default and stops nothing.
+
+**Stop is new and opt-in.** With it, if a warning is still open ten seconds after it was raised (or sooner for a run that is still loading and whose free memory is falling so fast it would end within about three seconds), the guard stops one of this product's runs on that node so the node does not freeze. It only ever picks a container this product started for a run (it carries our labels); never another install's, never an unlabelled one. It prefers a run that is loading (younger than 20 minutes and grown by 512 MiB or more in the last 30 s), the latest started; otherwise the run whose memory grew most over the last 30 s, never simply the largest. If the biggest user of memory on the node is not one of our runs, the guard names that process and stops nothing.
+
+The run's engine is asked to exit (SIGTERM). It gets 20 s if it was serving and 5 s if it was loading, and is killed (SIGKILL) earlier if less than 0.5 GiB is left or the node is stalled on memory more than half the time. The event says which happened. The run goes to **error** with the numbers and what to change (a lower `gpu_memory_utilization`, or stop what else runs on that node), every rank of it comes down, and **nothing restarts it**: a run the guard stopped stays stopped until you start it again. After a kill, the GPU is given time to settle.
+
+What it can and cannot do: it helps against memory that runs out over **seconds**. It does not help against memory taken **all at once**: the kernel's own OOM killer acts first and the guard has no time to warn. The check before a run starts (the pre-flight, and the memory gate at launch) is what prevents that second case; the guard is the net for the first. If the container runtime is not on a unix socket, the guard says it can only warn.
+
+Engine containers of new runs also carry an OOM score of +500, so when the kernel does kill, it takes the engine first. Runs that were already running keep the score they have.
 
 ### Memory the system holds
 

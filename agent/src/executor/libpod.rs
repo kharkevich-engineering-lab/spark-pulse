@@ -130,6 +130,10 @@ pub fn create_spec(
         );
     }
 
+    spec.insert(
+        "oom_score_adj".into(),
+        json!(super::containers::ENGINE_OOM_SCORE_ADJ),
+    );
     spec.insert("privileged".into(), json!(false));
     let mut cap_add: Vec<String> = req.cap_add.clone();
     if !cap_add.iter().any(|c| c == "IPC_LOCK") {
@@ -324,6 +328,11 @@ mod tests {
         let none = vec!["vendor.com/fpga=0".to_string()];
         assert_eq!(gpu_device(&none), None);
         assert_eq!(gpu_device(&[]), None);
+    }
+
+    #[test]
+    fn the_spec_raises_the_engines_oom_score() {
+        assert_eq!(spec()["oom_score_adj"], json!(500));
     }
 
     #[test]
