@@ -6,6 +6,7 @@ import os
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Callable
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -44,6 +45,7 @@ from spark_pulse.routers import (
     fabric as fabric_router,
     engines as engines_router,
     preflight as preflight_router,
+    health as health_router,
 )
 from spark_pulse.auth import AuthMiddleware, CsrfMiddleware, router as auth_router
 from spark_pulse.sse import router as sse_router
@@ -209,6 +211,24 @@ STARTUP_LEASE_WAIT_SECONDS = leadership.TTL_SECONDS + 2.0
 ENFORCE_LEASE_ENV = "SPARK_PULSE_ENFORCE_LEASE"
 
 
+def _period(
+    read: Callable[[], float], real: bool = False
+) -> Callable[[], float | None]:
+    """How often a loop passes, read each time its health is judged (an
+    operator can change an interval). ``real`` marks a loop whose simulation
+    twin does not report passes: it is not judged there."""
+
+    def now() -> float | None:
+        if real and is_simulation():
+            return None
+        try:
+            return float(read())
+        except Exception:  # noqa: BLE001 — a loop without a known period is not judged
+            return None
+
+    return now
+
+
 def _register_leader_loops() -> None:
     """The loops only the lease holder runs (#284). Looked up at call time so a
     test that patches a ``start_*`` is honoured."""
@@ -217,66 +237,85 @@ def _register_leader_loops() -> None:
         "oci-updater",
         lambda: start_background_updater(),
         lambda: stop_background_updater(),
+        period=_period(
+            lambda: tools.oci_registry._background_check_interval(), real=True
+        ),
+        step_limit=600.0,
     )
     if not is_simulation():
         register(
             "agent-update",
             lambda: tools.agent_update.start_updater(),
             lambda: tools.agent_update.stop_updater(),
+            period=_period(lambda: tools.agent_update.CHECK_INTERVAL_SECONDS),
+            step_limit=600.0,
         )
     register(
         "engine-metrics",
         lambda: tools.engine_metrics.start_sampler(),
         lambda: tools.engine_metrics.stop_sampler(),
+        period=_period(lambda: tools.engine_metrics.SAMPLE_INTERVAL_SECONDS, real=True),
     )
     register(
         "footprints",
         lambda: tools.footprints.start_sampler(),
         lambda: tools.footprints.stop_sampler(),
+        period=_period(lambda: tools.footprints.SAMPLE_INTERVAL_SECONDS),
     )
     register(
         "host-signals",
         lambda: tools.host_signals.start_sampler(),
         lambda: tools.host_signals.stop_sampler(),
+        period=_period(lambda: tools.host_signals.SAMPLE_INTERVAL_SECONDS),
     )
     register(
         "usage-history",
         lambda: tools.usage_history.start_sampler(),
         lambda: tools.usage_history.stop_sampler(),
+        period=_period(lambda: tools.usage_history.SAMPLE_INTERVAL_SECONDS),
     )
     register(
         "node-health",
         lambda: tools.node_health.start_sampler(),
         lambda: tools.node_health.stop_sampler(),
+        period=30.0,
     )
     register(
         "node-events",
         lambda: tools.node_events.start_sampler(),
         lambda: tools.node_events.stop_sampler(),
+        period=_period(lambda: tools.node_events.POLL_INTERVAL_SECONDS),
     )
     # Its own thread, never the reconciler's sweep (#288).
     register(
         "registry-keeper",
         lambda: tools.registry.start_keeper(),
         lambda: tools.registry.stop_keeper(),
+        period=_period(
+            lambda: getattr(tools.registry, "KEEPER_INTERVAL_SECONDS"), real=True
+        ),
     )
     # Benchmarks a restart cut short are failed, so they can be deleted.
     register(
         "benchmark-sweeper",
         lambda: tools.benchmarking.start_sweeper(),
         lambda: tools.benchmarking.stop_sweeper(),
+        period=_period(lambda: getattr(tools.benchmarking, "SWEEP_SECONDS"), real=True),
     )
     # A setting a trial changed and a restart cut short is put back.
     register(
         "setting-trial-sweeper",
         lambda: tools.setting_trials.start_sweeper(),
         lambda: tools.setting_trials.stop_sweeper(),
+        period=_period(lambda: tools.setting_trials.SWEEP_SECONDS),
     )
     # Last: the reconciler's first sweep sees a settled store.
     register(
         "reconciler",
         lambda: tools.reconciler.start_reconciler(),
         lambda: tools.reconciler.stop_reconciler(),
+        period=_period(lambda: tools.reconciler.SWEEP_INTERVAL_SECONDS),
+        step_limit=180.0,
     )
 
 
@@ -505,7 +544,10 @@ async def lifespan(app: FastAPI):
 
     import spark_pulse
 
+    from spark_pulse.logging_setup import configure_logging
     from spark_pulse.tools.atomic_json import harden_config_dir
+
+    configure_logging()
 
     refuse_simulation_on_a_shared_database()
 
@@ -924,6 +966,7 @@ def create_app() -> FastAPI:
     app.include_router(settings.router)
     app.include_router(mods.router)
     app.include_router(config_router.router)
+    app.include_router(health_router.router)
     app.include_router(benchmarking.router)
     app.include_router(playground.router)
     app.include_router(oci_router.router)

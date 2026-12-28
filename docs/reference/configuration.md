@@ -83,6 +83,7 @@ These are not on the allowlist. Change them in `~/.config/spark-pulse/settings.j
 | `cors_allowed_origins` | empty |  | Browser origins allowed to call the API. Empty means this port on localhost. Never `*`. |
 | `database_url` | empty | `SPARK_PULSE_DATABASE_URL` | A SQLAlchemy URL. Empty means SQLite under `~/.config/spark-pulse`. |
 | `external_url` | empty |  | The address browsers reach this control plane at; set it behind a proxy so the sign-in redirect does not come from the `Host` header. |
+| `log_level` | `info` | `SPARK_PULSE_LOG_LEVEL` | How much the process writes to its log: `debug`, `info`, `warning` or `error`. Read from the settings file and `SPARK_PULSE_LOG_LEVEL`, never from the API. |
 | `mcp_enabled` | `true` | `SPARK_PULSE_MCP_ENABLED` | Mounts the MCP endpoint. |
 | `mcp_path` | `/mcp` |  | Where the MCP endpoint is mounted. |
 | `model_sources` | the Hugging Face Hub |  | Where models come from: a list of `{name, type, endpoint, token_secret}`. Edited on the Models page. |

@@ -49,6 +49,7 @@ from typing import Any, Callable
 from sqlalchemy import JSON, Boolean, Float, String, Text, select
 from sqlalchemy.orm import Mapped, mapped_column
 
+from spark_pulse.tools import leadership
 from spark_pulse import tools
 from spark_pulse.db import Base, session_scope
 from spark_pulse.tools import run_state
@@ -747,6 +748,7 @@ class HealthSweeper:
     def _loop(self) -> None:
         while not self._stop.wait(TICK_SECONDS):
             self.tick()
+            leadership.loop_pass("node-health")
 
 
 _sweeper: HealthSweeper | None = None

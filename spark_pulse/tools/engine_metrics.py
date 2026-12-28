@@ -56,6 +56,9 @@ from dataclasses import asdict, dataclass
 from typing import Any, Iterable
 from urllib.parse import urlsplit, urlunsplit
 
+from spark_pulse.tools import leadership
+from spark_pulse.logging_setup import warn_once
+
 logger = logging.getLogger(__name__)
 
 # ── Sizing ───────────────────────────────────────────────────────────────────
@@ -756,8 +759,15 @@ class MetricsSampler:
         while not self._stop.is_set():
             try:
                 self.sample_once()
+                leadership.loop_pass("engine-metrics")
             except Exception as exc:  # pragma: no cover - defensive
-                logger.warning("Engine metrics sweep failed: %s", exc)
+                leadership.loop_failed("engine-metrics", exc)
+                warn_once(
+                    logger,
+                    ("sweep", "engine-metrics"),
+                    "Engine metrics sweep failed: %s",
+                    exc,
+                )
             self._stop.wait(self._interval)
 
     # -- sampling -------------------------------------------------------------

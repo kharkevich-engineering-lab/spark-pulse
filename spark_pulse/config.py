@@ -637,6 +637,16 @@ class _Config:
         self._data["model_sources"] = value
 
     @property
+    def log_level(self) -> str:
+        """How much the process writes to its log: debug, info, warning or
+        error. ``SPARK_PULSE_LOG_LEVEL`` wins over the settings file."""
+        return str(
+            os.environ.get("SPARK_PULSE_LOG_LEVEL")
+            or self._data.get("log_level")
+            or "info"
+        ).lower()
+
+    @property
     def mcp_enabled(self) -> bool:
         return (
             os.environ.get(
