@@ -318,6 +318,15 @@ def create_benchmark(
     return record
 
 
+class BenchmarkCancelled(RuntimeError):
+    """A benchmark was asked to stop and did."""
+
+
+def cancel_benchmark(benchmark_id: str) -> bool:
+    """Mock: a simulated benchmark finishes at once, so there is never one to stop."""
+    return False
+
+
 def sweep_interrupted() -> int:
     """Simulation runs a benchmark to the end inside one request: none is cut short."""
     return 0

@@ -738,11 +738,15 @@ export interface TrialRun {
   deployment_id: string;
   name: string;
   recipe_id: string;
+  /** The nodes the run spans: the setting is changed on every one. */
+  nodes: string[];
+  /** From the run's own measured speed. */
+  minutes: number;
 }
 
 export interface TrialLeg {
   label: "A" | "B";
-  value: number;
+  value: number | null;
   benchmark_id: string;
   tokens_per_second: number | null;
   temperature_c: number | null;
@@ -767,8 +771,9 @@ export interface SettingTrial {
   node_id: string;
   deployment_id: string;
   recipe_name: string;
-  /** The value it had before, and the one tried. */
-  original: number;
+  /** Every node of the run, with the value it had and the one the trial last set. */
+  nodes: { node_id: string; name: string; original: number; applied: number | null }[];
+  /** The value tried. */
   value: number;
   step: number;
   plan: string[];
@@ -776,7 +781,12 @@ export interface SettingTrial {
   verdict: { measurable: boolean; metrics: { speed?: TrialMetric; temperature?: TrialMetric; power?: TrialMetric } } | null;
   message: string;
   restored: boolean;
-  undone?: boolean;
+  /** Nodes still owed their setting back: tried again until it lands. */
+  restore_owed: string[];
+  /** What was left alone, and why. */
+  notes: string[];
+  kept: boolean;
+  undone: boolean;
 }
 
 export type NodeTuningId =

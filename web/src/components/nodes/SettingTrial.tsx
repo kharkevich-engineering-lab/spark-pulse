@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { cancelSettingTrial, fetchTrialRuns, fetchTrials, startSettingTrial, undoSettingTrial } from "@/lib/api";
+import { cancelSettingTrial, fetchTrialRuns, fetchTrials, keepSettingTrial, startSettingTrial, undoSettingTrial } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { SettingTrial as Trial, TrialMetric, TrialRun } from "@/lib/types";
 import { Button, ErrorLine, Select } from "@/ui";
@@ -37,10 +37,8 @@ export default function SettingTrial({
   const { t, language } = useI18n();
   const number = (n: number) => new Intl.NumberFormat(language).format(n);
   const [runs, setRuns] = useState<TrialRun[]>([]);
-  const [minutes, setMinutes] = useState(0);
   const [run, setRun] = useState("");
   const [trial, setTrial] = useState<Trial | null>(null);
-  const [kept, setKept] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -48,7 +46,6 @@ export default function SettingTrial({
     try {
       const [available, seen] = await Promise.all([fetchTrialRuns(nodeId), fetchTrials(nodeId)]);
       setRuns(available.runs);
-      setMinutes(available.minutes);
       setTrial(seen.trials[0] ?? null);
     } catch {
       // Not offered when it cannot be read: unknown is not an empty list.
@@ -88,6 +85,7 @@ export default function SettingTrial({
 
   const before = limit > 0 ? t("gpuClock.limited", { mhz: number(limit) }) : t("gpuClock.trial.noLimit");
   const chosen = run || runs[0]?.deployment_id || "";
+  const picked = runs.find((r) => r.deployment_id === chosen);
 
   if (running && trial) {
     return (
@@ -104,7 +102,7 @@ export default function SettingTrial({
     );
   }
 
-  const finished = trial && trial.status !== "running" && !kept.includes(trial.id) ? trial : null;
+  const finished = trial && trial.status !== "running" && !trial.kept ? trial : null;
 
   return (
     <div className="space-y-2 border-t border-line pt-2" data-testid="setting-trial">
@@ -114,7 +112,7 @@ export default function SettingTrial({
           before={before}
           busy={busy}
           number={number}
-          onKeep={() => setKept((k) => [...k, finished.id])}
+          onKeep={() => void act(() => keepSettingTrial(finished.id))}
           onUndo={() => void act(() => undoSettingTrial(finished.id))}
         />
       )}
@@ -133,15 +131,15 @@ export default function SettingTrial({
             size="sm"
             disabled={busy || limit === tryMhz}
             onClick={() =>
-              void act(async () => {
-                await startSettingTrial(nodeId, chosen, tryMhz);
-                setKept([]);
-              })
+              void act(() => startSettingTrial(nodeId, chosen, tryMhz))
             }
           >
-            {t("gpuClock.trial.start", { mhz: number(tryMhz), minutes })}
+            {t("gpuClock.trial.start", { mhz: number(tryMhz), minutes: picked?.minutes ?? 0 })}
           </Button>
           <span className="text-[12.5px] text-muted">{t("gpuClock.trial.realUsers")}</span>
+          {picked && picked.nodes.length > 1 && (
+            <span className="text-[12.5px] text-muted">{t("gpuClock.trial.everyNode", { nodes: picked.nodes.join(", ") })}</span>
+          )}
         </div>
       ) : (
         <p className="text-[12.5px] text-muted">{t("gpuClock.trial.noRun")}</p>
@@ -178,7 +176,9 @@ function TrialAnswer({
     return (
       <p className="text-[12.5px] text-muted" data-testid="setting-trial-answer">
         {t(`gpuClock.trial.ended.${trial.status}`)}
-        {trial.status === "error" && trial.message ? ` ${trial.message}.` : ""} {trial.restored ? t("gpuClock.trial.restored") : t("gpuClock.trial.notRestored")}
+        {trial.status === "error" && trial.message ? ` ${trial.message}.` : ""}{" "}
+        {trial.restore_owed.length > 0 ? t("gpuClock.trial.notRestored") : t("gpuClock.trial.restored")}
+        {trial.notes.map((note) => ` ${note}.`).join("")}
       </p>
     );
   }
@@ -186,13 +186,16 @@ function TrialAnswer({
   const parts = [figure(t, "speed", metrics.speed), figure(t, "temperature", metrics.temperature), figure(t, "power", metrics.power)].filter(
     (p): p is string => p !== null,
   );
+  const where = trial.nodes.map((n) => n.name).join(", ");
   const sentence = !trial.verdict?.measurable
-    ? t("gpuClock.trial.noDifference", { mhz: number(trial.value) })
-    : t("gpuClock.trial.verdict", { mhz: number(trial.value), parts: parts.join(", ") });
+    ? t("gpuClock.trial.noDifference", { mhz: number(trial.value), nodes: where })
+    : t("gpuClock.trial.verdict", { mhz: number(trial.value), nodes: where, parts: parts.join(", ") });
   const ids = trial.legs.map((l) => l.benchmark_id).filter(Boolean);
   return (
     <div className="space-y-1" data-testid="setting-trial-answer">
       <p className="text-[13px] font-medium">{sentence}</p>
+      {trial.notes.length > 0 && <p className="text-[12.5px] text-muted">{trial.notes.join(". ")}.</p>}
+      {trial.restore_owed.length > 0 && <p className="text-[12.5px] text-muted">{t("gpuClock.trial.notRestored")}</p>}
       {trial.undone ? (
         <p className="text-[12.5px] text-muted">{t("gpuClock.trial.undone", { before })}</p>
       ) : (

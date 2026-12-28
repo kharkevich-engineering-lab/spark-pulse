@@ -2,7 +2,7 @@
 
 ``tools.setting_trials`` has the rules. Starting one benchmarks a serving run
 four times while the setting alternates (A B A B), which real users of that run
-will notice; it takes ``TRIAL_MINUTES`` or so. A trial that is cancelled, fails
+will notice; it takes minutes, estimated from the run's own speed. A trial that is cancelled, fails
 or is cut short by a restart puts the setting back.
 """
 
@@ -25,7 +25,7 @@ def _trials() -> Any:
 def list_trials(node_id: str = "") -> dict[str, Any]:
     """Trials, newest first, of one node when ``node_id`` is given."""
     trials = _trials()
-    return {"trials": trials.list_trials(node_id), "minutes": trials.TRIAL_MINUTES}
+    return {"trials": trials.list_trials(node_id)}
 
 
 @router.get("/runs")
@@ -35,7 +35,7 @@ def trial_runs(node_id: str) -> dict[str, Any]:
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
-    return {"runs": trials.eligible_runs(node), "minutes": trials.TRIAL_MINUTES}
+    return {"runs": trials.eligible_runs(node)}
 
 
 @router.get("/{trial_id}")
@@ -58,7 +58,7 @@ def start_trial(
     """Measure ``setting`` at ``value`` against what the node has, on a serving run.
 
     It starts nothing: the run named must already be serving on the node. The
-    run's real users will notice, for about ``minutes``. 409 while another trial
+    run's real users will notice, for about the run's ``minutes`` (from its own speed). 409 while another trial
     measures that node or run, 400 for anything that cannot be measured, in words
     that say why.
     """
@@ -80,14 +80,21 @@ def cancel_trial(trial_id: str) -> dict[str, Any]:
     return record
 
 
+@router.post("/{trial_id}/keep")
+def keep_trial(trial_id: str) -> dict[str, Any]:
+    """After a completed trial: record, on the server, that the tried value stays."""
+    record = _trials().keep(trial_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"No such trial: {trial_id}")
+    return record
+
+
 @router.post("/{trial_id}/undo")
 def undo_trial(trial_id: str) -> dict[str, Any]:
-    """After a finished trial: put the setting back as it was (keeping it needs no call)."""
-    trials = _trials()
-    try:
-        record = trials.undo(trial_id)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    """After a completed trial: put each node back as it was, where it still holds
+    what the trial set. A node somebody changed since is left, and the record says so.
+    """
+    record = _trials().undo(trial_id)
     if record is None:
         raise HTTPException(status_code=404, detail=f"No such trial: {trial_id}")
     return record

@@ -1804,13 +1804,14 @@ TOOLS: list[Tool] = [
     Tool(
         "start_setting_trial",
         "Measure a node setting before and after",
-        "Benchmark a run that is ALREADY serving on the node four times while "
-        "the GPU clock limit alternates, then say what changed in speed, "
-        "temperature and power, or that nothing measurable did. Starts no run. "
-        "The run's real users will notice for about twelve minutes. The "
-        "setting is put back if it is cancelled, fails, or the control plane "
-        "restarts; when it completes the setting stays at the tried value until "
-        "undo_setting_trial",
+        "Benchmark a run that is ALREADY serving four times while the GPU clock "
+        "limit alternates on EVERY node of the run, then say what changed in "
+        "speed, temperature and power, or that nothing measurable did. Starts "
+        "no run. The run's real users will notice for the minutes list_trial_runs "
+        "gives. The setting is put back (where a node still holds what the "
+        "measurement set) if it is cancelled, fails, or the control plane "
+        "restarts; when it completes it stays at the tried value until "
+        "undo_setting_trial or keep_setting_trial",
         "POST",
         "/trials",
         properties={
@@ -1828,6 +1829,17 @@ TOOLS: list[Tool] = [
         "Stop it now and put the setting back as it was",
         "POST",
         "/trials/{trial_id}/cancel",
+        properties={"trial_id": _s("Trial id")},
+        required=("trial_id",),
+        body=None,
+        idempotent=True,
+    ),
+    Tool(
+        "keep_setting_trial",
+        "Keep a measured setting",
+        "After a completed measurement: record that the tried value stays",
+        "POST",
+        "/trials/{trial_id}/keep",
         properties={"trial_id": _s("Trial id")},
         required=("trial_id",),
         body=None,

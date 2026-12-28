@@ -2144,8 +2144,8 @@
         "same": "power unchanged",
         "change": "{percent}% power"
       },
-      "verdict": "At {mhz} MHz: {parts}.",
-      "noDifference": "No measurable difference at {mhz} MHz.",
+      "verdict": "At {mhz} MHz on {nodes}: {parts}.",
+      "noDifference": "No measurable difference at {mhz} MHz on {nodes}.",
       "keep": "Keep {mhz} MHz",
       "undo": "Undo",
       "undone": "Put back to: {before}.",
@@ -2156,7 +2156,8 @@
         "interrupted": "The control plane stopped while it measured."
       },
       "restored": "The setting was put back as it was.",
-      "notRestored": "The setting could not be put back: check this node."
+      "notRestored": "A node could not be put back yet; it is tried again until it is.",
+      "everyNode": "Changes {nodes}, all of them."
     }
   },
   "nodeGpu": {

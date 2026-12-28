@@ -693,12 +693,12 @@ export async function setGpuClockLimit(id: string, maxMhz: number): Promise<GpuC
 // ── Measuring a node setting before and after ───────────────────────────────
 
 /** The chat runs serving on a node that a measurement can use, and its minutes. */
-export async function fetchTrialRuns(nodeId: string, signal?: AbortSignal): Promise<{ runs: TrialRun[]; minutes: number }> {
+export async function fetchTrialRuns(nodeId: string, signal?: AbortSignal): Promise<{ runs: TrialRun[] }> {
   return json(`/trials/runs?node_id=${encodeURIComponent(nodeId)}`, { signal });
 }
 
 /** A node's measurements, newest first. */
-export async function fetchTrials(nodeId: string, signal?: AbortSignal): Promise<{ trials: SettingTrial[]; minutes: number }> {
+export async function fetchTrials(nodeId: string, signal?: AbortSignal): Promise<{ trials: SettingTrial[] }> {
   return json(`/trials?node_id=${encodeURIComponent(nodeId)}`, { signal });
 }
 
@@ -712,7 +712,12 @@ export async function cancelSettingTrial(id: string): Promise<SettingTrial> {
   return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/cancel`, { method: "POST" });
 }
 
-/** After it finished: put the setting back as it was. */
+/** After it completed: record that the tried value stays. */
+export async function keepSettingTrial(id: string): Promise<SettingTrial> {
+  return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/keep`, { method: "POST" });
+}
+
+/** After it completed: put each node back, where it still holds what the trial set. */
 export async function undoSettingTrial(id: string): Promise<SettingTrial> {
   return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/undo`, { method: "POST" });
 }

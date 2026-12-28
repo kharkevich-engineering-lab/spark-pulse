@@ -2144,8 +2144,8 @@
         "same": "consommation inchangée",
         "change": "{percent} % de consommation"
       },
-      "verdict": "À {mhz} MHz : {parts}.",
-      "noDifference": "Aucune différence mesurable à {mhz} MHz.",
+      "verdict": "À {mhz} MHz sur {nodes} : {parts}.",
+      "noDifference": "Aucune différence mesurable à {mhz} MHz sur {nodes}.",
       "keep": "Garder {mhz} MHz",
       "undo": "Annuler",
       "undone": "Remis à : {before}.",
@@ -2156,7 +2156,8 @@
         "interrupted": "Le plan de contrôle s'est arrêté pendant la mesure."
       },
       "restored": "Le réglage a été remis comme il était.",
-      "notRestored": "Le réglage n'a pas pu être remis : vérifiez ce nœud."
+      "notRestored": "Un nœud n'a pas encore pu être remis ; on réessaie jusqu'à ce que ce soit fait.",
+      "everyNode": "Change {nodes}, tous."
     }
   },
   "nodeGpu": {

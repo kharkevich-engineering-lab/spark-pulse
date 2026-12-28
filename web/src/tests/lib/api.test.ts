@@ -706,6 +706,7 @@ const CASES: Case[] = [
     body: { node_id: "n1", deployment_id: "d1", value: 2200 },
   },
   { name: "cancelSettingTrial", call: () => api.cancelSettingTrial("t/1"), path: "/api/trials/t%2F1/cancel", method: "POST" },
+  { name: "keepSettingTrial", call: () => api.keepSettingTrial("t/1"), path: "/api/trials/t%2F1/keep", method: "POST" },
   { name: "undoSettingTrial", call: () => api.undoSettingTrial("t/1"), path: "/api/trials/t%2F1/undo", method: "POST" },
   {
     name: "installNodeHelper",

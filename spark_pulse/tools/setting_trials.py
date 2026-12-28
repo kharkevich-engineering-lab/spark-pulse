@@ -8,41 +8,52 @@ nothing measurable did. Real users of that run feel it: the benchmark's
 requests share its engine and the clock changes underneath it. The page says so
 before the click.
 
-Four rules hold it together.
+A run can span several nodes (the owner's main one spans two Sparks), and a
+clock limit on one of them only moves the speed of the run if every node has
+it. So the setting is set, sampled and restored on **every node of the run**,
+all or nothing: a node that cannot be limited refuses the trial before it
+starts, and one that fails midway sends the nodes already changed back.
 
-* **The setting goes back.** Whatever ends a trial before it completes (a
-  cancel, a failure, a restart of the control plane) puts the setting back to
-  the value it had when the trial began. The original is written into the
-  record before anything is changed, so a restart can find it.
-  :func:`recover` does that for a record whose owner is gone, from the leader
-  loop and so within a minute of a restart.
-* **A completed trial leaves the setting as B** and asks: keep it, or undo
-  (:func:`undo`), which is the same put-back.
-* **A difference inside the spread is no difference.** Each condition has two
-  readings; if the means differ by less than the larger of the two ranges (or
-  1% of the reading, for two that agree by luck), the answer is "no measurable
-  difference", never a percentage that is noise.
-* **Unknown is not zero.** A figure the node did not report is absent from the
-  verdict, not 0.
+The rules that hold it together:
+
+* **The setting goes back, if it is still ours.** The value each node had is in
+  the record before anything changes, and so is the value the trial last set
+  there. Whatever ends a trial short (cancel, failure, a restart of the control
+  plane) reads the node first and puts the original back only where the value is
+  still what the trial set; a node somebody else has changed since is left as it
+  is, and the record says so. A restore that cannot be made (node unreachable)
+  stays owed and the leader loop retries it until it lands.
+* **A completed trial leaves the setting as B** and asks: keep it, or undo. Both
+  are stored on the server. Undo has the same read-first condition.
+* **One trial per node and per run**, by a unique key written in the same
+  transaction as the record, not a check followed by an insert.
+* **Records move forward only.** A trial's status goes from running to one end
+  and never back, and nothing that arrives late (a sampler's heartbeat, a leg
+  that finished after a cancel) can write a cancelled trial back to running.
+  Writes are single-row read-modify-writes under a row lock.
+* **Cancel stops the leg in flight**, from any replica: it marks the record and
+  the benchmark, and the process running the leg ends the tool.
+* **Unknown is not zero.** A figure a node did not report is absent from the
+  verdict.
 
 The benchmark is the ordinary one (``tools.benchmarking``) so each leg is on the
-Benchmarks page and the four can be put side by side on the compare page. What
-a leg is measured against is read from the node while it runs: the setting's
-own reading, the GPU's temperature and its power draw.
+Benchmarks page and the four can be put side by side on the compare page.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import os
 import statistics
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import JSON, String, select
+from sqlalchemy import JSON, String, delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
 from spark_pulse.db import Base, session_scope
@@ -66,13 +77,21 @@ COMPLETED = "completed"
 CANCELLED = "cancelled"
 ERROR = "error"
 INTERRUPTED = "interrupted"
-#: A trial that no longer changes anything.
+#: A trial that no longer measures.
 FINISHED = frozenset({COMPLETED, CANCELLED, ERROR, INTERRUPTED})
+#: Where a status may go. Nothing leaves an end.
+TRANSITIONS: dict[str, frozenset[str]] = {
+    RUNNING: FINISHED,
+    COMPLETED: frozenset(),
+    CANCELLED: frozenset(),
+    ERROR: frozenset(),
+    INTERRUPTED: frozenset(),
+}
+#: Fields only a running trial may change: a late write cannot touch an ended one.
+LIVE_FIELDS = frozenset({"step", "heartbeat_at", "legs", "current_benchmark_id"})
 
 #: What each leg is: A the setting as it was, B the one tried.
 PLAN = ("A", "B", "A", "B")
-#: Said on the button, before the click.
-TRIAL_MINUTES = 12
 #: After a change, before measuring: a clock limit takes a moment to show.
 SETTLE_SECONDS = 30.0
 SAMPLE_SECONDS = 5.0
@@ -81,6 +100,13 @@ NOISE_FLOOR = 0.01
 #: A running trial that has not said so for this long has no process behind it.
 STALE_SECONDS = 45.0
 SWEEP_SECONDS = 15.0
+#: Finished trials kept: the newest, and nothing older than this.
+KEEP_TRIALS = 100
+KEEP_DAYS = 60
+#: Said when the run has no benchmark to estimate from.
+DEFAULT_MINUTES = 12
+#: What a leg's overhead is beyond the requests: tokenizer, connection, report.
+LEG_OVERHEAD_SECONDS = 45.0
 
 #: A short chat benchmark: one prompt size, one decode length, one user.
 LEG_PARAMS: dict[str, Any] = {
@@ -109,12 +135,26 @@ class TrialRow(Base):
     record: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
+class TrialKey(Base):
+    """A node or a run that a live trial holds. The primary key is the guard:
+    two trials cannot both insert it, whoever checked first."""
+
+    __tablename__ = "setting_trial_keys"
+
+    key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    trial_id: Mapped[str] = mapped_column(String(64), index=True)
+
+
 class TrialBusy(RuntimeError):
-    """Another trial is measuring this node or this run."""
+    """Another trial holds this node or this run."""
 
 
 class TrialRefused(ValueError):
     """The trial cannot be started, in words that say why."""
+
+
+class TrialChanged(RuntimeError):
+    """A node's setting is not what the trial set, so it is not the trial's to change."""
 
 
 # -- The settings it can try -------------------------------------------------
@@ -133,6 +173,10 @@ class Setting:
 
     def check(self, value: int) -> None:
         """Raise ``TrialRefused`` for a value this setting would not take."""
+
+    def can_be_set(self, node: Any) -> str:
+        """Why this node cannot be given the setting, empty when it can."""
+        return ""
 
 
 class GpuClockLimit(Setting):
@@ -159,11 +203,30 @@ class GpuClockLimit(Setting):
         if value <= 0:
             raise TrialRefused("name the limit to try, in MHz")
 
+    def can_be_set(self, node: Any) -> str:
+        try:
+            self.read(node)
+        except Exception as exc:  # noqa: BLE001 - said to the person
+            return f"its helper cannot be asked ({exc})"
+        try:
+            gpus = tools.node_stats.for_node(node).get("gpu") or []
+        except Exception:  # noqa: BLE001 - unread, so the helper decides
+            gpus = []
+        names = [str(g.get("name", "")) for g in gpus]
+        if names and not any("GB10" in name for name in names):
+            return "its GPU is not a GB10"
+        return ""
+
 
 SETTINGS: dict[str, Setting] = {GpuClockLimit.name: GpuClockLimit()}
 
 
 # -- Storage -----------------------------------------------------------------
+
+#: Read-modify-writes of a record, in this process. The row lock
+#: (``FOR UPDATE``, which PostgreSQL honours and SQLite does not need) is what
+#: holds between processes.
+_write_lock = threading.RLock()
 
 
 def _get(trial_id: str) -> dict | None:
@@ -172,36 +235,69 @@ def _get(trial_id: str) -> dict | None:
         return dict(row.record) if row is not None else None
 
 
-def _put(record: dict) -> None:
-    with session_scope() as session:
-        row = session.get(TrialRow, record["id"])
-        if row is None:
-            session.add(TrialRow(id=record["id"], record=dict(record)))
-        else:
-            row.record = dict(record)
-
-
-def _update(trial_id: str, **fields: Any) -> dict | None:
-    """Field-level update of the stored record; ``None`` when it is gone."""
-    with session_scope() as session:
-        row = session.get(TrialRow, trial_id)
-        if row is None:
-            return None
-        record = dict(row.record)
-        record.update(fields)
-        row.record = record
-        return record
-
-
 def get_trial(trial_id: str) -> dict | None:
     return _get(trial_id)
 
 
+def _release(session: Any, record: dict) -> None:
+    """Free the node and run keys of an ended trial that owes nothing."""
+    if record.get("status") in FINISHED and not record.get("restore_owed"):
+        session.execute(delete(TrialKey).where(TrialKey.trial_id == record["id"]))
+
+
+def _update(trial_id: str, **fields: Any) -> dict | None:
+    """Change fields of one record, atomically; the stored record afterwards.
+
+    A status change must be a move the table allows, and a field of a running
+    trial is not written to an ended one. A write that the record's state does
+    not allow is dropped and the record as it is comes back, so a caller that
+    lost a race reads the answer instead of overwriting it.
+    """
+    with _write_lock, session_scope() as session:
+        row = session.get(TrialRow, trial_id, with_for_update=True)
+        if row is None:
+            return None
+        record = dict(row.record)
+        status = record.get("status", RUNNING)
+        wanted = fields.get("status")
+        if (
+            wanted is not None
+            and wanted != status
+            and wanted not in TRANSITIONS.get(status, frozenset())
+        ):
+            fields = {k: v for k, v in fields.items() if k != "status"}
+        if status != RUNNING:
+            fields = {k: v for k, v in fields.items() if k not in LIVE_FIELDS}
+        if not fields:
+            return record
+        record.update(fields)
+        row.record = record
+        _release(session, record)
+        return record
+
+
+def _update_node(trial_id: str, node_id: str, **fields: Any) -> dict | None:
+    """Change one node's entry in the record, leaving the others as stored."""
+    with _write_lock, session_scope() as session:
+        row = session.get(TrialRow, trial_id, with_for_update=True)
+        if row is None:
+            return None
+        record = dict(row.record)
+        record["nodes"] = [
+            {**n, **fields} if n["node_id"] == node_id else n for n in record["nodes"]
+        ]
+        row.record = record
+        return record
+
+
 def list_trials(node_id: str = "") -> list[dict]:
-    """Newest first, optionally of one node."""
+    """Newest first, optionally of one node (any node of the run counts)."""
     with session_scope() as session:
         rows = [dict(r.record) for r in session.scalars(select(TrialRow))]
-    rows = [r for r in rows if not node_id or r.get("node_id") == node_id]
+    if node_id:
+        rows = [
+            r for r in rows if node_id in [n["node_id"] for n in r.get("nodes", [])]
+        ]
     return sorted(rows, key=lambda r: r.get("started_at", ""), reverse=True)
 
 
@@ -209,26 +305,60 @@ def active_trials() -> list[dict]:
     return [r for r in list_trials() if r.get("status") == RUNNING]
 
 
-# -- Cancelling --------------------------------------------------------------
+def prune() -> int:
+    """Delete finished trials past the newest ``KEEP_TRIALS`` or ``KEEP_DAYS``
+    old that owe no restore; the number deleted."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)).isoformat()
+    finished = [
+        r
+        for r in list_trials()
+        if r.get("status") in FINISHED and not r.get("restore_owed")
+    ]
+    stale = [
+        r["id"]
+        for i, r in enumerate(finished)
+        if i >= KEEP_TRIALS or r.get("started_at", "") < cutoff
+    ]
+    if not stale:
+        return 0
+    with _write_lock, session_scope() as session:
+        for trial_id in stale:
+            row = session.get(TrialRow, trial_id)
+            if row is not None:
+                session.delete(row)
+    return len(stale)
 
-_cancelled: set[str] = set()
-_cancel_lock = threading.Lock()
-#: One change of a node's setting at a time, whoever asks.
-_apply_lock = threading.Lock()
+
+def _acquire(trial_id: str, keys: list[str]) -> None:
+    """Take every key or none: the primary key refuses a second holder."""
+    try:
+        with session_scope() as session:
+            for key in keys:
+                session.add(TrialKey(key=key, trial_id=trial_id))
+            session.flush()
+    except IntegrityError as exc:
+        raise TrialBusy(
+            "another measurement already holds one of these nodes or this run; "
+            "wait for it or cancel it"
+        ) from exc
 
 
-def _is_cancelled(trial_id: str) -> bool:
-    with _cancel_lock:
-        return trial_id in _cancelled
+# -- Stopping ----------------------------------------------------------------
 
 
 class _Stopped(Exception):
-    """The trial was cancelled between two steps."""
+    """The trial was cancelled or ended between two steps."""
 
 
 def _check(trial_id: str) -> None:
-    if _is_cancelled(trial_id):
+    """Raise when the trial is no longer running, on any replica."""
+    record = _get(trial_id)
+    if record is None or record.get("status") != RUNNING:
         raise _Stopped()
+
+
+# One change of a node's setting at a time, whoever asks.
+_apply_lock = threading.Lock()
 
 
 # -- The measurement ---------------------------------------------------------
@@ -302,29 +432,36 @@ def _speed(results: dict) -> float | None:
 
 
 class _NodeSampler:
-    """GPU temperature and power drawn while a leg runs, read through the agent."""
+    """GPU temperature and power of every node of the run, while a leg runs.
 
-    def __init__(self, node: Any, trial_id: str) -> None:
-        self.node = node
+    A light read (the agent is asked for the GPUs alone), through the agent.
+    Power is summed over the nodes and temperature is the hottest node's,
+    because a run is as hot as its hottest GPU and draws what all of them do.
+    """
+
+    def __init__(self, nodes: list[Any], trial_id: str) -> None:
+        self.nodes = nodes
         self.trial_id = trial_id
-        self.temperatures: list[float] = []
-        self.powers: list[float] = []
+        self.temperatures: list[list[float]] = [[] for _ in nodes]
+        self.powers: list[list[float]] = [[] for _ in nodes]
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._run, name="setting-trial-sampler", daemon=True
         )
 
     def _read(self) -> None:
-        try:
-            block = tools.node_stats.for_node(self.node)
-        except Exception as exc:  # noqa: BLE001 - a reading is never a failure
-            logger.debug("trial sample skipped: %s", exc)
-            return
-        for gpu in block.get("gpu") or []:
-            if gpu.get("temperature") is not None:
-                self.temperatures.append(float(gpu["temperature"]))
-            if gpu.get("power_draw") is not None:
-                self.powers.append(float(gpu["power_draw"]))
+        for index, node in enumerate(self.nodes):
+            try:
+                service = tools.node_service.NodeServices()(node)
+                stats = service.get_node_stats(include=("gpus",))
+            except Exception as exc:  # noqa: BLE001 - a reading is never a failure
+                logger.debug("trial sample skipped: %s", exc)
+                continue
+            for gpu in stats.gpus:
+                if gpu.HasField("temperature_celsius"):
+                    self.temperatures[index].append(float(gpu.temperature_celsius))
+                if gpu.HasField("power_watts"):
+                    self.powers[index].append(float(gpu.power_watts))
 
     def _run(self) -> None:
         while True:
@@ -342,18 +479,29 @@ class _NodeSampler:
         self._stop.set()
         self._thread.join(timeout=15)
 
+    def power(self) -> float | None:
+        means = [m for m in (_mean(p) for p in self.powers) if m is not None]
+        return sum(means) if means else None
 
-def _measure(record: dict, node: Any, label: str, value: int) -> dict:
-    """One benchmark of the run, with the node read beside it."""
-    deployment_id = record["deployment_id"]
+    def temperature(self) -> float | None:
+        means = [m for m in (_mean(t) for t in self.temperatures) if m is not None]
+        return max(means) if means else None
+
+
+def _measure(record: dict, nodes: list[Any], label: str, value: int | None) -> dict:
+    """One benchmark of the run, with its nodes read beside it."""
+    trial_id = record["id"]
     benchmark = tools.benchmarking.create_benchmark(
-        deployment_id=deployment_id,
+        deployment_id=record["deployment_id"],
         params=dict(LEG_PARAMS),
         recipe_id=str(record.get("recipe_id") or ""),
         recipe_name=str(record.get("recipe_name") or ""),
     )
-    with _NodeSampler(node, record["id"]) as sampler:
+    _update(trial_id, current_benchmark_id=benchmark["benchmark_id"])
+    with _NodeSampler(nodes, trial_id) as sampler:
         tools.benchmarking.execute_benchmark(benchmark["benchmark_id"])
+    # A cancel ended the tool: that is a stop, not a failed leg.
+    _check(trial_id)
     finished = tools.benchmarking.get_benchmark(benchmark["benchmark_id"]) or {}
     leg: dict[str, Any] = {
         "label": label,
@@ -371,35 +519,112 @@ def _measure(record: dict, node: Any, label: str, value: int) -> dict:
         raise RuntimeError(f"leg {label} failed: {error}")
     speed = _speed(finished.get("results") or {})
     leg["tokens_per_second"] = round(speed, 2) if speed is not None else None
-    temperature, power = _mean(sampler.temperatures), _mean(sampler.powers)
+    temperature, power = sampler.temperature(), sampler.power()
     leg["temperature_c"] = round(temperature, 1) if temperature is not None else None
     leg["power_w"] = round(power, 1) if power is not None else None
     return leg
 
 
-def _change(record: dict, node: Any, value: int, *, guard: bool = True) -> None:
-    """Put the setting at ``value``, one change at a time.
+# -- Changing and restoring the setting -----------------------------------------
 
-    A trial that was cancelled between its last check and here must not change
-    anything after the cancel has put the setting back, so the check is made
-    again under the lock.
+
+def _node_of(entry: dict) -> Any:
+    node = tools.node_registry.get_node(entry["node_id"])
+    if node is None:
+        raise RuntimeError(f"{entry.get('name') or entry['node_id']} is gone")
+    return node
+
+
+def _set_everywhere(record: dict, value: int) -> None:
+    """Give every node of the run ``value``, one at a time. A failure stops it
+    at that node; what was changed is recorded and is put back by the caller."""
+    setting = SETTINGS[record["setting"]]
+    for entry in record["nodes"]:
+        node = _node_of(entry)
+        with _apply_lock:
+            # Cancelled between the last check and here: nothing may change after
+            # the cancel has put things back.
+            _check(record["id"])
+            # Recorded before the change: if it half-lands, a restore reads the
+            # node and decides, instead of trusting that nothing happened.
+            _update_node(record["id"], entry["node_id"], applied=value)
+            setting.apply(node, value)
+
+
+def _settle(trial_id: str) -> dict | None:
+    """Try every node still owed its setting back; the record afterwards.
+
+    Each node is read first: it is put back only if it still holds what the
+    trial set. A node that holds the original already needs nothing; one that
+    holds anything else was changed by somebody since, and is left as it is
+    with a note saying so. A node that cannot be reached stays owed, for the
+    leader loop to try again.
     """
-    with _apply_lock:
-        if guard and _is_cancelled(record["id"]):
-            raise _Stopped()
-        SETTINGS[record["setting"]].apply(node, value)
+    record = _get(trial_id)
+    if record is None or not record.get("restore_owed"):
+        return record
+    setting = SETTINGS[record["setting"]]
+    owed = list(record["restore_owed"])
+    notes = list(record.get("notes") or [])
+    for entry in record["nodes"]:
+        if entry["node_id"] not in owed:
+            continue
+        name = entry.get("name") or entry["node_id"]
+        try:
+            node = _node_of(entry)
+            with _apply_lock:
+                current = setting.read(node)
+                if current == entry["original"]:
+                    pass
+                elif entry.get("applied") is not None and current == entry["applied"]:
+                    setting.apply(node, int(entry["original"]))
+                else:
+                    notes.append(
+                        f"{name} now holds {current}, not the {entry.get('applied')} this "
+                        f"measurement set, so it was left as it is"
+                    )
+        except Exception as exc:  # noqa: BLE001 - owed: tried again by the loop
+            logger.info("restoring %s is still owed: %s", name, exc)
+            continue
+        owed.remove(entry["node_id"])
+    with _write_lock, session_scope() as session:
+        row = session.get(TrialRow, trial_id, with_for_update=True)
+        if row is None:
+            return None
+        current_record = dict(row.record)
+        current_record["restore_owed"] = [
+            n for n in current_record.get("restore_owed", []) if n in owed
+        ]
+        current_record["notes"] = notes
+        current_record["restored"] = not current_record["restore_owed"]
+        row.record = current_record
+        _release(session, current_record)
+        return current_record
 
 
-def _restore(record: dict) -> str:
-    """Put the setting back as the trial found it; the words for the record."""
-    try:
-        node = tools.node_registry.get_node(record["node_id"])
-        if node is None:
-            return "the node is gone, so the setting could not be put back"
-        _change(record, node, int(record["original"]), guard=False)
-    except Exception as exc:  # noqa: BLE001 - said on the record, never raised
-        return f"the setting could not be put back: {exc}"
-    return ""
+def _end(
+    trial_id: str, status: str, message: str, *, restore: bool, **extra: Any
+) -> None:
+    """End the trial and, when asked, owe every changed node its setting back."""
+    record = _get(trial_id)
+    if record is None or record.get("status") != RUNNING:
+        return
+    owed = (
+        [n["node_id"] for n in record["nodes"] if n.get("applied") is not None]
+        if restore
+        else []
+    )
+    after = _update(
+        trial_id,
+        status=status,
+        message=message,
+        restore_owed=owed,
+        restored=restore and not owed,
+        finished_at=_now(),
+        **extra,
+    )
+    if after is not None and after.get("status") == status and owed:
+        _settle(trial_id)
 
 
 def _wait(trial_id: str, seconds: float) -> None:
@@ -410,61 +635,94 @@ def _wait(trial_id: str, seconds: float) -> None:
     _update(trial_id, heartbeat_at=_now())
 
 
-def _finish(trial_id: str, status: str, message: str, restore: bool) -> None:
-    """End the trial, putting the setting back first when asked."""
-    record = _get(trial_id)
-    if record is None or record.get("status") != RUNNING:
-        return
-    problem = _restore(record) if restore else ""
-    _update(
-        trial_id,
-        status=status,
-        message=(message + ("; " if message and problem else "") + problem).strip(),
-        restored=restore and not problem,
-        finished_at=_now(),
-    )
-
-
 def _run(trial_id: str) -> None:
     """The trial's thread: A B A B, then the verdict."""
     record = _get(trial_id)
     if record is None:
         return
     try:
-        node = tools.node_registry.get_node(record["node_id"])
-        if node is None:
-            raise RuntimeError("the node is gone")
+        nodes = [_node_of(entry) for entry in record["nodes"]]
         legs: list[dict] = []
         for index, label in enumerate(PLAN):
             _check(trial_id)
-            value = int(record["original"] if label == "A" else record["value"])
+            if label == "B":
+                _set_everywhere(record, int(record["value"]))
+            else:
+                # A is each node as it was: not one number for all of them.
+                _restore_to_original(record)
             _update(trial_id, step=index, heartbeat_at=_now(), legs=legs)
-            _change(record, node, value)
             _wait(trial_id, SETTLE_SECONDS)
-            legs.append(_measure(record, node, label, value))
+            value = int(record["value"]) if label == "B" else None
+            legs.append(_measure(record, nodes, label, value))
             _update(trial_id, legs=list(legs), step=index + 1, heartbeat_at=_now())
         verdict = verdict_of(legs)
         # The setting is left at B: the person keeps it or undoes it.
-        _update(trial_id, verdict=verdict)
-        _finish(trial_id, COMPLETED, "", restore=False)
+        _end(trial_id, COMPLETED, "", restore=False, verdict=verdict)
     except _Stopped:
-        _finish(trial_id, CANCELLED, "cancelled", restore=True)
+        _end(trial_id, CANCELLED, "cancelled", restore=True)
     except Exception as exc:  # noqa: BLE001 - whatever it was, the setting goes back
         logger.warning("trial %s failed: %s", trial_id, exc)
-        _finish(trial_id, ERROR, str(exc), restore=True)
-    finally:
-        with _cancel_lock:
-            _cancelled.discard(trial_id)
+        _end(trial_id, ERROR, str(exc), restore=True)
+
+
+def _restore_to_original(record: dict) -> None:
+    """Condition A: every node as it was, through the same read-first rule."""
+    setting = SETTINGS[record["setting"]]
+    for entry in record["nodes"]:
+        node = _node_of(entry)
+        with _apply_lock:
+            _check(record["id"])
+            current = setting.read(node)
+            if current != entry["original"]:
+                _update_node(
+                    record["id"], entry["node_id"], applied=int(entry["original"])
+                )
+                setting.apply(node, int(entry["original"]))
 
 
 # -- The entry points ----------------------------------------------------------
 
 
-def _node_of(node_id: str) -> Any:
-    node = tools.node_registry.get_node(node_id)
-    if node is None:
-        raise TrialRefused(f"no such node: {node_id}")
-    return node
+def estimate_minutes(run: dict) -> int:
+    """How long a trial of this run takes, from the run's own measured speed.
+
+    Four legs, each a settle, the benchmark's requests at the speed the run
+    last measured (prefill and decode) and a fixed overhead. A run never
+    measured gets ``DEFAULT_MINUTES``.
+    """
+    try:
+        history = tools.benchmarking.list_benchmarks()
+    except Exception:  # noqa: BLE001 - no history is not a failure
+        history = []
+    for record in history:
+        if record.get("deployment_id") != run.get("deployment_id"):
+            continue
+        if record.get("status") != "completed":
+            continue
+        tests = [t for t in (record.get("results") or {}).get("tests") or []]
+        decode = [t["tg_tps"] for t in tests if t.get("tg_tps")]
+        prefill = [t["pp_tps"] for t in tests if t.get("pp_tps")]
+        if not decode:
+            continue
+        seconds = LEG_PARAMS["runs"] * (
+            LEG_PARAMS["tg"][0] / statistics.fmean(decode)
+            + (LEG_PARAMS["pp"][0] / statistics.fmean(prefill) if prefill else 0.0)
+        )
+        leg = SETTLE_SECONDS + LEG_OVERHEAD_SECONDS + seconds
+        return max(1, math.ceil(leg * len(PLAN) / 60))
+    return DEFAULT_MINUTES
+
+
+def _nodes_of_run(run: dict) -> list[Any]:
+    """The registry's nodes a run uses, in the run's order; ``[]`` if one is unknown."""
+    found = []
+    by_address = {n.address: n for n in tools.node_registry.list_nodes()}
+    for address in run.get("nodes") or []:
+        node = by_address.get(address)
+        if node is None:
+            return []
+        found.append(node)
+    return found
 
 
 def eligible_runs(node: Any) -> list[dict]:
@@ -473,14 +731,19 @@ def eligible_runs(node: Any) -> list[dict]:
     for run in tools.deploy_dispatch.list_deployments() or []:
         if not isinstance(run, dict) or not _serves_on(run, node):
             continue
+        deployment_id = run.get("deployment_id") or run.get("id")
+        if not deployment_id:
+            continue
         runs.append(
             {
-                "deployment_id": run.get("deployment_id") or run.get("id"),
+                "deployment_id": deployment_id,
                 "name": run.get("name") or "",
                 "recipe_id": run.get("recipe_id") or "",
+                "nodes": [n.name for n in _nodes_of_run(run)],
+                "minutes": estimate_minutes({**run, "deployment_id": deployment_id}),
             }
         )
-    return [r for r in runs if r["deployment_id"]]
+    return runs
 
 
 def _serves_on(run: dict, node: Any) -> bool:
@@ -499,7 +762,9 @@ def start(
     if chosen is None:
         raise TrialRefused(f"no such setting: {setting}")
     chosen.check(value)
-    node = _node_of(node_id)
+    node = tools.node_registry.get_node(node_id)
+    if node is None:
+        raise TrialRefused(f"no such node: {node_id}")
     run = tools.deploy_dispatch.get_deployment(deployment_id)
     if not isinstance(run, dict):
         raise TrialRefused(f"no such run: {deployment_id}")
@@ -508,103 +773,175 @@ def start(
             f"{run.get('name') or deployment_id} is not a chat run serving on "
             f"{node.name}: measure a run that is already serving there"
         )
-    for other in active_trials():
-        if (
-            other.get("node_id") == node_id
-            or other.get("deployment_id") == deployment_id
-        ):
-            raise TrialBusy(
-                f"trial {other['id']} is already measuring "
-                f"{other.get('node_name') or other.get('node_id')}; wait for it or cancel it"
-            )
-    try:
-        original = chosen.read(node)
-    except Exception as exc:  # noqa: BLE001 - no reading, no change
-        raise TrialRefused(f"the setting could not be read first: {exc}") from exc
-    if original == value:
+    nodes = _nodes_of_run(run)
+    if not nodes:
         raise TrialRefused(
-            "the node already has that value, so there is nothing to compare"
+            f"{run.get('name') or deployment_id} runs on a node this control plane does "
+            "not know, so its setting cannot be changed and put back"
         )
+    entries = []
+    for each in nodes:
+        # All or nothing: one node that cannot be limited refuses the whole run.
+        why = chosen.can_be_set(each)
+        if why:
+            raise TrialRefused(f"{each.name} cannot be measured: {why}")
+        try:
+            original = chosen.read(each)
+        except Exception as exc:  # noqa: BLE001 - no reading, no change
+            raise TrialRefused(
+                f"{each.name}'s setting could not be read first: {exc}"
+            ) from exc
+        entries.append(
+            {
+                "node_id": each.id,
+                "name": each.name,
+                "address": each.address,
+                "original": original,
+                "applied": None,
+            }
+        )
+    if all(e["original"] == value for e in entries):
+        raise TrialRefused(
+            "the nodes already have that value, so there is nothing to compare"
+        )
+    trial_id = str(uuid.uuid4())
     record = {
-        "id": str(uuid.uuid4()),
+        "id": trial_id,
         "status": RUNNING,
         "setting": setting,
         "node_id": node_id,
-        "node_name": node.name,
+        "nodes": entries,
         "deployment_id": deployment_id,
         "recipe_id": str(run.get("recipe_id") or ""),
         "recipe_name": str(run.get("name") or ""),
-        "original": original,
         "value": value,
         "plan": list(PLAN),
         "step": 0,
         "legs": [],
         "verdict": None,
         "message": "",
+        "notes": [],
         "restored": False,
+        "restore_owed": [],
+        "kept": False,
+        "undone": False,
         "process": PROCESS,
         "started_at": _now(),
         "heartbeat_at": _now(),
         "finished_at": "",
     }
-    _put(record)
+    keys = [f"node:{e['node_id']}" for e in entries] + [f"run:{deployment_id}"]
+    # The keys and the record land together: the unique key is the guard.
+    try:
+        with _write_lock, session_scope() as session:
+            for key in keys:
+                session.add(TrialKey(key=key, trial_id=trial_id))
+            session.add(TrialRow(id=trial_id, record=dict(record)))
+            session.flush()
+    except IntegrityError as exc:
+        raise TrialBusy(
+            "another measurement already holds one of these nodes or this run; "
+            "wait for it or cancel it"
+        ) from exc
     threading.Thread(
-        target=_run, args=(record["id"],), name="setting-trial", daemon=True
+        target=_run, args=(trial_id,), name="setting-trial", daemon=True
     ).start()
     return record
 
 
 def cancel(trial_id: str) -> dict | None:
-    """Stop a trial and put the setting back now, without waiting for its leg."""
+    """Stop a trial now: end the leg in flight and put the setting back.
+
+    Works from any replica: it ends the record, which the process running the
+    trial reads between steps, and asks the benchmark to stop, which that
+    process's tool reads between polls.
+    """
     record = _get(trial_id)
     if record is None or record.get("status") != RUNNING:
         return record
-    with _cancel_lock:
-        _cancelled.add(trial_id)
-    _finish(trial_id, CANCELLED, "cancelled", restore=True)
+    _end(trial_id, CANCELLED, "cancelled", restore=True)
+    benchmark_id = (_get(trial_id) or {}).get("current_benchmark_id") or ""
+    if benchmark_id:
+        try:
+            tools.benchmarking.cancel_benchmark(benchmark_id)
+        except Exception:  # noqa: BLE001 - the record is ended either way
+            logger.exception("could not ask benchmark %s to stop", benchmark_id)
     return _get(trial_id)
 
 
 def undo(trial_id: str) -> dict | None:
-    """After a completed trial: put the setting back as it was."""
+    """After a completed trial: put the nodes back as they were, where they still
+    hold what the trial set. A node that moved since is left, and said so."""
+    record = _get(trial_id)
+    if (
+        record is None
+        or record.get("status") != COMPLETED
+        or record.get("undone")
+        or record.get("kept")
+    ):
+        return record
+    owed = [n["node_id"] for n in record["nodes"] if n.get("applied") is not None]
+    _update_final(trial_id, undone=True, restore_owed=owed, restored=not owed)
+    return _settle(trial_id)
+
+
+def keep(trial_id: str) -> dict | None:
+    """After a completed trial: say, on the server, that the tried value stays."""
     record = _get(trial_id)
     if record is None or record.get("status") != COMPLETED or record.get("undone"):
         return record
-    problem = _restore(record)
-    if problem:
-        raise RuntimeError(problem)
-    return _update(trial_id, undone=True, restored=True)
+    return _update_final(trial_id, kept=True)
+
+
+def _update_final(trial_id: str, **fields: Any) -> dict | None:
+    """Change fields of an ended record (the person's choice, a restore owed)."""
+    with _write_lock, session_scope() as session:
+        row = session.get(TrialRow, trial_id, with_for_update=True)
+        if row is None:
+            return None
+        record = {**row.record, **fields}
+        row.record = record
+        _release(session, record)
+        return record
 
 
 def recover() -> int:
-    """Put back the setting of every trial whose process is gone; the count.
+    """Put back what a stopped control plane left changed, and retry what is owed.
 
-    A running trial of this process is left alone. Another process's is
-    recovered once it has been silent for ``STALE_SECONDS``, which is how a
-    restart of the control plane midway ends: the setting returns within a
-    minute and the record says it was interrupted.
+    A running trial of this process is left alone. Another process's is ended
+    once it has been silent for ``STALE_SECONDS`` (a restart of the control
+    plane midway), and its nodes are owed their setting back. Any trial, ended
+    or not, that still owes a node is tried again; the count is the trials
+    this pass ended or settled.
     """
-    recovered = 0
+    handled = 0
     now = datetime.now(timezone.utc)
-    for record in active_trials():
-        if record.get("process") == PROCESS:
-            continue
-        try:
-            beat = datetime.fromisoformat(record.get("heartbeat_at") or "")
-        except ValueError:
-            beat = datetime.fromtimestamp(0, timezone.utc)
-        if (now - beat).total_seconds() < STALE_SECONDS:
-            continue
-        _finish(
-            record["id"],
-            INTERRUPTED,
-            "the control plane stopped while it measured",
-            restore=True,
+    for record in list_trials():
+        if record.get("status") == RUNNING:
+            if record.get("process") == PROCESS:
+                continue
+            try:
+                beat = datetime.fromisoformat(record.get("heartbeat_at") or "")
+            except ValueError:
+                beat = datetime.fromtimestamp(0, timezone.utc)
+            if (now - beat).total_seconds() < STALE_SECONDS:
+                continue
+            _end(
+                record["id"],
+                INTERRUPTED,
+                "the control plane stopped while it measured",
+                restore=True,
+            )
+            handled += 1
+        elif record.get("restore_owed"):
+            _settle(record["id"])
+            handled += 1
+    if handled:
+        logger.warning(
+            "Settled %d setting trial(s) a restart or an outage left", handled
         )
-        recovered += 1
-    if recovered:
-        logger.warning("Recovered %d interrupted setting trial(s)", recovered)
-    return recovered
+    prune()
+    return handled
 
 
 _sweeper_stop: threading.Event | None = None

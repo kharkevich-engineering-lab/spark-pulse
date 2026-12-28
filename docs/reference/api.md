@@ -249,7 +249,8 @@ Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The 
 | `GET` | `/api/trials/runs` | The runs on a node that a trial can measure: serving, chat, on that node. | `list_trial_runs` |
 | `GET` | `/api/trials/{trial_id}` | One trial: its legs (each an ordinary benchmark), the verdict in speed, temperature and power, and whether the setting was put back. | `get_setting_trial` |
 | `POST` | `/api/trials/{trial_id}/cancel` | Stop a trial now and put the setting back as it was. | `cancel_setting_trial` |
-| `POST` | `/api/trials/{trial_id}/undo` | After a finished trial: put the setting back as it was (keeping it needs no call). | `undo_setting_trial` |
+| `POST` | `/api/trials/{trial_id}/keep` | After a completed trial: record, on the server, that the tried value stays. | `keep_setting_trial` |
+| `POST` | `/api/trials/{trial_id}/undo` | After a completed trial: put each node back as it was, where it still holds what the trial set. | `undo_setting_trial` |
 
 ### Fabric
 

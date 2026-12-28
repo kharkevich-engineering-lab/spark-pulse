@@ -173,7 +173,7 @@ MAY_USE_SUBPROCESS: dict[str, str] = {
         "benchmarking.py",
         "the llama-benchy load generator: a client of a deployment's own "
         "HTTP endpoint, run from this machine by design, never on a node",
-        "_run_llama_benchy",
+        "_run_tool",
     ),
     **_excuse(
         "discovery.py",

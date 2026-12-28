@@ -457,7 +457,7 @@ class TestPictures:
         _run_of(monkeypatch, serves="image", served_model="m")
         monkeypatch.setattr(
             benchmarking.subprocess,
-            "run",
+            "Popen",
             lambda *a, **k: pytest.fail("llama-benchy was started"),
         )
         record = benchmarking.create_benchmark("dep-1", params={"requests": 1})

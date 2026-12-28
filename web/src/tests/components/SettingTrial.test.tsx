@@ -3,7 +3,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import SettingTrial from "@/components/nodes/SettingTrial";
-import { cancelSettingTrial, fetchTrialRuns, fetchTrials, startSettingTrial, undoSettingTrial } from "@/lib/api";
+import { cancelSettingTrial, fetchTrialRuns, fetchTrials, keepSettingTrial, startSettingTrial, undoSettingTrial } from "@/lib/api";
 import type { SettingTrial as Trial } from "@/lib/types";
 
 vi.mock("@/lib/api", async (original) => ({
@@ -11,6 +11,7 @@ vi.mock("@/lib/api", async (original) => ({
   fetchTrialRuns: vi.fn(),
   fetchTrials: vi.fn(),
   startSettingTrial: vi.fn(),
+  keepSettingTrial: vi.fn(),
   cancelSettingTrial: vi.fn(),
   undoSettingTrial: vi.fn(),
 }));
@@ -31,7 +32,7 @@ const trial = (over: Partial<Trial> = {}): Trial => ({
   node_id: "n",
   deployment_id: "d1",
   recipe_name: "Qwen",
-  original: 0,
+  nodes: [{ node_id: "n", name: "spark-01", original: 0, applied: 2200 }],
   value: 2200,
   step: 4,
   plan: ["A", "B", "A", "B"],
@@ -46,12 +47,16 @@ const trial = (over: Partial<Trial> = {}): Trial => ({
   verdict: null,
   message: "",
   restored: true,
+  restore_owed: [],
+  notes: [],
+  kept: false,
+  undone: false,
   ...over,
 });
 
-const runs = (list = [{ deployment_id: "d1", name: "Qwen", recipe_id: "q" }]) =>
-  vi.mocked(fetchTrialRuns).mockResolvedValue({ runs: list, minutes: 12 });
-const seen = (...list: Trial[]) => vi.mocked(fetchTrials).mockResolvedValue({ trials: list, minutes: 12 });
+const run = (id = "d1", name = "Qwen", nodes = ["spark-01"], minutes = 12) => ({ deployment_id: id, name, recipe_id: "q", nodes, minutes });
+const runs = (list = [run()]) => vi.mocked(fetchTrialRuns).mockResolvedValue({ runs: list });
+const seen = (...list: Trial[]) => vi.mocked(fetchTrials).mockResolvedValue({ trials: list });
 
 function show(props: Partial<React.ComponentProps<typeof SettingTrial>> = {}) {
   return render(
@@ -64,6 +69,7 @@ function show(props: Partial<React.ComponentProps<typeof SettingTrial>> = {}) {
 describe("SettingTrial", () => {
   beforeEach(() => {
     vi.mocked(startSettingTrial).mockReset();
+    vi.mocked(keepSettingTrial).mockReset();
     vi.mocked(cancelSettingTrial).mockReset();
     vi.mocked(undoSettingTrial).mockReset();
   });
@@ -90,14 +96,14 @@ describe("SettingTrial", () => {
   });
 
   it("lets the person pick the run when several serve", async () => {
-    runs([
-      { deployment_id: "d1", name: "Qwen", recipe_id: "q" },
-      { deployment_id: "d2", name: "Gemma", recipe_id: "g" },
-    ]);
+    runs([run(), run("d2", "Gemma", ["spark-01", "spark-02"], 20)]);
     seen();
     vi.mocked(startSettingTrial).mockResolvedValue(trial({ status: "running" }));
     show();
     await userEvent.selectOptions(await screen.findByLabelText("Run to measure"), "d2");
+    // The estimate is the chosen run's own, and every node of it is named.
+    expect(screen.getByRole("button", { name: "Measure 2,200 MHz against now (about 20 min)" })).toBeInTheDocument();
+    expect(screen.getByText("Changes spark-01, spark-02, all of them.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /Measure 2,200 MHz/ }));
     expect(startSettingTrial).toHaveBeenCalledWith("n", "d2", 2200);
   });
@@ -134,7 +140,7 @@ describe("SettingTrial", () => {
     const changed = vi.fn();
     show({ onChanged: changed });
     const answer = await screen.findByTestId("setting-trial-answer");
-    expect(answer).toHaveTextContent("At 2,200 MHz: speed unchanged, \u221212.0 °C, \u221236.3% power.");
+    expect(answer).toHaveTextContent("At 2,200 MHz on spark-01: speed unchanged, \u221212.0 °C, \u221236.3% power.");
     expect(screen.getByRole("link", { name: "Compare the four" })).toHaveAttribute(
       "href",
       "/benchmarking/compare?ids=b0,b1,b2,b3&base=b0",
@@ -148,9 +154,13 @@ describe("SettingTrial", () => {
     runs();
     seen(trial({ verdict: { measurable: false, metrics: { speed: metric(30, 29.9, false) } } }));
     show();
-    expect(await screen.findByText("No measurable difference at 2,200 MHz.")).toBeInTheDocument();
+    expect(await screen.findByText("No measurable difference at 2,200 MHz on spark-01.")).toBeInTheDocument();
+    vi.mocked(keepSettingTrial).mockResolvedValue(trial({ kept: true }));
+    seen(trial({ kept: true }));
     await userEvent.click(screen.getByRole("button", { name: "Keep 2,200 MHz" }));
-    expect(screen.queryByTestId("setting-trial-answer")).toBeNull();
+    // Stored on the server, so another browser does not show it again.
+    expect(keepSettingTrial).toHaveBeenCalledWith("t1");
+    await waitFor(() => expect(screen.queryByTestId("setting-trial-answer")).toBeNull());
   });
 
   it("says a failed or interrupted trial put the setting back, or that it could not", async () => {
@@ -161,13 +171,20 @@ describe("SettingTrial", () => {
       "It failed. leg B failed: the engine refused. The setting was put back as it was.",
     );
     first.unmount();
-    seen(trial({ status: "interrupted", restored: false }));
+    seen(trial({ status: "interrupted", restored: false, restore_owed: ["n"] }));
     show();
     await waitFor(() =>
       expect(screen.getByTestId("setting-trial-answer")).toHaveTextContent(
-        "The control plane stopped while it measured. The setting could not be put back: check this node.",
+        "The control plane stopped while it measured. A node could not be put back yet; it is tried again until it is.",
       ),
     );
+  });
+
+  it("says what was left alone because somebody changed it", async () => {
+    runs();
+    seen(trial({ status: "cancelled", notes: ["spark-01 now holds 1800, not the 2200 this measurement set, so it was left as it is"] }));
+    show();
+    expect(await screen.findByTestId("setting-trial-answer")).toHaveTextContent("spark-01 now holds 1800");
   });
 
   it("shows what the page can say when a trial was undone, and an error from a call", async () => {

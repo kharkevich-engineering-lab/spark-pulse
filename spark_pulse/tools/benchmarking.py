@@ -2722,6 +2722,74 @@ def tool_status() -> dict[str, Any]:
     return {"available": True, "reason": "", "install": INSTALL_COMMAND}
 
 
+#: How often a running tool is checked for a request to stop it.
+CANCEL_POLL_SECONDS = 2.0
+
+
+class BenchmarkCancelled(RuntimeError):
+    """A benchmark was asked to stop and did."""
+
+
+def cancel_benchmark(benchmark_id: str) -> bool:
+    """Ask a running benchmark to stop; ``True`` when there was one to ask.
+
+    The request is a field on the stored record, so it reaches a benchmark
+    another replica is running: that process reads it between polls and ends
+    the tool.
+    """
+    with _transaction():
+        record = _get_row(benchmark_id)
+        if record is None or record.get("status") not in ACTIVE_STATUSES:
+            return False
+        record["cancel_requested"] = True
+        _upsert_row(record)
+        _cache_put(record)
+    return True
+
+
+def _cancel_requested(benchmark_id: str) -> bool:
+    if not benchmark_id:
+        return False
+    try:
+        with _transaction():
+            record = _get_row(benchmark_id)
+    except Exception:  # noqa: BLE001 - an unreadable record is not a request
+        return False
+    return bool(record and record.get("cancel_requested"))
+
+
+def _run_tool(
+    cmd: list[str], timeout: int, benchmark_id: str
+) -> subprocess.CompletedProcess:
+    """Run the benchmark tool to its end, to ``timeout``, or until asked to stop.
+
+    ``subprocess.TimeoutExpired`` when it ran too long; ``BenchmarkCancelled``
+    after it was ended on request.
+    """
+    started = time.monotonic()
+    process = subprocess.Popen(  # noqa: S603 - a fixed argv of our own
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    while True:
+        try:
+            out, err = process.communicate(timeout=CANCEL_POLL_SECONDS)
+            return subprocess.CompletedProcess(cmd, process.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            pass
+        if time.monotonic() - started > timeout:
+            process.kill()
+            process.communicate()
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        if _cancel_requested(benchmark_id):
+            process.terminate()
+            try:
+                process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+            raise BenchmarkCancelled("the benchmark was cancelled")
+
+
 def _run_llama_benchy(record: dict, params: dict) -> dict:
     """Run llama-benchy against the deployment the record names, and summarise.
 
@@ -2770,12 +2838,10 @@ def _run_llama_benchy(record: dict, params: dict) -> dict:
                 progress_path,
                 _planned_requests(run_params),
             ):
-                done = subprocess.run(
+                done = _run_tool(
                     cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=int(params.get("timeout", BENCHY_DEFAULTS["timeout"])),
-                    check=False,
+                    int(params.get("timeout", BENCHY_DEFAULTS["timeout"])),
+                    str(record.get("benchmark_id") or ""),
                 )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(
