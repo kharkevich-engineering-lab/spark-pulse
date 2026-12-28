@@ -271,7 +271,9 @@ def _until_done(trial_id, timeout=10.0):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         record = trials.get_trial(trial_id)
-        if record["status"] != trials.RUNNING:
+        # Ended, and the settling the ending started is on the record: the
+        # record reads as ended a moment before that is written.
+        if record["status"] != trials.RUNNING and not record["restore_owed"]:
             return record
         time.sleep(0.05)
     raise AssertionError("the trial did not finish")

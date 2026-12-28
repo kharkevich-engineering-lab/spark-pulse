@@ -57,11 +57,15 @@ export default function SettingTrial({
   }, [load]);
 
   const running = trial?.status === "running";
+  // An ended trial reads as ended a moment before the settling it started is on
+  // its record: keep reading until nothing is owed, so the page never keeps a
+  // stale "not put back yet".
+  const polling = running || (trial?.restore_owed.length ?? 0) > 0;
   useEffect(() => {
-    if (!running) return;
+    if (!polling) return;
     const timer = setInterval(() => void load(), POLL_MS);
     return () => clearInterval(timer);
-  }, [running, load]);
+  }, [polling, load]);
 
   // The setting the trial changed: the card above reads it again once it ends.
   const status = trial?.status;
