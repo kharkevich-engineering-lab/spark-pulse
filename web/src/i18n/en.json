@@ -421,6 +421,14 @@
     "compactionStallMs": "Compaction (ms/min)",
     "stallsUnavailable": "Stall times unavailable: {reason}",
     "compactionUnavailable": "Compaction time is not measured: {reason}",
+    "guardWatching": "Memory guard: watching this node.",
+    "guardUnlocked": "Memory guard: watching, but its own memory is not locked, so it may be slow when memory is gone.",
+    "guardAgentOld": "Memory guard is not watching: this node's agent is too old to have it. Update the agent.",
+    "guardStalled": "Memory guard has stopped running: {reason}",
+    "guardLastKnown": "{text} Last known {minutes} min ago; the node cannot be asked now.",
+    "guardWarning": "Memory is short on this node now.",
+    "guardOff": "Memory guard is off on this node.",
+    "guardUnsupported": "Memory guard cannot watch this node: {reason}",
     "stallsDegraded": "Stall probe degraded: {reason}",
     "reasons": {
       "unreachable": "The node could not be asked.",
@@ -430,7 +438,10 @@
       "no_data": "The node answered with no pressure data."
     },
     "about": "About these figures",
-    "volatileCaption": "Read from the node's /proc and held in the control plane's memory only. Restarting Spark Pulse loses this window."
+    "volatileCaption": "Read from the node's /proc and held in the control plane's memory only. Restarting Spark Pulse loses this window.",
+    "guardNotRunning": "Memory guard is not running: {reason}",
+    "guardMore": "{count} more since, the last at {time}.",
+    "guardDropped": "The guard dropped {count} records because its writer could not keep up."
   },
   "nodeEvents": {
     "heading": "Events",
@@ -443,7 +454,9 @@
     "kindLabel": {
       "oomKill": "OOM kill",
       "reclaimStall": "Reclaim stall",
-      "rdmaRegistration": "RDMA registration failed"
+      "rdmaRegistration": "RDMA registration failed",
+      "guardWarn": "Memory running out",
+      "guardClear": "Memory recovered"
     },
     "where": "Container",
     "detail": "Detail",
@@ -458,7 +471,8 @@
     "noMatch": "No stored event matches.",
     "storeFailed": "The node answered but its events could not be stored. They are asked for again on the next poll.",
     "notRead": "This node's events have not been read yet.",
-    "agentOld": "This node's agent is too old to report host events; update it."
+    "agentOld": "This node's agent is too old to report host events; update it.",
+    "afterRestart": "reported after the agent restarted"
   },
   "customFiles": {
     "files": "Files",
@@ -1782,6 +1796,7 @@
     "freeOf": "free of {total}",
     "memSystem": "System and other processes",
     "memOther": "GPU processes not started by Spark Pulse",
+    "memoryRunningOut": "Memory is running out",
     "memoryUnknown": "Memory not reported",
     "agentOutdated": "Agent outdated",
     "gpu": "GPU",
@@ -2313,6 +2328,10 @@
         "name": "Health check interval",
         "help": "How often each node's light checks are read. 0 turns it off; otherwise a minute to a day. It repairs nothing."
       },
+      "memory_guard": {
+        "name": "Memory guard",
+        "help": "Each node's agent watches its memory and says so when the node is about to run out, before it freezes. It stops nothing."
+      },
       "registry_host": {
         "name": "Image registry",
         "help": "Where engine images are kept so nodes do not each pull from the internet. Off means every node pulls from upstream."
@@ -2367,6 +2386,10 @@
       }
     },
     "options": {
+      "memory_guard": {
+        "warn": "Warn",
+        "off": "Off"
+      },
       "mod_policy": {
         "allow": "Allow",
         "warn": "Warn, and still run it",

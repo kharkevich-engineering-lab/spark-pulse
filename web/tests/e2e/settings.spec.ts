@@ -61,6 +61,11 @@ test("shows the configuration the backend is running with", async ({ page, reque
   await expect(page.getByText("Mods that fetch from the network", { exact: true })).toBeVisible();
   await page.getByRole("searchbox", { name: "Search settings" }).fill("");
 
+  // The memory guard is on, warning, until it is turned off; each node's
+  // agent keeps the mode, so the setting is what the page reads back.
+  await page.getByRole("tab", { name: "Nodes", exact: true }).click();
+  await expect(page.getByLabel("Memory guard")).toHaveValue("warn");
+
   // Where engines, models, recipes and mods come from is each page's own
   // Sources section, and the old Library address lands on the engines'.
   await expect(page.getByRole("tab", { name: "Library", exact: true })).toHaveCount(0);

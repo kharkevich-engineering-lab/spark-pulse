@@ -1524,7 +1524,7 @@ def test_a_sensor_that_is_down_reports_no_events_and_says_why():
     }
     status = sampler.status("n1")
     assert status["reachable"] is True
-    assert status["sources"] == [
+    assert [x for x in status["sources"] if x["source"] == "sensor"] == [
         {
             "source": "sensor",
             "available": False,
@@ -1691,7 +1691,7 @@ def test_the_route_says_whether_the_sensor_is_watching(client):
     node_events.get_sampler().poll_once()
     shown = client.get(f"/api/nodes/{node['id']}/events?kind=gpu.xid").json()
     assert shown["events"][0]["detail"]["xid"] == "31"
-    assert shown["sources"] == [{"source": "sensor", "available": True, "reason": None}]
+    assert {"source": "sensor", "available": True, "reason": None} in shown["sources"]
     service.set_sensor_down("the GPU sensor hung (no answer in 8s); it was killed")
     try:
         node_events.get_sampler().poll_once()
@@ -1700,3 +1700,36 @@ def test_the_route_says_whether_the_sensor_is_watching(client):
         service.set_sensor_down(None)
     assert down["sources"][0]["available"] is False
     assert "hung" in down["sources"][0]["reason"]
+
+
+def test_the_memory_guards_warning_is_a_node_event_with_its_numbers():
+    service, sampler = _service(), node_events.EventSampler()
+    service.emit_guard_event(
+        "mem.guard_warn",
+        avail_bytes=2_147_483_648,
+        psi_full_avg10="31.20",
+        swapin_per_s=4200,
+    )
+    assert _poll(sampler, service) == 1
+    event = node_events.history("n1")["events"][0]
+    assert event["kind"] == "mem.guard_warn"
+    assert event["detail"]["psi_full_avg10"] == "31.20"
+    # It belongs to no run: the node was short, whoever was on it.
+    assert not event["run_id"]
+    # And it is a source that can say it is watching.
+    sources = {x["source"]: x for x in sampler.status("n1")["sources"]}
+    assert sources["guard"]["available"] is True
+
+
+def test_a_guard_that_is_off_is_not_watching_and_says_so():
+    from spark_pulse.mock import docker as mock_docker
+
+    service, sampler = _service(), node_events.EventSampler()
+    mock_docker._GUARD_MODES[service.address] = "off"
+    try:
+        _poll(sampler, service)
+        shown = sampler.source("n1", "guard")
+    finally:
+        mock_docker._GUARD_MODES.pop(service.address, None)
+    assert shown["available"] is False
+    assert "off" in shown["reason"]

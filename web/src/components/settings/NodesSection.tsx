@@ -129,7 +129,7 @@ export default function NodesSection() {
   const open = useVisibleRows("nodes", false);
   const has = (id: string) => open.some((r) => r.id === id);
   const advanced = rowsOf("nodes", true).filter((r) => rowMatches(r, query, t));
-  const main = has("agent_auto_update") || has("sweep") || has("registry_host") || advanced.length > 0;
+  const main = has("agent_auto_update") || has("sweep") || has("memory_guard") || has("registry_host") || advanced.length > 0;
 
   return (
     <>
@@ -137,6 +137,7 @@ export default function NodesSection() {
         <SettingsSection first title={t("settingsForm.cards.nodes")} hint={t("settingsForm.nodesHint")}>
           {has("agent_auto_update") && <ModelRow id="agent_auto_update" />}
           {has("sweep") && <ModelRow id="sweep" />}
+          {has("memory_guard") && <ModelRow id="memory_guard" />}
           {has("registry_host") && <RegistryHostRow />}
           {advanced.length > 0 && (
             <AdvancedFold section="nodes">

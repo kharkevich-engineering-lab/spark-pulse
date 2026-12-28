@@ -29,6 +29,7 @@ from fastapi import APIRouter, HTTPException
 from spark_pulse import cluster, tools
 from spark_pulse.agent.node_tuning import TUNING_IDS
 from spark_pulse.config import (
+    MEMORY_GUARD_MODES,
     STALL_EVENT_MS_MAX,
     STALL_EVENT_MS_MIN,
     SWEEP_INTERVAL_MAX,
@@ -164,6 +165,7 @@ _ALLOWED_MEMORY_KEYS = frozenset(
         "lazy_nccl_communicators",
         "node_tuning",
         "stall_event_ms",
+        "guard",
     }
 )
 
@@ -444,6 +446,7 @@ def _editable(src: Any) -> dict:
             "lazy_nccl_communicators": src.memory_lazy_nccl_communicators,
             "node_tuning": src.memory_node_tuning,
             "stall_event_ms": src.memory_stall_event_ms,
+            "guard": src.memory_guard,
         },
         "doctor": {
             "sweep_interval_seconds": src.doctor_sweep_interval_seconds,
@@ -634,10 +637,17 @@ def update_settings(req: dict):
                     detail="memory.stall_event_ms must be whole milliseconds "
                     f"from {STALL_EVENT_MS_MIN} to {STALL_EVENT_MS_MAX}",
                 )
+        if "guard" in block and block["guard"] not in MEMORY_GUARD_MODES:
+            raise HTTPException(
+                status_code=400,
+                detail="memory.guard must be one of "
+                f"{', '.join(MEMORY_GUARD_MODES)}",
+            )
         wrong = sorted(
             k
             for k, v in block.items()
-            if k not in ("node_tuning", "launch_wait_seconds", "stall_event_ms")
+            if k
+            not in ("node_tuning", "launch_wait_seconds", "stall_event_ms", "guard")
             and not isinstance(v, bool)
         )
         if wrong:

@@ -37,6 +37,10 @@ from spark_pulse.tools.docker import (
 #: When this process started, so simulated counters have somewhere to count from.
 _SIMULATION_STARTED = time.time()
 
+#: The memory guard's mode on each simulated node, as the agent keeps it on its
+#: own disk: it survives the control plane asking again without a mode.
+_GUARD_MODES: dict[str, str] = {}
+
 
 #: ``NodeProfile`` attribute -> ``GpuStat`` field, for what the NVML sensor
 #: alone reads (#304).
@@ -758,6 +762,8 @@ class MockDockerService(DockerService):
             self._simulated_stalls(stats, profile)
         if "fabric" in include:
             self._simulated_fabric(stats, profile)
+        if "memory_guard" in include:
+            stats.memory_guard.CopyFrom(self._guard_fact(profile))
         return stats
 
     def _simulated_fabric(self, stats: Any, profile: Any) -> None:
@@ -836,6 +842,8 @@ class MockDockerService(DockerService):
             )
         if "proc_pressure" in include:
             stats.unavailable.append("pressure: macOS publishes no PSI")
+        if "memory_guard" in include:
+            stats.memory_guard.CopyFrom(self._guard_fact(profile))
         return stats
 
     def _simulated_stalls(self, stats: Any, profile: Any) -> None:
@@ -1135,6 +1143,47 @@ class MockDockerService(DockerService):
         event.detail["reason"] = reason
         return event
 
+    def _guard_fact(self, profile: Any) -> Any:
+        """What this node's guard says, as the real agent says it: a Mac keeps
+        its mode like any node and reports that it cannot watch."""
+        from spark_pulse.agent import agent_pb2 as pb
+
+        mode = _GUARD_MODES.get(self.address, "warn")
+        if profile.mac is not None:
+            return pb.MemoryGuard(
+                mode=mode,
+                state="unsupported",
+                reason="memory pressure is not read on this platform",
+            )
+        return pb.MemoryGuard(
+            mode=mode, state="off" if mode == "off" else "watching", locked=True
+        )
+
+    def set_memory_guard(self, mode: str) -> Any:
+        """Keep the guard's mode on this simulated node, as the agent does,
+        refusing a mode it has not got."""
+        from spark_pulse.mock import profiles
+
+        if mode not in ("off", "warn"):
+            raise RuntimeError(f"this agent has no guard mode called '{mode}'")
+        _GUARD_MODES[self.address] = mode
+        return self._guard_fact(profiles.profile_for(self.address))
+
+    def emit_guard_event(self, kind: str = "mem.guard_warn", **detail: str) -> None:
+        """What the memory guard of this simulated node says: an event of the
+        agent's own source, with the numbers it carries on a real node."""
+        from spark_pulse.agent import helper_pb2
+
+        event = helper_pb2.HostEvent(
+            kind=kind,
+            source="guard",
+            severity=0 if kind == "mem.guard_clear" else 2,
+            time_unix_ms=int(time.time() * 1000),
+        )
+        for key, value in detail.items():
+            event.detail[key] = str(value)
+        self._push_host_event(event, "guard", 0, 0)
+
     def get_host_events(
         self, after_seq: int = 0, max_events: int = 0, boot_epoch: int = 0
     ) -> Any:
@@ -1163,6 +1212,16 @@ class MockDockerService(DockerService):
                 pb.HostEventSource.NOT_WATCHING if down else pb.HostEventSource.WATCHING
             ),
             reason=down,
+        )
+        mode = _GUARD_MODES.get(self.address, "warn")
+        answer.sources.add(
+            source="guard",
+            state=(
+                pb.HostEventSource.NOT_WATCHING
+                if mode == "off"
+                else pb.HostEventSource.WATCHING
+            ),
+            reason="the memory guard is off on this node" if mode == "off" else "",
         )
         for seq, event, source, source_epoch, source_seq in picked:
             answer.events.add(

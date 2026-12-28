@@ -265,6 +265,8 @@ message Command {
     ListNative list_native = 52;
     FetchArtifact fetch_artifact = 53;
     GetArtifact get_artifact = 54;
+    // Numbered clear of the fields a parallel change may add.
+    SetMemoryGuard set_memory_guard = 64;
   }
   // 33 was RunHostProbe, a shell line the control plane chose and the agent ran
   // under /bin/sh. Removed (#366): nothing sends a node a command to run.
@@ -310,6 +312,7 @@ message CommandResult {
     SnapshotServed snapshot_served = 32;
     SnapshotPruning snapshot_pruning = 33;
     ArtifactRef artifact = 34;
+    MemoryGuard memory_guard = 44;
   }
   reserved 20;
   reserved "host_probe";
@@ -987,6 +990,50 @@ message NodeStats {
   // and from an agent older than the fields. Read with `gpus`.
   optional double hottest_sensor_celsius = 21;
   string hottest_sensor_name = 22;
+  // What the memory guard is doing on this node. Always present from an agent
+  // that has the guard; absent from one that does not, which is unknown and
+  // never "off". Numbered clear of the fields a parallel change may add.
+  MemoryGuard memory_guard = 28;
+}
+
+// Set the memory guard's mode. The agent keeps it in a file of its own, so a
+// node whose control plane is gone keeps it, and answers with what the guard
+// is doing now. The control plane sends it on connect and when the setting
+// changes; the agent writes the file only when the mode differs.
+message SetMemoryGuard {
+  // `off` or `warn`. Anything else is refused and the answer says so.
+  string mode = 1;
+}
+
+// The memory guard (#warn-before-freeze): a thread of the agent that watches
+// MemAvailable, PSI and swap-in and says so before a unified-memory node
+// freezes. It needs nothing from the control plane.
+message MemoryGuard {
+  // `off`, `warn` or `stop`: what it was told to do.
+  string mode = 1;
+  // `watching`, `warning` (a warn is open now), `off`, `starting`, `stalled`
+  // (the guard's thread has not ticked lately, or its writer has not, so that
+  // events cannot be delivered), `not_running` (this agent started no guard) or
+  // `unsupported` (this node has
+  // no PSI, is a Mac, a file it reads stopped answering, or it could not
+  // start), with the reason in `reason`. A state is never read as watching
+  // unless it says so.
+  string state = 2;
+  string reason = 3;
+  // Whether the guard's own memory is locked, so that it still runs when the
+  // node has none left. False is a guard that may be slow at the worst moment.
+  bool locked = 4;
+  // Warns since the last one that was sent as an event (the rest of a half
+  // hour's are counted, not sent), and the wall time of the last warn of any
+  // kind, in milliseconds; 0 when there has been none.
+  uint32 more_warns = 5;
+  int64 last_warn_unix_ms = 6;
+  // What the guard had to drop because a ring was full: samples for the
+  // record, verdicts, events for the control plane. A count that grows is a
+  // writer that cannot keep up, and is said.
+  uint64 dropped_samples = 7;
+  uint64 dropped_verdicts = 8;
+  uint64 dropped_events = 9;
 }
 
 message FabricStats {

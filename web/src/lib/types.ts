@@ -277,6 +277,25 @@ export interface NodeSignalSample {
 }
 
 /** A node's memory-pressure window, in the engine metrics' triple shape. */
+/** What a node's memory guard said, and how long ago. */
+export interface MemoryGuardState {
+  /** `null` from an agent too old to have a guard. */
+  mode: "off" | "warn" | "stop" | null;
+  state: "starting" | "watching" | "warning" | "off" | "stalled" | "unsupported" | "not_running" | "agent_old";
+  reason: string | null;
+  /** Whether the guard's own memory is locked so it still runs when memory is gone. */
+  locked: boolean;
+  /** Warns counted since the last one that was an event, and when the last of any kind was (ms). */
+  more_warns?: number;
+  last_warn_ms?: number | null;
+  /** What the guard had to drop because a ring was full. */
+  dropped?: { samples: number; verdicts: number; events: number };
+  /** Seconds since the node said it. */
+  age_seconds: number;
+  /** The node cannot be asked now: this is the last thing it said. */
+  last_known: boolean;
+}
+
 export interface NodeSignalsWindow {
   node_id: string;
   available: boolean;
@@ -297,6 +316,8 @@ export interface NodeSignalsWindow {
     /** Set when the probe is attached but struggling. */
     degraded?: string | null;
   };
+  /** The node's memory guard; `null` for a node not asked yet. */
+  memory_guard?: MemoryGuardState | null;
   series: NodeSignalSample[];
 }
 
@@ -528,6 +549,8 @@ export interface NodeStats {
   mac_pressure?: MacPressure | null;
   /** A Mac only: it reports no temperature. */
   thermal_state?: ThermalState | null;
+  /** What the node's memory guard last said; `null` for a node not asked yet. */
+  memory_guard?: MemoryGuardState | null;
 }
 
 export type ThermalState = "nominal" | "fair" | "serious" | "critical";
@@ -726,6 +749,8 @@ export interface MemorySettings {
   launch_wait_seconds?: number;
   /** A single reclaim or compaction stall at least this long (ms) becomes a node event. */
   stall_event_ms?: number;
+  /** What each node's memory guard does when memory runs short: `warn` or `off`. */
+  guard?: "off" | "warn";
   /** Which node clean-ups the doctor checks. Checking changes nothing. */
   node_tuning?: NodeTuningId[];
 }

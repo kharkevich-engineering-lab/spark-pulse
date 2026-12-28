@@ -453,7 +453,8 @@ class NodeOperations:
         alone makes the agent start no process. ``stalls`` asks the helper's
         eBPF probe for the last minute of reclaim and compaction stalls (#256);
         ``stall_event_ms`` is the length of a single stall that becomes a node
-        event (0 keeps the helper's own).
+        event (0 keeps the helper's own). ``memory_guard`` asks what the node's
+        memory guard is doing.
 
         The live half of ``get_facts``. Every node answers the same question,
         including the one this process runs on — the monitoring page asks all
@@ -811,6 +812,16 @@ class NodeOperations:
             )
         )
         return await self._call(command, "memory_compaction")
+
+    async def set_memory_guard(self, mode: str) -> pb.MemoryGuard:
+        """Set the node's memory guard to ``off`` or ``warn``.
+
+        The agent keeps the mode in a file of its own and writes it only when it
+        differs, so asking for what it already has is free. An agent older than
+        the guard refuses the command, which the caller reads as "no guard".
+        """
+        command = self.hub.new_command(set_memory_guard=pb.SetMemoryGuard(mode=mode))
+        return await self._call(command, "memory_guard")
 
     # ── Reachability ─────────────────────────────────────────────────────
 

@@ -29,6 +29,7 @@ pub mod download;
 pub mod fabric;
 pub mod gpu_sensor;
 mod gpu_settle;
+pub mod guard;
 pub mod helper;
 pub mod host_events;
 pub mod images;
@@ -959,6 +960,10 @@ impl Executor {
                         let stats = blocking!(stats::collect_with_stalls(&req, &paths));
                         return ok!(Outcome::Stats(stats));
                     }
+                    Op::SetMemoryGuard(req) => {
+                        let fact = attempt!(blocking!(set_memory_guard(&req.mode)));
+                        return ok!(Outcome::MemoryGuard(fact));
+                    }
                     Op::DownloadSnapshot(req) => {
                         let done = attempt!(self.download_snapshot(req, context).await);
                         return ok!(Outcome::SnapshotTransfer(done));
@@ -1130,6 +1135,10 @@ impl Executor {
             Op::CleanCache(req) => {
                 let cleaned = blocking!(cache::clean(&req));
                 ok!(Outcome::CacheClean(cleaned))
+            }
+            Op::SetMemoryGuard(req) => {
+                let fact = attempt!(blocking!(set_memory_guard(&req.mode)));
+                ok!(Outcome::MemoryGuard(fact))
             }
             Op::GetHostEvents(req) => {
                 let hub = self.host_events.clone();
@@ -1336,6 +1345,16 @@ pub const UNSUPPORTED: &str = "Unsupported";
 
 fn not_on_a_mac(what: &str) -> String {
     format!("{what} needs Linux; this node runs macOS")
+}
+
+/// Take `mode` as the memory guard's, and say what the guard is doing.
+fn set_memory_guard(mode: &str) -> DockerResult<crate::proto::MemoryGuard> {
+    let guard = guard::global()
+        .ok_or_else(|| OpError::new("RuntimeError", "this agent's memory guard is not running"))?;
+    guard
+        .set_mode(mode)
+        .map_err(|why| OpError::new("RuntimeError", why))?;
+    Ok(guard.fact(None))
 }
 
 /// What `op` does that only Linux has. Pure.
