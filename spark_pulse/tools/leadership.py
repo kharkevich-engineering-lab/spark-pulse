@@ -84,6 +84,8 @@ from spark_pulse.agent.leadership import (
 )
 from spark_pulse.db import Base
 
+from spark_pulse.tools.redaction import failure_line
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -695,7 +697,7 @@ class Leadership:
             if generation == self._gain_generation:
                 self._holds = False
                 self._ready = False
-                self._prepare_error = str(exc) or type(exc).__name__
+                self._prepare_error = failure_line(exc)
                 self._retry_at = self._clock() + GAIN_RETRY_SECONDS
                 failed = True
             else:

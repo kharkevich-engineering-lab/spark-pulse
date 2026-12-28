@@ -23,6 +23,7 @@ Every payload carries a ``source`` label so the UI can tell them apart.
 
 from __future__ import annotations
 
+import os
 import logging
 from pathlib import Path
 from typing import Any
@@ -445,15 +446,15 @@ def resolve_recipe(recipe_id: str) -> dict[str, Any] | None:
     candidates: list[tuple[str, Path]] = []
     if recipe_id.startswith(f"{BUNDLED_SOURCE_PREFIX}/"):
         rel = recipe_id[len(BUNDLED_SOURCE_PREFIX) + 1 :]
-        base = bundled_recipes_dir()
+        base = os.path.normpath(str(bundled_recipes_dir()))
         for suffix in (".yaml", ".yml"):
-            path = base / f"{rel}{suffix}"
+            full = os.path.normpath(os.path.join(base, f"{rel}{suffix}"))
             # An id names a recipe in the bundled set; one whose path leaves
             # that directory (``bundled/../x``) names nothing.
-            if not path.resolve().is_relative_to(base.resolve()):
+            if not full.startswith(base.rstrip(os.sep) + os.sep):
                 break
-            if path.is_file():
-                candidates.append((recipe_id, path))
+            if os.path.isfile(full):
+                candidates.append((recipe_id, Path(full)))
                 break
     else:
         for prefix, directory in _managed_recipe_dirs():

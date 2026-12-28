@@ -43,6 +43,8 @@ from spark_pulse.config import config
 from spark_pulse.tools import memory_shape
 from spark_pulse.tools.labels import DEPLOYMENT_LABEL, is_infrastructure
 
+from spark_pulse.tools.redaction import failure_line
+
 logger = logging.getLogger(__name__)
 
 #: Bytes in a megabyte, as `free -m` and the page both mean it.
@@ -669,7 +671,7 @@ def terminate(
     try:
         service = resolve(node)
     except Exception as exc:  # noqa: BLE001 — a node with no agent
-        return {"killed": False, "pid": pid, "error": str(exc)[:500]}
+        return {"killed": False, "pid": pid, "error": failure_line(exc, 500)}
 
     # Only a process the node lists on its GPU: the caller's number alone could
     # name anything the operator runs there.

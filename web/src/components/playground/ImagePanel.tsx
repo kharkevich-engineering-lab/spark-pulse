@@ -2,6 +2,7 @@ import { useState } from "react";
 import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
 import { Download } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { imageDataUrl } from "@/lib/safeUrl";
 import { Button, ErrorLine, Field, Input, Textarea } from "@/ui";
 import { blobOf, makeImage, saveBlob, type ImageAnswer, type PlaygroundRun, duration } from "@/lib/playground";
 
@@ -40,7 +41,7 @@ export default function ImagePanel({ run }: { run: PlaygroundRun }) {
     }
   };
 
-  const src = answer?.decodable ? `data:${answer.mime};base64,${answer.image_base64}` : null;
+  const src = answer?.decodable ? imageDataUrl(answer.mime, answer.image_base64) : null;
   return (
     <div className="space-y-4" data-testid="image-panel">
       <Field label={t("playground.image.prompt")}>

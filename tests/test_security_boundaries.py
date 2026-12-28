@@ -257,6 +257,26 @@ def test_a_nested_route_is_the_spa_and_a_missing_asset_is_a_404(
     assert client.get("/assets/index-gone.js").status_code == 404
 
 
+def test_a_build_asset_name_cannot_ask_about_files_outside_the_build(
+    client, monkeypatch, tmp_path
+):
+    """A name that climbs out of the UI directory is a missing asset like any
+    other: it is answered the same whether or not a file is there."""
+    ui = tmp_path / "ui"
+    (ui / "assets").mkdir(parents=True)
+    index = ui / "index.html"
+    index.write_text("<!doctype html><title>Spark Pulse</title>")
+    (tmp_path / "outside.txt").write_text("not part of the build")
+    monkeypatch.setattr(app_module, "_UI_DIR", ui)
+    monkeypatch.setattr(app_module, "_INDEX_FILE", index)
+
+    there = client.get("/assets/%2e%2e/%2e%2e/outside.txt")
+    gone = client.get("/assets/%2e%2e/%2e%2e/nothing-here.txt")
+
+    assert there.status_code == gone.status_code == 404
+    assert there.json() == {"detail": "Not Found: /assets/../../outside.txt"}
+
+
 # ── The MCP endpoint's own credential ───────────────────────────────────────
 
 

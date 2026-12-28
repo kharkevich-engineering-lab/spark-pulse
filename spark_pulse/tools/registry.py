@@ -1249,6 +1249,19 @@ def _copy_with_skopeo(
         raise SeedError(f"skopeo copy of {ref} failed: {result.message}")
 
 
+#: An image reference as the tools below take it: it starts with a letter or a
+#: digit, so no reference reads as an option, and holds only what a registry
+#: host, repository, tag and digest are made of.
+_IMAGE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]*")
+
+
+def check_image_ref(ref: str) -> str:
+    """``ref`` when it has the form of an image reference, else ``ValueError``."""
+    if not _IMAGE_REF.fullmatch(ref):
+        raise ValueError(f"{ref!r} is not an image reference")
+    return ref
+
+
 def _copy_with_docker(
     ref: str,
     destination: str,
@@ -1304,6 +1317,7 @@ def seed(
     ref = (ref or "").strip()
     if not ref:
         raise ValueError("ref is required")
+    ref = check_image_ref(ref)
     settings = settings or load_settings()
     reason = unavailable_reason() if runner is None else ""
     if reason:

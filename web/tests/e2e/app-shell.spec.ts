@@ -6,6 +6,7 @@
  */
 
 import { expect, test } from "@playwright/test";
+import { escapeRegExp } from "../../src/lib/utils";
 import {
   NAV_GROUPS,
   expectNoCrash,
@@ -45,7 +46,7 @@ test("every group navigates to its page", async ({ page }) => {
   for (const group of NAV_GROUPS) {
     const nav = await openNav(page);
     await nav.getByRole("link", { name: group.label }).click();
-    await expect(page).toHaveURL(new RegExp(`${group.href.replace(/\//g, "\\/")}$`));
+    await expect(page).toHaveURL(new RegExp(`${escapeRegExp(group.href)}$`));
     await expect(page.getByRole("heading", { level: 1, name: group.heading, exact: true })).toBeVisible();
     await expectNoCrash(page);
   }

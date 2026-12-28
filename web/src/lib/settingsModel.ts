@@ -16,6 +16,7 @@
  */
 
 import type { Settings } from "@/lib/types";
+import { escapeRegExp } from "@/lib/utils";
 
 /** The five sections, in the order an operator meets them. */
 export const SECTIONS = ["general", "runs", "nodes", "access", "about"] as const;
@@ -346,7 +347,7 @@ export function rowRefused(message: string): RowDef | null {
   for (const row of ROWS) {
     for (const path of row.paths) {
       const name = dotted(path);
-      if (name.length > longest && new RegExp(`(^|[^\\w.])${name.replace(/\./g, "\\.")}([^\\w]|$)`).test(message)) {
+      if (name.length > longest && new RegExp(`(^|[^\\w.])${escapeRegExp(name)}([^\\w]|$)`).test(message)) {
         found = row;
         longest = name.length;
       }

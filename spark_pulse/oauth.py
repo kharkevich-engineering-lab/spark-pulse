@@ -57,6 +57,8 @@ from spark_pulse import mcp_auth, oauth_store, sessions, signin_policy
 from spark_pulse.rate_limit import SlidingWindow
 from spark_pulse.config import config
 
+from spark_pulse.tools.redaction import failure_line
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["oauth"])
@@ -519,7 +521,7 @@ async def authorize(request: Request):
     try:
         client = await resolve_client(client_id)
     except (ValueError, httpx.HTTPError) as exc:
-        return _error_page(f"This client cannot be identified: {exc}")
+        return _error_page(f"This client cannot be identified: {failure_line(exc)}")
     # Until the redirect URI is known to be the client's, an error goes to the
     # page, never to the URI: redirecting to an unchecked target is how an
     # authorization server becomes an open redirector.

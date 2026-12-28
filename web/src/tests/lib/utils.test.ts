@@ -2,7 +2,7 @@
  *  the unit are the behaviour, not an implementation detail. */
 
 import { describe, it, expect } from "vitest";
-import { cn, formatDuration, formatSize } from "@/lib/utils";
+import { cn, escapeRegExp, formatDuration, formatSize } from "@/lib/utils";
 
 describe("cn", () => {
   it("joins the classes that apply and drops the ones that do not", () => {
@@ -49,5 +49,13 @@ describe("formatDuration", () => {
   it("splits into hours and minutes above that, dropping the seconds", () => {
     expect(formatDuration(3600)).toBe("1h 0m");
     expect(formatDuration(7_265)).toBe("2h 1m");
+  });
+});
+
+describe("escapeRegExp", () => {
+  it("matches the text and nothing else", () => {
+    const text = "a.b*c+d?e^f$g{h}i(j)k|l[m]n\\o/p";
+    expect(new RegExp(`^${escapeRegExp(text)}$`).test(text)).toBe(true);
+    expect(new RegExp(escapeRegExp("1.2")).test("1x2")).toBe(false);
   });
 });
