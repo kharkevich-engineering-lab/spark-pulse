@@ -735,6 +735,8 @@ SECRETS = [
     "ghp_abcdefghijklmnopqrstuv",
     "[SQL: INSERT INTO t (a) VALUES (?)]\n[parameters: ('hunter2value', 7)]",
     "--api-key hunter2value",
+    "redis://:pw123word@host/0",
+    "postgresql://u:p@ssword9@host/db",
     "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF123456",
 ]
 LEAKS = (
@@ -746,6 +748,8 @@ LEAKS = (
     "sk-abcdefghijklmnopqrstuvwx",
     "ghp_abcdefghijklmnopqrstuv",
     "eyJhbGciOiJIUzI1NiJ9",
+    "pw123word",
+    "ssword9",
 )
 
 
@@ -811,3 +815,104 @@ def test_the_database_error_does_not_carry_the_bound_values():
             )
     assert "hunter2value" not in str(caught.value)
     engine.dispose()
+
+
+def test_the_url_password_is_everything_up_to_the_last_at():
+    from spark_pulse.tools.redaction import redact_text
+
+    assert redact_text("redis://:pw123@host/0") == "redis://:[REDACTED]@host/0"
+    assert (
+        redact_text("postgresql://u:p@ss@host/db")
+        == "postgresql://u:[REDACTED]@host/db"
+    )
+    # A name with no password, and an @ after the path, are not credentials.
+    assert redact_text("ssh://git@host/repo") == "ssh://git@host/repo"
+    assert redact_text("https://host/a?mail=x@y.z") == "https://host/a?mail=x@y.z"
+
+
+def test_token_is_a_word_of_its_own_not_a_prefix():
+    from spark_pulse.tools.redaction import redact_text
+
+    for kept in (
+        "max_tokens=4096",
+        "prompt_tokens: 812",
+        "tokenizer: /models/x",
+        "completion_tokens=12 tokens=3",
+        "tokenizer=/m/x",
+        "secrets: 3",
+    ):
+        assert redact_text(kept) == kept, kept
+    for hidden in (
+        "token=abc123",
+        "hf_token: abc123",
+        "HF_TOKEN=abc123",
+        "access-token=abc123",
+        "x.token = abc123",
+        "'token': 'abc123'",
+    ):
+        out = redact_text(hidden)
+        assert "abc123" not in out and "[REDACTED]" in out, out
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["a", "a.", "x-", "://", "token", "token=", "--key-", "eyJ-", "bearer ", "@", ":"],
+)
+def test_redaction_is_linear_on_hostile_input(unit):
+    from spark_pulse.tools.redaction import redact_flags, redact_text
+
+    text = unit * (65536 // len(unit))
+    for fn in (redact_text, redact_flags):
+        began = time.perf_counter()
+        fn(text)
+        took = time.perf_counter() - began
+        assert took < 0.05, (unit, fn.__name__, took)
+
+
+def test_a_long_line_is_cut_before_redaction_and_never_mid_secret():
+    from spark_pulse.tools.redaction import MAX_LINE_CHARS, redact_text
+
+    line = "x " * 990 + "hf_abcdefghijklmnopqrstuvwxyz0123456789 tail"
+    out = redact_text(line * 3)
+    assert "hf_abcdefghijkl" not in out
+    assert "more characters" in out
+    one = "a" * 5000
+    assert len(redact_text(one)) < MAX_LINE_CHARS
+    # The cut lands inside a token shape: the half left is dropped with its word.
+    edge = "y" * (MAX_LINE_CHARS - 20) + " hf_abcdefghijklmnopqrstuvwx"
+    assert "hf_" not in redact_text(edge)
+
+
+def test_flag_redaction_keeps_its_old_behaviour():
+    from spark_pulse.tools.redaction import redact_flag_args, redact_flags
+
+    assert redact_flags("serve --api-key X --kv-cache-dtype fp8") == (
+        "serve --api-key [REDACTED] --kv-cache-dtype fp8"
+    )
+    assert redact_flags("--hf-token=abc --keep-alive 5") == (
+        "--hf-token=[REDACTED] --keep-alive 5"
+    )
+    assert redact_flags("--api-key-file /x") == "--api-key-file /x"
+    assert redact_flag_args(["--auth-token", "v", "--port", "1"]) == [
+        "--auth-token",
+        "[REDACTED]",
+        "--port",
+        "1",
+    ]
+
+
+def test_judging_a_loop_reads_its_period_outside_the_lock(loop_state):
+    seen = []
+
+    def period():
+        # If the lock were held, taking it here would deadlock (not reentrant).
+        got = leadership._health_lock.acquire(timeout=1)
+        seen.append(got)
+        if got:
+            leadership._health_lock.release()
+        return 10.0
+
+    leadership.register_loop("demo", lambda: None, lambda: None, period=period)
+    leadership._loop_started("demo")
+    leadership.loop_health()
+    assert seen == [True]

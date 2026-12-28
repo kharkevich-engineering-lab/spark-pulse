@@ -33,19 +33,37 @@ _SECRET_NAME_RE = re.compile(
 # ``--api-key X``, ``--hf-token=X``, ``--ngc-key "X"``. Matched on the words of
 # the flag, so ``--kv-cache-dtype`` and ``--keep-alive`` are left alone, and
 # only at the start of a token, so prose such as "non-auth failure" is too.
-_FLAG_NAME = (
-    r"--(?:\w+-)*(?:api-?key|key|token|secret|password|passwd|credentials?"
-    r"|bearer|auth\w*)(?:-\w+)*"
+# A flag is matched by shape (``--`` and its name) and judged by the words of
+# its name, so no pattern has to search the name for a keyword: a name made of
+# a long run of dashes and words costs one pass, not one per split.
+_SECRET_FLAG_WORDS = frozenset(
+    {
+        "apikey",
+        "key",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "credential",
+        "credentials",
+        "bearer",
+    }
 )
-_FLAG_NAME_RE = re.compile(_FLAG_NAME, re.IGNORECASE)
 _FLAG_RE = re.compile(
-    r"""(?<![\w-])(?P<flag>"""
-    + _FLAG_NAME
-    + r""")
+    r"""(?<![\w-])(?P<flag>--[\w-]+)
         (?P<sep>=|[ \t]*\\\r?\n[ \t]*|[ \t]+)
         (?P<value>"[^"\n]*"|'[^'\n]*'|[^\s\\"'-][^\s\\]*)""",
     re.IGNORECASE | re.VERBOSE,
 )
+
+
+def _flag_is_secret(flag: str) -> bool:
+    """Whether a ``--flag-name`` says its value is a credential: one of its
+    dash-separated words is ``key``, ``token``, ``secret``, ``password``…, or
+    starts with ``auth``. ``--kv-cache-dtype`` and ``--keep-alive`` are not."""
+    words = flag[2:].lower().split("-")
+    return any(w in _SECRET_FLAG_WORDS or w.startswith("auth") for w in words)
+
 
 # ``export NAME="value"``, the line Engine._script renders per variable.
 _EXPORT_RE = re.compile(r"^(export\s+(\w+)=)(.*)$", re.MULTILINE)
@@ -86,7 +104,8 @@ def redact_flags(text: str) -> str:
 
     def _one(m: re.Match) -> str:
         # ``--api-key-file /x`` names where a secret is, not the secret.
-        if _flag_names_a_file(m.group("flag")):
+        flag = m.group("flag")
+        if not _flag_is_secret(flag) or _flag_names_a_file(flag):
             return m.group(0)
         return f"{m.group('flag')}{m.group('sep')}{REDACTED}"
 
@@ -99,39 +118,81 @@ def redact_flags(text: str) -> str:
 # in a URL, a query string, a header, a SQL error. Each pattern keeps the name
 # and replaces the value, so the line still says *what* was involved.
 
-_URL_PASSWORD_RE = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+(@)", re.I)
+# Every pattern below is linear in the length of the text: a keyword or a
+# marker is found first, nothing scans the same run of characters from each
+# position, and a token shape only starts where a word does. The text is also
+# cut to MAX_LINE_CHARS a line before any of them runs.
+
+#: The userinfo of a URL: everything up to the last ``@`` before the next ``/``
+#: or space. Judged in code, so a name with no password is left alone.
+_URL_USERINFO_RE = re.compile(r"(://)([^/\s]*)@")
+_KEYWORD = (
+    r"(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|credential"
+    r"|signature|authorization)"
+)
+#: A credential's name followed by its value. ``token`` is a word of its own:
+#: ``hf_token``, ``access-token`` and ``TOKEN`` match; ``tokens``, ``max_tokens``
+#: and ``tokenizer`` do not, and neither does a keyword inside a longer word.
 _NAMED_VALUE_RE = re.compile(
-    r"""(?P<name>[\w.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key
-        |credential|signature|authorization)[\w.-]*)
-        (?P<sep>["']?\s*[:=]\s*["']?)
+    r"""(?<![A-Za-z0-9])(?P<name>"""
+    + _KEYWORD
+    + r""")(?![A-Za-z0-9])(?P<tail>(?:[_.-][A-Za-z0-9]{1,16}){0,2})
+        (?P<sep>["']?[ \t]{0,8}[:=][ \t]{0,8}["']?)
         (?P<value>(?!\[REDACTED\]|(?:bearer|basic)\s)[^\s"',;&)\]}]+)""",
     re.I | re.X,
 )
-_BEARER_RE = re.compile(r"\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}", re.I)
+_BEARER_RE = re.compile(r"\b(bearer|basic)[ \t]{1,8}[A-Za-z0-9._~+/=-]{6,}", re.I)
 _TOKEN_SHAPES_RE = re.compile(
-    r"\b(?:hf_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}"
+    r"(?<![\w-])(?:hf_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}"
     r"|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+)"
 )
 # SQLAlchemy appends "[parameters: (...)]" (the bound values) to a database error.
 _SQL_PARAMETERS_RE = re.compile(r"\[parameters:[^\n]*", re.I)
 
+#: The longest a line is before it is redacted; the rest is not read.
+MAX_LINE_CHARS = 2000
+
+
+def _cap_lines(text: str) -> str:
+    """Each line cut to :data:`MAX_LINE_CHARS`, back to a space so that no half
+    of a secret is left at the cut, with a note of what was left out."""
+    if len(text) <= MAX_LINE_CHARS and "\n" not in text:
+        return text
+    out = []
+    for line in text.split("\n"):
+        if len(line) > MAX_LINE_CHARS:
+            cut = line[:MAX_LINE_CHARS]
+            space = max(cut.rfind(" "), cut.rfind("\t"))
+            kept = cut[:space] if space > 0 else ""
+            line = f"{kept} …[{len(line) - len(kept)} more characters]"
+        out.append(line)
+    return "\n".join(out)
+
+
+def _userinfo(m: re.Match) -> str:
+    user, colon, _password = m.group(2).partition(":")
+    return f"{m.group(1)}{user}:{REDACTED}@" if colon else m.group(0)
+
 
 def redact_text(text: str) -> str:
     """``text`` with credentials replaced, wherever in a message they sit.
 
-    Covers a command-line flag's value (:func:`redact_flags`), ``user:password@``
-    in a URL, a value named like a credential (``?token=…``, ``password: …``,
-    ``api_key=…``), ``Bearer …``/``Basic …``, the shape of a Hugging Face, OpenAI,
-    GitHub, AWS or JWT token, and the bound values SQLAlchemy appends to an
-    error. It is a net, not a proof: a secret in a free sentence with no name
-    and no known shape passes, which is why nothing logs a secret on purpose.
+    Covers a command-line flag's value (:func:`redact_flags`), the password of
+    a URL (``user:password@``, ``:password@``), a value named like a credential
+    (``?token=…``, ``password: …``, ``api_key=…``), ``Bearer …``/``Basic …``,
+    the shape of a Hugging Face, OpenAI, GitHub, AWS or JWT token, and the bound
+    values SQLAlchemy appends to an error. A line is cut at
+    :data:`MAX_LINE_CHARS` first. It is a net, not a proof: a secret in a free
+    sentence with no name and no known shape passes, which is why nothing logs a
+    secret on purpose.
     """
-    text = redact_flags(text)
-    text = _URL_PASSWORD_RE.sub(rf"\1{REDACTED}\2", text)
+    text = redact_flags(_cap_lines(text))
+    text = _URL_USERINFO_RE.sub(_userinfo, text)
     text = _SQL_PARAMETERS_RE.sub(f"[parameters: {REDACTED}]", text)
     text = _BEARER_RE.sub(rf"\1 {REDACTED}", text)
     text = _NAMED_VALUE_RE.sub(
-        lambda m: f"{m.group('name')}{m.group('sep')}{REDACTED}", text
+        lambda m: f"{m.group('name')}{m.group('tail')}{m.group('sep')}{REDACTED}",
+        text,
     )
     return _TOKEN_SHAPES_RE.sub(REDACTED, text)
 
@@ -139,7 +200,7 @@ def redact_text(text: str) -> str:
 def first_line(text: str, limit: int = 300) -> str:
     """The first non-empty line of ``text``, redacted and cut: all an answer
     that anyone can read should carry of an error."""
-    for line in text.splitlines():
+    for line in _cap_lines(text).splitlines():
         if line.strip():
             return redact_text(line.strip())[:limit]
     return ""
@@ -172,7 +233,7 @@ def redact_flag_args(args: list[str]) -> list[str]:
                 out.append(REDACTED)
                 continue
         flag, eq, _value = text.partition("=")
-        if _FLAG_NAME_RE.fullmatch(flag) and not _flag_names_a_file(flag):
+        if _flag_is_secret(flag) and not _flag_names_a_file(flag):
             if eq:
                 out.append(f"{flag}={REDACTED}")
                 continue

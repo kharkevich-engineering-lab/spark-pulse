@@ -1266,11 +1266,14 @@ def loop_health(now: float | None = None) -> list[dict[str, object]]:
     """
     now = time.time() if now is None else now
     registered = {loop.name: loop for loop in registered_loops()}
+    # Read before the lock: a period can read settings, which can wait on the
+    # database, and every loop reports through this lock.
+    periods = {name: _period_of(loop) for name, loop in registered.items()}
     out: list[dict[str, object]] = []
     with _health_lock:
         for name, state in _health.items():
             loop = registered.get(name)
-            period = _period_of(loop)
+            period = periods.get(name)
             step = loop.step_limit if loop is not None else DEFAULT_STEP_LIMIT_SECONDS
             seen = max(state.last_pass or 0.0, state.last_progress or 0.0)
             seen = seen or state.started_at
