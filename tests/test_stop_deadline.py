@@ -79,4 +79,5 @@ def test_a_rank_whose_stop_timed_out_is_an_orphan_not_a_stopped_rank():
     entry = {"container_name": "rank-0", "node": "n1"}
     orphan = lifecycle._teardown_entry(Slow(), entry)
     assert orphan is not None
-    assert "could not be reached" in str(orphan)
+    assert "did not finish in time" in str(orphan)
+    assert "could not be reached" not in str(orphan)

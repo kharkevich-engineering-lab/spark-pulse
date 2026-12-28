@@ -1507,6 +1507,12 @@ message SnapshotListing {
   // filtered download was made with, which the node alone still knows when the
   // control plane's own manifest store is empty (an HA standby).
   string marker_json = 5;
+  // The bytes of the files still being downloaded into this repository
+  // (`blobs/*.incomplete`), 0 when none. Absent from an agent that does not
+  // report it, which the control plane reads as unknown, never as 0: a
+  // download of one large file has no finished file for hours and is moving
+  // all the while.
+  optional uint64 incomplete_bytes = 6;
 }
 
 message SnapshotRemoval {

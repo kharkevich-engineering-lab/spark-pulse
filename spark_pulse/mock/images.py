@@ -39,6 +39,7 @@ from spark_pulse.tools.images import (  # noqa: F401 — shared machinery
     images_in_use as images_in_use,
     list_images as _real_list_images,
     list_pulls as list_pulls,
+    prune_finished_pulls as prune_finished_pulls,
     local_digest as local_digest,
     location_fields as location_fields,
     publish_event as publish_event,

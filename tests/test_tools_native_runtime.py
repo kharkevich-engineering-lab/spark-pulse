@@ -3670,6 +3670,33 @@ class TestOrphans:
         assert record["orphans"][0]["container_name"] == "spark-pulse-dep1-r2-g1"
         assert plan.port
 
+    def test_a_stop_that_runs_past_its_deadline_is_unknown_and_clears_later(
+        self, native, fleet
+    ):
+        from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason
+
+        plan = self._running(native, fleet)
+        slow = fleet.nodes["10.0.0.3"]
+
+        def too_slow(name, timeout=30):
+            raise NodeUnreachable(
+                "n3", UnreachableReason.TIMED_OUT, "no result within 48s"
+            )
+
+        with patch.object(slow, "stop_container", too_slow):
+            record = native.stop_deployment("dep1", services=fleet.services)
+
+        reason = record["orphans"][0]["reason"]
+        assert reason == "the stop did not finish in time; it is checked again"
+        assert "could not be reached" not in reason
+        assert plan.port in nr._ports_in_use()["10.0.0.3"]
+
+        # The stop finished on the node after all: the sweep sees it gone.
+        slow.client.containers.remove_container("spark-pulse-dep1-r2-g1")
+        assert native.sweep_orphans("dep1", services=fleet.services) == 1
+        assert native.get_deployment("dep1")["orphans"] == []
+        assert plan.port not in nr._ports_in_use().get("10.0.0.3", {})
+
     def test_an_orphans_ports_stay_held(self, native, fleet):
         plan = self._running(native, fleet)
         fleet.nodes["10.0.0.3"].unreachable = True

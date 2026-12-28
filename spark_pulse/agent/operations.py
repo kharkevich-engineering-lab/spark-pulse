@@ -101,10 +101,12 @@ CAP_COMPACT_MEMORY_SKIP = "compact_memory_skip"
 FACTS_WAIT_SECONDS = 3.0
 
 
-#: Stopping a container, bounded by what the agent does (``stop_container`` in
+#: Stopping a container, a budget for what the agent does (``stop_container`` in
 #: ``agent/src/executor/containers.rs``): ask whether the GPU is in use (one
-#: ``top``), stop with the grace, remove, and settle the GPU. The settle's own
-#: limit is the Rust side's (``gpu_settle::LONGEST``, held in step by
+#: ``top``), stop with the grace, remove, and settle the GPU. It is a budget,
+#: not a bound: a slow daemon can run past it, and then the caller waits no
+#: longer and reads the stop as unknown. The settle's own limit is the Rust
+#: side's (``gpu_settle::LONGEST``, held in step by
 #: ``tests/test_stop_deadline.py``); the other two are what a busy daemon is
 #: given for a read and for a forced remove. Without a deadline of its own the
 #: stop waited the hub's 900 s on a node that was slow, and the reconciler with it.

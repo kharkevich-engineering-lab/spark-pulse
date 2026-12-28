@@ -370,6 +370,7 @@ def _claim(entry_id: str) -> bool:
 def _deploy(entry: dict[str, Any]) -> None:
     """Create the deployment this entry was holding."""
     from spark_pulse import tools
+    from spark_pulse.agent.leadership import NotLeader
 
     if not _claim(entry["id"]):
         return  # cancelled, already settled, or another instance took it
@@ -388,6 +389,11 @@ def _deploy(entry: dict[str, Any]) -> None:
             allow_missing_model=False,
             skip_memory_fit=bool(request.get("skip_memory_fit", False)),
         )
+    except NotLeader:
+        # Not a failure of the deploy: this process stopped leading, and a
+        # write it would make now is refused anyway.
+        logger.info("scheduled deploy %s: not the leader any more", entry["id"])
+        return
     except Exception as exc:  # noqa: BLE001 — any failure belongs on the record
         logger.warning("scheduled deploy %s failed: %s", entry["id"], exc)
         _finish(entry["id"], STATUS_FAILED, error=str(exc)[:2000])
@@ -568,9 +574,12 @@ def targets_of(entry: dict[str, Any]) -> dict[str, dict[str, str]]:
 #: How often a download that outlived a restart is looked at on its node.
 FOLLOW_POLL_SECONDS = 20.0
 
-#: How long such a download may finish no new file before the entry is failed.
-#: A file lands whole, so a node is judged by the files it finishes, not by bytes
-#: in flight: a slow node is not silent for this long, a lost one is.
+#: How long such a download may go with no byte landing before the entry is
+#: failed. Bytes are counted twice: the finished files, and the partial file
+#: the agent is writing (``incomplete_bytes``), so one 100 GB file at a slow
+#: link is moving all the while it is not yet finished. A node that cannot be
+#: asked, or an agent too old to say, is unknown, not stalled: the clock does
+#: not run for it, and the operator can cancel the entry.
 FOLLOW_STALL_SECONDS = 2 * 60 * 60.0
 
 #: Entries being followed in this process, so a second reconcile (taking the
@@ -579,10 +588,12 @@ _following: set[str] = set()
 _following_lock = threading.Lock()
 
 
-def _node_progress(target: dict[str, str]) -> tuple[bool, int | None]:
-    """Whether a node holds the target's repository complete, and the bytes it
-    holds. ``(False, None)`` when it could not be asked: unknown is neither
-    done nor progress."""
+def _node_progress(target: dict[str, str]) -> tuple[bool, int | None, int | None]:
+    """Whether a node holds the target's repository complete, the bytes of
+    finished files it holds, and the bytes of the partial file in flight.
+    ``None`` is unknown: a node that could not be asked answers
+    ``(False, None, None)``, an agent that does not report the partial file
+    leaves the last one ``None``. Unknown is neither done nor progress."""
     from spark_pulse import tools
     from spark_pulse.tools import hub_cache
 
@@ -593,14 +604,15 @@ def _node_progress(target: dict[str, str]) -> tuple[bool, int | None]:
             None,
         )
         if node is None:
-            return False, None
+            return False, None, None
         row = tools.models.presence(target["model"], [node.address])["nodes"][0]
     except Exception as exc:  # noqa: BLE001 — a node that could not be asked
         logger.debug("could not ask %s about %s: %s", target.get("node"), target, exc)
-        return False, None
-    if row.get("state") == hub_cache.STATE_VERIFIED:
-        return True, int(row.get("bytes_present") or 0)
-    return False, int(row.get("bytes_present") or 0)
+        return False, None, None
+    in_flight = row.get("incomplete_bytes")
+    in_flight = None if in_flight is None else int(in_flight)
+    size = int(row.get("bytes_present") or 0)
+    return row.get("state") == hub_cache.STATE_VERIFIED, size, in_flight
 
 
 def _can_follow(entry: dict[str, Any], lost: list[str]) -> bool:
@@ -618,7 +630,9 @@ def follow(entry_id: str) -> bool:
     job, so the entry is settled from the node instead, the way a deploy trusts
     it: the repository verifies against its manifest. Done once every job's
     repository verifies; failed when no node has finished a file for
-    :data:`FOLLOW_STALL_SECONDS`. A job this process runs itself is left to the
+    :data:`FOLLOW_STALL_SECONDS` (bytes of finished files and of the file in
+    flight both count; unknown does not fail it). Losing the lease leaves the
+    entry waiting for the new leader. A job this process runs itself is left to the
     finish hook. Returns whether a watcher was started.
     """
     with _following_lock:
@@ -635,9 +649,11 @@ def follow(entry_id: str) -> bool:
 
 
 def _follow_loop(entry_id: str) -> None:
+    from spark_pulse.agent.leadership import NotLeader
     from spark_pulse.tools import leadership
 
     held: dict[str, int] = {}
+    in_flight: dict[str, int] = {}
     last_moved = time.monotonic()
     try:
         while True:
@@ -651,6 +667,7 @@ def _follow_loop(entry_id: str) -> None:
             jobs = jobs_of(entry)
             targets = targets_of(entry)
             moved = False
+            unknown = False
             for job_id in jobs:
                 if job_id in states_of(entry):
                     continue
@@ -666,13 +683,23 @@ def _follow_loop(entry_id: str) -> None:
                         "past a restart, and it is not known where it runs",
                     )
                     return
-                done, size = _node_progress(target)
+                done, size, flight = _node_progress(target)
+                if not leadership.is_leader():
+                    return  # the new leader follows it: this is its answer, not ours
                 if done:
                     entry = record_job_state(entry_id, job_id, "completed") or entry
                     moved = True
-                elif size is not None and size > held.get(job_id, -1):
-                    held[job_id] = size
-                    moved = True
+                elif size is None:
+                    unknown = True
+                else:
+                    if size > held.get(job_id, -1):
+                        held[job_id] = size
+                        moved = True
+                    if flight is None:
+                        unknown = True
+                    elif flight != in_flight.get(job_id):
+                        in_flight[job_id] = flight
+                        moved = True
             entry = get(entry_id) or entry
             states = states_of(entry)
             if all(states.get(j) == "completed" for j in jobs):
@@ -686,7 +713,7 @@ def _follow_loop(entry_id: str) -> None:
                 )
                 return
             now = time.monotonic()
-            if moved:
+            if moved or unknown:
                 last_moved = now
             elif now - last_moved > FOLLOW_STALL_SECONDS:
                 _finish(
@@ -694,14 +721,18 @@ def _follow_loop(entry_id: str) -> None:
                     STATUS_FAILED,
                     error=(
                         "the control plane restarted while a download this was "
-                        "waiting on was running, and it has finished no file on "
-                        f"its node for {FOLLOW_STALL_SECONDS / 3600:g} hours; "
+                        "waiting on was running, and its node has received no byte "
+                        f"for {FOLLOW_STALL_SECONDS / 3600:g} hours; "
                         "once the files are on every node of the run, deploy "
                         "again"
                     ),
                 )
                 return
             time.sleep(FOLLOW_POLL_SECONDS)
+    except NotLeader:
+        # The lease went during a write: the entry is still waiting, and the
+        # leader that has it now reconciles it.
+        logger.info("scheduled follow %s: not the leader any more", entry_id)
     finally:
         with _following_lock:
             _following.discard(entry_id)

@@ -3293,7 +3293,7 @@ def presence(
             require_manifest=require_manifest,
             allow_patterns=allow_patterns,
         )
-        return _presence_entry(node, report)
+        return _presence_entry(node, report, in_flight=_in_flight_of(listing))
 
     results: list[dict[str, Any]] = []
     if nodes:
@@ -3355,10 +3355,25 @@ def _listed_files(listing: Any) -> list[dict[str, Any]]:
     ]
 
 
+def _in_flight_of(listing: Any) -> int | None:
+    """The bytes of partial files a node reports, or ``None`` when its agent does
+    not say (unknown, never 0)."""
+    try:
+        if listing.HasField("incomplete_bytes"):
+            return int(listing.incomplete_bytes)
+    except (AttributeError, ValueError):
+        pass
+    return None
+
+
 def _presence_entry(
-    node: str, report: dict[str, Any] | None, error: str | None = None
+    node: str,
+    report: dict[str, Any] | None,
+    error: str | None = None,
+    in_flight: int | None = None,
 ) -> dict[str, Any]:
-    """One node's presence row, in the three-state shape."""
+    """One node's presence row, in the three-state shape. ``incomplete_bytes``
+    is the partial file being downloaded, ``None`` when unknown."""
     if report is None:
         return {
             "node": node,
@@ -3375,10 +3390,12 @@ def _presence_entry(
             "missing_count": 0,
             "verified_at": None,
             "error": error,
+            "incomplete_bytes": None,
         }
     state = report.get("state", hub_cache.STATE_ABSENT)
     return {
         "node": node,
+        "incomplete_bytes": in_flight,
         "state": state,
         "filtered": bool(report.get("filtered")),
         # "Verified", never "a directory exists" — which is what the check

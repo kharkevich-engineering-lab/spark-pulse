@@ -66,7 +66,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
-from spark_pulse.agent.errors import agent_too_old
+from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason, agent_too_old
 from spark_pulse import tools
 from spark_pulse.config import config
 from spark_pulse.tools import run_state
@@ -1022,6 +1022,15 @@ def _teardown_entry(docker: Any, entry: dict[str, Any]) -> dict[str, Any] | None
         raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:
         logger.warning("Stopping %s failed: %s", name, exc)
+        if (
+            isinstance(exc, NodeUnreachable)
+            and exc.reason is UnreachableReason.TIMED_OUT
+        ):
+            # The node answered nothing in time: the stop may be under way. It
+            # is unknown, not unreachable, and the orphan sweep asks again.
+            return _orphan(
+                entry, "the stop did not finish in time; it is checked again"
+            )
         return _orphan(entry, f"the node could not be reached: {exc}")
     try:
         if _confirm_gone(docker, name):

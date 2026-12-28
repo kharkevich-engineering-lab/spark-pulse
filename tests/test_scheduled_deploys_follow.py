@@ -54,7 +54,7 @@ def _until(check, seconds=5.0):
 def test_a_download_still_running_on_its_node_is_followed_not_failed(
     monkeypatch, quick
 ):
-    answers = iter([(False, 10), (False, 20), (True, 100)])
+    answers = iter([(False, 10, 0), (False, 20, 0), (True, 100, 0)])
     monkeypatch.setattr(
         scheduled_deploys, "_node_progress", lambda target: next(answers)
     )
@@ -74,7 +74,7 @@ def test_every_node_of_a_run_must_have_it_before_the_run_deploys(monkeypatch, qu
     monkeypatch.setattr(
         scheduled_deploys,
         "_node_progress",
-        lambda target: (arrived[target["node"]], 5),
+        lambda target: (arrived[target["node"]], 5, 0),
     )
     entry = _entry("a", "b", nodes=("n1", "n2"))
     scheduled_deploys.reconcile()
@@ -90,36 +90,97 @@ def test_every_node_of_a_run_must_have_it_before_the_run_deploys(monkeypatch, qu
     assert _until(lambda: quick == [entry["id"]])
 
 
-def test_a_node_that_cannot_be_asked_is_neither_done_nor_progress(monkeypatch, quick):
+@pytest.mark.parametrize(
+    "answer",
+    [(False, None, None), (False, 50, None)],
+    ids=["node-not-asked", "agent-too-old-to-say"],
+)
+def test_unknown_is_not_stalled_and_never_fails_on_time_alone(
+    monkeypatch, quick, answer
+):
     monkeypatch.setattr(scheduled_deploys, "FOLLOW_STALL_SECONDS", 0.2)
-    monkeypatch.setattr(
-        scheduled_deploys, "_node_progress", lambda target: (False, None)
-    )
+    monkeypatch.setattr(scheduled_deploys, "_node_progress", lambda target: answer)
     entry = _entry("gone-1")
     scheduled_deploys.reconcile()
 
-    assert _until(lambda: scheduled_deploys.get(entry["id"])["status"] == "failed")
+    time.sleep(0.6)
+    assert scheduled_deploys.get(entry["id"])["status"] == "waiting"
     assert quick == []
-    assert "finished no file" in scheduled_deploys.get(entry["id"])["error"]
+    scheduled_deploys.cancel(entry["id"], cancel_download=False)
 
 
 def test_a_download_that_adds_nothing_is_failed_after_the_stall_window(
     monkeypatch, quick
 ):
     monkeypatch.setattr(scheduled_deploys, "FOLLOW_STALL_SECONDS", 0.2)
-    monkeypatch.setattr(scheduled_deploys, "_node_progress", lambda target: (False, 50))
+    monkeypatch.setattr(
+        scheduled_deploys, "_node_progress", lambda target: (False, 50, 4)
+    )
     entry = _entry("gone-1")
     scheduled_deploys.reconcile()
 
     assert _until(lambda: scheduled_deploys.get(entry["id"])["status"] == "failed")
     assert quick == []
+    assert "no byte" in scheduled_deploys.get(entry["id"])["error"]
+
+
+def test_one_large_file_that_grows_but_does_not_finish_is_not_stalled(
+    monkeypatch, quick
+):
+    """100 GB at 12 MB/s is two hours with no finished file and bytes moving
+    the whole time: finished bytes stay at 0, the partial file grows."""
+    monkeypatch.setattr(scheduled_deploys, "FOLLOW_STALL_SECONDS", 0.3)
+    growing = iter(range(1, 10_000))
+    monkeypatch.setattr(
+        scheduled_deploys, "_node_progress", lambda target: (False, 0, next(growing))
+    )
+    entry = _entry("gone-1")
+    scheduled_deploys.reconcile()
+
+    time.sleep(0.8)
+    assert scheduled_deploys.get(entry["id"])["status"] == "waiting"
+    scheduled_deploys.cancel(entry["id"], cancel_download=False)
+
+
+def test_a_lease_lost_while_asking_leaves_the_entry_waiting(monkeypatch, quick):
+    from spark_pulse.tools import leadership
+
+    monkeypatch.setattr(
+        scheduled_deploys, "_node_progress", lambda target: (True, 100, 0)
+    )
+    monkeypatch.setattr(leadership, "is_leader", lambda: False)
+    entry = _entry("gone-1")
+    assert scheduled_deploys.follow(entry["id"])
+
+    assert _until(lambda: entry["id"] not in scheduled_deploys._following)
+    assert scheduled_deploys.get(entry["id"])["status"] == "waiting"
+    assert scheduled_deploys.states_of(scheduled_deploys.get(entry["id"])) == {}
+    assert quick == []
+
+
+def test_a_write_refused_for_a_lost_lease_does_not_fail_the_entry(monkeypatch, quick):
+    from spark_pulse.agent.leadership import NotLeader
+
+    monkeypatch.setattr(
+        scheduled_deploys, "_node_progress", lambda target: (True, 100, 0)
+    )
+
+    def refused(*a, **k):
+        raise NotLeader("not the leader")
+
+    monkeypatch.setattr(scheduled_deploys, "record_job_state", refused)
+    entry = _entry("gone-1")
+    assert scheduled_deploys.follow(entry["id"])
+
+    assert _until(lambda: entry["id"] not in scheduled_deploys._following)
+    assert scheduled_deploys.get(entry["id"])["status"] == "waiting"
 
 
 def test_progress_keeps_it_waiting_past_the_stall_window(monkeypatch, quick):
     monkeypatch.setattr(scheduled_deploys, "FOLLOW_STALL_SECONDS", 0.3)
     size = iter(range(1, 10_000))
     monkeypatch.setattr(
-        scheduled_deploys, "_node_progress", lambda target: (False, next(size))
+        scheduled_deploys, "_node_progress", lambda target: (False, next(size), 0)
     )
     entry = _entry("gone-1")
     scheduled_deploys.reconcile()
@@ -130,7 +191,9 @@ def test_progress_keeps_it_waiting_past_the_stall_window(monkeypatch, quick):
 
 
 def test_cancelling_ends_the_watch(monkeypatch, quick):
-    monkeypatch.setattr(scheduled_deploys, "_node_progress", lambda target: (False, 1))
+    monkeypatch.setattr(
+        scheduled_deploys, "_node_progress", lambda target: (False, 1, 0)
+    )
     entry = _entry("gone-1")
     scheduled_deploys.reconcile()
     assert _until(lambda: entry["id"] in scheduled_deploys._following)
@@ -143,7 +206,9 @@ def test_cancelling_ends_the_watch(monkeypatch, quick):
 
 
 def test_a_second_reconcile_does_not_start_a_second_watcher(monkeypatch, quick):
-    monkeypatch.setattr(scheduled_deploys, "_node_progress", lambda target: (False, 1))
+    monkeypatch.setattr(
+        scheduled_deploys, "_node_progress", lambda target: (False, 1, 0)
+    )
     entry = _entry("gone-1")
     scheduled_deploys.reconcile()
     scheduled_deploys.reconcile()
@@ -165,7 +230,9 @@ def test_a_job_with_no_recorded_node_is_failed_as_before():
 
 
 def test_a_failed_job_is_not_followed(monkeypatch):
-    monkeypatch.setattr(scheduled_deploys, "_node_progress", lambda target: (False, 1))
+    monkeypatch.setattr(
+        scheduled_deploys, "_node_progress", lambda target: (False, 1, 0)
+    )
     entry = _entry("a", "b", nodes=("n1", "n2"))
     scheduled_deploys.record_job_state(entry["id"], "a", "failed")
 
@@ -182,7 +249,11 @@ def test_a_node_that_verifies_is_done_and_one_that_is_partial_shows_its_bytes(
 ):
     node = SimpleNamespace(id="n1", address="10.0.0.5")
     monkeypatch.setattr(tools.node_registry, "list_nodes", lambda: [node])
-    rows = {"state": hub_cache.STATE_PARTIAL, "bytes_present": 7}
+    rows = {
+        "state": hub_cache.STATE_PARTIAL,
+        "bytes_present": 7,
+        "incomplete_bytes": 3,
+    }
     asked = []
 
     def presence(model, nodes, **kwargs):
@@ -192,9 +263,11 @@ def test_a_node_that_verifies_is_done_and_one_that_is_partial_shows_its_bytes(
     monkeypatch.setattr(tools.models, "presence", presence)
     target = {"model": ABSENT, "node": "n1"}
 
-    assert scheduled_deploys._node_progress(target) == (False, 7)
+    assert scheduled_deploys._node_progress(target) == (False, 7, 3)
     rows["state"] = hub_cache.STATE_VERIFIED
-    assert scheduled_deploys._node_progress(target) == (True, 7)
+    assert scheduled_deploys._node_progress(target) == (True, 7, 3)
+    rows.pop("incomplete_bytes")
+    assert scheduled_deploys._node_progress(target) == (True, 7, None)
     assert asked[0] == (ABSENT, ["10.0.0.5"])
 
 
@@ -202,6 +275,7 @@ def test_a_node_that_is_not_registered_or_will_not_answer_is_unknown(monkeypatch
     monkeypatch.setattr(tools.node_registry, "list_nodes", lambda: [])
     assert scheduled_deploys._node_progress({"model": ABSENT, "node": "n1"}) == (
         False,
+        None,
         None,
     )
     node = SimpleNamespace(id="n1", address="10.0.0.5")
@@ -213,6 +287,7 @@ def test_a_node_that_is_not_registered_or_will_not_answer_is_unknown(monkeypatch
     monkeypatch.setattr(tools.models, "presence", boom)
     assert scheduled_deploys._node_progress({"model": ABSENT, "node": "n1"}) == (
         False,
+        None,
         None,
     )
 
@@ -340,3 +415,17 @@ def test_listing_and_starting_a_download_prune(monkeypatch):
 
     assert real.list_downloads() == []
     assert jobs == {}
+
+
+def test_an_agent_that_does_not_report_the_partial_file_is_unknown_not_zero():
+    from spark_pulse.agent import agent_pb2 as pb
+    import importlib
+    import sys
+
+    importlib.import_module("spark_pulse.tools.models")
+    models = sys.modules["spark_pulse.tools.models"]
+
+    assert models._in_flight_of(pb.SnapshotListing()) is None
+    assert models._in_flight_of(pb.SnapshotListing(incomplete_bytes=0)) == 0
+    assert models._in_flight_of(pb.SnapshotListing(incomplete_bytes=9)) == 9
+    assert models._in_flight_of(object()) is None
