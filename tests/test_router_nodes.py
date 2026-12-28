@@ -184,7 +184,20 @@ class TestDiscover:
 
 
 class TestDiagnostics:
-    def test_duplicate_machine_ids_are_reported_with_a_remedy(self, client):
+    def test_the_default_fleet_has_distinct_machine_ids(self, client):
+        codes = {
+            f["code"] for f in client.get("/api/nodes/diagnostics").json()["findings"]
+        }
+        assert "duplicate_machine_id" not in codes
+        ids = {n["machine_id"] for n in client.get("/api/nodes").json()}
+        assert len(ids) == 2 and "" not in ids
+
+    def test_duplicate_machine_ids_are_reported_with_a_remedy(
+        self, client, monkeypatch
+    ):
+        # The `duplicate-id` fleet: both Sparks report one machine-id.
+        monkeypatch.setenv("SPARK_PULSE_SIM_FLEET", "duplicate-id")
+        mock_registry.reset()
         findings = client.get("/api/nodes/diagnostics").json()["findings"]
         codes = {finding["code"] for finding in findings}
         assert "duplicate_machine_id" in codes

@@ -53,9 +53,28 @@ __all__ = [
     "update_node",
 ]
 
-#: The machine-id both seeded Sparks report. Real hardware does this; the
-#: diagnostic that names it is the whole reason identity is a minted id.
+#: The machine-id both Sparks of the ``duplicate-id`` fleet report. Real
+#: hardware does this; the diagnostic that names it is the whole reason
+#: identity is a minted id. The default fleet is a healthy install, so its two
+#: Sparks each have their own.
 _SHARED_MACHINE_ID = "0f5c9e1a7b2d43c8a6e0f1928374b5c6"
+
+#: The machine-ids of the default fleet's two Sparks, by address.
+_MACHINE_IDS = {
+    "192.168.1.100": "0f5c9e1a7b2d43c8a6e0f1928374b5c6",
+    "10.0.0.11": "7a21d4c8e90b4f35b1c6d2a8e4f09317",
+}
+
+
+def _machine_id_of(address: str) -> str:
+    """The machine-id a node at ``address`` reports: its own, unless the fleet is
+    ``duplicate-id``, where every machine reports the same one."""
+    from spark_pulse.mock import profiles
+
+    if profiles.fleet_name() == "duplicate-id":
+        return _SHARED_MACHINE_ID
+    return _MACHINE_IDS.get(address, "")
+
 
 #: The fabric addresses a verified apply would have written onto each seeded
 #: node — ``NETWORKING.md``'s scheme, one ``/24`` per cable with ``.11`` for
@@ -123,7 +142,7 @@ def _seed_all() -> list[NodeRecord]:
     from spark_pulse.mock import profiles
 
     fleet = profiles.fleet_name()
-    if fleet:
+    if fleet and fleet != "duplicate-id":
         return _fleet(fleet)
     return [
         NodeRecord(
@@ -136,7 +155,7 @@ def _seed_all() -> list[NodeRecord]:
             fabric_addresses=_FABRIC["192.168.1.100"],
             state="healthy",
             last_seen="2026-09-04T09:00:00+00:00",
-            machine_id=_SHARED_MACHINE_ID,
+            machine_id=_machine_id_of("192.168.1.100"),
         ),
         NodeRecord(
             id="9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
@@ -148,7 +167,7 @@ def _seed_all() -> list[NodeRecord]:
             fabric_addresses=_FABRIC["10.0.0.11"],
             state="unknown",
             last_seen="2026-09-04T08:41:00+00:00",
-            machine_id=_SHARED_MACHINE_ID,
+            machine_id=_machine_id_of("10.0.0.11"),
         ),
     ]
 
@@ -322,7 +341,7 @@ def remove_node(node_id: str) -> NodeRecord:
 
 def read_machine_id() -> str:
     """Mock: the seeded machine-id. Diagnostic only, never identity."""
-    return _SHARED_MACHINE_ID
+    return _machine_id_of("192.168.1.100") or _SHARED_MACHINE_ID
 
 
 def register_self(*, name: str = "") -> NodeRecord:
@@ -339,9 +358,9 @@ def register_self(*, name: str = "") -> NodeRecord:
             is_control_plane=True,
             ethernet_interface="eth0",
             state="healthy",
-            machine_id=_SHARED_MACHINE_ID,
+            machine_id=read_machine_id(),
         )
-    return update_node(existing.id, state="healthy", machine_id=_SHARED_MACHINE_ID)
+    return update_node(existing.id, state="healthy", machine_id=read_machine_id())
 
 
 def diagnose(nodes: list[NodeRecord] | None = None) -> list[Finding]:

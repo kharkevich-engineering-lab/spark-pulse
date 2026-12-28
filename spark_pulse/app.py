@@ -70,7 +70,83 @@ def agent_state_dir() -> Path:
     Beside the node registry, because they describe the same thing from two
     sides, and outside anything a package upgrade replaces.
     """
+    if is_simulation():
+        # A simulated start keeps its CA and every simulated node's identity in
+        # a directory that goes with the process, so trying the product leaves
+        # nothing under ~/.config/spark-pulse for a later real start to read.
+        return _simulation_state_dir()
     return Path.home() / ".config" / "spark-pulse" / "agent"
+
+
+_SIM_STATE_DIR: Path | None = None
+_SIM_PREFIX = "spark-pulse-sim-"
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _sweep_simulation_state_dirs() -> None:
+    """Remove the directories of simulated runs that no longer exist.
+
+    A directory is named for the process that made it, so a server killed
+    without running its exit handlers (SIGTERM, a reload, a crash) leaves one
+    that the next start can tell is dead, and another live server's is left.
+    """
+    import shutil
+    import tempfile
+
+    for found in Path(tempfile.gettempdir()).glob(f"{_SIM_PREFIX}*"):
+        pid = found.name[len(_SIM_PREFIX) :].split("-", 1)[0]
+        if pid.isdigit() and not _pid_alive(int(pid)):
+            shutil.rmtree(found, ignore_errors=True)
+
+
+def _simulation_state_dir() -> Path:
+    global _SIM_STATE_DIR
+    if _SIM_STATE_DIR is None:
+        import tempfile
+
+        _sweep_simulation_state_dirs()
+        _SIM_STATE_DIR = Path(tempfile.mkdtemp(prefix=f"{_SIM_PREFIX}{os.getpid()}-"))
+    return _SIM_STATE_DIR
+
+
+def remove_simulation_state_dir() -> None:
+    """Delete this process's simulated CA and identities (shutdown)."""
+    import shutil
+
+    global _SIM_STATE_DIR
+    if _SIM_STATE_DIR is not None:
+        shutil.rmtree(_SIM_STATE_DIR, ignore_errors=True)
+        _SIM_STATE_DIR = None
+
+
+#: Simulation on a shared database would issue certificates from the real
+#: cluster CA that database holds. ``tests/integration`` needs simulation on
+#: PostgreSQL and says so through this.
+SIM_ALLOW_DATABASE_ENV = "SPARK_PULSE_SIM_ALLOW_DATABASE"
+
+
+def refuse_simulation_on_a_shared_database() -> None:
+    from spark_pulse import db
+
+    if not is_simulation() or os.environ.get(SIM_ALLOW_DATABASE_ENV):
+        return
+    url = db.database_url()
+    if not db._is_sqlite(url):
+        raise RuntimeError(
+            "Simulation mode will not start on a PostgreSQL database: it would "
+            "issue certificates from the real cluster's CA. Unset "
+            "SPARK_PULSE_DATABASE_URL to try the simulation, or run without "
+            "SIMULATION_MODE."
+        )
 
 
 # ── SPA serving ──────────────────────────────────────────────────────────────
@@ -424,6 +500,8 @@ async def lifespan(app: FastAPI):
 
     from spark_pulse.tools.atomic_json import harden_config_dir
 
+    refuse_simulation_on_a_shared_database()
+
     for tightened in harden_config_dir():
         logging.getLogger(__name__).info("Tightened permissions on %s", tightened)
     warning = spark_pulse.shared_blobs_warning()
@@ -632,7 +710,11 @@ async def lifespan(app: FastAPI):
         print(
             "Agent transport listening on "
             f"{app.state.control_plane.server.session_port}; control node is "
-            + (f"{control_id[:8]}" if control_id else "not running an agent here")
+            + (
+                f"{control_id[:8]}"
+                if control_id
+                else ("simulated" if is_simulation() else "not running an agent here")
+            )
         )
     except TermCorrupt as e:
         # The app still comes up, with the agent layer disabled: the operator
@@ -658,6 +740,27 @@ async def lifespan(app: FastAPI):
         finally:
             leadership.uninstall(lease)
         raise
+
+    # A simulated fleet looks like a healthy install: every node's agent
+    # enrolled and connected (mock/sim_agents.py). Before the loops, so the
+    # first sweep finds them. Failing to start them leaves the fleet as it was
+    # before they existed, which is a thing to say, not a reason not to start.
+    app.state.sim_agents = None
+    current_runtime = getattr(app.state, "control_plane", None)
+    if current_runtime is not None and is_simulation():
+        from spark_pulse.mock import sim_agents
+
+        if sim_agents.enabled():
+            try:
+                app.state.sim_agents = await sim_agents.start(
+                    current_runtime, agent_state_dir() / "sim-nodes"
+                )
+            except Exception as e:  # noqa: BLE001
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "the simulated agents did not start: %s", e
+                )
 
     # Everything below this line that is a singleton (the reconciler, the
     # samplers, the sweeps, the recovery pass) belongs to whichever process
@@ -715,9 +818,16 @@ async def lifespan(app: FastAPI):
         pass
 
     try:
+        if getattr(app.state, "sim_agents", None) is not None:
+            await app.state.sim_agents.stop()
+    except Exception as e:  # pragma: no cover — shutdown is best effort
+        print(f"Warning: could not stop the simulated agents: {e}")
+
+    try:
         await agent_runtime.stop_runtime(getattr(app.state, "control_plane", None))
     except Exception as e:  # pragma: no cover — shutdown is best effort
         print(f"Warning: could not stop the agent transport: {e}")
+    remove_simulation_state_dir()
 
     try:
         tools.engine_metrics.stop_sampler()

@@ -140,3 +140,10 @@ def replicas(tmp_path, ha_env):
     yield start
     for replica in started:
         replica.stop()
+
+
+@pytest.fixture(autouse=True)
+def _simulation_on_postgres_is_wanted(monkeypatch):
+    """These tests run the app in simulation on PostgreSQL, which it otherwise
+    refuses (it would issue certificates from the database's cluster CA)."""
+    monkeypatch.setenv("SPARK_PULSE_SIM_ALLOW_DATABASE", "1")
