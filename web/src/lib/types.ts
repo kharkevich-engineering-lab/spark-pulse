@@ -1501,6 +1501,8 @@ export interface DeployPlan {
   readiness_url: string;
   metrics_path: string | null;
   mods: string[];
+  /** The recipe's LoRAs the run will have ready; empty for none. */
+  loras: RecipeLora[];
   params: Record<string, unknown>;
   extra_args: string[];
   launch_command: string;
