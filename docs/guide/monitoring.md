@@ -49,6 +49,10 @@ The idea comes from [local-ai-system-optimiser](https://github.com/0xWhiteMage/l
 
 Under the clock-limit card, **Measure 2,200 MHz against now** benchmarks a chat run that is **already serving** nine times: a warm-up that is thrown away, then A B B A B A A B (A is the nodes as they were, B the limit tried). It says in one sentence whether decode speed was faster, slower or made **no measurable difference**, with temperature and power beside it. It starts no run: with none serving it offers nothing.
 
+![The clock limit card after a finished measurement](../assets/screenshots/clock-trial.png)
+
+*A finished measurement on the clock-limit card. The figures are simulated: this is the simulation backend, not a real GB10.*
+
 - **Every node of the run.** A run over two Sparks is only as fast as the slower one, so the limit is set, sampled and put back on every node of the run, all or nothing. If one node cannot be limited (no helper, not a GB10, not answering) it refuses before anything changes, naming the node. The sentence and the record name the nodes; power is the sum over them and temperature the hottest.
 - **The button says what it costs.** The minutes come from that run's own measured speed (20 when it was never measured; 30 or so for a slow run, and it says so on the button), and the run's real users will notice: the benchmark's requests share its engine, and the clock changes underneath it.
 - **How it decides.** Each leg is one reading: the mean decode speed of its three requests (three requests of one leg are not three independent samples, so the leg is the unit). The order A B B A B A A B puts both conditions at the same mean time, so a steady drift over the trial cancels, and a line for the drift is fitted anyway; the noise is judged from what the eight legs leave over (five degrees of freedom). Decode speed alone decides faster, slower or no measurable difference, and gives the range the change is in. Temperature and power sit beside it, each at a smaller share of the 5%, so that the three together wrongly call a difference less than one time in twenty (about 4%). A reading a node did not give is left out, not shown as 0.
