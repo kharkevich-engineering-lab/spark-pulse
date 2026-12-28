@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
 import { Copy, Mic, Square } from "lucide-react";
+import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/lib/i18n";
 import { duration } from "@/lib/playground";
 import { Button, ErrorLine, Field, Input } from "@/ui";
@@ -113,7 +114,8 @@ export default function TranscriptionPanel({ run }: { run: PlaygroundRun }) {
               size="sm"
               icon={Copy}
               onClick={() =>
-                void navigator.clipboard.writeText(answer.text).then(() => {
+                void copyText(answer.text).then((done) => {
+                  if (!done) return;
                   setCopied(true);
                   setTimeout(() => setCopied(false), 1500);
                 })

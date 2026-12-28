@@ -26,6 +26,17 @@ ANSWER = (
     "but it streams the way a real one does: a few words at a time, with the "
     "thinking apart from the reply and the counts at the end."
 )
+#: Said when the message asks for Markdown, to see how each piece is drawn.
+MARKDOWN = (
+    "## Markdown\n\n"
+    "An answer can hold **bold**, *italic*, `code` and a "
+    "[link](https://github.com/kharkevich-engineering-lab/spark-pulse).\n\n"
+    "1. A numbered list\n2. With a second line\n   - and one inside it\n\n"
+    "| Kind | Drawn as |\n| --- | --- |\n| Table | A table |\n"
+    "| Code | A block with a copy button |\n\n"
+    '```python\ndef greet(name: str) -> str:\n    return f"Hello, {name}"\n```\n\n'
+    "> This answer is made up: it comes from a simulated engine."
+)
 
 
 class _Stream(httpx.AsyncByteStream):
@@ -61,6 +72,8 @@ async def _chat_parts(body: dict) -> AsyncIterator[bytes]:
         "enable_thinking"
     ) is not False
     reply = ANSWER if not last else f"You said: {last[:200]}. {ANSWER}"
+    if "markdown" in last.lower():
+        reply = MARKDOWN
     words = reply.split(" ")[: max(1, int(body.get("max_tokens") or 1024))]
     if thinking:
         for word in THINKING.split(" "):

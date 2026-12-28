@@ -30,7 +30,7 @@ export const ShellHeaderContext = createContext<ShellHeaderSlot | null>(null);
 
 /** The header row's look when it is the top bar: full-bleed, sticky, frosted. */
 export const SHELL_ROW =
-  "sticky top-0 z-40 -mx-6 -mt-5 mb-5 flex h-14 items-center gap-3 px-6 " +
+  "sticky top-0 z-40 -mx-6 -mt-5 mb-5 flex h-14 shrink-0 items-center gap-3 px-6 " +
   "border-b border-line bg-[color-mix(in_srgb,var(--bg)_86%,transparent)] backdrop-blur-[18px]";
 
 const PRODUCT = "Spark Pulse";

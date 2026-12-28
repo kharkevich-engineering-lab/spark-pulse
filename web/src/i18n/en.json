@@ -2607,6 +2607,9 @@
     },
     "reset": "Reset"
   },
+  "chat": {
+    "toEnd": "Back to the latest"
+  },
   "playground": {
     "title": "Playground",
     "description": "Try a running model, and check that it works.",
@@ -2674,7 +2677,6 @@
       "stop": "Stop",
       "clear": "Clear",
       "attach": "Attach a picture",
-      "keys": "Enter sends. Shift+Enter starts a new line.",
       "firstToken": "first token {value}",
       "rate": "{value} tokens a second",
       "tokensIn": "{value} tokens in",

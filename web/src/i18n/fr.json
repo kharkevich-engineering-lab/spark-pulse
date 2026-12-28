@@ -2607,6 +2607,9 @@
     },
     "reset": "Réinitialiser"
   },
+  "chat": {
+    "toEnd": "Aller à la fin"
+  },
   "playground": {
     "title": "Terrain d'essai",
     "description": "Essayez un modèle en cours d'exécution, et vérifiez qu'il fonctionne.",
@@ -2674,7 +2677,6 @@
       "stop": "Arrêter",
       "clear": "Effacer",
       "attach": "Joindre une image",
-      "keys": "Entrée envoie. Maj+Entrée passe à la ligne.",
       "firstToken": "premier jeton {value}",
       "rate": "{value} jetons par seconde",
       "tokensIn": "{value} jetons en entrée",

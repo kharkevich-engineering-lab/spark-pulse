@@ -21,7 +21,7 @@ Then use the panel for the run's kind:
 
 | Kind | What you can do |
 |---|---|
-| Chat | Streamed answers with the model's thinking folded apart. **Stop**, **Clear**, and a picture for models that read them. **Options** holds the system prompt, max tokens, temperature and thinking, and says how many differ from the default. Code is drawn in a block with **Copy**. Under each answer: first token, tokens a second, and tokens in and out. Enter sends and Shift+Enter starts a new line. |
+| Chat | Streamed answers with the model's thinking folded apart. **Stop**, **Clear**, and a picture for models that read them. **Options** holds the system prompt, max tokens, temperature and thinking, and says how many differ from the default. Answers are drawn from Markdown: headings, lists, tables, and code in a block with **Copy**. HTML in an answer stays text and a picture it links to is not loaded. The conversation scrolls on its own and follows the answer until you scroll up; **Back to the latest** goes back. Under each answer: first token, tokens a second, and tokens in and out. Enter sends and Shift+Enter starts a new line. |
 | Embedding | One or two texts: the number of dimensions, the first values, and how alike two texts are. |
 | Decision | A situation and typed questions (choice, yes or no, score), answered as bars. |
 | Pictures | A prompt, size, steps and a seed. The seed is new each time unless you set one. The picture has **Save**. |
