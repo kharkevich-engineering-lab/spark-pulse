@@ -964,6 +964,129 @@ def set_gpu_wired_limit(
     return {"limit_mb": int(reply.limit_mb)}
 
 
+#: The lowest graphics clock limit offered, and the one recommended. The ceiling
+#: is the GPU's own (`clocks.max.gr`), which the node's helper reads.
+GPU_CLOCK_MIN_MHZ = 1400
+GPU_CLOCK_RECOMMENDED_MHZ = 2200
+
+
+def _optional(reply: Any, field: str) -> bool | None:
+    """A field that is only present when it was read, or ``None``."""
+    try:
+        return bool(getattr(reply, field)) if reply.HasField(field) else None
+    except ValueError:  # a reply whose fields are always present (the set)
+        return bool(getattr(reply, field))
+
+
+def _gpu_clock_payload(reply: Any) -> dict[str, Any]:
+    return {
+        "supported": True,
+        "reason": "",
+        "detail": "",
+        "limit_mhz": int(reply.limit_mhz),
+        "max_mhz": int(reply.max_mhz),
+        # Absent from the reply when systemd did not answer: null, not false.
+        "persisted": _optional(reply, "persisted"),
+        "active": _optional(reply, "active"),
+        "min_mhz": GPU_CLOCK_MIN_MHZ,
+        "recommended_mhz": GPU_CLOCK_RECOMMENDED_MHZ,
+    }
+
+
+def _gpu_clock_unsupported(reason: str, detail: str = "") -> dict[str, Any]:
+    return {
+        "supported": False,
+        "reason": reason,
+        "detail": detail,
+        "limit_mhz": None,
+        "max_mhz": None,
+        "persisted": None,
+        "active": None,
+        "min_mhz": GPU_CLOCK_MIN_MHZ,
+        "recommended_mhz": GPU_CLOCK_RECOMMENDED_MHZ,
+    }
+
+
+@router.get("/{node_id}/gpu-clock-limit")
+def get_gpu_clock_limit(node_id: str) -> dict[str, Any]:
+    """The graphics clock limit a node's helper holds, and what it can be set to.
+
+    ``{supported, reason, detail, limit_mhz, max_mhz, persisted, min_mhz,
+    recommended_mhz}``. ``limit_mhz`` is 0 for none; it is the limit this app
+    set (kept in a unit on the node), because the driver reports no locked clock
+    and a limit set by hand cannot be seen. When it cannot be read ``supported``
+    is false and ``reason`` says why: ``no_helper``, ``helper_down``,
+    ``helper_old`` (it does not know the action), ``not_linux`` (a Mac), ``no_gpu``, ``unreachable`` or
+    ``failed`` (with ``detail``). Never an error for a node that has none.
+    """
+    node = _reachable_or_404(node_id)
+    try:
+        reply = tools.helper.invoke(node, helper_pb2.GetGpuClockLimit())
+    except tools.helper.HelperUnavailable as exc:
+        absent = exc.state in ("ABSENT", "UNKNOWN")
+        return _gpu_clock_unsupported("no_helper" if absent else "helper_down")
+    except tools.helper.HelperRefused as exc:
+        if "not an action of this platform" in exc.detail:
+            return _gpu_clock_unsupported("not_linux")
+        if exc.kind in ("UNSUPPORTED", "INVALID_ARGUMENT"):
+            return _gpu_clock_unsupported("helper_old")
+        if "nvidia-smi is missing" in exc.detail:
+            return _gpu_clock_unsupported("no_gpu")
+        return _gpu_clock_unsupported("failed", exc.detail or str(exc))
+    except (tools.helper.HelperError, NodeOperationError, NodeUnreachable):
+        return _gpu_clock_unsupported("unreachable")
+    return _gpu_clock_payload(reply)
+
+
+@router.post("/{node_id}/gpu-clock-limit")
+def set_gpu_clock_limit(
+    node_id: str, max_mhz: int = Body(..., embed=True, ge=0, le=10_000)
+) -> dict[str, Any]:
+    """Limit a GB10's graphics clock, or take the limit away with 0.
+
+    The node's helper sets it (``nvidia-smi -lgc``), keeps it across a reboot in
+    one unit, and takes both away again for 0. It holds the bounds: 1400 MHz up
+    to the GPU's own maximum. Nothing sets a limit but this request. Answers the
+    same as the read. 400 for a figure out of bounds or a GPU that is not a GB10 (0 is allowed anywhere), 409 when the helper cannot
+    be asked or changed the node only in part, 502 when the node or the helper
+    did not answer; the limit may then have been set.
+    """
+    node = _reachable_or_404(node_id)
+    if max_mhz:
+        # Only a GB10 is offered a limit; taking one away is allowed anywhere.
+        # A GPU the control plane has not read is left to the helper, which
+        # names the GPUs itself and refuses the same way.
+        try:
+            names = [
+                str(g.get("name", ""))
+                for g in tools.node_stats.for_node(node).get("gpu", [])
+            ]
+        except Exception:  # noqa: BLE001 - unread, so the helper decides
+            names = []
+        if names and not any("GB10" in name for name in names):
+            raise HTTPException(
+                status_code=400,
+                detail="this node's GPU is not a GB10: a limit is only offered on a GB10",
+            )
+    try:
+        reply = tools.helper.invoke(node, helper_pb2.SetGpuClockLimit(max_mhz=max_mhz))
+    except tools.helper.HelperRefused as exc:
+        bad = exc.kind == "INVALID_ARGUMENT"
+        raise HTTPException(
+            status_code=400 if bad else 409, detail=exc.detail or str(exc)
+        ) from exc
+    except tools.helper.HelperOutcomeUnknown as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"{exc}; the limit may have been set, so read it again before retrying",
+        ) from exc
+    except (tools.helper.HelperError, NodeOperationError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except NodeUnreachable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return _gpu_clock_payload(reply)
+
+
 @router.post("/{node_id}/helper/install")
 async def install_node_helper(
     node_id: str, request: Request, body: dict[str, Any] = Body(...)

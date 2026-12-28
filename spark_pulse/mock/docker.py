@@ -59,7 +59,7 @@ _NVML_PROFILE_FIELDS = (
 )
 
 
-def _nvml_fields(gpu: Any, profile: Any) -> None:
+def _nvml_fields(gpu: Any, profile: Any, address: str = "") -> None:
     """Fill what the profile's sensor measured and leave the rest absent, as
     the agent does for a ``NotSupported`` call: never a zero."""
     if profile.gpu_source != "nvml":
@@ -68,6 +68,13 @@ def _nvml_fields(gpu: Any, profile: Any) -> None:
         value = getattr(profile, attr)
         if value is not None:
             setattr(gpu, name, value)
+    # A clock limit the node holds is what the graphics clock reads at
+    # the top of a load.
+    from spark_pulse.mock import helper_sim
+
+    limit = helper_sim.gpu_clock_limit(address)
+    if limit and gpu.HasField("graphics_clock_mhz"):
+        gpu.graphics_clock_mhz = min(gpu.graphics_clock_mhz, limit)
     if profile.driver_version:
         gpu.driver_version = profile.driver_version
     if profile.gpu_throttle_reasons is not None:
@@ -692,7 +699,7 @@ class MockDockerService(DockerService):
         gpu.power_watts = profile.gpu_power_watts
         if profile.gpu_power_limit_watts is not None:
             gpu.power_limit_watts = profile.gpu_power_limit_watts
-        _nvml_fields(gpu, profile)
+        _nvml_fields(gpu, profile, self.address)
         if profile.gpu_memory_total_bytes is not None:
             used = profile.gpu_memory_used_bytes or 0
             gpu.memory_total_bytes = profile.gpu_memory_total_bytes
@@ -1509,6 +1516,7 @@ class MockDockerService(DockerService):
             request,
             profiles.profile_for(self.address),
             helper_sim.node_for(self.address),
+            address=self.address,
         )
         return pb.HelperAnswer(reply=reply)
 

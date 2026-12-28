@@ -58,3 +58,12 @@ test("stall times are unavailable, not zero, and no probe event appears", async 
   await expect(events).not.toContainText("Reclaim stall");
   await expectNoCrash(page);
 });
+
+test("the GPU clock card says there is no helper to set a limit", async ({ page, request }) => {
+  const id = await peerId(request);
+  await gotoPage(page, `/cluster/${id}`);
+  const card = page.getByTestId(`gpu-clock-${id}`);
+  await expect(card).toContainText("This node has no helper, which sets the limit.");
+  await expect(card.getByRole("button")).toHaveCount(0);
+  await expectNoCrash(page);
+});

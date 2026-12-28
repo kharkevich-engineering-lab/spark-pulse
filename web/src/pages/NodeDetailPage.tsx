@@ -15,6 +15,7 @@ import { useI18n } from "@/lib/i18n";
 import { fetchFabric, fetchNodeDiagnostics, fetchNodeHelper, fetchNodeSignals, fetchNodes, probeNodeOutbound, updateNode } from "@/lib/api";
 import { isSchedulable } from "@/lib/nodeRole";
 import { useQuery } from "@/hooks/useQuery";
+import { isGb10 } from "@/lib/gpuClock";
 import { useNodeStats } from "@/hooks/useNodeStats";
 import StatsStreamNote from "@/components/StatsStreamNote";
 import { useUsageHistory } from "@/hooks/useUsageHistory";
@@ -36,6 +37,7 @@ import NodeSweep, { sweepProblems, sweepSpeaks } from "@/components/nodes/NodeSw
 import NodeRole from "@/components/nodes/NodeRole";
 import HelperChip from "@/components/nodes/HelperChip";
 import HelperInstallDialog, { helperNeedsInstall } from "@/components/nodes/HelperInstallDialog";
+import GpuClockLimit from "@/components/nodes/GpuClockLimit";
 import GpuWiredLimit from "@/components/nodes/GpuWiredLimit";
 import NodeGpu, { gpuThrottleFindings } from "@/components/nodes/NodeGpu";
 
@@ -460,6 +462,18 @@ export default function NodeDetailPage() {
                 limit={(mb) => (
                   <GpuWiredLimit nodeId={node.id} limitMb={mb} canSet={canSetWiredLimit} onChanged={stats.refresh} />
                 )}
+              />
+            )}
+            {/* The limit rests on a GB10's own measurements: no other GPU is offered it. */}
+            {live && !isMac && isGb10(live.gpu) && (
+              <GpuClockLimit
+                nodeId={node.id}
+                nodeName={node.name}
+                peers={(nodes ?? [])
+                  .filter((n) => n.id !== node.id && isGb10(stats.nodes.find((s) => s.id === n.id)?.gpu ?? []))
+                  .map((n) => ({ id: n.id, name: n.name }))}
+                stats={live}
+                onChanged={stats.refresh}
               />
             )}
             <Section

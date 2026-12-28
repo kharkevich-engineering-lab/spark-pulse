@@ -1736,6 +1736,34 @@ TOOLS: list[Tool] = [
         required=("node_id", "limit_mb"),
     ),
     Tool(
+        "get_gpu_clock_limit",
+        "Read a node's GPU clock limit",
+        "The graphics clock limit this app set on a node (0 for none), the "
+        "GPU's own maximum, whether it is kept across a reboot (persisted) and "
+        "whether it has been applied since the node last started (active). A limit set "
+        "by hand cannot be seen: the driver reports no locked clock. Says why "
+        "when the node's helper cannot be asked",
+        "GET",
+        "/nodes/{node_id}/gpu-clock-limit",
+        properties={"node_id": NODE_ID},
+        required=("node_id",),
+        read_only=True,
+    ),
+    Tool(
+        "set_gpu_clock_limit",
+        "Limit a GB10's GPU clock",
+        "Keep a GB10's graphics clock at or below a limit in MHz (1400 up to the "
+        "GPU's maximum; 2200 is the suggested value), or 0 to take away any "
+        "limit and reset the clocks. Kept across a reboot. Another user measured "
+        "less heat and power for about 1% speed; nothing here has measured it "
+        "on this node",
+        "POST",
+        "/nodes/{node_id}/gpu-clock-limit",
+        properties={"node_id": NODE_ID, "max_mhz": _i("The limit in MHz, or 0")},
+        required=("node_id", "max_mhz"),
+        idempotent=True,
+    ),
+    Tool(
         "probe_node_outbound",
         "Check a node's internet",
         "Check now whether a node reaches the Hugging Face Hub and the image "

@@ -164,6 +164,21 @@ fn the_repair_declarations_match_what_the_doctor_relies_on() {
         spec("SetGpuPersistence").write_paths,
         &["/etc/systemd/system"]
     );
+    // The GPU clock limit: a reversible setting, one unit file; its
+    // read writes nothing.
+    assert!(!spec("SetGpuClockLimit").disruptive);
+    assert_eq!(
+        spec("SetGpuClockLimit").write_paths,
+        &["/etc/systemd/system"]
+    );
+    assert!(spec("GetGpuClockLimit").write_paths.is_empty());
+    for name in ["SetGpuClockLimit", "GetGpuClockLimit"] {
+        assert!(spec(name).capabilities.is_empty(), "{name}");
+        assert_eq!(
+            spec(name).unit,
+            spark_pulse_helper::proto::Unit::Actions as i32
+        );
+    }
     // A kernel command-line snippet (#267): a boot-configuration change, so
     // disruptive; its write paths are the drop-in directory and `/boot`.
     assert!(spec("SetKernelCmdlineSnippet").disruptive);

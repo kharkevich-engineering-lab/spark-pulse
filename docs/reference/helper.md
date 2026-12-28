@@ -131,6 +131,8 @@ Generated from `spark_pulse/agent/helper.proto` by `scripts/generate-reference.p
 | `SetGpuPersistence` | `action.set_gpu_persistence` | actions | Linux | none | `/etc/systemd/system` | no | 60 s | Turn GPU persistence mode on. Takes no argument: the helper picks the way. |
 | `SetTimeSync` | `action.set_time_sync` | actions | Linux | none | none | no | 70 s | `timedatectl set-ntp true\|false`, then a read of the answer back. |
 | `SetKernelCmdlineSnippet` | `action.set_kernel_cmdline_snippet` | actions | Linux | none | `/etc/default/grub.d`, `/boot/grub` | yes | 160 s | Write (`enabled`) or remove one fixed GRUB drop-in under `/etc/default/grub.d`, then run `update-grub` by constant argv. |
+| `SetGpuClockLimit` | `action.set_gpu_clock_limit` | actions | Linux | none | `/etc/systemd/system` | no | 60 s | Limit a GB10's graphics clock (`nvidia-smi -lgc 1400,<max_mhz>`), kept across a reboot by one fixed-text oneshot unit this action writes, and take it away again with `max_mhz = 0` (`nvidia-smi -rgc`, unit disabled and removed). |
+| `GetGpuClockLimit` | `action.get_gpu_clock_limit` | actions | Linux | none | none | no | 15 s | What this helper holds: the limit its unit applies, from the unit file, and the GPU's maximum. |
 | `SetGpuWiredLimit` | `action.set_gpu_wired_limit` | actions | macOS | none | `/etc/spark-pulse` | no | 45 s | How much memory a Mac's GPU may keep resident (`iogpu.wired_limit_mb`). |
 | `PurgeCaches` | `action.purge_caches` | actions | macOS | none | none | no | 70 s | `purge`: drop a Mac's file cache. |
 | `SetServingPower` | `action.set_serving_power` | actions | macOS | none | none | no | 30 s | Stop a Mac on mains power from sleeping by itself (`pmset -c sleep 0`). macOS keeps it across a reboot. |

@@ -353,6 +353,32 @@ describe("NodeDoctor", () => {
       expect(treatNode).not.toHaveBeenCalled();
     });
 
+    it("shows the display-memory tip with the steps, and counts it as neither applied nor present", async () => {
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(
+        withTunings([
+          tuning("bluetooth", { applied: true }, "ok"),
+          tuning(
+            "display_memory",
+            {
+              tip: true,
+              can_treat: false,
+              apply_commands: ["Advanced > Advanced Menu > Platform Configuration > Display Reserved Memory"],
+              restore_commands: [],
+            },
+            "ok",
+          ),
+        ]),
+      );
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      const section = await screen.findByTestId("doctor-tuning");
+      expect(screen.getByTestId("doctor-tuning-summary")).toHaveTextContent("1 of 1 applied");
+      const row = within(section).getByTestId("doctor-tuning-display_memory");
+      expect(row).toHaveTextContent("Display memory");
+      expect(row).toHaveTextContent("Check in firmware");
+      expect(within(row).queryByRole("button", { name: "Apply" })).toBeNull();
+      expect(treatNode).not.toHaveBeenCalled();
+    });
+
     it("is not a fault: it neither counts as a problem nor offers the repair button", async () => {
       vi.mocked(fetchNodeDoctor).mockResolvedValue(
         report({ findings: [tuning("bluetooth")], healthy: true }),

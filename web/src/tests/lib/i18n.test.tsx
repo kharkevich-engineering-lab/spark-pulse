@@ -163,6 +163,8 @@ describe("the dictionaries", () => {
     "nodeGpu.clockOf",
     "nodeGpu.kwh",
     "nodeGpu.driverCuda",
+    // A unit, written the same.
+    "gpuClock.mhz",
     // Words French writes the same: a conversation, a message, dimensions,
     // a type, a question, options.
     "playground.runLabelNoNode",
