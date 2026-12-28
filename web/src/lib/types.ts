@@ -203,6 +203,8 @@ export interface Deployment {
   warnings?: string[];
   /** What the run is, as resolved when it was made; `intent_hash` is its hash. */
   intent?: Record<string, unknown>;
+  /** What a measurement of this run is filed under: what it is for its memory, wherever it runs. */
+  footprint_key?: string;
   ready?: boolean;
   /** Monotonic attempt counter; carried in every container name and label. */
   generation?: number;
@@ -1422,6 +1424,8 @@ export interface DeployRankPlan {
 export interface DeployPlan {
   /** Set when the run named no node and the control plane chose one. */
   placement?: Placement | null;
+  /** What a measurement of this run is filed under; the same wherever it is planned. */
+  footprint_key?: string;
   deployment_id: string;
   recipe_id: string;
   recipe_name: string;

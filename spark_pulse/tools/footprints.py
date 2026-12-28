@@ -4,10 +4,12 @@ The memory budget (:mod:`memory_budget`) works from what a run *claims* — its
 fraction of the node — and an estimate (:mod:`vram`) for the engine that
 claims none. Both are guesses about the future. A run that has been up is a
 measurement: what its containers held on the node, at their largest. This
-module keeps that measurement, keyed by the run's ``intent_hash`` — what the
-run *is*, whatever it was called (:mod:`intent`) — so a second deploy of the
-same thing is planned against what the first one held rather than against
-arithmetic.
+module keeps that measurement, keyed by the run's footprint key — what the
+run *is* for its memory, whatever it was called, wherever it was planned and
+whether a default was written out (:meth:`intent.RunIntent.footprint_key`) —
+so a second deploy of the same thing is planned against what the first one
+held rather than against arithmetic. Rows recorded under the older
+``intent_hash`` are found second.
 
 **The key is the intent and the node's size, not the node.** A fraction is a
 fraction of the node's total, and an engine with a fixed footprint holds the
@@ -126,23 +128,37 @@ def observe(
         return int(row.peak_bytes)
 
 
-def lookup(intent_hash: str | None, total_bytes: int | None) -> int | None:
-    """The peak a run of ``intent_hash`` was seen holding on a node this size."""
+def lookup(
+    key: str | None, total_bytes: int | None, legacy: str | None = None
+) -> int | None:
+    """The peak a run was seen holding on a node this size.
+
+    ``key`` is the run's footprint key (:meth:`RunIntent.footprint_key`), the
+    same for the same run wherever it is planned. ``legacy`` is its
+    ``intent_hash``, under which every measurement recorded before the key
+    existed is filed: tried second, so those are still found. A record keeps
+    whichever it was written under, in the one column.
+    """
     node_gib = size_key(total_bytes)
-    if not intent_hash or node_gib is None:
+    if node_gib is None:
         return None
-    try:
-        with session_scope() as db:
-            row = db.execute(
-                select(FootprintRow.peak_bytes).where(
-                    FootprintRow.intent_hash == intent_hash,
-                    FootprintRow.node_gib == node_gib,
-                )
-            ).first()
-    except Exception:  # noqa: BLE001 — a lookup is advice; the budget goes on
-        logger.debug("footprint lookup for %s failed", intent_hash, exc_info=True)
-        return None
-    return int(row[0]) if row and row[0] else None
+    for filed in (key, legacy):
+        if not filed:
+            continue
+        try:
+            with session_scope() as db:
+                row = db.execute(
+                    select(FootprintRow.peak_bytes).where(
+                        FootprintRow.intent_hash == filed,
+                        FootprintRow.node_gib == node_gib,
+                    )
+                ).first()
+        except Exception:  # noqa: BLE001 — a lookup is advice; the budget goes on
+            logger.debug("footprint lookup for %s failed", filed, exc_info=True)
+            continue
+        if row and row[0]:
+            return int(row[0])
+    return None
 
 
 def _running_records() -> list[dict[str, Any]]:
@@ -196,7 +212,7 @@ def sample_once(services: Callable[[str], Any] | None = None) -> int:
         for record in runs:
             dep_id = str(record.get("id") or "")
             if observe(
-                str(record.get("intent_hash") or ""),
+                str(record.get("footprint_key") or record.get("intent_hash") or ""),
                 total,
                 held.get(dep_id),
                 dep_id,

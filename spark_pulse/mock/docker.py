@@ -884,6 +884,26 @@ class MockDockerService(DockerService):
             )
         stats.stalls_window_seconds = answer.window_seconds
 
+    def _held_by(self, container: Any) -> int:
+        """What a simulated run holds: the fraction of the node it was given
+        (a little under it, as an engine's own pool is), else a fixed 83 GiB
+        for a run that names none."""
+        from spark_pulse.mock import profiles
+        from spark_pulse.tools import deployment_records
+
+        default = 83_421 * 1_048_576
+        try:
+            record = deployment_records.get(
+                container.labels.get("spark-pulse.deployment", "")
+            )
+            fraction = (record or {}).get("gpu_memory_utilization")
+            total = profiles.profile_for(self.address).memory_total_bytes
+        except Exception:  # noqa: BLE001 - a simulation figure, never a failure
+            return default
+        if isinstance(fraction, (int, float)) and 0 < fraction <= 1 and total:
+            return int(fraction * total * 0.98)
+        return default
+
     def _simulated_gpu_processes(self) -> list[Any]:
         """One GPU process per running managed container, plus one stray.
 
@@ -900,7 +920,7 @@ class MockDockerService(DockerService):
                 pb.GpuProcess(
                     pid=90_000 + offset,
                     name="VLLM::EngineCore",
-                    used_memory_bytes=83_421 * 1_048_576,
+                    used_memory_bytes=self._held_by(container),
                     container_id=container.id[:12],
                 )
             )
