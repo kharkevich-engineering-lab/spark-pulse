@@ -2107,6 +2107,7 @@ const PLACED: Placement = {
       readable: true,
       fits: true,
       ready: true,
+      broken_memory: false,
       free_bytes: 20 * GIB,
       left_bytes: 12 * GIB,
       why_not: "",
@@ -2120,6 +2121,7 @@ const PLACED: Placement = {
       readable: true,
       fits: true,
       ready: true,
+      broken_memory: false,
       free_bytes: 100 * GIB,
       left_bytes: 61 * GIB,
       why_not: "",
@@ -2150,6 +2152,23 @@ describe("describePlacement", () => {
   it("names every node of a run that spans several", () => {
     const spans = { ...PLACED, nodes: ["a", "b"], labels: ["spark-01", "spark-02"] };
     expect(describePlacement(spans, EN)).toBe("spark-01, spark-02: the run spans 2 nodes");
+  });
+});
+
+describe("describePlacement and a memory the driver cannot use", () => {
+  it("says which node was skipped and why", () => {
+    const skipped = {
+      ...PLACED,
+      candidates: [{ ...PLACED.candidates[0], broken_memory: true }, PLACED.candidates[1]],
+    };
+    expect(describePlacement(skipped, EN)).toContain(
+      "spark-01 skipped: its free memory is in pieces too small for the GPU driver",
+    );
+  });
+
+  it("says so when the node chosen has it, because nothing else had room", () => {
+    const only = { ...PLACED, candidates: [PLACED.candidates[0], { ...PLACED.candidates[1], broken_memory: true }] };
+    expect(describePlacement(only, EN)).toContain("its free memory is in pieces too small for the GPU driver");
   });
 });
 

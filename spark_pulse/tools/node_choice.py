@@ -55,6 +55,9 @@ class Candidate:
     #: False when what stops it is memory (the others are run-wide or the
     #: node's own, and the pre-flight reports them with its own words).
     memory_ok: bool = True
+    #: Its free memory is in pieces too small for the GPU driver (the
+    #: pre-flight's memory-shape finding): an engine may not start there.
+    broken_memory: bool = False
     #: The model and the image are already there (the pre-flight says ``ready``).
     ready: bool = True
     free_bytes: int | None = None
@@ -78,6 +81,8 @@ def _rank_key(c: Candidate, best_left: int | None) -> tuple:
     )
     return (
         0 if c.readable and c.fits else 1 if c.readable else 2,
+        # With room on both, the node whose memory the driver can use.
+        1 if c.broken_memory else 0,
         # Holding the model and image wins unless another has clearly more room.
         0 if (c.ready and near_best) else 1,
         -left,
@@ -110,7 +115,20 @@ def reason_for(chosen: Candidate, ranked: list[Candidate]) -> str:
         parts.append("has the model and the image")
     if len(ranked) == 1 or not parts:
         parts.append("the only node it fits")
-    return f"{chosen.label}: " + ", ".join(parts)
+    line = f"{chosen.label}: " + ", ".join(parts)
+    skipped = [
+        c.label
+        for c in ranked
+        if c is not chosen and c.broken_memory and c.readable and c.fits
+    ]
+    if skipped and not chosen.broken_memory:
+        line += (
+            f"; {', '.join(skipped)} skipped: its free memory is in pieces "
+            "too small for the GPU driver"
+        )
+    if chosen.broken_memory:
+        line += "; its free memory is in pieces too small for the GPU driver"
+    return line
 
 
 def refusal_for(ranked: list[Candidate]) -> str:

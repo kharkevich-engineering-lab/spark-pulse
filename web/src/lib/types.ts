@@ -1306,6 +1306,8 @@ export interface PlacementCandidate {
   fits: boolean;
   /** The model and the image are already there. */
   ready: boolean;
+  /** Free memory in pieces too small for the GPU driver: an engine may not start. */
+  broken_memory: boolean;
   /** Null when the node could not be asked: unknown, never zero. */
   free_bytes: number | null;
   left_bytes: number | null;

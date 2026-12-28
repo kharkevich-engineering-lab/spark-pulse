@@ -881,7 +881,10 @@
     "nodeFreeUnknown": "mémoire non lue",
     "nodeRuns": "exécute {names}",
     "nodeIdle": "rien en cours",
-    "nodeLeader": "· chef"
+    "nodeLeader": "· chef",
+    "autoBroken": "sa mémoire libre est en morceaux trop petits pour le pilote GPU",
+    "autoSkipped": "{nodes} écarté : sa mémoire libre est en morceaux trop petits pour le pilote GPU",
+    "nodeBroken": "mémoire libre en petits morceaux"
   },
   "newRecipe": {
     "validationFailed": "Échec de la validation",

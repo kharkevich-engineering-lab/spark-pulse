@@ -881,7 +881,10 @@
     "nodeFreeUnknown": "memory not read",
     "nodeRuns": "running {names}",
     "nodeIdle": "nothing running",
-    "nodeLeader": "· leader"
+    "nodeLeader": "· leader",
+    "autoBroken": "its free memory is in pieces too small for the GPU driver",
+    "autoSkipped": "{nodes} skipped: its free memory is in pieces too small for the GPU driver",
+    "nodeBroken": "free memory in small pieces"
   },
   "newRecipe": {
     "validationFailed": "Validation failed",

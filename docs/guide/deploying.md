@@ -16,7 +16,7 @@ The run is on **Runs**, under **Live**. Its row shows a phase: *Pulling* while a
 
 | Option | What it does |
 |---|---|
-| **Nodes** | Which nodes the run uses. Several nodes make a multi-node run. Nodes that do not take new runs are not offered. |
+| **Nodes** | Where the run goes. **Automatic** is the default; or tick the nodes yourself (below). Nodes that do not take new runs are not offered. |
 | **Engine** | The engine and variant. The recipe's default is marked. An engine the recipe does not list is greyed out with the reason. |
 | **API port** | Empty takes the recipe's port and moves it if taken. A port you type is kept. |
 | **GPU memory** | The fraction of the node's memory the engine may take. Empty takes the recipe's. |
@@ -25,6 +25,25 @@ The run is on **Runs**, under **Live**. Its row shows a phase: *Pulling* while a
 | **Model override** | Run another model from the same recipe. |
 
 A recipe that serves pictures, video, speech or music has no GPU memory or parallelism fields. Those engines have no such settings.
+
+## Where a run goes
+
+![The Nodes choice in the deploy options: Automatic with its reason, then each node with its free memory and what runs on it](../assets/screenshots/deploy-nodes.png)
+
+**Automatic** is first and chosen unless you pick otherwise. Its line says which node and why, for example `spark-01: 92.2 GB left after the run, has the model and the image`. The server decides, in this order:
+
+1. Only nodes the recipe can run on.
+2. A node where the run fits before one where it does not.
+3. A node that already has the model and the image, unless another has clearly more room (16 GiB more).
+4. A node whose free memory the GPU driver can use, before one whose free memory is in pieces too small (see [Troubleshooting](troubleshooting.md)).
+5. The node with the most memory left after the run.
+6. The control node, on a tie.
+
+A node that cannot be asked is chosen only when no readable node fits, with a warning. When the run fits nowhere, the refusal gives each node's figure; the control node is not picked silently.
+
+To choose yourself, tick nodes. Every node that takes runs can be ticked, the control node too. A recipe that runs on one node takes exactly one; a multi-node recipe takes as many as its shape needs, and the first is the leader (rank 0, tagged). The control node stays first when chosen. Each node shows its free memory and what runs on it; a node that could not be read says so rather than showing zero.
+
+Preview, pre-flight and Deploy agree: the form sends the node Automatic resolved. An API or MCP call that names no nodes is resolved when it is created, on a single control node or on the node with room, and the run's record keeps which node and why (`placement`). The choice sticks: a restart, a redeploy, the reconciler and a scheduled deploy never move a run, and a scheduled deploy chooses before its download starts.
 
 ## The pre-flight check
 
@@ -71,7 +90,7 @@ The check runs again right before the containers start, because a pull fills the
 
 ## One node or several
 
-The form is the same. Choose several nodes in **Nodes** and the run is a gang of ranks: one container per rank, each started by its own node's agent. Which engines can span nodes is in [Engines](engines.md#spanning-nodes). If the control node is kept off runs ([schedulable](nodes.md#schedulable) is off), the form picks peers for you.
+The form is the same. Choose several nodes in **Nodes** and the run is a gang of ranks: one container per rank, each started by its own node's agent. Which engines can span nodes is in [Engines](engines.md#spanning-nodes). If the control node is kept off runs ([schedulable](nodes.md#schedulable) is off), Automatic picks peers.
 
 ## What a recipe serves
 

@@ -48,6 +48,23 @@ def test_the_rule_as_a_table(candidates, expected):
     assert warnings == []
 
 
+def test_a_node_whose_memory_is_in_small_pieces_comes_after_one_with_room():
+    broken = node("a", 90, control=True, broken_memory=True)
+    chosen, _ = node_choice.choose([broken, node("b", 40)])
+    assert chosen[0].id == "b"
+    ranked = node_choice.rank([broken, node("b", 40)])
+    line = node_choice.reason_for(ranked[0], ranked)
+    assert "a skipped" in line and "too small for the GPU driver" in line
+
+
+def test_a_broken_node_is_still_chosen_when_it_is_the_only_one_with_room():
+    broken = node("a", 90, control=True, broken_memory=True)
+    chosen, _ = node_choice.choose([broken, node("b", 40, fits=False, memory_ok=False)])
+    assert chosen[0].id == "a"
+    ranked = node_choice.rank([broken])
+    assert "pieces too small" in node_choice.reason_for(ranked[0], ranked)
+
+
 def test_the_margin_is_16_gib():
     assert CLEAR_ROOM_BYTES == 16 * GB
 

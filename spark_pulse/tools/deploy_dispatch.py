@@ -177,6 +177,11 @@ def _candidate_for(record: Any, ask: dict[str, Any]) -> node_choice.Candidate | 
         candidate.fits = False
         if not candidate.why_not:
             candidate.why_not = str(report.get("summary") or "")
+    candidate.broken_memory = any(
+        check.get("id") == tools.preflight.CHECK_MEMORY_SHAPE
+        and (check.get("detail") or {}).get("no_unbroken_block")
+        for check in report.get("checks") or []
+    )
     candidate.ready = report.get("verdict") == tools.preflight.VERDICT_READY
     return candidate
 

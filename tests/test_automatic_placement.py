@@ -126,3 +126,31 @@ class TestNothingFits:
         text = response.json()["detail"]["message"]
         assert "spark-01" in text and "spark-02" in text
         assert len(tools.deploy_dispatch.list_deployments()) == before
+
+
+class TestAMemoryTheDriverCannotUse:
+    #: Zone Normal with 17.6 GB free, one block of 1 MiB and nothing larger.
+    BROKEN = (
+        "Node 0, zone   Normal  76914 110422 122007  85562  48876  23079  11310"
+        "   4580      1      0      0      0      0      0\n"
+    )
+
+    def test_a_node_without_unbroken_blocks_is_skipped_and_the_line_says_so(
+        self, client
+    ):
+        import dataclasses
+
+        from spark_pulse.mock import profiles
+
+        control = _address("spark-01")
+        profiles.use(
+            control, dataclasses.replace(profiles.SPARK, buddyinfo=self.BROKEN)
+        )
+        try:
+            placement = _plan(client).json()["placement"]
+        finally:
+            profiles.reset()
+        assert placement["labels"] == ["spark-02"]
+        assert "spark-01 skipped" in placement["reason"]
+        broken = {c["label"]: c["broken_memory"] for c in placement["candidates"]}
+        assert broken == {"spark-01": True, "spark-02": False}

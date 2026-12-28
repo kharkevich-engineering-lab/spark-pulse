@@ -192,6 +192,13 @@ export function describePlacement(placement: Placement, i18n: Translator): strin
   else if (chosen?.free_bytes != null) parts.push(t("deployOptions.autoFree", { size: formatSize(chosen.free_bytes) }));
   else parts.push(t("deployOptions.autoUnknown"));
   if (chosen?.ready) parts.push(t("deployOptions.autoHas"));
+  if (chosen?.broken_memory) parts.push(t("deployOptions.autoBroken"));
+  const skipped = placement.candidates.filter(
+    (c) => c.address !== placement.nodes[0] && c.broken_memory && c.readable && c.fits,
+  );
+  if (skipped.length > 0 && !chosen?.broken_memory) {
+    return `${placement.labels[0]}: ${parts.join(", ")}; ${t("deployOptions.autoSkipped", { nodes: skipped.map((c) => c.label).join(", ") })}`;
+  }
   return `${placement.labels[0]}: ${parts.join(", ")}`;
 }
 
@@ -1125,6 +1132,7 @@ export default function DeployOptions({
                         </span>
                         {placement && (
                           <span className="text-[13px] text-muted break-words" data-testid="deploy-node-figures">
+                            {figures?.broken_memory ? `${t("deployOptions.nodeBroken")} · ` : ""}
                             {figures?.free_bytes != null
                               ? t("deployOptions.nodeFree", { size: formatSize(figures.free_bytes) })
                               : t("deployOptions.nodeFreeUnknown")}

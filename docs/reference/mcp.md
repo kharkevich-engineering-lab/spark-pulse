@@ -278,6 +278,7 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 | `GET /api/playground/{run_id}/voices` | the speech panel's voice list; it has no use apart from the page |
 | `POST /api/custom-files/mods/upload` | a multipart upload; save_custom_mod takes the files themselves |
 | `POST /api/custom-files/recipes/upload` | a multipart file upload; save_custom_recipe takes the YAML itself |
+| `POST /api/deployments/placement` | the picker's line for where a run with no node would go; plan_deployment carries the same `placement` to a tool |
 | `POST /api/nodes/join-tokens` | a join token is a credential that lets a machine enrol; it is minted by the operator, in the browser or `spark-pulse node join-token`, never by a tool call |
 | `POST /api/nodes/{node_id}/admit` | admitting a node that joined with a token is the human approval the token flow exists to require; a client must not approve its own join |
 | `POST /api/nodes/{node_id}/deny` | the other half of the operator's approval decision, kept with admit |
