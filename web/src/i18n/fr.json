@@ -641,6 +641,7 @@
     "runtime": "{name} {version}",
     "rootless": "sans root",
     "agentStale": "mise à jour disponible",
+    "agentUpdating": "mise à jour en cours",
     "updateAction": "Mettre à jour",
     "doctor": {
       "running": "Interrogation du nœud…",
@@ -1876,6 +1877,8 @@
     "memoryRunningOut": "La mémoire est bientôt épuisée",
     "memoryUnknown": "Mémoire non signalée",
     "agentOutdated": "Agent obsolète",
+    "agentUpdating": "Agent en cours de mise à jour",
+    "helperUpdating": "Helper en cours de mise à jour",
     "gpu": "GPU",
     "cpu": "CPU",
     "temp": "Temp.",

@@ -2015,6 +2015,9 @@ export interface NodeAgentState {
   /** `needs a look: ...` when this node's agent rolled back from the release
    * this control plane ships and it is not pushed again; empty otherwise. */
   rolled_back?: string;
+  /** On its way to the shipped build: pushed and restarting, or behind with
+   * the sweep about to push. False for an outdated agent nobody is moving. */
+  updating?: boolean;
   /** The container runtime the agent reports. `null` without a connection;
    * an empty `name` is an agent too old to say, or no daemon answering. */
   runtime?: NodeContainerRuntime | null;

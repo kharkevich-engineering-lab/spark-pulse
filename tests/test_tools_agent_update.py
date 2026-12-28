@@ -1139,10 +1139,17 @@ class TestHelperUpdate:
         stale = [self.node()]
         monkeypatch.setattr(au, "stale_peers", lambda: stale)
         monkeypatch.setattr(au, "_connected_nodes", lambda: [self.node()])
+        passes = []
+        monkeypatch.setattr(
+            au, "_helper_pass", lambda node, retry_failed=False: passes.append(node.id)
+        )
         au.sweep_once()
-        # The agent loop pushed; the helper pass was told and did not push or
-        # ask the helper in the same sweep.
+        self.settled(au)
+        # The agent loop pushed; the sweep itself did not push again or ask
+        # the helper, and the helper's own pass was started at once, not left
+        # to a sweep five minutes later.
         assert calls == {"pushed": [PEER_ID], "invoked": []}
+        assert passes == [PEER_ID]
         assert au.helper_update_state(PEER_ID) == "pending"
         # Next sweep: the agent is current now, the stage is still wrong, and
         # that is reported rather than pushed again.
@@ -1152,6 +1159,74 @@ class TestHelperUpdate:
         assert au.helper_update_state(PEER_ID).startswith(
             "unavailable: could not stage"
         )
+
+    @staticmethod
+    def settled(au):
+        for _ in range(200):
+            if not au._passes_running:
+                return
+            time.sleep(0.01)
+        raise AssertionError("the helper pass did not end")
+
+    async def test_a_node_whose_helper_pass_is_running_is_left_to_it(
+        self, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        self.attach(running, state)
+        monkeypatch.setattr(au, "stale_peers", lambda: [])
+        monkeypatch.setattr(au, "_connected_nodes", lambda: [self.node()])
+        asked = []
+        monkeypatch.setattr(au, "update_helper", lambda node: asked.append(node.id))
+        au._passes_running.add(PEER_ID)
+        au.sweep_once()
+        assert asked == []
+        au._passes_running.clear()
+        au.sweep_once()
+        assert asked == [PEER_ID]
+
+    async def test_a_fresh_start_sweeps_often_and_then_settles(self, monkeypatch):
+        """An upgrade is a start: the peers are behind from that moment, so
+        the first passes come seconds apart, and the pace drops afterwards."""
+        from spark_pulse.tools import agent_update as au
+
+        clock = [1000.0]
+        monkeypatch.setattr(au, "_now", lambda: clock[0])
+        monkeypatch.setattr(au, "_started_at", 1000.0)
+        assert au._interval() == au.SETTLE_INTERVAL_SECONDS
+        clock[0] += au.SETTLE_WINDOW_SECONDS - 1
+        assert au._interval() == au.SETTLE_INTERVAL_SECONDS
+        clock[0] += 1
+        assert au._interval() == au.CHECK_INTERVAL_SECONDS
+        assert au.SETTLE_INTERVAL_SECONDS < 60 < au.CHECK_INTERVAL_SECONDS
+
+    async def test_a_node_says_it_is_updating_only_while_somebody_moves_it(
+        self, monkeypatch
+    ):
+        from spark_pulse.tools import agent_update as au
+
+        au.reset()
+        clock = [50.0]
+        monkeypatch.setattr(au, "_now", lambda: clock[0])
+        monkeypatch.setattr(au, "_auto_update_on", lambda: True)
+        # Behind, connected, the sweep about to push.
+        assert au.agent_updating(PEER_ID, False) is True
+        # On the shipped build: nothing to say.
+        assert au.agent_updating(PEER_ID, True) is False
+        # Nobody on the wire and nothing pushed: not known, so not claimed.
+        assert au.agent_updating(PEER_ID, None) is False
+        # Held by a release it rolled back from: the operator's, not ours.
+        assert au.agent_updating(PEER_ID, False, "needs a look: rolled back") is False
+        # Auto-update off: an outdated agent nobody is moving.
+        monkeypatch.setattr(au, "_auto_update_on", lambda: False)
+        assert au.agent_updating(PEER_ID, False) is False
+        # Pushed by hand all the same: restarting, with nobody to ask.
+        au._pushed_at[PEER_ID] = 50.0
+        assert au.agent_updating(PEER_ID, None) is True
+        assert au.agent_updating(PEER_ID, False) is True
+        clock[0] += au.UPDATING_SECONDS
+        assert au.agent_updating(PEER_ID, None) is False
+        au.reset()
+        assert au._pushed_at == {}
 
     async def test_a_nothing_staged_refusal_is_reported(self, running, helper):
         au, calls, state = helper

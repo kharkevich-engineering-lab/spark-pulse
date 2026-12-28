@@ -275,7 +275,7 @@ def _node_payload(
     data["agent"] = {
         "enrolled": enrolled,
         "connected": connection is not None,
-        **_agent_currency(connection),
+        **_agent_currency(connection, node_id),
         "runtime": _container_runtime(connection),
     }
     # `current` | `pending` | `unavailable: <reason>` (#302), read from the live units
@@ -296,7 +296,7 @@ def _node_payload(
     return data
 
 
-def _agent_currency(connection: Any | None) -> dict[str, Any]:
+def _agent_currency(connection: Any | None, node_id: str = "") -> dict[str, Any]:
     """What the node runs against what this control plane ships.
 
     ``current`` is decided from the binary's digest when the agent reports
@@ -313,6 +313,8 @@ def _agent_currency(connection: Any | None) -> dict[str, Any]:
             "current": None,
             "control_plane_version": __version__,
             "rolled_back": "",
+            # An agent restarting onto a pushed build is not on the wire.
+            "updating": tools.agent_update.agent_updating(node_id, None),
         }
     version = str(connection.agent_version or connection.facts.agent_version or "")
     digest = str(getattr(connection.facts, "binary_sha256", "") or "")
@@ -321,12 +323,17 @@ def _agent_currency(connection: Any | None) -> dict[str, Any]:
         current = is_current(digest, platform)
     else:
         current = bool(version) and version == __version__
+    rolled_back = tools.agent_update.rolled_back_reason(connection.facts)
     return {
         "version": version,
         "current": current,
         "control_plane_version": __version__,
         # Why the release is not pushed (`needs a look: ...`), empty when it is.
-        "rolled_back": tools.agent_update.rolled_back_reason(connection.facts),
+        "rolled_back": rolled_back,
+        # On its way to the shipped build: pushed and restarting, or behind
+        # with the sweep about to push. An outdated agent nobody is moving
+        # reads false, and that one is the operator's.
+        "updating": tools.agent_update.agent_updating(node_id, current, rolled_back),
     }
 
 

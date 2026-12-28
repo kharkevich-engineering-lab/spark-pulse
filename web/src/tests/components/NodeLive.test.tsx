@@ -63,6 +63,15 @@ describe("NodeLive pieces", () => {
     expect(screen.getByText("No agent")).toBeInTheDocument();
   });
 
+  it("says an agent that is behind is updating when the control plane is moving it", () => {
+    const agent = { enrolled: true, connected: true, version: "1.2.3", current: false };
+    const { rerender } = render(<NodeAgentLine node={{ ...NODE, agent }} />);
+    expect(screen.getByText("update available")).toBeInTheDocument();
+    rerender(<NodeAgentLine node={{ ...NODE, agent: { ...agent, updating: true } }} />);
+    expect(screen.getByText("updating")).toBeInTheDocument();
+    expect(screen.queryByText("update available")).not.toBeInTheDocument();
+  });
+
   it("waits, then says the node could not be asked, when the stats do not name it", () => {
     const { rerender } = render(<NodeStatStrip node={NODE} stats={undefined} layout={null} loading />);
     expect(screen.getByRole("status")).toBeInTheDocument();
