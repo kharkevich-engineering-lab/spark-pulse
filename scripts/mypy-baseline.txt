@@ -158,7 +158,6 @@ spark_pulse/tools/download_target.py: [arg-type] Argument 3 to "getattr" has inc
 spark_pulse/tools/download_target.py: [attr-defined] "NodeService" has no attribute "get_node_stats"
 spark_pulse/tools/event_log.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
 spark_pulse/tools/fabric_plan.py: [assignment] Incompatible types in assignment (expression has type "tuple[()]", variable has type "tuple[int, int]")
-spark_pulse/tools/images.py: [no-redef] Name "job" already defined on line 411
 spark_pulse/tools/intent.py: [union-attr] Item "None" of "NodeRecord | None" has no attribute "label"
 spark_pulse/tools/intent.py: [union-attr] Item "None" of "NodeRecord | None" has no attribute "label"
 spark_pulse/tools/intent.py: [var-annotated] Need type annotation for "lacking" (hint: "lacking: list[<type>] = ...")

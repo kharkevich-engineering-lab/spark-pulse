@@ -243,10 +243,11 @@ pub fn collect(include: &[String]) -> NodeStats {
         } else {
             Vec::new()
         },
+        // Absent when not asked for or not readable, never 0.
         if wants(include, "load") {
             num_cpus()
         } else {
-            0
+            None
         },
         // Absent when unread or not asked for, never 0.
         if load { load_average() } else { None },
@@ -1025,10 +1026,12 @@ fn hub_space() -> Option<HubSpace> {
     })
 }
 
-fn num_cpus() -> u32 {
+/// The logical cores, or `None` when the system will not say: an unreadable
+/// count is unknown, and 0 cores is not a machine.
+fn num_cpus() -> Option<u32> {
     std::thread::available_parallelism()
         .map(|n| n.get() as u32)
-        .unwrap_or(0)
+        .ok()
 }
 
 #[cfg(target_os = "macos")]
@@ -1246,7 +1249,7 @@ mod tests {
     fn collecting_never_panics_without_a_driver() {
         // The point of the module: a node with no nvidia-smi still answers.
         let stats = collect(&[]);
-        assert!(stats.cpu_count > 0);
+        assert!(stats.cpu_count.is_some_and(|n| n > 0));
     }
 
     #[test]
@@ -1309,7 +1312,7 @@ mod tests {
         assert!(stats.gpus.is_empty() && stats.processes.is_empty());
         assert!(stats.memory.is_none() && stats.buddy.is_none());
         assert!(stats.disks.is_empty());
-        assert_eq!(stats.cpu_count, 0);
+        assert_eq!(stats.cpu_count, None);
         // Not asked for is not 0: the load and the CPU use are absent.
         assert!(stats.load_average_1m.is_none());
         assert!(stats.hottest_sensor_celsius.is_none() && stats.hottest_sensor_name.is_empty());

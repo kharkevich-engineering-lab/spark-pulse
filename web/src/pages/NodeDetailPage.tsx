@@ -316,7 +316,7 @@ export default function NodeDetailPage() {
     ...findings.filter((f) => f.node_ids.length === 1 && f.node_ids[0] === node.id),
   ];
   const reachable = live?.reachable ?? false;
-  const hasStorage = reachable && live !== undefined && (live.cpu.total > 0 || live.disk.length > 0);
+  const hasStorage = reachable && live !== undefined && ((live.cpu?.total ?? 0) > 0 || live.disk.length > 0);
 
   const problems = nodeFindings.length + sweepProblems(health).length;
   const interfaces = interfaceSummary(node);

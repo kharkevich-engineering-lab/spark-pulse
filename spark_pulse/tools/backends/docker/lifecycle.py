@@ -66,7 +66,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
-from spark_pulse.agent.errors import agent_too_old
+from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason, agent_too_old
 from spark_pulse import tools
 from spark_pulse.config import config
 from spark_pulse.tools import run_state
@@ -329,6 +329,30 @@ LIVENESS_REFUSALS = 4
 #: Consecutive refusals so far, per run. In memory: a restart starts the count
 #: again, which can only delay a report.
 _refusals: dict[str, int] = {}
+#: Liveness is checked for several runs at once (the reconciler, a request that
+#: asks), and a check reads, counts and drops entries here. Every touch is under
+#: this lock, so a pass over the dict never meets a change to it and two checks
+#: of one run never lose a count.
+_refusals_lock = threading.Lock()
+
+
+def _forget_refusals(keep: set[str] | None = None, one: str | None = None) -> None:
+    """Drop the refusal counts of runs not in ``keep``, or of the run ``one``."""
+    with _refusals_lock:
+        if one is not None:
+            _refusals.pop(one, None)
+        if keep is not None:
+            for stale in [k for k in _refusals if k not in keep]:
+                _refusals.pop(stale, None)
+
+
+def _count_refusal(deployment_id: str) -> int:
+    """One more consecutive refusal for the run; the count so far."""
+    with _refusals_lock:
+        count = _refusals.get(deployment_id, 0) + 1
+        _refusals[deployment_id] = count
+        return count
+
 
 ALIVE = "alive"
 DEAD = "dead"
@@ -380,11 +404,10 @@ def check_liveness(
     """
     records = state._load_records()
     live = {str(r.get("id")) for r in records}
-    for stale in [k for k in _refusals if k not in live]:
-        _refusals.pop(stale, None)
+    _forget_refusals(keep=live)
     record = next((r for r in records if r.get("id") == deployment_id), None)
     if record is None or not _judgeable(record):
-        _refusals.pop(deployment_id, None)
+        _forget_refusals(one=deployment_id)
         return {"verdict": SKIP, "reason": ""}
 
     services = services or state.rank_services()
@@ -446,15 +469,14 @@ def check_liveness(
             unknown_reason = unknown_reason or f"{where}: {why}"
 
     if unknown_reason:
-        _refusals.pop(deployment_id, None)  # no refusal was added this pass
+        _forget_refusals(one=deployment_id)  # no refusal was added this pass
         return _unknown(unknown_reason)
 
     url = str(record.get("readiness_url") or "")
     if not url or probe_ready(url, model=str(record.get("served_model") or "")):
-        _refusals.pop(deployment_id, None)
+        _forget_refusals(one=deployment_id)
         return {"verdict": ALIVE, "reason": ""}
-    count = _refusals.get(deployment_id, 0) + 1
-    _refusals[deployment_id] = count
+    count = _count_refusal(deployment_id)
     if count < LIVENESS_REFUSALS:
         return {"verdict": ALIVE, "reason": ""}
     logger.debug("%s refused %d checks in a row", url, count)
@@ -479,7 +501,7 @@ def _liveness_dead(
     lifecycle lock wins, and so does one that marked the record while the
     probes were out — the write below is a compare-and-set.
     """
-    _refusals.pop(deployment_id, None)
+    _forget_refusals(one=deployment_id)
     lock = _lifecycle_lock(deployment_id)
     if not lock.acquire(blocking=False):
         return {"verdict": SKIP, "reason": ""}
@@ -1131,6 +1153,15 @@ def _teardown_entry(docker: Any, entry: dict[str, Any]) -> dict[str, Any] | None
         raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:
         logger.warning("Stopping %s failed: %s", name, exc)
+        if (
+            isinstance(exc, NodeUnreachable)
+            and exc.reason is UnreachableReason.TIMED_OUT
+        ):
+            # The node answered nothing in time: the stop may be under way. It
+            # is unknown, not unreachable, and the orphan sweep asks again.
+            return _orphan(
+                entry, "the stop did not finish in time; it is checked again"
+            )
         return _orphan(entry, f"the node could not be reached: {exc}")
     try:
         if _confirm_gone(docker, name):
