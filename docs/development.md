@@ -39,6 +39,14 @@ Every simulated node is a DGX Spark unless told otherwise.
 - `SPARK_PULSE_SIM_PROFILE=<name>` makes every node that profile. The names are the keys of `PROFILES` in `spark_pulse/mock/profiles.py`: `spark`, `spark-with-helper`, `spark-without-helper`, `workstation` (x86_64, an RTX 3060, rootless Podman), `offline`, `mac-mini-m6` and `mac-m4-pro`.
 - `SPARK_PULSE_SIM_FLEET=<name>` seeds a fleet (`FLEETS` in the same file). `mixed-mac` is a Spark and a Mac; `control-only` is a dedicated control node beside two GPU peers.
 - A test picks a profile per node with `spark_pulse.mock.profiles.use(address, profiles.WORKSTATION)`.
+- `duplicate-id` is a fleet whose two Sparks report one machine id, for the duplicate diagnostic.
+
+### Simulated agents
+
+Every simulated node has a connected agent (`spark_pulse/mock/sim_agents.py`). It enrolls through the control plane's own enrollment listener with a throwaway CA, opens a real session to the hub, heartbeats, and answers the typed reads the pages ask (facts, `Diagnose`, `CheckNode`, the helper, `ProbeOutbound`, node stats, host events) from the simulated node's own model. A demo therefore shows a healthy install: agents current, ports reported, the doctor giving results. Any other operation answers `UnknownOp`, which reads as unavailable. The CA and identities live in a temporary directory and nothing is left under `~/.config/spark-pulse`.
+
+- `SPARK_PULSE_SIM_AGENTS=0` turns them off. That is the pytest default; a test of them sets it to `1`.
+- `SIMULATION_MODE=1` refuses to start on a PostgreSQL `database_url`, because the simulated agents would take certificates from that cluster's CA. `SPARK_PULSE_SIM_ALLOW_DATABASE=1` lets a job with a throwaway server of its own (CI, `tests/integration`) through.
 
 ## Test
 
@@ -131,7 +139,7 @@ npm test               # the old #/ links reach their pages (needs a build)
 | `check-agent-only.sh` | Runs `tests/test_no_local_operations.py` and prints what may still act on this machine, and why. |
 | `start-pgbouncer-ci.sh` | Starts PgBouncer in front of CI's PostgreSQL for the topology tests. |
 
-`./scripts/native-deploy-check.sh <recipe-id>` is a manual check of a real deploy on a Spark, which the simulation cannot cover: it deploys a recipe through the REST API, waits for readiness, requests `/v1/models` and tears the run down. Options: `--base-url`, `--engine`, `--model`, `--timeout`, `--keep`, `--help`. It needs `curl` and `jq`.
+`./scripts/native-deploy-check.sh <recipe-id>` is a manual check of a real deploy on a Spark, which the simulation cannot cover: it checks the server is up, deploys a recipe through the REST API, waits for readiness, requests `/v1/models` and tears the run down. Options: `--base-url`, `--engine`, `--model`, `--timeout`, `--keep`, `--help`. It needs `curl` and `jq`.
 
 ## CI
 

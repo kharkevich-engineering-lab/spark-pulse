@@ -124,6 +124,7 @@ async def enroll_at(
     trust_bundle_pin: str = "",
     directory,
     name: str = "",
+    node_facts: pb.NodeFacts | None = None,
 ) -> AgentIdentity:
     """Exchange a token for a certificate over a control plane's enrolment port.
 
@@ -145,7 +146,10 @@ async def enroll_at(
     async with grpc.aio.secure_channel(target, credentials) as channel:
         issued = await pb_grpc.EnrollmentStub(channel).Enroll(
             pb.EnrollRequest(
-                token=token, csr_pem=pair.csr_pem, requested_name=name, facts=facts()
+                token=token,
+                csr_pem=pair.csr_pem,
+                requested_name=name,
+                facts=node_facts or facts(),
             )
         )
     if trust_bundle_pin and issued.trust_bundle_spki != trust_bundle_pin:
@@ -169,7 +173,13 @@ async def enroll_at(
 
 
 async def enroll(
-    server, name: str, directory, *, token: str = "", pin: str | None = None
+    server,
+    name: str,
+    directory,
+    *,
+    token: str = "",
+    pin: str | None = None,
+    node_facts: pb.NodeFacts | None = None,
 ) -> AgentIdentity:
     """Enrol against a :class:`ControlPlaneServer` this process is holding."""
     return await enroll_at(
@@ -179,6 +189,7 @@ async def enroll(
         trust_bundle_pin=server.trust_bundle_pin if pin is None else pin,
         directory=directory,
         name=name,
+        node_facts=node_facts,
     )
 
 
@@ -236,8 +247,12 @@ class AgentStub:
         present_certificate: bool = True,
         known_epoch: int = 0,
         probe: bool = False,
+        node_facts: pb.NodeFacts | None = None,
     ):
         self.identity = identity
+        #: What this node says about itself, in the Hello and every heartbeat;
+        #: ``None`` is the stub's one plausible default.
+        self.node_facts = node_facts
         #: A read-only question (``--check-identity``), not a session.
         self.probe = probe
         #: One address or a comma-separated list, as ``--control`` takes. The
@@ -344,7 +359,7 @@ class AgentStub:
                 hello=pb.Hello(
                     node_id=self.claim_node_id,
                     agent_version=__version__,
-                    facts=facts(),
+                    facts=self.node_facts or facts(),
                     known_epoch=self.epoch,
                     probe=self.probe,
                 )
@@ -431,12 +446,13 @@ class AgentStub:
     def beat(self, seq: int = 1, **fact_overrides: Any) -> None:
         """A heartbeat, optionally carrying different facts than the Hello did —
         which is how a reimage is detected rather than inferred."""
+        sent = (
+            self.node_facts
+            if self.node_facts is not None and not fact_overrides
+            else facts(**fact_overrides)
+        )
         self.send(
-            pb.AgentMessage(
-                heartbeat=pb.Heartbeat(
-                    seq=seq, sent_unix=0, facts=facts(**fact_overrides)
-                )
-            )
+            pb.AgentMessage(heartbeat=pb.Heartbeat(seq=seq, sent_unix=0, facts=sent))
         )
 
     def report_progress(self, command_id: str, **fields: Any) -> None:

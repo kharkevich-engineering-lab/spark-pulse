@@ -33,7 +33,7 @@ Routers are thin: they call `tools.<module>.<fn>()` and raise `HTTPException`. T
 
 `spark_pulse/tools/__init__.py` reads `SIMULATION_MODE` once at import and re-exports either the real module or its twin in `spark_pulse/mock/`. Every consumer goes through the package, so the switch applies everywhere at once, and `tests/test_mock_contract.py` holds each twin to its original.
 
-Simulation swaps the transport and keeps the logic. Each simulated node has its own in-memory Docker, so a call that reaches the wrong node answers with the wrong containers, loudly. The hardware a node reports comes from a profile in `spark_pulse/mock/profiles.py`. The end-to-end suite and the screenshots in these docs run against it ([Development](../development.md)).
+Simulation swaps the transport and keeps the logic. Each simulated node has its own in-memory Docker, so a call that reaches the wrong node answers with the wrong containers, loudly. The hardware a node reports comes from a profile in `spark_pulse/mock/profiles.py`. Every simulated node also has a connected agent, so the pages that read facts, the doctor and node stats show a healthy install. Simulation refuses to start on a PostgreSQL database. The end-to-end suite and the screenshots in these docs run against it ([Development](../development.md)).
 
 ## The pieces
 
@@ -53,7 +53,7 @@ Simulation swaps the transport and keeps the logic. Each simulated node has its 
 | `engines/` | Engine specs, the index and the registry ([Engines](engines.md)). |
 | `tools/oci_registry` | Recipe collections published as OCI artifacts. |
 
-Which of these an agent calls on a node is in [what it uses](../guide/nodes.md).
+Which of these an agent calls on a node is in [what it uses](../guide/nodes.md#what-it-uses).
 
 ## The browser boundary
 

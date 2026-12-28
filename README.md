@@ -18,6 +18,7 @@ Pick a recipe and press Deploy. Spark Pulse checks that the model fits, download
 - **One machine or several:** add a node from the browser, mix Sparks, PCs and Macs, and split a model too big for one Spark across two.
 - **Fast copies:** nodes pass models to each other directly. 31 GB takes about a minute between two Sparks.
 - **Health at a glance:** GPU, memory, power and errors for every node, and a doctor that finds faults and repairs what it can.
+- **Memory left for models:** each machine runs a small agent written in Rust. With monitoring and repairs it uses about 70 MB, measured on a DGX Spark.
 - **Automation:** a command line, a REST API and an MCP server for AI assistants.
 
 Recipes, mods and engine images from [spark-vllm-docker](https://github.com/eugr/spark-vllm-docker) work here too.

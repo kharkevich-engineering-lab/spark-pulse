@@ -93,6 +93,17 @@ The registry speaks plain HTTP, which Docker trusts only on loopback. A node the
 
 A missing image is a delay, not a failure. The pre-flight reports how many bytes have to move and to which node, so that a slow first start is something you are told. A pull that fails is retried up to three times, except when the cause is a missing build for the node's platform. No retry changes that, so it fails at once.
 
+## What the planner adds
+
+The planner builds each rank's container from the spec and the node's facts:
+
+- It sets `HF_HOME` to the model cache it binds, and `HF_HUB_DISABLE_SHARED_BLOBS=1`.
+- A device from the spec's profile is passed only where the node has it. `/dev/infiniband` is dropped on a node with no ConnectX adapter, and says so, while a run of more than one rank is not started without it. A device the operator listed in settings is passed as given.
+- On a rootless runtime the `nofile` limit is lowered to the node's reported hard limit, with a warning, because the runtime would otherwise refuse to start the container.
+- A run that does not fit in memory beside the runs already on the node is refused by the plan, the pre-flight and the deploy with the same numbers. `skip_memory_fit`, or **Deploy anyway** in the app, starts it regardless.
+
+Rootless Podman 6.2.0 is refused by the pre-flight, because it cannot start a GPU engine, and 6.2.1 and later work.
+
 ## Engines on a Mac
 
 A Mac runs no container. A spec can carry `artifacts` for `darwin/arm64`: a gzipped tar the node's agent downloads, checks against the `sha256` in the index and unpacks, or a system engine the agent already knows. See [Engine spec format](../reference/engine-spec.md#artifacts) and [Macs](../guide/macs.md).

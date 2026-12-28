@@ -35,6 +35,7 @@ class PreflightRequest(BaseModel):
     extra_args: list[str] = Field(default_factory=list)
     nodes: list[str] = Field(default_factory=list)
     allow_missing_model: bool = True
+    skip_memory_fit: bool = False
 
 
 @router.post("/run")
@@ -55,6 +56,7 @@ def run_preflight(req: PreflightRequest):
             extra_args=req.extra_args,
             nodes=req.nodes or None,
             allow_missing_model=req.allow_missing_model,
+            skip_memory_fit=req.skip_memory_fit,
         )
     except NativeRuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

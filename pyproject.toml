@@ -123,7 +123,12 @@ spark-pulse = "spark_pulse.cli:main"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 addopts = "--tb=short -v"
-env = ["SIMULATION_MODE=1", "SPARK_PULSE_STRICT_TRANSITIONS=1"]
+env = [
+    "SIMULATION_MODE=1",
+    "SPARK_PULSE_STRICT_TRANSITIONS=1",
+    # Simulated nodes have no connected agents unless a test asks (mock/sim_agents.py).
+    "D:SPARK_PULSE_SIM_AGENTS=0",
+]
 markers = [
     "postgres: needs a real PostgreSQL (SPARK_PULSE_DATABASE_URL); runs in the python-unit-tests-postgres job only",
 ]

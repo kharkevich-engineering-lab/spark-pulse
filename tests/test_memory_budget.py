@@ -865,8 +865,9 @@ class TestPreviewAndCreate:
         blocking = refused.json()["detail"]["preflight"]["blocking"]
         assert [c["id"] for c in blocking] == ["memory"]
 
+        # Every simulated model weighs 12 GB, so the share has to hold that much.
         fits = client.post(
             "/api/preflight/run",
-            json={"recipe_id": RECIPE, "params": {"gpu_memory_utilization": 0.1}},
+            json={"recipe_id": RECIPE, "params": {"gpu_memory_utilization": 0.15}},
         ).json()
         assert fits["verdict"] != "blocked"

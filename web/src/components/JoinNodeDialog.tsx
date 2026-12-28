@@ -35,6 +35,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
   const [preapproved, setPreapproved] = useState(false);
   const [sudoers, setSudoers] = useState(true);
   const [helper, setHelper] = useState(false);
+  const [boot, setBoot] = useState(false);
   const [minting, setMinting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [minted, setMinted] = useState<JoinToken | null>(null);
@@ -46,7 +47,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
     setMinting(true);
     setError(null);
     try {
-      setMinted(await createJoinToken({ name: name.trim(), ttl_seconds: ttl, preapproved: authOn && preapproved, sudoers, helper }));
+      setMinted(await createJoinToken({ name: name.trim(), ttl_seconds: ttl, preapproved: authOn && preapproved, sudoers, helper, boot }));
     } catch (e) {
       setError(e instanceof Error ? e.message : t("nodes.join.failed"));
     } finally {
@@ -189,6 +190,13 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
               <p className="text-[13px] leading-snug text-muted">{t("nodes.join.helperHint")}</p>
             </div>
             <Toggle on={helper} onChange={setHelper} label={t("nodes.join.helper")} />
+          </div>
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-[13px] font-medium">{t("nodes.join.boot")}</p>
+              <p className="text-[13px] leading-snug text-muted">{t("nodes.join.bootHint")}</p>
+            </div>
+            <Toggle on={boot} onChange={setBoot} label={t("nodes.join.boot")} />
           </div>
           <ErrorLine>{error}</ErrorLine>
         </div>

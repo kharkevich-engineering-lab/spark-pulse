@@ -3,12 +3,12 @@ title: The node agent
 description: What the agent is, why it dials the control plane, the rule its protocol keeps, what it can be asked, and how it fences stale commands and updates itself.
 ---
 
-The agent is one static Rust binary per node. It dials the control plane, holds a mutually authenticated gRPC stream open, and executes what arrives on it. Ports, enrollment and HA are in [How nodes and the control plane talk](communication.md). What an agent reads and runs on a node is listed in [what it uses](../guide/nodes.md).
+The agent is one static Rust binary per node. It dials the control plane, holds a mutually authenticated gRPC stream open, and executes what arrives on it. Ports, enrollment and HA are in [How nodes and the control plane talk](communication.md). What an agent reads and runs on a node is listed in [what it uses](../guide/nodes.md#what-it-uses).
 
 ## Why the agent dials out
 
 ```mermaid
-flowchart LR
+flowchart TD
   A["agent<br/>on the node"] -->|"opens Session()"| H["agent hub<br/>one inbound port"]
   H -->|"commands, on that stream"| A
   A -->|"heartbeats, results, progress"| H

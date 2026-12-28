@@ -30,7 +30,7 @@ Two gRPC ports, because one listener cannot both require a client certificate an
 ## One control plane
 
 ```mermaid
-flowchart LR
+flowchart TD
   subgraph CP["Control plane host"]
     API["API and app"]
     DB[("database")]
