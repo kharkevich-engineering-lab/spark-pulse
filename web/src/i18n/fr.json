@@ -442,7 +442,7 @@
     "guardNotRunning": "La garde mémoire ne tourne pas : {reason}",
     "guardMore": "{count} de plus depuis, la dernière à {time}.",
     "guardDropped": "La garde a abandonné {count} enregistrements car son écrivain ne suivait pas.",
-    "guardWatchingStop": "Garde mémoire : surveille ce nœud, et arrêtera un run pour que le nœud tienne."
+    "guardWatchingStop": "Garde mémoire : surveille ce nœud, et arrêtera un run qui est le sien et la cause claire, pour que le nœud tienne."
   },
   "nodeEvents": {
     "heading": "Événements",
@@ -2292,7 +2292,7 @@
       },
       "memory_guard": {
         "name": "Garde mémoire",
-        "help": "L'agent de chaque nœud surveille sa mémoire et le signale quand le nœud va en manquer, avant qu'il se fige. Signaler ne fait que le dire. Arrêter (nouveau) arrête aussi un des runs de ce produit sur ce nœud, celui qui se charge ou dont la mémoire a le plus grandi, pour que le nœud survive : ce run passe en erreur et n'est pas relancé. Cela aide quand la mémoire s'épuise en quelques secondes, pas quand elle est prise d'un coup ; c'est la vérification avant le démarrage d'un run qui l'empêche."
+        "help": "L'agent de chaque nœud surveille sa mémoire et le signale quand le nœud va en manquer, avant qu'il se fige. Signaler ne fait que le dire. Arrêter (nouveau) arrête aussi un des runs de ce produit sur ce nœud, mais seulement un run qui est le sien, que ce nœud sait avoir été démarré par cette installation et dont la propre croissance sur la dernière demi-minute explique le manque. S'il ne peut pas dire à qui est la mémoire, il n'arrête rien et le dit sur le nœud. Ce run passe en erreur et n'est pas relancé. Les runs démarrés avant que vous choisissiez Arrêter ne sont pas couverts tant qu'ils ne sont pas redéployés, et seuls les runs créés quand Arrêter est actif deviennent le premier choix du noyau si la mémoire manque vraiment. Cela aide quand la mémoire s'épuise en quelques secondes, pas quand elle est prise d'un coup ; c'est la vérification avant le démarrage d'un run qui l'empêche."
       },
       "registry_host": {
         "name": "Registre d'images",

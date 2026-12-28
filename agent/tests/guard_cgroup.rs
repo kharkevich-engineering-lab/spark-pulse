@@ -326,6 +326,9 @@ use spark_pulse_agent::executor::guard_stop::{
     is_running, list_ours, pid_of, Armed, Candidate, Fired, Signal, StopRules,
 };
 
+/// The install the throwaway containers say they belong to.
+const INSTALL: &str = "guard-test-install";
+
 fn stop_env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"))
 }
@@ -381,6 +384,11 @@ fn hog() {
         return;
     }
     let free: u64 = stop_env("SPARK_PULSE_GUARD_HOG_MB").parse().unwrap();
+    // Growth that is already over when the guard looks is not growth the guard
+    // can attribute: the run waits for the guard to be watching.
+    if let Ok(secs) = std::env::var("SPARK_PULSE_GUARD_HOG_DELAY_S") {
+        std::thread::sleep(Duration::from_secs(secs.parse().unwrap()));
+    }
     hog_forever(free)
 }
 
@@ -441,6 +449,7 @@ fn short_stop_timing() -> Timing {
                 grace_serving_ms: 6_000,
                 grace_loading_ms: 3_000,
                 cooldown_ms: 60_000,
+                min_explained_bytes: 50 * 1024 * 1024,
             },
         },
     }
@@ -456,6 +465,7 @@ fn a_run_that_ignores_sigterm_is_killed_and_its_neighbour_survives() {
         eprintln!("skipped: SPARK_PULSE_GUARD_STOP_TEST is not 1");
         return;
     }
+    spark_pulse_agent::executor::labels::set_install(INSTALL);
     let socket = std::path::PathBuf::from(stop_env("SPARK_PULSE_GUARD_STOP_SOCKET"));
     let victim = stop_env("SPARK_PULSE_GUARD_STOP_VICTIM");
     let neighbour = stop_env("SPARK_PULSE_GUARD_STOP_NEIGHBOUR");
@@ -497,7 +507,8 @@ fn a_run_that_ignores_sigterm_is_killed_and_its_neighbour_survives() {
     assert_eq!(term.detail["container"], victim_id);
     assert_eq!(term.detail["deployment"], "stop-test");
     assert_eq!(kill.detail["signal"], "SIGKILL");
-    assert_eq!(kill.detail["outcome"], "sent");
+    // What was seen afterwards, not what was sent.
+    assert_eq!(kill.detail["outcome"], "exited");
     assert_eq!(kill.detail["container_name"], victim);
     eprintln!("kill because: {}", kill.detail["why"]);
     // The victim goes; the neighbour does not.
@@ -517,6 +528,7 @@ fn the_write_works_with_the_guards_own_cgroup_out_of_memory_and_a_foreign_user_i
         eprintln!("skipped: not the starved-guard run");
         return;
     }
+    spark_pulse_agent::executor::labels::set_install(INSTALL);
     let socket = std::path::PathBuf::from(stop_env("SPARK_PULSE_GUARD_STOP_SOCKET"));
     let target = stop_env("SPARK_PULSE_GUARD_STOP_VICTIM");
     let target_id = id_of(&socket, &target);
@@ -540,13 +552,18 @@ fn the_write_works_with_the_guards_own_cgroup_out_of_memory_and_a_foreign_user_i
             name: target.clone(),
             deployment: "stop-test".into(),
             rank: "0".into(),
+            generation: "1".into(),
             created_s: 0,
             age_s: 0,
             cgroup: String::new(),
             pid: 0,
+            loading: false,
             held: 0,
             growth: 0,
+            explained: 0,
+            gpu_known: false,
         },
+        Path::new("/proc"),
         Path::new(CGROUP),
     )
     .unwrap();
@@ -570,9 +587,12 @@ fn the_write_works_with_the_guards_own_cgroup_out_of_memory_and_a_foreign_user_i
     eprintln!("after {:?}", started.elapsed());
     let refusal = events.iter().find(|e| e.kind == KIND_STOP).unwrap();
     eprintln!("{:?}", refusal.detail);
+    // The container that is ours did not grow, and what filled this cgroup
+    // is not it: the memory that fell cannot be attributed, so nothing is
+    // stopped, and the event says how much was explained.
     assert_eq!(refusal.detail["outcome"], "no_target");
-    assert_eq!(refusal.detail["reason"], "top_not_ours");
-    assert!(refusal.pid > 0 && !refusal.comm.is_empty());
+    assert_eq!(refusal.detail["reason"], "growth_unexplained");
+    assert!(refusal.detail.contains_key("explained_bytes"));
     assert_eq!(
         is_running(&socket, &target_id),
         Some(true),

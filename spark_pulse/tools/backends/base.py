@@ -106,12 +106,14 @@ class RunBackend(Protocol):
         ...
 
     def guard_stopped(
-        self, run_id: str, message: str, killed: bool = False
+        self, run_id: str, message: str, killed: bool = False, container: str = ""
     ) -> dict[str, Any]:
         """A node's memory guard stopped one of the run's containers to save
         the node: settle the run as ``error`` with ``message`` and tear its
-        ranks down. ``killed`` adds that SIGTERM was not enough. Never
-        restarts anything."""
+        ranks down. ``killed`` adds that SIGTERM was not enough. ``container``
+        is the one the guard stopped: a run that no longer has a container of
+        that name (it was replaced) is left as it is. Never restarts
+        anything."""
         ...
 
     def stop(self, run_id: str) -> dict[str, Any] | None:

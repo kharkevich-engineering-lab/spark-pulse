@@ -461,13 +461,20 @@ def guard_stop_message(
 
 
 def guard_kill_message(detail: dict[str, str]) -> str:
+    """The SIGKILL, and what was seen afterwards: the outcome is what the guard
+    observed (the container's processes gone or not), never what it sent."""
     why = {
         "under_half_gib": "less than 0.5 GiB was left",
         "stalled_on_memory": "the node was stalled on memory",
         "did_not_exit": "it did not exit in time",
         "still_falling": "memory kept falling",
     }.get(detail.get("why", ""), "it did not exit")
-    return f"It was then killed (SIGKILL), because {why}."
+    if detail.get("outcome") == "not_exited":
+        return (
+            f"It was then killed (SIGKILL), because {why}, and its processes "
+            "were still there ten seconds later."
+        )
+    return f"It was then killed (SIGKILL), because {why}, and it exited."
 
 
 #: Stalls of one run in one container are one timeline entry a minute: a run
@@ -702,16 +709,24 @@ def _spawn(target: Any, *args: Any) -> None:
 
 def _settle_guard_stop(node_id: str, row: NodeEventRow, detail: dict[str, str]) -> None:
     """A node's guard stopped one of a run's containers: the run goes to
-    ``error`` and its gang comes down, with nothing to restart it. Only an
+    ``error`` and its gang comes down, with nothing to restart it. Only a
     signal that was delivered counts; a guard that found nothing of ours to
     stop, or whose SIGTERM reached nothing, leaves the run as it is (the
-    event on the node says what it saw; a kill that follows settles it)."""
-    if detail.get("outcome") != "sent":
+    event on the node says what it saw).
+
+    The event names the container it stopped. It settles the run only if that
+    container is one the run has *now* (``lifecycle.guard_stopped`` checks the
+    name, which carries the generation): a late or repeated event for a run
+    that was replaced is an event and nothing more."""
+    killed = row.kind == GUARD_KILL_KIND
+    if detail.get("outcome") not in (("exited", "not_exited") if killed else ("sent",)):
+        return
+    container = detail.get("container_name", "")
+    if not container:
         return
     run_id = row.run_id or detail.get("deployment", "")
     if not run_id:
         return
-    killed = row.kind == GUARD_KILL_KIND
     if killed:
         message = guard_kill_message(detail)
     else:
@@ -724,7 +739,9 @@ def _settle_guard_stop(node_id: str, row: NodeEventRow, detail: dict[str, str]) 
         from spark_pulse import tools
 
         try:
-            tools.deploy_dispatch.guard_stopped(run_id, message, killed=killed)
+            tools.deploy_dispatch.guard_stopped(
+                run_id, message, killed=killed, container=container
+            )
         except Exception as exc:  # noqa: BLE001 — the event on the node stands
             logger.warning(
                 "could not settle %s after the memory guard: %s", run_id, exc

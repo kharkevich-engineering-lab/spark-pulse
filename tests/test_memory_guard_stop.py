@@ -31,6 +31,10 @@ DETAIL = {
 }
 
 
+#: The container of rank zero of the run the tests make.
+C = "run-d1-rank0"
+
+
 def _run(status="running", ranks=2, params=None):
     record = {
         "id": "d1",
@@ -62,7 +66,7 @@ def test_the_run_goes_to_error_with_the_guards_words_and_every_rank_comes_down(
     teardown,
 ):
     _run()
-    verdict = lifecycle.guard_stopped("d1", "The memory guard stopped it.")
+    verdict = lifecycle.guard_stopped("d1", "The memory guard stopped it.", container=C)
     assert verdict["verdict"] == lifecycle.DEAD
     record = state.get_deployment("d1")
     assert record["status"] == "error"
@@ -74,27 +78,57 @@ def test_the_run_goes_to_error_with_the_guards_words_and_every_rank_comes_down(
 @pytest.mark.parametrize("status", ["stopped", "error", "stopping"])
 def test_a_run_already_settled_is_left_alone(teardown, status):
     _run(status=status)
-    assert lifecycle.guard_stopped("d1", "x")["verdict"] == lifecycle.SKIP
+    assert lifecycle.guard_stopped("d1", "x", container=C)["verdict"] == lifecycle.SKIP
     teardown.assert_not_called()
 
 
 def test_a_run_that_is_gone_is_skipped(teardown):
-    assert lifecycle.guard_stopped("nope", "x")["verdict"] == lifecycle.SKIP
+    assert (
+        lifecycle.guard_stopped("nope", "x", container=C)["verdict"] == lifecycle.SKIP
+    )
 
 
 def test_a_later_kill_adds_to_the_record_once(teardown):
     _run()
-    lifecycle.guard_stopped("d1", "The memory guard stopped it.")
-    lifecycle.guard_stopped("d1", "It was then killed.", killed=True)
-    lifecycle.guard_stopped("d1", "It was then killed.", killed=True)
+    lifecycle.guard_stopped("d1", "The memory guard stopped it.", container=C)
+    lifecycle.guard_stopped("d1", "It was then killed.", killed=True, container=C)
+    lifecycle.guard_stopped("d1", "It was then killed.", killed=True, container=C)
     message = state.get_deployment("d1")["error_message"]
     assert message.count("It was then killed.") == 1
+
+
+def test_an_event_for_a_container_the_run_no_longer_has_changes_nothing(teardown):
+    # The run was replaced (a new generation names new containers): an event
+    # that arrives late names one that is gone, and the new run is not touched.
+    _run()
+    for name in ("run-d1-rank0-old", "", "someone-elses"):
+        assert (
+            lifecycle.guard_stopped("d1", "x", container=name)["verdict"]
+            == lifecycle.SKIP
+        )
+    teardown.assert_not_called()
+    assert state.get_deployment("d1")["status"] == "running"
+
+
+def test_a_repeated_stop_event_settles_once_and_a_kill_needs_the_same_container(
+    teardown,
+):
+    _run()
+    first = lifecycle.guard_stopped("d1", "stopped", container=C)
+    again = lifecycle.guard_stopped("d1", "stopped", container=C)
+    assert (first["verdict"], again["verdict"]) == (lifecycle.DEAD, lifecycle.SKIP)
+    # A kill for the other rank's container is not for the one that was asked.
+    other = lifecycle.guard_stopped(
+        "d1", "It was killed.", killed=True, container="run-d1-rank1"
+    )
+    assert other["verdict"] == lifecycle.SKIP
+    assert "killed" not in state.get_deployment("d1")["error_message"]
 
 
 def test_a_kill_for_a_run_the_guard_never_settled_changes_nothing(teardown):
     _run()
     assert (
-        lifecycle.guard_stopped("d1", "killed", killed=True)["verdict"]
+        lifecycle.guard_stopped("d1", "killed", killed=True, container=C)["verdict"]
         == lifecycle.SKIP
     )
     assert state.get_deployment("d1")["status"] == "running"
@@ -102,7 +136,7 @@ def test_a_kill_for_a_run_the_guard_never_settled_changes_nothing(teardown):
 
 def test_nothing_restarts_a_run_in_error(teardown, monkeypatch):
     _run()
-    lifecycle.guard_stopped("d1", "The memory guard stopped it.")
+    lifecycle.guard_stopped("d1", "The memory guard stopped it.", container=C)
     started = MagicMock()
     monkeypatch.setattr(tools.deploy_dispatch, "create_deployment", started)
     monkeypatch.setattr(
@@ -166,7 +200,7 @@ def test_a_stop_event_for_a_run_settles_it(monkeypatch):
     node_events._publish_for_runs("spark-01", [_row()])
     run_id, message = spy.call_args.args
     assert run_id == "d1" and "spark-01" in message
-    assert spy.call_args.kwargs == {"killed": False}
+    assert spy.call_args.kwargs == {"killed": False, "container": "run-d1-rank0"}
 
 
 def test_a_kill_event_says_why_it_was_killed(monkeypatch):
@@ -176,12 +210,37 @@ def test_a_kill_event_says_why_it_was_killed(monkeypatch):
         [
             _row(
                 "mem.guard_kill",
-                {**DETAIL, "signal": "SIGKILL", "why": "under_half_gib"},
+                {
+                    **DETAIL,
+                    "signal": "SIGKILL",
+                    "why": "under_half_gib",
+                    "outcome": "exited",
+                },
             )
         ],
     )
-    assert spy.call_args.kwargs == {"killed": True}
+    assert spy.call_args.kwargs == {"killed": True, "container": "run-d1-rank0"}
     assert "less than 0.5 GiB" in spy.call_args.args[1]
+
+
+def test_an_event_without_a_container_name_is_an_event_and_nothing_more(monkeypatch):
+    spy = _spy(monkeypatch)
+    detail = {k: v for k, v in DETAIL.items() if k != "container_name"}
+    node_events._publish_for_runs("n", [_row(detail=detail)])
+    spy.assert_not_called()
+
+
+def test_a_kill_is_told_only_once_the_guard_has_seen_what_became_of_it(monkeypatch):
+    spy = _spy(monkeypatch)
+    base = {**DETAIL, "signal": "SIGKILL", "why": "did_not_exit"}
+    node_events._publish_for_runs(
+        "n", [_row("mem.guard_kill", {**base, "outcome": "sent"})]
+    )
+    spy.assert_not_called()
+    node_events._publish_for_runs(
+        "n", [_row("mem.guard_kill", {**base, "outcome": "not_exited"})]
+    )
+    assert "still there" in spy.call_args.args[1]
 
 
 @pytest.mark.parametrize("outcome", ["no_target", "write_failed"])

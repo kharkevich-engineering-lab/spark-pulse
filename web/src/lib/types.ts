@@ -281,6 +281,8 @@ export interface NodeSignalSample {
 export interface MemoryGuardState {
   /** `null` from an agent too old to have a guard. */
   mode: "off" | "warn" | "stop" | null;
+  /** What Settings asks for; differs from `mode` while a node has not taken it. */
+  wanted?: "off" | "warn" | "stop";
   state: "starting" | "watching" | "warning" | "off" | "stalled" | "unsupported" | "not_running" | "agent_old";
   reason: string | null;
   /** Whether the guard's own memory is locked so it still runs when memory is gone. */

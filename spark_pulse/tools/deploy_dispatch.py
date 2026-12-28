@@ -141,11 +141,15 @@ def check_liveness(deployment_id: str) -> dict[str, Any]:
 
 
 def guard_stopped(
-    deployment_id: str, message: str, killed: bool = False
+    deployment_id: str, message: str, killed: bool = False, container: str = ""
 ) -> dict[str, Any]:
     """A node's memory guard stopped one of this run's containers: settle the
-    run, through its backend, as ``error`` with ``message``."""
-    return _backend(deployment_id).guard_stopped(deployment_id, message, killed)
+    run, through its backend, as ``error`` with ``message``. ``container`` is
+    the name of the container the guard stopped; a run whose current containers
+    do not include it was replaced since, and is left alone."""
+    return _backend(deployment_id).guard_stopped(
+        deployment_id, message, killed, container
+    )
 
 
 def stop_deployment(deployment_id: str) -> dict[str, Any] | None:

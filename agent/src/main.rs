@@ -452,6 +452,9 @@ async fn run(args: Args) -> Result<()> {
     // The memory guard is a thread of its own, started before anything else
     // that could be slow; it keeps its mode beside the identity.
     executor::guard::start_global(directory.clone());
+    if identity.meta.cluster_confirmed {
+        executor::labels::set_install(&identity.meta.cluster_id);
+    }
     let executor = Arc::new(
         executor::Executor::connect()
             .await

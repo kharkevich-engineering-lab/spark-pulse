@@ -117,9 +117,11 @@ class DockerBackend:
         return tools.native_runtime.check_liveness(run_id)
 
     def guard_stopped(
-        self, run_id: str, message: str, killed: bool = False
+        self, run_id: str, message: str, killed: bool = False, container: str = ""
     ) -> dict[str, Any]:
-        return tools.native_runtime.guard_stopped(run_id, message, killed=killed)
+        return tools.native_runtime.guard_stopped(
+            run_id, message, killed=killed, container=container
+        )
 
     def stop(self, run_id: str) -> dict[str, Any] | None:
         return tools.native_runtime.stop_deployment(run_id)

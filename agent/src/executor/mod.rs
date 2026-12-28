@@ -968,7 +968,7 @@ impl Executor {
                         return ok!(Outcome::Stats(stats));
                     }
                     Op::SetMemoryGuard(req) => {
-                        let fact = attempt!(blocking!(set_memory_guard(&req.mode)));
+                        let fact = attempt!(blocking!(set_memory_guard(&req)));
                         return ok!(Outcome::MemoryGuard(fact));
                     }
                     Op::DownloadSnapshot(req) => {
@@ -1144,7 +1144,7 @@ impl Executor {
                 ok!(Outcome::CacheClean(cleaned))
             }
             Op::SetMemoryGuard(req) => {
-                let fact = attempt!(blocking!(set_memory_guard(&req.mode)));
+                let fact = attempt!(blocking!(set_memory_guard(&req)));
                 ok!(Outcome::MemoryGuard(fact))
             }
             Op::GetHostEvents(req) => {
@@ -1355,12 +1355,15 @@ fn not_on_a_mac(what: &str) -> String {
 }
 
 /// Take `mode` as the memory guard's, and say what the guard is doing.
-fn set_memory_guard(mode: &str) -> DockerResult<crate::proto::MemoryGuard> {
+fn set_memory_guard(req: &crate::proto::SetMemoryGuard) -> DockerResult<crate::proto::MemoryGuard> {
     let guard = guard::global()
         .ok_or_else(|| OpError::new("RuntimeError", "this agent's memory guard is not running"))?;
     guard
-        .set_mode(mode)
+        .set_mode(&req.mode)
         .map_err(|why| OpError::new("RuntimeError", why))?;
+    if req.loading_known {
+        guard.set_loading(&req.loading_deployments);
+    }
     Ok(guard.fact(None))
 }
 

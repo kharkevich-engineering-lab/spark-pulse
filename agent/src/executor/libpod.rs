@@ -92,6 +92,7 @@ pub fn create_spec(
     label_map: &BTreeMap<String, String>,
     user: Option<String>,
     gpu: &str,
+    oom: Option<i64>,
 ) -> Value {
     let mut spec = Map::new();
     spec.insert("name".into(), json!(req.name));
@@ -130,10 +131,9 @@ pub fn create_spec(
         );
     }
 
-    spec.insert(
-        "oom_score_adj".into(),
-        json!(super::containers::ENGINE_OOM_SCORE_ADJ),
-    );
+    if let Some(score) = oom {
+        spec.insert("oom_score_adj".into(), json!(score));
+    }
     spec.insert("privileged".into(), json!(false));
     let mut cap_add: Vec<String> = req.cap_add.clone();
     if !cap_add.iter().any(|c| c == "IPC_LOCK") {
@@ -313,6 +313,7 @@ mod tests {
             &BTreeMap::new(),
             Some("1000:1000".into()),
             "nvidia.com/gpu=all",
+            Some(500),
         )
     }
 
@@ -333,6 +334,14 @@ mod tests {
     #[test]
     fn the_spec_raises_the_engines_oom_score() {
         assert_eq!(spec()["oom_score_adj"], json!(500));
+        let none = create_spec(
+            &request(),
+            &BTreeMap::new(),
+            None,
+            "nvidia.com/gpu=all",
+            None,
+        );
+        assert!(none.get("oom_score_adj").is_none());
     }
 
     #[test]
@@ -356,7 +365,7 @@ mod tests {
         assert!(spec().get("shm_size").is_none());
         let mut private = request();
         private.ipc_host = Some(false);
-        let spec = create_spec(&private, &BTreeMap::new(), None, "nvidia.com/gpu=all");
+        let spec = create_spec(&private, &BTreeMap::new(), None, "nvidia.com/gpu=all", None);
         assert_eq!(spec["shm_size"], json!(64_i64 * 1024 * 1024 * 1024));
         assert!(spec.get("ipcns").is_none());
     }
@@ -396,7 +405,7 @@ mod tests {
     fn a_memory_limit_carries_its_swap_as_on_docker() {
         let mut limited = request();
         limited.memory_limit_gb = Some(2.0);
-        let spec = create_spec(&limited, &BTreeMap::new(), None, "nvidia.com/gpu=all");
+        let spec = create_spec(&limited, &BTreeMap::new(), None, "nvidia.com/gpu=all", None);
         let gib = 1024_i64 * 1024 * 1024;
         assert_eq!(
             spec["resource_limits"]["memory"],

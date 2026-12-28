@@ -31,7 +31,7 @@
 //! The mode (`off`, `warn`) is the node's own: it is kept in a file in the
 //! agent's directory, so a node whose control plane is gone keeps it.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
@@ -44,7 +44,8 @@ use crate::proto::MemoryGuard as GuardFact;
 use spark_pulse_helper::proto as hp;
 
 use super::guard_stop::{
-    self, Action, Armed, Candidate, Fired, Foreign, Signal, StopRules, Stopper, Tracker,
+    self, Action, Armed, Candidate, Fired, NoTarget, ObserveCtx, Signal, StopRules, Stopper,
+    Tracker,
 };
 use super::host_events::{gap_record, Availability, Batch, Source, Sourced, REASON_OVERFLOW};
 
@@ -740,22 +741,53 @@ impl Default for Timing {
 }
 
 /// What the guard's thread needs to stop a run, handed to it by the writer's
-/// thread: the container chosen, with its two requests formatted and their
-/// connections open. The guard's thread only ever `try_lock`s it.
+/// thread: the container chosen, with what the signals need ready. The guard's
+/// thread only ever `try_lock`s these.
 #[derive(Default)]
 struct StopShared {
+    /// The container that would be asked to exit now.
     armed: Mutex<Option<Armed>>,
+    /// The container that was asked. SIGKILL goes to this one and to no other,
+    /// whatever the writer has armed since.
+    pinned: Mutex<Option<Armed>>,
     /// The armed container is still loading (read by the guard's thread).
     loading: AtomicBool,
+    /// The generation of the pinned container once the writer saw it gone.
+    gone: AtomicU64,
+    /// The guard's thread ended an episode: the writer lets go of the pinned
+    /// container (dropping it frees memory, which the guard's thread does not).
+    release: AtomicBool,
     /// The runtime's unix socket, when the node has one.
     socket: Mutex<Option<PathBuf>>,
+    /// Where the control groups are read, for the writer's observations.
+    cgroup_root: Mutex<Option<PathBuf>>,
     /// Why stop can only warn here, when it can.
     note: Mutex<Option<String>>,
     /// The containers that were armed lately, by generation, so the writer can
     /// say which one a record of the guard's thread was about.
     infos: Mutex<VecDeque<(u64, Candidate)>>,
-    /// The biggest user of memory, when it is not one of ours.
-    foreign: Mutex<Option<Foreign>>,
+    /// Why nothing could be stopped, when nothing could.
+    no_target: Mutex<Option<NoTarget>>,
+    /// The deployments the control plane said are loading, and when. Believed
+    /// for [`guard_stop::LOADING_STALE_S`] seconds; without it every run is
+    /// serving.
+    loading_set: Mutex<Option<(Instant, HashSet<String>)>>,
+    /// GPU memory by process, as NVML last said it.
+    gpu: Mutex<Option<(Instant, GpuByPid)>>,
+    /// Our containers with no install label.
+    uncovered: AtomicUsize,
+}
+
+/// GPU memory by process id; `None` for a process NVML would not size.
+type GpuByPid = HashMap<u32, Option<u64>>;
+
+/// `try_lock` that waits for no one: `None` is a lock somebody holds.
+fn try_lock<T>(m: &Mutex<T>) -> Option<std::sync::MutexGuard<'_, T>> {
+    match m.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
 }
 
 struct Shared {
@@ -930,6 +962,19 @@ impl Guard {
             .unwrap_or_else(|e| e.into_inner()) = socket;
     }
 
+    /// The deployments the control plane says are still loading. Not told:
+    /// every run is serving (the control plane's word is believed for
+    /// [`guard_stop::LOADING_STALE_S`] seconds).
+    pub fn set_loading(&self, deployments: &[String]) {
+        *self
+            .shared
+            .stop
+            .loading_set
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) =
+            Some((Instant::now(), deployments.iter().cloned().collect()));
+    }
+
     /// Take `word` as the mode, writing the file only when it differs from
     /// what is kept. A refusal says why.
     pub fn set_mode(&self, word: &str) -> Result<Mode, String> {
@@ -1007,11 +1052,23 @@ impl Guard {
             _ => ("watching", String::new()),
         };
         let stop_note = if mode == Mode::Stop {
-            s.stop
+            let note = s
+                .stop
                 .note
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .clone()
+                .clone();
+            let uncovered = s.stop.uncovered.load(Ordering::Relaxed);
+            let cover = (uncovered > 0).then(|| {
+                format!(
+                    "{uncovered} run(s) here were started before stop could tell whose they are \
+                     and are never stopped: redeploy them to be covered"
+                )
+            });
+            match (note, cover) {
+                (Some(n), Some(c)) => Some(format!("{n}; {c}")),
+                (n, c) => n.or(c),
+            }
         } else {
             None
         };
@@ -1105,6 +1162,9 @@ fn hot(shared: Arc<Shared>, scope: Scope) {
     let mut detector = Detector::new(timing.rules);
     let mut stopper = Stopper::new(timing.rules.stop);
     let mut stop_armed = false;
+    // The generation of the container that was asked to exit, while the
+    // episode lasts; 0 when none was.
+    let mut pinned_gen = 0u64;
     let started = Instant::now();
     let mut tick = timing.slow;
     let mut was_off = false;
@@ -1160,15 +1220,21 @@ fn hot(shared: Arc<Shared>, scope: Scope) {
         let verdict = detector.feed(sample);
         if Mode::from_u8(shared.mode.load(Ordering::Relaxed)) == Mode::Stop {
             stop_armed = true;
-            let floor = floor_of(sample.total);
-            let loading = shared.stop.loading.load(Ordering::Relaxed);
-            let action = stopper.step(&sample, floor, detector.is_warning(), loading);
-            if action != Action::None {
-                stop_now(&shared, &mut stopper, action, &sample, floor, t_ms);
-            }
+            stop_step(
+                &shared,
+                &mut stopper,
+                &sample,
+                detector.is_warning(),
+                t_ms,
+                &mut pinned_gen,
+            );
         } else if stop_armed {
             stopper.reset();
             stop_armed = false;
+            if pinned_gen != 0 {
+                shared.stop.release.store(true, Ordering::Release);
+                pinned_gen = 0;
+            }
         }
         match verdict {
             Verdict::Quiet => {}
@@ -1180,6 +1246,12 @@ fn hot(shared: Arc<Shared>, scope: Scope) {
             }
             Verdict::Clear(r, why) => {
                 set_state(&shared, WATCHING);
+                // The warn is over: so is any decision it led to.
+                stopper.reset();
+                if pinned_gen != 0 {
+                    shared.stop.release.store(true, Ordering::Release);
+                    pinned_gen = 0;
+                }
                 let kind = match why {
                     ClearReason::Recovered => KIND_V_CLEAR_RECOVERED,
                     ClearReason::NoPressure => KIND_V_CLEAR_QUIET,
@@ -1197,9 +1269,35 @@ fn hot(shared: Arc<Shared>, scope: Scope) {
     }
 }
 
-/// A stop or a kill, decided: one `write` to the runtime's socket on a
-/// connection already open, and a record for the writer's thread to say it.
-/// Nothing here allocates or waits.
+/// One sample of the stop decision, as the guard's thread takes it: decide,
+/// act, and say when an episode is over so the writer lets go of what was
+/// pinned. Nothing here allocates or waits.
+fn stop_step(
+    shared: &Shared,
+    stopper: &mut Stopper,
+    sample: &Sample,
+    warning: bool,
+    t_ms: u64,
+    pinned_gen: &mut u64,
+) {
+    let floor = floor_of(sample.total);
+    let loading = shared.stop.loading.load(Ordering::Relaxed);
+    let gone = *pinned_gen != 0 && shared.stop.gone.load(Ordering::Acquire) == *pinned_gen;
+    let action = stopper.step_with(sample, floor, warning, loading, gone);
+    if action != Action::None {
+        stop_now(shared, stopper, action, sample, floor, t_ms, pinned_gen);
+    }
+    // The episode is over (the container went, memory came back, the kill was
+    // sent): the writer lets go of what was pinned.
+    if *pinned_gen != 0 && !stopper.is_termed() {
+        shared.stop.release.store(true, Ordering::Release);
+        *pinned_gen = 0;
+    }
+}
+
+/// A stop or a kill, decided: SIGTERM to the chosen container's engine, or
+/// SIGKILL to the one that was asked and to no other, and a record for the
+/// writer's thread to say it. Nothing here allocates or waits.
 fn stop_now(
     shared: &Shared,
     stopper: &mut Stopper,
@@ -1207,23 +1305,27 @@ fn stop_now(
     s: &Sample,
     floor: u64,
     t_ms: u64,
+    pinned_gen: &mut u64,
 ) {
     let (signal, why) = match action {
         Action::Term(why) => (Signal::Term, why.code()),
         Action::Kill(why) => (Signal::Kill, why.code()),
         Action::None => return,
     };
-    let (fired, generation) = fire(shared, signal);
+    let (fired, generation) = match signal {
+        Signal::Term => ask(shared, pinned_gen),
+        Signal::Kill => kill_pinned(shared, *pinned_gen),
+    };
     if matches!(fired, Fired::Busy) {
-        if signal == Signal::Term {
-            stopper.retry_term(t_ms);
+        // Not lost: decided again at the next sample.
+        match signal {
+            Signal::Term => stopper.retry_term(t_ms),
+            Signal::Kill => stopper.retry_kill(),
         }
         return;
     }
-    // A SIGTERM that reached no process is said so in the event and the wait
-    // goes on: the kill that follows does not depend on it. With nothing armed
-    // there is nothing to wait for and nothing to kill: the guard says so
-    // once and looks again after its cooldown.
+    // With nothing armed there is nothing to wait for and nothing to kill: the
+    // guard says so once and looks again after its cooldown.
     if signal == Signal::Term && matches!(fired, Fired::NoTarget) {
         stopper.nothing_to_stop(t_ms);
     }
@@ -1246,20 +1348,40 @@ fn stop_now(
     shared.verdicts.push(&r);
 }
 
-/// Send `signal` to the container that is armed, if one is. `try_lock`: the
-/// writer's thread is swapping the target for a moment at most, and the guard
-/// does not wait for it.
-fn fire(shared: &Shared, signal: Signal) -> (Fired, u64) {
-    match shared.stop.armed.try_lock() {
-        Ok(slot) => match slot.as_ref() {
-            Some(armed) => (armed.fire(signal), armed.generation),
-            None => (Fired::NoTarget, 0),
-        },
-        Err(std::sync::TryLockError::WouldBlock) => (Fired::Busy, 0),
-        Err(std::sync::TryLockError::Poisoned(p)) => match p.into_inner().as_ref() {
-            Some(armed) => (armed.fire(signal), armed.generation),
-            None => (Fired::NoTarget, 0),
-        },
+/// Ask the armed container to exit, and pin it: what is asked is what a later
+/// SIGKILL goes to. `try_lock`: the writer's thread is swapping targets for a
+/// moment at most, and the guard does not wait for it.
+fn ask(shared: &Shared, pinned_gen: &mut u64) -> (Fired, u64) {
+    let Some(mut pinned) = try_lock(&shared.stop.pinned) else {
+        return (Fired::Busy, 0);
+    };
+    if pinned.is_some() {
+        // The writer has not let go of the last one yet.
+        return (Fired::Busy, 0);
+    }
+    let Some(mut armed) = try_lock(&shared.stop.armed) else {
+        return (Fired::Busy, 0);
+    };
+    let Some(target) = armed.take() else {
+        return (Fired::NoTarget, 0);
+    };
+    let fired = target.fire(Signal::Term);
+    let generation = target.generation;
+    *pinned = Some(target);
+    *pinned_gen = generation;
+    (fired, generation)
+}
+
+/// SIGKILL to the container that was asked, and to nothing else.
+fn kill_pinned(shared: &Shared, pinned_gen: u64) -> (Fired, u64) {
+    let Some(pinned) = try_lock(&shared.stop.pinned) else {
+        return (Fired::Busy, 0);
+    };
+    match pinned.as_ref() {
+        Some(a) if a.generation == pinned_gen && pinned_gen != 0 => {
+            (a.fire(Signal::Kill), a.generation)
+        }
+        _ => (Fired::NoTarget, 0),
     }
 }
 
@@ -1521,7 +1643,11 @@ fn write_loop(shared: Arc<Shared>) {
             recorder.push(s);
         }
         while let Some(r) = shared.verdicts.pop() {
-            handle_verdict(&shared, &mut recorder, &mut reported, &r, latest);
+            if r[0] == KIND_V_STOP {
+                handle_stop(&shared, &r);
+            } else {
+                handle_verdict(&shared, &mut recorder, &mut reported, &r, latest);
+            }
         }
         recorder.tick(latest);
     }
@@ -1586,7 +1712,8 @@ fn handle_verdict(
                 .unwrap_or_else(|e| e.into_inner())
                 .push(event);
         }
-        KIND_V_STOP => handle_stop(shared, r),
+        // Handled by `handle_stop`, which needs the shared state to be an `Arc`.
+        KIND_V_STOP => {}
         KIND_V_CLEAR_RECOVERED | KIND_V_CLEAR_QUIET => {
             if !std::mem::take(&mut reported.open) {
                 return;
@@ -1613,15 +1740,21 @@ fn handle_verdict(
 /// How often the writer looks at the runtime's containers and re-arms.
 const STOP_REFRESH: Duration = Duration::from_secs(1);
 /// A connection is replaced at least this often: one the runtime closed for
-/// being idle must not be what the guard's single write goes to.
+/// being idle must not be what the guard's write goes to.
 const REARM_EVERY: Duration = Duration::from_secs(2);
+/// How long a SIGKILL is watched for the container to be gone.
+const KILL_OBSERVED_FOR: Duration = Duration::from_secs(10);
+/// How old NVML's last answer may be and still be used.
+const GPU_FRESH: Duration = Duration::from_secs(10);
 
 struct StopWriter {
     tracker: Tracker,
     generation: u64,
     last_refresh: Option<Instant>,
     armed_at: Option<Instant>,
+    pinned_at: Option<Instant>,
     started: Instant,
+    gpu_started: bool,
 }
 
 impl StopWriter {
@@ -1631,15 +1764,23 @@ impl StopWriter {
             generation: 0,
             last_refresh: None,
             armed_at: None,
+            pinned_at: None,
             started: Instant::now(),
+            gpu_started: false,
         }
     }
 
-    fn tick(&mut self, shared: &Shared) {
+    fn tick(&mut self, shared: &Arc<Shared>) {
+        // The guard's thread ended an episode: let go of what was pinned.
+        if shared.stop.release.swap(false, Ordering::AcqRel) {
+            *shared.stop.pinned.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.pinned_at = None;
+        }
         if Mode::from_u8(shared.mode.load(Ordering::Relaxed)) != Mode::Stop {
             if self.armed_at.take().is_some() {
                 self.disarm(shared, None);
             }
+            *shared.stop.pinned.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return;
         }
         if self
@@ -1649,7 +1790,72 @@ impl StopWriter {
             return;
         }
         self.last_refresh = Some(Instant::now());
+        *shared
+            .stop
+            .cgroup_root
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(self.tracker.cgroup_root().to_path_buf());
+        self.start_gpu_poller(shared);
+        self.hold_pinned(shared);
         self.refresh(shared);
+    }
+
+    /// NVML's view of the GPU's memory by process, on a thread of its own: the
+    /// sensor may take seconds on a wedged driver, and nothing else here may
+    /// wait for that.
+    fn start_gpu_poller(&mut self, shared: &Arc<Shared>) {
+        if std::mem::replace(&mut self.gpu_started, true) {
+            return;
+        }
+        let shared = Arc::clone(shared);
+        let _ = std::thread::Builder::new()
+            .name("memory-guard-gpu".into())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(2));
+                if Mode::from_u8(shared.mode.load(Ordering::Relaxed)) != Mode::Stop {
+                    continue;
+                }
+                let answer = match super::gpu_sensor::global().sample() {
+                    Ok(sample) => {
+                        let mut by_pid: HashMap<u32, Option<u64>> = HashMap::new();
+                        for p in sample.processes {
+                            let entry = by_pid.entry(p.pid).or_insert(Some(0));
+                            *entry = match (*entry, p.used_memory_bytes) {
+                                (Some(sum), Some(bytes)) => Some(sum + bytes),
+                                _ => None,
+                            };
+                        }
+                        Some((Instant::now(), by_pid))
+                    }
+                    Err(_) => None,
+                };
+                *shared.stop.gpu.lock().unwrap_or_else(|e| e.into_inner()) = answer;
+            });
+    }
+
+    /// Keep what was asked ready for a SIGKILL, and say when it has gone.
+    fn hold_pinned(&mut self, shared: &Shared) {
+        let socket = shared
+            .stop
+            .socket
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(socket) = socket else { return };
+        let mut slot = shared.stop.pinned.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(pinned) = slot.as_mut() else { return };
+        if guard_stop::gone(&socket, &pinned.candidate, self.tracker.cgroup_root()) {
+            shared.stop.gone.store(pinned.generation, Ordering::Release);
+            return;
+        }
+        if self.pinned_at.is_none_or(|t| t.elapsed() >= REARM_EVERY) {
+            self.pinned_at = Some(Instant::now());
+            let _ = pinned.refresh(
+                &socket,
+                self.tracker.proc_root(),
+                self.tracker.cgroup_root(),
+            );
+        }
     }
 
     /// Nothing is armed, and `why` (when there is one) is what the guard says
@@ -1693,26 +1899,57 @@ impl StopWriter {
         };
         let now_ms = self.started.elapsed().as_millis() as u64;
         let now_s = (wall_ms() / 1000) as u64;
-        let candidates = self
-            .tracker
-            .observe(now_ms, now_s, &listed, |id| guard_stop::pid_of(&socket, id));
-        let target = self.tracker.target(&candidates);
+        let loading: HashSet<String> = shared
+            .stop
+            .loading_set
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(at, _)| at.elapsed().as_secs() < guard_stop::LOADING_STALE_S)
+            .map(|(_, set)| set.clone())
+            .unwrap_or_default();
+        let gpu: Option<HashMap<u32, Option<u64>>> = shared
+            .stop
+            .gpu
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < GPU_FRESH)
+            .map(|(_, map)| map.clone());
+        let install = super::labels::install();
+        let view = self.tracker.observe(
+            now_ms,
+            now_s,
+            &listed,
+            &ObserveCtx {
+                install: &install,
+                loading: &loading,
+                gpu: gpu.as_ref(),
+            },
+            |id| guard_stop::pid_of(&socket, id),
+        );
+        shared
+            .stop
+            .uncovered
+            .store(view.uncovered, Ordering::Relaxed);
+        let min = shared.timing.rules.stop.min_explained_bytes;
+        let target = self.tracker.target(&view, min);
         *shared
             .stop
-            .foreign
+            .no_target
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = target.as_ref().err().cloned();
         let index = match target {
-            Ok(Some(index)) => index,
-            // Nothing of ours to stop, or the biggest user is not ours: the
-            // guard warns and says which.
-            _ => {
+            Ok(index) => index,
+            // Nothing of ours that explains the shortage, or what is not ours
+            // grew more: the guard warns and says which.
+            Err(_) => {
                 self.armed_at = None;
                 self.disarm(shared, None);
                 return;
             }
         };
-        let chosen = &candidates[index];
+        let chosen = &view.candidates[index];
         let same = shared
             .stop
             .armed
@@ -1721,10 +1958,7 @@ impl StopWriter {
             .as_ref()
             .is_some_and(|a| a.candidate.id == chosen.id);
         if same && self.armed_at.is_some_and(|t| t.elapsed() < REARM_EVERY) {
-            shared
-                .stop
-                .loading
-                .store(chosen.loading(), Ordering::Relaxed);
+            shared.stop.loading.store(chosen.loading, Ordering::Relaxed);
             return;
         }
         self.generation += 1;
@@ -1732,6 +1966,7 @@ impl StopWriter {
             &socket,
             self.generation,
             chosen.clone(),
+            self.tracker.proc_root(),
             self.tracker.cgroup_root(),
         ) {
             Ok(armed) => {
@@ -1760,65 +1995,97 @@ impl StopWriter {
     }
 }
 
-/// What a record of the guard's thread about a stop becomes: an event, and
-/// after a SIGKILL the GPU is settled.
-fn handle_stop(shared: &Shared, r: &Record) {
-    let infos = shared.stop.infos.lock().unwrap_or_else(|e| e.into_inner());
-    let candidate = infos
+/// What a record of the guard's thread about a stop becomes: an event. A
+/// SIGKILL is reported from what is observed afterwards (is the container
+/// gone?), on a thread of its own, and the GPU is settled once it is.
+fn handle_stop(shared: &Arc<Shared>, r: &Record) {
+    let candidate = shared
+        .stop
+        .infos
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .find(|(g, _)| *g == r[11])
         .map(|(_, c)| c.clone());
-    drop(infos);
-    let foreign = shared
+    let no_target = shared
         .stop
-        .foreign
+        .no_target
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let event = stop_event(r, candidate.as_ref(), foreign.as_ref());
-    tracing::warn!(
-        kind = %event.kind,
-        outcome = ?event.detail.get("outcome"),
-        container = ?event.detail.get("container_name"),
-        "the memory guard acted on a run"
-    );
     let killed = r[7] == 2 && r[10] == 0;
-    shared
-        .outbox
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(event);
-    if killed {
-        let socket = shared
-            .stop
-            .socket
+    if !killed {
+        let event = stop_event(r, candidate.as_ref(), no_target.as_ref(), None);
+        tracing::warn!(
+            kind = %event.kind,
+            outcome = ?event.detail.get("outcome"),
+            container = ?event.detail.get("container_name"),
+            "the memory guard acted on a run"
+        );
+        shared
+            .outbox
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let id = candidate.map(|c| c.id);
-        // After an unclean stop the GPU may sit at full clock: let it go once
-        // the container is gone, off the writer's thread.
-        let _ = std::thread::Builder::new()
-            .name("memory-guard-settle".into())
-            .spawn(move || {
-                if let (Some(socket), Some(id)) = (socket, id) {
-                    for _ in 0..30 {
-                        if guard_stop::is_running(&socket, &id) != Some(true) {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(500));
-                    }
-                }
-                super::gpu_settle::settle_blocking();
-            });
+            .push(event);
+        return;
     }
+    let socket = shared
+        .stop
+        .socket
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let cgroup_root = shared
+        .stop
+        .cgroup_root
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("/sys/fs/cgroup"));
+    let shared = Arc::clone(shared);
+    let r = *r;
+    let _ = std::thread::Builder::new()
+        .name("memory-guard-kill".into())
+        .spawn(move || {
+            let mut exited = false;
+            if let (Some(socket), Some(c)) = (&socket, &candidate) {
+                let until = Instant::now() + KILL_OBSERVED_FOR;
+                while Instant::now() < until {
+                    if guard_stop::gone(socket, c, &cgroup_root) {
+                        exited = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+            let observed = if exited { "exited" } else { "not_exited" };
+            let event = stop_event(&r, candidate.as_ref(), None, Some(observed));
+            tracing::warn!(
+                kind = %event.kind,
+                outcome = observed,
+                container = ?event.detail.get("container_name"),
+                "the memory guard killed a run"
+            );
+            shared
+                .outbox
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(event);
+            // After an unclean stop the GPU may sit at full clock: let it go.
+            if exited {
+                super::gpu_settle::settle_blocking();
+            }
+        });
 }
 
 /// The event for a stop or a kill. Pure over the record and what was armed.
+/// `observed` is what was seen after a SIGKILL (`exited`, `not_exited`); a
+/// SIGTERM's outcome is whether a signal was delivered.
 fn stop_event(
     r: &Record,
     candidate: Option<&Candidate>,
-    foreign: Option<&Foreign>,
+    no_target: Option<&NoTarget>,
+    observed: Option<&str>,
 ) -> hp::HostEvent {
     let signal = if r[7] == 2 {
         Signal::Kill
@@ -1843,9 +2110,10 @@ fn stop_event(
     if float_of(r[4]).is_none() {
         event.detail.remove("psi_full_avg10");
     }
-    let outcome = match r[10] {
-        0 => "sent",
-        2 => "write_failed",
+    let outcome = match (observed, r[10]) {
+        (Some(seen), _) => seen,
+        (None, 0) => "sent",
+        (None, 2) => "write_failed",
         _ => "no_target",
     };
     let d = &mut event.detail;
@@ -1865,29 +2133,54 @@ fn stop_event(
     };
     d.insert("why".into(), why.into());
     match (candidate, outcome) {
-        (Some(c), "sent" | "write_failed") => {
+        (Some(c), "sent" | "write_failed" | "exited" | "not_exited") => {
             event.container_id = c.id.clone();
             let d = &mut event.detail;
             d.insert("container".into(), c.id.clone());
             d.insert("container_name".into(), c.name.clone());
             d.insert("deployment".into(), c.deployment.clone());
             d.insert("rank".into(), c.rank.clone());
+            d.insert("generation".into(), c.generation.clone());
             d.insert("held_bytes".into(), c.held.to_string());
             d.insert("growth_bytes".into(), c.growth.to_string());
-            d.insert("loading".into(), c.loading().to_string());
+            d.insert("explained_bytes".into(), c.explained.to_string());
+            d.insert("gpu_known".into(), c.gpu_known.to_string());
+            d.insert("loading".into(), c.loading.to_string());
         }
         _ => {
             // Nothing was stopped: say why, and what is using the memory.
-            match foreign {
-                Some(f) => {
-                    d.insert("reason".into(), "top_not_ours".into());
-                    event.pid = f.pid;
-                    event.comm = f.comm.clone();
-                    d.insert("top_rss_bytes".into(), f.rss.to_string());
+            let d = &mut event.detail;
+            d.insert(
+                "reason".into(),
+                no_target.map_or("no_run_to_stop", NoTarget::reason).into(),
+            );
+            match no_target {
+                Some(NoTarget::Foreign {
+                    pid,
+                    comm,
+                    rss,
+                    foreign_growth,
+                    explained,
+                }) => {
+                    event.pid = *pid;
+                    event.comm = comm.clone();
+                    let d = &mut event.detail;
+                    d.insert("top_rss_bytes".into(), rss.to_string());
+                    d.insert("foreign_growth_bytes".into(), foreign_growth.to_string());
+                    d.insert("explained_bytes".into(), explained.to_string());
                 }
-                None => {
-                    d.insert("reason".into(), "no_run_to_stop".into());
+                Some(NoTarget::Unexplained {
+                    explained,
+                    drop,
+                    needed,
+                }) => {
+                    d.insert("explained_bytes".into(), explained.to_string());
+                    d.insert("needed_bytes".into(), needed.to_string());
+                    if let Some(drop) = drop {
+                        d.insert("drop_bytes".into(), drop.to_string());
+                    }
                 }
+                _ => {}
             }
         }
     }
@@ -2981,5 +3274,240 @@ mod tests {
             text.ends_with("1000,5000000000,121600000000,,3\n"),
             "{text}"
         );
+    }
+
+    // ---- one container is asked and one is killed -------------------------------
+
+    fn run_candidate(id: char) -> Candidate {
+        Candidate {
+            id: id.to_string().repeat(64),
+            name: format!("run-{id}"),
+            deployment: format!("dep-{id}"),
+            rank: "0".into(),
+            generation: "1".into(),
+            created_s: 1,
+            age_s: 1,
+            cgroup: format!("/c/{id}"),
+            pid: 0,
+            loading: false,
+            held: GIB,
+            growth: GIB,
+            explained: GIB,
+            gpu_known: true,
+        }
+    }
+
+    struct Pair {
+        dir: tempfile::TempDir,
+        listener: std::os::unix::net::UnixListener,
+        shared: Shared,
+        stopper: Stopper,
+        pinned_gen: u64,
+    }
+
+    impl Pair {
+        fn new() -> Pair {
+            let dir = tempfile::tempdir().unwrap();
+            let listener = std::os::unix::net::UnixListener::bind(dir.path().join("s")).unwrap();
+            let shared = shared_for_test(dir.path(), 64, 64, Timing::default());
+            Pair {
+                dir,
+                listener,
+                shared,
+                stopper: Stopper::new(StopRules::default()),
+                pinned_gen: 0,
+            }
+        }
+
+        /// The writer arms `id` as the next target, and the runtime accepts
+        /// the connection it opened for it.
+        fn arm(&self, id: char, generation: u64) -> std::os::unix::net::UnixStream {
+            let armed = Armed::arm(
+                &self.dir.path().join("s"),
+                generation,
+                run_candidate(id),
+                self.dir.path(),
+                self.dir.path(),
+            )
+            .unwrap();
+            *self.shared.stop.armed.lock().unwrap() = Some(armed);
+            let (stream, _) = self.listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_millis(150)))
+                .unwrap();
+            stream
+        }
+
+        fn feed(&mut self, t_ms: u64, avail: u64, psi: f64) {
+            feed_parts(
+                &self.shared,
+                &mut self.stopper,
+                &mut self.pinned_gen,
+                t_ms,
+                avail,
+                psi,
+            );
+        }
+
+        fn records(&self) -> Vec<Record> {
+            let mut out = Vec::new();
+            while let Some(r) = self.shared.verdicts.pop() {
+                out.push(r);
+            }
+            out
+        }
+    }
+
+    fn feed_parts(
+        shared: &Shared,
+        stopper: &mut Stopper,
+        pinned_gen: &mut u64,
+        t_ms: u64,
+        avail: u64,
+        psi: f64,
+    ) {
+        let sample = Sample {
+            t_ms,
+            avail,
+            total: 128 * GIB,
+            psi_full_avg10: Some(psi),
+            pswpin: None,
+        };
+        stop_step(shared, stopper, &sample, true, t_ms, pinned_gen);
+    }
+
+    fn heard(stream: &mut std::os::unix::net::UnixStream) -> String {
+        let mut buf = [0u8; 512];
+        match std::io::Read::read(stream, &mut buf) {
+            Ok(n) => String::from_utf8_lossy(&buf[..n]).into_owned(),
+            Err(_) => String::new(),
+        }
+    }
+
+    /// A is asked at 10 s; a moment later the writer has armed B in its place;
+    /// then `after` happens. Returns what A's and B's runtime connections got.
+    fn episode(after: impl Fn(&mut Pair, u64)) -> (Pair, String, String) {
+        let mut p = Pair::new();
+        let mut a = p.arm('a', 1);
+        let mut b_stream = None;
+        let free = 2.0 * GIB as f64;
+        for i in 0..400u64 {
+            let t = i * 200;
+            if t < 12_000 {
+                p.feed(t, free as u64, 8.0);
+            } else {
+                if b_stream.is_none() {
+                    b_stream = Some(p.arm('b', 2));
+                }
+                after(&mut p, t);
+            }
+        }
+        let a_heard = heard(&mut a);
+        let mut b = b_stream.unwrap();
+        let b_heard = heard(&mut b);
+        (p, a_heard, b_heard)
+    }
+
+    #[test]
+    fn a_kill_goes_to_the_container_that_was_asked_for_every_reason_and_never_to_the_next() {
+        let a_id = "a".repeat(64);
+        type After = Box<dyn Fn(&mut Pair, u64)>;
+        let cases: [(&str, After, u64); 4] = [
+            (
+                "under half a GiB",
+                Box::new(|p, t| p.feed(t, GIB / 4, 8.0)),
+                1,
+            ),
+            (
+                "stalled on memory",
+                Box::new(|p, t| p.feed(t, 2 * GIB, 70.0)),
+                2,
+            ),
+            (
+                "did not exit in time",
+                Box::new(|p, t| p.feed(t, 2 * GIB, 8.0)),
+                3,
+            ),
+            (
+                "still falling",
+                Box::new(|p, t| {
+                    // 0.4 GiB a second from 12 s on.
+                    let fallen = (t - 12_000) * (GIB / 1000) * 4 / 10;
+                    p.feed(t, (2 * GIB).saturating_sub(fallen), 8.0)
+                }),
+                4,
+            ),
+        ];
+        for (name, after, code) in cases {
+            let (p, a_heard, b_heard) = episode(after);
+            assert!(
+                a_heard.contains(&format!("/containers/{a_id}/kill?signal=SIGKILL")),
+                "{name}: the asked one was not killed: {a_heard:?}"
+            );
+            assert_eq!(b_heard, "", "{name}: the one armed since was written to");
+            let records = p.records();
+            let kill = records.iter().find(|r| r[7] == 2).expect(name);
+            assert_eq!((kill[8], kill[10], kill[11]), (code, 0, 1), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_shortage_that_ends_after_sigterm_kills_nothing_and_touches_no_other_run() {
+        // A exits at once, memory is back, and a later shortage that is
+        // someone else's finds B armed: the stop it leads to is its own
+        // episode, after the cooldown, and never a kill of B for A's.
+        let (p, a_heard, b_heard) = episode(|p, t| p.feed(t, 40 * GIB, 0.0));
+        assert_eq!(a_heard, "");
+        assert_eq!(b_heard, "");
+        let records = p.records();
+        assert_eq!(
+            records.iter().filter(|r| r[7] == 1).count(),
+            1,
+            "one SIGTERM, to A"
+        );
+        assert!(records.iter().all(|r| r[7] != 2), "no SIGKILL at all");
+    }
+
+    #[test]
+    fn a_container_that_is_gone_is_not_killed_and_nothing_else_is() {
+        let (p, a_heard, b_heard) = episode(|p, t| {
+            p.shared.stop.gone.store(1, Ordering::Release);
+            p.feed(t, GIB / 4, 90.0);
+        });
+        assert_eq!(a_heard, "");
+        assert_eq!(b_heard, "");
+        assert!(p.records().iter().all(|r| r[7] != 2));
+    }
+
+    #[test]
+    fn a_kill_that_finds_the_pinned_target_locked_is_sent_at_the_next_sample() {
+        let mut p = Pair::new();
+        let mut a = p.arm('a', 1);
+        // The term goes at 10 s and the kill is due 20 s later, at 30 s.
+        for i in 0..145u64 {
+            p.feed(i * 200, 2 * GIB, 8.0);
+        }
+        assert_ne!(p.pinned_gen, 0, "A was asked");
+        {
+            // The writer holds the pinned target (refreshing it) as the kill
+            // falls due, and for a while after: nothing is sent, and it is
+            // decided again at each sample rather than given up.
+            let _writer_has_it = p.shared.stop.pinned.lock().unwrap();
+            for i in 145..160u64 {
+                feed_parts(
+                    &p.shared,
+                    &mut p.stopper,
+                    &mut p.pinned_gen,
+                    i * 200,
+                    2 * GIB,
+                    8.0,
+                );
+            }
+            assert_eq!(heard(&mut a), "");
+        }
+        p.feed(160 * 200, 2 * GIB, 8.0);
+        assert!(heard(&mut a).contains("SIGKILL"));
+        let records = p.records();
+        assert_eq!(records.iter().filter(|r| r[7] == 2).count(), 1, "sent once");
     }
 }

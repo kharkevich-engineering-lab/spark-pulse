@@ -509,6 +509,7 @@ def guard_stopped(
     message: str,
     services: Callable[[str], Any] | None = None,
     killed: bool = False,
+    container: str = "",
 ) -> dict[str, Any]:
     """A node's memory guard stopped this run's container to save the node.
 
@@ -524,6 +525,13 @@ def guard_stopped(
     ``killed`` is the guard's later word that SIGTERM was not enough: the
     record already says the guard stopped it, and gains that sentence. A stop
     or delete holding the lifecycle lock, or a run already settled, wins.
+
+    ``container`` is the name of the container the guard stopped, and it is
+    what ties the event to this run *as it is now*: the name carries the
+    generation, so an event that arrives late (the run was deleted and made
+    again, or redeployed) names a container this record no longer has, and
+    changes nothing. An event without a name is not settled either: when in
+    doubt the run is left as it is, and the event on the node stands.
     """
     lock = _lifecycle_lock(deployment_id)
     if not lock.acquire(timeout=30):
@@ -532,9 +540,18 @@ def guard_stopped(
         current = state.get_deployment(deployment_id)
         if current is None:
             return {"verdict": SKIP, "reason": ""}
+        names = {
+            str(e.get("container_name") or "") for e in state.rank_entries(current)
+        }
+        if not container or container not in names:
+            return {"verdict": SKIP, "reason": ""}
         if killed:
             held = str(current.get("error_message") or "")
-            if current.get("status") == "error" and "memory guard" in held:
+            if (
+                current.get("status") == "error"
+                and "memory guard" in held
+                and current.get("guard_container") == container
+            ):
                 if message not in held:
                     state._update_record(
                         deployment_id, error_message=f"{held} {message}"
@@ -555,6 +572,8 @@ def guard_stopped(
         if written is None:
             state.publish_event(EventType.HEALTH_CHECK_FAILED, deployment_id, message)
             return {"verdict": SKIP, "reason": ""}
+        # Which container the guard stopped: a later kill is for this one only.
+        state._update_record(deployment_id, guard_container=container)
         gang = [dict(e) for e in state.rank_entries(current)]
         orphans = _teardown_entries(services or state.rank_services(), gang)
         state._update_record(

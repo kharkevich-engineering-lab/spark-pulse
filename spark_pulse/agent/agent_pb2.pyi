@@ -1151,10 +1151,14 @@ class NodeStats(_message.Message):
     def __init__(self, gpus: _Optional[_Iterable[_Union[GpuStat, _Mapping]]] = ..., memory: _Optional[_Union[MemoryStat, _Mapping]] = ..., disks: _Optional[_Iterable[_Union[DiskStat, _Mapping]]] = ..., processes: _Optional[_Iterable[_Union[GpuProcess, _Mapping]]] = ..., cpu_count: _Optional[int] = ..., load_average_1m: _Optional[float] = ..., unavailable: _Optional[_Iterable[str]] = ..., buddy: _Optional[_Union[BuddyInfo, _Mapping]] = ..., pressure: _Optional[_Union[PressureStat, _Mapping]] = ..., vm_counters: _Optional[_Mapping[str, int]] = ..., hub: _Optional[_Union[HubSpace, _Mapping]] = ..., stalls: _Optional[_Iterable[_Union[StallSummary, _Mapping]]] = ..., stalls_window_seconds: _Optional[int] = ..., gpu_source: _Optional[str] = ..., gpu_source_detail: _Optional[str] = ..., mac_pressure: _Optional[_Union[MacPressure, _Mapping]] = ..., thermal_state: _Optional[int] = ..., fabric: _Optional[_Union[FabricStats, _Mapping]] = ..., cpu_percent: _Optional[float] = ..., cpu_busiest_core_percent: _Optional[float] = ..., hottest_sensor_celsius: _Optional[float] = ..., hottest_sensor_name: _Optional[str] = ..., memory_guard: _Optional[_Union[MemoryGuard, _Mapping]] = ...) -> None: ...
 
 class SetMemoryGuard(_message.Message):
-    __slots__ = ("mode",)
+    __slots__ = ("mode", "loading_deployments", "loading_known")
     MODE_FIELD_NUMBER: _ClassVar[int]
+    LOADING_DEPLOYMENTS_FIELD_NUMBER: _ClassVar[int]
+    LOADING_KNOWN_FIELD_NUMBER: _ClassVar[int]
     mode: str
-    def __init__(self, mode: _Optional[str] = ...) -> None: ...
+    loading_deployments: _containers.RepeatedScalarFieldContainer[str]
+    loading_known: bool
+    def __init__(self, mode: _Optional[str] = ..., loading_deployments: _Optional[_Iterable[str]] = ..., loading_known: _Optional[bool] = ...) -> None: ...
 
 class MemoryGuard(_message.Message):
     __slots__ = ("mode", "state", "reason", "locked", "more_warns", "last_warn_unix_ms", "dropped_samples", "dropped_verdicts", "dropped_events")

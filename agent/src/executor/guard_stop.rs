@@ -4,34 +4,47 @@
 //! heard; `stop` also asks one of our own containers to exit, because on a
 //! unified-memory node the kernel's OOM killer acts too late or never.
 //!
-//! What it may and may not do, in the order the design fixed it:
+//! What it may and may not do. When in doubt it stops nothing and says why.
 //!
-//! * **Only our containers.** A candidate carries `spark-pulse.managed=true`
-//!   and a `spark-pulse.deployment` label. Another install's container, or one
-//!   with no labels, is never a candidate, and when the biggest user of memory
-//!   is not one of ours nothing is stopped: the event names its command, pid
-//!   and size and leaves the decision to a person.
-//! * **Which one.** A run that is *loading* (young, and its memory is
-//!   growing) first, the latest started; else the one whose memory grew most
-//!   in the last 30 s, ties to the latest start. Never "the largest": that is
-//!   the serving run that has been right all along.
-//! * **How.** SIGKILL is a raw write to the runtime's socket, `POST
-//!   /containers/{id}/kill?signal=SIGKILL`, on a connection opened a second
-//!   earlier with the request already formatted: the guard's thread does one
-//!   `write` and allocates nothing. SIGTERM goes to the engine's own
-//!   processes (see [`Armed`]: a container's process 1 ignores it). If the
-//!   runtime cannot be reached over a unix socket, the guard says it can only
-//!   warn.
+//! * **Only our containers, of this install.** A candidate carries
+//!   `spark-pulse.managed=true`, a `spark-pulse.deployment` label and the
+//!   `spark-pulse.install` label this node's agent wrote at create from its
+//!   cluster's id. Another install's container, an unlabelled one, and one
+//!   started before the label existed are never candidates (the page says the
+//!   last need a redeploy to be covered).
+//! * **The run's own growth must explain the shortage.** The chosen run's
+//!   growth over the last 30 s (anonymous, shared and kernel memory charged to
+//!   its cgroup, and the GPU memory NVML says its processes hold, the larger
+//!   of the two so a byte counted by both is not counted twice) must be at
+//!   least a floor and at least half of what available memory fell by in the
+//!   same time, and the processes that are not ours must not have grown more.
+//!   Memory nobody can attribute is "no target", never "the engine" and never
+//!   "somebody else".
+//! * **Which one.** Among the runs that explain it: one the control plane says
+//!   is still loading first (the latest started), else the one that grew most.
+//!   Never "the largest", never by age alone. A run whose readiness the agent
+//!   was not told of is a serving run.
+//! * **Pinned.** SIGTERM is sent to one container. SIGKILL, later, goes to that
+//!   one and no other, and only while memory is still short: a container that
+//!   is gone, or memory back above the clear level, ends the episode.
+//! * **How.** SIGTERM goes to the engine's own processes (a container's
+//!   process 1 ignores it, see [`Armed`]). SIGKILL goes to the same processes
+//!   through pidfds first, which need no daemon, and to the runtime's socket
+//!   second, on a connection opened earlier with the request formatted. The
+//!   guard's thread does `pidfd_send_signal` and `write` and allocates
+//!   nothing. What happened is reported from what is observed afterwards. If
+//!   the runtime cannot be reached over a unix socket, the guard says it can
+//!   only warn.
 //! * **How hard.** SIGTERM at the stop. Then up to 20 s for a serving run
 //!   (5 s for one still loading), unless memory keeps falling. SIGKILL
 //!   earlier only under 0.5 GiB available or a full-stall average over 50%.
-//!   The event says which happened, and the GPU is settled after a SIGKILL.
+//!   The GPU is settled after a SIGKILL.
 //!
-//! Everything here that is not the final `write` runs on the writer's thread,
-//! which may wait on the runtime, on `/proc` and on the disk as long as it
-//! likes. The decision itself ([`Stopper`]) is a pure function of samples.
+//! Everything here that is not the signals runs on the writer's thread, which
+//! may wait on the runtime, on `/proc` and on the disk as long as it likes.
+//! The decision itself ([`Stopper`]) is a pure function of samples.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -40,7 +53,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::guard::{top_process, Sample};
+use super::guard::Sample;
 use super::labels;
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -74,11 +87,19 @@ const RATE_HISTORY: usize = 24;
 pub const FAST_END_S: f64 = 3.0;
 /// Samples in a row that must say so.
 const FAST_SAMPLES: u32 = 2;
+/// The newest this many samples must each be lower than the one before: a
+/// load that has levelled off still has a falling two-second average for a
+/// moment, and is not stopped for it.
+const FAST_RECENT: usize = 3;
+/// Some memory pressure must be seen for the fast path: a full stall of at
+/// least this many percent (an unreadable pressure file is none).
+pub const FAST_PSI_FULL_AVG10: f64 = 1.0;
+/// How long a control plane's word on which runs are loading is believed.
+pub const LOADING_STALE_S: u64 = 30;
 
-/// A run is loading while it is younger than this and its memory is growing.
-pub const LOADING_AGE_S: u64 = 20 * 60;
-/// Growth over the window that counts as growing.
-pub const LOADING_GROWTH_BYTES: u64 = 512 * 1024 * 1024;
+/// The least a run must have grown by in the window to be a candidate at all,
+/// and the share of the fall in available memory it must account for.
+pub const MIN_EXPLAINED_BYTES: u64 = 512 * 1024 * 1024;
 /// The window growth is measured over.
 pub const GROWTH_WINDOW_MS: u64 = 30_000;
 
@@ -89,6 +110,8 @@ pub struct StopRules {
     pub grace_serving_ms: u64,
     pub grace_loading_ms: u64,
     pub cooldown_ms: u64,
+    /// The least growth a candidate must show (tests make it small).
+    pub min_explained_bytes: u64,
 }
 
 impl Default for StopRules {
@@ -98,6 +121,7 @@ impl Default for StopRules {
             grace_serving_ms: GRACE_SERVING_MS,
             grace_loading_ms: GRACE_LOADING_MS,
             cooldown_ms: COOLDOWN_MS,
+            min_explained_bytes: MIN_EXPLAINED_BYTES,
         }
     }
 }
@@ -191,6 +215,13 @@ pub struct Stopper {
     phase: Phase,
     /// Stops that could not be sent in this episode.
     attempts: u8,
+    /// The phase a SIGKILL that could not be sent was decided in.
+    restore: Option<Phase>,
+}
+
+/// Memory is back when it is above this: the warn's own clear level.
+pub fn clear_level(floor: u64) -> u64 {
+    floor + floor / 2
 }
 
 impl Stopper {
@@ -203,7 +234,21 @@ impl Stopper {
             fast_run: 0,
             phase: Phase::Idle,
             attempts: 0,
+            restore: None,
         }
+    }
+
+    /// A SIGKILL that could not be sent (the pinned target was being
+    /// refreshed at that instant): decide it again at the next sample.
+    pub fn retry_kill(&mut self) {
+        if let Some(phase) = self.restore.take() {
+            self.phase = phase;
+        }
+    }
+
+    /// Whether a SIGTERM was sent and the episode is still going.
+    pub fn is_termed(&self) -> bool {
+        matches!(self.phase, Phase::Termed { .. })
     }
 
     /// A SIGTERM that could not be sent (the writer was swapping the target,
@@ -253,19 +298,32 @@ impl Stopper {
     /// or a short window is never a rate.
     pub fn fall_rate(&self) -> Option<f64> {
         let (t_now, avail_now) = *self.hist[..self.len].last()?;
-        let window: Vec<&(u64, u64)> = self.hist[..self.len]
-            .iter()
-            .filter(|(t, _)| t_now - t <= RATE_WINDOW_MS)
-            .collect();
-        if window.len() < RATE_MIN_SAMPLES {
+        // By index: this runs on the guard's thread, which allocates nothing.
+        let mut first = None;
+        let mut count = 0usize;
+        for (i, (t, _)) in self.hist[..self.len].iter().enumerate() {
+            if t_now.saturating_sub(*t) <= RATE_WINDOW_MS {
+                first.get_or_insert(i);
+                count += 1;
+            }
+        }
+        let (t_old, avail_old) = self.hist[first?];
+        if count < RATE_MIN_SAMPLES {
             return None;
         }
-        let (t_old, avail_old) = *window[0];
-        let span = t_now - t_old;
+        let span = t_now.saturating_sub(t_old);
         if span < RATE_MIN_SPAN_MS || avail_old <= avail_now {
             return None;
         }
         Some((avail_old - avail_now) as f64 * 1000.0 / span as f64)
+    }
+
+    /// Whether each of the newest samples is lower than the one before it.
+    fn still_falling(&self) -> bool {
+        if self.len <= FAST_RECENT {
+            return false;
+        }
+        (self.len - FAST_RECENT..self.len).all(|i| self.hist[i].1 < self.hist[i - 1].1)
     }
 
     /// Seconds until memory ends at the rate it is falling now.
@@ -278,6 +336,18 @@ impl Stopper {
     /// One sample. `warning` is whether the detector's warn is open, `loading`
     /// whether the run that would be stopped is still loading.
     pub fn step(&mut self, s: &Sample, floor: u64, warning: bool, loading: bool) -> Action {
+        self.step_with(s, floor, warning, loading, false)
+    }
+
+    /// As [`step`], and `gone` says the container that was asked has gone.
+    pub fn step_with(
+        &mut self,
+        s: &Sample,
+        floor: u64,
+        warning: bool,
+        loading: bool,
+        gone: bool,
+    ) -> Action {
         self.push(s.t_ms, s.avail);
         if warning {
             self.warned_at.get_or_insert(s.t_ms);
@@ -296,6 +366,21 @@ impl Stopper {
                 avail_at,
                 loading: was_loading,
             } => {
+                // The episode is over when the one that was asked is gone, or
+                // when memory is back: nothing is killed for a shortage that
+                // no longer is, and never a different container for it.
+                if gone {
+                    self.phase = Phase::Cooling {
+                        until: s.t_ms + self.rules.cooldown_ms,
+                    };
+                    return Action::None;
+                }
+                if s.avail >= clear_level(floor) {
+                    self.phase = Phase::Cooling {
+                        until: s.t_ms + self.rules.cooldown_ms,
+                    };
+                    return Action::None;
+                }
                 let psi = s.psi_full_avg10.unwrap_or(0.0);
                 let why = if s.avail < KILL_BELOW_BYTES {
                     Some(KillWhy::LowMemory)
@@ -320,6 +405,7 @@ impl Stopper {
                 };
                 match why {
                     Some(why) => {
+                        self.restore = Some(self.phase);
                         self.phase = Phase::Cooling {
                             until: s.t_ms + self.rules.cooldown_ms,
                         };
@@ -332,8 +418,11 @@ impl Stopper {
                 // The fast path is for a run that is still loading and only
                 // there: a serving run's memory is not falling this way, and
                 // one that is is not stopped for it.
+                let pressed = s.psi_full_avg10.is_some_and(|p| p >= FAST_PSI_FULL_AVG10);
                 let fast = loading
                     && s.avail < floor
+                    && pressed
+                    && self.still_falling()
                     && self.seconds_to_end().is_some_and(|e| e <= FAST_END_S);
                 self.fast_run = if fast { self.fast_run + 1 } else { 0 };
                 let held = self
@@ -373,6 +462,8 @@ pub struct Candidate {
     pub name: String,
     pub deployment: String,
     pub rank: String,
+    /// The run's generation label: which launch of the run this container is.
+    pub generation: String,
     pub created_s: u64,
     /// Seconds since it was created.
     pub age_s: u64,
@@ -380,37 +471,51 @@ pub struct Candidate {
     pub cgroup: String,
     /// The container's own process 1, on the host.
     pub pid: u32,
+    /// Whether the control plane said, lately, that the run is still loading.
+    /// A run the agent was not told of is serving.
+    pub loading: bool,
+    /// `memory.current`, for the event.
     pub held: u64,
     /// Growth of `held` over the last 30 s (or since it was first seen).
     pub growth: u64,
+    /// What this run's growth accounts for over the window: the larger of the
+    /// growth of its anonymous, shared and kernel memory and of the GPU memory
+    /// its processes hold. The larger, not the sum: the same bytes may be in
+    /// both, and counting them twice would explain a shortage that is not.
+    pub explained: u64,
+    /// Whether NVML said what every GPU process of the run holds.
+    pub gpu_known: bool,
 }
 
-impl Candidate {
-    pub fn loading(&self) -> bool {
-        self.age_s <= LOADING_AGE_S && self.growth >= LOADING_GROWTH_BYTES
-    }
-}
-
-/// The candidate to stop, or `None` when there is none. Pure.
-pub fn choose(candidates: &[Candidate]) -> Option<usize> {
+/// The candidates that explain the shortage, then the one to stop, or `None`.
+/// Pure. A run that grew less than `min_explained` is not a candidate however
+/// young, old or large it is.
+pub fn choose(candidates: &[Candidate], min_explained: u64) -> Option<usize> {
+    let eligible: Vec<usize> = (0..candidates.len())
+        .filter(|i| candidates[*i].explained >= min_explained)
+        .collect();
     let latest = |i: &usize| (candidates[*i].created_s, *i);
-    let loading = (0..candidates.len())
-        .filter(|i| candidates[*i].loading())
+    let loading = eligible
+        .iter()
+        .copied()
+        .filter(|i| candidates[*i].loading)
         .max_by_key(latest);
     loading.or_else(|| {
-        (0..candidates.len()).max_by_key(|i| (candidates[*i].growth, candidates[*i].created_s, *i))
+        eligible
+            .iter()
+            .copied()
+            .max_by_key(|i| (candidates[*i].explained, candidates[*i].created_s, *i))
     })
 }
 
-/// Whether `pid`'s cgroup belongs to one of the candidates. Pure over the
-/// text of `/proc/<pid>/cgroup`.
+/// Whether `pid`'s cgroup belongs to one of the candidates: it is the
+/// container's cgroup or below it. A process in a cgroup *above* a container
+/// (the one both share) is not the container's.
 pub fn owned_by(cgroup_file: &str, candidates: &[Candidate]) -> Option<usize> {
     let path = cgroup_path(cgroup_file)?;
-    candidates.iter().position(|c| {
-        path == c.cgroup
-            || path.starts_with(&format!("{}/", c.cgroup))
-            || c.cgroup.starts_with(&format!("{path}/"))
-    })
+    candidates
+        .iter()
+        .position(|c| path == c.cgroup || path.starts_with(&format!("{}/", c.cgroup)))
 }
 
 /// The path a `/proc/<pid>/cgroup` file names (cgroup v2: `0::/…`).
@@ -427,6 +532,10 @@ pub struct Listed {
     pub name: String,
     pub deployment: String,
     pub rank: String,
+    pub generation: String,
+    /// The install label: whose container this is. Empty on one created
+    /// before the label existed.
+    pub install: String,
     pub created_s: u64,
 }
 
@@ -460,27 +569,132 @@ pub fn parse_list(body: &[u8]) -> Vec<Listed> {
                 .unwrap_or("")
                 .trim_start_matches('/')
                 .to_string();
+            let label = |key: &str| {
+                labels_map
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            };
             Some(Listed {
                 id,
                 name,
                 deployment,
-                rank: labels_map
-                    .get(labels::RANK)
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
+                rank: label(labels::RANK),
+                generation: label(labels::GENERATION),
+                install: label(labels::INSTALL),
                 created_s: item.get("Created").and_then(Value::as_u64).unwrap_or(0),
             })
         })
         .collect()
 }
 
+/// One reading of a container.
+struct Point {
+    t: u64,
+    held: u64,
+    charged: u64,
+    gpu: Option<u64>,
+}
+
+/// What the writer's thread tells the tracker besides the runtime's list.
+pub struct ObserveCtx<'a> {
+    /// This node's install id; empty means "unknown", and then nothing is ours.
+    pub install: &'a str,
+    /// Deployments the control plane said are loading, lately.
+    pub loading: &'a HashSet<String>,
+    /// GPU memory by pid; `None` for a pid NVML would not say. `None` for the
+    /// whole map: NVML could not be read.
+    pub gpu: Option<&'a HashMap<u32, Option<u64>>>,
+}
+
+/// What one look at the node showed.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct View {
+    pub candidates: Vec<Candidate>,
+    /// Our containers that carry no install label (started before the label
+    /// existed): never stopped, and the page says they need a redeploy.
+    pub uncovered: usize,
+    /// How far available memory fell over the window, or `None` when it could
+    /// not be read.
+    pub drop: Option<u64>,
+    /// How much the processes that are not ours grew by over the window.
+    pub foreign_growth: u64,
+    /// The biggest process that is not ours.
+    pub top_foreign: Option<(u32, String, u64)>,
+}
+
+/// Why nothing was stopped.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoTarget {
+    /// None of our runs is on this node.
+    NoRuns,
+    /// What is not ours grew at least as much as the run would explain.
+    Foreign {
+        pid: u32,
+        comm: String,
+        rss: u64,
+        foreign_growth: u64,
+        explained: u64,
+    },
+    /// No run's growth accounts for the shortage: the memory that fell cannot
+    /// be attributed to one of ours, and the guard does not guess.
+    Unexplained {
+        explained: u64,
+        drop: Option<u64>,
+        needed: u64,
+    },
+}
+
+impl NoTarget {
+    pub fn reason(&self) -> &'static str {
+        match self {
+            NoTarget::NoRuns => "no_run_to_stop",
+            NoTarget::Foreign { .. } => "top_not_ours",
+            NoTarget::Unexplained { .. } => "growth_unexplained",
+        }
+    }
+}
+
+const PAGE: u64 = 4096;
+
 /// Memory of each container over the last 30 s, and where each lives.
 pub struct Tracker {
     proc_root: PathBuf,
     cgroup_root: PathBuf,
-    history: HashMap<String, VecDeque<(u64, u64)>>,
+    history: HashMap<String, VecDeque<Point>>,
     cgroups: HashMap<String, (u32, String)>,
+    avail: VecDeque<(u64, u64)>,
+    foreign: VecDeque<(u64, u64)>,
+}
+
+fn read_u64(path: &Path) -> Option<u64> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// `anon + shmem + kernel` of a `memory.stat`: what is charged to the group
+/// and is not page cache the kernel can give back.
+fn charged_of(stat: &str) -> u64 {
+    stat.lines()
+        .filter_map(|l| {
+            let (k, v) = l.split_once(' ')?;
+            matches!(k, "anon" | "shmem" | "kernel")
+                .then(|| v.trim().parse::<u64>().ok())
+                .flatten()
+        })
+        .sum()
+}
+
+fn mem_available(proc_root: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(proc_root.join("meminfo")).ok()?;
+    let kb: u64 = text
+        .lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    Some(kb * 1024)
 }
 
 impl Tracker {
@@ -494,93 +708,227 @@ impl Tracker {
             cgroup_root: cgroup_root.to_path_buf(),
             history: HashMap::new(),
             cgroups: HashMap::new(),
+            avail: VecDeque::new(),
+            foreign: VecDeque::new(),
         }
     }
 
-    /// Read the memory of every listed container, and say what each holds and
-    /// how it has grown. A container that cannot be read is left out, never
-    /// counted as holding nothing.
+    pub fn proc_root(&self) -> &Path {
+        &self.proc_root
+    }
+
+    pub fn cgroup_root(&self) -> &Path {
+        &self.cgroup_root
+    }
+
+    /// Where a container lives now. What was resolved before is believed only
+    /// while its main process is still in the same cgroup: a restarted
+    /// container has a new process, a recycled pid is somewhere else, and
+    /// either asks the runtime again.
+    fn resolve(
+        &mut self,
+        l: &Listed,
+        pid_of: &mut impl FnMut(&str) -> Option<u32>,
+    ) -> Option<(u32, String)> {
+        let read = |pid: u32| {
+            std::fs::read_to_string(self.proc_root.join(pid.to_string()).join("cgroup"))
+                .ok()
+                .and_then(|t| cgroup_path(&t))
+        };
+        if let Some((pid, path)) = self.cgroups.get(&l.id) {
+            if read(*pid).as_deref() == Some(path.as_str()) {
+                return Some((*pid, path.clone()));
+            }
+        }
+        self.cgroups.remove(&l.id);
+        let pid = pid_of(&l.id)?;
+        let path = read(pid)?;
+        self.cgroups.insert(l.id.clone(), (pid, path.clone()));
+        Some((pid, path))
+    }
+
+    /// Read the memory of every listed container of ours, and of everything
+    /// else, and say what each holds and how it has grown. A container that
+    /// cannot be read is left out, never counted as holding nothing.
     pub fn observe(
         &mut self,
         now_ms: u64,
         now_s: u64,
         listed: &[Listed],
+        ctx: &ObserveCtx,
         mut pid_of: impl FnMut(&str) -> Option<u32>,
-    ) -> Vec<Candidate> {
+    ) -> View {
         let live: Vec<&str> = listed.iter().map(|l| l.id.as_str()).collect();
         self.history.retain(|id, _| live.contains(&id.as_str()));
         self.cgroups.retain(|id, _| live.contains(&id.as_str()));
-        let mut out = Vec::new();
+        let window = |t: u64| now_ms.saturating_sub(t) > GROWTH_WINDOW_MS;
+
+        if let Some(a) = mem_available(&self.proc_root) {
+            self.avail.push_back((now_ms, a));
+        }
+        while self.avail.front().is_some_and(|(t, _)| window(*t)) {
+            self.avail.pop_front();
+        }
+        let drop = self.avail.back().map(|(_, now)| {
+            let peak = self.avail.iter().map(|(_, a)| *a).max().unwrap_or(*now);
+            peak.saturating_sub(*now)
+        });
+
+        let mut uncovered = 0;
+        let mut candidates = Vec::new();
         for l in listed {
-            if !self.cgroups.contains_key(&l.id) {
-                let Some(pid) = pid_of(&l.id) else { continue };
-                let Ok(text) =
-                    std::fs::read_to_string(self.proc_root.join(pid.to_string()).join("cgroup"))
-                else {
-                    continue;
-                };
-                let Some(path) = cgroup_path(&text) else {
-                    continue;
-                };
-                self.cgroups.insert(l.id.clone(), (pid, path));
+            if l.install.is_empty() {
+                uncovered += 1;
+                continue;
             }
-            let (pid, cgroup) = self.cgroups[&l.id].clone();
-            let file = self
-                .cgroup_root
-                .join(cgroup.trim_start_matches('/'))
-                .join("memory.current");
-            let Some(held) = std::fs::read_to_string(&file)
-                .ok()
-                .and_then(|t| t.trim().parse::<u64>().ok())
-            else {
+            if ctx.install.is_empty() || l.install != ctx.install {
+                continue; // another install's: not ours, never touched
+            }
+            let Some((pid, cgroup)) = self.resolve(l, &mut pid_of) else {
                 continue;
             };
+            let dir = self.cgroup_root.join(cgroup.trim_start_matches('/'));
+            let (Some(held), Some(stat)) = (
+                read_u64(&dir.join("memory.current")),
+                std::fs::read_to_string(dir.join("memory.stat")).ok(),
+            ) else {
+                continue;
+            };
+            let charged = charged_of(&stat);
+            let gpu = ctx.gpu.and_then(|map| {
+                let procs = std::fs::read_to_string(dir.join("cgroup.procs")).ok()?;
+                let mut sum = 0u64;
+                for pid in procs.lines().filter_map(|l| l.trim().parse::<u32>().ok()) {
+                    if let Some(entry) = map.get(&pid) {
+                        sum += (*entry)?; // a pid NVML would not size: unknown
+                    }
+                }
+                Some(sum)
+            });
             let history = self.history.entry(l.id.clone()).or_default();
-            history.push_back((now_ms, held));
-            while history
-                .front()
-                .is_some_and(|(t, _)| now_ms.saturating_sub(*t) > GROWTH_WINDOW_MS)
-            {
+            history.push_back(Point {
+                t: now_ms,
+                held,
+                charged,
+                gpu,
+            });
+            while history.front().is_some_and(|p| window(p.t)) {
                 history.pop_front();
             }
-            let oldest = history.front().map_or(held, |(_, h)| *h);
-            out.push(Candidate {
+            let oldest = history.front().expect("a point was just pushed");
+            let charged_growth = charged.saturating_sub(oldest.charged);
+            let gpu_growth = match (gpu, oldest.gpu) {
+                (Some(n), Some(o)) => Some(n.saturating_sub(o)),
+                _ => None,
+            };
+            candidates.push(Candidate {
                 id: l.id.clone(),
                 name: l.name.clone(),
                 deployment: l.deployment.clone(),
                 rank: l.rank.clone(),
+                generation: l.generation.clone(),
                 created_s: l.created_s,
                 age_s: now_s.saturating_sub(l.created_s),
                 cgroup,
                 pid,
+                loading: ctx.loading.contains(&l.deployment),
                 held,
-                growth: held.saturating_sub(oldest),
+                growth: held.saturating_sub(oldest.held),
+                explained: charged_growth.max(gpu_growth.unwrap_or(0)),
+                gpu_known: gpu_growth.is_some(),
             });
         }
-        out
-    }
 
-    /// Where the control groups are read.
-    pub fn cgroup_root(&self) -> &Path {
-        &self.cgroup_root
-    }
-
-    /// The candidate to stop, unless the biggest user of memory is not one of
-    /// ours. `Err` says what it is instead.
-    pub fn target(&self, candidates: &[Candidate]) -> Result<Option<usize>, Foreign> {
-        let Some(index) = choose(candidates) else {
-            return Ok(None);
-        };
-        if let Some((pid, comm, rss)) = top_process(&self.proc_root) {
-            let owned =
-                std::fs::read_to_string(self.proc_root.join(pid.to_string()).join("cgroup"))
-                    .ok()
-                    .and_then(|text| owned_by(&text, candidates));
-            if owned.is_none() {
-                return Err(Foreign { pid, comm, rss });
+        // Everything that is not one of ours, together: a parallel build is
+        // many small processes, and one of them is never the biggest.
+        let mut total = 0u64;
+        let mut top: Option<(u32, u64)> = None;
+        if let Ok(dir) = std::fs::read_dir(&self.proc_root) {
+            for entry in dir.flatten() {
+                let Some(pid) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|n| n.parse::<u32>().ok())
+                else {
+                    continue;
+                };
+                let Ok(cgroup) = std::fs::read_to_string(entry.path().join("cgroup")) else {
+                    continue;
+                };
+                if owned_by(&cgroup, &candidates).is_some() {
+                    continue;
+                }
+                let Ok(statm) = std::fs::read_to_string(entry.path().join("statm")) else {
+                    continue;
+                };
+                let mut f = statm.split_whitespace().skip(1);
+                let resident: u64 = f.next().and_then(|w| w.parse().ok()).unwrap_or(0);
+                let shared: u64 = f.next().and_then(|w| w.parse().ok()).unwrap_or(0);
+                let bytes = resident.saturating_sub(shared) * PAGE;
+                total += bytes;
+                if top.is_none_or(|(_, b)| bytes > b) {
+                    top = Some((pid, bytes));
+                }
             }
         }
-        Ok(Some(index))
+        self.foreign.push_back((now_ms, total));
+        while self.foreign.front().is_some_and(|(t, _)| window(*t)) {
+            self.foreign.pop_front();
+        }
+        let foreign_growth = total.saturating_sub(self.foreign.front().map_or(total, |(_, b)| *b));
+        let top_foreign = top.map(|(pid, bytes)| {
+            let comm = std::fs::read_to_string(self.proc_root.join(pid.to_string()).join("comm"))
+                .map(|c| c.trim().to_string())
+                .unwrap_or_default();
+            (pid, comm, bytes)
+        });
+        View {
+            candidates,
+            uncovered,
+            drop,
+            foreign_growth,
+            top_foreign,
+        }
+    }
+
+    /// The run to stop, or why none is. When in doubt: none.
+    pub fn target(&self, view: &View, min_explained: u64) -> Result<usize, NoTarget> {
+        if view.candidates.is_empty() {
+            return Err(NoTarget::NoRuns);
+        }
+        let best = view
+            .candidates
+            .iter()
+            .map(|c| c.explained)
+            .max()
+            .unwrap_or(0);
+        let Some(index) = choose(&view.candidates, min_explained) else {
+            return Err(NoTarget::Unexplained {
+                explained: best,
+                drop: view.drop,
+                needed: min_explained,
+            });
+        };
+        let chosen = &view.candidates[index];
+        if let Some((pid, comm, rss)) = &view.top_foreign {
+            if view.foreign_growth > chosen.explained {
+                return Err(NoTarget::Foreign {
+                    pid: *pid,
+                    comm: comm.clone(),
+                    rss: *rss,
+                    foreign_growth: view.foreign_growth,
+                    explained: chosen.explained,
+                });
+            }
+        }
+        match view.drop {
+            Some(drop) if chosen.explained.saturating_mul(2) >= drop => Ok(index),
+            drop => Err(NoTarget::Unexplained {
+                explained: chosen.explained,
+                drop,
+                needed: min_explained,
+            }),
+        }
     }
 }
 
@@ -588,14 +936,6 @@ impl Default for Tracker {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// The biggest user of memory, when it is not one of ours.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Foreign {
-    pub pid: u32,
-    pub comm: String,
-    pub rss: u64,
 }
 
 // ---- the runtime's socket ---------------------------------------------------
@@ -694,6 +1034,22 @@ pub fn is_running(socket: &Path, id: &str) -> Option<bool> {
     }
 }
 
+/// Whether the container has gone, from what is observed: the runtime says it
+/// is not running, or its cgroup holds no process any more (which a runtime
+/// that is itself starved can still be asked of through the kernel).
+pub fn gone(socket: &Path, c: &Candidate, cgroup_root: &Path) -> bool {
+    if is_running(socket, &c.id) == Some(false) {
+        return true;
+    }
+    let events = cgroup_root
+        .join(c.cgroup.trim_start_matches('/'))
+        .join("cgroup.events");
+    match std::fs::read_to_string(events) {
+        Ok(text) => text.lines().any(|l| l.trim() == "populated 0"),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
     Term,
@@ -712,10 +1068,12 @@ impl Signal {
 /// What a `fire` came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fired {
+    /// At least one process was signalled, or the runtime was written to.
+    /// Whether anything died is observed afterwards, not assumed.
     Sent,
-    /// Nothing is armed: no candidate, or the biggest user is not ours.
+    /// Nothing is armed: no candidate, or nobody was asked.
     NoTarget,
-    /// The write failed (the connection went away, or the buffer is full).
+    /// Nothing could be signalled and the write failed.
     WriteFailed,
     /// The writer was swapping the target at that instant: try again.
     Busy,
@@ -756,23 +1114,33 @@ impl Ready {
     }
 }
 
+struct PidFd {
+    fd: std::os::fd::OwnedFd,
+    /// The container's own process 1.
+    main: bool,
+}
+
 /// A container chosen to be stopped, with what the two signals need ready.
 ///
 /// **SIGTERM goes to the engine, not to the container.** A run's container
 /// keeps a `sleep infinity` as its process 1 and the engine is an `exec`
 /// inside it, so a SIGTERM to the container reaches a process 1 that ignores
-/// it (a `docker stop` waits ten seconds and kills for that reason): the
-/// engine would never hear it. The engine's processes are in the container's
-/// cgroup, and the agent signals them itself, through pidfds opened while
-/// the container was chosen, which cannot reach a process that has since
-/// died and whose number was reused. **SIGKILL goes to the container**, over
-/// the runtime's socket as designed: it kills every process of the container.
+/// it: the engine would never hear it. The engine's processes are in the
+/// container's cgroup, and the agent signals them itself, through pidfds
+/// opened (and checked to still be in that cgroup) while the container was
+/// chosen, which cannot reach a process that has since died and whose number
+/// was reused.
+///
+/// **SIGKILL goes to the same processes first and to the runtime second.** The
+/// runtime's daemon may be as starved as everything else, and a pidfd needs
+/// nothing from it. The write to its socket follows for what the pidfds
+/// missed (a process started since they were opened). A signal that was sent
+/// is not a process that died: the writer observes that.
 pub struct Armed {
     pub generation: u64,
     pub candidate: Candidate,
     pub loading: bool,
-    /// The engine's processes (the container's, less its process 1).
-    pidfds: Vec<std::os::fd::OwnedFd>,
+    pidfds: Vec<PidFd>,
     kill: Ready,
 }
 
@@ -781,41 +1149,61 @@ impl Armed {
         socket: &Path,
         generation: u64,
         candidate: Candidate,
+        proc_root: &Path,
         cgroup_root: &Path,
     ) -> std::io::Result<Armed> {
         Ok(Armed {
             generation,
-            loading: candidate.loading(),
-            pidfds: engine_pidfds(cgroup_root, &candidate),
+            loading: candidate.loading,
+            pidfds: open_pidfds(proc_root, cgroup_root, &candidate),
             kill: Ready::open(socket, &candidate.id, Signal::Kill)?,
             candidate,
         })
     }
 
-    /// How many processes a SIGTERM would reach.
-    pub fn engine_processes(&self) -> usize {
-        self.pidfds.len()
+    /// Open the connection and the pidfds again, for a target that is held
+    /// while memory is short: a connection the runtime closed for being idle
+    /// is not what a SIGKILL should find.
+    pub fn refresh(
+        &mut self,
+        socket: &Path,
+        proc_root: &Path,
+        cgroup_root: &Path,
+    ) -> std::io::Result<()> {
+        self.kill = Ready::open(socket, &self.candidate.id, Signal::Kill)?;
+        self.pidfds = open_pidfds(proc_root, cgroup_root, &self.candidate);
+        Ok(())
     }
 
-    /// Send the signal. SIGTERM is one `pidfd_send_signal` per engine process,
-    /// SIGKILL one `write` on a connection that is already open. Neither
-    /// allocates, and neither waits.
+    /// How many processes a SIGTERM would reach.
+    pub fn engine_processes(&self) -> usize {
+        self.pidfds.iter().filter(|p| !p.main).count()
+    }
+
+    /// Send the signal. Neither signal allocates or waits.
     pub fn fire(&self, signal: Signal) -> Fired {
         match signal {
-            Signal::Kill => {
-                if self.kill.send() {
+            Signal::Term => {
+                let delivered = self
+                    .pidfds
+                    .iter()
+                    .filter(|p| !p.main)
+                    .filter(|p| signal_pidfd(p.fd.as_raw_fd(), libc::SIGTERM))
+                    .count();
+                if delivered > 0 {
                     Fired::Sent
                 } else {
                     Fired::WriteFailed
                 }
             }
-            Signal::Term => {
+            Signal::Kill => {
                 let delivered = self
                     .pidfds
                     .iter()
-                    .filter(|fd| signal_pidfd(fd.as_raw_fd(), libc::SIGTERM))
+                    .filter(|p| signal_pidfd(p.fd.as_raw_fd(), libc::SIGKILL))
                     .count();
-                if delivered > 0 {
+                let written = self.kill.send();
+                if delivered > 0 || written {
                     Fired::Sent
                 } else {
                     Fired::WriteFailed
@@ -825,17 +1213,20 @@ impl Armed {
     }
 }
 
-/// The pids in a cgroup's `cgroup.procs`, less the container's own process 1.
-pub fn engine_pids(procs: &str, main_pid: u32) -> Vec<u32> {
+/// The pids in a cgroup's `cgroup.procs`.
+pub fn cgroup_pids(procs: &str) -> Vec<u32> {
     procs
         .lines()
         .filter_map(|l| l.trim().parse::<u32>().ok())
-        .filter(|pid| *pid != main_pid && *pid > 1)
+        .filter(|pid| *pid > 1)
         .collect()
 }
 
+/// A pidfd for each process of the container, each checked after it was opened
+/// to be in the container's cgroup: a pid read from the file a moment ago may
+/// be another process by the time it is opened.
 #[cfg(target_os = "linux")]
-fn engine_pidfds(cgroup_root: &Path, c: &Candidate) -> Vec<std::os::fd::OwnedFd> {
+fn open_pidfds(proc_root: &Path, cgroup_root: &Path, c: &Candidate) -> Vec<PidFd> {
     use std::os::fd::FromRawFd;
     let path = cgroup_root
         .join(c.cgroup.trim_start_matches('/'))
@@ -843,19 +1234,29 @@ fn engine_pidfds(cgroup_root: &Path, c: &Candidate) -> Vec<std::os::fd::OwnedFd>
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    engine_pids(&text, c.pid)
+    cgroup_pids(&text)
         .into_iter()
         .filter_map(|pid| {
             // SAFETY: a plain syscall with integer arguments.
             let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_long, 0) };
+            if fd < 0 {
+                return None;
+            }
             // SAFETY: a non-negative result is a descriptor that is ours.
-            (fd >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) })
+            let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) };
+            let now = std::fs::read_to_string(proc_root.join(pid.to_string()).join("cgroup"))
+                .ok()
+                .and_then(|t| cgroup_path(&t));
+            (now.as_deref() == Some(c.cgroup.as_str())).then_some(PidFd {
+                fd,
+                main: pid == c.pid,
+            })
         })
         .collect()
 }
 
 #[cfg(not(target_os = "linux"))]
-fn engine_pidfds(_: &Path, _: &Candidate) -> Vec<std::os::fd::OwnedFd> {
+fn open_pidfds(_: &Path, _: &Path, _: &Candidate) -> Vec<PidFd> {
     Vec::new()
 }
 
@@ -914,7 +1315,7 @@ mod tests {
             .map(|i| {
                 let t = i * 200;
                 let avail = (from_gb - rate_gb * t as f64 / 1000.0).max(to_gb);
-                sample(t, gb(avail), Some(0.0))
+                sample(t, gb(avail), Some(5.0))
             })
             .collect()
     }
@@ -1074,6 +1475,119 @@ mod tests {
         assert!(done[1].0 - done[0].0 < 20_000);
     }
 
+    /// The freeze: 1 GB free, warned from the start; the term goes at 10 s.
+    fn held_until(stopper: &mut Stopper, until_ms: u64) -> Vec<(u64, Action)> {
+        let flat: Vec<Sample> = (0..until_ms / 200)
+            .map(|i| sample(i * 200, gb(1.0), Some(8.0)))
+            .collect();
+        actions(stopper, &flat, true, false)
+    }
+
+    #[test]
+    fn memory_that_comes_back_after_sigterm_ends_the_episode_with_no_kill() {
+        let mut stopper = Stopper::new(StopRules::default());
+        assert!(matches!(
+            held_until(&mut stopper, 11_000)[0].1,
+            Action::Term(_)
+        ));
+        assert!(stopper.is_termed());
+        // The run that was asked exits at 3 s and memory comes back to 20 GB:
+        // nothing is killed, 17 s later or ever, for a shortage that is over.
+        let mut later = Vec::new();
+        for i in 55..1000u64 {
+            let t = i * 200;
+            let a = stopper.step_with(&sample(t, gb(20.0), Some(0.0)), floor(), true, false, false);
+            if a != Action::None {
+                later.push((t, a));
+            }
+        }
+        assert!(later.is_empty(), "{later:?}");
+        assert!(!stopper.is_termed());
+    }
+
+    #[test]
+    fn a_container_that_is_gone_ends_the_episode_whatever_memory_does_next() {
+        for next_avail in [gb(1.0), gb(0.2)] {
+            let mut stopper = Stopper::new(StopRules::default());
+            assert!(matches!(
+                held_until(&mut stopper, 11_000)[0].1,
+                Action::Term(_)
+            ));
+            let mut later = Vec::new();
+            // The cooldown (30 s) is still running for all of this.
+            for i in 55..200u64 {
+                let t = i * 200;
+                let a = stopper.step_with(
+                    &sample(t, next_avail, Some(80.0)),
+                    floor(),
+                    true,
+                    false,
+                    true,
+                );
+                if a != Action::None {
+                    later.push(a);
+                }
+            }
+            assert!(later.is_empty(), "{later:?}");
+        }
+    }
+
+    #[test]
+    fn a_kill_that_could_not_be_sent_is_decided_again_at_the_next_sample() {
+        let mut stopper = Stopper::new(StopRules::default());
+        let done = held_until(&mut stopper, 40_000);
+        let (t, kill) = done[1];
+        assert!(matches!(kill, Action::Kill(_)));
+        // The guard found the pinned target locked: the kill is not lost.
+        stopper.retry_kill();
+        let again = stopper.step_with(
+            &sample(t + 200, gb(1.0), Some(8.0)),
+            floor(),
+            true,
+            false,
+            false,
+        );
+        assert!(matches!(again, Action::Kill(_)), "{again:?}");
+        // And once it is sent, the cooldown holds.
+        let after = stopper.step_with(
+            &sample(t + 400, gb(1.0), Some(8.0)),
+            floor(),
+            true,
+            false,
+            false,
+        );
+        assert_eq!(after, Action::None);
+    }
+
+    #[test]
+    fn a_load_that_levelled_off_under_the_floor_is_never_stopped() {
+        // 3 GiB a second down to 2.9 GiB (under the 3.2 GiB floor), then flat.
+        // The two-second average still shows a fall for a moment after it
+        // stopped; the newest samples do not.
+        let mut stopper = Stopper::new(StopRules::default());
+        let series = load(100.0, 2.9, 3.0, 60);
+        assert!(series.last().unwrap().avail < floor());
+        assert!(actions(&mut stopper, &series, false, true).is_empty());
+    }
+
+    #[test]
+    fn the_fast_path_needs_some_pressure_and_an_unreadable_pressure_file_is_none() {
+        let series = load(100.0, 0.0, 4.0, 40);
+        for psi in [None, Some(0.0), Some(0.5)] {
+            let mut stopper = Stopper::new(StopRules::default());
+            let silent: Vec<Sample> = series
+                .iter()
+                .map(|s| sample(s.t_ms, s.avail, psi))
+                .collect();
+            assert!(
+                actions(&mut stopper, &silent, false, true).is_empty(),
+                "psi {psi:?}"
+            );
+        }
+        let mut stopper = Stopper::new(StopRules::default());
+        assert!(!actions(&mut stopper, &series, false, true).is_empty());
+    }
+
     #[test]
     fn with_nothing_to_stop_there_is_no_kill_to_follow() {
         let mut st = Stopper::new(StopRules::default());
@@ -1123,52 +1637,65 @@ mod tests {
         assert!(done.is_empty());
     }
 
-    fn cand(id: &str, created_s: u64, age_s: u64, held_gb: u64, growth_gb: u64) -> Candidate {
+    fn cand(id: &str, created_s: u64, loading: bool, held_gb: u64, explained_gb: u64) -> Candidate {
         Candidate {
             id: id.repeat(64),
             name: format!("run-{id}"),
-            deployment: "d".into(),
+            deployment: format!("dep-{id}"),
             rank: "0".into(),
+            generation: "1".into(),
             created_s,
-            age_s,
+            age_s: 100,
             cgroup: format!("/c/{id}"),
             pid: 0,
+            loading,
             held: held_gb * GIB,
-            growth: growth_gb * GIB,
+            growth: explained_gb * GIB,
+            explained: explained_gb * GIB,
+            gpu_known: true,
         }
     }
 
+    const MIN: u64 = MIN_EXPLAINED_BYTES;
+
     #[test]
-    fn a_loading_run_is_chosen_first_and_the_latest_started_of_them() {
+    fn a_loading_run_that_explains_the_shortage_is_chosen_first_the_latest_of_them() {
         let c = [
-            cand("a", 100, 5000, 90, 0), // the big serving run
-            cand("b", 4000, 60, 20, 5),  // loading
-            cand("c", 4100, 40, 10, 3),  // loading, later
-            cand("d", 4200, 30, 1, 0),   // young, not growing
+            cand("a", 100, false, 90, 8), // the big serving run, growing too
+            cand("b", 4000, true, 20, 5), // loading
+            cand("c", 4100, true, 10, 3), // loading, later
+            cand("d", 4200, false, 1, 0), // young, not growing
         ];
-        assert!(c[1].loading() && c[2].loading() && !c[3].loading() && !c[0].loading());
-        assert_eq!(choose(&c), Some(2));
+        assert_eq!(choose(&c, MIN), Some(2));
     }
 
     #[test]
     fn without_a_loading_run_the_fastest_growth_is_chosen_never_the_largest() {
         let c = [
-            cand("a", 100, 5000, 90, 0),
-            cand("b", 200, 4000, 20, 2),
-            cand("c", 300, 3000, 10, 2),
+            cand("a", 100, false, 90, 0),
+            cand("b", 200, false, 20, 2),
+            cand("c", 300, false, 10, 2),
         ];
         // The two that grew grew the same: the later start wins; the 90 GB
-        // run is not touched.
-        assert_eq!(choose(&c), Some(2));
-        assert_eq!(choose(&[]), None);
+        // run, which did not grow, is not touched.
+        assert_eq!(choose(&c, MIN), Some(2));
+        assert_eq!(choose(&[], MIN), None);
     }
 
     #[test]
-    fn an_old_run_that_grows_is_not_loading() {
-        let mut c = cand("a", 0, LOADING_AGE_S + 1, 50, 10);
-        assert!(!c.loading());
-        c.age_s = 60;
-        assert!(c.loading());
+    fn a_run_that_did_not_grow_is_never_chosen_whatever_its_age_or_its_loading() {
+        // A serving run with growth zero, a young one with none, and one the
+        // control plane calls loading that has grown nothing: none of them.
+        let c = [
+            cand("a", 100, false, 90, 0),
+            cand("b", 9000, false, 1, 0),
+            cand("c", 9100, true, 1, 0),
+        ];
+        assert_eq!(choose(&c, MIN), None);
+        // And under the least, however much it is: 100 MB is not 512.
+        let mut small = cand("d", 1, true, 1, 0);
+        small.explained = 100 * 1024 * 1024;
+        assert_eq!(choose(&[small], MIN), None);
     }
 
     #[test]
@@ -1176,7 +1703,9 @@ mod tests {
         let id = |c: char| c.to_string().repeat(64);
         let body = serde_json::json!([
             {"Id": id('a'), "Names": ["/ours"], "State": "running", "Created": 5,
-             "Labels": {"spark-pulse.managed": "true", "spark-pulse.deployment": "dep1", "spark-pulse.rank": "1"}},
+             "Labels": {"spark-pulse.managed": "true", "spark-pulse.deployment": "dep1",
+                        "spark-pulse.rank": "1", "spark-pulse.generation": "3",
+                        "spark-pulse.install": "inst"}},
             {"Id": id('b'), "Names": ["/not-managed"], "State": "running", "Created": 5,
              "Labels": {"spark-pulse.deployment": "dep1"}},
             {"Id": id('c'), "Names": ["/managed-false"], "State": "running", "Created": 5,
@@ -1196,127 +1725,445 @@ mod tests {
         assert_eq!(listed[0].name, "ours");
         assert_eq!(listed[0].deployment, "dep1");
         assert_eq!(listed[0].rank, "1");
+        assert_eq!(listed[0].generation, "3");
+        assert_eq!(listed[0].install, "inst");
         assert!(parse_list(b"not json").is_empty());
     }
 
     #[test]
-    fn a_process_belongs_to_a_container_by_its_cgroup() {
-        let c = [cand("a", 1, 1, 1, 0)];
+    fn a_process_belongs_to_a_container_by_its_cgroup_and_an_ancestor_is_not_its_own() {
+        let c = [cand("a", 1, false, 1, 0)];
         assert_eq!(owned_by("0::/c/a\n", &c), Some(0));
         assert_eq!(owned_by("0::/c/a/sub\n", &c), Some(0));
         assert_eq!(owned_by("0::/c/ab\n", &c), None);
+        // The cgroup the container sits in is shared with everything else in
+        // it: a process there is not the container's.
+        assert_eq!(owned_by("0::/c\n", &c), None);
+        assert_eq!(owned_by("0::/\n", &c), None);
         assert_eq!(owned_by("0::/user.slice/other.scope\n", &c), None);
         assert_eq!(owned_by("garbage", &c), None);
     }
 
-    fn fake_node() -> (tempfile::TempDir, tempfile::TempDir) {
-        let proc_root = tempfile::tempdir().unwrap();
-        let cg = tempfile::tempdir().unwrap();
-        (proc_root, cg)
+    // ---- a node on disk: /proc and the control groups --------------------------
+
+    struct Node {
+        proc: tempfile::TempDir,
+        cg: tempfile::TempDir,
     }
 
-    fn put_process(proc_root: &Path, pid: u32, cgroup: &str, pages: u64, comm: &str) {
-        let d = proc_root.join(pid.to_string());
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("cgroup"), format!("0::{cgroup}\n")).unwrap();
-        std::fs::write(d.join("statm"), format!("{pages} {pages} 0 0 0 0 0\n")).unwrap();
-        std::fs::write(d.join("comm"), format!("{comm}\n")).unwrap();
+    fn node() -> Node {
+        Node {
+            proc: tempfile::tempdir().unwrap(),
+            cg: tempfile::tempdir().unwrap(),
+        }
     }
 
-    fn put_cgroup(root: &Path, cgroup: &str, current: u64) {
-        let d = root.join(cgroup.trim_start_matches('/'));
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("memory.current"), format!("{current}\n")).unwrap();
+    impl Node {
+        fn meminfo(&self, avail_gb: u64) {
+            std::fs::write(
+                self.proc.path().join("meminfo"),
+                format!(
+                    "MemTotal: 134217728 kB\nMemAvailable: {} kB\n",
+                    avail_gb * 1024 * 1024
+                ),
+            )
+            .unwrap();
+        }
+
+        /// A process: `resident` and `shared` pages, in `cgroup`.
+        fn process(&self, pid: u32, cgroup: &str, resident: u64, shared: u64, comm: &str) {
+            let d = self.proc.path().join(pid.to_string());
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("cgroup"), format!("0::{cgroup}\n")).unwrap();
+            std::fs::write(
+                d.join("statm"),
+                format!("{resident} {resident} {shared} 0 0 0 0\n"),
+            )
+            .unwrap();
+            std::fs::write(d.join("comm"), format!("{comm}\n")).unwrap();
+        }
+
+        fn forget(&self, pid: u32) {
+            std::fs::remove_dir_all(self.proc.path().join(pid.to_string())).unwrap();
+        }
+
+        /// A control group holding `anon` bytes of anonymous memory and the
+        /// page cache that makes up the rest of `current`.
+        fn group(&self, cgroup: &str, anon: u64, cache: u64, procs: &[u32]) {
+            let d = self.cg.path().join(cgroup.trim_start_matches('/'));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("memory.current"), format!("{}\n", anon + cache)).unwrap();
+            std::fs::write(
+                d.join("memory.stat"),
+                format!("anon {anon}\nfile {cache}\nshmem 0\nkernel 0\n"),
+            )
+            .unwrap();
+            let list: Vec<String> = procs.iter().map(|p| p.to_string()).collect();
+            std::fs::write(d.join("cgroup.procs"), list.join("\n")).unwrap();
+        }
+
+        fn tracker(&self) -> Tracker {
+            Tracker::under(self.proc.path(), self.cg.path())
+        }
     }
 
     fn listed(c: char, created_s: u64) -> Listed {
         Listed {
             id: c.to_string().repeat(64),
             name: format!("run-{c}"),
-            deployment: "d".into(),
+            deployment: format!("dep-{c}"),
             rank: "0".into(),
+            generation: "1".into(),
+            install: "mine".into(),
             created_s,
         }
     }
 
+    fn ctx<'a>(
+        loading: &'a HashSet<String>,
+        gpu: Option<&'a HashMap<u32, Option<u64>>>,
+    ) -> ObserveCtx<'a> {
+        ObserveCtx {
+            install: "mine",
+            loading,
+            gpu,
+        }
+    }
+
     #[test]
-    fn growth_is_what_the_last_thirty_seconds_added() {
-        let (p, cg) = fake_node();
-        put_process(p.path(), 10, "/c/a", 1000, "engine");
-        let mut tracker = Tracker::under(p.path(), cg.path());
+    fn growth_is_what_the_last_thirty_seconds_charged_and_page_cache_is_not_growth() {
+        let n = node();
+        n.meminfo(100);
+        n.process(10, "/c/a", 1000, 0, "engine");
+        let mut tracker = n.tracker();
         let l = [listed('a', 100)];
-        for (t, held) in [(0u64, GIB), (10_000, 3 * GIB), (35_000, 6 * GIB)] {
-            put_cgroup(cg.path(), "/c/a", held);
-            let c = tracker.observe(t, 200, &l, |_| Some(10));
-            assert_eq!(c.len(), 1);
+        let none = HashSet::new();
+        for (t, anon, cache) in [
+            (0u64, GIB, 0),
+            (10_000, 3 * GIB, 20 * GIB),
+            (35_000, 6 * GIB, 40 * GIB),
+        ] {
+            n.group("/c/a", anon, cache, &[10]);
+            let v = tracker.observe(t, 200, &l, &ctx(&none, None), |_| Some(10));
+            assert_eq!(v.candidates.len(), 1);
+            let c = &v.candidates[0];
             if t == 10_000 {
-                assert_eq!(c[0].growth, 2 * GIB);
+                assert_eq!(
+                    c.explained,
+                    2 * GIB,
+                    "the cache that came with it is not growth"
+                );
             }
             if t == 35_000 {
-                // The first sample is older than 30 s and is gone.
-                assert_eq!(c[0].growth, 3 * GIB);
-                assert_eq!(c[0].held, 6 * GIB);
-                assert_eq!(c[0].age_s, 100);
+                // The first reading is older than 30 s and is gone.
+                assert_eq!(c.explained, 3 * GIB);
+                assert_eq!(c.held, 46 * GIB);
+                assert_eq!(c.age_s, 100);
             }
         }
     }
 
     #[test]
+    fn gpu_memory_the_cgroup_does_not_charge_explains_a_loading_run_when_nvml_says_it() {
+        let n = node();
+        n.meminfo(100);
+        n.process(10, "/c/a", 1000, 0, "engine");
+        let mut tracker = n.tracker();
+        let l = [listed('a', 100)];
+        let none = HashSet::new();
+        // The cgroup's anonymous memory stays at 1 GiB while the engine's
+        // weights land in GPU memory, which is the same memory on a GB10.
+        n.group("/c/a", GIB, 0, &[10]);
+        let before: HashMap<u32, Option<u64>> = [(10, Some(GIB))].into();
+        let first = tracker.observe(0, 200, &l, &ctx(&none, Some(&before)), |_| Some(10));
+        assert_eq!(first.candidates[0].explained, 0);
+        let after: HashMap<u32, Option<u64>> = [(10, Some(60 * GIB))].into();
+        let v = tracker.observe(20_000, 200, &l, &ctx(&none, Some(&after)), |_| Some(10));
+        assert_eq!(v.candidates[0].explained, 59 * GIB);
+        assert!(v.candidates[0].gpu_known);
+    }
+
+    #[test]
+    fn gpu_memory_nvml_will_not_size_is_unknown_and_explains_nothing() {
+        let n = node();
+        n.meminfo(100);
+        n.process(10, "/c/a", 1000, 0, "engine");
+        let mut tracker = n.tracker();
+        let l = [listed('a', 100)];
+        let none = HashSet::new();
+        n.group("/c/a", GIB, 0, &[10]);
+        let unknown: HashMap<u32, Option<u64>> = [(10, None)].into();
+        tracker.observe(0, 200, &l, &ctx(&none, Some(&unknown)), |_| Some(10));
+        let v = tracker.observe(20_000, 200, &l, &ctx(&none, Some(&unknown)), |_| Some(10));
+        assert_eq!(v.candidates[0].explained, 0);
+        assert!(!v.candidates[0].gpu_known);
+        // NVML not read at all is the same.
+        let v = tracker.observe(21_000, 200, &l, &ctx(&none, None), |_| Some(10));
+        assert_eq!(v.candidates[0].explained, 0);
+        assert!(!v.candidates[0].gpu_known);
+    }
+
+    #[test]
     fn a_container_that_cannot_be_read_is_left_out_never_counted_as_nothing() {
-        let (p, cg) = fake_node();
-        let mut tracker = Tracker::under(p.path(), cg.path());
+        let n = node();
+        n.meminfo(100);
+        let mut tracker = n.tracker();
         let l = [listed('a', 100)];
-        assert!(tracker.observe(0, 200, &l, |_| None).is_empty());
-        put_process(p.path(), 10, "/c/a", 1000, "engine");
-        // No memory.current yet.
-        assert!(tracker.observe(0, 200, &l, |_| Some(10)).is_empty());
+        let none = HashSet::new();
+        assert!(tracker
+            .observe(0, 200, &l, &ctx(&none, None), |_| None)
+            .candidates
+            .is_empty());
+        n.process(10, "/c/a", 1000, 0, "engine");
+        // No memory.stat yet.
+        assert!(tracker
+            .observe(0, 200, &l, &ctx(&none, None), |_| Some(10))
+            .candidates
+            .is_empty());
+    }
+
+    /// Two readings a window apart, the second with `grow_gb` more anonymous
+    /// memory in `/c/a` and `avail_after` available.
+    fn two_looks(n: &Node, tracker: &mut Tracker, grow_gb: u64, avail_after: u64) -> View {
+        let l = [listed('a', 100)];
+        let none = HashSet::new();
+        n.meminfo(100);
+        n.group("/c/a", GIB, 0, &[10]);
+        tracker.observe(0, 200, &l, &ctx(&none, None), |_| Some(10));
+        n.meminfo(avail_after);
+        n.group("/c/a", GIB + grow_gb * GIB, 0, &[10]);
+        tracker.observe(20_000, 200, &l, &ctx(&none, None), |_| Some(10))
     }
 
     #[test]
-    fn when_the_biggest_user_is_not_ours_nothing_is_chosen_and_it_is_named() {
-        let (p, cg) = fake_node();
-        put_process(p.path(), 10, "/c/a", 1_000, "engine");
-        put_process(
-            p.path(),
-            77,
-            "/user.slice/session-1.scope",
-            9_000_000,
-            "other-service",
+    fn a_run_whose_growth_explains_the_shortage_is_the_target() {
+        let n = node();
+        n.process(10, "/c/a", 1000, 0, "engine");
+        let mut tracker = n.tracker();
+        // Available fell by 90 GB; the run grew by 60: more than half.
+        let v = two_looks(&n, &mut tracker, 60, 10);
+        assert_eq!(v.drop, Some(90 * GIB));
+        assert_eq!(tracker.target(&v, MIN), Ok(0));
+    }
+
+    #[test]
+    fn memory_nobody_can_attribute_is_no_target_and_says_how_much() {
+        let n = node();
+        n.process(10, "/c/a", 1000, 0, "engine");
+        let mut tracker = n.tracker();
+        // Available fell by 90 GB; the run grew by 4: not half.
+        let v = two_looks(&n, &mut tracker, 4, 10);
+        match tracker.target(&v, MIN) {
+            Err(NoTarget::Unexplained {
+                explained,
+                drop,
+                needed,
+            }) => {
+                assert_eq!(explained, 4 * GIB);
+                assert_eq!(drop, Some(90 * GIB));
+                assert_eq!(needed, MIN);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_serving_run_that_did_not_grow_is_not_stopped_for_a_shortage_someone_else_made() {
+        let n = node();
+        n.process(10, "/c/a", 1000, 0, "engine");
+        let mut tracker = n.tracker();
+        let v = two_looks(&n, &mut tracker, 0, 2);
+        assert!(matches!(
+            tracker.target(&v, MIN),
+            Err(NoTarget::Unexplained { explained: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn an_unreadable_meminfo_is_doubt_and_doubt_stops_nothing() {
+        let n = node();
+        n.process(10, "/c/a", 1000, 0, "engine");
+        let mut tracker = n.tracker();
+        let l = [listed('a', 100)];
+        let none = HashSet::new();
+        n.group("/c/a", GIB, 0, &[10]);
+        tracker.observe(0, 200, &l, &ctx(&none, None), |_| Some(10));
+        n.group("/c/a", 9 * GIB, 0, &[10]);
+        let v = tracker.observe(20_000, 200, &l, &ctx(&none, None), |_| Some(10));
+        assert_eq!(v.drop, None);
+        assert!(matches!(
+            tracker.target(&v, MIN),
+            Err(NoTarget::Unexplained { drop: None, .. })
+        ));
+    }
+
+    #[test]
+    fn many_small_processes_that_are_not_ours_outweigh_a_run_and_the_biggest_is_named() {
+        let n = node();
+        n.process(10, "/c/a", 1000, 0, "engine");
+        let mut tracker = n.tracker();
+        let l = [listed('a', 100)];
+        let none = HashSet::new();
+        // A parallel build: forty compilers, none of them the biggest user.
+        for i in 0..40u32 {
+            n.process(1000 + i, "/user.slice/build.scope", 1000, 0, "cc1plus");
+        }
+        n.meminfo(100);
+        n.group("/c/a", GIB, 0, &[10]);
+        tracker.observe(0, 200, &l, &ctx(&none, None), |_| Some(10));
+        // Each compiler grows by 400 MB (16 GB together); the run by 8 GB.
+        for i in 0..40u32 {
+            n.process(
+                1000 + i,
+                "/user.slice/build.scope",
+                1000 + 100_000,
+                0,
+                "cc1plus",
+            );
+        }
+        n.process(
+            1007,
+            "/user.slice/build.scope",
+            1000 + 150_000,
+            0,
+            "cc1plus",
         );
-        put_cgroup(cg.path(), "/c/a", GIB);
-        let mut tracker = Tracker::under(p.path(), cg.path());
+        n.meminfo(70);
+        n.group("/c/a", 9 * GIB, 0, &[10]);
+        let v = tracker.observe(20_000, 200, &l, &ctx(&none, None), |_| Some(10));
+        assert!(v.foreign_growth > 8 * GIB);
+        match tracker.target(&v, MIN) {
+            Err(NoTarget::Foreign {
+                pid,
+                comm,
+                rss,
+                foreign_growth,
+                explained,
+            }) => {
+                assert_eq!(pid, 1007);
+                assert_eq!(comm, "cc1plus");
+                assert_eq!(rss, 151_000 * PAGE);
+                assert!(foreign_growth > explained);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_run_that_grew_more_than_everything_else_is_the_target_beside_a_busy_node() {
+        let n = node();
+        n.process(10, "/c/a", 1000, 0, "engine");
+        n.process(500, "/system.slice/sshd.service", 50_000, 0, "sshd");
+        let mut tracker = n.tracker();
+        let v = two_looks(&n, &mut tracker, 40, 40);
+        assert_eq!(tracker.target(&v, MIN), Ok(0));
+    }
+
+    #[test]
+    fn a_container_without_the_install_label_is_never_a_candidate_and_is_counted() {
+        let n = node();
+        n.meminfo(100);
+        n.process(10, "/c/a", 1000, 0, "engine");
+        n.process(11, "/c/b", 1000, 0, "engine");
+        n.process(12, "/c/c", 1000, 0, "engine");
+        n.group("/c/a", GIB, 0, &[10]);
+        n.group("/c/b", GIB, 0, &[11]);
+        n.group("/c/c", GIB, 0, &[12]);
+        let mut tracker = n.tracker();
+        let mut old = listed('b', 100);
+        old.install = String::new();
+        let mut other = listed('c', 100);
+        other.install = "someone-else".into();
+        let l = [listed('a', 100), old, other];
+        let none = HashSet::new();
+        let pids = |id: &str| {
+            Some(if id.starts_with('a') {
+                10
+            } else if id.starts_with('b') {
+                11
+            } else {
+                12
+            })
+        };
+        let v = tracker.observe(0, 200, &l, &ctx(&none, None), pids);
+        assert_eq!(v.candidates.len(), 1);
+        assert_eq!(v.candidates[0].name, "run-a");
+        // The one that predates the label needs a redeploy; the other
+        // install's is simply not ours and not counted as ours to fix.
+        assert_eq!(v.uncovered, 1);
+        // Nothing is ours when this node does not know its own install.
+        let blank = ObserveCtx {
+            install: "",
+            loading: &none,
+            gpu: None,
+        };
+        assert!(tracker
+            .observe(1, 200, &l, &blank, pids)
+            .candidates
+            .is_empty());
+    }
+
+    #[test]
+    fn loading_is_what_the_control_plane_said_and_nothing_else() {
+        let n = node();
+        n.meminfo(100);
+        n.process(10, "/c/a", 1000, 0, "engine");
+        n.group("/c/a", GIB, 0, &[10]);
+        let mut tracker = n.tracker();
         let l = [listed('a', 100)];
-        let c = tracker.observe(0, 200, &l, |_| Some(10));
-        let foreign = tracker.target(&c).unwrap_err();
-        assert_eq!(foreign.pid, 77);
-        assert_eq!(foreign.comm, "other-service");
-        assert_eq!(foreign.rss, 9_000_000 * 4096);
+        let said: HashSet<String> = ["dep-a".to_string()].into();
+        let none = HashSet::new();
+        let mut young = listed('a', 100);
+        young.created_s = 199; // created a second ago
+        let l_young = [young];
+        assert!(
+            tracker
+                .observe(0, 200, &l, &ctx(&said, None), |_| Some(10))
+                .candidates[0]
+                .loading
+        );
+        // Young and growing, not told: serving.
+        assert!(
+            !tracker
+                .observe(1, 200, &l_young, &ctx(&none, None), |_| Some(10))
+                .candidates[0]
+                .loading
+        );
     }
 
     #[test]
-    fn when_the_biggest_user_is_ours_it_is_the_candidate_chosen_by_the_rules() {
-        let (p, cg) = fake_node();
-        put_process(p.path(), 10, "/c/a", 9_000_000, "engine");
-        put_process(p.path(), 11, "/c/b", 1_000, "engine");
-        put_cgroup(cg.path(), "/c/a", 90 * GIB);
-        put_cgroup(cg.path(), "/c/b", GIB);
-        let mut tracker = Tracker::under(p.path(), cg.path());
-        let l = [listed('a', 100), listed('b', 200)];
-        let pids = |id: &str| Some(if id.starts_with('a') { 10 } else { 11 });
-        tracker.observe(0, 5_000, &l, pids);
-        put_cgroup(cg.path(), "/c/b", 8 * GIB);
-        let c = tracker.observe(20_000, 5_000, &l, pids);
-        // b is young (age 4800 s is not young): not loading, but it grew most.
-        let index = tracker.target(&c).unwrap().unwrap();
-        assert_eq!(c[index].name, "run-b");
-    }
-
-    #[test]
-    fn no_candidate_is_no_target_even_if_something_else_is_big() {
-        let (p, cg) = fake_node();
-        put_process(p.path(), 77, "/user.slice/x.scope", 9_000_000, "other");
-        let tracker = Tracker::under(p.path(), cg.path());
-        assert_eq!(tracker.target(&[]), Ok(None));
+    fn a_restarted_container_and_a_recycled_pid_are_looked_up_again() {
+        let n = node();
+        n.meminfo(100);
+        n.process(10, "/c/a", 1000, 0, "engine");
+        n.group("/c/a", GIB, 0, &[10]);
+        let mut tracker = n.tracker();
+        let l = [listed('a', 100)];
+        let none = HashSet::new();
+        let asked = std::cell::Cell::new(0);
+        let pid_now = std::cell::Cell::new(10u32);
+        let look = |tracker: &mut Tracker, t: u64| {
+            tracker.observe(t, 200, &l, &ctx(&none, None), |_| {
+                asked.set(asked.get() + 1);
+                Some(pid_now.get())
+            })
+        };
+        assert_eq!(look(&mut tracker, 0).candidates[0].pid, 10);
+        // Believed while its process is still where it was.
+        look(&mut tracker, 1_000);
+        assert_eq!(asked.get(), 1);
+        // The container restarted: a new main process, the old one gone.
+        n.forget(10);
+        n.process(11, "/c/a", 1000, 0, "engine");
+        pid_now.set(11);
+        assert_eq!(look(&mut tracker, 2_000).candidates[0].pid, 11);
+        assert_eq!(asked.get(), 2);
+        // The pid was recycled by something in another cgroup.
+        n.process(11, "/user.slice/x.scope", 1000, 0, "other");
+        n.process(12, "/c/a", 1000, 0, "engine");
+        pid_now.set(12);
+        assert_eq!(look(&mut tracker, 3_000).candidates[0].pid, 12);
+        assert_eq!(asked.get(), 3);
     }
 
     #[test]
@@ -1331,13 +2178,34 @@ mod tests {
         assert_eq!(parse_response(truncated), None);
     }
 
+    #[cfg(target_os = "linux")]
+    fn proc_with(procs: &[(u32, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (pid, cgroup) in procs {
+            let d = dir.path().join(pid.to_string());
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("cgroup"), format!("0::{cgroup}\n")).unwrap();
+        }
+        dir
+    }
+
+    #[cfg(target_os = "linux")]
+    fn group_with(procs: &[u32]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let cg = dir.path().join("c/a");
+        std::fs::create_dir_all(&cg).unwrap();
+        let list: Vec<String> = procs.iter().map(|p| p.to_string()).collect();
+        std::fs::write(cg.join("cgroup.procs"), list.join("\n")).unwrap();
+        dir
+    }
+
     #[test]
     fn the_kill_request_is_formatted_before_it_is_needed_and_is_one_write() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let c = cand("a", 1, 1, 1, 0);
-        let armed = Armed::arm(&path, 1, c.clone(), dir.path()).unwrap();
+        let c = cand("a", 1, false, 1, 0);
+        let armed = Armed::arm(&path, 1, c.clone(), dir.path(), dir.path()).unwrap();
         let (mut kill, _) = listener.accept().unwrap();
         // Nothing is sent before it is needed.
         let mut buf = [0u8; 512];
@@ -1360,7 +2228,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let armed = Armed::arm(&path, 1, cand("a", 1, 1, 1, 0), dir.path()).unwrap();
+        let armed =
+            Armed::arm(&path, 1, cand("a", 1, false, 1, 0), dir.path(), dir.path()).unwrap();
         drop(listener.accept().unwrap());
         // The first write after the peer closed may succeed in the buffer;
         // the second cannot. Either way it returns at once.
@@ -1370,48 +2239,126 @@ mod tests {
     }
 
     #[test]
-    fn the_engines_processes_are_the_cgroups_less_the_containers_process_one() {
-        let procs = "7\n12\n13\nnot a pid\n1\n";
-        assert_eq!(engine_pids(procs, 7), vec![12, 13]);
-        assert!(engine_pids("", 7).is_empty());
+    fn the_pids_of_a_cgroup_leave_out_process_one_and_what_is_not_a_pid() {
+        assert_eq!(cgroup_pids("7\n12\n13\nnot a pid\n1\n"), vec![7, 12, 13]);
+        assert!(cgroup_pids("").is_empty());
+    }
+
+    /// A container made of two real processes: its process 1 and an engine.
+    #[cfg(target_os = "linux")]
+    struct Pair {
+        engine: std::process::Child,
+        keepalive: std::process::Child,
+        proc_root: tempfile::TempDir,
+        cg_root: tempfile::TempDir,
+        sock: tempfile::TempDir,
+        listener: std::os::unix::net::UnixListener,
+        c: Candidate,
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pair() -> Pair {
+        let engine = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let keepalive = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let proc_root = proc_with(&[(engine.id(), "/c/a"), (keepalive.id(), "/c/a")]);
+        let cg_root = group_with(&[keepalive.id(), engine.id()]);
+        let sock = tempfile::tempdir().unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(sock.path().join("s")).unwrap();
+        let mut c = cand("a", 1, false, 1, 0);
+        c.pid = keepalive.id();
+        Pair {
+            engine,
+            keepalive,
+            proc_root,
+            cg_root,
+            sock,
+            listener,
+            c,
+        }
     }
 
     #[test]
     #[cfg(target_os = "linux")]
     fn sigterm_reaches_the_engine_and_not_the_containers_process_one() {
         use std::os::unix::process::ExitStatusExt;
-        let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("s.sock");
-        let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-        let mut engine = std::process::Command::new("sleep")
-            .arg("60")
-            .spawn()
-            .unwrap();
-        let mut keepalive = std::process::Command::new("sleep")
-            .arg("60")
-            .spawn()
-            .unwrap();
-        let cg = dir.path().join("c/a");
-        std::fs::create_dir_all(&cg).unwrap();
-        std::fs::write(
-            cg.join("cgroup.procs"),
-            format!("{}\n{}\n", keepalive.id(), engine.id()),
+        let mut p = pair();
+        let armed = Armed::arm(
+            &p.sock.path().join("s"),
+            1,
+            p.c.clone(),
+            p.proc_root.path(),
+            p.cg_root.path(),
         )
         .unwrap();
-        let mut c = cand("a", 1, 1, 1, 0);
-        c.pid = keepalive.id();
-        let armed = Armed::arm(&sock, 1, c, dir.path()).unwrap();
         assert_eq!(armed.engine_processes(), 1);
         assert_eq!(armed.fire(Signal::Term), Fired::Sent);
-        assert_eq!(engine.wait().unwrap().signal(), Some(libc::SIGTERM));
+        assert_eq!(p.engine.wait().unwrap().signal(), Some(libc::SIGTERM));
         // The container's own process 1 was not signalled.
         std::thread::sleep(Duration::from_millis(100));
-        assert!(keepalive.try_wait().unwrap().is_none());
-        keepalive.kill().unwrap();
-        keepalive.wait().unwrap();
+        assert!(p.keepalive.try_wait().unwrap().is_none());
+        p.keepalive.kill().unwrap();
+        p.keepalive.wait().unwrap();
         // The engine is gone: the same signal reaches nothing, and says so
         // rather than reaching whatever has its number now.
         assert_eq!(armed.fire(Signal::Term), Fired::WriteFailed);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn sigkill_goes_through_the_pidfds_and_needs_no_runtime() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut p = pair();
+        let armed = Armed::arm(
+            &p.sock.path().join("s"),
+            1,
+            p.c.clone(),
+            p.proc_root.path(),
+            p.cg_root.path(),
+        )
+        .unwrap();
+        // The runtime goes away: its listener and the connection are closed.
+        drop(p.listener.accept().unwrap());
+        drop(p.listener);
+        assert_eq!(armed.fire(Signal::Kill), Fired::Sent);
+        assert_eq!(p.engine.wait().unwrap().signal(), Some(libc::SIGKILL));
+        assert_eq!(p.keepalive.wait().unwrap().signal(), Some(libc::SIGKILL));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_process_that_is_no_longer_in_the_cgroup_when_opened_is_not_signalled() {
+        let mut p = pair();
+        // The engine's pid was read from `cgroup.procs`, and by the time it
+        // was opened it was another process, in another cgroup.
+        std::fs::write(
+            p.proc_root
+                .path()
+                .join(p.engine.id().to_string())
+                .join("cgroup"),
+            "0::/user.slice/x.scope\n",
+        )
+        .unwrap();
+        let armed = Armed::arm(
+            &p.sock.path().join("s"),
+            1,
+            p.c.clone(),
+            p.proc_root.path(),
+            p.cg_root.path(),
+        )
+        .unwrap();
+        assert_eq!(armed.engine_processes(), 0);
+        assert_eq!(armed.fire(Signal::Term), Fired::WriteFailed);
+        assert!(p.engine.try_wait().unwrap().is_none());
+        p.engine.kill().unwrap();
+        p.engine.wait().unwrap();
+        p.keepalive.kill().unwrap();
+        p.keepalive.wait().unwrap();
     }
 
     #[test]
@@ -1419,8 +2366,115 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.sock");
         let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let armed = Armed::arm(&path, 1, cand("a", 1, 1, 1, 0), dir.path()).unwrap();
+        let armed =
+            Armed::arm(&path, 1, cand("a", 1, false, 1, 0), dir.path(), dir.path()).unwrap();
         assert_eq!(armed.engine_processes(), 0);
         assert_eq!(armed.fire(Signal::Term), Fired::WriteFailed);
+    }
+
+    #[test]
+    fn a_container_is_gone_when_the_runtime_says_so_or_its_cgroup_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let nowhere = dir.path().join("no.sock");
+        let c = cand("a", 1, false, 1, 0);
+        let cg = dir.path().join("c/a");
+        // The runtime cannot be asked and the cgroup is missing: gone.
+        assert!(gone(&nowhere, &c, dir.path()));
+        std::fs::create_dir_all(&cg).unwrap();
+        // The runtime cannot be asked and the cgroup still has processes: not
+        // gone, and not said to be.
+        std::fs::write(cg.join("cgroup.events"), "populated 1\nfrozen 0\n").unwrap();
+        assert!(!gone(&nowhere, &c, dir.path()));
+        std::fs::write(cg.join("cgroup.events"), "populated 0\nfrozen 0\n").unwrap();
+        assert!(gone(&nowhere, &c, dir.path()));
+    }
+
+    // ---- what the guard's thread does may not allocate ---------------------------
+
+    mod no_allocation {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+
+        thread_local! {
+            static COUNTING: Cell<bool> = const { Cell::new(false) };
+            static COUNT: Cell<usize> = const { Cell::new(0) };
+        }
+
+        pub struct Counting;
+
+        fn note() {
+            COUNTING.with(|c| {
+                if c.get() {
+                    COUNT.with(|n| n.set(n.get() + 1));
+                }
+            });
+        }
+
+        // SAFETY: every call is the system allocator's, after a count.
+        unsafe impl GlobalAlloc for Counting {
+            unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+                note();
+                unsafe { System.alloc(l) }
+            }
+            unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+                unsafe { System.dealloc(p, l) }
+            }
+            unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+                note();
+                unsafe { System.realloc(p, l, n) }
+            }
+            unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+                note();
+                unsafe { System.alloc_zeroed(l) }
+            }
+        }
+
+        /// How many allocations `f` made on this thread.
+        pub fn allocations(f: impl FnOnce()) -> usize {
+            COUNT.with(|n| n.set(0));
+            COUNTING.with(|c| c.set(true));
+            f();
+            COUNTING.with(|c| c.set(false));
+            COUNT.with(Cell::get)
+        }
+    }
+
+    #[global_allocator]
+    static COUNTING: no_allocation::Counting = no_allocation::Counting;
+
+    #[test]
+    fn deciding_to_stop_allocates_nothing_in_any_phase() {
+        let mut stopper = Stopper::new(StopRules::default());
+        let flat: Vec<Sample> = (0..800)
+            .map(|i| sample(i * 200, gb(1.0), Some(8.0)))
+            .collect();
+        let falling = load(100.0, 0.0, 4.0, 30);
+        let allocated = no_allocation::allocations(|| {
+            // Idle, termed, cooling, and the rate and the fall in between.
+            for s in flat.iter().chain(falling.iter()) {
+                let _ = stopper.step_with(s, floor(), true, true, false);
+                let _ = stopper.fall_rate();
+                let _ = stopper.seconds_to_end();
+            }
+            stopper.retry_term(0);
+            stopper.retry_kill();
+            stopper.nothing_to_stop(0);
+        });
+        assert_eq!(allocated, 0);
+    }
+
+    #[test]
+    fn sending_a_signal_allocates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let armed =
+            Armed::arm(&path, 1, cand("a", 1, false, 1, 0), dir.path(), dir.path()).unwrap();
+        let _held = listener.accept().unwrap();
+        let allocated = no_allocation::allocations(|| {
+            let _ = armed.fire(Signal::Term);
+            let _ = armed.fire(Signal::Kill);
+        });
+        assert_eq!(allocated, 0);
     }
 }
