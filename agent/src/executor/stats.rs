@@ -901,6 +901,34 @@ pub(crate) fn buddy_blocks(text: &str) -> Vec<u64> {
     sums
 }
 
+/// Free blocks per order in one named zone (`Normal`, `DMA32`, …), summed over
+/// the NUMA nodes that have it. Empty when the node has no such zone.
+///
+/// The sum over every zone ([`buddy_blocks`]) lets a zone with large blocks
+/// hide one with none: the DMA zone keeps large blocks for itself, and the GPU
+/// driver's allocations come out of Normal.
+pub(crate) fn buddy_zone_blocks(text: &str, zone: &str) -> Vec<u64> {
+    let mut sums: Vec<u64> = Vec::new();
+    for line in text.lines() {
+        let Some((_, rest)) = line.split_once("zone") else {
+            continue;
+        };
+        let mut fields = rest.split_whitespace();
+        if fields.next() != Some(zone) {
+            continue;
+        }
+        let counts: Option<Vec<u64>> = fields.map(|field| field.parse().ok()).collect();
+        let Some(counts) = counts else { continue };
+        if sums.len() < counts.len() {
+            sums.resize(counts.len(), 0);
+        }
+        for (order, count) in counts.into_iter().enumerate() {
+            sums[order] += count;
+        }
+    }
+    sums
+}
+
 /// The base page size, which order zero means. 4 KiB on a DGX Spark (whose
 /// kernel keeps 14 orders, so its largest block is 32 MiB), 64 KiB on some
 /// arm64 kernels, and the counts mean nothing without it.
@@ -1192,6 +1220,14 @@ mod tests {
                     Node 0, zone   Normal    100     50     25      3\n";
 
         assert_eq!(buddy_blocks(text), vec![101, 50, 27, 3]);
+    }
+
+    #[test]
+    fn a_zone_is_read_on_its_own() {
+        let text = "Node 0, zone      DMA 1 1 1 1\nNode 0, zone   Normal 5 4 3\nNode 1, zone   Normal 1 1 1\n";
+        assert_eq!(buddy_zone_blocks(text, "Normal"), vec![6, 5, 4]);
+        assert_eq!(buddy_zone_blocks(text, "DMA"), vec![1, 1, 1, 1]);
+        assert!(buddy_zone_blocks(text, "Movable").is_empty());
     }
 
     #[test]

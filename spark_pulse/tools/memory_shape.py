@@ -64,6 +64,63 @@ def parse_buddyinfo(text: str) -> list[int]:
     return sums
 
 
+#: The smallest block the GPU driver needs unbroken to build a context. A node
+#: failed to start an engine with 17.7 GB free in zone Normal, one block of
+#: 1 MiB and nothing larger.
+UNBROKEN_BLOCK_BYTES = 1024 * 1024
+
+#: Below this share of zone Normal's free memory in blocks of
+#: :data:`UNBROKEN_BLOCK_BYTES` or more, a GPU engine may not start at all.
+#: Not measured: two failures with practically none, and healthy nodes with
+#: tens of percent. It warns and never blocks.
+NO_UNBROKEN_BELOW_PERCENT = 1.0
+
+
+def parse_zone(text: str, zone: str) -> list[int]:
+    """Free blocks per order in one named zone, summed over NUMA nodes.
+
+    The agent's rule (``buddy_zone_blocks``) in Python: zone Normal is where
+    the GPU driver's allocations come from, and the sum over every zone lets
+    the DMA zone's large blocks hide a Normal with none.
+    """
+    sums: list[int] = []
+    for line in text.splitlines():
+        _, sep, rest = line.partition("zone")
+        fields = rest.split()
+        if not sep or not fields or fields[0] != zone:
+            continue
+        try:
+            counts = [int(field) for field in fields[1:]]
+        except ValueError:
+            continue
+        if len(sums) < len(counts):
+            sums.extend([0] * (len(counts) - len(sums)))
+        for order, count in enumerate(counts):
+            sums[order] += count
+    return sums
+
+
+def summarize_zone(page_size: int, free_blocks: Iterable[int]) -> dict[str, Any]:
+    """Zone Normal on its own: free bytes, how much is in unbroken blocks."""
+    free = unbroken = largest = 0
+    for order, count in enumerate(int(c) for c in free_blocks):
+        size = page_size << order
+        free += size * count
+        if size >= UNBROKEN_BLOCK_BYTES:
+            unbroken += size * count
+        if count:
+            largest = size
+    percent = round(unbroken / free * 100, 1) if free else 0.0
+    return {
+        "normal_free_bytes": free,
+        "normal_unbroken_bytes": unbroken,
+        "normal_unbroken_percent": percent,
+        "normal_largest_block_bytes": largest,
+        "no_unbroken_block": free >= MIN_FREE_BYTES
+        and percent < NO_UNBROKEN_BELOW_PERCENT,
+    }
+
+
 def summarize(page_size: int, free_blocks: Iterable[int]) -> dict[str, Any] | None:
     """The reading: free bytes, how much of it is contiguous, the largest block.
 
@@ -104,6 +161,10 @@ __all__ = [
     "FRAGMENTED_BELOW_PERCENT",
     "HUGE_BLOCK_BYTES",
     "MIN_FREE_BYTES",
+    "NO_UNBROKEN_BELOW_PERCENT",
+    "UNBROKEN_BLOCK_BYTES",
     "parse_buddyinfo",
+    "parse_zone",
     "summarize",
+    "summarize_zone",
 ]

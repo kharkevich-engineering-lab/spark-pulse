@@ -239,6 +239,34 @@ _EXCEPTION_LINE = re.compile(
     r"(?:[A-Za-z_][\w]*\.)*[A-Za-z_]\w*(?:Error|Exception|Exit)\b:?.*\S"
 )
 
+#: An import that failed. Engines print these while they probe for optional
+#: packages and carry on, so one is a cause only when nothing else is.
+_IMPORT_FAILURE = re.compile(
+    r"^\s*(?:\([\w ]+pid=\d+\)\s*)?(?:ERROR\b.*?\]\s*)?"
+    r"(?:[A-Za-z_]\w*\.)*(?:ModuleNotFoundError|ImportError)\b"
+)
+
+#: What the GPU driver says when it cannot build a context: the engine dies in
+#: ``cuDevicePrimaryCtxRetain`` before loading anything, with memory free.
+_CONTEXT_OOM = re.compile(
+    r"cuDevicePrimaryCtxRetain.*CUDA_ERROR_OUT_OF_MEMORY|"
+    r"CUDA_ERROR_OUT_OF_MEMORY.*cuDevicePrimaryCtxRetain",
+    re.S,
+)
+
+CONTEXT_OOM_CAUSE = (
+    "the GPU driver found no unbroken block of memory to build its context "
+    "in, though memory is free (CUDA_ERROR_OUT_OF_MEMORY from "
+    "cuDevicePrimaryCtxRetain); the free memory is in small pieces. Stop what "
+    "else runs on the node and compact memory, or reboot it, or run elsewhere"
+)
+
+
+def _named_cause(log: str) -> str:
+    """A cause this module can name from the log, or ``""``."""
+    return CONTEXT_OOM_CAUSE if _CONTEXT_OOM.search(log) else ""
+
+
 serve_program = state.serve_program
 serve_patterns = state.serve_patterns
 
@@ -769,23 +797,34 @@ def error_excerpt(log: str) -> str:
     initialization failed. See root cause above``, and "above" — the engine
     core's ``ValueError: Free memory on device …`` — is further back than the
     tail reaches. The last :data:`ROOT_CAUSE_LINES` distinct exception lines
-    from above the tail are put first, under ``Root cause:``; a tail that
+    from above the tail are put first, under ``Root cause:``, an import
+    failure only when no other exception was there (engines print those while
+    they probe, and carry on); a cause this module can name
+    (:data:`CONTEXT_OOM_CAUSE`) leads them. A tail that
     already holds every exception the log does comes back unchanged.
     """
+    named = _named_cause(log)
     lines = log.splitlines()
     if len(lines) <= ERROR_LOG_LINES:
-        return log
+        return f"Root cause:\n{named}\n…\n{log}" if named else log
     head, tail = lines[:-ERROR_LOG_LINES], lines[-ERROR_LOG_LINES:]
     seen = {line.strip() for line in tail}
-    causes: list[str] = []
+    # A real exception that ended the engine beats an import failure printed
+    # earlier and carried on from: those come only when nothing else does.
+    real: list[str] = []
+    imports: list[str] = []
     for line in reversed(head):
         text = line.strip()
         if text in seen or not _EXCEPTION_LINE.match(line):
             continue
         seen.add(text)
-        causes.insert(0, text)
-        if len(causes) == ROOT_CAUSE_LINES:
+        bucket = imports if _IMPORT_FAILURE.match(line) else real
+        bucket.insert(0, text)
+        if len(real) == ROOT_CAUSE_LINES:
             break
+    causes = (real or imports)[-ROOT_CAUSE_LINES:]
+    if named:
+        causes = [named, *causes[-(ROOT_CAUSE_LINES - 1) :]]
     body = "\n".join(tail)
     if not causes:
         return body

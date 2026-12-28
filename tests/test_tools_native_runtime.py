@@ -4905,6 +4905,60 @@ class TestTheErrorCarriesItsRootCause:
         # The tail itself is still exactly the last twenty lines.
         assert len(lines[lines.index("…") + 1 :]) == docker_lifecycle.ERROR_LOG_LINES
 
+    @staticmethod
+    def _context_oom_log() -> str:
+        early = [
+            "(APIServer pid=1) WARNING 12-01 09:00:01 [utils.py:50] caught: "
+            "ModuleNotFoundError: No module named 'torchcodec'",
+            "ModuleNotFoundError: No module named 'torchcodec'",
+        ]
+        noise = [f"(APIServer pid=1) INFO line {i}" for i in range(50)]
+        core = [
+            "(EngineCore pid=126) Traceback (most recent call last):",
+            "(EngineCore pid=126) RuntimeError: CUDA driver error: "
+            "cuDevicePrimaryCtxRetain failed with CUDA_ERROR_OUT_OF_MEMORY",
+        ]
+        wrapper = ["    with launch_core_engines(", "  File x"] * 10 + [
+            "RuntimeError: Engine core initialization failed. See root cause "
+            "above. Failed core proc(s): {}"
+        ]
+        return "\n".join(early + noise + core + wrapper)
+
+    def test_the_gpu_driver_finding_no_block_is_named_and_leads(self):
+        excerpt = docker_lifecycle.error_excerpt(self._context_oom_log())
+
+        lines = excerpt.splitlines()
+        assert lines[0] == "Root cause:"
+        assert "no unbroken block of memory" in lines[1]
+        assert "though memory is free" in lines[1]
+        # The harmless import message does not stand in for it.
+        assert "torchcodec" not in excerpt
+
+    def test_an_import_failure_that_was_carried_on_from_loses_to_a_real_exception(
+        self,
+    ):
+        log = "\n".join(
+            ["ModuleNotFoundError: No module named 'torchcodec'"]
+            + ["ValueError: Free memory on device is less than desired"]
+            + [f"INFO {i}" for i in range(30)]
+        )
+        excerpt = docker_lifecycle.error_excerpt(log)
+
+        assert excerpt.splitlines()[0] == "Root cause:"
+        assert "ValueError: Free memory" in excerpt
+        assert "torchcodec" not in excerpt
+
+    def test_an_import_failure_is_the_cause_when_nothing_else_is(self):
+        log = "\n".join(
+            ["ModuleNotFoundError: No module named 'torchcodec'"]
+            + [f"INFO {i}" for i in range(30)]
+        )
+        assert "torchcodec" in docker_lifecycle.error_excerpt(log).splitlines()[1]
+
+    def test_the_named_cause_is_given_for_a_short_log_too(self):
+        log = "cuDevicePrimaryCtxRetain: CUDA_ERROR_OUT_OF_MEMORY"
+        assert "no unbroken block" in docker_lifecycle.error_excerpt(log)
+
     def test_a_tail_that_holds_the_exception_comes_back_unchanged(self):
         log = "\n".join(
             [f"INFO {i}" for i in range(30)]

@@ -152,10 +152,12 @@ impl Host {
 
     /// Free blocks per buddy order and the page size they are counted in.
     pub fn memory_shape(&self) -> Option<Shape> {
-        let blocks = crate::executor::stats::buddy_blocks(&self.read("/proc/buddyinfo")?);
+        let text = self.read("/proc/buddyinfo")?;
+        let blocks = crate::executor::stats::buddy_blocks(&text);
         (self.page_size > 0 && !blocks.is_empty()).then_some(Shape {
             page_size: self.page_size,
             blocks,
+            normal: crate::executor::stats::buddy_zone_blocks(&text, "Normal"),
         })
     }
 
@@ -851,7 +853,20 @@ pub fn judge_disk(host: &Host, paths: &[WantedPath], headroom: f64) -> Vec<Check
 pub struct Shape {
     pub page_size: u64,
     pub blocks: Vec<u64>,
+    /// The same counts for zone Normal alone, where the GPU driver's own
+    /// allocations come from. Empty when the node has no such zone.
+    pub normal: Vec<u64>,
 }
+
+/// The smallest block the GPU driver needs unbroken for a context: measured
+/// failing with one block of this size and nothing larger in zone Normal.
+const UNBROKEN_BLOCK_BYTES: u64 = 1024 * 1024;
+
+/// Below this share of zone Normal's free memory in blocks of
+/// [`UNBROKEN_BLOCK_BYTES`] or more, a GPU engine may not start at all. Not a
+/// measured threshold: two failures with practically none, and healthy nodes
+/// with tens of percent.
+const NO_UNBROKEN_BELOW_PERCENT: f64 = 1.0;
 
 /// The thresholds the verdict rests on, sent by the control plane.
 #[derive(Debug, Clone, Copy)]
@@ -899,11 +914,38 @@ pub fn judge_memory_shape(shape: &Shape, policy: ShapePolicy) -> CheckFinding {
         0.0
     };
     let fragmented = free >= policy.min_free_bytes && percent < policy.fragmented_below_percent;
+    // Zone Normal on its own: the other zones' large blocks do not help it.
+    let mut normal_free = 0_u64;
+    let mut normal_unbroken = 0_u64;
+    let mut normal_largest = 0_u64;
+    for (order, count) in shape.normal.iter().enumerate() {
+        let size = shape.page_size << order;
+        normal_free += size * count;
+        if size >= UNBROKEN_BLOCK_BYTES {
+            normal_unbroken += size * count;
+        }
+        if *count > 0 {
+            normal_largest = size;
+        }
+    }
+    let normal_percent = if normal_free > 0 {
+        ((normal_unbroken as f64 / normal_free as f64) * 1000.0).round() / 10.0
+    } else {
+        0.0
+    };
+    let no_unbroken_block =
+        normal_free >= policy.min_free_bytes && normal_percent < NO_UNBROKEN_BELOW_PERCENT;
     finding(
         "memory_shape",
         "memory_shape",
-        if fragmented { WARN } else { OK },
-        if fragmented {
+        if fragmented || no_unbroken_block {
+            WARN
+        } else {
+            OK
+        },
+        if no_unbroken_block {
+            "memory_shape.no_unbroken_block"
+        } else if fragmented {
             "memory_shape.fragmented"
         } else {
             "memory_shape.contiguous"
@@ -916,6 +958,11 @@ pub fn judge_memory_shape(shape: &Shape, policy: ShapePolicy) -> CheckFinding {
             num("contiguous_percent", percent),
             int("largest_block_bytes", largest),
             flag("fragmented", fragmented),
+            int("normal_free_bytes", normal_free),
+            int("normal_unbroken_bytes", normal_unbroken),
+            num("normal_unbroken_percent", normal_percent),
+            int("normal_largest_block_bytes", normal_largest),
+            flag("no_unbroken_block", no_unbroken_block),
         ],
     )
 }
@@ -1154,6 +1201,7 @@ tcp4       0      0  *.*                    *.*                    CLOSED     \n
         let shredded = Shape {
             page_size: 4096,
             blocks: vec![1 << 20],
+            normal: vec![],
         };
         let verdict = judge_memory_shape(&shredded, policy);
         assert_eq!(verdict.reason_code, "memory_shape.fragmented");
@@ -1164,6 +1212,7 @@ tcp4       0      0  *.*                    *.*                    CLOSED     \n
         let healthy = Shape {
             page_size: 4096,
             blocks,
+            normal: vec![],
         };
         let verdict = judge_memory_shape(&healthy, policy);
         assert_eq!(verdict.reason_code, "memory_shape.contiguous");
@@ -1175,8 +1224,35 @@ tcp4       0      0  *.*                    *.*                    CLOSED     \n
         let small = Shape {
             page_size: 4096,
             blocks: vec![1000],
+            normal: vec![],
         };
         assert_eq!(judge_memory_shape(&small, policy).status, OK);
+    }
+
+    /// A node measured failing to start an engine: 17.7 GB free in zone Normal,
+    /// one block of 1 MiB and nothing larger, while the DMA zone still held
+    /// large blocks and the sum over zones looked healthy.
+    #[test]
+    fn a_zone_normal_with_no_unbroken_block_is_said_even_when_dma_has_large_ones() {
+        let policy = ShapePolicy {
+            fragmented_below_percent: 50.0,
+            min_free_bytes: 1 << 30,
+            huge_block_bytes: 2 << 20,
+        };
+        let text = "Node 0, zone      DMA 0 0 0 0 0 0 0 0 0 0 40\n\
+                    Node 0, zone   Normal 76914 110422 122007 85562 48876 23079 11310 4580 1 0 0 0 0 0\n";
+        let shape = Shape {
+            page_size: 4096,
+            blocks: crate::executor::stats::buddy_blocks(text),
+            normal: crate::executor::stats::buddy_zone_blocks(text, "Normal"),
+        };
+        let verdict = judge_memory_shape(&shape, policy);
+        assert_eq!(verdict.reason_code, "memory_shape.no_unbroken_block");
+        assert_eq!(verdict.status, WARN);
+        assert!(matches!(
+            reading_of(&verdict, "no_unbroken_block"),
+            Some(Value::Flag(true))
+        ));
     }
 
     #[test]

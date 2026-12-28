@@ -32,7 +32,9 @@ Read the **pre-flight** first. A deploy runs it, and a `blocked` verdict (`Pre-f
 
 **`Operation not permitted` in a Mac engine's log.** The Mac's sandbox refused a path. The run's error lists what an engine may touch. See [Macs](macs.md).
 
-**The engine's own error is far above the end of the log.** The run's error keeps the exception lines above the last 20 log lines under `Root cause:`. Read that first.
+**The engine's own error is far above the end of the log.** The run's error keeps the exception lines above the last 20 log lines under `Root cause:`. Read that first. An import failure such as `No module named 'torchcodec'` is listed only when nothing else is: engines print it while they probe for optional packages and carry on.
+
+**`CUDA_ERROR_OUT_OF_MEMORY` in `cuDevicePrimaryCtxRetain`, before anything loads, with memory free.** The run's error says: the GPU driver found no unbroken block of memory to build its context in, though memory is free. The free memory is in small pieces: a node that has run builds and other runs for a while can have 17 GB free and nothing larger than one 1 MiB block in the zone the driver allocates from (`/proc/buddyinfo`, zone `Normal`). The pre-flight's **Memory shape** line says so before the start. Stop what runs on the node, then drop the cache and compact memory (the command is under [the shape of free memory](monitoring.md#the-shape-of-free-memory)); if the blocks do not come back, reboot the node or run on another one. Automatic placement prefers a node without this problem.
 
 ## Out of memory
 
