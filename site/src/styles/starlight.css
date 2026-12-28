@@ -4,16 +4,16 @@
 :root {
   --sl-font: var(--font-sans);
   --sl-font-mono: var(--font-mono);
-  --sl-text-body: 0.9375rem; /* the app's 15px */
+  --sl-text-body: 1rem;
   --sl-text-h1: 2rem;
   --sl-text-h2: 1.5rem;
   --sl-text-h3: 1.2rem;
   --sl-text-h4: 1.05rem;
   --sl-line-height: 1.65;
-  --sl-content-width: 60rem; /* tables and code; prose is held to 75ch below */
+  --sl-content-width: 50rem; /* one width for text, code, tables and pictures */
   --sl-sidebar-width: 16rem;
   --sp-toc-width: 13rem;
-  --sp-block: 90rem; /* sidebar + content + toc, centred on a wide screen */
+  --sp-block: 82rem; /* sidebar + content + toc, centred on a wide screen */
   --sp-gutter: max(0px, calc((100vw - var(--sp-block)) / 2));
 
   /* Dark: from the page colour up to the text colour. */
@@ -242,9 +242,13 @@ starlight-lang-select select {
   }
 }
 
-/* Prose keeps a readable line; tables, code and diagrams take the column. */
-.sl-markdown-content > :is(p, ul, ol, dl, blockquote, h2, h3, h4, h5, details, .starlight-aside) {
-  max-width: 75ch;
+/* A name or a path in a sentence moves to the next line whole; it is cut only
+   when it is longer than the line. */
+.sl-markdown-content :is(p, li) > code:not(:where(.not-content *)) {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 
 /* A screenshot with a light twin: the one for the site's theme. */

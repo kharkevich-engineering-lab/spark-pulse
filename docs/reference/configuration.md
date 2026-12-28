@@ -8,8 +8,8 @@ description: Every setting Spark Pulse reads, its default, the environment varia
 ```mermaid
 flowchart LR
   A["spark_pulse/config.yaml<br/>bundled defaults"] --> B["~/.config/spark-pulse/settings.json<br/>your overrides"]
-  B --> C["environment variables"]
-  C --> D["what the process uses"]
+  B --> C["environment"]
+  C --> D["in effect"]
 ```
 
 Later wins. Secrets live apart, in `~/.config/spark-pulse/secrets.json` (mode `0600`), and are never returned unmasked by the API.
