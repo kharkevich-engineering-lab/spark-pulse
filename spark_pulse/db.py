@@ -269,6 +269,7 @@ _MODEL_MODULES = (
     "spark_pulse.blobs",
     "spark_pulse.tools.deployment_records",
     "spark_pulse.tools.event_log",
+    "spark_pulse.tools.assistant_store",
     "spark_pulse.tools.node_events",
     "spark_pulse.tools.node_health",
     "spark_pulse.tools.doctor_history",

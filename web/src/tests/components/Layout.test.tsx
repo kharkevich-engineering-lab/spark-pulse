@@ -37,7 +37,7 @@ function withAuth(overrides: Partial<AppConfig> = {}): AppConfig {
     auth_enabled: false,
     mcp_enabled: true,
     benchmarking_enabled: false,
-    playground_enabled: false,
+    playground_enabled: false, assistant_enabled: false,
     simulation_mode: true,
     ...overrides,
   };
@@ -158,7 +158,7 @@ describe("the sidebar", () => {
   });
 
   it("lists Playground only while the feature is on, and marks it on its own route", () => {
-    config = withAuth({ playground_enabled: true });
+    config = withAuth({ playground_enabled: true, assistant_enabled: false });
     renderLayout("/playground");
     const link = primaryNav().getByRole("link", { name: "Playground" });
     expect(link).toHaveAttribute("aria-current", "page");
@@ -354,5 +354,26 @@ describe("activeGroup", () => {
     expect(activeGroup("/jobs/run1")).toBe("/jobs");
     expect(activeGroup("/")).toBe("/");
     expect(activeGroup("/nowhere")).toBe("");
+  });
+});
+
+describe("the assistant", () => {
+  it("is not there while it is switched off", async () => {
+    config = withAuth({ assistant_enabled: false });
+    renderLayout();
+    expect(screen.queryByRole("button", { name: "Ask" })).toBeNull();
+    await userEvent.keyboard("{Control>}i{/Control}");
+    expect(screen.queryByTestId("assistant-panel")).toBeNull();
+  });
+
+  it("opens beside any page from its button or Ctrl+I, and goes away the same way", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(JSON.stringify({ models: [], chosen: null, default_model: "", default_missing: false })))));
+    config = withAuth({ assistant_enabled: true });
+    renderLayout();
+    await userEvent.click(screen.getAllByRole("button", { name: "Ask" })[0]);
+    expect(await screen.findByTestId("assistant-panel")).toBeInTheDocument();
+    await userEvent.keyboard("{Control>}i{/Control}");
+    expect(screen.queryByTestId("assistant-panel")).toBeNull();
+    vi.unstubAllGlobals();
   });
 });

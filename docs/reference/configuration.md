@@ -29,6 +29,10 @@ These keys are on the allowlist of `PUT /api/settings`, so the Settings page, th
 | Key | Default | Environment | What it does |
 |---|---|---|---|
 | `agent_auto_update` | `true` | `SPARK_PULSE_AGENT_AUTO_UPDATE` | Keeps every connected node's agent on the shipped binary. |
+| `assistant_approval` | `risky` |  | When the assistant asks first. `risky`: before a change that can lose, add or set something; a check or a memory tidy runs unasked. `every`: before each change. |
+| `assistant_enabled` | `true` | `SPARK_PULSE_ASSISTANT_ENABLED` | Shows the assistant: a running model that answers about this installation and works it through the MCP tools, asking before a change that matters. |
+| `assistant_memory` | `true` |  | Lets the assistant keep facts and preferences you tell it for later conversations. |
+| `assistant_model` | empty |  | The model that answers in the assistant, by the name its run serves. Empty means the only running model that can use tools. |
 | `benchmarking_enabled` | `false` | `SPARK_PULSE_BENCHMARKING_ENABLED` | Shows the Benchmarks page and the Benchmark action on a live run. |
 | `default_engine` | `vllm` | `SPARK_PULSE_DEFAULT_ENGINE` | The engine a recipe that names none runs on. |
 | `default_port_range_end` | `9100` |  | Last port of that range. |

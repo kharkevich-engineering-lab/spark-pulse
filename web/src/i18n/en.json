@@ -2356,7 +2356,10 @@
     "controlPlane": "the control plane's health",
     "nodesHeld": "Deploy is off until they load.",
     "retry": "Retry",
-    "recipe": "the recipe"
+    "recipe": "the recipe",
+    "assistant": "the assistant",
+    "assistantMemory": "the assistant's memory",
+    "assistantConversations": "the conversations"
   },
   "helperUpdate": {
     "pending": "A helper update is waiting.",
@@ -2391,6 +2394,14 @@
       "playground": {
         "name": "Playground",
         "help": "The Playground page and its API, for trying a run from the app."
+      },
+      "assistant": {
+        "name": "Assistant",
+        "help": "A running model that answers about this installation and works it for you."
+      },
+      "assistant_model": {
+        "name": "Assistant's model",
+        "help": "The running model that answers. Automatic uses the only one that can, or asks you which."
       },
       "port_range": {
         "name": "Port range",
@@ -2511,6 +2522,14 @@
       "environment": {
         "name": "Fixed by the environment",
         "help": "Variables set for this process. A setting they fix cannot be changed here."
+      },
+      "assistant_approval": {
+        "name": "Ask before a change",
+        "help": "Risky changes stop, delete, start, download or set something. A check or a memory tidy runs without asking."
+      },
+      "assistant_memory": {
+        "name": "Assistant's memory",
+        "help": "Keeps what you tell it to remember for later conversations. See and delete it in the assistant."
       }
     },
     "options": {
@@ -2523,6 +2542,10 @@
         "allow": "Allow",
         "warn": "Warn",
         "deny": "Refuse"
+      },
+      "assistant_approval": {
+        "risky": "Risky changes",
+        "every": "Every change"
       }
     },
     "units": {
@@ -2596,7 +2619,7 @@
       "starting": "Starting",
       "memory": "Memory",
       "containers": "Containers",
-      "pages": "Optional pages",
+      "pages": "Optional features",
       "perMachine": "Set on each machine"
     },
     "cardHints": {
@@ -2604,7 +2627,7 @@
       "memory": "What happens to memory before a run starts.",
       "containers": "Limits for every container a run starts."
     },
-    "pagesHint": "Off removes the page from the menu.",
+    "pagesHint": "Off removes it from the app.",
     "reachHint": "Shown here, changed elsewhere: in {path} or the environment, then restart.",
     "machines": {
       "linux": "Linux",
@@ -2616,6 +2639,70 @@
       "gpuMemory": "GPU memory limit"
     },
     "reset": "Reset"
+  },
+  "assistant": {
+    "title": "Assistant",
+    "ask": "Ask",
+    "open": "Ask the assistant",
+    "close": "Close the assistant",
+    "fresh": "New conversation",
+    "wider": "Wider",
+    "narrower": "Narrower",
+    "conversation": "Conversation with the assistant",
+    "message": "Message to the assistant",
+    "placeholder": "Ask, or say what to do",
+    "placeholderApproval": "Approve above, or say something else",
+    "model": "Model that answers",
+    "hello": "I can read this installation and work it for you. I ask before a change that matters.",
+    "thinking": "Thinking",
+    "working": "Working",
+    "stepFailed": "Failed",
+    "finding": "Looked for a tool: {query}",
+    "run": "Run",
+    "node": "Node",
+    "approve": "Approve",
+    "decline": "Don't",
+    "approved": "Approved. {what}",
+    "declined": "Not done. {what}",
+    "ownRun": "This run is the one answering you. Stopping it ends this conversation.",
+    "rounds": "It stopped after many steps without an answer.",
+    "choose": "Several models can answer. Which one?",
+    "chooseDefault": "Set one for good in Settings → General.",
+    "noModel": "No model is running. To continue, run a chat model.",
+    "noTools": "To continue, run a chat model that can use tools. The ones running now cannot.",
+    "noToolsHelp": "The recipe must turn tool calling on. For vLLM: --enable-auto-tool-choice and --tool-call-parser.",
+    "suggest": {
+      "running": "What is running?",
+      "failed": "Why did the last run fail?",
+      "memory": "How much memory is free?",
+      "deploy": "Start a model that fits",
+      "runWhy": "Why did this run fail?",
+      "runStop": "Stop this run",
+      "nodeTidy": "Tidy the memory of this node"
+    },
+    "automatic": "Automatic",
+    "notRunning": "{model} (not running)",
+    "cannotUse": "{model} (cannot use tools)",
+    "kept": "History and memory",
+    "conversations": "Conversations",
+    "memory": "Memory",
+    "noConversations": "No conversations yet.",
+    "noMemory": "Nothing yet. Say “remember that…” in a conversation.",
+    "keptFor": "Kept for {days} days.",
+    "memoryUse": "Used in every conversation.",
+    "memoryOff": "Memory is off in Settings → General, so this is not used.",
+    "remove": "Delete: {what}",
+    "removeAll": "Delete all",
+    "removeAllAsk": "Delete all {count} conversations? This cannot be undone.",
+    "forget": "Forget: {what}",
+    "forgetAll": "Forget all",
+    "forgetAllAsk": "Forget all {count}? This cannot be undone.",
+    "remembering": "Remembered: {text}",
+    "forgetting": "Forgot something it was told",
+    "always": "Don't ask again for this in this conversation",
+    "answers": "{model} answers from here",
+    "again": "Try again",
+    "goOn": "Go on"
   },
   "chat": {
     "toEnd": "Back to the latest"

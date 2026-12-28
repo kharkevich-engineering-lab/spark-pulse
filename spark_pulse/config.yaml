@@ -6,6 +6,15 @@ control_plane:
   agent: auto
 benchmarking_enabled: false
 playground_enabled: true
+assistant_enabled: true
+# The model that answers in the assistant, by the name its run serves. Empty:
+# the only running model that can, else the operator chooses.
+assistant_model: ""
+# risky: asks before a change that can lose, add or set something. every: asks
+# before each change.
+assistant_approval: risky
+# Whether it keeps what the operator tells it for later conversations.
+assistant_memory: true
 job_retention_days: 7
 deploy_ready_timeout_seconds: 900
 # Seconds of *silence* from a docker pull — no bytes at all, not merely slow

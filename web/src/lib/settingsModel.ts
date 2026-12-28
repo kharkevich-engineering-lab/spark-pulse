@@ -114,6 +114,10 @@ export const ROWS: readonly RowDef[] = [
   { id: "hf_token", section: "general", kind: "custom", paths: [], keywords: "huggingface hugging face secret gated download" },
   { id: "benchmarking", section: "general", kind: "toggle", paths: [at("benchmarking_enabled")], fallback: false, applies: "now", keywords: "benchmark" },
   { id: "playground", section: "general", kind: "toggle", paths: [at("playground_enabled")], fallback: true, applies: "now", keywords: "playground try chat test model" },
+  { id: "assistant", section: "general", kind: "toggle", paths: [at("assistant_enabled")], fallback: true, applies: "now", keywords: "assistant ai helper chat ask copilot" },
+  { id: "assistant_model", section: "general", kind: "custom", paths: [at("assistant_model")], applies: "now", keywords: "assistant ai helper model default" },
+  { id: "assistant_approval", section: "general", kind: "choice", paths: [at("assistant_approval")], fallback: "risky", applies: "now", options: ["risky", "every"], keywords: "assistant approve confirm ask permission" },
+  { id: "assistant_memory", section: "general", kind: "toggle", paths: [at("assistant_memory")], fallback: true, applies: "now", keywords: "assistant remember forget history" },
   { id: "retention", section: "general", kind: "number", paths: [at("job_retention_days")], unit: "days", min: 0, max: 365, applies: "nextCleanup", keywords: "history keep retention" },
 
   // ── Runs ───────────────────────────────────────────────────────────────
