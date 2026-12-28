@@ -349,6 +349,26 @@ describe("NodeCard", () => {
     expect(screen.queryByTestId("node-memory-warning")).toBeNull();
   });
 
+  it("keeps the warning, the CPU figure and the three GPU figures on one card", () => {
+    render(
+      <MemoryRouter>
+        <NodeCard
+          stats={stats({
+            cpu_percent: 41.6,
+            cpu_busiest_core_percent: 88,
+            memory_guard: { mode: "warn", state: "warning", reason: null, locked: true, age_seconds: 3, last_known: false },
+          } as never)}
+          layout={null}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("node-memory-warning")).toBeInTheDocument();
+    expect(screen.getByText("42%")).toBeInTheDocument();
+    // Four figures, two a row on a phone: the warning is its own line above.
+    const grid = screen.getByText("42%").closest(".grid");
+    expect(grid?.className).toContain("grid-cols-2");
+  });
+
   it("reads the condition from reachability, the agent and the registry", () => {
     expect(nodeCondition(stats({ reachable: false }))).toBe("bad");
     expect(nodeCondition(stats())).toBe("ok");
