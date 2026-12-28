@@ -333,7 +333,12 @@ def test_a_run_goes_from_create_to_ready_to_removal(control_plane):
 
         def stopped():
             run = record()
-            return run if run and run.get("status") == "stopped" else None
+            # `status` reads "stopped" as soon as the stop is asked for; the
+            # logs are kept and `stopped_at` written when the containers are
+            # confirmed gone (`sync: in_sync`). Reading in between gave a
+            # stopped run with no final logs.
+            ended = run and run.get("status") == "stopped"
+            return run if ended and run.get("sync") == "in_sync" else None
 
         final = wait_for(stopped, 120, "the run to be stopped", every=1)
         took = time.monotonic() - began
