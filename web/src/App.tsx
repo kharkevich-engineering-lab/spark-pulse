@@ -79,12 +79,10 @@ const PAGES: { path: string; element: React.ReactNode }[] = [
   { path: "/benchmarking/:id", element: <BenchmarkingRoute><BenchmarkDetailPage /></BenchmarkingRoute> },
   // Monitoring is a tab of Fleet; the route deep-links to it.
   { path: "/monitoring", element: <FleetPage /> },
-  // Four addresses, one page. Library is tabbed, and each tab keeps the
-  // route it had as a page so nothing an operator bookmarked stops resolving;
-  // `/cache` opens the Models tab at the caches section.
+  // `/cache` was a page; the caches are a tab of Models.
   { path: "/models", element: <ModelsPage /> },
   { path: "/engines", element: <EnginesPage /> },
-  { path: "/cache", element: <ModelsPage /> },
+  { path: "/cache", element: <Navigate to="/models#caches" replace /> },
   // `/mcp` was a page; its content is a tab of Settings now. The route is
   // kept as a redirect so a bookmark, a link in the docs and the nav group
   // that speaks for it all still land on the same content.

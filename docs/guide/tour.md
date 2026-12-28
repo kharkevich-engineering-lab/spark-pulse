@@ -79,13 +79,13 @@ A node's name opens its page (`/cluster/:id`). The figures stay at the top: memo
 
 ## Library
 
-Recipes, models, engines and mods are the same kind of thing: sources offer them, a catalogue lists what is offered, and some of it is held. Each Library page has a **Catalogue** and a **Sources** tab, and the tab is in the address (`/recipes#sources`).
+Recipes, models, engines and mods are the same kind of thing: sources offer them, a catalogue lists what is offered, and some of it is held. Each Library page has a **Catalogue** and a **Sources** tab, and the tab is in the address (`/recipes#sources`). Models has a third, **Caches**.
 
 ### Models
 
 ![Library: models](../assets/screenshots/library.png)
 
-What is downloaded, what each model serves, how big, at which revision, and **Where**: which nodes hold a verified copy. Downloads, copying between nodes, delete and the per-node caches are here. [Models](models.md).
+What is downloaded, what each model serves, how big, at which revision, and **Where**: which nodes hold a verified copy. Downloads, copying between nodes, and delete are here, and the caches engines fill on each node are under **Caches**. [Models](models.md).
 
 ### Engines
 

@@ -9,7 +9,8 @@
  * one action per row) and **Sources** (where this kind comes from). The
  * section is the URL hash — `/recipes#sources` is a link somebody can send —
  * and the header's one primary action follows it: *Get* on the catalogue,
- * *Add source* on the sources.
+ * *Add source* on the sources. A kind that has more to show than that adds a
+ * section of its own between the two: Models has its engine caches.
  */
 
 import type { ReactNode } from "react";
@@ -18,7 +19,12 @@ import type { LucideIcon } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { Button, PageHeader, Tabs } from "@/ui";
 
-export type LibrarySection = "catalogue" | "sources";
+/** A section only this kind has. Its `id` is the URL hash. */
+export interface LibraryExtraSection {
+  id: string;
+  label: string;
+  content: ReactNode;
+}
 
 export interface LibraryAction {
   label: string;
@@ -38,10 +44,12 @@ export interface LibraryKindPageProps {
   sourcesCount?: number;
   catalogue: ReactNode;
   sources: ReactNode;
+  extra?: LibraryExtraSection;
 }
 
-export function sectionForHash(hash: string): LibrarySection {
-  return hash.replace(/^#/, "") === "sources" ? "sources" : "catalogue";
+export function sectionForHash(hash: string, extraId?: string): string {
+  const id = hash.replace(/^#/, "");
+  return id === "sources" || (id !== "" && id === extraId) ? id : "catalogue";
 }
 
 export default function LibraryKindPage({
@@ -52,15 +60,16 @@ export default function LibraryKindPage({
   sourcesCount,
   catalogue,
   sources,
+  extra,
 }: LibraryKindPageProps) {
   const { t } = useI18n();
   const location = useLocation();
   const navigate = useNavigate();
-  const section = sectionForHash(location.hash);
-  const primary = section === "sources" ? sourcesAction : action;
+  const section = sectionForHash(location.hash, extra?.id);
+  const primary = section === "sources" ? sourcesAction : section === "catalogue" ? action : undefined;
 
   const select = (id: string) => {
-    void navigate({ pathname: location.pathname, hash: id === "sources" ? "sources" : "" }, { replace: true });
+    void navigate({ pathname: location.pathname, hash: id === "catalogue" ? "" : id }, { replace: true });
   };
 
   return (
@@ -85,12 +94,15 @@ export default function LibraryKindPage({
         className="mb-4"
         tabs={[
           { id: "catalogue", label: t("library.catalogue") },
+          ...(extra ? [{ id: extra.id, label: extra.label }] : []),
           { id: "sources", label: t("library.sources"), count: sourcesCount },
         ]}
       />
       {/* Only the section on screen is mounted: a catalogue opens streams and
           asks every node questions, and nobody is reading it from Sources. */}
-      <div role="tabpanel">{section === "sources" ? sources : catalogue}</div>
+      <div role="tabpanel">
+        {section === "sources" ? sources : section === "catalogue" ? catalogue : extra?.content}
+      </div>
     </div>
   );
 }

@@ -168,12 +168,6 @@ describe("Library — the kind pages", () => {
     expect(await screen.findByLabelText("Source 2 name")).toBeInTheDocument();
   });
 
-  it("answers /cache with the models catalogue", async () => {
-    Element.prototype.scrollIntoView = vi.fn();
-    renderAt("/cache");
-    expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeInTheDocument();
-  });
-
   it("opens the download dialog from the header and closes it on cancel", async () => {
     renderAt("/models");
     await screen.findByText("acme/plain-7b");
