@@ -509,7 +509,26 @@
     "uploadFailed": "Failed to upload mod",
     "saveFailed": "Failed to save mod",
     "nameRequired": "Mod name is required",
-    "runShRequired": "run.sh is required and cannot be empty"
+    "runShRequired": "run.sh is required and cannot be empty",
+    "replaceTitle": "Replace this mod",
+    "replaceBody": "A mod named {name} already exists. Replace it with the contents of this ZIP? Its files are removed.",
+    "replace": "Replace",
+    "error": {
+      "no_file": "No ZIP was sent.",
+      "bad_name": "{name} is not a name a mod can have: no slashes, and not . or ..",
+      "zip_too_large": "The ZIP is over {limit_mb} MB.",
+      "not_a_zip": "This is not a readable ZIP archive.",
+      "no_run_sh": "The ZIP has no run.sh at its top.",
+      "unsafe_path": "{path} would write outside the mod. Remove it and try again.",
+      "encrypted": "{path} is encrypted. A mod cannot be a password-protected ZIP.",
+      "link": "{path} is a link. A mod holds plain files only.",
+      "special_file": "{path} is not a plain file.",
+      "too_many_files": "The ZIP holds {count} files; a mod holds at most {limit}.",
+      "too_large_unpacked": "The files are over {limit_mb} MB once unpacked.",
+      "zip_bomb": "The files unpack to {ratio} times the ZIP's size, which is refused.",
+      "duplicate": "{path} is in the ZIP twice.",
+      "mod_refused": "The mod is refused: {reasons}"
+    }
   },
   "eventStream": {
     "title": "Event stream",

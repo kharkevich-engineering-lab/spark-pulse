@@ -74,8 +74,10 @@ spark-pulse recipes validate my-qwen.yaml
 
 A mod is a `run.sh` plus any files it needs, applied inside the container before the engine starts. Use one to patch an engine, add a package or change a config file. **Mods**, under Library, lists them.
 
-1. Press **New mod**. Give it a name, add `run.sh` and any other files, or upload a ZIP of up to 10 MB. A mod must have a `run.sh`.
+1. Press **New mod**. Give it a name, add `run.sh` and any other files, or drop a ZIP of up to 10 MB. A mod must have a `run.sh`.
 2. Name it in a recipe: add it under **Mods** in **Customize**, or under `mods:` in the YAML.
 3. Deploy. The Preview lists the mods the run will use.
+
+A ZIP is unpacked and saved as the mod, with the name you typed or the ZIP's file name. `run.sh` goes at its top, or inside the one folder that holds everything, which is dropped. It holds at most 500 files and 50 MB unpacked. It is refused, and nothing is saved, if a file path is absolute or climbs out with `..`, if anything in it is a link, an encrypted entry or not a plain file, if it unpacks to more than ten times its size, or if the files fail the checks below. A mod of that name that already exists is replaced only after you confirm. Finder's `__MACOSX` and `.DS_Store` entries are left out. Files are saved without the executable bit, as the editor saves them. The dialog says what was wrong in the language you use.
 
 A mod is found only in your own directory, `~/.config/spark-pulse/custom-mods`, by a plain directory name. Mods are checked before they run. A `run.sh` that would delete the filesystem, format a disk, reboot the machine or shut it down is refused. One that calls `curl`, `wget` or `pip` is allowed, flagged or refused as **Settings → Runs → Mods that fetch from the network** says ([Settings](settings.md#runs)).

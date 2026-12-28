@@ -12,7 +12,13 @@ behaviour here — only files under the operator's config directory.
 
 from __future__ import annotations
 
+import io
+import re
 import shutil
+import stat
+import tempfile
+import zipfile
+import zlib
 from pathlib import Path
 
 from spark_pulse import library_store
@@ -409,3 +415,215 @@ def delete_custom_mod(mod_id: str) -> bool:
         return True
 
     return False
+
+
+# ── Uploading a mod as a ZIP ─────────────────────────────────────────────────
+
+#: The most a mod's ZIP may weigh as uploaded (the dialog says the same).
+MAX_MOD_ZIP_BYTES = 10 * 1024 * 1024
+#: The most files a mod may hold.
+MAX_MOD_FILES = 500
+#: Below this many unpacked bytes the compression ratio is not looked at: a
+#: small text file squeezes well without being a bomb.
+_RATIO_FLOOR = 1024 * 1024
+_MAX_RATIO = 10
+#: What a Mac adds to a ZIP and no mod means.
+_ZIP_NOISE = ("__MACOSX", ".DS_Store")
+
+
+class ModUploadError(ValueError):
+    """An uploaded mod that is refused. ``code`` is what the dialog translates;
+    ``str()`` is the same thing in English, for the log and for the API."""
+
+    def __init__(self, code: str, message: str, **params):
+        super().__init__(message)
+        self.code = code
+        self.params = params
+
+
+def _unsafe_zip_name(name: str) -> str | None:
+    """Why an entry's name cannot be unpacked, or None."""
+    if "\x00" in name or "\\" in name:
+        return "has a character a path cannot hold"
+    if name.startswith("/") or re.match(r"^[A-Za-z]:", name):
+        return "is an absolute path"
+    parts = name.rstrip("/").split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return "leaves the mod's directory or is not a plain path"
+    return None
+
+
+def _mod_files_of(zf: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
+    """The files an archive holds, by their path in the mod, checked.
+
+    Refuses an encrypted entry, an absolute or ``..`` path, a link or any other
+    special file, too many files and too many declared bytes. One top-level
+    directory that holds everything is stripped. What the sizes say is only a
+    claim: :func:`_unpack` counts what is really read.
+    """
+    from spark_pulse.tools.launch_script import MAX_MOD_SIZE
+
+    files: dict[str, zipfile.ZipInfo] = {}
+    for info in zf.infolist():
+        name = info.filename
+        why = _unsafe_zip_name(name)
+        if why:
+            raise ModUploadError("unsafe_path", f"{name!r} {why}", path=name)
+        if info.flag_bits & 0x1:
+            raise ModUploadError("encrypted", f"{name!r} is encrypted", path=name)
+        kind = stat.S_IFMT(info.external_attr >> 16)
+        if kind == stat.S_IFLNK:
+            raise ModUploadError(
+                "link", f"{name!r} is a link, which a mod cannot hold", path=name
+            )
+        if kind not in (0, stat.S_IFREG, stat.S_IFDIR):
+            raise ModUploadError(
+                "special_file", f"{name!r} is not a plain file", path=name
+            )
+        if info.is_dir():
+            continue
+        parts = name.split("/")
+        if parts[0] in _ZIP_NOISE or parts[-1] == ".DS_Store":
+            continue
+        files[name] = info
+
+    if len(files) > MAX_MOD_FILES:
+        raise ModUploadError(
+            "too_many_files",
+            f"the ZIP holds {len(files)} files; a mod holds at most {MAX_MOD_FILES}",
+            count=len(files),
+            limit=MAX_MOD_FILES,
+        )
+    declared = sum(info.file_size for info in files.values())
+    if declared > MAX_MOD_SIZE:
+        raise ModUploadError(
+            "too_large_unpacked",
+            f"the files add up to {declared} bytes unpacked; the most is {MAX_MOD_SIZE}",
+            limit_mb=MAX_MOD_SIZE // (1024 * 1024),
+        )
+    packed = sum(info.compress_size for info in files.values())
+    if declared > _RATIO_FLOOR and packed and declared / packed > _MAX_RATIO:
+        raise ModUploadError(
+            "zip_bomb",
+            f"the files unpack to {declared / packed:.0f} times their size",
+            ratio=round(declared / packed),
+        )
+
+    tops = {name.split("/")[0] for name in files}
+    strip = len(tops) == 1 and all("/" in name for name in files)
+    named: dict[str, zipfile.ZipInfo] = {}
+    for name, info in files.items():
+        inner = name.split("/", 1)[1] if strip else name
+        if inner in named:
+            raise ModUploadError(
+                "duplicate", f"{inner!r} is in the ZIP twice", path=inner
+            )
+        named[inner] = info
+    if "run.sh" not in named:
+        raise ModUploadError("no_run_sh", "the ZIP has no run.sh at its top")
+    return named
+
+
+def _unpack(zf: zipfile.ZipFile, files: dict[str, zipfile.ZipInfo], into: Path) -> None:
+    """Write the files under ``into``, counting the bytes really read."""
+    from spark_pulse.tools.launch_script import MAX_MOD_SIZE
+
+    budget = MAX_MOD_SIZE
+    for inner, info in files.items():
+        target = into / inner
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(info) as src, open(target, "wb") as out:
+            while chunk := src.read(64 * 1024):
+                budget -= len(chunk)
+                if budget < 0:
+                    raise ModUploadError(
+                        "too_large_unpacked",
+                        f"the files unpack to more than {MAX_MOD_SIZE} bytes",
+                        limit_mb=MAX_MOD_SIZE // (1024 * 1024),
+                    )
+                out.write(chunk)
+
+
+@library_store.synced(library_store.CUSTOM_MODS)
+def upload_custom_mod(data: bytes, name: str, replace: bool = False) -> dict:
+    """Save an uploaded ZIP as the custom mod ``name``.
+
+    The files are unpacked beside the mods, checked there with
+    ``validate_mod_content`` (what a deploy checks again), and moved into place
+    in one step, so a refused upload leaves nothing behind and a replaced mod is
+    never half old and half new. An existing mod of that name is refused unless
+    ``replace``. Files are written without the executable bit, as the editor
+    writes them: the launch script runs ``run.sh`` itself.
+    """
+    from spark_pulse.config import config
+    from spark_pulse.tools.launch_script import validate_mod_content
+
+    name = (name or "").strip()
+    if not _is_safe_path_part(name):
+        raise ModUploadError(
+            "bad_name", f"{name!r} is not a name a mod can have", name=name
+        )
+    if len(data) > MAX_MOD_ZIP_BYTES:
+        raise ModUploadError(
+            "zip_too_large",
+            f"the ZIP is over {MAX_MOD_ZIP_BYTES // (1024 * 1024)} MB",
+            limit_mb=MAX_MOD_ZIP_BYTES // (1024 * 1024),
+        )
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise ModUploadError("not_a_zip", "the file is not a ZIP archive") from None
+
+    _ensure_dirs()
+    target = _CUSTOM_MODS_DIR / name
+    if target.exists() and not replace:
+        raise ModUploadError(
+            "mod_exists", f"a mod named {name} already exists", name=name
+        )
+
+    with zf:
+        files = _mod_files_of(zf)
+        staging = Path(tempfile.mkdtemp(prefix=".upload-", dir=_CUSTOM_MODS_DIR))
+        try:
+            try:
+                _unpack(zf, files, staging)
+            except (zipfile.BadZipFile, zlib.error, NotImplementedError) as e:
+                raise ModUploadError(
+                    "not_a_zip",
+                    f"the ZIP is damaged or uses something unsupported: {e}",
+                ) from None
+            result = validate_mod_content(
+                staging, network_policy=config.mod_network_policy
+            )
+            if result.errors:
+                raise ModUploadError(
+                    "mod_refused",
+                    "the mod is refused: " + "; ".join(result.errors),
+                    reasons="; ".join(result.errors),
+                )
+            retired = None
+            if target.exists():
+                retired = Path(
+                    tempfile.mkdtemp(prefix=".replaced-", dir=_CUSTOM_MODS_DIR)
+                )
+                target.rename(retired / name)
+            try:
+                staging.rename(target)
+            except OSError:
+                if retired is not None:
+                    (retired / name).rename(target)
+                raise ModUploadError(
+                    "mod_exists", f"a mod named {name} already exists", name=name
+                ) from None
+            finally:
+                if retired is not None:
+                    shutil.rmtree(retired, ignore_errors=True)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+    return {
+        "id": f"custom/{name}",
+        "name": name,
+        "saved": True,
+        "files": sorted(files),
+        "warnings": result.warnings,
+    }

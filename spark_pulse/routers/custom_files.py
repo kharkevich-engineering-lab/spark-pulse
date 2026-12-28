@@ -19,6 +19,9 @@ from spark_pulse.tools.custom_files import (
     get_custom_mod_files,
     save_custom_mod,
     delete_custom_mod,
+    upload_custom_mod,
+    ModUploadError,
+    MAX_MOD_ZIP_BYTES,
 )
 
 router = APIRouter(prefix="/api/custom-files", tags=["custom-files"])
@@ -176,15 +179,28 @@ def delete_custom_mod_endpoint(mod_id: str):
 async def upload_custom_mod_endpoint(
     zip_file: UploadFile = File(None),
     name: str = Form(None),
+    replace: bool = Form(False),
 ):
-    """Upload a custom mod (currently placeholder — expects directory structure via POST).
+    """Upload a custom mod as a ZIP.
 
-    For now, creates a stub mod with the given name. ZIP upload can be added later.
+    The archive is unpacked, checked as a deploy checks a mod and saved under
+    ``name`` (the ZIP's file name when none is given). A mod of that name is
+    refused with 409 unless ``replace`` is true. A refusal answers
+    ``{"code", "message", "params"}``: the code is what the dialog translates.
     """
-    mod_name = name or (
-        zip_file.filename.replace(".zip", "") if zip_file.filename else "mod"
+    if zip_file is None:
+        raise _refusal(ModUploadError("no_file", "no ZIP was sent"))
+    mod_name = name or (zip_file.filename or "").removesuffix(".zip") or ""
+    data = await zip_file.read(MAX_MOD_ZIP_BYTES + 1)
+    try:
+        return upload_custom_mod(data, mod_name, replace=replace)
+    except ModUploadError as e:
+        raise _refusal(e) from e
+
+
+def _refusal(e: ModUploadError) -> HTTPException:
+    status = 409 if e.code == "mod_exists" else 400
+    return HTTPException(
+        status_code=status,
+        detail={"code": e.code, "message": str(e), "params": e.params},
     )
-    save_custom_mod(
-        f"custom/{mod_name}", {"run.sh": f"#!/bin/bash\necho 'Mod: {mod_name}'"}
-    )
-    return {"id": f"custom/{mod_name}", "name": mod_name, "saved": True}

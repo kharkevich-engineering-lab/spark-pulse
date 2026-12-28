@@ -115,10 +115,12 @@ MAY_TOUCH_THE_FILESYSTEM: dict[str, str] = {
         "custom_files.py",
         "the operator's own recipe and mod directories",
         "_ensure_dirs",
+        "_unpack",
         "delete_custom_mod",
         "delete_custom_recipe",
         "save_custom_mod",
         "save_custom_recipe",
+        "upload_custom_mod",
         "upload_custom_recipe",
     ),
     **_excuse(

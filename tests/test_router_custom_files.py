@@ -219,20 +219,244 @@ class TestUploadRecipe:
         assert data["name"] == "Uploaded"
 
 
-class TestUploadMod:
-    """Test POST /api/custom-files/mods/upload."""
+def _zip(entries, *, symlink=(), mode=None):
+    """A ZIP in memory: ``entries`` is {path: text}; ``symlink`` names paths
+    stored as links; ``mode`` gives a path an external mode."""
+    import io
+    import stat
+    import zipfile
 
-    def test_upload_mod_with_name(self, app_client, tmp_path, monkeypatch):
-        """Should create a stub mod with given name."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path, text in entries.items():
+            info = zipfile.ZipInfo(path)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            kind = stat.S_IFLNK if path in symlink else stat.S_IFREG
+            info.external_attr = ((kind | (mode or {}).get(path, 0o644)) & 0xFFFF) << 16
+            zf.writestr(info, text)
+    return buf.getvalue()
+
+
+def _limit(monkeypatch, size):
+    """Set the mods' size limit on the real module (``tools`` may name the mock)."""
+    import sys
+
+    import spark_pulse.tools.launch_script  # noqa: F401
+
+    monkeypatch.setattr(
+        sys.modules["spark_pulse.tools.launch_script"], "MAX_MOD_SIZE", size
+    )
+
+
+class TestUploadMod:
+    """Test POST /api/custom-files/mods/upload: the ZIP is the mod."""
+
+    def _post(self, client, data, name="bundle", **form):
+        return client.post(
+            "/api/custom-files/mods/upload",
+            files={"zip_file": ("bundle.zip", data, "application/zip")},
+            data={"name": name, **form},
+        )
+
+    def test_the_files_of_the_zip_are_saved(self, app_client, tmp_path):
+        data = _zip(
+            {
+                "run.sh": "#!/bin/bash\necho real\n",
+                "fix.patch": "--- a\n",
+                "lib/x.py": "x=1\n",
+            }
+        )
+        resp = self._post(app_client, data)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["id"] == "custom/bundle" and body["saved"] is True
+        mod = tmp_path / "cm" / "bundle"
+        assert (mod / "run.sh").read_text() == "#!/bin/bash\necho real\n"
+        assert (mod / "fix.patch").read_text() == "--- a\n"
+        assert (mod / "lib" / "x.py").read_text() == "x=1\n"
+        assert body["files"] == ["fix.patch", "lib/x.py", "run.sh"]
+
+    def test_files_are_written_as_the_editor_writes_them(self, app_client, tmp_path):
+        data = _zip({"run.sh": "echo\n"}, mode={"run.sh": 0o755})
+        assert self._post(app_client, data).status_code == 200
+        assert not (tmp_path / "cm" / "bundle" / "run.sh").stat().st_mode & 0o111
+
+    def test_one_top_level_directory_is_stripped(self, app_client, tmp_path):
+        data = _zip({"my-mod/run.sh": "echo\n", "my-mod/a/b.txt": "b"})
+        assert self._post(app_client, data).status_code == 200
+        assert (tmp_path / "cm" / "bundle" / "run.sh").is_file()
+        assert (tmp_path / "cm" / "bundle" / "a" / "b.txt").read_text() == "b"
+
+    def test_finder_noise_is_left_out(self, app_client, tmp_path):
+        data = _zip({"run.sh": "echo\n", "__MACOSX/._run.sh": "x", ".DS_Store": "x"})
+        assert self._post(app_client, data).status_code == 200
+        assert sorted(p.name for p in (tmp_path / "cm" / "bundle").iterdir()) == [
+            "run.sh"
+        ]
+
+    def test_the_name_defaults_to_the_zip_name(self, app_client):
         resp = app_client.post(
             "/api/custom-files/mods/upload",
-            data={"name": "stub-mod"},
+            files={
+                "zip_file": (
+                    "from-file.zip",
+                    _zip({"run.sh": "echo\n"}),
+                    "application/zip",
+                )
+            },
         )
+        assert resp.status_code == 200 and resp.json()["id"] == "custom/from-file"
+
+    def test_it_shows_in_the_list(self, app_client):
+        self._post(app_client, _zip({"run.sh": "#!/bin/bash\n# Does a thing\necho\n"}))
+        listed = app_client.get("/api/custom-files/mods/list").json()
+        assert [m["id"] for m in listed] == ["custom/bundle"]
+
+    def _refused(self, resp, code, status=400):
+        assert resp.status_code == status, resp.text
+        detail = resp.json()["detail"]
+        assert detail["code"] == code and detail["message"]
+        return detail
+
+    def test_an_existing_name_is_refused_and_left_alone(self, app_client, tmp_path):
+        self._post(app_client, _zip({"run.sh": "echo one\n"}))
+        resp = self._post(app_client, _zip({"run.sh": "echo two\n"}))
+        self._refused(resp, "mod_exists", 409)
+        assert (tmp_path / "cm" / "bundle" / "run.sh").read_text() == "echo one\n"
+
+    def test_replace_swaps_the_whole_mod(self, app_client, tmp_path):
+        self._post(app_client, _zip({"run.sh": "echo one\n", "old.txt": "old"}))
+        resp = self._post(app_client, _zip({"run.sh": "echo two\n"}), replace="true")
+        assert resp.status_code == 200, resp.text
+        mod = tmp_path / "cm" / "bundle"
+        assert (mod / "run.sh").read_text() == "echo two\n"
+        assert not (mod / "old.txt").exists()
+        assert [p.name for p in (tmp_path / "cm").iterdir()] == ["bundle"]
+
+    @pytest.mark.parametrize(
+        "name",
+        ["..", "a/b", "a\\b", "."],
+        ids=["dots", "slash", "backslash", "dot"],
+    )
+    def test_a_name_other_mods_could_not_have_is_refused(self, app_client, name):
+        resp = self._post(app_client, _zip({"run.sh": "echo\n"}), name=name)
+        self._refused(resp, "bad_name")
+
+    def test_no_file_is_refused(self, app_client):
+        resp = app_client.post("/api/custom-files/mods/upload", data={"name": "x"})
+        self._refused(resp, "no_file")
+
+    def test_something_that_is_not_a_zip_is_refused(self, app_client):
+        self._refused(self._post(app_client, b"not a zip"), "not_a_zip")
+
+    def test_a_zip_without_run_sh_is_refused(self, app_client, tmp_path):
+        self._refused(self._post(app_client, _zip({"readme.md": "x"})), "no_run_sh")
+        assert list((tmp_path / "cm").iterdir()) == []
+
+    def test_run_sh_below_the_top_is_not_run_sh(self, app_client):
+        data = _zip({"a/run.sh": "echo\n", "b/x": "x"})
+        self._refused(self._post(app_client, data), "no_run_sh")
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "../run.sh",
+            "/etc/run.sh",
+            "a/../../run.sh",
+            "C:/run.sh",
+            "a//run.sh",
+            "a\\run.sh",
+        ],
+    )
+    def test_a_path_that_leaves_the_mod_is_refused(self, app_client, tmp_path, path):
+        data = _zip({"run.sh": "echo\n", path: "x"})
+        self._refused(self._post(app_client, data), "unsafe_path")
+        assert list((tmp_path / "cm").iterdir()) == []
+        assert not (tmp_path / "run.sh").exists() and not (tmp_path / "etc").exists()
+
+    def test_a_link_is_refused(self, app_client, tmp_path):
+        data = _zip({"run.sh": "echo\n", "passwd": "/etc/passwd"}, symlink={"passwd"})
+        self._refused(self._post(app_client, data), "link")
+        assert list((tmp_path / "cm").iterdir()) == []
+
+    def test_a_device_or_fifo_is_refused(self, app_client):
+        import io
+        import stat
+        import zipfile
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("run.sh", "echo\n")
+            info = zipfile.ZipInfo("pipe")
+            info.external_attr = (stat.S_IFIFO | 0o644) << 16
+            zf.writestr(info, "")
+        self._refused(self._post(app_client, buf.getvalue()), "special_file")
+
+    def test_an_encrypted_entry_is_refused(self, app_client):
+        data = bytearray(_zip({"run.sh": "echo\n"}))
+        # Set the "encrypted" bit in the local and the central header.
+        import struct
+
+        for sig in (b"PK\x03\x04", b"PK\x01\x02"):
+            at = data.find(sig) + (6 if sig == b"PK\x03\x04" else 8)
+            flags = struct.unpack_from("<H", data, at)[0] | 1
+            struct.pack_into("<H", data, at, flags)
+        self._refused(self._post(app_client, bytes(data)), "encrypted")
+
+    def test_too_many_files_are_refused(self, app_client):
+        entries = {"run.sh": "echo\n"}
+        entries.update({f"f{i}.txt": "x" for i in range(custom_files.MAX_MOD_FILES)})
+        self._refused(self._post(app_client, _zip(entries)), "too_many_files")
+
+    def test_a_zip_over_the_packed_limit_is_refused(self, app_client, monkeypatch):
+        monkeypatch.setattr(custom_files, "MAX_MOD_ZIP_BYTES", 1000)
+        monkeypatch.setattr("spark_pulse.routers.custom_files.MAX_MOD_ZIP_BYTES", 1000)
+        import os
+
+        data = _zip({"run.sh": "echo\n", "blob": os.urandom(4000).hex()})
+        self._refused(self._post(app_client, data), "zip_too_large")
+
+    def test_files_over_the_unpacked_limit_are_refused(self, app_client, monkeypatch):
+        _limit(monkeypatch, 1000)
+        data = _zip({"run.sh": "echo\n", "big": "x" * 5000})
+        self._refused(self._post(app_client, data), "too_large_unpacked")
+
+    def test_a_damaged_entry_is_refused_not_a_server_error(self, app_client, tmp_path):
+        data = bytearray(_zip({"run.sh": "echo\n", "big": "x" * 400}))
+        # Stored data of run.sh sits right after its local header; flip a byte.
+        at = data.find(b"echo")
+        if at == -1:
+            at = 30 + len("run.sh") + 2
+        data[at] ^= 0xFF
+        self._refused(self._post(app_client, bytes(data)), "not_a_zip")
+        assert list((tmp_path / "cm").iterdir()) == []
+
+    def test_a_zip_bomb_is_refused(self, app_client):
+        data = _zip({"run.sh": "echo\n", "zeros": "0" * (3 * 1024 * 1024)})
+        self._refused(self._post(app_client, data), "zip_bomb")
+
+    def test_a_dangerous_run_sh_is_refused_as_a_deploy_would(
+        self, app_client, tmp_path
+    ):
+        data = _zip({"run.sh": "#!/bin/bash\nrm -rf /\n"})
+        detail = self._refused(self._post(app_client, data), "mod_refused")
+        assert "rm" in detail["params"]["reasons"]
+        assert list((tmp_path / "cm").iterdir()) == []
+
+    def test_the_network_policy_applies(self, app_client, monkeypatch):
+        from spark_pulse.config import config
+
+        monkeypatch.setattr(
+            type(config), "mod_network_policy", property(lambda self: "deny")
+        )
+        data = _zip({"run.sh": "#!/bin/bash\ncurl http://example.com\n"})
+        self._refused(self._post(app_client, data), "mod_refused")
+
+    def test_a_warning_is_reported_and_the_mod_saved(self, app_client):
+        data = _zip({"run.sh": "#!/bin/bash\nsudo true\n"})
+        resp = self._post(app_client, data)
         assert resp.status_code == 200
-        data = resp.json()
-        assert data["id"] == "custom/stub-mod"
-        assert data["name"] == "stub-mod"
-        assert data["saved"] is True
+        assert any("sudo" in w for w in resp.json()["warnings"])
 
 
 # ── Validation ──────────────────────────────────────────────────────────────
