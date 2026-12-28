@@ -586,6 +586,13 @@ impl Agent {
                 Err(error) => tracing::warn!("recording the cluster id did not finish: {error}"),
             }
         }
+        // What the containers made from now on say they belong to.
+        {
+            let identity = lock(&self.identity);
+            if identity.meta.cluster_confirmed {
+                crate::executor::labels::set_install(&identity.meta.cluster_id);
+            }
+        }
         Ok(())
     }
 

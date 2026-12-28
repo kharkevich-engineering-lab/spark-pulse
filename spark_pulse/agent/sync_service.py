@@ -555,9 +555,10 @@ class AgentNodeService:
         """Drop caches and (unless ``compact`` is false) compact free memory."""
         return self._run(self.ops.compact_memory(drop_caches, compact))
 
-    def set_memory_guard(self, mode: str) -> Any:
-        """Set the node's memory guard to ``off`` or ``warn``."""
-        return self._run(self.ops.set_memory_guard(mode))
+    def set_memory_guard(self, mode: str, loading: list[str] | None = None) -> Any:
+        """Set the node's memory guard to ``off``, ``warn`` or ``stop``, and
+        say which deployments here are still loading."""
+        return self._run(self.ops.set_memory_guard(mode, loading))
 
     def probe_outbound(
         self,

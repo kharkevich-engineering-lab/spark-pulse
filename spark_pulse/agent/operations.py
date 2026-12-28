@@ -844,14 +844,27 @@ class NodeOperations:
         )
         return await self._call(command, "memory_compaction")
 
-    async def set_memory_guard(self, mode: str) -> pb.MemoryGuard:
-        """Set the node's memory guard to ``off`` or ``warn``.
+    async def set_memory_guard(
+        self, mode: str, loading: list[str] | None = None
+    ) -> pb.MemoryGuard:
+        """Set the node's memory guard to ``off``, ``warn`` or ``stop``.
+
+        ``loading`` is the deployments on this node that are not yet ready: a
+        guard in stop mode stops such a run first. ``None`` says nothing (the
+        guard then treats every run as serving, and so does one that was not
+        told lately).
 
         The agent keeps the mode in a file of its own and writes it only when it
         differs, so asking for what it already has is free. An agent older than
         the guard refuses the command, which the caller reads as "no guard".
         """
-        command = self.hub.new_command(set_memory_guard=pb.SetMemoryGuard(mode=mode))
+        command = self.hub.new_command(
+            set_memory_guard=pb.SetMemoryGuard(
+                mode=mode,
+                loading_deployments=loading or [],
+                loading_known=loading is not None,
+            )
+        )
         return await self._call(command, "memory_guard")
 
     # ── Reachability ─────────────────────────────────────────────────────

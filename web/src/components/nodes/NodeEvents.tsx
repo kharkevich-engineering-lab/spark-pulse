@@ -75,6 +75,8 @@ const KIND_LABELS: Record<string, string> = {
   "net.rdma_reg_mr_failed": "nodeEvents.kindLabel.rdmaRegistration",
   "mem.guard_warn": "nodeEvents.kindLabel.guardWarn",
   "mem.guard_clear": "nodeEvents.kindLabel.guardClear",
+  "mem.guard_stop": "nodeEvents.kindLabel.guardStop",
+  "mem.guard_kill": "nodeEvents.kindLabel.guardKill",
 };
 
 /** Where the reader is: the search, and the cursor of each page gone through

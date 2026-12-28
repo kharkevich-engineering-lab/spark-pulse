@@ -674,7 +674,7 @@ describe("SettingsPage Nodes", () => {
     renderPage("/settings#nodes");
     const select = await screen.findByLabelText("Memory guard");
 
-    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Warn", "Off"]);
+    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Warn", "Stop (new)", "Off"]);
     await user.selectOptions(select, "off");
     await user.click(saveButton());
 

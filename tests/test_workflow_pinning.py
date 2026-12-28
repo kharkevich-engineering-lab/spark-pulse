@@ -9,8 +9,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
-#: unit-tests.yml is pinned in its own change; it is the only exception.
-PINNED = ["release.yml", "pages.yml", "pr-title.yml"]
+PINNED = ["release.yml", "unit-tests.yml", "pages.yml", "pr-title.yml"]
 SHA = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 
 
@@ -77,3 +76,37 @@ def test_one_sha_is_never_used_under_two_actions():
                 action, _, sha = step["uses"].partition("@")
                 owners.setdefault(sha, set()).add(action)
     assert {sha: a for sha, a in owners.items() if len(a) > 1} == {}
+
+
+def test_a_wheel_is_checked_before_anything_is_tagged_or_published():
+    doc = yaml.safe_load((WORKFLOWS / "release.yml").read_text())
+    verify = doc["jobs"]["verify"]
+    assert "wheel" in verify["needs"]
+    assert verify["permissions"] == {"contents": "read"}
+    assert "environment" not in verify
+    text = json.dumps(verify["steps"])
+    assert "check-wheel.py dist/*.whl --require-agents" in text
+    assert "check-upgrade.py dist/*.whl" in text
+    assert "pypi-publish" not in text and "semantic-release-action" not in text
+    # Tagging and publishing are one job, and it waits for the check.
+    assert "verify" in doc["jobs"]["release"]["needs"]
+    assert "needs.verify.result == 'success'" in doc["jobs"]["release"]["if"]
+
+
+def test_only_notarizing_may_fail_without_stopping_a_release():
+    doc = yaml.safe_load((WORKFLOWS / "release.yml").read_text())
+    soft = []
+    for job_id, job in doc["jobs"].items():
+        if job.get("continue-on-error"):
+            soft.append(job_id)
+        for step in job.get("steps", []):
+            if step.get("continue-on-error"):
+                soft.append(f"{job_id}:{step['name']}")
+    assert soft == ["agent-macos:Notarize the helper"]
+
+
+def test_every_job_has_a_timeout():
+    for name in ["release.yml", "unit-tests.yml"]:
+        doc = yaml.safe_load((WORKFLOWS / name).read_text())
+        missing = [j for j, job in doc["jobs"].items() if "timeout-minutes" not in job]
+        assert missing == [], f"{name}: {missing}"

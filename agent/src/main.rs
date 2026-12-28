@@ -452,6 +452,9 @@ async fn run(args: Args) -> Result<()> {
     // The memory guard is a thread of its own, started before anything else
     // that could be slow; it keeps its mode beside the identity.
     executor::guard::start_global(directory.clone());
+    if identity.meta.cluster_confirmed {
+        executor::labels::set_install(&identity.meta.cluster_id);
+    }
     let executor = Arc::new(
         executor::Executor::connect()
             .await
@@ -466,6 +469,10 @@ async fn run(args: Args) -> Result<()> {
                 }
             })?,
     );
+    // `stop` writes to the runtime's own socket; a node without one can only warn.
+    if let Some(guard) = executor::guard::global() {
+        guard.set_socket(executor.socket_path().map(std::path::Path::to_path_buf));
+    }
     let agent = session::Agent::new(identity, control.clone(), executor);
     tracing::info!(node = %agent.node_id(), control = %control, "agent starting");
 
