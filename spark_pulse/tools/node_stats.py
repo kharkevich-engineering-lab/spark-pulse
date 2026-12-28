@@ -589,6 +589,11 @@ def collect(services: Any | None = None) -> dict[str, Any]:
         block["gpu_events"] = tools.node_events.get_sampler().source(
             str(getattr(record, "id", "") or ""), "sensor"
         )
+        # What the node's memory guard last said, so a warning that is open
+        # shows on the overview; ``None`` is a node the sampler has not asked.
+        block["memory_guard"] = tools.host_signals.get_sampler().guard(
+            str(getattr(record, "id", "") or "")
+        )
         block.update(
             {
                 "id": getattr(record, "id", ""),

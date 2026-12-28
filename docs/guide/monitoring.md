@@ -49,11 +49,11 @@ sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compa
 
 On a Spark the CPU and the GPU share one pool of memory. A run that outgrows it does not fail: the node freezes, and only a power cycle brings it back. Each node's agent therefore watches its own memory and says so while it can still be heard.
 
-It warns when the available memory has been under 3 GiB (or 2.5% of the node, whichever is more) for 15 seconds **and** the kernel is stalling on memory (`full` pressure of 5% or more over ten seconds) or reading 1000 pages a second back from swap. Swap that is merely large, or a low *free* figure that the page cache explains, does not warn. When memory has recovered to twice the floor it says so. A kernel without pressure information is not watched at all, and the node page says why. A Mac is not watched.
+It warns when the available memory has been short (2.5% of the node, at least 3 GiB, never more than 10% of it) for 15 seconds **and** the kernel is stalling on memory or reading pages back from swap at a high rate. Swap that is merely large, or a low *free* figure that the page cache explains, does not warn. It says so again when memory has recovered, or when nothing has pressed for five minutes though memory is still low. A kernel without pressure information is not watched at all, and the node page says why. A Mac is not watched.
 
-The warning is a node event (**Memory running out**) with the numbers, and the biggest process by memory. Around each warning the agent keeps the series (150 seconds either side, one row a second, the newest ten) in `memory-guard/records` beside its identity, so the limits can be judged from real events. The node page says whether the guard is watching.
+The warning is a node event (**Memory running out**) with the numbers and the biggest process by memory, and it shows on the node's card on the Overview while it is open. One warning is an event per 30 minutes per node; the others are counted in the next. Around each warning the agent keeps the series in `memory-guard/records` beside its identity, written at the warning and appended every few seconds, so a node that freezes and is reset still leaves a file. The node page says whether the guard is watching, and for a node that cannot be asked, what it last said and how long ago.
 
-**Settings → Nodes → Memory guard** is `Warn` or `Off`. The mode is kept on each node, so it holds when the control plane is gone. Today the guard stops nothing.
+**Settings → Nodes → Memory guard** is `Warn` or `Off`. Each node keeps the mode, so it holds when the control plane is gone. Today the guard stops nothing.
 
 ### Memory the system holds
 

@@ -91,20 +91,27 @@ The control plane differences the counters every ten seconds into Gbit/s, timed 
 
 ## The memory guard
 
-A std thread of the agent (`executor/guard.rs`), not a task: the runtime's workers may be the ones that are stuck. It keeps `/proc/meminfo`, `/proc/pressure/memory` and `/proc/vmstat` open and reads them with `pread` into buffers allocated once, so a tick allocates nothing. It samples every second, and five times a second while `MemAvailable` is under 8 GiB. It never waits for a disk: what it reads goes through a preallocated hand-over (a full one drops its oldest sample, never blocks) to a writer thread that keeps the record, builds the events and writes the files. Only its own buffers are `mlock`ed (never the whole process); `locked` in the answer says whether that worked.
+Two threads of the agent (`executor/guard.rs`), and the line between them is the design.
+
+**The guard's thread** keeps `/proc/meminfo`, `/proc/pressure/memory` and `/proc/vmstat` open and reads them with `pread` into buffers allocated once. It samples every second, and five times a second while `MemAvailable` is under 8 GiB. After it has started it allocates nothing, takes no lock, scans no process, logs nothing and writes no file: its state is atomics, and it hands a fixed-size record (one sample a second, and each verdict) to a preallocated ring of atomics. A full ring drops the newest record and counts it; the guard never waits. What it reads and writes (its buffers, the rings, 128 KiB of its stack, pre-faulted) is `mlock`ed, and `locked` in the answer is true only when all of that was. The program's code is not locked: under extreme pressure its pages can still be evicted, which is why a thread that stops ticking is reported (`stalled`, after 10 s).
+
+**The writer's thread** is an ordinary one. It keeps the series, builds the events, finds the biggest process, logs and writes the files, and may wait on a disk as long as it likes. Nothing waits for it.
 
 | | |
 |---|---|
-| Warn | `MemAvailable` under max(3 GiB, 2.5% of `MemTotal`) for 15 s, and (PSI `full avg10` at least 5, or `pswpin` at least 1000 pages/s) |
-| Clear | `MemAvailable` above twice the floor |
-| Unknown | a tick later than 3 s after the last, a missed read, no PSI reading: never a trigger. A `pswpin` that goes backwards is no rate for that interval |
-| Not watched | no `/proc/pressure/memory` (the reason is in the answer, never `MemAvailable` alone), and macOS |
+| Floor | 2.5% of `MemTotal`, at least 3 GiB and never more than 10% of it (an 8 GB PC: 0.8 GB) |
+| Warn | `MemAvailable` under the floor for 15 s, at least three observed low samples, and (PSI `full avg10` at least 5, or at least 1000 pages/s read back from swap over the last ~5 s) |
+| Clear | `MemAvailable` at 1.5 times the floor, or nothing pressing for 5 minutes (then the page no longer says memory is short) |
+| Unknown | a late tick keeps the time already counted, counts the gap and adds no evidence; a gap alone never warns. A missed read, no PSI reading, a window under 3 s, a `pswpin` that goes backwards: never a trigger |
+| Not watched | no `/proc/pressure/memory`; a file that stops answering for three ticks (`psi=0` gives `EOPNOTSUPP`), said with the file; macOS. Never `MemAvailable` alone |
 
-Events come from the source `guard`: `mem.guard_warn` (severity 2, with `avail_bytes`, `total_bytes`, `floor_bytes`, `psi_full_avg10`, `swapin_per_s`, `low_for_s`, and the biggest process by RSS as `pid`, `comm`, `top_rss_bytes`) and `mem.guard_clear`. The source is listed with the others in `HostEvents.sources`.
+One warn is an event per 30 minutes per node; the others are counted in the next (`suppressed_warns`). Events come from the source `guard`: `mem.guard_warn` (severity 2, with `avail_bytes`, `total_bytes`, `floor_bytes`, `psi_full_avg10`, `swapin_per_s`, `low_for_s`, `late_ticks`, `record`, and the biggest process by RSS as `pid`, `comm`, `top_rss_bytes`) and `mem.guard_clear` (`reason`: `recovered` or `no_pressure`). The outbox is a ring of 64; what it drops is a gap record. The last warn not yet handed over is kept in `pending-warn.json` and reported (`reported_after_restart`) when the agent is back after a reset.
 
-`GetNodeStats.memory_guard_mode` (`off` or `warn`) sets the mode, which the agent keeps in `memory-guard/mode`; `include: ["memory_guard"]` returns `NodeStats.memory_guard` (`mode`, `state`, `reason`, `locked`). An agent older than the field sends none, which is unknown, never off. Each warn writes `memory-guard/records/warn-<unix seconds>.csv` (`t_ms, avail_bytes, total_bytes, psi_full_avg10, pswpin`), 150 s before and after, the newest ten kept.
+**Files**, in `memory-guard/` under the agent's identity directory (`~/.config/spark-pulse/agent/`): `mode` (`off` or `warn`; a missing file is `warn`, an empty, unknown or linked one reads as `warn` and the answer says so), `pending-warn.json`, and `records/warn-<unix seconds>.csv` (`t_ms, avail_bytes, total_bytes, psi_full_avg10, pswpin`, one row a second). A record gets the 150 s before the warn written and synced at the warn, then the rows after it appended and synced every 5 s for 150 s, so a machine that freezes and is reset still leaves a file. The newest ten are kept. `spark-pulse-agent uninstall` keeps the directory with the identity; `--remove-identity` removes it.
 
-Healthy readings checked against the thresholds, none of which warns: MemAvailable 6.4 GB with 7.7 GB swap used; 20.9 GB with 8.9 GB swap; 24.5 GB with 8.3 GB swap, `full avg10` 0.00 (`avg300` 2.60), about 60 swap-ins a second and IO `full avg300` 20.6 from unrelated builds.
+`SetMemoryGuard {mode}` (`off` or `warn`) sets the mode: the agent writes the file only when the mode differs (a unique temp file, synced, renamed, never following a link) and answers with the guard's fact. The control plane compares the mode each node reports with `memory.guard` and sends the command when they differ, so a node that connects, and a change in Settings, are both covered. `include: ["memory_guard"]` returns `NodeStats.memory_guard` (`mode`, `state`, `reason`, `locked`); an agent older than the field sends none, which the page shows as "update the agent", never as off. A node that cannot be asked shows the last state with its age.
+
+The fixtures in `agent/tests/guard/` say in their headers which readings are real (the three healthy points, held constant: MemAvailable 6.4 GB with 7.7 GB swap used; 20.9 GB with 8.9 GB swap; 24.5 GB with 8.3 GB swap, `full avg10` 0.00, about 60 swap-ins a second, IO `full avg300` 20.6 from unrelated builds) and which are synthetic. They check that the rules do not fire on those points; they are not evidence for the thresholds.
 
 ## Where it is kept
 

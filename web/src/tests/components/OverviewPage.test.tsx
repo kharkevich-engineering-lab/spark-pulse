@@ -322,6 +322,33 @@ describe("NodeCard", () => {
     expect(screen.getByText("Memory not reported")).toBeInTheDocument();
   });
 
+  it("shows an open memory warning on the card, and only a current one", () => {
+    const guard = (over: object) => ({
+      mode: "warn" as const,
+      state: "warning" as const,
+      reason: null,
+      locked: true,
+      age_seconds: 3,
+      last_known: false,
+      ...over,
+    });
+    const draw = (memory_guard: object | null) =>
+      render(
+        <MemoryRouter>
+          <NodeCard stats={stats({ memory_guard } as never)} layout={null} />
+        </MemoryRouter>,
+      );
+    const first = draw(guard({}));
+    expect(screen.getByTestId("node-memory-warning")).toHaveTextContent("Memory is running out");
+    first.unmount();
+    // A node that cannot be asked shows no warning it cannot vouch for.
+    const second = draw(guard({ last_known: true }));
+    expect(screen.queryByTestId("node-memory-warning")).toBeNull();
+    second.unmount();
+    draw(guard({ state: "watching" }));
+    expect(screen.queryByTestId("node-memory-warning")).toBeNull();
+  });
+
   it("reads the condition from reachability, the agent and the registry", () => {
     expect(nodeCondition(stats({ reachable: false }))).toBe("bad");
     expect(nodeCondition(stats())).toBe("ok");

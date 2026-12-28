@@ -94,16 +94,9 @@ fn wants(include: &[String], section: &str) -> bool {
 /// control plane reads as unknown and never as a quiet node.
 pub fn collect_with_stalls(request: &GetNodeStats, paths: &super::helper::Paths) -> NodeStats {
     let mut stats = collect(&request.include);
-    // The guard's mode is the control plane's to set and the node's to keep.
-    let mut refused = None;
-    if let Some(guard) = super::guard::global() {
-        if !request.memory_guard_mode.is_empty() {
-            if let Err(why) = guard.set_mode(&request.memory_guard_mode) {
-                refused = Some(why);
-            }
-        }
-        if request.include.iter().any(|s| s == "memory_guard") {
-            stats.memory_guard = Some(guard.fact(refused));
+    if request.include.iter().any(|s| s == "memory_guard") {
+        if let Some(guard) = super::guard::global() {
+            stats.memory_guard = Some(guard.fact(None));
         }
     }
     if request.include.iter().any(|s| s == "stalls") {
@@ -1314,7 +1307,6 @@ mod tests {
             &GetNodeStats {
                 include: vec!["proc_pressure".to_string()],
                 stall_event_ms: 0,
-                ..Default::default()
             },
             &paths,
         );
@@ -1324,7 +1316,6 @@ mod tests {
             &GetNodeStats {
                 include: vec!["stalls".to_string()],
                 stall_event_ms: 500,
-                ..Default::default()
             },
             &paths,
         );

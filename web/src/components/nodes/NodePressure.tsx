@@ -82,24 +82,33 @@ export function pressureSeries(w: NodeSignalsWindow, t: Translator["t"]): Health
   ].filter((series) => series.samples.length > 0);
 }
 
-/** One line on what the node's memory guard is doing. */
+/** One line on what the node's memory guard is doing. A node that cannot be
+ *  asked now shows what it last said and how old that is, never a bare state. */
 function GuardLine({ guard }: { guard: NonNullable<NodeSignalsWindow["memory_guard"]> }) {
   const { t } = useI18n();
   if (guard.state === "starting") return null;
-  const warning = guard.state === "warning";
+  const warning = guard.state === "warning" && !guard.last_known;
+  const why = guard.reason ?? t("pressure.unreadable");
   const text =
-    guard.state === "unsupported"
-      ? t("pressure.guardUnsupported", { reason: guard.reason ?? t("pressure.unreadable") })
-      : guard.state === "off"
-        ? t("pressure.guardOff")
-        : warning
-          ? t("pressure.guardWarning")
-          : guard.locked
-            ? t("pressure.guardWatching")
-            : t("pressure.guardUnlocked");
+    guard.state === "agent_old"
+      ? t("pressure.guardAgentOld")
+      : guard.state === "unsupported"
+        ? t("pressure.guardUnsupported", { reason: why })
+        : guard.state === "stalled"
+          ? t("pressure.guardStalled", { reason: why })
+          : guard.state === "off"
+            ? t("pressure.guardOff")
+            : guard.state === "warning"
+              ? t("pressure.guardWarning")
+              : guard.locked
+                ? t("pressure.guardWatching")
+                : t("pressure.guardUnlocked");
+  const shown = guard.last_known
+    ? t("pressure.guardLastKnown", { text, minutes: Math.max(1, Math.round(guard.age_seconds / 60)) })
+    : text;
   return (
     <p data-testid="node-memory-guard" className={`text-[12.5px] ${warning ? "text-warn" : "text-muted"}`}>
-      {text}
+      {shown}
     </p>
   );
 }

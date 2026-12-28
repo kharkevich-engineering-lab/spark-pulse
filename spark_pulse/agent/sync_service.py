@@ -411,19 +411,14 @@ class AgentNodeService:
         return self._run(self.ops.get_facts())
 
     def get_node_stats(
-        self,
-        include: Sequence[str] = (),
-        stall_event_ms: int = 0,
-        memory_guard_mode: str = "",
+        self, include: Sequence[str] = (), stall_event_ms: int = 0
     ) -> Any:
         """What the node is doing right now.
 
         Same reasoning as :meth:`get_facts`: a caller holding a service for a
         node asks that node its own questions through it.
         """
-        return self._run(
-            self.ops.get_node_stats(include, stall_event_ms, memory_guard_mode)
-        )
+        return self._run(self.ops.get_node_stats(include, stall_event_ms))
 
     def list_snapshot(
         self, repo_path: str, revision: str = "", deep: bool = False
@@ -558,6 +553,10 @@ class AgentNodeService:
     def compact_memory(self, drop_caches: bool = True, compact: bool = True) -> Any:
         """Drop caches and (unless ``compact`` is false) compact free memory."""
         return self._run(self.ops.compact_memory(drop_caches, compact))
+
+    def set_memory_guard(self, mode: str) -> Any:
+        """Set the node's memory guard to ``off`` or ``warn``."""
+        return self._run(self.ops.set_memory_guard(mode))
 
     def probe_outbound(
         self,

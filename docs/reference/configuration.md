@@ -38,7 +38,7 @@ These keys are on the allowlist of `PUT /api/settings`, so the Settings page, th
 | `engine_index_cache_ttl_seconds` | `3600` | `SPARK_PULSE_ENGINE_INDEX_CACHE_TTL_SECONDS` | How long a fetched engine index is cached. |
 | `engine_indexes` | `["ghcr.io/kharkevich-engineering-lab/spark-pulse-engine/index:latest"]` | `SPARK_PULSE_ENGINE_INDEXES` | OCI artifacts that list the published engine images. Set in the environment, the list is read-only in the UI. |
 | `job_retention_days` | `7` |  | How long finished run records are kept. |
-| `playground_enabled` | `false` | `SPARK_PULSE_PLAYGROUND_ENABLED` | Shows the Playground page and the Try it action on a live run. |
+| `playground_enabled` | `true` | `SPARK_PULSE_PLAYGROUND_ENABLED` | Shows the Playground page and the Try it action on a live run. |
 | `webui_port` | `8100` | `WEBUI_PORT` | Port the UI and API listen on. |
 | `docker.cache_dirs` | `["~/.cache/vllm", "~/.cache/flashinfer", "~/.triton"]` |  | Directories under the operator's home that the engine caches live in, bound into every container. |
 | `docker.cap_add` | the engine's own profile |  | Linux capabilities added to the container, in place of the engine's own profile. |
@@ -58,6 +58,7 @@ These keys are on the allowlist of `PUT /api/settings`, so the Settings page, th
 | `image_registry.host` | empty, which is `control` |  | Where the registry runs: `control`, `off`, or a node id. `off` keeps none and every node pulls from upstream. |
 | `memory.check_before_launch` | `true` |  | After the pull, ask each node again whether the memory the run claims is free; if not, drop the page cache and wait before failing with the numbers and the holders. |
 | `memory.compact_before_launch` | `false` |  | Drop the page cache and compact memory on each node of a run just before its first rank starts. Skips a node another run is on. Never fails the run. |
+| `memory.guard` | `warn` |  | What each node's agent does when its memory is about to run out: `warn` raises a node event (and keeps the series around it on the node), `off` turns the guard off. It stops nothing. Each node keeps the mode it was given. |
 | `memory.launch_wait_seconds` | `90` |  | How long that check waits, 0 to 3600. |
 | `memory.lazy_nccl_communicators` | `false` |  | Experimental. Ranks of a multi-node run get `TORCH_DIST_USE_NCCL2=0`, so NCCL communicators are made lazily. |
 | `memory.node_tuning` | empty |  | Which node clean-ups the doctor checks. Checking changes nothing; a node changes only when an operator applies one. |

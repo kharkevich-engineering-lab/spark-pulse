@@ -552,6 +552,10 @@ class NodeService(Protocol):
         """Drop caches and (unless ``compact`` is false) compact free memory."""
         ...
 
+    def set_memory_guard(self, mode: str) -> Any:
+        """Set the node's memory guard to ``off`` or ``warn``."""
+        ...
+
     def probe_outbound(
         self,
         registries: list[str],
@@ -625,6 +629,7 @@ NODE_MACHINE_METHODS: tuple[str, ...] = (
     "scan_cache",
     "clean_cache",
     "compact_memory",
+    "set_memory_guard",
     "terminate_process",
     "configure_fabric",
     "install_bundle",

@@ -1,3 +1,5 @@
+# SYNTHETIC: memory falls from 20 GB to 1 GB between t=30 and t=40 with rising pressure and swap-in.
+# Not a reading from any node.
 avail_gb,psi_full_avg10,pswpin
 20.000,0.00,0
 20.000,0.00,0

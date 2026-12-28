@@ -631,43 +631,109 @@ def _guarded(state="watching", mode="warn", reason="", locked=True) -> pb.NodeSt
     return stats
 
 
-def test_the_sampler_hands_every_agent_the_configured_guard_mode(sampler, monkeypatch):
-    from spark_pulse.config import config
+class Guarded(Service):
+    """A node that also takes the typed command that sets the guard's mode."""
 
+    def __init__(self, answers):
+        super().__init__(answers)
+        self.set_to: list[str] = []
+
+    def set_memory_guard(self, mode):
+        self.set_to.append(mode)
+        return pb.MemoryGuard(mode=mode, state="watching", locked=True)
+
+
+def test_the_sampler_does_not_ask_the_stats_to_set_the_mode(sampler, monkeypatch):
     seen = []
 
     class Recording(Service):
-        def get_node_stats(self, include=(), stall_event_ms=-1, memory_guard_mode=""):
-            seen.append(memory_guard_mode)
+        def get_node_stats(self, include=(), stall_event_ms=-1):
+            seen.append(stall_event_ms)
             return super().get_node_stats(include)
 
     _sample(sampler, Recording([_guarded()]), monkeypatch, at=0.0)
+    assert seen  # no keyword the agent's stats op does not have
+
+
+def test_a_node_that_has_the_mode_is_not_written_to(sampler, monkeypatch):
+    service = Guarded([_guarded(mode="warn"), _guarded(mode="warn")])
+    _sample(sampler, service, monkeypatch, at=0.0)
+    _sample(sampler, service, monkeypatch, at=5.0)
+    assert service.set_to == []
+
+
+def test_a_node_with_another_mode_is_told_once_by_a_typed_command(sampler, monkeypatch):
+    from spark_pulse.config import config
+
     monkeypatch.setattr(type(config), "memory_guard", property(lambda self: "off"))
-    _sample(sampler, Recording([_guarded("off", "off")]), monkeypatch, at=5.0)
-    assert seen == ["warn", "off"]
+    service = Guarded([_guarded(mode="warn"), _guarded(mode="off", state="off")])
+    _sample(sampler, service, monkeypatch, at=0.0)
+    # What the command answered is what the page shows.
+    assert sampler.snapshot("n1")["memory_guard"]["mode"] == "off"
+    _sample(sampler, service, monkeypatch, at=5.0)
+    assert service.set_to == ["off"]
 
 
-def test_the_snapshot_says_what_the_nodes_guard_is_doing(sampler, monkeypatch):
-    _sample(sampler, Service([_guarded("warning")]), monkeypatch, at=0.0)
-    assert sampler.snapshot("n1")["memory_guard"] == {
+def test_a_refused_command_is_tried_again_at_the_next_sample(sampler, monkeypatch):
+    from spark_pulse.config import config
+
+    monkeypatch.setattr(type(config), "memory_guard", property(lambda self: "off"))
+
+    class Refusing(Guarded):
+        def set_memory_guard(self, mode):
+            self.set_to.append(mode)
+            raise RuntimeError("the node did not answer")
+
+    service = Refusing([_guarded(mode="warn"), _guarded(mode="warn")])
+    _sample(sampler, service, monkeypatch, at=0.0)
+    _sample(sampler, service, monkeypatch, at=5.0)
+    assert service.set_to == ["off", "off"]
+    assert sampler.snapshot("n1")["memory_guard"]["mode"] == "warn"
+
+
+def test_the_snapshot_says_what_the_nodes_guard_is_doing_and_how_old_that_is(
+    sampler, monkeypatch
+):
+    _sample(sampler, Guarded([_guarded("warning")]), monkeypatch, at=100.0)
+    monkeypatch.setattr(host_signals, "_now", lambda: 130.0)
+    shown = sampler.snapshot("n1")["memory_guard"]
+    assert shown == {
         "mode": "warn",
         "state": "warning",
         "reason": None,
         "locked": True,
+        "age_seconds": 30.0,
+        "last_known": False,
     }
 
 
-def test_an_agent_with_no_guard_has_none_and_is_never_called_off(sampler, monkeypatch):
-    _sample(sampler, Service([_guarded()]), monkeypatch, at=0.0)
+def test_a_node_that_cannot_be_asked_keeps_its_last_state_and_says_it_is_old(
+    sampler, monkeypatch
+):
+    _sample(sampler, Guarded([_guarded()]), monkeypatch, at=100.0)
+    _sample(sampler, Service([OSError("unreachable")]), monkeypatch, at=200.0)
+    shown = sampler.snapshot("n1")["memory_guard"]
+    assert shown["state"] == "watching"
+    assert shown["last_known"] is True
+    assert shown["age_seconds"] >= 0
+
+
+def test_an_agent_with_no_guard_is_not_watched_and_is_never_called_off(
+    sampler, monkeypatch
+):
+    _sample(sampler, Guarded([_guarded()]), monkeypatch, at=0.0)
     _sample(sampler, Service([_stats({"oom_kill": 0}, some=1.0)]), monkeypatch, at=5.0)
-    assert sampler.snapshot("n1")["memory_guard"] is None
+    shown = sampler.snapshot("n1")["memory_guard"]
+    assert shown["state"] == "agent_old"
+    assert "update the agent" in shown["reason"]
+    assert shown["mode"] is None
 
 
 def test_a_guard_that_cannot_watch_says_why(sampler, monkeypatch):
     why = "this kernel has no memory pressure information (PSI)"
     _sample(
         sampler,
-        Service([_guarded("unsupported", reason=why, locked=False)]),
+        Guarded([_guarded("unsupported", reason=why, locked=False)]),
         monkeypatch,
         at=0.0,
     )
@@ -676,21 +742,35 @@ def test_a_guard_that_cannot_watch_says_why(sampler, monkeypatch):
     assert shown["reason"] == why
 
 
-def test_simulation_keeps_the_mode_a_node_was_given():
+def test_a_node_never_asked_has_no_guard_state(sampler):
+    assert sampler.snapshot("never")["memory_guard"] is None
+
+
+def test_simulation_keeps_the_mode_a_node_was_given_and_a_mac_reports_it_too():
     from spark_pulse.mock import docker as mock_docker
+    from spark_pulse.mock import profiles
     from spark_pulse.mock.docker import MockDockerClient, MockDockerService
 
     service = MockDockerService(MockDockerClient())
     service.address = "10.9.9.7"
     try:
-        asked = service.get_node_stats(["memory_guard"], memory_guard_mode="off")
-        assert (asked.memory_guard.mode, asked.memory_guard.state) == ("off", "off")
-        # A later question that names no mode finds the node as it was left.
+        assert service.get_node_stats(["memory_guard"]).memory_guard.mode == "warn"
+        set_to = service.set_memory_guard("off")
+        assert (set_to.mode, set_to.state) == ("off", "off")
         again = service.get_node_stats(["memory_guard"])
-        assert again.memory_guard.mode == "off"
-        service.get_node_stats([], memory_guard_mode="warn")
+        assert (again.memory_guard.mode, again.memory_guard.state) == ("off", "off")
+        service.set_memory_guard("warn")
         assert service.get_node_stats(["memory_guard"]).memory_guard.state == "watching"
-        # Not asked for, not answered.
+        # Not asked for, not answered; a mode the agent has not got is refused.
         assert not service.get_node_stats(["proc_pressure"]).HasField("memory_guard")
+        with pytest.raises(RuntimeError, match="no guard mode"):
+            service.set_memory_guard("stop")
+        # A Mac keeps its mode like any node, and cannot watch.
+        profiles.use("10.9.9.7", profiles.MAC_MINI_M6)
+        service.set_memory_guard("off")
+        fact = service.get_node_stats(["memory_guard"]).memory_guard
+        assert (fact.mode, fact.state) == ("off", "unsupported")
+        assert "not read on this platform" in fact.reason
     finally:
+        profiles.reset()
         mock_docker._GUARD_MODES.pop("10.9.9.7", None)

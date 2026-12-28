@@ -646,10 +646,7 @@ class MockDockerService(DockerService):
     # ── Beyond containers: what the agent answers about its machine ──────
 
     def get_node_stats(
-        self,
-        include: Sequence[str] = (),
-        stall_event_ms: int = 0,
-        memory_guard_mode: str = "",
+        self, include: Sequence[str] = (), stall_event_ms: int = 0
     ) -> Any:
         """This simulated node's live stats, in the protocol's own shape.
 
@@ -663,8 +660,6 @@ class MockDockerService(DockerService):
         # Which machine this is (#174): a Spark unless the node's profile says
         # otherwise. A discrete card reports memory of its own.
         profile = profiles.profile_for(self.address)
-        if memory_guard_mode in ("off", "warn"):
-            _GUARD_MODES[self.address] = memory_guard_mode
         if profile.mac is not None:
             return self._mac_stats(profile, include)
         stats = pb.NodeStats(
@@ -749,14 +744,7 @@ class MockDockerService(DockerService):
         if "fabric" in include:
             self._simulated_fabric(stats, profile)
         if "memory_guard" in include:
-            mode = _GUARD_MODES.get(self.address, "warn")
-            stats.memory_guard.CopyFrom(
-                pb.MemoryGuard(
-                    mode=mode,
-                    state="off" if mode == "off" else "watching",
-                    locked=True,
-                )
-            )
+            stats.memory_guard.CopyFrom(self._guard_fact(profile))
         return stats
 
     def _simulated_fabric(self, stats: Any, profile: Any) -> None:
@@ -834,13 +822,7 @@ class MockDockerService(DockerService):
         if "proc_pressure" in include:
             stats.unavailable.append("pressure: macOS publishes no PSI")
         if "memory_guard" in include:
-            stats.memory_guard.CopyFrom(
-                pb.MemoryGuard(
-                    mode="off",
-                    state="unsupported",
-                    reason="memory pressure is not read on this platform",
-                )
-            )
+            stats.memory_guard.CopyFrom(self._guard_fact(profile))
         return stats
 
     def _simulated_stalls(self, stats: Any, profile: Any) -> None:
@@ -1139,6 +1121,32 @@ class MockDockerService(DockerService):
         )
         event.detail["reason"] = reason
         return event
+
+    def _guard_fact(self, profile: Any) -> Any:
+        """What this node's guard says, as the real agent says it: a Mac keeps
+        its mode like any node and reports that it cannot watch."""
+        from spark_pulse.agent import agent_pb2 as pb
+
+        mode = _GUARD_MODES.get(self.address, "warn")
+        if profile.mac is not None:
+            return pb.MemoryGuard(
+                mode=mode,
+                state="unsupported",
+                reason="memory pressure is not read on this platform",
+            )
+        return pb.MemoryGuard(
+            mode=mode, state="off" if mode == "off" else "watching", locked=True
+        )
+
+    def set_memory_guard(self, mode: str) -> Any:
+        """Keep the guard's mode on this simulated node, as the agent does,
+        refusing a mode it has not got."""
+        from spark_pulse.mock import profiles
+
+        if mode not in ("off", "warn"):
+            raise RuntimeError(f"this agent has no guard mode called '{mode}'")
+        _GUARD_MODES[self.address] = mode
+        return self._guard_fact(profiles.profile_for(self.address))
 
     def emit_guard_event(self, kind: str = "mem.guard_warn", **detail: str) -> None:
         """What the memory guard of this simulated node says: an event of the

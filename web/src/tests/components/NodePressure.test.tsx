@@ -167,7 +167,7 @@ describe("NodePressure", () => {
 
   it("says what the node's memory guard is doing, and stays quiet while it starts", () => {
     const guard = (over: Partial<NonNullable<NodeSignalsWindow["memory_guard"]>>) =>
-      win({ memory_guard: { mode: "warn", state: "watching", reason: null, locked: true, ...over } });
+      win({ memory_guard: { mode: "warn", state: "watching", reason: null, locked: true, age_seconds: 2, last_known: false, ...over } });
     const { rerender } = render(<NodePressure window={guard({})} />);
     expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("Memory guard: watching this node.");
     rerender(<NodePressure window={guard({ locked: false })} />);
@@ -183,7 +183,16 @@ describe("NodePressure", () => {
     expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("The node's agent did not answer.");
     rerender(<NodePressure window={guard({ state: "starting" })} />);
     expect(screen.queryByTestId("node-memory-guard")).toBeNull();
-    // An agent with no guard says nothing: unknown is not "off".
+    rerender(<NodePressure window={guard({ state: "agent_old", mode: null })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("too old to have it");
+    rerender(<NodePressure window={guard({ state: "stalled", reason: "the guard's thread has not run for 12 s" })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("stopped running: the guard's thread has not run for 12 s");
+    // A node that cannot be asked shows its last word and its age, never a bare state.
+    rerender(<NodePressure window={guard({ last_known: true, age_seconds: 600 })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("Last known 10 min ago");
+    rerender(<NodePressure window={guard({ state: "warning", last_known: true, age_seconds: 30 })} />);
+    expect(screen.getByTestId("node-memory-guard").className).not.toContain("text-warn");
+    // A node not asked yet says nothing.
     rerender(<NodePressure window={win()} />);
     expect(screen.queryByTestId("node-memory-guard")).toBeNull();
   });

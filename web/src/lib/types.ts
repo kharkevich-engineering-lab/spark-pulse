@@ -277,6 +277,20 @@ export interface NodeSignalSample {
 }
 
 /** A node's memory-pressure window, in the engine metrics' triple shape. */
+/** What a node's memory guard said, and how long ago. */
+export interface MemoryGuardState {
+  /** `null` from an agent too old to have a guard. */
+  mode: "off" | "warn" | "stop" | null;
+  state: "starting" | "watching" | "warning" | "off" | "stalled" | "unsupported" | "agent_old";
+  reason: string | null;
+  /** Whether the guard's own memory is locked so it still runs when memory is gone. */
+  locked: boolean;
+  /** Seconds since the node said it. */
+  age_seconds: number;
+  /** The node cannot be asked now: this is the last thing it said. */
+  last_known: boolean;
+}
+
 export interface NodeSignalsWindow {
   node_id: string;
   available: boolean;
@@ -297,14 +311,8 @@ export interface NodeSignalsWindow {
     /** Set when the probe is attached but struggling. */
     degraded?: string | null;
   };
-  /** The node's memory guard; absent from an agent that has none (unknown, not off). */
-  memory_guard?: {
-    mode: "off" | "warn" | "stop";
-    state: "starting" | "watching" | "warning" | "off" | "unsupported";
-    reason: string | null;
-    /** Whether the guard's own memory is locked so it still runs when memory is gone. */
-    locked: boolean;
-  } | null;
+  /** The node's memory guard; `null` for a node not asked yet. */
+  memory_guard?: MemoryGuardState | null;
   series: NodeSignalSample[];
 }
 
@@ -519,6 +527,8 @@ export interface NodeStats {
   mac_pressure?: MacPressure | null;
   /** A Mac only: it reports no temperature. */
   thermal_state?: ThermalState | null;
+  /** What the node's memory guard last said; `null` for a node not asked yet. */
+  memory_guard?: MemoryGuardState | null;
 }
 
 export type ThermalState = "nominal" | "fair" | "serious" | "critical";
