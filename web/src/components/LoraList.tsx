@@ -1,0 +1,48 @@
+/** The LoRAs a recipe names (#691), as a request needs them.
+ *
+ * One row each: the path a request's `lora` field names, the phrase the
+ * prompt has to carry, and the strength its authors made it for. The same
+ * section on the recipe, before a run, and on the run, where the paths exist.
+ * Nothing is drawn for a recipe or a run without any.
+ */
+
+import { useI18n } from "@/lib/i18n";
+import type { RecipeLora } from "@/lib/types";
+import { InfoTip, Section, Table, Td, Th, THead, Tr } from "@/ui";
+
+export default function LoraList({ loras, "data-testid": testId }: { loras?: RecipeLora[]; "data-testid"?: string }) {
+  const { t } = useI18n();
+  if (!loras?.length) return null;
+  return (
+    <Section
+      flush
+      title={t("loras.title")}
+      meta={
+        <span className="inline-flex items-center gap-1">
+          {loras.length}
+          <InfoTip label={t("loras.about")}>{t("loras.how")}</InfoTip>
+        </span>
+      }
+      data-testid={testId}
+    >
+      <Table>
+        <THead>
+          <Th>{t("loras.path")}</Th>
+          <Th>{t("loras.trigger")}</Th>
+          <Th numeric>{t("loras.scale")}</Th>
+        </THead>
+        <tbody>
+          {loras.map((lora) => (
+            <Tr key={lora.name}>
+              <Td mono className="whitespace-nowrap" title={`${lora.repo}/${lora.file}`}>
+                {lora.path}
+              </Td>
+              <Td muted={!lora.trigger}>{lora.trigger || t("loras.noTrigger")}</Td>
+              <Td numeric>{lora.scale}</Td>
+            </Tr>
+          ))}
+        </tbody>
+      </Table>
+    </Section>
+  );
+}

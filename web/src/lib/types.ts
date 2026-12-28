@@ -4,6 +4,17 @@ export interface RecipeDownloadPart {
   bytes: number | null;
 }
 
+/** One LoRA a recipe names (#691): `path` is what a request's `lora` field
+ *  says, `trigger` what its prompt has to carry. */
+export interface RecipeLora {
+  name: string;
+  repo: string;
+  file: string;
+  trigger: string;
+  scale: number;
+  path: string;
+}
+
 export interface RecipeSummary {
   id: string;
   name: string;
@@ -85,6 +96,8 @@ export interface RecipeEngineSpec {
 }
 
 export interface RecipeDetail extends RecipeSummary {
+  /** The LoRAs a run of it can apply; absent for a recipe that names none. */
+  loras?: RecipeLora[];
   command: string;
   env: Record<string, string>;
   build_args: string[];
@@ -146,6 +159,8 @@ export interface Deployment {
   id: string;
   recipe_id: string;
   name: string;
+  /** The recipe's LoRAs, made ready in the run's containers; absent for none. */
+  loras?: RecipeLora[];
   /** The model name the API answers to, where the engine checks it (vLLM's
    *  `--served-model-name`); empty for one that ignores it (llama.cpp). */
   served_model?: string;
@@ -1490,6 +1505,8 @@ export interface DeployPlan {
   readiness_url: string;
   metrics_path: string | null;
   mods: string[];
+  /** The recipe's LoRAs the run will have ready; empty for none. */
+  loras: RecipeLora[];
   params: Record<string, unknown>;
   extra_args: string[];
   launch_command: string;

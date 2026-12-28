@@ -23,6 +23,7 @@ import { useQuery } from "@/hooks/useQuery";
 import { useRecipeDeploy } from "@/hooks/useRecipeDeploy";
 import { AlertModal, Button, ConfirmModal, DetailHeader, Section, Skeleton } from "@/ui";
 import type { AlertTone } from "@/ui";
+import LoraList from "@/components/LoraList";
 import DeployOptions, { deployParams, requestAutomatic, requestNodes, type DeployOptionsValue } from "@/components/DeployOptions";
 import ReadError from "@/components/ReadError";
 import RecipeFacts from "@/components/RecipeFacts";
@@ -219,9 +220,13 @@ function Recipe({ id }: { id: string }) {
                 : undefined
           }
         >
-          <Section title={t("recipes.details")}>
-            <RecipeFacts recipe={recipe} />
-          </Section>
+          {/* One cell of the form's grid, or the second section would start under Deploy. */}
+          <div className="min-w-0 space-y-4">
+            <Section title={t("recipes.details")}>
+              <RecipeFacts recipe={recipe} />
+            </Section>
+            <LoraList loras={recipe.loras} data-testid="recipe-loras" />
+          </div>
         </DeployOptions>
       </div>
 

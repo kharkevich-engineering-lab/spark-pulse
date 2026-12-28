@@ -78,6 +78,14 @@ def test_the_plan_is_of_a_job_and_not_of_a_container(mac):
     assert plan.container.env["K"] == "v"
 
 
+def test_a_recipes_loras_are_not_promised_on_a_mac(mac, monkeypatch):
+    lora = {"name": "ink", "repo": "org/ink", "file": "ink.safetensors"}
+    monkeypatch.setitem(RECIPE, "loras", [{**lora, "path": "/loras/ink"}])
+    plan = _plan()
+    assert plan.loras == []
+    assert "this recipe's LoRAs are not available on a Mac" in plan.warnings
+
+
 def test_a_start_fetches_the_engine_and_runs_it(mac):
     plan = _plan()
     record = lifecycle.start(plan, wait=True)

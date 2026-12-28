@@ -89,6 +89,15 @@
     "github": "GitHub",
     "pypi": "PyPI"
   },
+  "loras": {
+    "title": "LoRAs",
+    "about": "About LoRAs",
+    "how": "A request can use one of these. Put its path, a name and a scale in the request's lora field, and the trigger in the prompt.",
+    "path": "Path",
+    "trigger": "Trigger",
+    "scale": "Scale",
+    "noTrigger": "none"
+  },
   "agentLayer": {
     "down": "The agent layer is down: {error}",
     "downNoReason": "The agent layer is down.",

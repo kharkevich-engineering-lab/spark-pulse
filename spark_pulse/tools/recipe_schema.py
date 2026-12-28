@@ -316,6 +316,32 @@ class RecipeDownload(BaseModel):
     patterns: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list)
 
 
+#: A LoRA's name: what a request says and the last part of its path in the
+#: container, so nothing a path could be bent with.
+LORA_NAME_PATTERN = r"^[a-z0-9][a-z0-9_.-]*$"
+#: The file of its repository, as the repository names it: a relative path
+#: whose every part starts with a letter, a digit or ``_``, so it cannot be
+#: absolute and cannot climb.
+LORA_FILE_PATTERN = r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"
+#: Where a run's LoRAs are found inside its container: ``<dir>/<name>``.
+LORA_DIR = "/loras"
+
+
+class RecipeLora(BaseModel):
+    """One LoRA a run of the recipe can apply to a request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=LORA_NAME_PATTERN)
+    #: The repository id, ``owner/name``, and the file of it that is the LoRA.
+    repo: str = Field(pattern=REPO_ID_PATTERN)
+    file: str = Field(pattern=LORA_FILE_PATTERN)
+    #: What a prompt has to say for the LoRA to act; empty when it needs none.
+    trigger: str = ""
+    #: The strength its authors made it for.
+    scale: float = Field(default=1.0, gt=0)
+
+
 class RecipeV2(BaseModel):
     """The structured, multi-engine recipe format."""
 
@@ -341,6 +367,9 @@ class RecipeV2(BaseModel):
     #: control plane downloads them with the model, and the engine finds them
     #: in the Hugging Face cache. Engine-neutral, so it sits at the top level.
     downloads: list[RecipeDownload] = Field(default_factory=list)
+    #: The LoRAs a run can apply, one per request. Each is downloaded with the
+    #: model and made ready in the run's container at ``LORA_DIR/<name>``.
+    loras: list[RecipeLora] = Field(default_factory=list)
     #: The files of ``model`` a run still reads once it has started, as globs
     #: (a download's ``allow_patterns``). Every other file of the model is
     #: DELETED from the run's nodes and the control node after the run has
@@ -381,6 +410,17 @@ class RecipeV2(BaseModel):
                 if variant.strip() and not data.get("variant"):
                     data["variant"] = variant.strip()
         return data
+
+    @model_validator(mode="after")
+    def _check_lora_names(self) -> RecipeV2:
+        names = [lora.name for lora in self.loras]
+        twice = sorted({n for n in names if names.count(n) > 1})
+        if twice:
+            raise ValueError(
+                f"loras: {', '.join(twice)} is named more than once, and a "
+                "request picks a LoRA by its name"
+            )
+        return self
 
     @model_validator(mode="after")
     def _check_command_pins_engine(self) -> RecipeV2:

@@ -779,6 +779,50 @@ class TestStart:
         assert any(native.SCRIPT_PATH in cmd for cmd in execs)
         assert any("/proc/1/fd/1" in cmd for cmd in execs)
 
+    def test_a_recipes_loras_are_made_ready_before_the_engine_and_kept_on_the_run(
+        self, native, docker, monkeypatch
+    ):
+        """#691: the plan carries the list, every rank's container has each
+        LoRA made ready after the mods and before the script, and the record
+        keeps what a request can name."""
+        lora = {
+            "name": "retroanime",
+            "repo": "krea/Krea-2-LoRA-retroanime",
+            "file": "retroanime.safetensors",
+            "trigger": "Purple retro anime style",
+            "scale": 1.0,
+            "path": "/loras/retroanime",
+        }
+        recipe = {
+            **V1_RECIPE,
+            "id": "with-loras",
+            "loras": [lora],
+            "downloads": [{"repo": lora["repo"], "patterns": [lora["file"]]}],
+        }
+        monkeypatch.setitem(RECIPES, "with-loras", recipe)
+        monkeypatch.setitem(
+            globals(),
+            "CATALOGUE",
+            [*CATALOGUE, {"id": lora["repo"], "source": "hf", "path": "/models/lora"}],
+        )
+
+        plan = native.plan("with-loras")
+        assert plan.loras == [lora]
+        record = native.start(plan, docker=docker, wait=True)
+        assert record["loras"] == [lora]
+
+        execs = docker.client.containers.get(plan.container.name).executed_commands
+        made = next(i for i, cmd in enumerate(execs) if "lora-adapters.py" in cmd)
+        started = next(i for i, cmd in enumerate(execs) if native.SCRIPT_PATH in cmd)
+        assert made < started
+        assert (
+            "retroanime=krea/Krea-2-LoRA-retroanime:retroanime.safetensors"
+            in execs[made]
+        )
+
+        # A run asked to serve another model keeps none: they were not made for it.
+        assert native.plan("qwen3-8b").loras == []
+
     def test_the_record_is_persisted(self, native, docker, records):
         plan = native.plan("qwen3-8b")
         native.start(plan, docker=docker, wait=True)

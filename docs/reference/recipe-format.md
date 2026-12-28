@@ -119,6 +119,12 @@ Required: `recipe_version`, `name`, `model`. Unknown top-level keys are kept, an
 | `downloads` | list of objects |  |  | Other Hugging Face repositories a run needs on its nodes beside `model`. |
 | `downloads[].repo` | string | yes |  | The repository id, as owner/name. |
 | `downloads[].patterns` | list of strings |  |  | Which files of the repository to download, as globs (the same as a download's `allow_patterns`). |
+| `loras` | list of objects |  |  | The LoRAs a run of this recipe can apply, one per request. |
+| `loras[].name` | string | yes |  | What a request calls the LoRA, and the last part of its path in the container. |
+| `loras[].repo` | string | yes |  | The repository id, as owner/name. |
+| `loras[].file` | string | yes |  | The file of the repository that is the LoRA, as a relative path. |
+| `loras[].trigger` | string |  |  | What a prompt has to say for the LoRA to act. Empty or absent when it needs nothing. |
+| `loras[].scale` | number |  |  | The strength its authors made it for. 1.0 when absent. |
 | `keep_after_start` | list of strings |  |  | DESTRUCTIVE. The files of `model` a run still reads once it has started, as globs (the same as a download's `allow_patterns`). |
 | `command` | string |  |  | Escape hatch: a full command template. Pins the recipe to one engine, so `engine` is required alongside it. |
 <!-- /generated:recipe-v2-fields -->
@@ -195,6 +201,30 @@ engines:
 `downloads` lists other Hugging Face repositories a run reads beside `model`: a draft model, an embedding model, a tokenizer. A deploy that finds one missing offers the download and waits for all of it, and engines find them in the Hugging Face cache like the model. `patterns` are globs like a download's `allow_patterns`; leave it out for the whole repository.
 
 `keep_after_start` is destructive and does nothing unless `models.narrow_after_start` is on ([Configuration](configuration.md#models)). The files of `model` that match none of its globs are deleted from the run's nodes and the control node after a run of this recipe has been ready once. It suits an engine that reads the large files only at a node's first start. If the engine needs the deleted files again, the whole model downloads again. It applies to `model` only, never to `downloads`, and an empty list is refused. Leave the key out to keep every file.
+
+### `loras`
+
+`loras` lists the LoRAs a run can apply, one per request:
+
+```yaml
+loras:
+  - name: retroanime
+    repo: krea/Krea-2-LoRA-retroanime
+    file: retroanime.safetensors
+    trigger: Purple retro anime style
+    scale: 1.0
+```
+
+Each is said once. The control plane downloads `file` of `repo` with the model, as it does a repository `downloads` names, and copies it to the run's nodes. Before the engine starts, every rank's container gets `/loras/<name>`: a link to the file in the Hugging Face cache and an `adapter_config.json` read from the file's own header, which is the directory vLLM and vLLM-Omni take a LoRA as. Nothing is written into the cache, and no mod is involved. A LoRA whose file is missing, or is not a LoRA, fails the start and says which. A run on a Mac has no container, so it gets no LoRAs, and the Preview says so.
+
+The recipe's page and the run's **Overview** list them, and the Preview names them before you deploy: the path a request names, the trigger its prompt has to carry, and the scale. A recipe and a run carry the same list over the API (`loras`, each with its `path`), so a client can offer them. A request to vLLM-Omni then looks like this:
+
+```json
+{"model": "krea/Krea-2-Turbo", "prompt": "A deer in a forest. Purple retro anime style",
+ "lora": {"name": "retroanime", "path": "/loras/retroanime", "scale": 1.0}}
+```
+
+A name is unique in the list, since a request picks by it. `file` is a path inside the repository and cannot climb out of it. A run asked to serve another model than the recipe's gets none of them. Whether the engine can apply a LoRA to this model is the engine's: spark-pulse makes the files ready and does not check that.
 
 ### Environment
 

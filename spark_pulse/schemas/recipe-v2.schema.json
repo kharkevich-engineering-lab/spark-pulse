@@ -181,6 +181,41 @@
         "additionalProperties": false
       }
     },
+    "loras": {
+      "type": "array",
+      "description": "The LoRAs a run of this recipe can apply, one per request. The control plane downloads each `file` with the model and makes it ready in the run's container at `/loras/<name>`, the `path` a request then names; the recipe and the run list them with their `trigger`. A name is unique in the list.",
+      "items": {
+        "type": "object",
+        "required": ["name", "repo", "file"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "What a request calls the LoRA, and the last part of its path in the container.",
+            "pattern": "^[a-z0-9][a-z0-9_.-]*$"
+          },
+          "repo": {
+            "type": "string",
+            "description": "The repository id, as owner/name.",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$"
+          },
+          "file": {
+            "type": "string",
+            "description": "The file of the repository that is the LoRA, as a relative path.",
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"
+          },
+          "trigger": {
+            "type": "string",
+            "description": "What a prompt has to say for the LoRA to act. Empty or absent when it needs nothing."
+          },
+          "scale": {
+            "type": "number",
+            "description": "The strength its authors made it for. 1.0 when absent.",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
+      }
+    },
     "keep_after_start": {
       "type": "array",
       "description": "DESTRUCTIVE. The files of `model` a run still reads once it has started, as globs (the same as a download's `allow_patterns`). Every file of the model that matches none of these patterns is DELETED from the run's nodes and from the control node after a run of this recipe has become ready once. For an engine that reads the model's large files only at a node's first start. If the engine ever needs the deleted files again, the whole model has to be downloaded again. Applies to `model` only, never to `downloads`.",
