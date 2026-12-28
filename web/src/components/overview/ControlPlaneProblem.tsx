@@ -3,6 +3,7 @@ import { AlertTriangle } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { fetchControlPlaneHealth, type ControlPlaneProblem as Problem } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import ReadError from "@/components/ReadError";
 
 /** How often the page asks again, so the line goes when the cause does. */
 const REFRESH_MS = 30000;
@@ -20,17 +21,18 @@ function describe(problem: Problem, t: ReturnType<typeof useI18n>["t"]): string 
 }
 
 /** One line, only when the control plane itself is failing: the first problem,
- *  and how many more. A healthy control plane, or one that cannot be asked,
- *  draws nothing; the page's own read errors say the second. */
+ *  and how many more. A healthy control plane draws nothing; one whose health
+ *  cannot be read says that, because silence here reads as healthy. */
 export default function ControlPlaneProblem() {
   const { t, plural } = useI18n();
-  const { data, refetch } = useQuery(fetchControlPlaneHealth);
+  const { data, error, refetch } = useQuery(fetchControlPlaneHealth);
 
   useEffect(() => {
     const timer = setInterval(() => void refetch(), REFRESH_MS);
     return () => clearInterval(timer);
   }, [refetch]);
 
+  if (error) return <ReadError what={t("readErrors.controlPlane")} error={error} onRetry={refetch} />;
   const problems = data?.problems ?? [];
   if (problems.length === 0) return null;
   const first = describe(problems[0], t);

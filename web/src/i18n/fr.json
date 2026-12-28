@@ -2311,6 +2311,7 @@
     "recipes": "les recettes",
     "runs": "les runs",
     "clockLimit": "la limite d'horloge",
+    "controlPlane": "l'état du plan de contrôle",
     "nodesHeld": "Le déploiement est suspendu tant qu'ils ne sont pas chargés.",
     "retry": "Réessayer"
   },

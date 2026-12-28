@@ -2311,6 +2311,7 @@
     "recipes": "the recipes",
     "runs": "the runs",
     "clockLimit": "the clock limit",
+    "controlPlane": "the control plane's health",
     "nodesHeld": "Deploy is off until they load.",
     "retry": "Retry"
   },

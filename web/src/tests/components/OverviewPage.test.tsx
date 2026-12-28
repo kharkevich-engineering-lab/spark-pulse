@@ -204,6 +204,13 @@ describe("OverviewPage", () => {
     expect(within(activity).queryByText("a log line")).toBeNull();
   });
 
+  it("says so when the control plane's health cannot be read: silence would read as healthy", async () => {
+    vi.mocked(fetchControlPlaneHealth).mockRejectedValue(new Error("boom"));
+    show();
+    expect(await screen.findByText(/Could not read the control plane's health: boom/)).toBeInTheDocument();
+    expect(screen.queryByTestId("control-plane-problem")).not.toBeInTheDocument();
+  });
+
   it("says nothing about the control plane while it is healthy", async () => {
     vi.mocked(fetchControlPlaneHealth).mockResolvedValue({ status: "ok", role: "leader", problems: [] });
     show();
