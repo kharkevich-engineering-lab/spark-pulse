@@ -2362,7 +2362,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn a_warn_is_not_the_verdict_that_is_lost_when_the_ring_is_nearly_full() {
         // The reserve is what makes that so: a clear gives way first.
-        assert!(VERDICT_RESERVE >= 4 && VERDICT_RESERVE < VERDICT_RING);
+        const { assert!(VERDICT_RESERVE >= 4 && VERDICT_RESERVE < VERDICT_RING) };
         let dir = tempfile::tempdir().unwrap();
         let proc = proc_dir(500_000, 40.0);
         let shared = Arc::new(shared_for_test(dir.path(), 8, VERDICT_RING, quick()));
