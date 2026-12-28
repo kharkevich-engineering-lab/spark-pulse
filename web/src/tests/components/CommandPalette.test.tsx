@@ -157,6 +157,7 @@ describe("CommandPalette", () => {
   });
 
   it("says which sources could not be read, and asks again on Retry", async () => {
+    vi.mocked(fetchRecipes).mockClear();
     vi.mocked(fetchRecipes).mockRejectedValueOnce(new Error("recipes down"));
     vi.mocked(fetchDeployments).mockResolvedValue(RUNS);
     vi.mocked(fetchNodes).mockResolvedValue(NODES);
@@ -164,6 +165,11 @@ describe("CommandPalette", () => {
     act(() => openCommandPalette());
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the recipes: recipes down");
     expect(screen.getByText("live run")).toBeInTheDocument();
+    // One read per opening: a second one would take the error away unasked.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(fetchRecipes).toHaveBeenCalledTimes(1);
 
     vi.mocked(fetchRecipes).mockResolvedValue(RECIPES);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));

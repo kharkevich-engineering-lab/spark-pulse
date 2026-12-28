@@ -49,6 +49,7 @@ from sqlalchemy import Float, Index, Integer, String, Text, delete, func, select
 from sqlalchemy.orm import Mapped, mapped_column
 
 from spark_pulse.db import Base, session_scope
+from spark_pulse.logging_setup import resolved, warn_once
 from spark_pulse.tools.events import HOST_KIND_OF_TYPE, DeploymentEvent, EventType
 
 logger = logging.getLogger(__name__)
@@ -187,14 +188,29 @@ def record(event: DeploymentEvent) -> bool:
                 )
             )
     except Exception as exc:
-        logger.debug("could not record event %s: %s", event.event_id, exc)
+        # The run goes on without its history, so say so: once, not per event.
+        warn_once(
+            logger,
+            ("event-log", "write"),
+            "the event history cannot be written (%s: %s); events are still "
+            "sent live but not kept",
+            type(exc).__name__,
+            exc,
+        )
         return False
+    resolved(("event-log", "write"))
 
     try:
         trim(event.resource)
         sweep_if_due()
     except Exception as exc:  # pragma: no cover - defensive
-        logger.debug("could not apply event retention for %s: %s", event.resource, exc)
+        warn_once(
+            logger,
+            ("event-log", "retention", type(exc).__name__),
+            "could not apply event retention for %s: %s",
+            event.resource,
+            exc,
+        )
     return True
 
 

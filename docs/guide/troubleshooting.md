@@ -14,6 +14,25 @@ Where the logs are:
 | An agent on a Mac | `~/Library/Logs/spark-pulse/agent.log` |
 | A run | The run's **Logs** tab. A Mac keeps them in `~/Library/Logs/spark-pulse/runs/`. |
 
+The control plane writes plain lines, `LEVEL logger: message`, and the journal stamps them. The level is `info` unless `SPARK_PULSE_LOG_LEVEL` (or `log_level` in the settings file) says `debug`, `warning` or `error`. A control plane with nothing to report writes only its start-up lines. Its access log leaves out the reads that worked (successful `GET`, `HEAD` and `OPTIONS`) and keeps every request that failed (status 400 and above) and every `POST`, `PUT`, `PATCH` and `DELETE`, so a stop or a delete is still in the journal. Every line, a traceback included, passes a redaction that hides the value of a credential flag (`--api-key X`), a password in a URL (`user:password@`, `:password@`), a value named like a credential (`token=`, `password:`, `api_key=`, `secret=`; `max_tokens` and `tokenizer` are not credentials and are left alone), `Bearer` and `Basic` headers, the shape of a Hugging Face, OpenAI, GitHub or AWS token and of a JWT, and the values a database error carries (the database engine is told not to include them at all). A line is cut at 2000 characters before it is read, so a very long line costs nothing. It is a net for what has a name or a known shape: a secret written into a free sentence with neither is not caught, so nothing is logged on purpose that could hold one. The detailed health answer gives an error as its type and its first line, redacted the same way. A failure that repeats on every pass is logged once and again only after it has cleared and come back. Set `debug` for a short while to see every pass.
+
+The control node's own agent writes into the same log, each line prefixed `[control agent]`, at most 30 lines a minute (a line saying how many were left out follows a busier minute).
+
+## Spark Pulse itself is not working
+
+The Overview shows one line, **Spark Pulse itself is not working properly**, when the control plane finds something wrong with itself. It names the first thing and how many more there are, and it goes away on its own once they clear. The detailed answer is **GET** `/api/health` (the MCP tool `get_control_plane_health`), behind the same sign-in as the rest of the API. `/health` itself stays a bare liveness answer for load balancers and the installer.
+
+| The line says | What it means | What to do |
+|---|---|---|
+| The database does not answer | A read of the state database failed. The answer's `database.error` has the reason. | Check the disk and, for PostgreSQL, the connection. The control plane keeps trying. |
+| The *name* task has stopped running | A background task (the reconciler, a sampler, the updater) has said nothing for three of its periods plus the longest a single step of it may take (a minute for most, three minutes for the reconciler's stop of one run, ten for the updaters): it died or is stuck in a call that never returns. A long pass that keeps finishing steps, such as a slow stop of a run, is not stuck. | Read the log for the last error of that task, then restart the control plane. `loops[].last_error` has it too. |
+| The *name* task keeps failing | Its last pass raised. The loop goes on and tries again. | The log line has the cause, written once. |
+| The agent on this machine keeps stopping | The control node's own agent died three times in a row (a clean exit right after its start counts as a death too). The control plane starts it again after 1, 2, 5, 15, 30 and then 60 seconds. The line goes once the agent has run for a minute and is connected. | Read the `[control agent]` lines just above for why it died. |
+| The agent on this machine is running but not connected | The process is up but has not been on the control plane's stream for two minutes, which covers a normal start and a restart of the control plane. The agent keeps retrying inside its process, for instance when its certificate is refused. | Read the `[control agent]` lines for why it cannot connect. |
+| The agent on this machine is not running | It has been down for more than 30 seconds. | The same lines. A control plane whose agent never starts does not finish starting. |
+
+A replica that is not the leader runs none of the tasks and reports none.
+
 ## A run does not start
 
 Read the **pre-flight** first. A deploy runs it, and a `blocked` verdict (`Pre-flight blocked this deploy`) refuses the start with the reason and what to do about each line. Its verdicts are `blocked`, `slow` and `ready`. The usual causes:
@@ -32,7 +51,9 @@ Read the **pre-flight** first. A deploy runs it, and a `blocked` verdict (`Pre-f
 
 **`Operation not permitted` in a Mac engine's log.** The Mac's sandbox refused a path. The run's error lists what an engine may touch. See [Macs](macs.md).
 
-**The engine's own error is far above the end of the log.** The run's error keeps the exception lines above the last 20 log lines under `Root cause:`. Read that first.
+**The engine's own error is far above the end of the log.** The run's error keeps the exception lines above the last 20 log lines under `Root cause:`. Read that first. The last exception above them is always kept, a missing module included. An earlier import failure such as `No module named 'torchcodec'` is left out: engines print those while they probe for optional packages and carry on.
+
+**`CUDA_ERROR_OUT_OF_MEMORY` in `cuDevicePrimaryCtxRetain`, before anything loads, with memory free.** The run's error says the GPU driver could not get memory for its context, with the engine's own line beneath. When the node has free memory, small pieces are the likely cause: a node that has run builds and other runs for a while can have 17 GB free and nothing larger than one 1 MiB block in the zone the driver allocates from (`/proc/buddyinfo`, zone `Normal`). The pre-flight's **Memory shape** line says so before the start. Stop what runs on the node, then drop the cache and compact memory (the command is under [the shape of free memory](monitoring.md#the-shape-of-free-memory)); if the blocks do not come back, reboot the node or run on another one. Automatic placement prefers a node without this problem.
 
 ## Out of memory
 

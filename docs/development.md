@@ -90,6 +90,7 @@ cd web && npx playwright install chromium         # first run only
 ./scripts/run-e2e-tests.sh --file tests/e2e/jobs.spec.ts --headed
 ./scripts/run-e2e-tests.sh --project mobile --port 8161
 ./scripts/run-e2e-tests.sh --profile spark-with-helper --file tests/e2e/helper-present.spec.ts
+./scripts/run-e2e-tests.sh --file tests/e2e/jobs.spec.ts --repeat 30   # a test that fails now and then
 ./scripts/run-e2e-tests.sh --fleet mixed-mac
 ./scripts/run-e2e-tests.sh --control-only          # SPARK_PULSE_CONTROL_AGENT=off
 ./scripts/run-e2e-tests.sh --help
@@ -99,6 +100,7 @@ cd web && npx playwright install chromium         # first run only
 - Two projects run every spec: `chromium` at 1280×900 and `mobile` at 390×844.
 - The backend log goes to `/tmp/spark-pulse-e2e-backend.log`.
 - `npm run test:e2e` in `web/` runs the suite against a backend you already started (`E2E_BASE_URL`, default `http://127.0.0.1:8100`).
+- A test is never retried: it passes or fails, and one that fails now and then has a cause. `--repeat N` runs every test N times, and a failed one keeps its trace (`web/test-results/`).
 - Specs run in any order. A spec that changes state cleans up after itself over the REST API.
 
 ## Documentation site

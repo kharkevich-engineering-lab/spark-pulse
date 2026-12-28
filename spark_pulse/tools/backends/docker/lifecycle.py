@@ -69,6 +69,7 @@ from typing import Any, Callable, Iterator
 from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason, agent_too_old
 from spark_pulse import tools
 from spark_pulse.config import config
+from spark_pulse.logging_setup import resolved, warn_once
 from spark_pulse.tools import run_state
 from spark_pulse.tools.backends.docker import (
     compaction,
@@ -238,6 +239,40 @@ _EXCEPTION_LINE = re.compile(
     r"^\s*(?:\([\w ]+pid=\d+\)\s*)?(?:ERROR\b.*?\]\s*)?"
     r"(?:[A-Za-z_][\w]*\.)*[A-Za-z_]\w*(?:Error|Exception|Exit)\b:?.*\S"
 )
+
+#: An import that failed. Engines print these while they probe for optional
+#: packages and carry on, so an earlier one is not a cause. The last exception
+#: above the tail is kept whatever its kind: it may be the one that ended the
+#: engine.
+_IMPORT_FAILURE = re.compile(
+    r"^\s*(?:\([\w ]+pid=\d+\)\s*)?(?:ERROR\b.*?\]\s*)?"
+    r"(?:[A-Za-z_]\w*\.)*(?:ModuleNotFoundError|ImportError)\b"
+)
+
+#: What the GPU driver says when it cannot build a context: the engine dies in
+#: ``cuDevicePrimaryCtxRetain``. Both strings must be in one exception, that is
+#: on one line or within :data:`_CONTEXT_OOM_WINDOW` lines of each other.
+_CONTEXT_OOM_CALL = "cuDevicePrimaryCtxRetain"
+_CONTEXT_OOM_CODE = "CUDA_ERROR_OUT_OF_MEMORY"
+_CONTEXT_OOM_WINDOW = 3
+
+CONTEXT_OOM_CAUSE = (
+    "the GPU driver could not get memory for its context "
+    "(CUDA_ERROR_OUT_OF_MEMORY from cuDevicePrimaryCtxRetain). When the node "
+    "has free memory, it is most likely in pieces too small for the driver; "
+    "check the pre-flight's Memory shape line, stop what else runs on the node "
+    "and compact memory, or reboot it, or run elsewhere"
+)
+
+
+def _named_cause(log: str) -> str:
+    """A cause this module can name from the log, or ``""``."""
+    lines = log.splitlines()
+    calls = [i for i, line in enumerate(lines) if _CONTEXT_OOM_CALL in line]
+    codes = [i for i, line in enumerate(lines) if _CONTEXT_OOM_CODE in line]
+    near = any(abs(i - j) <= _CONTEXT_OOM_WINDOW for i in calls for j in codes)
+    return CONTEXT_OOM_CAUSE if near else ""
+
 
 serve_program = state.serve_program
 serve_patterns = state.serve_patterns
@@ -705,8 +740,16 @@ def _wait_rpc_workers(
             except NotLeader:
                 raise  # a deposed leader stops here; nothing below is its to settle
             except Exception as exc:  # a node that stopped answering
-                logger.debug("could not check rank %s: %s", rank_plan.rank, exc)
+                warn_once(
+                    logger,
+                    ("rank-check", name),
+                    "could not check %s while waiting for it: %s",
+                    name,
+                    exc,
+                )
                 status = {}
+            else:
+                resolved(("rank-check", name))
             if status and not status.get("running"):
                 raise NativeRuntimeError(
                     f"container {name} on {rank_plan.node or 'this machine'} "
@@ -791,23 +834,36 @@ def error_excerpt(log: str) -> str:
     initialization failed. See root cause above``, and "above" — the engine
     core's ``ValueError: Free memory on device …`` — is further back than the
     tail reaches. The last :data:`ROOT_CAUSE_LINES` distinct exception lines
-    from above the tail are put first, under ``Root cause:``; a tail that
+    from above the tail are put first, under ``Root cause:``, an import
+    failure only when no other exception was there (engines print those while
+    they probe, and carry on); a cause this module can name
+    (:data:`CONTEXT_OOM_CAUSE`) leads them. A tail that
     already holds every exception the log does comes back unchanged.
     """
+    named = _named_cause(log)
     lines = log.splitlines()
     if len(lines) <= ERROR_LOG_LINES:
-        return log
+        return f"Root cause:\n{named}\n…\n{log}" if named else log
     head, tail = lines[:-ERROR_LOG_LINES], lines[-ERROR_LOG_LINES:]
     seen = {line.strip() for line in tail}
-    causes: list[str] = []
+    # Newest first, each distinct. The last one above the tail is kept whatever
+    # its kind; of the earlier ones, an import failure that was carried on from
+    # is left out, and the rest fill what is left of ROOT_CAUSE_LINES.
+    found: list[tuple[str, bool]] = []
     for line in reversed(head):
         text = line.strip()
         if text in seen or not _EXCEPTION_LINE.match(line):
             continue
         seen.add(text)
-        causes.insert(0, text)
-        if len(causes) == ROOT_CAUSE_LINES:
+        found.append((text, bool(_IMPORT_FAILURE.match(line))))
+        if len(found) > ROOT_CAUSE_LINES * 4:
             break
+    causes: list[str] = []
+    if found:
+        earlier = [text for text, is_import in found[1:] if not is_import]
+        causes = [*earlier[: ROOT_CAUSE_LINES - 1][::-1], found[0][0]]
+    if named:
+        causes = [named, *causes[-(ROOT_CAUSE_LINES - 1) :]]
     body = "\n".join(tail)
     if not causes:
         return body
@@ -905,8 +961,15 @@ def _wait_ready(
             except NotLeader:
                 raise  # a deposed leader stops here; nothing below is its to settle
             except Exception as exc:  # pragma: no cover - transport specific
-                logger.debug("could not check rank %s: %s", rank_plan.rank, exc)
+                warn_once(
+                    logger,
+                    ("rank-check", name),
+                    "could not check %s while waiting for it: %s",
+                    name,
+                    exc,
+                )
                 continue
+            resolved(("rank-check", name))
             reported = status.get("status")
             if reported == "unknown" or (
                 reported == "created"
@@ -2754,7 +2817,11 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
                     ]
                 )
         except Exception as exc:  # pragma: no cover - best effort
-            logger.debug("could not resume readiness waits: %s", exc)
+            logger.warning(
+                "could not resume the readiness waits of runs that were still "
+                "starting: %s",
+                exc,
+            )
 
     return answer
 

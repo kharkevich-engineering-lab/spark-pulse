@@ -902,6 +902,37 @@ pub(crate) fn buddy_blocks(text: &str) -> Vec<u64> {
     sums
 }
 
+/// One named zone's free blocks per order, one list per NUMA node in the order
+/// they appear. Each node is its own pool: the GPU driver takes from the node's
+/// zone, so a node with nothing large is not helped by another one's blocks.
+pub(crate) fn buddy_zone_nodes(text: &str, zone: &str) -> Vec<Vec<u64>> {
+    let mut nodes: Vec<(String, Vec<u64>)> = Vec::new();
+    for line in text.lines() {
+        let Some((head, rest)) = line.split_once("zone") else {
+            continue;
+        };
+        let mut fields = rest.split_whitespace();
+        if fields.next() != Some(zone) {
+            continue;
+        }
+        let counts: Option<Vec<u64>> = fields.map(|field| field.parse().ok()).collect();
+        let Some(counts) = counts else { continue };
+        let node = head.trim().trim_end_matches(',').to_string();
+        match nodes.iter_mut().find(|(name, _)| *name == node) {
+            Some((_, sums)) => {
+                if sums.len() < counts.len() {
+                    sums.resize(counts.len(), 0);
+                }
+                for (order, count) in counts.into_iter().enumerate() {
+                    sums[order] += count;
+                }
+            }
+            None => nodes.push((node, counts)),
+        }
+    }
+    nodes.into_iter().map(|(_, counts)| counts).collect()
+}
+
 /// The base page size, which order zero means. 4 KiB on a DGX Spark (whose
 /// kernel keeps 14 orders, so its largest block is 32 MiB), 64 KiB on some
 /// arm64 kernels, and the counts mean nothing without it.
@@ -1195,6 +1226,17 @@ mod tests {
                     Node 0, zone   Normal    100     50     25      3\n";
 
         assert_eq!(buddy_blocks(text), vec![101, 50, 27, 3]);
+    }
+
+    #[test]
+    fn a_zone_is_read_on_its_own() {
+        let text = "Node 0, zone      DMA 1 1 1 1\nNode 0, zone   Normal 5 4 3\nNode 1, zone   Normal 1 1 1\n";
+        assert_eq!(
+            buddy_zone_nodes(text, "Normal"),
+            vec![vec![5, 4, 3], vec![1, 1, 1]]
+        );
+        assert_eq!(buddy_zone_nodes(text, "DMA"), vec![vec![1, 1, 1, 1]]);
+        assert!(buddy_zone_nodes(text, "Movable").is_empty());
     }
 
     #[test]

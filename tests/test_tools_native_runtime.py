@@ -4932,6 +4932,91 @@ class TestTheErrorCarriesItsRootCause:
         # The tail itself is still exactly the last twenty lines.
         assert len(lines[lines.index("…") + 1 :]) == docker_lifecycle.ERROR_LOG_LINES
 
+    @staticmethod
+    def _context_oom_log() -> str:
+        early = [
+            "(APIServer pid=1) WARNING 12-01 09:00:01 [utils.py:50] caught: "
+            "ModuleNotFoundError: No module named 'torchcodec'",
+            "ModuleNotFoundError: No module named 'torchcodec'",
+        ]
+        noise = [f"(APIServer pid=1) INFO line {i}" for i in range(50)]
+        core = [
+            "(EngineCore pid=126) Traceback (most recent call last):",
+            "(EngineCore pid=126) RuntimeError: CUDA driver error: "
+            "cuDevicePrimaryCtxRetain failed with CUDA_ERROR_OUT_OF_MEMORY",
+        ]
+        wrapper = ["    with launch_core_engines(", "  File x"] * 10 + [
+            "RuntimeError: Engine core initialization failed. See root cause "
+            "above. Failed core proc(s): {}"
+        ]
+        return "\n".join(early + noise + core + wrapper)
+
+    def test_the_gpu_driver_finding_no_block_is_named_and_leads(self):
+        excerpt = docker_lifecycle.error_excerpt(self._context_oom_log())
+
+        lines = excerpt.splitlines()
+        assert lines[0] == "Root cause:"
+        assert "could not get memory for its context" in lines[1]
+        assert "pieces too small" in lines[1]
+        # What the engine said stays beneath the named cause.
+        assert "cuDevicePrimaryCtxRetain failed" in "\n".join(lines[2:4])
+        # The harmless import message does not stand in for it.
+        assert "torchcodec" not in excerpt
+
+    def test_an_import_failure_that_was_carried_on_from_loses_to_a_real_exception(
+        self,
+    ):
+        log = "\n".join(
+            ["ModuleNotFoundError: No module named 'torchcodec'"]
+            + ["ValueError: Free memory on device is less than desired"]
+            + [f"INFO {i}" for i in range(30)]
+        )
+        excerpt = docker_lifecycle.error_excerpt(log)
+
+        assert excerpt.splitlines()[0] == "Root cause:"
+        assert "ValueError: Free memory" in excerpt
+        assert "torchcodec" not in excerpt
+
+    def test_an_import_failure_is_the_cause_when_nothing_else_is(self):
+        log = "\n".join(
+            ["ModuleNotFoundError: No module named 'torchcodec'"]
+            + [f"INFO {i}" for i in range(30)]
+        )
+        assert "torchcodec" in docker_lifecycle.error_excerpt(log).splitlines()[1]
+
+    def test_the_named_cause_is_given_for_a_short_log_too(self):
+        log = "cuDevicePrimaryCtxRetain: CUDA_ERROR_OUT_OF_MEMORY"
+        assert "could not get memory for its context" in docker_lifecycle.error_excerpt(
+            log
+        )
+
+    def test_two_unrelated_lines_far_apart_name_nothing(self):
+        log = "\n".join(
+            ["note: cuDevicePrimaryCtxRetain is slow on this driver"]
+            + [f"INFO {i}" for i in range(40)]
+            + ["a stray CUDA_ERROR_OUT_OF_MEMORY from another tool"]
+            + ["ValueError: the real one"]
+            + [f"INFO {i}" for i in range(25)]
+        )
+        excerpt = docker_lifecycle.error_excerpt(log)
+        assert "could not get memory" not in excerpt
+        assert "ValueError: the real one" in excerpt
+
+    def test_the_last_exception_is_kept_even_when_it_is_a_missing_module(self):
+        log = "\n".join(
+            [
+                "requests.exceptions.ConnectionError: HTTPSConnectionPool "
+                "(retrying offline)",
+                "Traceback (most recent call last):",
+                "ModuleNotFoundError: No module named 'flashinfer'",
+            ]
+            + [f"INFO {i}" for i in range(30)]
+        )
+        excerpt = docker_lifecycle.error_excerpt(log)
+        assert "No module named 'flashinfer'" in excerpt
+        assert "ConnectionError" in excerpt
+        assert excerpt.index("ConnectionError") < excerpt.index("flashinfer")
+
     def test_a_tail_that_holds_the_exception_comes_back_unchanged(self):
         log = "\n".join(
             [f"INFO {i}" for i in range(30)]

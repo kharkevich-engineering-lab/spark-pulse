@@ -5,6 +5,10 @@ description: What the Nodes pages and a run's page show about memory, the GPU, t
 
 Two things are called monitoring here. One is what the machines are doing, read from each node's agent. The other is what an engine is doing, read from the engine's own metrics.
 
+## Whether Spark Pulse itself is working
+
+`/health` answers `ok` as long as the process is up, which is all a load balancer needs. For more, **GET** `/api/health` (the MCP tool `get_control_plane_health`) says whether the database answers, when each background task last passed and its last error, whether the control node's own agent is running and how often it was restarted, and how the scheduler (the reconciler) is doing. A task that has made no progress for three of its periods plus its longest step counts as stopped; the database is asked with a three-second limit, and while one question is still unanswered the last answer is returned with its age. `status` is `ok` or `degraded`, and `problems` lists what makes it degraded; the Overview shows the first of them as one line and nothing when all is well. See [Troubleshooting](troubleshooting.md#spark-pulse-itself-is-not-working) for what each means.
+
 ## What the machines are doing
 
 The control plane asks every registered node, the machine it runs on included, for its stats through that node's agent. **Nodes** is the table, and a node's name opens its page. [A tour of the UI](tour.md#a-nodes-page) lists what is on a node's page. This page says how to read it.
@@ -70,7 +74,7 @@ Under the clock-limit card, **Measure 2,200 MHz against now** benchmarks a chat 
 
 Free memory has a shape as well as a size. On unified memory, the GPU maps weights with large pages, and a large page needs a physically contiguous block. **Contiguous free** on a node's page is how much of the free memory is in blocks of 2 MiB or more, and the largest block. A card with memory of its own shows nothing there.
 
-The pre-flight's **Memory shape** line warns, and never blocks, when less than half of at least 1 GiB of free memory is in such blocks. The kernel's page cache is not counted as free here, so the figure is usually far below what `free` reports. With no engine on the node, dropping the cache and compacting memory moves it:
+The pre-flight's **Memory shape** line warns, and never blocks, when less than half of at least 1 GiB of free memory is in such blocks. It also reads the kernel's zone `Normal` on its own, where the GPU driver's allocations come from, so large blocks in another zone cannot hide it: when practically none of at least 1 GiB free there is in blocks of 1 MiB or more, it says the engine may not start at all (the driver fails with `CUDA_ERROR_OUT_OF_MEMORY` while building its context, though memory is free). That threshold is not measured beyond two failures, so it warns and does not block. The kernel's page cache is not counted as free here, so the figure is usually far below what `free` reports. With no engine on the node, dropping the cache and compacting memory moves it:
 
 ```bash
 sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory'

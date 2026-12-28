@@ -1904,6 +1904,41 @@ def test_shredded_free_memory_warns_with_the_compaction_line():
     assert report["verdict"] == VERDICT_READY
 
 
+#: Read from a node on which two engine starts failed in cuDevicePrimaryCtxRetain
+#: with CUDA_ERROR_OUT_OF_MEMORY while 21 and 22 GB were available: 17.7 GB free
+#: in zone Normal, one block of 1 MiB and nothing larger. The DMA zone still
+#: held large blocks.
+NO_UNBROKEN = (
+    "Node 0, zone      DMA      0      0      0      0      0      0      0"
+    "      0      0      0     40      0      0      0\n"
+    "Node 0, zone   Normal  76914 110422 122007  85562  48876  23079  11310"
+    "   4580      1      0      0      0      0      0\n"
+)
+
+
+def test_no_unbroken_block_in_zone_normal_says_the_engine_may_not_start():
+    report = run(
+        probes={
+            CONTROL.id: Probe(CONTROL.address, page_size=4096, buddyinfo=NO_UNBROKEN)
+        }
+    )
+    check = check_of(report, preflight.CHECK_MEMORY_SHAPE)
+    assert check["status"] == STATUS_WARN
+    assert check["detail"]["no_unbroken_block"] is True
+    assert "may not start at all" in check["observed"]
+    assert "CUDA_ERROR_OUT_OF_MEMORY" in check["observed"]
+    assert "reboot" in check["remedy"]
+    # The DMA zone's large blocks do not hide it.
+    assert check["detail"]["normal_largest_block_bytes"] == 1024 * 1024
+    # A warning, not a block: no measured threshold backs a refusal.
+    assert report["verdict"] == VERDICT_READY
+
+
+def test_a_healthy_zone_normal_has_no_such_warning():
+    check = check_of(run(), preflight.CHECK_MEMORY_SHAPE)
+    assert not check["detail"].get("no_unbroken_block")
+
+
 def test_a_node_that_cannot_read_buddyinfo_gets_no_shape_line():
     report = run(probes={CONTROL.id: Probe(CONTROL.address, buddyinfo="")})
     assert preflight.CHECK_MEMORY_SHAPE not in {c["id"] for c in report["checks"]}

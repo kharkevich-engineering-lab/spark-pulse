@@ -2452,7 +2452,7 @@ def _check_memory_shape(target: NodeTarget, ctx: _Context) -> list[Check]:
     )
     if reclaimable:
         observed += f"; {_gib(reclaimable)} more is cache the kernel can drop"
-    detail = {
+    detail: dict[str, Any] = {
         "page_size_bytes": int(finding.get("page_size_bytes") or 0),
         "free_bytes": free,
         "contiguous_bytes": contiguous,
@@ -2461,6 +2461,36 @@ def _check_memory_shape(target: NodeTarget, ctx: _Context) -> list[Check]:
         "reclaimable_bytes": reclaimable,
     }
 
+    if finding.reason == "memory_shape.no_unbroken_block":
+        normal_free = int(finding.get("normal_free_bytes") or 0)
+        normal_largest = int(finding.get("normal_largest_block_bytes") or 0)
+        detail.update(
+            no_unbroken_block=True,
+            normal_free_bytes=normal_free,
+            normal_unbroken_percent=float(
+                finding.get("normal_unbroken_percent") or 0.0
+            ),
+            normal_largest_block_bytes=normal_largest,
+        )
+        return [
+            _check(
+                CHECK_MEMORY_SHAPE,
+                title,
+                target,
+                STATUS_WARN,
+                f"{_gib(normal_free)} is free in the zone the GPU driver "
+                f"allocates from on {target.label}, but almost none of it is in "
+                f"blocks of 1 MiB or more (largest {_mib(normal_largest)}). The "
+                "engine may not start at all: the driver can fail to build its "
+                "context (CUDA_ERROR_OUT_OF_MEMORY in cuDevicePrimaryCtxRetain) "
+                "with this much memory free",
+                "Stop what is running on the node, then run "
+                "sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; "
+                "echo 1 > /proc/sys/vm/compact_memory'. If the blocks do not "
+                "come back, reboot the node, or run on another one.",
+                **detail,
+            )
+        ]
     if finding.reason != "memory_shape.fragmented":
         return [
             _check(CHECK_MEMORY_SHAPE, title, target, STATUS_PASS, observed, **detail)
