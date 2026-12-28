@@ -609,8 +609,20 @@ def agent_rendering_from_goldens(monkeypatch):
         if not golden.is_file():
             return None
         if kind == "nmcli" and not reads_regex(version):
+            # The reason in the agent's words (render.rs, nmcli_sudoers), so a
+            # machine with no agent binary runs the same assertions.
+            line = version.strip().lower()
+            why = (
+                "the sudo is sudo-rs"
+                if line.startswith("sudo-rs")
+                else (
+                    "the sudo is older than 1.9.10"
+                    if line.startswith("sudo version")
+                    else "could not tell the sudo version (sudo -V)"
+                )
+            )
             raise agent_render.NotWritable(
-                "the sudo cannot take the nmcli rule (simulated)"
+                f"{why}, so no nmcli sudoers rule is written"
             )
         return re.sub(r"(?m)^spark ", f"{user} ", golden.read_text())
 
