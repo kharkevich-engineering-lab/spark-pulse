@@ -148,6 +148,12 @@ export default function GpuClockLimit({
             {t("gpuClock.effect.not", { mhz: mhz(effect.mhz) })}
           </p>
         )}
+        {data.measuring && (
+          <p className="text-[12.5px] text-warn" role="status" data-testid="gpu-clock-measuring">
+            {t("gpuClock.measuring")}
+          </p>
+        )}
+        {!data.measuring && (
         <div className="flex flex-wrap items-center gap-2">
           <Button
             size="sm"
@@ -176,7 +182,8 @@ export default function GpuClockLimit({
             </Button>
           )}
         </div>
-        {draft !== null && (
+        )}
+        {draft !== null && !data.measuring && (
           <form
             className="flex flex-wrap items-center gap-2"
             onSubmit={(e) => {

@@ -368,6 +368,7 @@ describe("NodeDetailPage", () => {
   it("offers the clock limit to a GB10 and to no other GPU", async () => {
     vi.mocked(fetchGpuClockLimit).mockResolvedValue({
       supported: true,
+      measuring: false,
       reason: "",
       detail: "",
       limit_mhz: 0,

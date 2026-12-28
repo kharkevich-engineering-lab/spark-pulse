@@ -201,6 +201,10 @@ class NodeGone(RuntimeError):
 class TrialChanged(RuntimeError):
     """A node's setting is not what the trial set, so it is not the trial's to change."""
 
+    def __init__(self, node_id: str, message: str) -> None:
+        super().__init__(message)
+        self.node_id = node_id
+
 
 # -- The settings it can try -------------------------------------------------
 
@@ -371,6 +375,20 @@ def list_trials(node_id: str = "") -> list[dict]:
 
 def active_trials() -> list[dict]:
     return [r for r in list_trials() if r.get("status") == RUNNING]
+
+
+#: What a request to change a node's setting is told while a measurement is
+#: running on it (or on another node of its run).
+MEASURING = "a measurement is running on this node: cancel it first"
+
+
+def running_on(node_id: str) -> dict | None:
+    """The running trial that has this node among its run's nodes, if any."""
+    return next(iter(active_trials_on(node_id)), None)
+
+
+def active_trials_on(node_id: str) -> list[dict]:
+    return [r for r in list_trials(node_id) if r.get("status") == RUNNING]
 
 
 def prune() -> int:
@@ -669,7 +687,10 @@ class _NodeSampler:
     def _read(self) -> None:
         for index, node in enumerate(self.nodes):
             try:
-                service = tools.node_service.NodeServices()(node)
+                # A registry record is not a service node: ask by address.
+                service = tools.node_service.NodeServices().for_address(
+                    node.address, ssh_user=getattr(node, "ssh_user", "")
+                )
                 stats = service.get_node_stats(include=("gpus",))
             except Exception as exc:  # noqa: BLE001 - a reading is never a failure
                 logger.debug("trial sample skipped: %s", exc)
@@ -801,6 +822,64 @@ def _node_of(entry: dict) -> Any:
     return node
 
 
+def _owe_again(trial_id: str, entry: dict, applied: int | None) -> None:
+    """A change landed after the trial's ending had already settled this node
+    (another control plane can settle in the moment between the record of a
+    change and the change): owe the node again, then settle it."""
+    with _write_lock, session_scope() as session:
+        row = session.get(TrialRow, trial_id, with_for_update=True)
+        if row is None:
+            return
+        record = dict(row.record)
+        owed = list(record.get("restore_owed") or [])
+        if entry["node_id"] not in owed:
+            owed.append(entry["node_id"])
+        record.update(
+            restore_owed=owed,
+            restored=False,
+            owed_since=record.get("owed_since") or _now(),
+            nodes=[
+                {**n, "applied": applied} if n["node_id"] == entry["node_id"] else n
+                for n in record["nodes"]
+            ],
+        )
+        row.record = record
+        _release(session, record)
+    _settle(trial_id)
+
+
+def _reconcile(
+    trial_id: str, entry: dict, applied: int | None, *, running: bool
+) -> None:
+    """After a change has been made: read the record again. A trial that ended
+    meanwhile (``running``), or a choice taken back (not ``running``: undone),
+    owes the node again, and the node is settled. Called outside the lock."""
+    record = _get(trial_id)
+    if record is None:
+        return
+    gone = (
+        record.get("status") != RUNNING
+        if running
+        else bool(record.get("undone")) or record.get("status") != COMPLETED
+    )
+    if gone:
+        _owe_again(trial_id, entry, applied)
+        if running:
+            raise _Stopped()
+
+
+def _unexpected(setting: Setting, entry: dict, current: int, value: int) -> None:
+    """A node holding neither what it held nor what the trial set was changed on
+    the node itself, during the trial: it is not the trial's to change."""
+    if current not in (entry["original"], value):
+        name = entry.get("name") or entry["node_id"]
+        raise TrialChanged(
+            entry["node_id"],
+            f"{name} was changed on the node itself during the measurement "
+            f"(it holds {setting.describe(current)}), so it was left alone",
+        )
+
+
 def _set_everywhere(record: dict, value: int) -> None:
     """Give every node of the run ``value``, one at a time. A failure stops it
     at that node; what was changed is recorded and is put back by the caller."""
@@ -811,10 +890,12 @@ def _set_everywhere(record: dict, value: int) -> None:
             # Cancelled between the last check and here: nothing may change after
             # the cancel has put things back.
             _check(record["id"])
+            _unexpected(setting, entry, setting.read(node), value)
             # Recorded before the change: if it half-lands, a restore reads the
             # node and decides, instead of trusting that nothing happened.
             _update_node(record["id"], entry["node_id"], applied=value)
             setting.apply(node, value)
+        _reconcile(record["id"], entry, value, running=True)
 
 
 def _owed_too_long(record: dict) -> bool:
@@ -970,7 +1051,13 @@ def forget_owed(node_id: str) -> int:
 
 
 def _end(
-    trial_id: str, status: str, message: str, *, restore: bool, **extra: Any
+    trial_id: str,
+    status: str,
+    message: str,
+    *,
+    restore: bool,
+    leave: str = "",
+    **extra: Any,
 ) -> None:
     """End the trial and, when asked, owe every changed node its setting back.
 
@@ -985,7 +1072,11 @@ def _end(
             return
         record = dict(row.record)
         owed = (
-            [n["node_id"] for n in record["nodes"] if n.get("applied") is not None]
+            [
+                n["node_id"]
+                for n in record["nodes"]
+                if n.get("applied") is not None and n["node_id"] != leave
+            ]
             if restore
             else []
         )
@@ -1083,6 +1174,10 @@ def _run_legs(trial_id: str) -> None:
         _end(trial_id, COMPLETED, "", restore=False, verdict=verdict)
     except _Stopped:
         _end(trial_id, CANCELLED, "cancelled", restore=True)
+    except TrialChanged as exc:
+        # Somebody changed that node on the node itself: it is theirs now.
+        logger.warning("trial %s ended: %s", trial_id, exc)
+        _end(trial_id, ERROR, str(exc), restore=True, leave=exc.node_id)
     except Exception as exc:  # noqa: BLE001 - whatever it was, the setting goes back
         logger.warning("trial %s failed: %s", trial_id, exc)
         _end(trial_id, ERROR, str(exc), restore=True)
@@ -1093,14 +1188,21 @@ def _restore_to_original(record: dict) -> None:
     setting = SETTINGS[record["setting"]]
     for entry in record["nodes"]:
         node = _node_of(entry)
+        changed = False
         with _apply_lock:
             _check(record["id"])
             current = setting.read(node)
+            _unexpected(setting, entry, current, int(record["value"]))
             if current != entry["original"]:
-                _update_node(
-                    record["id"], entry["node_id"], applied=int(entry["original"])
-                )
+                # The record keeps what the trial set (the tried value) until
+                # the node is back: a node that holds it is the trial's to put
+                # back, whoever ends the trial in the meantime. This only makes
+                # the refusal of a record that has ended.
+                _update_node(record["id"], entry["node_id"])
                 setting.apply(node, int(entry["original"]))
+                changed = True
+        if changed:
+            _reconcile(record["id"], entry, int(record["value"]), running=True)
 
 
 # -- The entry points ----------------------------------------------------------
@@ -1139,6 +1241,8 @@ def estimate_minutes(run: dict) -> int:
 def _nodes_of_run(run: dict) -> list[Any]:
     """The registry's nodes a run uses, in the run's order; ``[]`` if one is unknown."""
     found = []
+    # registry-all: a run's own addresses are looked up by name; a row that is
+    # not admitted is no node of a run that is serving, and is simply not found
     by_address = {n.address: n for n in tools.node_registry.list_nodes()}
     for address in run.get("nodes") or []:
         node = by_address.get(address)
@@ -1362,6 +1466,7 @@ def apply_anyway(trial_id: str) -> dict | None:
                     applied=int(record["value"]),
                 )
                 setting.apply(node, int(record["value"]))
+            _reconcile(trial_id, entry, int(record["value"]), running=False)
     except Exception as exc:  # noqa: BLE001 - what was changed goes back
         changed = [
             n["node_id"]

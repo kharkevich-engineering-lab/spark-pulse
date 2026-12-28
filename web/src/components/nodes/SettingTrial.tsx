@@ -66,7 +66,8 @@ export default function SettingTrial({
   // The setting the trial changed: the card above reads it again once it ends.
   const status = trial?.status;
   useEffect(() => {
-    if (status && status !== "running") onChanged?.();
+    // Starting or ending: the card above reads the limit and whether it may be changed.
+    if (status) onChanged?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status]);
 

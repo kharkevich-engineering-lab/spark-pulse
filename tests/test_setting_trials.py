@@ -186,10 +186,15 @@ class World:
                 delete_benchmark=lambda i: self.deleted.append(i) or True,
             ),
             node_stats=SimpleNamespace(for_node=self._names),
-            node_service=SimpleNamespace(NodeServices=lambda: self._service),
+            node_service=SimpleNamespace(
+                NodeServices=lambda: SimpleNamespace(
+                    for_address=lambda address, ssh_user="": self._service(
+                        by_address[address]
+                    )
+                )
+            ),
             engine_metrics=SimpleNamespace(snapshot=self._metrics),
         )
-        del by_address
 
     def _metrics(self, deployment_id):
         busy = self.legs_run in self.busy_legs
@@ -891,3 +896,112 @@ def test_a_benchmark_made_as_the_trial_is_cancelled_is_ended(world):
     assert world.deleted == ["b0"] or world.deleted[:1] == ["b0"]
     assert trials.get_trial(record["id"])["status"] == trials.CANCELLED
     assert world.legs_run == 0
+
+
+# -- Nobody else changes a node while it is measured ----------------------------
+
+
+def test_a_limit_cannot_be_set_through_spark_pulse_while_a_measurement_runs(api):
+    from spark_pulse.db import session_scope
+
+    node = api.get("/api/nodes").json()[0]["id"]
+    before = api.get(f"/api/nodes/{node}/gpu-clock-limit").json()
+    assert before["measuring"] is False
+    record = {
+        "id": "run1",
+        "status": trials.RUNNING,
+        "nodes": [
+            {"node_id": node, "name": "spark-01", "original": 0, "applied": None}
+        ],
+        "started_at": trials._now(),
+    }
+    with session_scope() as session:
+        session.add(trials.TrialRow(id="run1", record=record))
+    refused = api.post(f"/api/nodes/{node}/gpu-clock-limit", json={"max_mhz": 2000})
+    assert refused.status_code == 409
+    assert (
+        refused.json()["detail"]
+        == "a measurement is running on this node: cancel it first"
+    )
+    assert api.get(f"/api/nodes/{node}/gpu-clock-limit").json()["measuring"] is True
+    # Taking a limit away is refused too: the next leg would put it back.
+    assert (
+        api.post(f"/api/nodes/{node}/gpu-clock-limit", json={"max_mhz": 0}).status_code
+        == 409
+    )
+    trials._update("run1", status=trials.CANCELLED)
+    assert (
+        api.post(
+            f"/api/nodes/{node}/gpu-clock-limit", json={"max_mhz": 2000}
+        ).status_code
+        == 200
+    )
+
+
+def test_a_change_made_on_the_node_itself_ends_the_trial_and_leaves_that_node_alone(
+    make_world,
+):
+    w = make_world(nodes=("n1", "n2"))
+    w.block_after = 2
+    w.block.clear()
+    record = trials.start("n1", "d1", 2200)
+    deadline = time.monotonic() + 5
+    while w.limits["n2"] != 2200 or len(w.benchmarks) < 3:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    w.limits["n2"] = 1800  # by hand on the node, neither 0 nor 2200
+    w.block_after = 99  # the legs run on now
+    w.block.set()
+    done = _until_done(record["id"])
+    assert done["status"] == trials.ERROR
+    assert "spark-02 was changed on the node itself" in done["message"]
+    # That node is left alone; the other is put back.
+    assert w.limits["n2"] == 1800 and w.limits["n1"] == 0
+    assert done["restore_owed"] == [] and "node:n2" not in _keys()
+
+
+def test_a_change_the_end_settled_before_it_landed_is_owed_again_and_put_back(
+    world, monkeypatch
+):
+    """Another control plane ends the trial between the record of a change and
+    the change itself; it reads the original and calls the node done."""
+    # A second replica has a lock of its own: here the same thread may take it.
+    monkeypatch.setattr(trials, "_apply_lock", threading.RLock())
+    real = world._invoke
+    ended = {"done": False}
+
+    def invoke(node, request, **kw):
+        name = type(request).DESCRIPTOR.name
+        if name == "SetGpuClockLimit" and request.max_mhz == 2200 and not ended["done"]:
+            ended["done"] = True
+            for running in trials.active_trials():
+                trials._end(running["id"], trials.CANCELLED, "cancelled", restore=True)
+        return real(node, request, **kw)
+
+    monkeypatch.setattr(world.tools.helper, "invoke", invoke)
+    record = trials.start("n1", "d1", 2200)
+    done = _until_done(record["id"])
+    time.sleep(0.5)
+    assert done["status"] == trials.CANCELLED
+    assert _limit(world) == 0
+    final = trials.get_trial(record["id"])
+    assert final["restore_owed"] == [] and final["restored"] is True and _keys() == []
+
+
+def test_apply_anyway_that_is_undone_meanwhile_is_owed_again(world, monkeypatch):
+    world.busy_legs = {4, 5}
+    done = _until_done(trials.start("n1", "d1", 2200)["id"])
+    monkeypatch.setattr(trials, "_apply_lock", threading.RLock())
+    real = world._invoke
+    seen = {"once": False}
+
+    def invoke(node, request, **kw):
+        name = type(request).DESCRIPTOR.name
+        if name == "SetGpuClockLimit" and request.max_mhz == 2200 and not seen["once"]:
+            seen["once"] = True
+            trials._update_final(done["id"], undone=True)
+        return real(node, request, **kw)
+
+    monkeypatch.setattr(world.tools.helper, "invoke", invoke)
+    trials.apply_anyway(done["id"])
+    assert _limit(world) == 0

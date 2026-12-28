@@ -716,6 +716,8 @@ export interface MemorySettings {
 /** The graphics clock limit a node's helper holds (`GET /nodes/{id}/gpu-clock-limit`). */
 export interface GpuClockLimit {
   supported: boolean;
+  /** A before-and-after measurement is running on a run that spans this node: the limit is not changed meanwhile. */
+  measuring: boolean;
   /** Why it cannot be read: `no_helper`, `helper_down`, `helper_old`, `not_linux`, `no_gpu`, `unreachable`, `failed`. */
   reason: string;
   detail: string;

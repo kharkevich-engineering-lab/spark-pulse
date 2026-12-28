@@ -978,8 +978,18 @@ def _optional(reply: Any, field: str) -> bool | None:
         return bool(getattr(reply, field))
 
 
-def _gpu_clock_payload(reply: Any) -> dict[str, Any]:
+def _measuring(node_id: str) -> bool:
+    """Whether a before-and-after measurement is running on a run that spans this node."""
+    try:
+        return tools.setting_trials.running_on(node_id) is not None
+    except Exception:  # noqa: BLE001 - unread is not refused
+        return False
+
+
+def _gpu_clock_payload(reply: Any, node_id: str = "") -> dict[str, Any]:
     return {
+        # A measurement changes this setting: while it runs, nobody else does.
+        "measuring": bool(node_id) and _measuring(node_id),
         "supported": True,
         "reason": "",
         "detail": "",
@@ -995,6 +1005,7 @@ def _gpu_clock_payload(reply: Any) -> dict[str, Any]:
 
 def _gpu_clock_unsupported(reason: str, detail: str = "") -> dict[str, Any]:
     return {
+        "measuring": False,
         "supported": False,
         "reason": reason,
         "detail": detail,
@@ -1035,7 +1046,7 @@ def get_gpu_clock_limit(node_id: str) -> dict[str, Any]:
         return _gpu_clock_unsupported("failed", exc.detail or str(exc))
     except (tools.helper.HelperError, NodeOperationError, NodeUnreachable):
         return _gpu_clock_unsupported("unreachable")
-    return _gpu_clock_payload(reply)
+    return _gpu_clock_payload(reply, node_id)
 
 
 @router.post("/{node_id}/gpu-clock-limit")
@@ -1048,10 +1059,13 @@ def set_gpu_clock_limit(
     one unit, and takes both away again for 0. It holds the bounds: 1400 MHz up
     to the GPU's own maximum. Nothing sets a limit but this request. Answers the
     same as the read. 400 for a figure out of bounds or a GPU that is not a GB10 (0 is allowed anywhere), 409 when the helper cannot
-    be asked or changed the node only in part, 502 when the node or the helper
+    be asked, changed the node only in part or a measurement is running on it (or on a node of its run), 502 when the node or the helper
     did not answer; the limit may then have been set.
     """
     node = _reachable_or_404(node_id)
+    if _measuring(node_id):
+        # The measurement's next leg would overwrite it, silently.
+        raise HTTPException(status_code=409, detail=tools.setting_trials.MEASURING)
     if max_mhz:
         # Only a GB10 is offered a limit; taking one away is allowed anywhere.
         # A GPU the control plane has not read is left to the helper, which
@@ -1090,7 +1104,7 @@ def set_gpu_clock_limit(
         tools.setting_trials.forget_owed(node_id)
     except Exception:  # noqa: BLE001 - the limit is set either way
         logger.exception("could not clear a measurement's debt on %s", node_id)
-    return _gpu_clock_payload(reply)
+    return _gpu_clock_payload(reply, node_id)
 
 
 @router.post("/{node_id}/helper/install")

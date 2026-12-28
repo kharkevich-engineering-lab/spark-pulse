@@ -2163,7 +2163,8 @@
       "putBack": "Nothing was left on: every node is as it was.",
       "owedWhy": "{node} is still to be put back: {why}",
       "stopTrying": "Stop trying"
-    }
+    },
+    "measuring": "A measurement is running on this node: cancel it first."
   },
   "nodeGpu": {
     "heading": "GPU",

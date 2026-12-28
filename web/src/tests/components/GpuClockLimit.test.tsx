@@ -13,6 +13,7 @@ vi.mock("@/lib/api", async (original) => ({
 
 const read = (over: Partial<Read> = {}): Read => ({
   supported: true,
+  measuring: false,
   reason: "",
   detail: "",
   limit_mhz: 0,
@@ -195,5 +196,15 @@ describe("GpuClockLimit", () => {
     await screen.findByText("In effect: 2,200 MHz under load.");
     await waitFor(() => expect(fetchGpuClockLimit).toHaveBeenCalledWith("y"));
     expect(screen.queryByTestId("gpu-clock-differs")).toBeNull();
+  });
+
+  it("shows that a measurement is running instead of the form", async () => {
+    vi.mocked(fetchGpuClockLimit).mockResolvedValue(read({ measuring: true }));
+    render(<GpuClockLimit nodeId="n" peers={[]} stats={stats(3003)} />);
+    expect(await screen.findByTestId("gpu-clock-measuring")).toHaveTextContent(
+      "A measurement is running on this node: cancel it first.",
+    );
+    expect(screen.queryByRole("button", { name: /Limit to/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Other value" })).toBeNull();
   });
 });

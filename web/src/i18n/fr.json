@@ -2163,7 +2163,8 @@
       "putBack": "Rien n'est resté appliqué : chaque nœud est comme avant.",
       "owedWhy": "{node} reste à remettre : {why}",
       "stopTrying": "Arrêter d'essayer"
-    }
+    },
+    "measuring": "Une mesure est en cours sur ce nœud : annulez-la d'abord."
   },
   "nodeGpu": {
     "heading": "GPU",

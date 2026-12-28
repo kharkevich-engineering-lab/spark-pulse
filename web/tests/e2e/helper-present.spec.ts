@@ -135,12 +135,14 @@ test("measures a run on two nodes, says what it found, and Undo puts the limit b
     // The run's own estimate is on the button, and its nodes are named.
     await card.getByRole("button", { name: /^Measure 2,200 MHz against now \(about \d+ min\)$/ }).click();
     // An earlier measurement's answer may still be on the page: wait for this one.
-    await expect(card.getByRole("status")).toContainText("Measuring");
+    await expect(card.getByText(/^Measuring e2e measured/)).toBeVisible();
     const answer = card.getByTestId("setting-trial-answer");
     await expect(answer).toBeVisible({ timeout: 150_000 });
-    // Nothing differs between the legs in the simulation but the clock's effect on
-    // power and temperature, and decode speed moves by less than the trial can see.
+    // The profile's clock limit cools the GPU and cuts its power, and moves decode
+    // speed by less than the trial can see.
     await expect(answer).toContainText(/No measurable difference in speed at 2,200 MHz on .*spark/);
+    await expect(answer).toContainText(/\u221212\.0 °C \(indicative/);
+    await expect(answer).toContainText(/\u221236\.\d% power/);
     // The setting is on both nodes until it is undone.
     for (const n of nodes) expect(await limitOf(n.id)).toBe(2200);
 
