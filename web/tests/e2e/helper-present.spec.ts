@@ -134,6 +134,8 @@ test("measures a run on two nodes, says what it found, and Undo puts the limit b
     const card = page.getByTestId(`gpu-clock-${peer!.id}`);
     // The run's own estimate is on the button, and its nodes are named.
     await card.getByRole("button", { name: /^Measure 2,200 MHz against now \(about \d+ min\)$/ }).click();
+    // An earlier measurement's answer may still be on the page: wait for this one.
+    await expect(card.getByRole("status")).toContainText("Measuring");
     const answer = card.getByTestId("setting-trial-answer");
     await expect(answer).toBeVisible({ timeout: 150_000 });
     // Nothing differs between the legs in the simulation but the clock's effect on

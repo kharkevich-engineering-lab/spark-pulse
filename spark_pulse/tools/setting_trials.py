@@ -1295,7 +1295,12 @@ def undo(trial_id: str) -> dict | None:
     """After a completed trial: put the nodes back as they were, where they still
     hold what the trial set. A node that moved since is left, and said so."""
     record = _get(trial_id)
-    if not _decided(record) or record.get("undone") or record.get("kept"):
+    if (
+        record is None
+        or not _decided(record)
+        or record.get("undone")
+        or record.get("kept")
+    ):
         return record
     owed = [n["node_id"] for n in record["nodes"] if n.get("applied") is not None]
     _update_final(
@@ -1311,7 +1316,7 @@ def undo(trial_id: str) -> dict | None:
 def keep(trial_id: str) -> dict | None:
     """After a completed trial: say, on the server, that the tried value stays."""
     record = _get(trial_id)
-    if not _decided(record) or record.get("undone"):
+    if record is None or not _decided(record) or record.get("undone"):
         return record
     return _update_final(trial_id, kept=True)
 
